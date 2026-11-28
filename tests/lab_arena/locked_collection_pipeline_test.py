@@ -507,3 +507,36 @@ def test_hard_stop_retains_an_unsealed_private_prefix_without_a_payable_manifest
     with pytest.raises(ValueError, match="complete event index"):
         readback.comparison_index(complete=True, model=MODELS[0], manifest_events=journal.hashes)
     assert not list(tmp_path.rglob("manifest-*.json"))
+
+
+@pytest.mark.parametrize(
+    ("mode", "batch", "timeout"),
+    [("live", "pool-" + "a" * 64, 240), ("pilot", "test", 120)],
+)
+@pytest.mark.parametrize("header_id", ["gen-original", None, "test-secret"])
+def test_incomplete_model_response_keeps_only_its_safe_generation_id(
+    mode, batch, timeout, header_id, monkeypatch
+):
+    from unittest.mock import Mock
+
+    key = "test-secret"
+    model = "qwen/qwen3.8-27b"
+    transport = Mock()
+    transport.send.side_effect = broker.ProviderTransportError(
+        "ReadTimeout", openrouter_generation_id=header_id, observed_body=b"partial"
+    )
+    meter = setup_broker(None, None, {"model": model, "mode": mode, "batch_id": batch}, transport)
+    monkeypatch.setattr(meter, "_credential", lambda provider: key)
+    record = Mock(side_effect=[{"status": "reserved"}, None])
+    monkeypatch.setattr(meter, "_rpc", record)
+    with pytest.raises(CollectionCallError, match="reservation retained"):
+        meter.model_call("generate-1", {
+            "model": model, "messages": [{"role": "user", "content": "Test"}], "max_tokens": 16,
+        })
+    transport.send.assert_called_once()
+    assert transport.send.call_args.kwargs["timeout_seconds"] == timeout
+    call = record.call_args
+    assert call.args == ("collection_record_call_v1", "generate-1")
+    assert call.kwargs["p_cost"] is None and call.kwargs["p_status"] == 0
+    assert call.kwargs["p_hash"] == contracts.hash_bytes(b"partial").removeprefix("sha256:")
+    assert call.kwargs["p_provider_id"] == ("gen-original" if header_id == "gen-original" else None)

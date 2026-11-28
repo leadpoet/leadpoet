@@ -311,14 +311,17 @@ class CollectionBroker:
                 body=content,
                 timeout_seconds=timeout,
             )
-        except broker.ProviderTransportError:
+        except broker.ProviderTransportError as exc:
+            # A provider can send the generation ID before interrupting the body.
+            # Keep it for an exact billing lookup without treating the run as complete.
+            generation = exc.openrouter_generation_id if provider == "openrouter" else None
             self._rpc(
                 "collection_record_call_v1",
                 request_id,
                 p_cost=None,
                 p_status=0,
-                p_provider_id=None,
-                p_hash=digest(b""),
+                p_provider_id=generation if generation and secret not in generation else None,
+                p_hash=digest((exc.observed_body or b"") if provider == "openrouter" else b""),
             )
             if provider == "judge":
                 raise JudgeUnavailable(model, request_id, "transport_error") from None
@@ -579,6 +582,10 @@ class CollectionBroker:
             self.pricing, model, body, max_output_tokens=tokens
         )
         path = "chat/completions" if api == "chat" else "responses"
+        standing_generator = (
+            judge is None and self.job.get("mode") == "live"
+            and re.fullmatch(r"pool-[0-9a-f]{64}", str(self.job.get("batch_id")))
+        )
         result = self._call(
             request_id,
             "judge" if judge else "openrouter",
@@ -586,6 +593,7 @@ class CollectionBroker:
             contracts.canonical_json(body).encode(),
             reserve,
             model=model,
+            timeout=240 if standing_generator else 120,
         )
 
         if api == "chat" and judge is None:

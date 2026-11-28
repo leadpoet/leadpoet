@@ -983,6 +983,8 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
                 return 1
             if attempted and lane is None:
                 return 0
+        except LaneDraining:
+            raise
         except Exception as exc:
             # The same chain is used for every program. Trying unrelated packs
             # cannot restore finality or ownership evidence during an RPC outage.

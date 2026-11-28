@@ -1,6 +1,7 @@
 """Growing approved training packs remain readable across retries and offer changes."""
 
 from hashlib import sha256
+import configparser
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -392,3 +393,11 @@ def test_unreleased_bill_change_keeps_funded_siblings_visible_during_queue(lab):
     changed = lab.index()[FIRST]["P7-s1"]
     assert changed["queued"] and not changed.get("file") and not changed.get("released")
     assert archive.read_bytes() == data
+
+
+def test_backlogged_watcher_restarts_within_thirty_seconds():
+    units = Path(__file__).resolve().parents[2] / "deploy"
+    config = configparser.ConfigParser()
+    config.read(units / "leadpoet-collection-watch.timer")
+    assert config["Timer"]["OnUnitInactiveSec"] == "30s"
+    assert config["Timer"]["AccuracySec"] == "1s"

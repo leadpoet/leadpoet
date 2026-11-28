@@ -3,8 +3,8 @@ Description=Check for funded SN71 runs, admission failures and reward transition
 
 [Timer]
 OnBootSec=2min
-OnUnitInactiveSec=2min
-AccuracySec=10s
+OnUnitInactiveSec=30s
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

@@ -102,6 +102,42 @@ def test_tick_uses_only_a_confirmed_terminal_failure_for_further_work(
     assert worker.governed_tick(args, 0, time.monotonic() + 5) == 0 and len(seen) == 2
 
 
+@pytest.mark.parametrize("close_before_claim", [False, True])
+def test_governed_lane_drains_without_scanning_or_recording_a_claim(
+    tmp_path, monkeypatch, close_before_claim
+):
+    prompt = tmp_path / "prompt.json"
+    prompt.write_text(json.dumps(PROMPT))
+    offers = tmp_path / "offers"
+    for family in ("P7", "P9"):
+        raw = pool_raw(family=family, repeats=1)
+        pack = load_experiment(raw, PROMPT)
+        store_private_json(offers / (pack.batch_id + ".json"), raw)
+    states = []
+
+    def rpc(name, params):
+        if name == "collection_pool_fundable_v1":
+            return 100000
+        assert name == "collection_pool_pack_state_v1"
+        states.append(params["p_batch"])
+        return "open"
+
+    flags = iter([True, False] if close_before_claim else [False])
+    monkeypatch.setattr(worker, "_worker_timer_active", lambda: next(flags, False))
+    database = SimpleNamespace(rpc=rpc, close=lambda: None)
+    monkeypatch.setattr(worker, "evidence_stores", lambda: (database, None))
+
+    def no_claim(args, parser, raw, *, before_claim, **kwargs):
+        before_claim()
+        pytest.fail("new lease after the lane began draining")
+
+    monkeypatch.setattr(worker, "_run_options", no_claim)
+    args = argparse.Namespace(prompt=prompt, offer_directory=offers, successor_first_model=None)
+    assert worker.governed_tick(args, 1, time.monotonic() + 30) == 0
+    assert len(states) == 1
+    assert not (offers / ".last-pool-program-1").exists()
+
+
 def test_catalog_hold_rechecks_another_model_in_the_same_frozen_program(tmp_path):
     raw = pool_raw(repeats=1)
     raw["arms"].append(dict(raw["arms"][0], id="expert", model=EXPERT))

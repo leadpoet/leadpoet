@@ -223,3 +223,39 @@ def test_missing_receipt_uses_verified_cursor_when_watcher_read_fails(tmp_path):
     assert payments() == [{"status": "unavailable"}, {"status": "unavailable"}]
     status_file.write_text(json.dumps({"read_errors": status["read_errors"]}))
     assert payments() == [{"status": "unavailable"}, {"status": "unavailable"}]
+
+
+def test_collection_status_runs_under_the_bounded_public_reader(monkeypatch):
+    """The chain-backed status read must not occupy workers the light routes share."""
+    import threading
+    import time
+
+    from lab_arena import api as api_module
+
+    monkeypatch.setattr(api_module, "PUBLIC_OBJECT_READ_WORKER_LIMIT", 1)
+
+    live = 0
+    peak = 0
+    guard = threading.Lock()
+
+    def status():
+        nonlocal live, peak
+        with guard:
+            live += 1
+            peak = max(peak, live)
+        time.sleep(0.05)
+        with guard:
+            live -= 1
+        return {"status": "ok"}
+
+    service = object.__new__(ArenaService)
+    service.public_collection_status = status
+    with TestClient(api_module.create_app(service)) as client:
+        calls = [threading.Thread(target=lambda: client.get("/arena/v1/collection/status"))
+                 for _ in range(4)]
+        for call in calls:
+            call.start()
+        for call in calls:
+            call.join()
+
+    assert peak == 1

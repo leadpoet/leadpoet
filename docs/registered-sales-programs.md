@@ -4,15 +4,16 @@ V3 runs through the existing standing miner pool. The operator selects the tasks
 
 ## Starting a program
 
-Use the approved champion repository, the private Poet repository and the production rubric. Stage a finite one-case C1 pack with the following command. Set the caps to the approved per-run amounts in micro-USD. Each assignment reserves only its own model's ceiling.
+Use the approved champion repository, the private Poet repository and the production rubric. Stage a finite one-case C1 pack with the following command. When `--cap-microusd` is omitted, `prepare-v3` applies right-sized per-model reservations (`DEFAULT_MODEL_CAPS_MICROUSD`: `$0.035` for `deepseek/deepseek-v4-pro-0813` and `moonshotai/kimi-k3.1-pro`, `$0.025` for `mistralai/mistral-large-4-0` and `qwen/qwen3.8-27b`, and `$0.015` for `deepseek/deepseek-v4.1-flash-1017` and `nvidia/nemotron-3.5-super-vl`). Pass `--cap-microusd` for a uniform ceiling or `--cap-for MODEL=MICROUSD` to override individual models. Each assignment reserves only its own model's ceiling.
 
 ```sh
 python -m scripts.prepare_collection_experiment prepare-v3 C1 \
   --family P9 --pack-count 1 --followups \
   --directory "$OFFERS" --inputs "$INPUTS" --prompt "$PROMPT" \
-  --champion-repo "$AGENT" --poet-repo "$POET" \
-  --cap-microusd "$DEFAULT_CAP" --cap-for "deepseek/deepseek-v4.1-flash-1017=$FLASH_CAP"
+  --champion-repo "$AGENT" --poet-repo "$POET"
 ```
+
+Miners enrolling in the standing pool automatically seal their credentials to the Phala TDX vault whenever `lead_order_vault/deployment.json` has a configured URL (pass `--legacy-kms` only to opt out on legacy gateways). To top up or replace an exhausted standing grant in one command without manually looking up and revoking the previous UUID, run `leadpoet collection-register --spend-limit-usd 50 --replace-active` (or `leadpoet collection-topup --spend-limit-usd 50`).
 
 Omit `--pack-count 1` to stage the rest with the same settings. Repeat `--family` for P7, P8, P9 and P10. A changed budget or model configuration cannot buy a slot already staged. C1 assigns six approved open models four times on each of 200 cases per sandbox. C2 uses the close and far teachers on 100 evenly spaced matching cases, four times each on two trainable variants. Base, brief and review use the same underlying case ordinal. The fourth variant is held out. The pinned producer controls the true task identities and tool schemas.
 
@@ -20,7 +21,7 @@ Only C1 packs created with `--followups` request automatic research follow-ups. 
 
 ## Local students and restatements
 
-On the producing node, use `sign-students --runs INDEX.json --family P9 --producer NAME --private-key PEM --output BUNDLE --champion-repo AGENT --poet-repo POET` with the same Python module. The private JSON array identifies each real native folder, producer run ID, student model and weight revision, and repeat 0–7. The reader replays the original tools and final grade, checks the training partition, and preserves the model's original exposed reasoning. The untuned student is Qwen/Qwen3.5-4B at `851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a`.
+On the producing node, use `sign-students --runs INDEX.json --family P9 --producer NAME --private-key PEM --output BUNDLE --champion-repo AGENT --poet-repo POET` with the same Python module. The private JSON array identifies each real native folder, producer run ID, student model and weight revision, and repeat 0–7. The reader replays the original tools and final grade, checks the training partition, and preserves the model's original exposed reasoning. Approved untuned students are `thinkingmachines/inkling-2-mini` at `ed40e7da625f594fc9c4990f5f66be24873c22d7` and `Qwen/Qwen3.5-4B` at `851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a`.
 
 Copy the signed bundle to the authorized training location. The gateway only needs the trusted public key configured in `LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE`. Use `prepare-v3 C4 --student-bundle BUNDLE` with the same paths and spending caps to continue signed student failures. The full signed C3 dataset includes passing and failing runs. The hosted C3 command requires the exact student on an approved distillable zero-retention route. Today the approved provider roster has no such route.
 

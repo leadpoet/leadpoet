@@ -44,7 +44,7 @@ _ERROR_GUIDANCE = {
     "collection_enrollment_cancelled": "Enrollment cancelled.",
     "hotkey_unregistered": "Use a hotkey registered on Finney subnet 71.",
     "collection_ineligible_hotkey": "This hotkey is ineligible for collection.",
-    "revoke_current_registration_first": "Use collection-statement to find your active registration, then collection-revoke to change it.",
+    "revoke_current_registration_first": "Pass --replace-active to replace your active grant, or use collection-statement to find your active registration, then collection-revoke to change it.",
     "openrouter_api_key_invalid": "Check the dedicated OpenRouter runtime key.",
     "openrouter_api_key_no_credit": "Check your runtime key's available credit and spending limit.",
     "openrouter_management_key_invalid": "Use a read-only management key from the same OpenRouter workspace as your runtime key.",
@@ -58,38 +58,62 @@ def add_commands(commands, common_options):
     for action, help_text in (
         ("terms", "read the published collection terms"),
         ("register", "enroll a funding key with a signed spending cap"),
+        ("topup", "replace an active standing enrollment with a new spending cap"),
         ("revoke", "stop new charges on an enrollment"),
         ("statement", "check your enrollments, jobs and charges"),
     ):
         parser = commands.add_parser("collection-" + action, help=help_text)
         common_options(parser)
         parser.add_argument(
-            "--mode", choices=("pilot", "live"), default="live" if action == "register" else None, required=action in ("statement", "revoke")
+            "--mode",
+            choices=("pilot", "live"),
+            default="live" if action in ("register", "topup") else None,
+            required=action in ("statement", "revoke"),
         )
-        if action in ("terms", "register"):
+        if action in ("terms", "register", "topup"):
             parser.add_argument("--task-scope", choices=(TASK_SCOPE, CORRECTION_SCOPE, POOL_SCOPE))
         if action == "terms":
             parser.add_argument("--offer", help="Read prices for a specific published offer")
-        if action == "register":
-            parser.add_argument(
+        if action in ("register", "topup"):
+            vault_group = parser.add_mutually_exclusive_group()
+            vault_group.add_argument(
                 "--attested-vault",
                 action="store_true",
                 help="seal a new live standing grant locally to its verified Phala vault",
             )
-            parser.add_argument(
-                "--max-slots-per-day", type=int, choices=range(1, MAX_DAILY_SLOTS + 1),
-                help="maximum distinct funded assignments per UTC day (default 1)",
+            vault_group.add_argument(
+                "--legacy-kms",
+                "--no-attested-vault",
+                dest="legacy_kms",
+                action="store_true",
+                help="opt out of automatic Phala vault sealing and use legacy KMS",
             )
-            limits = parser.add_mutually_exclusive_group(required=True)
-            limits.add_argument("--spend-limit-usd", help="Total USD this enrollment may spend across sandbox experiments")
-            limits.add_argument("--daily-cap-usd", help="Rolling 24h cap for legacy or pilot enrollment")
+            if action == "register":
+                parser.add_argument(
+                    "--replace-active",
+                    action="store_true",
+                    help="revoke any existing active live grant on this hotkey before enrolling the new spending cap",
+                )
+                parser.add_argument(
+                    "--max-slots-per-day", type=int, choices=range(1, MAX_DAILY_SLOTS + 1),
+                    help="maximum distinct funded assignments per UTC day (default 1)",
+                )
+                limits = parser.add_mutually_exclusive_group(required=True)
+                limits.add_argument("--spend-limit-usd", help="Total USD this enrollment may spend across sandbox experiments")
+                limits.add_argument("--daily-cap-usd", help="Rolling 24h cap for legacy or pilot enrollment")
+                parser.add_argument("--accept-offer", metavar="OFFER_ID", help="Published offer ID for unattended paid enrollment")
+            else:
+                parser.add_argument(
+                    "--spend-limit-usd",
+                    required=True,
+                    help="Total USD this standing enrollment may spend across sandbox experiments",
+                )
             parser.add_argument("--priority", type=int, choices=(0, 1), help="Standing key priority: 1 normal (default), 0 reserve")
             parser.add_argument(
                 "--accept-terms",
                 metavar="SHA256",
                 help="Published terms digest for unattended enrollment (interactive enrollment shows the terms)",
             )
-            parser.add_argument("--accept-offer", metavar="OFFER_ID", help="Published offer ID for unattended paid enrollment")
         elif action == "revoke":
             parser.add_argument("--registration-id", required=True)
 
@@ -141,16 +165,30 @@ def _review_paid_offer(published, args, cap):
     return offer_id
 
 
+def _report_http_failure(response):
+    try:
+        denial = response.json()
+    except ValueError:
+        denial = None
+    code = denial.get("code") if isinstance(denial, dict) else None
+    guidance = _ERROR_GUIDANCE.get(code, "") if isinstance(code, str) else ""
+    print(f"Collection request failed (HTTP {response.status_code}). {guidance}".rstrip(), file=sys.stderr)
+    return 2
+
+
 def run(args, wallet, *, session=requests):
-    action = args.command.removeprefix("collection-")
+    raw_action = args.command.removeprefix("collection-")
+    replace_active = raw_action == "topup" or getattr(args, "replace_active", False)
+    action = "register" if raw_action == "topup" else raw_action
     try:
         base = _api_base_url(args.api_base_url) + "/arena/v1/collection/"
         requested_scope = getattr(args, "task_scope", None)
         standing = getattr(args, "spend_limit_usd", None) is not None
         priority = getattr(args, "priority", None)
         private_vault = getattr(args, "attested_vault", False)
+        legacy_kms = getattr(args, "legacy_kms", False)
         identity = None
-        if private_vault and not standing:
+        if (private_vault or legacy_kms or replace_active) and not standing:
             raise MinerSubmissionError("collection_pool_options_invalid")
         task_scope = requested_scope or (POOL_SCOPE if standing else TASK_SCOPE)
         if action == "register" and (
@@ -192,6 +230,7 @@ def run(args, wallet, *, session=requests):
                 if (published.get("mode") != args.mode or published.get("task_scope") != task_scope
                         or published.get("terms_sha256") != expected or published.get("terms") != text):
                     raise MinerSubmissionError("collection_terms_changed")
+        revoked_ids = []
         if action != "terms":
             creds, body = None, {}
             if action == "register":
@@ -214,11 +253,27 @@ def run(args, wallet, *, session=requests):
                               f"Priority: {1 if priority is None else priority}.", file=sys.stderr)
                     if input("Sign this enrollment and spending cap? Type yes to continue: ").strip().lower() != "yes":
                         raise MinerSubmissionError("collection_enrollment_cancelled")
+                deployment = None
+                if standing and not private_vault and not legacy_kms:
+                    from lead_order_vault import trust
+
+                    try:
+                        candidate = trust.load_deployment()
+                    except (trust.TrustError, OSError, ValueError):
+                        candidate = None
+                    if (
+                        candidate is not None
+                        and isinstance(candidate.get("url"), str)
+                        and candidate["url"].strip()
+                    ):
+                        deployment = candidate
+                        private_vault = True
                 if private_vault:
                     from lead_order_vault import trust
 
                     try:
-                        deployment = trust.load_deployment()
+                        if deployment is None:
+                            deployment = trust.load_deployment()
                         identity, _ = trust.connect(deployment)
                         trust.on_chain(deployment, identity, trust.BASE_RPC)
                     except (trust.TrustError, OSError, ValueError):
@@ -264,6 +319,42 @@ def run(args, wallet, *, session=requests):
             except (KeyFileError, PasswordError, WalletError, OSError):
                 print("Cannot open the signing hotkey. Check --wallet-name, --hotkey-name and --wallet-path.", file=sys.stderr)
                 return 2
+            if action == "register" and replace_active:
+                import uuid
+
+                stmt_signed = _signed_request(
+                    scope=SCOPE["statement"],
+                    round_id=scope_id(args.mode),
+                    body={},
+                    keypair=keypair,
+                    now=time.time,
+                )
+                stmt_resp = session.post(
+                    base + "statement", json=stmt_signed, timeout=65, allow_redirects=False
+                )
+                if not 200 <= stmt_resp.status_code < 300:
+                    return _report_http_failure(stmt_resp)
+                stmt = stmt_resp.json()
+                enrollments = stmt.get("enrollments") if isinstance(stmt, dict) else None
+                if not isinstance(enrollments, list):
+                    raise ValueError("invalid statement enrollments")
+                for entry in enrollments:
+                    if not isinstance(entry, dict) or entry.get("revoked_at") is not None:
+                        continue
+                    rid = str(uuid.UUID(str(entry["registration_id"])))
+                    rev_signed = _signed_request(
+                        scope=SCOPE["revoke"],
+                        round_id=scope_id(args.mode),
+                        body={"registration_id": rid},
+                        keypair=keypair,
+                        now=time.time,
+                    )
+                    rev_resp = session.post(
+                        base + "revoke", json=rev_signed, timeout=65, allow_redirects=False
+                    )
+                    if not 200 <= rev_resp.status_code < 300:
+                        return _report_http_failure(rev_resp)
+                    revoked_ids.append(rid)
             signed = _signed_request(
                 scope=SCOPE[action],
                 round_id=scope_id(args.mode),
@@ -284,14 +375,7 @@ def run(args, wallet, *, session=requests):
                 base + action, json=payload, timeout=65, allow_redirects=False
             )
         if not 200 <= response.status_code < 300:
-            try:
-                denial = response.json()
-            except ValueError:
-                denial = None
-            code = denial.get("code") if isinstance(denial, dict) else None
-            guidance = _ERROR_GUIDANCE.get(code, "") if isinstance(code, str) else ""
-            print(f"Collection request failed (HTTP {response.status_code}). {guidance}".rstrip(), file=sys.stderr)
-            return 2
+            return _report_http_failure(response)
         result = response.json()
         # Never log an arbitrary response from a remote credential intake endpoint.
         if action == "register" or action == "revoke":
@@ -300,6 +384,7 @@ def run(args, wallet, *, session=requests):
             result = {
                 "status": action,
                 "registration_id": str(uuid.UUID(result["registration_id"])),
+                **({"revoked_registration_ids": revoked_ids} if replace_active else {}),
             }
         print(json.dumps(result, sort_keys=True))
         return 0

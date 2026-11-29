@@ -144,8 +144,9 @@ def sign_restatements(args):
             row["schema"] != "poet.student-restatement.v1"
             or not NAME.fullmatch(rid)
             or rid in seen
-            or str(row["student_model"]).lower() != programs.STUDENT
-            or row["model_revision"] != programs.STUDENT_REVISION
+            or not programs.is_approved_student(
+                row.get("student_model"), row.get("model_revision")
+            )
         ):
             raise ValueError("unexpected or duplicate restatement")
         require_restatement_evidence(row)

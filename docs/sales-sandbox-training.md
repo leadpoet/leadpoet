@@ -5,12 +5,14 @@ Freeze a private dataset from the existing verified export index on the operator
 ```sh
 python -m scripts.freeze_sales_sandbox freeze \
   --export-root "$HOME/.local/share/leadpoet/collection/watch/exports" \
+  --student-model thinkingmachines/inkling-2-mini \
   --output /private/path/sandbox-freeze
 python -m scripts.freeze_sales_sandbox materialize \
-  --bundle /private/path/sandbox-freeze --arm A7 --output /private/path/A7.jsonl
+  --bundle /private/path/sandbox-freeze --arm A8 --keep-short-reasoning \
+  --output /private/path/A8.jsonl
 ```
 
-Use a new output path for each freeze or materialization. Pass `--snapshot DIGEST` to reproduce a specific immutable index. The private bundle contains each training trajectory once in `sources.zip`. Recipe files point into that ZIP. The case map counts passes, failures and incomplete runs separately by case, model and presentation. Earlier sandbox data is marked separately from v3.
+Use a new output path for each freeze or materialization. Pass `--snapshot DIGEST` to reproduce a specific immutable index. When only one approved student model (`thinkingmachines/inkling-2-mini` at `ed40e7da625f594fc9c4990f5f66be24873c22d7` or `qwen/qwen3.5-4b` at `851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a`) appears in eligible student runs or corrections, `freeze` selects it automatically; when both exist in the same snapshot, pass `--student-model` so student training arms (`A1`–`A4`, `A8`, `A10`–`A14`) never mix architectures. Pass `--keep-short-reasoning` to `materialize` to preserve concise exposed reasoning (`<= short_reasoning_words` words per turn) on student, fork-pair, restatement and group-RL arms (`A1`–`A4`, `A8`–`A14`), not only `A6` (`A5` and `A7` remain reasoning-stripped controls). The private bundle contains each training trajectory once in `sources.zip`. Recipe files point into that ZIP. The case map counts passes, failures and incomplete runs separately by case, model and presentation. Earlier sandbox data is marked separately from v3.
 
 The original registered P9/P10 charter disagreed with its native task state in most scenarios. The current index marks these cases with `training_exclusion`. A freeze retains their original grades, reasoning and exact-state pairs under `diagnostics/` in `sources.zip`. The file `provenance.json` points back to each immutable private archive. Only the certified original P9 draw 145 and P10 draw 8 in the three training presentations can supply labels from this revision. New recipes omit diagnostic rows. If materializing an older recipe reports a diagnostic source, freeze the same snapshot to a new path and use the new recipes.
 

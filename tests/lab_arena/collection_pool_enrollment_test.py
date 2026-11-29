@@ -12,7 +12,7 @@ from lab_arena.chain import wallet_signature_verifier
 
 
 @pytest.mark.parametrize("priority", [None, 0, 1])
-@pytest.mark.parametrize("reward_rate_bps", [12500, 15000])
+@pytest.mark.parametrize("reward_rate_bps", [12500, 13000, 15000])
 def test_registration_authorizes_a_total_and_reuse_without_per_run_selection(monkeypatch, priority, reward_rate_bps):
     key = Keypair.create_from_uri("//StandingSandbox")
     for name in ("OPENROUTER_API_KEY", "OPENROUTER_MANAGEMENT_KEY"):

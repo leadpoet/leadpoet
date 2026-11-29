@@ -8,10 +8,11 @@ funding terms or the C1–C6/A1–A14 collection plan. PR #1458 adds pinned Inkl
 student compatibility, optional short-reasoning materialization and safer
 enrollment tools. Explicit per-run spending caps remain required because the
 proposed defaults can be below the broker's first-call reservation. It does not activate a hosted student
-route, retire existing funding modes, replace the queue, change rewards, launch
-new experiments or implement the proposed Inkling preference/RL trainer. Existing
-1.5× grants keep their signed rate; current new grants use the published 1.3×
-terms. Gamma remains separate. Proposed trainer changes below require their own
+route, retire existing funding modes, replace the queue, launch
+new experiments or implement the proposed Inkling preference/RL trainer. Under
+the user's November 29 correction, migration 795 restores 1.5× for new assignments
+and enrollment terms; already assigned jobs retain their recorded rate.
+Gamma remains separate. Proposed trainer changes below require their own
 implementation and evaluation; collecting a trace does not establish a model gain.
 
 ---
@@ -54,7 +55,7 @@ Untuned `Inkling-2-Mini` (`ed40e7da625f594fc9c4990f5f66be24873c22d7`, `3.4B` act
 
 ## 3. Simplifying `leadpoet/leadpoet`: Keep Phala + Emissions, Cut the Friction
 
-Miners submitting API keys into Phala's Intel TDX vault in exchange for SN71 emissions (`1.3x` verified provider spend, capped at `90%` of epoch emission) is a strong economic engine (~`$650–$700/day` of net OpenRouter + Deepline purchasing power per `$1,000` of emission). **Keep the security core; simplify the scheduling and budget plumbing around it.**
+Miners authorize provider spending in exchange for SN71 emission targets. The restored target is `1.5x` verified eligible provider spend. At the existing `90%` epoch budget ceiling, `$1,000` of emission can authorize about `$600` of eligible calls before price and settlement effects. Phala custody requires an actually deployed and verified vault; configured support alone does not establish live custody. **Keep the security core and signed spending controls.**
 
 ```mermaid
 flowchart LR
@@ -62,14 +63,14 @@ flowchart LR
     Queue["Dynamic Standing Task Queue (PostgreSQL)"] -->|"Lease Next Priority Task"| Worker["Parallel Collection Workers (16 to 64 lanes)"]
     Worker -->|"Encrypted Envelope + Job MAC"| Vault
     Vault -->|"ZDR No-Fallback Call + Signed Receipt"| Providers["OpenRouter Teachers + Deepline B2B Tools"]
-    Vault -->|"Verified Cost Receipt"| Ledger["Epoch Cost-Plus Ledger (1.3x Spend -> Validator Weights)"]
+    Vault -->|"Verified Cost Receipt"| Ledger["Epoch Cost-Plus Ledger (1.5x Eligible Spend -> Validator Weights)"]
     Nodes["1-2 GPU Nodes (vLLM Inkling-2-Mini Exact Pin)"] -->|"On-Policy 8x Rollouts + Failure Forks"| Queue
     Worker -->|"Verified Traces & Fork Corrections"| Freeze["Dataset Export -> Inkling RL / Step-DPO"]
 ```
 
 ### What to Keep Unchanged
 - **Phala Intel TDX Key Vault ([lead_order_vault](gamma-lead-order-vault.md)):** Make `--attested-vault` (`LAB_ARENA_STANDING_VAULT=1`) the **single standard path** for miner credentials. Plaintext keys never enter Leadpoet servers; Base KMS attestation and monotonic per-key receipt sequence numbers let miners audit every cent spent.
-- **Cost-Plus Verified Emission Payouts:** Preserve each assignment's signed rate and actual settled provider cost, for complete verified passes and failures. New grants currently use `1.3x`; grants signed at `1.5x` keep that rate. The existing governor and final allocation rules remain authoritative. They do not guarantee a fixed alpha payment or eliminate the documented proportional scaling when epoch targets exceed the available pool.
+- **Cost-Plus Verified Emission Payouts:** New assignments receive `1.5x` actual settled eligible provider cost, for complete verified passes and failures. Previously assigned jobs retain their recorded rate. The existing governor and final allocation rules remain authoritative. They do not guarantee a fixed alpha payment or eliminate the documented proportional scaling when epoch targets exceed the available pool.
 - **Strict Train/Test Partition Guards:** Keep test seeds (`101–299`), held-out sandboxes (`V3-H1`, `V3-H2`), and the 640-chain benchmark sealed outside training.
 
 ### Four Concrete Simplifications in `leadpoet/leadpoet`

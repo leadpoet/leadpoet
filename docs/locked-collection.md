@@ -209,3 +209,9 @@ The existing one-job pilot poller accepts an optional private `--next-reference`
 The protected qualification handoff uses the existing pilot poller. Once all 60 complete-reference slots are terminal and settled, it can seal the frozen 24-scenario qualification draft. It requires at least 30 distinct, paid, two-judge reference runs and two independently established planted labels bound to the original blind packet. The operator records whether those labels came from a human or a reproducible independent model-and-ledger evaluation. Neither source contributes to the 50 independent human ratings of ordinary runs. The operator installs the decisions and their matching provenance privately. Missing inputs leave the reference selected. The separate correction lane still runs first. A complete eligible qualification cohort yields a new private packet of 50 anonymous ordinary jobs and blank rating forms. No judgment is filled in and no approval, price or payment is issued by this handoff.
 
 Registered research programs, variants, local student imports and follow-up scheduling are described in the [operator guide](registered-sales-programs.md).
+
+To qualify a sandbox or prioritize a cohort within already frozen packs, the database owner
+can populate `collection_selected_slots` with exact `(batch_id, slot)` pairs. Replace
+the set in one transaction while holding the existing collection claim advisory lock.
+Both the preview and the paid claim apply the selection. Consumed slots stay in the
+selection and cannot claim again. An empty table restores normal scheduling.

@@ -198,6 +198,10 @@ def _builtins():
     return versions
 
 
+class UnknownSandboxRevision(ValueError):
+    """A known sandbox refers to a revision absent from this reader's catalog."""
+
+
 def sandbox(family, registry_sha256=None):
     if not isinstance(family, str) or not FAMILY.fullmatch(family):
         raise ValueError("unknown sandbox family")
@@ -208,7 +212,7 @@ def sandbox(family, registry_sha256=None):
         if registry_sha256 is None:
             return known[next(reversed(known))]
         if registry_sha256 not in known:
-            raise ValueError("unknown sandbox registry digest")
+            raise UnknownSandboxRevision("unknown sandbox registry digest")
         return known[registry_sha256]
     directory, key = os.getenv("LAB_ARENA_SANDBOX_REGISTRY"), os.getenv(
         "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"

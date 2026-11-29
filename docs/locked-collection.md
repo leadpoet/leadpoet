@@ -236,3 +236,7 @@ Each resulting job records the replacement batch, original batch, and actual
 provider route. Its case, model revision, FP8 quantization, limits, terms,
 and native grader stay frozen. A staged successor alone cannot spend.
 Previously issued draws of any status retain their original identity.
+
+### Daily training counts
+
+The existing case-map timer writes one private report each day. The training team can read it in the Arena artifact bucket under `collection/case-maps/YYYY-MM-DD/`. The object name is the SHA-256 of its contents. Each report includes its source export snapshot, native pass/fail and incomplete outcomes, excluded and waiting rows, verified case patterns, and counts for each training recipe. Capture counts refer to released trajectories. Node-only data enters training through its own verified import and freeze.

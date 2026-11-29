@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -15,11 +16,12 @@ from scripts.freeze_sales_sandbox import (
     observation,
     packs,
     read_export_index,
+    reasoning,
     validate_pair,
 )
 
 
-def released_counts(root, snapshot):
+def released_counts(root, snapshot, metrics=None):
     counts = defaultdict(Counter)
     seen = set()
     eligible = {}
@@ -36,6 +38,21 @@ def released_counts(root, snapshot):
             eligible[o.run] = o
             if pair is not None:
                 corrections[o.run] = validate_pair(row, pair)
+        if metrics is not None:
+            key = (o.family, o.variant, o.model)
+            if outcome in ("pass", "fail") and o.origin == "v3":
+                metrics["patterns"][key].add(o.pattern)
+            capture = metrics["capture"]
+            for message in row["messages"]:
+                if message["role"] == "assistant":
+                    capture["assistant_messages"] += 1
+                    capture["messages_with_readable_reasoning"] += bool(reasoning(message))
+                elif message["role"] == "tool":
+                    capture["tool_results"] += 1
+            tokens = row.get("tokens") or {}
+            capture["known_reasoning_tokens"] += tokens.get("known_reasoning_tokens", 0)
+            capture["unknown_reasoning_usage_calls"] += tokens.get("unknown_reasoning_tokens_calls", 0)
+            capture["rows_without_usage_summary"] += "known_reasoning_tokens" not in tokens
         counts[o.family, o.variant, o.collection, o.case, o.model][outcome] += 1
     arms = make_arms(eligible.values(), corrections, (), "P9", "P10")
     by_source = defaultdict(Counter)
@@ -53,7 +70,8 @@ def released_counts(root, snapshot):
 
 
 def report(root, manifest_dir, db, snapshot):
-    counts, recipes, by_source = released_counts(root, snapshot)
+    metrics = {"patterns": defaultdict(set), "capture": Counter()}
+    counts, recipes, by_source = released_counts(root, snapshot, metrics)
     registered = 0
     released = 0
     for batch, cases in read_export_index(root, snapshot)["offers"].items():
@@ -101,14 +119,18 @@ def report(root, manifest_dir, db, snapshot):
     ):
         raise ValueError("case map totals differ from immutable membership")
     scenarios = defaultdict(set)
-    for family, variant, _, case, model in counts:
+    outcomes = defaultdict(Counter)
+    for (family, variant, _, case, model), values in counts.items():
         scenarios[family, variant, model].add(case)
+        outcomes[family, variant, model].update(values)
     coverage = [
         dict(
             sandbox=family,
             presentation=variant,
             model=model,
             distinct_scenarios=len(cases),
+            observed_v3_patterns=sorted(metrics["patterns"][family, variant, model]),
+            outcomes=dict(outcomes[family, variant, model]),
             arm_recipe_examples=dict(by_source.get((family, variant, model), {})),
         )
         for (family, variant, model), cases in sorted(scenarios.items())
@@ -120,10 +142,19 @@ def report(root, manifest_dir, db, snapshot):
         "totals": dict(totals),
         "registered": registered,
         "coverage": coverage,
+        "capture": dict(metrics["capture"]),
         "arm_recipe_examples": recipes,
         "released": released,
         "cases": [dict(zip(columns, key), **c) for key, c in sorted(counts.items())],
     }
+
+
+def publish_private_map(objects, result):
+    payload = (json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    day = result["observed_utc"][:10]
+    ref = f"collection/case-maps/{day}/{sha256(payload).hexdigest()}.json"
+    objects.put(ref, payload)
+    return ref
 
 
 def main():
@@ -133,6 +164,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--collection-root", type=Path, required=True)
     p.add_argument("--environment-file", type=Path, required=True)
+    p.add_argument("--publish-private-map", action="store_true")
     args = p.parse_args()
     env = _read_scoped_environment(args.environment_file)
     db = PostgrestTransport(
@@ -151,9 +183,13 @@ def main():
         staged.write_text(json.dumps(result, separators=(",", ":")) + "\n")
         staged.chmod(0o600)
         os.replace(staged, directory / (day + ".json"))
-    print(
-        json.dumps({k: v for k, v in result.items() if k not in ("cases", "coverage")})
-    )
+    summary = {k: v for k, v in result.items() if k not in ("cases", "coverage")}
+    if args.publish_private_map:
+        from lab_arena.service import S3ObjectStore
+
+        objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
+        summary["private_report_ref"] = publish_private_map(objects, result)
+    print(json.dumps(summary))
 
 
 if __name__ == "__main__":

@@ -78,6 +78,42 @@ def test_training_counts_use_arm_recipes_and_distinct_scenarios(monkeypatch):
             "presentation": "base",
             "model": FAR,
             "distinct_scenarios": 1,
+            "observed_v3_patterns": [145],
+            "outcomes": {"pass": 2, "excluded": 1},
             "arm_recipe_examples": {"A7": 2},
         }
     ]
+
+
+def test_report_counts_released_reasoning_and_registered_patterns(monkeypatch):
+    rows = [row("pass", FAR, 1, True), row("fail", FAR, 2, False)]
+    rows[1]["messages"][-1].pop("reasoning")
+    rows[1]["tokens"] = {"known_reasoning_tokens": 0, "unknown_reasoning_tokens_calls": 1}
+    rows[0]["tokens"] = {"known_reasoning_tokens": 23, "unknown_reasoning_tokens_calls": 0}
+    monkeypatch.setattr(report, "packs", lambda *_: ((r, None, "hash") for r in rows))
+    monkeypatch.setattr(report, "read_export_index", lambda *_: {"offers": {
+        rows[0]["batch_id"]: {rows[0]["scenario_id"]: {"members": ["pass", "fail"], "released": ["pass", "fail"]}}
+    }})
+    result = report.report(None, None, None, "hash")
+    assert result["capture"]["assistant_messages"] == 2
+    assert result["capture"]["messages_with_readable_reasoning"] == 1
+    assert result["capture"]["known_reasoning_tokens"] == 23
+    assert result["capture"]["unknown_reasoning_usage_calls"] == 1
+    assert result["coverage"][0]["observed_v3_patterns"] == [145]
+    assert result["coverage"][0]["outcomes"] == {"pass": 1, "fail": 1}
+
+
+def test_private_mirror_contains_only_the_aggregate_report():
+    import hashlib
+    import json
+
+    class Objects:
+        def put(self, key, payload):
+            self.key = key
+            self.payload = payload
+
+    result = {"observed_utc": "2026-11-29T20:00:00+00:00", "totals": {"pass": 1}}
+    obj = Objects()
+    ref = report.publish_private_map(obj, result)
+    assert json.loads(obj.payload) == result
+    assert ref == obj.key == "collection/case-maps/2026-11-29/" + hashlib.sha256(obj.payload).hexdigest() + ".json"

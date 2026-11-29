@@ -33,7 +33,7 @@ _ERROR_GUIDANCE = {
     "collection_pool_options_invalid": "Use --spend-limit-usd for a lifetime limit across sandbox experiments. This enrollment has no offer or daily slot limit.",
     "collection_standing_consent_required": "Register with --spend-limit-usd to authorize the live sales sandbox.",
     "collection_pool_inactive": "The live sales sandbox is not accepting standing keys.",
-    "registration_conflict": "If this key is already enrolled in the pilot, check collection-statement --mode pilot and revoke it before enrolling for paid work.",
+    "registration_conflict": "A funding key can have one active grant. Check collection-statement for the live or pilot registration and revoke that grant before enrolling the same key again.",
     "collection_prices_unavailable": "Paid enrollment needs a published fixed price. Check collection-terms.",
     "collection_comparison_prices_unavailable": "The gateway has no usable fixed-price offer. Check collection-terms.",
     "collection_offer_changed": "The paid offer changed. Read collection-terms before signing.",

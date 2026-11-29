@@ -76,8 +76,8 @@ def funded_source(
     family = job["scenario_id"].split("-s")[0]
     labels = {}
     program = manifest["experiment"].get("program")
-    from lab_arena.collection_programs import sandbox
-    kind = sandbox(family)["grader"] if program else {"P7":"posting","P8":"qualification","P9":"outreach","P10":"outreach"}.get(family)
+    from lab_arena.collection_programs import program_entry
+    kind = program_entry(program)["grader"] if program else {"P7":"posting","P8":"qualification","P9":"outreach","P10":"outreach"}.get(family)
     if kind == "qualification":
         from lab_arena.collection_sales_evidence import _history
 

@@ -66,8 +66,8 @@ def source_revisions(raw=None):
     )
 
     if raw and "program" in raw:
-        from lab_arena.collection_programs import sandbox
-        agent, builder = CORRECTION_CHAMPION_REV, sandbox(raw["program"]["sandbox"])["builder"]
+        from lab_arena.collection_programs import program_entry
+        agent, builder = CORRECTION_CHAMPION_REV, program_entry(raw["program"])["builder"]
     else:
         agent, builder = experiment_revisions(c["scenario_id"] for c in (raw or {}).get("cases", []))
     if raw and raw.get("payment_rule") == POOL_PAYMENT_RULE and any(a["max_tokens"] > 8192 for a in raw["arms"]):
@@ -345,7 +345,15 @@ def load_experiment(raw, prompt):
             "prompt": judge.digest(prompt),
         }
     )
-    batch = ("pool-" if pool else "xp-") + identity
+    from lab_arena.collection_programs import revision_scoped_program
+    # Bind later registrations to a distinct DB-verifiable hash namespace. Old pack
+    # IDs and their original settings hashes remain replayable byte for byte.
+    batch_digest = identity
+    if pool and revision_scoped_program(raw.get("program")):
+        from hashlib import sha256
+        binding = raw["program"]["registry_sha256"] + "|sha256:" + identity
+        batch_digest = sha256(binding.encode("ascii")).hexdigest()
+    batch = ("pool-" if pool else "xp-") + batch_digest
     policy = judge.BatchPolicy(
         batch,
         identity,
@@ -454,9 +462,9 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
         raise ValueError("experiment loaded the wrong pinned sources")
     split = read(spec.raw["split_sha256"])
     if "program" in spec.raw:
-        from lab_arena.collection_programs import sandbox, verify_selection
+        from lab_arena.collection_programs import program_entry, verify_selection
         doc = spec.raw["program"]
-        entry = sandbox(doc["sandbox"])
+        entry = program_entry(doc)
         if database is not None:
             from lab_arena.collection_programs import require_registered
             require_registered(database,doc)

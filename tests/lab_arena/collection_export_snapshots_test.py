@@ -637,3 +637,38 @@ def test_second_build_review_checks_individual_outcomes_from_the_original_zip(tm
     assert snapshots._review_citation_pack(tmp_path, case, other_hold)["diagnostic_runs"] == other_hold["diagnostic_runs"]
     with pytest.raises(ValueError, match="archive hash"):
         snapshots._review_citation_pack(tmp_path, case, {**group, "archive_sha256":"0"*64})
+
+
+def test_independent_pool_rosters_can_arrive_while_an_earlier_read_waits(lab, monkeypatch):
+    from threading import Event
+
+    first, second = ("pool-" + letter * 64 for letter in "cd")
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _: SimpleNamespace(batch_id=raw["id"]))
+    for batch in (first, second):
+        private(lab.root / "paid/offers" / (batch + ".json"), {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE})
+        lab.jobs[batch] = []
+        lab.add(batch, batch + "-job", status="running")
+    original = lab.tick()
+    expected = lab.index()
+    second_read = Event()
+
+    def delayed(name, args):
+        if name == "collection_batch_jobs_v1":
+            if args["p_batch"] == first:
+                assert second_read.wait(2), "a slow historical roster blocked the next paid offer"
+            elif args["p_batch"] == second:
+                second_read.set()
+        return lab.rpc(name, args)
+
+    result = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=delayed), None, original)
+    assert result["snapshot"] == original["snapshot"] and lab.index() == expected
+    assert result["pending"] == 2
+
+    def unavailable(name, args):
+        if name == "collection_training_consents_v1" and args["p_batch"] == second:
+            raise RuntimeError("consent read interrupted")
+        return lab.rpc(name, args)
+
+    with pytest.raises(RuntimeError, match="consent read interrupted"):
+        snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=unavailable), None, result)
+    assert lab.index() == expected

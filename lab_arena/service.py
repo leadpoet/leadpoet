@@ -2822,6 +2822,11 @@ class ArenaService:
         except collection_intake.IntakeError as exc:
             raise ServiceError(exc.code, exc.status) from None
 
+    def consume_standing_vault(self, document, caller):
+        from lab_arena.collection_vault import consume
+
+        return consume(self._store._transport, document, caller)
+
     def handle_collection_request(self, operation: str, request: Any) -> Dict[str, Any]:
         from lab_arena import collection_intake as collection
         mode = self.collection_mode()

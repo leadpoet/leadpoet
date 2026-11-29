@@ -63,7 +63,18 @@ def reconcile(db, vault, http, job, request):
     if not subject["credential"]:
         return {"status": "unresolved", "reason": "funding_revoked"}
     generation = subject["generation"]
-    secret = vault.runtime_key(subject["credential"], "openrouter")
+    stored = subject["credential"].get("ciphertext_b64") or ""
+    if stored.startswith("lov1."):
+        from lab_arena import collection_vault
+
+        receipt = db.rpc("collection_vault_billing_receipt_v1", original)
+        if not receipt:
+            return {"status": "unresolved", "reason": "no_attested_original_generation"}
+        scoped = collection_vault.StandingRequest(collection_vault.client(), original["p_job"], None, request)
+        scoped.receipt = receipt
+        secret, http = stored, collection_vault.VaultTransport(scoped)
+    else:
+        secret = vault.runtime_key(subject["credential"], "openrouter")
     cost, evidence = exact_generation(http, secret, generation)
     if cost is None:
         return evidence

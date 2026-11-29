@@ -235,3 +235,29 @@ def test_paid_registration_requires_unattended_offer_pin(monkeypatch):
     assert collection_cli.run(args, lambda _: pytest.fail('wallet opened'), session=session) == 2
     args.accept_offer = 'dv-' + '0'*64
     assert collection_cli.run(args, lambda _: pytest.fail('wallet opened'), session=session) == 2
+
+
+def test_standing_vault_cli_never_posts_raw_keys(monkeypatch):
+    import json
+    from lead_order_vault import envelope, trust
+    from tests.lead_order_vault.vault_test import ENCRYPTION, OPENROUTER_KEY, MANAGEMENT_KEY, _identity
+    key = Keypair.create_from_uri("//VaultCliTest")
+    terms = intake.terms("live",intake.POOL_SCOPE,reward_rate_bps=13000)
+    args = miner_cli.build_parser().parse_args(["collection-register","--mode","live","--spend-limit-usd","0.30",
+        "--accept-terms",terms["terms_sha256"],"--attested-vault"])
+    monkeypatch.setenv("OPENROUTER_API_KEY",OPENROUTER_KEY)
+    monkeypatch.setenv("OPENROUTER_MANAGEMENT_KEY",MANAGEMENT_KEY)
+    sent=[]
+    session=SimpleNamespace(get=lambda *a,**kw: SimpleNamespace(status_code=200,json=lambda:terms),
+        post=lambda *a,**kw: sent.append(kw["json"]) or SimpleNamespace(status_code=200,json=lambda:{"registration_id":str(uuid.uuid4())}))
+    # Empty repository pins must fail before opening the wallet or posting anything.
+    assert collection_cli.run(args,lambda _:pytest.fail("unverified wallet opened"),session=session)==2
+    assert not sent
+    monkeypatch.setattr(trust,"load_deployment",lambda:{})
+    monkeypatch.setattr(trust,"connect",lambda _:(_identity(),None))
+    monkeypatch.setattr(trust,"on_chain",lambda *a:"fixture-owner")
+    assert collection_cli.run(args,lambda _:key,session=session)==0
+    assert len(sent)==1 and OPENROUTER_KEY not in json.dumps(sent) and MANAGEMENT_KEY not in json.dumps(sent)
+    raw,header=envelope.open_envelope(sent[0]["credentials"]["envelope"],ENCRYPTION)
+    assert raw==OPENROUTER_KEY and header.miner_hotkey==key.ss58_address
+    assert header.purpose==envelope.standing_purpose("paid",contracts.document_hash(sent[0]["authorization"]))

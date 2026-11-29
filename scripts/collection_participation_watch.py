@@ -352,6 +352,10 @@ def main():
     db = None
     try:
         env = _read_scoped_environment(args.environment_file)
+        # Signed student sources use the same configured public trust anchor as the paid worker.
+        trainer_pin = "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
+        if trainer_pin in env:
+            os.environ[trainer_pin] = env[trainer_pin]
         db = PostgrestTransport(env["LAB_ARENA_SUPABASE_URL"], service_key=env["LAB_ARENA_SERVICE_KEY"], timeout_seconds=15)
         data["collection"] = db.rpc("collection_participation_v1", {})
     except Exception as exc:

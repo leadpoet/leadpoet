@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -45,6 +46,7 @@ RECEIPT_SCHEMA = "leadpoet.lead_order_vault.receipt.v1"
 TLS_SCHEMA = "leadpoet.lead_order_vault.tls.v1"
 CALLER_HEADER = "x-lead-order-vault-token"
 CHECK_TIMEOUT_SECONDS = 15.0
+STANDING_CONSUME_TIMEOUT_SECONDS = 30.0
 # A runtime key makes calls. An OpenRouter management key is used once, at
 # registration, to prove the miner owns the runtime key; it never makes calls.
 PURPOSES = ("runtime", "management")
@@ -76,16 +78,21 @@ def fingerprint(provider: str, secret: str) -> str:
 
 def standing_purpose(kind: str, consent_sha256: str) -> str:
     """Bind an OpenRouter ownership-check envelope to one existing signed registration."""
-    if (kind not in PURPOSES or not isinstance(consent_sha256, str)
+    if (kind not in (*PURPOSES, "paid") or not isinstance(consent_sha256, str)
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", consent_sha256)):
         raise EnvelopeError("purpose_invalid")
     return "standing-" + kind + ":" + consent_sha256[7:]
 
 
+def reservation_mac(token: bytes, claim: Mapping) -> str:
+    # An intercepted callback signature cannot authenticate to the marketplace vault.
+    return hmac.new(token, b"leadpoet.standing.reserve.v1\0"+canonical(claim), hashlib.sha256).hexdigest()
+
+
 def _check_header(header: Header) -> None:
     if header.provider not in PROVIDERS:
         raise EnvelopeError("provider_invalid")
-    standing = isinstance(header.purpose, str) and re.fullmatch(r"standing-(?:runtime|management):[0-9a-f]{64}", header.purpose)
+    standing = isinstance(header.purpose, str) and re.fullmatch(r"standing-(?:runtime|management|paid):[0-9a-f]{64}", header.purpose)
     if (header.purpose not in PURPOSES and not standing) or (
             (header.purpose == "management" or standing) and header.provider != "openrouter"):
         raise EnvelopeError("purpose_invalid")

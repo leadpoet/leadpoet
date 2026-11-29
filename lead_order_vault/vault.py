@@ -57,6 +57,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import quote, unquote_to_bytes, urlsplit
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
@@ -268,9 +269,11 @@ class Vault:
     def check(self, request: Mapping) -> Mapping:
         """Validate a newly sealed key with its provider, as registration did."""
 
-        if not isinstance(request, Mapping) or not set(request) <= {"provider", "envelope", "management_envelope", "standing_consent"}:
+        if not isinstance(request, Mapping) or not set(request) <= {"provider", "envelope", "management_envelope", "standing_consent", "standing_paid"}:
             raise VaultError("request_invalid")
         provider = request.get("provider")
+        if "standing_paid" in request and (request["standing_paid"] is not True or "standing_consent" not in request):
+            raise VaultError("request_invalid")
         runtime_purpose, management_purpose = "runtime", "management"
         consent = request.get("standing_consent")
         if "standing_consent" in request:
@@ -280,7 +283,7 @@ class Vault:
                     or consent["body"].get("task_scope") != "sales_sandbox"):
                 raise VaultError("request_invalid")
             consent_sha256 = "sha256:" + hashlib.sha256(env.canonical(consent)).hexdigest()
-            runtime_purpose = env.standing_purpose("runtime", consent_sha256)
+            runtime_purpose = env.standing_purpose("paid" if request.get("standing_paid") else "runtime", consent_sha256)
             management_purpose = env.standing_purpose("management", consent_sha256)
         runtime, header = self._open(request.get("envelope"), provider, runtime_purpose)
         if consent is not None and header.miner_hotkey != consent.get("hotkey"):
@@ -297,6 +300,9 @@ class Vault:
                     if "sha256:" + hashlib.sha256(env.canonical(keys)).hexdigest() != consent["body"].get("credentials_sha256"):
                         raise VaultError("standing_credentials_mismatch")
                 self._check_openrouter(runtime, management)
+                if request.get("standing_paid"):
+                    result["standing_fingerprint"] = "sha256:" + hashlib.sha256(runtime.encode()).hexdigest()
+                    result["standing_protocol"] = "native-reservation-v1"
             else:
                 if request.get("management_envelope") is not None:
                     raise VaultError("request_invalid")
@@ -326,7 +332,69 @@ class Vault:
             return dict(result, status="invalid", reason=invalid.code)
         return dict(result, status="valid")
 
-    def call(self, request: Mapping) -> Mapping:
+    def standing_call(self, document: Mapping) -> Mapping:
+        if not isinstance(document, dict) or set(document) != {"request", "standing"} or not isinstance(document["standing"],dict):
+            raise VaultError("request_invalid")
+        return self.call(document["request"], standing=document["standing"])
+
+    def _authorize_standing(self, scope, method, parts, body, sealed, header):
+        if parts.hostname != "openrouter.ai" or not isinstance(scope,dict):
+            raise VaultError("standing_request_invalid")
+        fields = {"job", "lease", "request"}
+        if method == "GET":
+            if parts.path != "/api/v1/generation" or set(scope) != fields | {"original_receipt"}:
+                raise VaultError("standing_readback_invalid")
+            try:
+                proof = scope["original_receipt"]
+                receipt = proof["document"]
+                self._receipts_key.public_key().verify(bytes.fromhex(proof["signature"]), canonical(receipt),
+                                                       ec.ECDSA(hashes.SHA256()))
+                generation = receipt["generation_id"]
+                if (not isinstance(generation,str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}",generation)
+                        or parts.query != "id=" + quote(generation,safe="")
+                        or receipt["method"]!="POST" or receipt["standing_job"]!=scope["job"]
+                        or receipt["standing_request"]!=scope["request"]
+                        or receipt["standing_envelope"]!=hashlib.sha256(sealed.encode()).hexdigest()):
+                    raise ValueError
+            except (InvalidSignature,ValueError,KeyError,TypeError):
+                raise VaultError("standing_readback_invalid") from None
+            return
+        if (method != "POST" or parts.path != "/api/v1/chat/completions" or parts.query or set(scope)!=fields
+                or not all(isinstance(scope[k],str) and 0<len(scope[k])<=160 for k in fields)):
+            raise VaultError("standing_request_invalid")
+        try:
+            parsed=json.loads(body)
+            digest=hashlib.sha256(body).hexdigest()
+            policy = parsed["provider"]
+            tools = parsed.get("tools",[])
+            if (not isinstance(parsed,dict) or set(parsed) - {"model","messages","tools","max_tokens","reasoning",
+                       "provider","usage","tool_choice","parallel_tool_calls","response_format"}
+                    or not isinstance(policy,dict) or set(policy) - {"only","zdr","allow_fallbacks","data_collection",
+                       "enforce_distillable_text","max_price","require_parameters"} or policy.get("zdr") is not True
+                    or policy.get("allow_fallbacks") is not False or policy.get("enforce_distillable_text") is not True
+                    or policy.get("data_collection") != "deny" or not isinstance(policy["only"],list)
+                    or len(policy["only"]) != 1 or not isinstance(policy["only"][0],str)
+                    or not isinstance(tools,list) or any(not isinstance(t,dict) or set(t)!={"type","function"}
+                       or t.get("type")!="function" for t in tools) or not isinstance(parsed.get("messages"),list)
+                    or not parsed["messages"] or any(not isinstance(m,dict) or not isinstance(m.get("content"),str)
+                       or m.get("role") not in ("system","user","assistant","tool") for m in parsed["messages"])):
+                raise ValueError
+            choice = parsed.get("tool_choice","auto")
+            if choice not in ("auto","none","required") and not (isinstance(choice,dict) and set(choice)=={"type","function"}
+                    and choice.get("type")=="function"):
+                raise ValueError
+            claim=dict(scope,boot=self.boot_id,hotkey=header.miner_hotkey,model=parsed["model"],route=policy["only"][0],
+                       limits=policy["max_price"],tokens=parsed["max_tokens"],wire_bytes=len(body),
+                       request_hash=digest,envelope_hash=hashlib.sha256(sealed.encode()).hexdigest())
+            # Fixed HTTPS authority in the measured image. The caller cannot replace its decision.
+            decision=self._upstream("POST","gateway.subnet71.com","/arena/v1/collection/vault/consume",
+                {"x-sn71-standing-reservation":env.reservation_mac(self._caller_token,claim), "content-type":"application/json"},canonical(claim),env.STANDING_CONSUME_TIMEOUT_SECONDS,4096)
+            if decision.status!=200 or json.loads(decision.body)!={"authorized":True,"request_hash":digest,"boot":self.boot_id}:
+                raise ValueError
+        except (UpstreamError,ValueError,TypeError,KeyError,UnicodeError,RecursionError):
+            raise VaultError("standing_reservation_unavailable",403) from None
+
+    def call(self, request: Mapping, *, standing=None) -> Mapping:
         """Forward one provider request with the miner's key in place of its envelope."""
 
         method, parts, headers, body, timeout, max_bytes = _parse_call(request)
@@ -335,9 +403,19 @@ class Vault:
         if not sealed.startswith("Bearer " + env.PREFIX):
             raise VaultError("credential_missing")
         try:
-            secret, header = self._open(sealed[len("Bearer "):], provider, "runtime")
+            envelope = sealed[len("Bearer "):]
+            if standing is None:
+                secret, header = self._open(envelope, provider, "runtime")
+            else:
+                header, _ = env.read_header(envelope)
+                if provider != "openrouter" or not header.purpose.startswith("standing-paid:") or header.provider != provider:
+                    raise VaultError("standing_scope_mismatch")
+                self._authorize_standing(standing,method,parts,body,envelope,header)
+                secret, header = self._open(envelope, provider, header.purpose)
+        except env.EnvelopeError as error:
+            raise VaultError("standing_scope_mismatch") from None
         except VaultError as error:
-            if error.code in ("request_invalid", "provider_mismatch"):
+            if standing is not None or error.code in ("request_invalid", "provider_mismatch"):
                 raise
             # The key cannot be used. Answer like the provider would, so the
             # broker retires this key and moves on; nothing was sent or billed.
@@ -345,6 +423,8 @@ class Vault:
         key_fingerprint = env.fingerprint(provider, secret)
         target = parts.path + ("?" + parts.query if parts.query else "")
         # The receipt hashes the target before the key is placed in it.
+        if standing is not None and method == "POST":
+            headers["x-openrouter-metadata"]="enabled"
         outbound, keyed_target = TOOLS[provider].place(secret, headers, target)
         key_sequence, at = self._count(key_fingerprint)
         # Per key only: a global count would show each miner everyone's volume.
@@ -357,6 +437,9 @@ class Vault:
                    # headers as sent, with authorization left out.
                    "headers_sha256": hashlib.sha256(canonical(headers)).hexdigest(),
                    "request_sha256": hashlib.sha256(body).hexdigest()}
+        if standing is not None:
+            receipt.update(standing_job=standing["job"], standing_request=standing["request"],
+                           standing_envelope=hashlib.sha256(envelope.encode()).hexdigest())
         try:
             response = self._upstream(method, parts.hostname, keyed_target, outbound, body, timeout, max_bytes)
             # The vault requests identity encoding. Opaque coded bytes cannot
@@ -379,6 +462,16 @@ class Vault:
                    if name in REQUEST_ID_HEADERS
                    and not echoes(secret, value.encode("utf-8", errors="surrogatepass"))]
             return _refusal(502, "vault_response_withheld", self._signed(receipt), ids)
+        if standing is not None and method == "POST":
+            try:
+                parsed = json.loads(response.body)
+            except (ValueError,UnicodeError,RecursionError):
+                parsed = None
+            ids = [v for k,v in response_headers if k == "x-generation-id"]
+            if isinstance(parsed,dict) and isinstance(parsed.get("id"),str):
+                ids.append(parsed["id"])
+            if ids and all(v==ids[0] for v in ids) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}",ids[0]):
+                receipt["generation_id"]=ids[0]
         receipt.update(outcome="response", response_status=response.status,
                        response_sha256=hashlib.sha256(response.body).hexdigest())
         return {"status": response.status, "headers": response_headers,
@@ -589,7 +682,7 @@ def make_handler(vault: Vault):
             self._handle(route if route else _not_found)
 
         def do_POST(self) -> None:
-            routes = {"/v1/call": vault.call, "/v1/check": vault.check}
+            routes = {"/v1/call": vault.call, "/v1/check": vault.check, "/v1/standing/call": vault.standing_call}
             route = routes.get(urlsplit(self.path).path)
 
             def action() -> Mapping:

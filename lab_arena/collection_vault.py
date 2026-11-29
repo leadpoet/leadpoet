@@ -1,0 +1,192 @@
+"""Authorized OpenRouter funding on the existing standing collection ledger."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from functools import lru_cache
+import hmac
+import os
+import time
+
+from lab_arena import broker, contracts, store
+from lab_arena.collection_intake import GENERATOR_ROUTES, MAX_MICROUSD
+from lab_arena.collection_prices import endpoint_prices
+from lab_arena.lead_orders.vault_client import (
+    VaultClient,
+    VaultTransport,
+    VaultUnavailable,
+)
+from lead_order_vault import envelope, trust
+
+
+def enabled():
+    return os.environ.get("LAB_ARENA_STANDING_VAULT") == "1"
+
+
+@lru_cache(maxsize=1)
+def client():
+    if not enabled() or not os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN"):
+        raise ValueError("standing_vault_unavailable")
+    return VaultClient(
+        trust.load_deployment(), os.environ["LEAD_ORDER_VAULT_CALLER_TOKEN"]
+    )
+
+
+@lru_cache(maxsize=48)
+def route_prices(model, route, minute):
+    # Only a bounded roster of approved models may reach this public catalog lookup.
+    from lab_arena.collection_broker import VERSIONS
+
+    routes = dict.fromkeys(VERSIONS, "")
+    routes[model] = route
+    return endpoint_prices(routes, models=[model])["models"][model]
+
+
+def consume(database, document, caller):
+    token = os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")
+    if (
+        not enabled()
+        or len(token) < 32
+        or not isinstance(caller, str)
+        or not hmac.compare_digest(
+            envelope.reservation_mac(token.encode(), document), caller
+        )
+    ):
+        raise ValueError("standing_vault_unauthorized")
+    if set(document) != {
+        "job",
+        "lease",
+        "request",
+        "boot",
+        "envelope_hash",
+        "hotkey",
+        "request_hash",
+        "model",
+        "route",
+        "limits",
+        "tokens",
+        "wire_bytes",
+    }:
+        raise ValueError("standing_vault_invalid")
+    model, route = document["model"], document["route"]
+    if (
+        model not in GENERATOR_ROUTES
+        or not isinstance(route, str)
+        or type(document["tokens"]) is not int
+        or not 1 <= document["tokens"] <= 16384
+        or type(document["wire_bytes"]) is not int
+        or not 0 < document["wire_bytes"] <= 1048576
+    ):
+        raise ValueError("standing_vault_invalid_policy")
+    # The claim binds the exact route; restrict the catalog lookup to the approved production routes too.
+    if route != GENERATOR_ROUTES[model].tag:
+        from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
+
+        if model != REFERENCE_MODEL or route != REFERENCE_ROUTE:
+            raise ValueError("standing_vault_invalid_route")
+    price = route_prices(model, route, int(time.time() // 60)).copy()
+    limits = document["limits"]
+    if not isinstance(limits, dict) or set(limits) != {
+        "prompt",
+        "completion",
+        "request",
+    }:
+        raise ValueError("standing_vault_missing_price")
+    for k in limits:
+        if (
+            type(limits[k]) not in (int, float)
+            or not Decimal(str(limits[k])).is_finite()
+            or limits[k] < 0
+        ):
+            raise ValueError("standing_vault_invalid_price")
+        # The upstream price ceilings in the frozen request also bound price increases.
+        wire = Decimal(str(limits[k])) / (1 if k == "request" else 1_000_000)
+        price[k] = str(wire)
+    inputs = (
+        broker.REQUEST_TOKEN_OVERHEAD
+        + broker.TOKENS_PER_CHAR_BOUND * document["wire_bytes"]
+    )
+    minimum = max(
+        1,
+        broker._microusd_ceiling(
+            broker.openrouter_text_cost_usd(price, inputs, document["tokens"])
+        ),
+    )
+    if minimum > MAX_MICROUSD:
+        raise ValueError("standing_vault_charge_exceeds_maximum")
+    result = database.rpc(
+        "collection_consume_vault_call_v1",
+        {
+            "p_job": document["job"],
+            "p_lease": document["lease"],
+            "p_request": document["request"],
+            "p_hash": document["request_hash"],
+            "p_envelope_hash": document["envelope_hash"],
+            "p_hotkey": document["hotkey"],
+            "p_model": model,
+            "p_route": route,
+            "p_minimum": minimum,
+            "p_boot": document["boot"],
+        },
+    )
+    if not result or result.get("authorized") is not True:
+        raise ValueError("standing_vault_reservation_unavailable")
+    return result
+
+
+store.FUNCTION_SIGNATURES.update(
+    {
+        "collection_vault_protocol_v1": (),
+        "collection_consume_vault_call_v1": tuple(
+            (f"p_{name}", kind)
+            for name, kind in (
+                ("job", "uuid"),
+                ("lease", "text"),
+                ("request", "text"),
+                ("hash", "text"),
+                ("envelope_hash", "text"),
+                ("hotkey", "text"),
+                ("model", "text"),
+                ("route", "text"),
+                ("minimum", "bigint"),
+                ("boot", "uuid"),
+            )
+        ),
+        "collection_record_vault_call_v1": tuple(
+            (f"p_{name}", kind)
+            for name, kind in (
+                ("job", "uuid"),
+                ("lease", "text"),
+                ("request", "text"),
+                ("hash", "text"),
+                ("provider_id", "text"),
+                ("cost", "bigint"),
+                ("status", "integer"),
+                ("receipt", "jsonb"),
+            )
+        ),
+    }
+)
+
+
+class StandingRequest:
+    """A single paid request and its optional, receipt-bound free generation lookup."""
+
+    def __init__(self, vault, job, lease_hash, request):
+        self.vault = vault
+        self.scope = {"job": job, "lease": lease_hash, "request": request}
+        self.receipt = None
+
+    def call(self, document, timeout):
+        if document["method"] == "GET":
+            if self.receipt is None:
+                raise VaultUnavailable(
+                    "standing_readback_has_no_receipt", forwarded=False
+                )
+            scope = dict(self.scope, original_receipt=self.receipt)
+        else:
+            scope = self.scope
+        result = self.vault.standing_call(document, scope, timeout)
+        if document["method"] == "POST":
+            self.receipt = result["receipt"]
+        return result

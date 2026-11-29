@@ -749,6 +749,11 @@ def max_openrouter_cost_microusd(price_table: Mapping[str, Any], model: str, par
     )
 
 
+def openrouter_text_cost_usd(pricing, input_tokens: int, output_tokens: int) -> Decimal:
+    return (Decimal(pricing["prompt"]) * input_tokens + Decimal(pricing["completion"]) * output_tokens
+            + Decimal(pricing["internal_reasoning"]) * output_tokens + Decimal(pricing["request"]))
+
+
 def _max_openrouter_cost_for_pricing(
     pricing: Mapping[str, Any],
     parameters: Mapping[str, Any],
@@ -777,10 +782,7 @@ def _max_openrouter_cost_for_pricing(
     else:
         intrinsic_search_price = Decimal("0")
     usd = (
-        Decimal(pricing["prompt"]) * input_tokens
-        + Decimal(pricing["completion"]) * output_tokens
-        + Decimal(pricing["internal_reasoning"]) * output_tokens
-        + Decimal(pricing["request"])
+        openrouter_text_cost_usd(pricing,input_tokens,output_tokens)
         + web_search_price * web_search_calls
         + intrinsic_search_price
     )

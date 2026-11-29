@@ -8,6 +8,12 @@ ORIGINAL_DESKS = {
     "P9": ("sha256:dbd16488760b192b79e2762b9fa1f967c8b37a8a6d58d5928e0d40fb425a53d0", 145),
     "P10": ("sha256:9d68e74d091899fc613453b7a941050421cc7994f34979e55442c8662c338936", 8),
 }
+# The next builder fixed the charter, but still omitted the grader's exact event-ID rule.
+CITATION_DESKS = {
+    "P9": "sha256:bc01e547f16ce7869fda052cebcd44757f21179dd401a5ee28580c16921c0aa2",
+    "P10": "sha256:fa96858329a26c2cddd8d9c0371180651132b8953091a77b0a9091e6357a01c7",
+}
+CITATION_RULE = "unstated_exact_citation_rule"
 DESK_CONFLICT = "retired_desk_policy_state_conflict"
 DESK_UNVERIFIED = "retired_desk_policy_state_unverified"
 
@@ -32,8 +38,20 @@ def training_exclusion(program, scenario_id):
     return None
 
 
+def citation_desk(program):
+    return bool(program and program.get("sandbox") in CITATION_DESKS
+                and program.get("registry_sha256") == CITATION_DESKS[program["sandbox"]])
+
+
 def row_training_exclusion(row):
     """Recheck both original program identity and any authenticated source hold on new rows."""
-    return row.get("training_exclusion") or training_exclusion(
-        (row.get("experiment") or {}).get("program"), row["scenario_id"]
-    )
+    experiment = row.get("experiment") or {}
+    program = experiment.get("program")
+    reason = row.get("training_exclusion") or training_exclusion(program, row["scenario_id"])
+    if not reason and citation_desk(program) and (
+        row.get("verified_complete") is not True or row.get("verified_task_pass") is not True
+        or experiment.get("role") == "continuation"
+    ):
+        # Even a passing continuation was selected using the ambiguous source failure.
+        return CITATION_RULE
+    return reason

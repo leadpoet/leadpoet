@@ -17,7 +17,7 @@ from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
 from lab_arena.collection_journal import ExportReads, ordered_reads
 from lab_arena.collection_programs import UnknownSandboxRevision
-from lab_arena.collection_training_eligibility import row_training_exclusion, training_exclusion
+from lab_arena.collection_training_eligibility import CITATION_RULE, citation_desk, row_training_exclusion, training_exclusion
 from lab_arena.collection_experiment import load_experiment
 from lab_arena.collection_experiment_export import write_dataset
 from lab_arena.collection_workflow import store_artifact
@@ -128,6 +128,8 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
                     held[rid] = row["capture_hold"]
                 elif reason := row_training_exclusion(row):
                     diagnostic[rid] = reason
+        if citation_desk(raw.get("program")):
+            result["label_review"] = CITATION_RULE
         if diagnostic:
             result["diagnostic_runs"] = diagnostic
         with target.open("rb") as stream:
@@ -153,6 +155,29 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
             preference_pairs=meta["preference_pairs"],
         )
     return result
+
+
+def _review_citation_pack(directory, case, group):
+    """Apply the row-level finding to an unchanged archive without a second provider or DB replay."""
+    if not group.get("file") or group.get("label_review") == CITATION_RULE:
+        return group
+    file = directory / group["file"]
+    with file.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != group["archive_sha256"]:
+            raise ValueError("immutable archive hash mismatch in citation review")
+        stream.seek(0)
+        diagnostic = {}
+        with ZipFile(stream) as archive:
+            for rid in group.get("released", ()):
+                row = json.loads(archive.read(f"trajectories/{rid}.jsonl"))
+                if row["run_id"] != rid or row["scenario_id"] != case:
+                    raise ValueError("archived citation review run differs from the registered case")
+                if reason := row_training_exclusion(row):
+                    diagnostic[rid] = reason
+    updated = dict(group, label_review=CITATION_RULE)
+    if diagnostic:
+        updated["diagnostic_runs"] = diagnostic
+    return updated
 
 
 def _save(directory, data):
@@ -373,6 +398,8 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 reason = training_exclusion(manifest_program, case)
                 if reason:
                     groups[case] = dict(group, training_exclusion=reason)
+                elif citation_desk(manifest_program):
+                    groups[case] = _review_citation_pack(directory / batch, case, group)
         manifest = {"schema": "collection.private-export-index.v1", "offers": offers}
         digest = _save(directory, manifest) if offers != old or old_digest is None else old_digest
         counts = Counter()

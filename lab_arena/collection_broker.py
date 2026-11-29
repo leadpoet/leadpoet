@@ -85,6 +85,10 @@ class CollectionCallError(RuntimeError):
     pass
 
 
+class CollectionRouteBackoff(CollectionCallError):
+    """A shared provider hold outlasted the existing call window before dispatch."""
+
+
 class ReservationExceedsBudget(CollectionCallError):
     """The ledger refused the maximum charge before any provider dispatch."""
 
@@ -302,6 +306,25 @@ class CollectionBroker:
         scoped.record_credit(self.database)
         return result
 
+    def _reserve_for_call(self, request_id, provider, amount, body_hash, timeout):
+        # A route hold precedes the INSERT. Only this explicit refusal proves
+        # that neither a reservation nor a provider request exists.
+        until = time.monotonic() + timeout
+        arguments = dict(p_provider=provider, p_amount=amount, p_hash=body_hash)
+        rpc = "collection_reserve_call_v1"
+        result = self._rpc(rpc, request_id, **arguments)
+        if result["status"] != "route_backoff" or provider != "openrouter":
+            return result, timeout
+        wait = result.get("retry_after_seconds")
+        if type(wait) is not int or not 0 < wait < until - time.monotonic():
+            return result, timeout
+        time.sleep(wait)
+        remaining = until - time.monotonic()
+        if remaining < 1:
+            return result, timeout
+        # The same RPC rechecks the original lease, revocation, route and caps.
+        return self._rpc(rpc, request_id, **arguments), remaining
+
     def _call(
         self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None
     ):
@@ -320,12 +343,8 @@ class CollectionBroker:
                 request_id,
             )
             transport = collection_vault.VaultTransport(scoped)
-        admitted = self._rpc(
-            "collection_reserve_call_v1",
-            request_id,
-            p_provider=provider,
-            p_amount=max(1, reserve),
-            p_hash=digest(content),
+        admitted, timeout = self._reserve_for_call(
+            request_id, provider, max(1, reserve), digest(content), timeout
         )
         if admitted["status"] != "reserved":
             if provider == "judge" and admitted["status"] in (
@@ -335,6 +354,8 @@ class CollectionBroker:
                 raise JudgeUnavailable(model, request_id, admitted["status"])
             if admitted["status"] == "budget_exhausted":
                 raise ReservationExceedsBudget(admitted["status"])
+            if admitted["status"] == "route_backoff":
+                raise CollectionRouteBackoff(admitted["status"])
             raise CollectionCallError(admitted["status"])
         try:
             response = transport.send(

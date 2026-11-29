@@ -136,21 +136,26 @@ _FORWARDED_RESPONSE_HEADERS = ("content-type",)
 _LOG = logging.getLogger(__name__)
 
 
-def deepline_cost_microusd(body: bytes) -> Optional[int]:
-    """A Deepline bill as the site reads it: ``billing.cost_usd``, else credits.
+def deepline_cost_microusd(body: bytes, *, response_status: Optional[int] = None) -> Optional[int]:
+    """Read a final Deepline bill for lead orders and funded collection calls.
 
-    Lead orders only (leadpoet-site server/deepline.ts deeplineBilledCostUsd).
-    Arena's own reader (``lab_arena.broker.deepline_cost_microusd``) is
-    unchanged and still reads credits only.
+    Use the vendor's USD charge when present, otherwise its billed credits.
     """
 
     document = lead_keys.json_document(body)
     billing = document.get("billing") if isinstance(document, Mapping) else None
-    cost = billing.get("cost_usd") if isinstance(billing, Mapping) else None
+    if not isinstance(billing, Mapping):
+        return None
+    if billing.get("pricing_status", "final") != "final" or billing.get("billing_mode") == "async_hold":
+        return None
+    cost = billing.get("cost_usd")
     if type(cost) in (int, float) and math.isfinite(cost) and cost >= 0:
         return int((Decimal(str(cost)) * Decimal(1_000_000)).to_integral_value(rounding=ROUND_CEILING))
     credits = provider_costs.deepline_cost(document)
-    return None if credits is None else credits.microusd
+    if credits is not None:
+        return credits.microusd
+    refusal = provider_costs.deepline_payment_refusal_cost(response_status, document)
+    return refusal.microusd if refusal is not None else None
 
 
 
@@ -461,22 +466,17 @@ class LeadOrderBroker:
 
     @staticmethod
     def _cost(provider: str, response: ProviderResponse) -> Optional[int]:
-        """Provider-reported cost in micro-USD, 0 for a refused call, else None."""
+        """Return the reported charge, or zero for a proved pre-dispatch refusal."""
 
-        status = int(response.status)
-        if provider == "openrouter":
-            document = lead_keys.json_document(response.body)
-            # Admission already checked the catalog. The provider reports the
-            # actual charge, including fallback models, in the response.
-            bill = provider_costs.openrouter_cost(document)
-            cost = bill.microusd if bill is not None else None
-        else:
-            cost = deepline_cost_microusd(bytes(response.body))
-        if cost is not None:
-            return int(cost)
-        # Providers do not bill a call they refused (4xx). A 2xx or 5xx with
-        # no billing record is unknown: never guess, settle it uncertain.
-        if 400 <= status < 500:
+        if provider == "deepline":
+            return deepline_cost_microusd(response.body, response_status=response.status)
+        document = lead_keys.json_document(response.body)
+        bill = provider_costs.openrouter_cost(document)
+        if bill is not None:
+            return bill.microusd
+        # A generation ID on an error still needs its own cost readback.
+        present, _ = arena_broker._openrouter_generation_identity(document, response.headers)
+        if isinstance(document, Mapping) and not present and arena_broker._openrouter_account_credit_response(response):
             return 0
         return None
 
@@ -497,8 +497,9 @@ class LeadOrderBroker:
             return error.deepline_job_id
         if response is None:
             return None
-        return arena_broker._deepline_response_header_request_id(
-            {str(k).lower(): v for k, v in response.headers.items()})
+        return arena_broker.deepline_response_receipt_id(
+            lead_keys.json_document(response.body), response.headers
+        )
 
     def resolve_uncertain(self, *, limit: int = RESOLVE_BATCH, clock: Callable[[], float] = time.monotonic) -> int:
         """Read back the exact cost of uncertain OpenRouter calls on finished
@@ -540,12 +541,14 @@ class LeadOrderBroker:
             )
             self._keep_receipt(str(row["call_id"]), "readback", capture.result)
             found = state == "found" and cost is not None
-            self._store.record_readback(call_id=str(row["call_id"]),
-                                        outcome="found" if found else ("terminal" if state == "terminal" else "retry"))
             if found:
                 result = self._store.resolve_call(call_id=str(row["call_id"]), cost_microusd=int(cost.microusd),
                                                   epoch=int(self._current_epoch()))
                 resolved += result.get("status") == "resolved"
+            # Spend the attempt only after its recovered price is durable. If a
+            # write fails on the last allowed lookup, the call remains eligible.
+            self._store.record_readback(call_id=str(row["call_id"]),
+                                        outcome="found" if found else ("terminal" if state == "terminal" else "retry"))
         return resolved
 
     def _keep_receipt(self, call_id: str, kind: str, result: Any) -> None:
@@ -658,7 +661,8 @@ class LeadOrderBroker:
             reason = lead_keys.failover_reason(provider, response)
             if reason is not None:
                 self._store.exhaust_key(order_id=order_id, key_id=key.key_id, reason=reason)
-                continue
+                if cost == 0:
+                    continue  # Trying another key cannot repeat a paid or uncertain call.
             headers = {k.lower(): v for k, v in response.headers.items()}
             return ProviderResponse(
                 status=int(response.status),

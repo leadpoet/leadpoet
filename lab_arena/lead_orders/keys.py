@@ -221,6 +221,8 @@ def failover_reason(provider: str, response: "arena_broker.ProviderResponse") ->
     status = int(response.status)
     if status == 402:
         document = json_document(response.body)
+        if not isinstance(document, Mapping):
+            return FAILOVER_PAYMENT_REQUIRED
         spent = (
             arena_broker._openrouter_account_credit_response(response)
             if provider == "openrouter"

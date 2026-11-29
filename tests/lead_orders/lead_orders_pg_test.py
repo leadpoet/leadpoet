@@ -1315,6 +1315,42 @@ def test_timeout_is_read_back_on_the_miner_key_and_repaid_next_epoch_never_charg
     revoke_all_keys(store)
 
 
+def test_billed_error_does_not_fail_over_and_a_final_readback_survives_store_outage(store, owner, monkeypatch):
+    service, registrar, buyer, epoch, _ = live(store, owner, epoch_value=9105)
+    miner = hotkey()
+    accept_terms(service, miner)
+    key = service.register_key(miner, KEY)
+    registrar.secrets = {key["key_id"]: "m" * 40}
+    service.place_order(buyer, {"leads": 10, **ORDER})
+    token, order_id = claim(service)
+    generation = "gen-late-billed-throttle"
+    response = ProviderResponse(429, {}, json.dumps({"id": generation, "error": {"code": 429}}).encode())
+    provider = FakeTransport([openrouter_ok("0.40"), response])
+    paid = broker_for(store, provider, registrar=registrar, epoch=epoch)
+    assert paid.call(token, dear_chat()).status == 200
+    assert paid.call(token, dear_chat()).status == 429
+    row = service.statement(miner, "0")["calls"][1]
+    assert row["status"] == "uncertain" and row["cost_microusd"] is None
+    assert row["provider_request_id"] == generation and len(provider.sent) == 2
+    service.finish(order_id, {"status": "delivered", "leads_delivered": 10, "delivery_url": "https://f.example/x"})
+    for _ in range(5):
+        store.record_readback(call_id=row["call_id"], outcome="retry")
+    backdate(owner, "lead_order_call_readbacks", "attempted_at", row["call_id"], 86400)
+    final = ProviderResponse(200, {}, json.dumps({"data": {"id": generation, "total_cost": 0.03}}).encode())
+    provider.responses.extend([final, final])
+    def unavailable(**kwargs):
+        raise RuntimeError("simulated storage failure before resolution")
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "resolve_call", unavailable)
+        with pytest.raises(RuntimeError, match="simulated storage"):
+            paid.resolve_uncertain()
+    assert paid.resolve_uncertain() == 1
+    assert [r["method"] for r in provider.sent] == ["POST", "POST", "GET", "GET"]
+    assert store.reward_late(epoch=9106, limit=10) == 1
+    assert store.reward_late(epoch=9106, limit=10) == 0
+    revoke_all_keys(store)
+
+
 def test_late_cost_on_a_failed_order_is_repaid_only_within_its_charge(store, owner):
     service, registrar, buyer, epoch, _ = live(store, owner, epoch_value=9200)
     miner = hotkey()

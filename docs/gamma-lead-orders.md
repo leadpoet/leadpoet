@@ -88,7 +88,10 @@ and receipt always use that stored version, never the current one.
 - A call whose cost the provider did not report (no cost field on a 2xx, a
   timeout, a transport error) is settled `uncertain`: its reservation keeps
   counting against the ceiling, and it is never charged to the buyer or
-  rewarded. A 4xx with no cost settles at 0.
+  rewarded until an exact cost can be recovered. A proven pre-dispatch credit
+  refusal settles at zero. A generation-bearing provider error stays uncertain
+  until its bill is known. The broker tries another key only when the failed
+  provider call has a confirmed zero cost.
 - An order the runner does not finish by its deadline (plus 300 s grace,
   longer than the broker's 240 s Deepline timeout) is finished as `failed`
   with reason `deadline_passed` at the next claim, and charged the minimum

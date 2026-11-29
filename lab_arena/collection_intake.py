@@ -375,6 +375,8 @@ def register_signatures():
 
 
 class CollectionIntake:
+    _credential_reader = "credential"
+
     def __init__(self, transport, credential_manager, mode):
         if mode not in ("pilot", "live"):
             raise IntakeError("collection_inactive", 404)
@@ -643,7 +645,7 @@ class CollectionIntake:
         if provider not in PROVIDERS:
             raise IntakeError("collection_provider_invalid")
         row = self._rpc(
-            "credential",
+            self._credential_reader,
             job=_uuid(job_id),
             token_hash=store.hash_lease_token(lease_token),
             provider=provider,

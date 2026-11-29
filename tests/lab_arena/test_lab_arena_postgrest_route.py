@@ -269,6 +269,8 @@ def stack(tmp_path_factory):
                     "781-sales-contact-citation-registrations.sql",
                     "782-standing-vault-dispatch.sql",
                     "783-standing-route-slot-successors.sql",
+                    "786-standing-throttled-route-admission.sql",
+                    "787-standing-worker-start.sql",
                 ):
                     cursor.execute((Path(__file__).resolve().parents[2] / "scripts" / migration).read_text())
             # Install additive current readers before PostgREST takes its
@@ -357,6 +359,9 @@ def test_service_role_authorization_reaches_whoami_and_functions_through_postgre
     identity = store.require_service_role()
     assert transport.rpc("collection_pool_active_v1", {}) is False
     assert transport.rpc("collection_pool_reward_rate_bps_v1", {}) == 13_000
+    assert transport.rpc("collection_working_credential_v1", {
+        "p_job": "00000000-0000-0000-0000-000000000000", "p_token_hash": "sha256:" + "0"*64, "p_provider": "openrouter",
+    }) is None
     assert transport.rpc("collection_observe_job_credit_v1", {
         "p_job": "00000000-0000-0000-0000-000000000000", "p_token_hash": "sha256:" + "0"*64, "p_proof": None,
     }) is False

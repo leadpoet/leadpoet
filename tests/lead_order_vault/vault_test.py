@@ -436,6 +436,65 @@ def _check_request(**changes):
     return request
 
 
+def test_standing_preflight_binds_miner_consent_and_allows_only_free_ownership_reads(monkeypatch):
+    from bittensor_wallet import Keypair
+    from lab_arena import collection_intake as intake, contracts
+    from lab_arena.lead_orders.vault_client import VaultClient, VaultTransport, VaultUnavailable
+    from scripts import check_standing_vault as preflight
+
+    miner = Keypair.create_from_uri("//StandingVaultTest")
+    keys = {"openrouter_api_key": OPENROUTER_KEY, "openrouter_management_key": MANAGEMENT_KEY}
+
+    def consent(payer, cap):
+        signed = contracts.build_signed_request(
+            scope=intake.SCOPE["register"], round_id=intake.scope_id("live"), hotkey=payer.ss58_address,
+            body={"credentials_sha256": contracts.document_hash(keys), "terms_sha256": intake.POOL_TERMS_BY_RATE[15000][1],
+                  "task_scope": intake.POOL_SCOPE, "spend_limit_microusd": cap, "priority": 1},
+            timestamp=1234, sign_message=lambda m: payer.sign(m).hex(),
+        )
+        return preflight.registration(signed)
+
+    intake.register_signatures()
+    signed = consent(miner, 300000)
+    tampered = dict(signed, body=dict(signed["body"], spend_limit_microusd=300001))
+    with pytest.raises(contracts.ArenaSignatureError):
+        preflight.registration(tampered)
+    assert preflight.registration(signed) == signed
+    with pytest.raises(ValueError, match="keys differ"):
+        preflight.seal_funding(signed, _identity(), lambda prompt: "wrong key")
+
+    upstream = _openrouter_provider()
+    first, tls = _tls_vault(upstream)
+    supplied = iter(keys.values())
+    sealed = preflight.seal_funding(signed, first.identity(), lambda prompt: next(supplied))
+    _base(monkeypatch)
+    for vault, context in ((first, tls), _tls_vault(upstream)):
+        with _serving(make_handler(vault), context) as (_, url):
+            client = VaultClient(dict(DEPLOYMENT, url=url), TOKEN)
+            start = len(upstream.requests)
+            for other in (consent(miner, 300001), consent(Keypair.create_from_uri("//OtherStanding"), 300000)):
+                with pytest.raises(VaultUnavailable):
+                    client.check(**sealed, standing_consent=other)
+            purpose = env.standing_purpose("runtime", contracts.document_hash(signed))
+            wrong_miner = _seal(OPENROUTER_KEY, purpose=purpose, hotkey=OTHER_HOTKEY)
+            with pytest.raises(VaultUnavailable):
+                client.check(**dict(sealed, envelope=wrong_miner), standing_consent=signed)
+            wrong_key = _seal(MANAGEMENT_KEY, purpose=purpose, hotkey=miner.ss58_address)
+            with pytest.raises(VaultUnavailable):
+                client.check(**dict(sealed, envelope=wrong_key), standing_consent=signed)
+            with pytest.raises(VaultUnavailable):
+                client.check(**sealed)
+            with pytest.raises(VaultUnavailable):
+                client.check(**_check_request(), standing_consent=signed)
+            denied = _send(VaultTransport(client), sealed=sealed["envelope"])
+            assert denied.status == 401 and denied.vault_receipt is None
+            assert len(upstream.requests) == start
+            verified = client.check(**sealed, standing_consent=signed)
+            assert verified["status"] == "valid" and verified["miner_hotkey"] == miner.ss58_address
+            assert len(upstream.requests) == start + 2
+            assert all(r["method"] == "GET" for r in upstream.requests)
+
+
 def test_check_validates_openrouter_ownership_with_the_management_key():
     provider = _openrouter_provider()
     result = _vault(provider).check(_check_request())
@@ -640,7 +699,7 @@ UNVERIFIED.check_hostname, UNVERIFIED.verify_mode = False, ssl.CERT_NONE
 
 def _tls_vault(provider=None):
     context, spki = tls_server_context()
-    vault = Vault(encryption_key=ENCRYPTION, receipts_key=RECEIPTS, identity=_identity(), caller_token=TOKEN,
+    vault = Vault(encryption_key=ENCRYPTION, receipts_key=RECEIPTS, identity=_identity(compose_hash=COMPOSE_HASH), caller_token=TOKEN,
                   tls_spki_sha256=spki, upstream=provider or FakeProvider())
     return vault, (context, spki)
 
@@ -938,9 +997,10 @@ def test_every_request_the_broker_sends_fits_the_vault():
 
 
 @pytest.fixture
-def served_vault():
+def served_vault(monkeypatch):
     """The real vault server, ending TLS itself, with a KMS-issued identity."""
 
+    _base(monkeypatch)
     provider = FakeProvider({"/api/v2/integrations/boom/execute": UpstreamError("reset", observed_status=None)})
     vault, tls = _tls_vault(provider)
     with _serving(make_handler(vault), tls) as (_, url):
@@ -951,6 +1011,17 @@ def _send(transport, url="https://openrouter.ai/api/v1/chat/completions", sealed
     return transport.send(method="POST", url=url, body=b'{"model":"x"}', timeout_seconds=30,
                           headers={"authorization": "Bearer " + (sealed or _seal(OPENROUTER_KEY)),
                                    "content-type": "application/json"})
+
+
+def test_unapproved_vault_build_cannot_receive_envelopes(served_vault, monkeypatch):
+    from lab_arena.lead_orders.vault_client import VaultClient, VaultTransport, VaultTransportError
+
+    deployment, provider = served_vault
+    _base(monkeypatch, approved=False)
+    with pytest.raises(VaultTransportError) as error:
+        _send(VaultTransport(VaultClient(deployment, TOKEN)))
+    assert error.value.forwarded is False
+    assert not provider.requests
 
 
 def test_vault_transport_returns_the_answer_and_its_receipt(served_vault):
@@ -1008,9 +1079,10 @@ def test_re_verifying_leaves_requests_in_flight_alone(served_vault, monkeypatch)
     assert not first.is_closed and first.get(deployment["url"] + "/healthz").json() == {"ok": True}
 
 
-def test_vault_client_follows_a_restarted_vault_to_its_new_tls_key():
+def test_vault_client_follows_a_restarted_vault_to_its_new_tls_key(monkeypatch):
     from lab_arena.lead_orders.vault_client import VaultClient, VaultTransport
 
+    _base(monkeypatch)
     first, tls = _tls_vault()
     with _serving(make_handler(first), tls) as (server, url):
         port = server.server_address[1]

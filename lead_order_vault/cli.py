@@ -32,9 +32,6 @@ from . import envelope as env
 from . import trust
 from .envelope import RECEIPT_SCHEMA
 
-BASE_RPC = "https://mainnet.base.org"
-
-
 def seal_key(*, provider: str, hotkey: str, identity: Mapping, read_secret: Callable[[str], str]) -> Mapping:
     vault_key = identity["encryption"]["public_key"]
     runtime = read_secret("%s API key: " % provider)
@@ -82,7 +79,7 @@ def audit_receipts(page: Mapping, identity: Mapping) -> Mapping:
 
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(prog="lead_order_vault")
-    parser.add_argument("--rpc", default=BASE_RPC, help="a Base JSON-RPC endpoint you trust")
+    parser.add_argument("--rpc", default=trust.BASE_RPC, help="a Base JSON-RPC endpoint you trust")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("verify", help="check the live vault against deployment.json")
     seal = commands.add_parser("seal", help="encrypt a provider key to the vault")

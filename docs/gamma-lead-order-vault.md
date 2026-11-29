@@ -69,6 +69,14 @@ The vault's keys belong to the app, not to one build, so any build the
 contract owner approves can open every sealed key. The owner is the real
 trust point. Approvals are public on Base, but Phala has no timelock.
 
+## Standing collection ownership preflight
+
+The experiment lab still uses its existing credential and budget paths. A miner with an existing signed standing enrollment can prepare a separate, read-only ownership check after the vault has a verified deployment. On the miner machine run `python -m scripts.check_standing_vault seal --registration signed.json` and save stdout to a private file. On the gateway the authorized operator can run `python -m scripts.check_standing_vault check --registration signed.json --sealed sealed.json`. The check verifies the original registration signature and immutable terms at signing time. It only reads the matching provider account and ownership record. It does not enroll a miner or establish that an old registration is still active.
+
+Both encrypted envelopes bind the exact signed consent, miner hotkey and credential roles. The generic paid forwarding route rejects these envelopes. The ordinary Gamma envelopes also fail this preflight. The client checks the KMS chain, pinned TLS certificate and Base compose approval before sending an envelope on each new connection.
+
+Paid lab forwarding would additionally require the approved vault to authorize and atomically consume the existing live job reservation. That decision must bind the current lease, active signed funding scope, key, provider, operation and exact request bytes. The reservation must cover the provider charge ceiling computed from those bytes and the frozen route prices. Durable single-use consumption is needed across retries and vault restarts. The shared caller token and a per-boot receipt counter do not provide this.
+
 ## Miner steps
 
 ```bash

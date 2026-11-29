@@ -2,6 +2,8 @@
 
 Freeze a private dataset from the existing verified export index on the operator host. The freeze includes successful runs, verified failures and released partials, along with the source and dataset hashes. A quarantine remains outside the dataset. A training manifest reports zero examples for an arm until its actual inputs exist.
 
+`training_eligible_runs` counts complete, non-excluded sources, including verified failures. `retained_incomplete_runs` counts preserved partial evidence; it is not a count of training-ready examples. Arm recipes report the actual examples selected. Raw provider reasoning remains in the immutable sources even when a materialized training arm deliberately strips it or applies its short-reasoning limit.
+
 ```sh
 python -m scripts.freeze_sales_sandbox freeze \
   --export-root "$HOME/.local/share/leadpoet/collection/watch/exports" \

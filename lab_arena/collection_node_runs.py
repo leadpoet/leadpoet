@@ -18,6 +18,7 @@ from lab_arena.collection_checkpoint import (
     MAX_SOURCE_BYTES,
     correction_scenario,
     require_private_evidence,
+    student_answer_complete,
 )
 from lab_arena.collection_programs import (
     STUDENT,
@@ -161,15 +162,7 @@ def node_trajectory(
             raise ValueError("node input does not match its frozen harness")
         if builders.heldout.found_in(judge._json(messages)):
             raise ValueError("held-out data in node trace")
-        complete = (
-            meta.get("finish") == "answered"
-            and not hist["nudges"]
-            and not any(
-                x
-                for k, x in (meta.get("fixes") or {}).items()
-                if k != "max_tokens_lowered"
-            )
-        )
+        complete = student_answer_complete(meta) and not hist["nudges"]
         answer = messages[-1].get("content") or "" if messages else ""
         if "think>" in answer:
             answer = br.run_any.think_free(answer).strip()

@@ -133,6 +133,7 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
 ):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from lab_arena.collection_checkpoint import prepare_student_source
     from lab_arena.collection_node_runs import node_registry, verified_node_runs
     from lab_arena.collection_workflow import workflow_sources
     from scripts.collection_program_sources import sign_nodes
@@ -169,13 +170,15 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
         wrong = deepcopy(good)
         for item in wrong["calls"][-1][1]["plan"]:
             item["disposition"] = "release"
-        for rep, plan in enumerate((good, wrong)):
+        for rep, plan in enumerate((good, wrong, wrong)):
+            finish_reason = "length" if rep == 2 else "stop"
             folder = tmp_path / f"run-{rep}"
             b.branch.fake_source(folder, ("P9", 10000000, b.PLAIN), t, plan)
             _, tools = b.branch.fresh(t, tmp_path / f"initial-{rep}")
             lines = list(
                 map(json.loads, (folder / "transcript.jsonl").read_text().splitlines())
             )
+            lines[-1]["finish_reason"] = finish_reason
             lines[0]["content"] = b.branch.run_any.SYSTEM.format(
                 names=", ".join(t["function"]["name"] for t in tools),
                 today=b.branch.run_any.TODAY_TEXT,
@@ -184,7 +187,9 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
                 "".join(json.dumps(v) + "\n" for v in lines)
             )
             meta = json.loads((folder / "meta.json").read_bytes())
-            meta.update(model="Qwen/Qwen3.5-4B", local=True, run=rep)
+            meta.update(
+                model="Qwen/Qwen3.5-4B", local=True, run=rep, last_finish_reason=finish_reason
+            )
             (folder / "meta.json").write_text(json.dumps(meta))
             inputs.append(
                 dict(
@@ -211,7 +216,7 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
             poet_repo=poet,
         )
     )
-    assert signed["runs"] == 2 and signed["correction_sources"] == 1
+    assert signed["runs"] == 3 and signed["correction_sources"] == 1
     assert node_registry(bundle, pub) == ("P9", v3._hash(v3.sandbox("P9")))
     with workflow_sources(agent, poet, corrections=True, builder_revision=rev) as (
         h,
@@ -222,7 +227,7 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
             key=lambda r: r["run_id"],
         )
         assert (
-            [r["verified_task_pass"] for r in rows] == [True, False]
+            [r["verified_task_pass"] for r in rows] == [True, False, None]
             and rows[1]["source_sha256"]
             and rows[1]["first_failed_check"]
         )
@@ -230,8 +235,13 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
         from scripts import freeze_sales_sandbox as freeze
         prepared = list(freeze.signed_students([bundle], h, b, pub))
         facts = [freeze.observation(r, 256, node=True) for r, _ in prepared]
-        assert len({o.run for o in facts}) == 2
-        assert {o.passed for o in facts} == {False, True}
+        assert len({o.run for o in facts}) == 3
+        truncated = next(r for r, _ in prepared if r["run_id"] == "node-2")
+        assert truncated["source_sha256"] is None and truncated["partial"]
+        assert truncated["label_turns"] == truncated["no_loss_turns"]
+        with pytest.raises(ValueError, match="incomplete"):
+            prepare_student_source(h, b, tmp_path / "run-2", model="Qwen/Qwen3.5-4B")
+        assert {o.passed for o in facts} == {False, True, None}
         assert {o.collection for o in facts} == {"C3"}
         assert all(o.origin == "verified_node" and o.role == "student" for o in facts)
         with pytest.raises(ValueError, match="duplicate node repetition"):

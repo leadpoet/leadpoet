@@ -226,6 +226,18 @@ def _student_history(builders, task, hist, scratch):
     return {"states": states, "turns": steps}
 
 
+def student_answer_complete(meta):
+    # The native harness calls any final text "answered", including a truncated reply.
+    # Hosted runs verify provider finish reasons in _owner_evidence.
+    return (
+        meta.get("finish") == "answered"
+        and (meta.get("local") is not True or meta.get("last_finish_reason") == "stop")
+        and not any(
+            v for k, v in (meta.get("fixes") or {}).items() if k != "max_tokens_lowered"
+        )
+    )
+
+
 def _derive(builders, original, model, scratch, provenance=None):
     # The CLI reads the producer's original files. Downstream users rebuild from
     # these same bytes; the stored student checkpoint itself is never trusted.
@@ -260,9 +272,7 @@ def _derive(builders, original, model, scratch, provenance=None):
         encoded = json.dumps(provenance, ensure_ascii=False, allow_nan=False)
         if len(encoded.encode()) > 32 * 1024 * 1024 or builders.KEYS.search(encoded):
             raise ValueError("invalid owner-funded student provenance")
-    if meta.get("finish") != "answered" or any(
-        v for k, v in (meta.get("fixes") or {}).items() if k != "max_tokens_lowered"
-    ):
+    if not student_answer_complete(meta):
         raise ValueError("student source is incomplete or contains repaired decisions")
 
     task = correction_scenario(builders, {"original": original})

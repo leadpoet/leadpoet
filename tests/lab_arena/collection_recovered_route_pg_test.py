@@ -4,6 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from psycopg2.errors import NoDataFound
+from tests.lab_arena.collection_pool_reward_rate_pg_test import NEW_TERMS
 from tests.lab_arena.collection_v3_governor_pg_test import (
     A,
     B,
@@ -26,6 +28,7 @@ def recovered(gov):
             / "scripts/786-standing-throttled-route-admission.sql"
         )
         cur.execute(path.read_text())
+        cur.execute(path.with_name("792-revoked-unspent-route-recovery.sql").read_text())
     assert capacity(gov)
     return gov
 
@@ -99,3 +102,31 @@ def test_failed_recovery_does_not_increase_budget_and_long_clear_route_is_normal
         owner=True,
     )
     assert claim(p, "unrestricted-again", models=(A,), token=tk)
+
+
+@pytest.mark.parametrize("reserved", [False, True])
+def test_revoked_lease_only_blocks_route_recovery_if_it_could_have_dispatched(recovered, reserved):
+    token = "sha256:" + digest("old-recovery-worker")
+    old = claim(recovered, "before-throttle", models=(A,), token=token)
+    if reserved:
+        assert recovered.reserve(old, token, "inflight", 50) == "reserved"
+    recovered.rpc("revoke", old["registration_id"], old["miner_hotkey"], "live")
+    new_grant = recovered.register(2, 1, 1_000_000, alter={"terms_sha256": NEW_TERMS})
+    recovered.rpc("route_backoff", A, ROUTES[A], 30)
+    assert claim(recovered, "new-probe", models=(A,)) is None
+    expire(recovered)
+
+    probe = claim(recovered, "new-probe", models=(A,))
+    if reserved:
+        assert probe is None
+    else:
+        assert probe is not None and probe["registration_id"] == new_grant[0]
+        assert claim(recovered, "second-probe", models=(A,)) is None
+    [history] = recovered.rpc("batch_jobs", old["batch_id"])
+    assert history["status"] == "running" and history["price_microusd"] == 0
+    with pytest.raises(NoDataFound):
+        recovered.rpc("reserve_call", old["job_id"], token, "late", "openrouter", digest("late"), 50)
+    counted = recovered.sql(
+        "select count(*) from public.collection_calls where job_id=%s", (old["job_id"],), owner=True
+    )
+    assert counted == int(reserved)

@@ -39,7 +39,7 @@ from lab_arena.collection_workflow import (
 from lab_arena.credentials import CredentialManager
 from lab_arena.owner_admission import resolve_finalized_owner
 from lab_arena.service import S3ObjectStore
-from lab_arena.store import ArenaStoreError, ArenaStoreUnavailable, PostgrestTransport
+from lab_arena.store import ArenaStoreError, ArenaStoreUnavailable, PostgrestTransport, safe_store_error_metadata
 
 
 def paid_family(rule):
@@ -1269,6 +1269,7 @@ def run_governed_lanes(
 ):
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
     from multiprocessing import get_context
+    from lab_arena.collection_intake import register_signatures
 
     if type(lanes) is not int or lanes not in (4, 16, 40, 66):
         raise ValueError("unapproved worker tier")
@@ -1283,6 +1284,8 @@ def run_governed_lanes(
         executor = ProcessPoolExecutor(
             max_workers=lanes, mp_context=get_context("spawn"), initializer=_init_collection_process
         )
+    # The parent sanitizes exceptions from spawned workers against the same RPC names.
+    register_signatures()
     with executor as workers:
         running = {
             workers.submit(tick, args, lane, deadline): lane for lane in range(lanes)
@@ -1303,6 +1306,7 @@ def run_governed_lanes(
                                 "lane": lane,
                                 "status": "lane_stopped",
                                 "reason": type(exc).__name__,
+                                **safe_store_error_metadata(getattr(exc, "store_error", None)),
                             }
                         ),
                         file=sys.stderr,

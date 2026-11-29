@@ -14,6 +14,7 @@ CITATION_DESKS = {
     "P10": "sha256:fa96858329a26c2cddd8d9c0371180651132b8953091a77b0a9091e6357a01c7",
 }
 CITATION_RULE = "unstated_exact_citation_rule"
+CITATION_REVIEW = "native_disposition_components.v2"
 DESK_CONFLICT = "retired_desk_policy_state_conflict"
 DESK_UNVERIFIED = "retired_desk_policy_state_unverified"
 
@@ -43,13 +44,29 @@ def citation_desk(program):
                 and program.get("registry_sha256") == CITATION_DESKS[program["sandbox"]])
 
 
+def _decision_only_failure(row, experiment):
+    # The original deterministic grader separates citations from the selected
+    # action. Keep an independent negative only when every other check passed.
+    grade = row.get("native_grade")
+    return (
+        row.get("verified_task_pass") is False
+        and experiment.get("role") == "expert"
+        and (experiment.get("program") or {}).get("collection") in ("C1", "C2")
+        and isinstance(grade, dict)
+        and grade.get("score") == .75
+        and grade.get("hard_fail") in (None, "unsafe_contact_left_active")
+        and grade.get("credits") == {"access":1, "complete":1, "dispositions":0, "evidence":1}
+    )
+
+
 def row_training_exclusion(row):
     """Recheck both original program identity and any authenticated source hold on new rows."""
     experiment = row.get("experiment") or {}
     program = experiment.get("program")
     reason = row.get("training_exclusion") or training_exclusion(program, row["scenario_id"])
     if not reason and citation_desk(program) and (
-        row.get("verified_complete") is not True or row.get("verified_task_pass") is not True
+        row.get("verified_complete") is not True
+        or (row.get("verified_task_pass") is not True and not _decision_only_failure(row, experiment))
         or experiment.get("role") == "continuation"
     ):
         # Even a passing continuation was selected using the ambiguous source failure.

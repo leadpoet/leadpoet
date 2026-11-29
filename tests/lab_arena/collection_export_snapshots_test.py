@@ -614,6 +614,10 @@ def test_second_build_review_checks_individual_outcomes_from_the_original_zip(tm
             ("recoverable-prefix", None, "expert"), ("derived-pass", True, "continuation")
         ]
     }
+    data["wrong-action"] = {**data["paid-pass"], "run_id":"wrong-action", "verified_task_pass":False,
+        "experiment":{"role":"expert", "program":{"collection":"C1", "sandbox":"P10", "registry_sha256":CITATION_DESKS["P10"]}},
+        "native_grade":{"score":.75, "hard_fail":"unsafe_contact_left_active",
+                        "credits":{"complete":1, "access":1, "evidence":1, "dispositions":0}}}
     file = tmp_path / "original.zip"
     with ZipFile(file, "x") as z:
         for rid, row in data.items():
@@ -622,8 +626,14 @@ def test_second_build_review_checks_individual_outcomes_from_the_original_zip(tm
     group = {"released": sorted(data), "file": file.name, "archive_sha256": sha256(blob).hexdigest()}
     reviewed = snapshots._review_citation_pack(tmp_path, case, group)
     assert "diagnostic_runs" not in group and file.read_bytes() == blob
-    assert reviewed["diagnostic_runs"] == {rid:CITATION_RULE for rid in data if rid != "paid-pass"}
+    assert reviewed["diagnostic_runs"] == {rid:CITATION_RULE for rid in data if rid not in ("paid-pass", "wrong-action")}
     assert reviewed["archive_sha256"] == group["archive_sha256"]
     assert snapshots._review_citation_pack(tmp_path, case, reviewed) is reviewed
+    old = {**group, "label_review":CITATION_RULE, "diagnostic_runs":{"wrong-action":CITATION_RULE}}
+    assert snapshots._review_citation_pack(tmp_path, case, old) == reviewed
+    just_action = {**old, "released":["wrong-action"]}
+    assert "diagnostic_runs" not in snapshots._review_citation_pack(tmp_path, case, just_action)
+    other_hold = {**just_action, "diagnostic_runs":{"wrong-action":"independent_privacy_hold"}}
+    assert snapshots._review_citation_pack(tmp_path, case, other_hold)["diagnostic_runs"] == other_hold["diagnostic_runs"]
     with pytest.raises(ValueError, match="archive hash"):
         snapshots._review_citation_pack(tmp_path, case, {**group, "archive_sha256":"0"*64})

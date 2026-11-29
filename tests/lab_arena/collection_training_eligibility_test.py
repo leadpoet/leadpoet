@@ -41,3 +41,21 @@ def test_second_desk_requires_verified_pass_and_clean_source(family, registry):
     assert row_training_exclusion(dict(record, experiment={"program": pg, "role":"continuation"})) == reason
     for safe in (program("C1", family, "base"), {}):
         assert row_training_exclusion(dict(record, experiment={"program": safe}, verified_task_pass=False)) is None
+
+@pytest.mark.parametrize("wrong", [None, "unsafe_contact_left_active"])
+def test_second_desk_retains_a_complete_independent_decision_failure(wrong):
+    from lab_arena.collection_training_eligibility import CITATION_RULE, row_training_exclusion
+    from lab_arena.collection_programs import program
+
+    registry = "sha256:fa96858329a26c2cddd8d9c0371180651132b8953091a77b0a9091e6357a01c7"
+    exp = {"program": program("C1", "P10", "base", registry_sha256=registry), "role":"expert"}
+    credits = {"complete":1, "dispositions":0, "evidence":1, "access":1}
+    grade = {"credits":credits, "score":0.75, "hard_fail":wrong}
+    row = dict(scenario_id="P10-s10000127", experiment=exp, verified_complete=True,
+               verified_task_pass=False, native_grade=grade)
+    assert row_training_exclusion(row) is None
+    for field in ("complete", "access", "evidence"):
+        assert row_training_exclusion(dict(row,native_grade={**grade,"credits":{**credits,field:0}})) == CITATION_RULE
+    assert row_training_exclusion(dict(row,verified_complete=False)) == CITATION_RULE
+    assert row_training_exclusion(dict(row,experiment={**exp,"role":"continuation"})) == CITATION_RULE
+    assert row_training_exclusion(dict(row,training_exclusion="privacy_hold")) == "privacy_hold"

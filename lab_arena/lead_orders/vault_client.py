@@ -14,6 +14,7 @@ so Phala's gateway cannot read the caller token or the envelopes.
 from __future__ import annotations
 
 import base64
+import hashlib
 import threading
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional
@@ -23,7 +24,7 @@ import httpx
 
 from lab_arena import broker as arena_broker
 from lab_arena.broker import ProviderResponse, ProviderTransportError
-from lead_order_vault import trust
+from lead_order_vault import envelope, trust
 from lead_order_vault.envelope import CALLER_HEADER, CHECK_TIMEOUT_SECONDS as _VAULT_PROBE_SECONDS
 from lead_order_vault.tools import HOSTS
 
@@ -80,6 +81,7 @@ class VaultClient:
         self._deployment = deployment
         self._token = caller_token
         self._client: Optional[httpx.Client] = None
+        self._identity = None
         self._lock = threading.Lock()
 
     def _pinned(self, failed: Optional[httpx.Client] = None) -> httpx.Client:
@@ -101,6 +103,7 @@ class VaultClient:
         with self._lock:
             if self._client is None or self._client is failed:
                 self._client = fresh
+                self._identity = identity
                 return fresh
             current = self._client
         fresh.close()
@@ -144,14 +147,69 @@ class VaultClient:
                                    forwarded=False if 400 <= status < 500 else None)
         return document
 
-    def check(self, *, provider: str, envelope: str, management_envelope: Optional[str],
-              standing_consent: Optional[Mapping] = None) -> Dict[str, Any]:
+    def check(
+        self,
+        *,
+        provider: str,
+        envelope: str,
+        management_envelope: Optional[str],
+        standing_consent: Optional[Mapping] = None,
+        standing_paid: bool = False,
+    ) -> Dict[str, Any]:
         document: Dict[str, Any] = {"provider": provider, "envelope": envelope}
         if management_envelope is not None:
             document["management_envelope"] = management_envelope
+        if standing_paid:
+            document["standing_paid"] = True
         if standing_consent is not None:
             document["standing_consent"] = standing_consent
         return self._post("/v1/check", document, CHECK_REQUEST_SECONDS)
+
+    def standing_call(self, document, scope, timeout):
+        result = self._post(
+            "/v1/standing/call",
+            {"request": document, "standing": scope},
+            timeout + VAULT_OVERHEAD_SECONDS + envelope.STANDING_CONSUME_TIMEOUT_SECONDS + 2 * _VAULT_PROBE_SECONDS,
+        )
+        signed = result.get("receipt")
+        if signed is None:
+            raise VaultUnavailable("standing_vault_receipt_missing", forwarded=None)
+        try:
+            receipt = trust.verify_signed(self._identity, signed)
+            wire = base64.b64decode(document.get("body_b64") or "", validate=True)
+            expected = hashlib.sha256(wire).hexdigest()
+            sealed = document["headers"]["authorization"].removeprefix("Bearer ")
+            header, _ = envelope.read_header(sealed)
+            target = urlsplit(document["url"])
+            path_query = target.path + ("?" + target.query if target.query else "")
+            if (
+                receipt.get("standing_job") != scope["job"]
+                or receipt.get("standing_request") != scope["request"]
+                or receipt.get("request_sha256") != expected
+                or receipt.get("method") != document["method"]
+                or receipt.get("miner_hotkey") != header.miner_hotkey
+                or receipt.get("provider") != "openrouter"
+                or receipt.get("host") != target.hostname
+                or receipt.get("path") != target.path
+                or receipt.get("target_sha256") != hashlib.sha256(path_query.encode()).hexdigest()
+                or receipt.get("standing_envelope") != hashlib.sha256(sealed.encode()).hexdigest()
+            ):
+                raise ValueError
+            if ("standing_credit" in result or "standing_credit_sha256" in receipt) and (
+                "standing_credit" not in result
+                or receipt.get("standing_credit_sha256")
+                != hashlib.sha256(envelope.canonical(result["standing_credit"])).hexdigest()
+            ):
+                raise ValueError
+            if receipt.get("outcome") == "response" and (
+                result.get("status") != receipt.get("response_status")
+                or hashlib.sha256(base64.b64decode(result["body_b64"], validate=True)).hexdigest()
+                != receipt.get("response_sha256")
+            ):
+                raise ValueError
+        except (trust.TrustError, ValueError, KeyError, TypeError):
+            raise VaultUnavailable("standing_vault_receipt_invalid", forwarded=None) from None
+        return result
 
     def call(self, document: Mapping[str, Any], timeout: float) -> Dict[str, Any]:
         return self._post("/v1/call", document, timeout + VAULT_OVERHEAD_SECONDS)

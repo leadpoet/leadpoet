@@ -30,6 +30,8 @@ from lab_arena.miner_submit import (
 
 # Only display local guidance. Intake failures may contain echoed credentials.
 _ERROR_GUIDANCE = {
+    "collection_vault_unavailable": "The attested standing vault could not be verified. No plaintext fallback was sent.",
+    "collection_vault_unverified": "The gateway has no verified metered standing vault. No funding changes were made.",
     "collection_pool_options_invalid": "Use --spend-limit-usd for a lifetime limit across sandbox experiments. This enrollment has no offer or daily slot limit.",
     "collection_standing_consent_required": "Register with --spend-limit-usd to authorize the live sales sandbox.",
     "collection_pool_inactive": "The live sales sandbox is not accepting standing keys.",
@@ -69,6 +71,11 @@ def add_commands(commands, common_options):
         if action == "terms":
             parser.add_argument("--offer", help="Read prices for a specific published offer")
         if action == "register":
+            parser.add_argument(
+                "--attested-vault",
+                action="store_true",
+                help="seal a new live standing grant locally to its verified Phala vault",
+            )
             parser.add_argument(
                 "--max-slots-per-day", type=int, choices=range(1, MAX_DAILY_SLOTS + 1),
                 help="maximum distinct funded assignments per UTC day (default 1)",
@@ -141,6 +148,10 @@ def run(args, wallet, *, session=requests):
         requested_scope = getattr(args, "task_scope", None)
         standing = getattr(args, "spend_limit_usd", None) is not None
         priority = getattr(args, "priority", None)
+        private_vault = getattr(args, "attested_vault", False)
+        identity = None
+        if private_vault and not standing:
+            raise MinerSubmissionError("collection_pool_options_invalid")
         task_scope = requested_scope or (POOL_SCOPE if standing else TASK_SCOPE)
         if action == "register" and (
             standing != (task_scope == POOL_SCOPE)
@@ -203,6 +214,15 @@ def run(args, wallet, *, session=requests):
                               f"Priority: {1 if priority is None else priority}.", file=sys.stderr)
                     if input("Sign this enrollment and spending cap? Type yes to continue: ").strip().lower() != "yes":
                         raise MinerSubmissionError("collection_enrollment_cancelled")
+                if private_vault:
+                    from lead_order_vault import trust
+
+                    try:
+                        deployment = trust.load_deployment()
+                        identity, _ = trust.connect(deployment)
+                        trust.on_chain(deployment, identity, trust.BASE_RPC)
+                    except (trust.TrustError, OSError, ValueError):
+                        raise MinerSubmissionError("collection_vault_unavailable") from None
                 creds = {}
                 for field in OPENROUTER_FUNDING_FIELDS:
                     value = os.environ.get(REQUIRED_SUBMISSION_CREDENTIAL_ENV_VARS[field], "")
@@ -251,6 +271,10 @@ def run(args, wallet, *, session=requests):
                 keypair=keypair,
                 now=time.time,
             )
+            if private_vault:
+                from lead_order_vault.envelope import seal_standing_keys
+
+                creds = seal_standing_keys(signed, identity, creds, paid=True)
             payload = (
                 signed
                 if creds is None

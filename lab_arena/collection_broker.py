@@ -295,12 +295,31 @@ class CollectionBroker:
         )
         return None if cost is None else cost.microusd
 
+    def _record_call(self, request_id, scoped, **fields):
+        if scoped is None:
+            return self._rpc("collection_record_call_v1", request_id, **fields)
+        result = self._rpc("collection_record_vault_call_v1", request_id, p_receipt=scoped.receipt, **fields)
+        scoped.record_credit(self.database)
+        return result
+
     def _call(
         self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None
     ):
         secret = self._credential(provider)
         if not secret or secret.encode() in content:
             raise CollectionCallError("invalid provider credential binding")
+        transport = self.transport
+        scoped = None
+        if provider == "openrouter" and secret.startswith("lov1."):
+            from lab_arena import collection_vault
+
+            scoped = collection_vault.StandingRequest(
+                collection_vault.client(),
+                self.job["job_id"],
+                store.hash_lease_token(self.job["lease_token"]),
+                request_id,
+            )
+            transport = collection_vault.VaultTransport(scoped)
         admitted = self._rpc(
             "collection_reserve_call_v1",
             request_id,
@@ -318,7 +337,7 @@ class CollectionBroker:
                 raise ReservationExceedsBudget(admitted["status"])
             raise CollectionCallError(admitted["status"])
         try:
-            response = self.transport.send(
+            response = transport.send(
                 method="POST",
                 url=url,
                 headers={
@@ -334,9 +353,9 @@ class CollectionBroker:
             # Keep it for an exact billing lookup without treating the run as complete.
             receipt_id = exc.deepline_job_id if provider == "deepline" else exc.openrouter_generation_id
             cost = self._deepline_readback(receipt_id, deepline_entry, secret) if provider == "deepline" else None
-            self._rpc(
-                "collection_record_call_v1",
+            self._record_call(
                 request_id,
+                scoped,
                 p_cost=cost,
                 p_status=0,
                 p_provider_id=receipt_id if receipt_id and secret not in receipt_id else None,
@@ -362,10 +381,9 @@ class CollectionBroker:
             if cost is None and upstream_id is not None:
                 # Read back the exact original generation through the same account. No second paid POST.
                 try:
-                    lookup = self.transport.send(
+                    lookup = transport.send(
                         method="GET",
-                        url="https://openrouter.ai/api/v1/generation?"
-                        + urlencode({"id": upstream_id}),
+                        url="https://openrouter.ai/api/v1/generation?" + urlencode({"id": upstream_id}),
                         headers={"authorization": "Bearer " + secret},
                         body=b"",
                         timeout_seconds=8,
@@ -393,9 +411,9 @@ class CollectionBroker:
             or secret in upstream_id
         ):
             upstream_id = None
-        self._rpc(
-            "collection_record_call_v1",
+        self._record_call(
             request_id,
+            scoped,
             p_hash=digest(response.body),
             p_cost=cost,
             p_status=response.status,

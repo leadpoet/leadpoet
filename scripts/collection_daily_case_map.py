@@ -10,13 +10,21 @@ import tempfile
 
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from scripts.collection_review import read_file
-from scripts.freeze_sales_sandbox import observation, packs, read_export_index
+from scripts.freeze_sales_sandbox import (
+    make_arms,
+    observation,
+    packs,
+    read_export_index,
+    validate_pair,
+)
 
 
 def released_counts(root, snapshot):
     counts = defaultdict(Counter)
     seen = set()
-    for row, _, _ in packs(root, snapshot):
+    eligible = {}
+    corrections = {}
+    for row, pair, _ in packs(root, snapshot):
         o = observation(row, 256)
         if o.run in seen:
             raise ValueError("duplicate trajectory in daily snapshot")
@@ -24,12 +32,28 @@ def released_counts(root, snapshot):
         outcome = {True: "pass", False: "fail", None: "incomplete"}[o.passed]
         if row_training_exclusion(row):
             outcome = "excluded"
+        else:
+            eligible[o.run] = o
+            if pair is not None:
+                corrections[o.run] = validate_pair(row, pair)
         counts[o.family, o.variant, o.collection, o.case, o.model][outcome] += 1
-    return counts
+    arms = make_arms(eligible.values(), corrections, (), "P9", "P10")
+    by_source = defaultdict(Counter)
+    for arm, examples in arms.items():
+        for example in examples:
+            # Attribute contrastive examples to their chosen source and groups
+            # to their one student, matching the materializer's example count.
+            if "group" in example:
+                run = example["group"][0][0]
+            else:
+                run = example.get("run") or example.get("chosen") or example["pair"]
+            o = eligible[run]
+            by_source[o.family, o.variant, o.model][arm] += 1
+    return counts, {arm: len(examples) for arm, examples in arms.items()}, by_source
 
 
 def report(root, manifest_dir, db, snapshot):
-    counts = released_counts(root, snapshot)
+    counts, recipes, by_source = released_counts(root, snapshot)
     registered = 0
     released = 0
     for batch, cases in read_export_index(root, snapshot)["offers"].items():
@@ -76,12 +100,27 @@ def report(root, manifest_dir, db, snapshot):
         != released
     ):
         raise ValueError("case map totals differ from immutable membership")
+    scenarios = defaultdict(set)
+    for family, variant, _, case, model in counts:
+        scenarios[family, variant, model].add(case)
+    coverage = [
+        dict(
+            sandbox=family,
+            presentation=variant,
+            model=model,
+            distinct_scenarios=len(cases),
+            arm_recipe_examples=dict(by_source.get((family, variant, model), {})),
+        )
+        for (family, variant, model), cases in sorted(scenarios.items())
+    ]
     columns = ("sandbox", "presentation", "collection", "scenario", "model")
     return {
         "snapshot": snapshot,
         "observed_utc": datetime.now(timezone.utc).isoformat(),
         "totals": dict(totals),
         "registered": registered,
+        "coverage": coverage,
+        "arm_recipe_examples": recipes,
         "released": released,
         "cases": [dict(zip(columns, key), **c) for key, c in sorted(counts.items())],
     }
@@ -112,7 +151,9 @@ def main():
         staged.write_text(json.dumps(result, separators=(",", ":")) + "\n")
         staged.chmod(0o600)
         os.replace(staged, directory / (day + ".json"))
-    print(json.dumps({k: v for k, v in result.items() if k != "cases"}))
+    print(
+        json.dumps({k: v for k, v in result.items() if k not in ("cases", "coverage")})
+    )
 
 
 if __name__ == "__main__":

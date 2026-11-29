@@ -89,3 +89,28 @@ def test_successor_binds_exact_draws_route_and_archived_lineage(tmp_path):
 
     require_current_outage(source, other, outage)
     assert seen == ["coreweave/fp8", "coreweave/fp8", "deepinfra/fp8"]
+
+
+@pytest.mark.parametrize("alternate_strict", [True, False])
+def test_strict_privacy_failure_refuses_the_source_and_requires_safe_alternate(
+    alternate_strict,
+):
+    from types import SimpleNamespace
+
+    source = SimpleNamespace(routes={programs.FAR: "coreweave/fp8"})
+    alternate = SimpleNamespace(routes={programs.FAR: "deepinfra/fp8"})
+    checked = []
+
+    def prices(routes, *, models):
+        assert models == [programs.FAR]
+        checked.append(routes[programs.FAR])
+        if routes is source.routes or not alternate_strict:
+            raise CatalogError("strict_retention_unavailable", "not a strict endpoint")
+
+    if alternate_strict:
+        require_current_outage(source, alternate, prices)
+    else:
+        with pytest.raises(CatalogError) as failure:
+            require_current_outage(source, alternate, prices)
+        assert failure.value.code == "strict_retention_unavailable"
+    assert checked == ["coreweave/fp8", "deepinfra/fp8"]

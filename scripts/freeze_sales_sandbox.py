@@ -21,6 +21,7 @@ from lab_arena.collection_programs import (
     INKLING_STUDENT_REVISION,
     QWEN_STUDENT,
     QWEN_STUDENT_REVISION,
+    TEACHERS,
     is_approved_student,
 )
 from lab_arena.collection_training_eligibility import row_training_exclusion
@@ -47,11 +48,18 @@ ARM_NAMES = (
     "two training sandboxes",
     "groups of eight scored student runs",
 )
+SUBNET_ARM_NAMES = (
+    "multi-variant teacher and continuation passes",
+    "subnet exact-state forks and frontier trajectory pairs",
+    "subnet eight-run frontier reward groups",
+)
 MAX_ROW = 128 << 20
 INPUT_SHA = re.compile(r"[0-9a-f]{64}")
 POOL_ID = re.compile(r"(?:pool|dv)-[0-9a-f]{64}")
 ARM_ORDER = tuple(f"A{n}" for n in range(1, 15))
-SHORT_REASONING_ARMS = frozenset(ARM_ORDER) - {"A5", "A7"}
+SUBNET_ARM_ORDER = ("S1", "S2", "S3")
+ALL_ARM_ORDER = ARM_ORDER + SUBNET_ARM_ORDER
+SHORT_REASONING_ARMS = frozenset(ALL_ARM_ORDER) - {"A5", "A7"}
 
 
 def encoded(value):
@@ -102,6 +110,27 @@ def reasoning(message):
     return ""
 
 
+def _stripped_assistant_turn(message):
+    out = {
+        k: v
+        for k, v in message.items()
+        if k not in ("reasoning", "reasoning_content", "reasoning_details")
+    }
+    content = out.get("content")
+    if isinstance(content, str) and content.lstrip().startswith("<think>"):
+        out["content"] = (
+            content.split("</think>", 1)[1].lstrip() if "</think>" in content else ""
+        )
+    out["reasoning_content"] = ""
+    return out
+
+
+def _stripped_actions_digest(messages):
+    return digest(
+        [_stripped_assistant_turn(m) for m in messages if m.get("role") == "assistant"]
+    )
+
+
 def initial_context(row):
     messages = row["messages"]
     first = next(
@@ -135,6 +164,8 @@ class Observation:
     route: str | None
     revision: str
     checkpoint: str | None
+    has_targets: bool = True
+    action_digest: str = ""
 
     @property
     def matched_case(self):
@@ -250,6 +281,8 @@ def observation(row, short_words, *, node=False):
         row.get("provider_route"),
         row["model_revision"],
         row.get("student_source_sha256"),
+        bool(turns),
+        _stripped_actions_digest(row["messages"]),
     )
 
 
@@ -462,6 +495,91 @@ def make_arms(
     return arms
 
 
+def make_subnet_arms(
+    observations,
+    corrections,
+    *,
+    student_model=None,
+    pair_student_models=None,
+    distinct_pair_runs=None,
+):
+    target_student = student_model.lower() if isinstance(student_model, str) else None
+    subnet = {a: [] for a in SUBNET_ARM_ORDER}
+    obs = sorted(observations, key=lambda o: o.run)
+    expert_by_case = defaultdict(list)
+    scored_by_case = defaultdict(list)
+    for o in obs:
+        if o.passed is None or o.collection == "C5":
+            continue
+        if (
+            o.passed is True
+            and o.role != "student"
+            and o.collection in {"C1", "C2", "C4"}
+            and o.model in TEACHERS
+            and o.has_targets
+        ):
+            subnet["S1"].append({"run": o.run})
+        if o.run in corrections and (
+            distinct_pair_runs is None or o.run in distinct_pair_runs
+        ):
+            if (
+                corrections[o.run] != "student"
+                or target_student is None
+                or pair_student_models is None
+                or pair_student_models.get(o.run) == target_student
+            ):
+                subnet["S2"].append({"pair": o.run})
+        if (
+            o.role == "expert"
+            and o.collection in {"C1", "C2"}
+            and o.model in TEACHERS
+            and o.has_targets
+        ):
+            expert_by_case[o.matched_case].append(o)
+            if o.score is not None:
+                scored_by_case[o.matched_case].append(o)
+    for case_key in sorted(expert_by_case):
+        case_members = expert_by_case[case_key]
+        any_good = [o for o in case_members if o.passed]
+        if not any_good:
+            continue
+        by_model = defaultdict(list)
+        for o in case_members:
+            by_model[o.model].append(o)
+        for model_name in sorted(by_model):
+            model_runs = by_model[model_name]
+            good_m = [o for o in model_runs if o.passed]
+            bad_m = [o for o in model_runs if not o.passed]
+            for i, b in enumerate(bad_m):
+                chosen = None
+                for pool in ((good_m, any_good) if good_m else (any_good,)):
+                    rotated = pool[i % len(pool) :] + pool[: i % len(pool)]
+                    chosen = next(
+                        (
+                            g
+                            for g in rotated
+                            if g.run != b.run and g.action_digest != b.action_digest
+                        ),
+                        None,
+                    )
+                    if chosen is not None:
+                        break
+                if chosen is not None:
+                    subnet["S2"].append({"chosen": chosen.run, "rejected": b.run})
+    for case_key in sorted(scored_by_case):
+        ordered = sorted(
+            scored_by_case[case_key], key=lambda x: (x.repeat, x.model, x.run)
+        )
+        for idx in range(0, len(ordered), 8):
+            chunk = ordered[idx : idx + 8]
+            if len(chunk) != 8 or len({x.run for x in chunk}) != 8:
+                continue
+            scores = [x.score for x in chunk]
+            if min(scores) < max(scores):
+                subnet["S3"].append({"group": [[x.run, x.score] for x in chunk]})
+    return subnet
+
+
 def trainer_row(row, *, short_words=0):
     """The trainer sees only the observed messages, tools and verified target positions."""
     messages = deepcopy(row["messages"])
@@ -551,6 +669,7 @@ def freeze(
     observations = []
     corrections = {}
     pair_student_models = {}
+    distinct_pair_runs = set()
     seen = set()
     provenance = {}
     diagnostic = {}
@@ -584,6 +703,10 @@ def freeze(
                         diagnostic_pairs[reason] += 1
                     else:
                         corrections[o.run] = kind
+                        if _stripped_assistant_turn(
+                            pair["chosen"]
+                        ) != _stripped_assistant_turn(pair["rejected"]):
+                            distinct_pair_runs.add(o.run)
                         if kind == "student":
                             pair_student_models[o.run] = pair["student_model"].lower()
                     archive_entry(z, prefix + "pairs/" + o.run + ".jsonl", encoded(pair))
@@ -659,6 +782,13 @@ def freeze(
             pair_student_models=pair_student_models,
             restatement_models=restatement_models,
         )
+        subnet_arms = make_subnet_arms(
+            eligible,
+            corrections,
+            student_model=selected_student,
+            pair_student_models=pair_student_models,
+            distinct_pair_runs=distinct_pair_runs,
+        )
         (bundle / "arms").mkdir(mode=0o700)
         counts = {}
         for arm, rows in arms.items():
@@ -666,6 +796,15 @@ def freeze(
             (bundle / "arms" / f"{arm}.jsonl").write_bytes(content)
             counts[arm] = {
                 "recipe": ARM_NAMES[int(arm[1:]) - 1],
+                "examples": len(rows),
+                "sha256": sha256(content).hexdigest(),
+            }
+        subnet_counts = {}
+        for arm, rows in subnet_arms.items():
+            content = b"".join(encoded(r) for r in rows)
+            (bundle / "arms" / f"{arm}.jsonl").write_bytes(content)
+            subnet_counts[arm] = {
+                "recipe": SUBNET_ARM_NAMES[int(arm[1:]) - 1],
                 "examples": len(rows),
                 "sha256": sha256(content).hexdigest(),
             }
@@ -749,6 +888,7 @@ def freeze(
             "diagnostic_runs": dict(Counter(diagnostic.values())),
             "diagnostic_correction_pairs": dict(diagnostic_pairs),
             "arm_counts": counts,
+            "subnet_arm_counts": subnet_counts,
             "controls": controls,
             "case_patterns_by_sandbox": {
                 family: sorted(
@@ -785,7 +925,7 @@ def freeze(
 
 def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=False):
     if (
-        arm not in ARM_ORDER
+        arm not in ALL_ARM_ORDER
         or output.exists()
         or (control and arm not in {"A12", "A13"})
     ):
@@ -799,7 +939,16 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
             raise ValueError("shared training data changed")
     name = arm + ("-control" if control else "")
     recipe = read_file(bundle / "arms" / (name + ".jsonl"))
-    expected = (manifest["controls"] if control else manifest["arm_counts"])[arm]
+    if control:
+        expected = manifest["controls"][arm]
+    elif arm in SUBNET_ARM_ORDER:
+        if "subnet_arm_counts" not in manifest or arm not in manifest["subnet_arm_counts"]:
+            raise ValueError(
+                "bundle predates subnet training arms; refreeze the verified snapshot"
+            )
+        expected = manifest["subnet_arm_counts"][arm]
+    else:
+        expected = manifest["arm_counts"][arm]
     if sha256(recipe).hexdigest() != expected["sha256"]:
         raise ValueError("training recipe hash differs")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -873,7 +1022,20 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                     raise ValueError(
                         "paired trajectories have different initial contexts"
                     )
-                example = {"chosen": shape(better), "rejected": shape(worse)}
+                chosen_row, rejected_row = shape(better), shape(worse)
+                if arm == "S2" and [
+                    _stripped_assistant_turn(m)
+                    for m in better["messages"]
+                    if m.get("role") == "assistant"
+                ] == [
+                    _stripped_assistant_turn(m)
+                    for m in worse["messages"]
+                    if m.get("role") == "assistant"
+                ]:
+                    raise ValueError(
+                        "subnet preference pair has identical visible actions"
+                    )
+                example = {"chosen": chosen_row, "rejected": rejected_row}
             elif "group" in item:
                 example = {
                     "members": [
@@ -1010,7 +1172,7 @@ def main(argv=None):
     snap.add_argument("--poet-repo", type=Path)
     train = sub.add_parser("materialize")
     train.add_argument("--bundle", required=True, type=Path)
-    train.add_argument("--arm", choices=ARM_ORDER, required=True)
+    train.add_argument("--arm", choices=ALL_ARM_ORDER, required=True)
     train.add_argument("--control", action="store_true")
     train.add_argument(
         "--keep-short-reasoning",
@@ -1069,6 +1231,9 @@ def main(argv=None):
                     "snapshot": m["snapshot"],
                     "runs": m["runs"],
                     "examples": {k: v["examples"] for k, v in m["arm_counts"].items()},
+                    "subnet_examples": {
+                        k: v["examples"] for k, v in m["subnet_arm_counts"].items()
+                    },
                 }
             )
         )

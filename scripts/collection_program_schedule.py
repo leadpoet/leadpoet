@@ -99,8 +99,8 @@ def source_coverage(raws):
         if metadata.get("collection") != "C4" or programs.is_retired_program(metadata):
             continue
         for case in raw["cases"]:
-            family, _, ordinal = programs.identity(case["scenario_id"])
-            coverage[(family, ordinal, metadata["source_kind"])].add(
+            family, variant, ordinal = programs.identity(case["scenario_id"])
+            coverage[(family, variant, ordinal, metadata["source_kind"])].add(
                 case["decision_sha256"]
             )
     return coverage
@@ -155,7 +155,7 @@ def publish(packs, prompt, directory, inputs):
                 occupied[s] = purchase
             staged[bid] = spec
         all_manifests = existing + [v.raw for v in staged.values()]
-        for (_, _, origin), decisions in source_coverage(all_manifests).items():
+        for (*_, origin), decisions in source_coverage(all_manifests).items():
             if len(decisions) > programs.SOURCES_PER_ORDINAL[origin]:
                 raise ValueError(
                     "correction source allocation exceeded for this ordinal"
@@ -314,13 +314,13 @@ def compile_program(args):
                     )
                     if _hash(val) != ref:
                         raise ValueError("student source bytes changed")
-                    if programs.identity(val["scenario_id"])[0] != family:
+                    src_family, src_variant, ordinal = programs.identity(val["scenario_id"])
+                    if src_family != family:
                         continue
-                    ordinal = programs.identity(val["scenario_id"])[2]
                     if ordinal not in calibration_ordinals(family)[::2]:
                         continue
                     decision = programs.source_case(val)["decision_sha256"]
-                    prior = previous[(family, ordinal, "node_student")]
+                    prior = previous[(family, src_variant, ordinal, "node_student")]
                     if (
                         decision in prior
                         or len(prior) >= programs.SOURCES_PER_ORDINAL["node_student"]
@@ -363,10 +363,11 @@ def compile_program(args):
                 "funded C4 and C5 are compiled by reconcile-v3 from an opted-in C1 pack"
             )
     if getattr(args, "followups", False):
-        if args.collection != "C1":
-            raise ValueError("only a C1 program can opt into follow-ups")
+        if args.collection not in ("C1", "C2"):
+            raise ValueError("only C1 and C2 programs can opt into follow-ups")
+        followup_kinds = ["C4", "C5"] if args.collection == "C1" else ["C4"]
         for raw in packs:
-            raw["followups"] = ["C4", "C5"]
+            raw["followups"] = list(followup_kinds)
     kept = packs[
         args.start_pack : (
             args.start_pack + args.pack_count if args.pack_count is not None else None
@@ -410,8 +411,9 @@ def cli(argv):
 def stage_followups(
     *, directory, inputs, exports, prompt, database, objects, max_cases=1,
     reference_route=REFERENCE_ROUTE, long_turn_models=(),
+    include_c2=False, use_default_caps=False,
 ):
-    """Reconcile a bounded number of newly released C1 groups. This never executes a model."""
+    """Reconcile a bounded number of newly released C1/C2 groups. This never executes a model."""
     from lab_arena.collection_pool_source import funded_source, NoCorrectionState
     from scripts.prepare_collection_experiment import store_private_json
 
@@ -437,12 +439,27 @@ def stage_followups(
             prior_maps[p["sandbox"]].update(c["scenario_id"] for c in value["cases"])
     result = []
     for batch, raw in sorted(manifests.items()):
-        if raw.get("followups") != ["C4", "C5"] or raw["program"]["collection"] != "C1":
+        collection = raw["program"]["collection"]
+        if collection == "C1":
+            if raw.get("followups") != ["C4", "C5"]:
+                continue
+        elif collection == "C2":
+            if not include_c2 and raw.get("followups") != ["C4"]:
+                continue
+        else:
             continue
         spec = load_experiment(raw, prompt)
         if spec.batch_id != batch:
             raise ValueError("baseline source identity changed")
-        caps = {a["model"]: a["budget_microusd"] for a in raw["arms"]}
+        baseline_caps = {a["model"]: a["budget_microusd"] for a in raw["arms"]}
+        c4_caps = (
+            {
+                m: DEFAULT_MODEL_CAPS_MICROUSD.get(m, DEFAULT_CAP_MICROUSD)
+                for m in GENERATOR_ROUTES
+            }
+            if use_default_caps
+            else {**DEFAULT_MODEL_CAPS_MICROUSD, **baseline_caps}
+        )
         for sid, g in sorted(roster.get(batch, {}).items()):
             if not g.get("file"):
                 continue
@@ -457,7 +474,8 @@ def stage_followups(
             if len(result) >= max_cases:
                 return result
             family, var, ordn = programs.identity(sid)
-            if var != "base":
+            expected_variants = {"base"} if collection == "C1" else {"brief", "review"}
+            if var not in expected_variants or var != raw["program"]["variant"]:
                 raise ValueError("unexpected calibration variant")
             filename = g["dataset_sha256"].removeprefix("sha256:") + ".zip"
             if (
@@ -504,7 +522,7 @@ def stage_followups(
                     if (
                         row["verified_task_pass"]
                         or ordn not in calibration_ordinals(family)[::2]
-                        or len(prior_corrections[(family, ordn, "funded_failure")])
+                        or len(prior_corrections[(family, var, ordn, "funded_failure")])
                         >= programs.SOURCES_PER_ORDINAL["funded_failure"]
                     ):
                         continue
@@ -527,7 +545,7 @@ def stage_followups(
                     case = programs.source_case(source)
                     if (
                         case["decision_sha256"]
-                        in prior_corrections[(family, ordn, "funded_failure")]
+                        in prior_corrections[(family, var, ordn, "funded_failure")]
                     ):
                         continue
                     teachers = tuple(
@@ -546,44 +564,45 @@ def stage_followups(
                             ),
                             [case],
                             teachers,
-                            caps,
+                            c4_caps,
                             reference_route=reference_route,
                             long_turn_models=long_turn_models,
                         )
                     )
                     source_objects[case["source_sha256"]] = source
-                    prior_corrections[(family, ordn, "funded_failure")].add(
+                    prior_corrections[(family, var, ordn, "funded_failure")].add(
                         case["decision_sha256"]
                     )
-            draws = {(r["model"], r["repeat"]) for r in observations}
-            expected = {(m, i) for m in programs.TEACHERS for i in range(1, 5)}
-            if (
-                sid not in prior_maps[family]
-                and len(prior_maps[family]) < 50
-                and len(observations) == len(expected)
-                and draws == expected
-                and 0.25 <= sum(r["pass"] for r in observations) / len(expected) <= 0.75
-            ):
-                proof = {
-                    "schema": "collection.pass-rate-selection.v1",
-                    "snapshot": digest,
-                    "scenario_id": sid,
-                    "observations": observations,
-                }
-                ref = _hash(proof)
-                source_objects[ref] = proof
-                sweep = _pack(
-                    programs.program("C5", family, var, selection=ref),
-                    [{"scenario_id": sid}], programs.TEACHERS, caps,
-                    reference_route=raw["routes"][REFERENCE_MODEL],
-                )
-                # Reproduce the baseline limits and routes; effort is the variable in C5.
-                baseline = {a["model"]: a for a in raw["arms"]}
-                for arm in sweep["arms"]:
-                    for field in ("max_steps", "max_tokens", "max_run_tokens"):
-                        arm[field] = baseline[arm["model"]][field]
-                packs.append(sweep)
-                prior_maps[family].add(sid)
+            if collection == "C1":
+                draws = {(r["model"], r["repeat"]) for r in observations}
+                expected = {(m, i) for m in programs.TEACHERS for i in range(1, 5)}
+                if (
+                    sid not in prior_maps[family]
+                    and len(prior_maps[family]) < 50
+                    and len(observations) == len(expected)
+                    and draws == expected
+                    and 0.25 <= sum(r["pass"] for r in observations) / len(expected) <= 0.75
+                ):
+                    proof = {
+                        "schema": "collection.pass-rate-selection.v1",
+                        "snapshot": digest,
+                        "scenario_id": sid,
+                        "observations": observations,
+                    }
+                    ref = _hash(proof)
+                    source_objects[ref] = proof
+                    sweep = _pack(
+                        programs.program("C5", family, var, selection=ref),
+                        [{"scenario_id": sid}], programs.TEACHERS, baseline_caps,
+                        reference_route=raw["routes"][REFERENCE_MODEL],
+                    )
+                    # Reproduce the baseline limits and routes; effort is the variable in C5.
+                    baseline = {a["model"]: a for a in raw["arms"]}
+                    for arm in sweep["arms"]:
+                        for field in ("max_steps", "max_tokens", "max_run_tokens"):
+                            arm[field] = baseline[arm["model"]][field]
+                    packs.append(sweep)
+                    prior_maps[family].add(sid)
             published = publish(packs, prompt, directory, (inputs, source_objects))
             store_private_json(
                 mark,
@@ -614,6 +633,16 @@ def reconcile_cli(argv):
         parser.add_argument("--" + k, type=Path, required=True)
     generator_options(parser)
     parser.add_argument("--max-cases", type=int, default=1)
+    parser.add_argument(
+        "--include-c2",
+        action="store_true",
+        help="Reconcile released C2 brief and review runs into C4 exact-state corrections",
+    )
+    parser.add_argument(
+        "--use-default-caps",
+        action="store_true",
+        help="Use DEFAULT_MODEL_CAPS_MICROUSD on newly staged C4 packs instead of parent ceilings",
+    )
     a = parser.parse_args(argv)
     load_scoped_environment(a.environment_file)
     register_signatures()
@@ -628,6 +657,8 @@ def reconcile_cli(argv):
         max_cases=a.max_cases,
         reference_route=a.reference_route,
         long_turn_models=a.long_turn_model,
+        include_c2=a.include_c2,
+        use_default_caps=a.use_default_caps,
     )
     print(json.dumps({"reviewed": result}))
     return 0

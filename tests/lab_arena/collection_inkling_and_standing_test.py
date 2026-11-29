@@ -1056,3 +1056,339 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
     output = json.loads(capsys.readouterr().out)
     assert output["revoked_registration_ids"] == []
     assert empty_calls == ["statement", "register"]
+
+
+def test_c2_followups_reconcile_without_mutating_existing_packs_and_use_default_caps(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import pathlib
+    import shlex
+    from zipfile import ZipFile
+    from scripts.collection_review import write_new
+
+    # Check deploy config enables --include-c2 and --use-default-caps.
+    config = pathlib.Path("deploy/leadpoet-collection-v3-followups.conf").read_text()
+    line = next(l for l in config.splitlines() if l.startswith("ExecStopPost="))
+    argv = shlex.split(line.split("=", 1)[1])
+    assert "--include-c2" in argv and "--use-default-caps" in argv
+
+    # Validate C2 followups == ["C4"] allowed and ["C4", "C5"] rejected on C2.
+    c2_opted = schedule._pack(
+        v3.program("C2", "P9", "brief"),
+        [{"scenario_id": "P9-s20000000"}],
+        (v3.CLOSE, v3.FAR),
+        dict.fromkeys((v3.CLOSE, v3.FAR), 100_000),
+    )
+    c2_opted["followups"] = ["C4"]
+    assert xp.load_experiment(c2_opted, PROMPT).batch_id.startswith("pool-")
+    c2_bad = deepcopy(c2_opted)
+    c2_bad["followups"] = ["C4", "C5"]
+    with pytest.raises(ValueError, match="follow-ups"):
+        xp.load_experiment(c2_bad, PROMPT)
+
+    offers = tmp_path / "offers"
+    inputs = tmp_path / "inputs"
+    exports = tmp_path / "exports"
+    (exports / "snapshots").mkdir(parents=True)
+    offers.mkdir()
+    inputs.mkdir()
+
+    fake_split = {"partition": "p9-fixture"}
+    split_sha = "sha256:" + freeze.digest(fake_split)
+    p9_entry = {**v3.sandbox("P9"), "partition": split_sha}
+    monkeypatch.setattr(
+        v3,
+        "_builtins",
+        lambda: {"P9": {"sha256:" + freeze.digest(p9_entry): p9_entry}},
+    )
+    store_private_json(inputs / (split_sha[7:] + ".json"), fake_split)
+
+    # Pre-populate 3 existing base C4 funded_failure packs on ordinal 0 (P9-s10000000)
+    # to prove brief and review get their own independent 3-source quota!
+    for idx in range(3):
+        base_src = {
+            "schema": "collection.funded-student.v1",
+            "origin": {"batch_id": "pool-" + "0" * 64, "job_id": str(uuid.uuid4()), "artifact_sha256": "a" * 64},
+            "scenario_id": "P9-s10000000",
+            "student_model": v3.CLOSE,
+            "source_sha256": f"{idx:064x}",
+            "branch_turn": 0,
+            "checkpoint": {"messages": [], "tools": [], "state": {}, "files": {}, "log": []},
+            "checkpoint_sha256": f"{idx + 100:064x}",
+            "rejected": {"role": "assistant", "content": f"wrong-base-{idx}"},
+            "rejected_fatal": True,
+            "failure": {"reason": "incorrect_terminal_decision", "turn": 0},
+            "split": {},
+        }
+        src_digest = xp._hash(base_src)
+        store_private_json(inputs / (src_digest[7:] + ".json"), base_src)
+        c4_base = schedule._pack(
+            v3.program("C4", "P9", "base", source_kind="funded_failure"),
+            [v3.source_case(base_src)],
+            (v3.FAR, "nvidia/nemotron-3.5-super-vl"),
+            dict(schedule.DEFAULT_MODEL_CAPS_MICROUSD),
+        )
+        c4_spec = xp.load_experiment(c4_base, PROMPT)
+        write_new(offers / (c4_spec.batch_id + ".json"), c4_base)
+
+    # Stage ALREADY-PUBLISHED C2 brief and review packs WITHOUT "followups" and with 100,000 micro-USD caps.
+    roster_offers = {}
+    fake_sources = {}
+    original_c2_bytes = {}
+    for band, variant in ((2, "brief"), (3, "review")):
+        sid = f"P9-s{band * v3.BAND}"  # ordinal 0
+        c2_raw = schedule._pack(
+            v3.program("C2", "P9", variant),
+            [{"scenario_id": sid}],
+            (v3.CLOSE, v3.FAR),
+            dict.fromkeys((v3.CLOSE, v3.FAR), 100_000),
+        )
+        assert "followups" not in c2_raw
+        c2_spec = xp.load_experiment(c2_raw, PROMPT)
+        manifest_path = offers / (c2_spec.batch_id + ".json")
+        write_new(manifest_path, c2_raw)
+        original_c2_bytes[c2_spec.batch_id] = manifest_path.read_bytes()
+
+        batch_dir = exports / c2_spec.batch_id
+        batch_dir.mkdir()
+        ds_hex = sha256(variant.encode()).hexdigest()
+        archive_path = batch_dir / (ds_hex + ".zip")
+        released = []
+        with ZipFile(archive_path, "x") as z:
+            z.writestr("metadata.json", freeze.encoded({"dataset_sha256": "sha256:" + ds_hex}))
+            for rep, (model_name, passed) in enumerate(
+                ((v3.CLOSE, False), (v3.CLOSE, False), (v3.FAR, False), (v3.FAR, True)), start=1
+            ):
+                rid = str(uuid.uuid4())
+                released.append(rid)
+                traj = freeze_row(rid, model_name, rep, passed, family="P9", variant=variant, ordinal=0)
+                traj["batch_id"] = c2_spec.batch_id
+                traj["experiment"]["program"] = c2_raw["program"]
+                z.writestr(f"trajectories/{rid}.jsonl", freeze.encoded(traj))
+                if not passed:
+                    fake_sources[(c2_spec.batch_id, rid)] = {
+                        "schema": "collection.funded-student.v1",
+                        "origin": {"batch_id": c2_spec.batch_id, "job_id": rid, "artifact_sha256": "b" * 64},
+                        "scenario_id": sid,
+                        "student_model": model_name,
+                        "source_sha256": sha256(rid.encode()).hexdigest(),
+                        "branch_turn": 0,
+                        "checkpoint": {"messages": traj["messages"][:2], "tools": [], "state": {}, "files": {}, "log": []},
+                        "checkpoint_sha256": sha256((rid + ":cp").encode()).hexdigest(),
+                        "rejected": {"role": "assistant", "content": f"bad-{variant}-{rep}"},
+                        "rejected_fatal": True,
+                        "failure": {"reason": "incorrect_terminal_decision", "turn": 0},
+                        "split": traj["split"],
+                    }
+        archive_path.chmod(0o600)
+        roster_offers[c2_spec.batch_id] = {
+            sid: {
+                "file": archive_path.name,
+                "archive_sha256": sha256(archive_path.read_bytes()).hexdigest(),
+                "dataset_sha256": "sha256:" + ds_hex,
+                "released": released,
+            }
+        }
+
+    snap_doc = {"schema": "collection.private-export-index.v1", "offers": roster_offers}
+    snap_bytes = freeze.encoded(snap_doc)
+    snap_digest = sha256(snap_bytes).hexdigest()
+    snap_file = exports / "snapshots" / (snap_digest + ".json")
+    snap_file.write_bytes(snap_bytes)
+    snap_file.chmod(0o600)
+    write_new(exports / "current.json", {"snapshot": snap_digest})
+
+    monkeypatch.setattr(
+        "lab_arena.collection_pool_source.funded_source",
+        lambda db, objs, batch, rid, prompt, **kw: fake_sources[(batch, rid)],
+    )
+
+    # Default include_c2=False ignores un-opted C2 packs.
+    assert (
+        schedule.stage_followups(
+            directory=offers,
+            inputs=inputs,
+            exports=exports,
+            prompt=PROMPT,
+            database=None,
+            objects=None,
+            max_cases=10,
+        )
+        == []
+    )
+
+    # With include_c2=True and use_default_caps=True, reconciles both C2 variants into right-sized C4 packs (no C5).
+    reviewed = schedule.stage_followups(
+        directory=offers,
+        inputs=inputs,
+        exports=exports,
+        prompt=PROMPT,
+        database=None,
+        objects=None,
+        max_cases=10,
+        reference_route="deepinfra/fp8",
+        include_c2=True,
+        use_default_caps=True,
+    )
+    assert len(reviewed) == 2
+    staged_batches = [b for item in reviewed for b in item["staged"]]
+    assert len(staged_batches) == 6  # 3 brief failures + 3 review failures on ordinal 0!
+    for batch_info in staged_batches:
+        raw_c4 = json.loads((offers / (batch_info["batch"] + ".json")).read_bytes())
+        assert raw_c4["program"]["collection"] == "C4"
+        assert raw_c4["program"]["variant"] in {"brief", "review"}
+        assert raw_c4["program"]["source_kind"] == "funded_failure"
+        for arm in raw_c4["arms"]:
+            assert arm["budget_microusd"] == schedule.DEFAULT_MODEL_CAPS_MICROUSD[arm["model"]]
+            assert arm["budget_microusd"] < 100_000
+
+    # Original C2 manifests on disk remain byte-for-byte untouched, and zero C5 packs were created.
+    for bid, orig_bytes in original_c2_bytes.items():
+        assert (offers / (bid + ".json")).read_bytes() == orig_bytes
+    assert not any(
+        json.loads(p.read_bytes())["program"]["collection"] == "C5"
+        for p in offers.glob("pool-*.json")
+    )
+    # Idempotent on subsequent tick.
+    assert (
+        schedule.stage_followups(
+            directory=offers,
+            inputs=inputs,
+            exports=exports,
+            prompt=PROMPT,
+            database=None,
+            objects=None,
+            max_cases=10,
+            include_c2=True,
+            use_default_caps=True,
+        )
+        == []
+    )
+
+
+def test_subnet_arms_s1_s2_s3_freeze_and_materialize_with_short_reasoning(tmp_path, monkeypatch):
+    records = []
+
+    def expert_run(run_id, model, rep, passed, *, family="P9", variant="base", ordinal=145, action=None, thought="Brief check."):
+        r = freeze_row(run_id, model, rep, passed, family=family, variant=variant, ordinal=ordinal)
+        r["experiment"]["program"]["collection"] = "C1" if variant == "base" else "C2"
+        r["messages"][-1]["content"] = action if action is not None else ("hold" if passed else f"release-{run_id}")
+        r["messages"][-1]["reasoning"] = thought
+        r["native_grade"] = {"score": 1.0 if passed else 0.25}
+        return r
+
+    # 1. C1 base: 6 approved teachers x 4 repeats = 24 runs on P9-s10000145 (half pass, half fail -> 3 groups of 8 in S3).
+    for m_idx, teacher_model in enumerate(v3.TEACHERS):
+        for rep in range(1, 5):
+            passed = (m_idx + rep) % 2 == 0
+            records.append((expert_run(f"c1-{m_idx}-{rep}", teacher_model, rep, passed, variant="base"), None))
+
+    # 2. C2 brief: CLOSE (2 pass, 2 fail) + FAR (3 pass, 1 fail) = 8 runs on P9-s20000145 (1 group of 8 in S3).
+    for rep in range(1, 5):
+        records.append((expert_run(f"c2-brief-close-{rep}", v3.CLOSE, rep, rep <= 2, variant="brief"), None))
+        records.append((expert_run(f"c2-brief-far-{rep}", v3.FAR, rep, rep <= 3, variant="brief"), None))
+
+    # 3. C2 review: CLOSE has 0 passes / 4 failures, FAR has 3 passes / 1 failure on P9-s30000145!
+    # Also make FAR's 1 failure accidentally emit "hold" (identical visible action to FAR's passes) to verify S2 skips identical actions!
+    for rep in range(1, 5):
+        records.append((expert_run(f"c2-rev-close-{rep}", v3.CLOSE, rep, False, variant="review"), None))
+    for rep in range(1, 4):
+        records.append((expert_run(f"c2-rev-far-{rep}", v3.FAR, rep, True, variant="review", action="hold"), None))
+    records.append((expert_run("c2-rev-far-same-action-fail", v3.FAR, 4, False, variant="review", action="hold"), None))
+
+    # 4. Zero-variance C2 brief on P8-s20000008 (all 8 pass -> must be excluded from S3!).
+    for rep in range(1, 5):
+        records.append((expert_run(f"c2-p8-close-{rep}", v3.CLOSE, rep, True, family="P8", variant="brief", ordinal=8), None))
+        records.append((expert_run(f"c2-p8-far-{rep}", v3.FAR, rep, True, family="P8", variant="brief", ordinal=8), None))
+
+    # 5. C4 exact-state continuations across review (expert failure) and base (Inkling student failure).
+    for cid, variant, smodel, skind in (
+        ("c4-rev-expert", "review", v3.CLOSE, "funded_failure"),
+        ("c4-base-ink", "base", v3.INKLING_STUDENT, "node_student"),
+    ):
+        c4 = expert_run(cid, v3.FAR, 1, True, variant=variant, action="hold-corrected", thought="Exact fork reasoning.")
+        c4["experiment"]["role"] = "continuation"
+        c4["experiment"]["program"].update(collection="C4", source_kind=skind)
+        pair = {
+            "run_id": cid,
+            "scenario_id": c4["scenario_id"],
+            "split": c4["split"],
+            "context": c4["messages"][:2],
+            "chosen": c4["messages"][2],
+            "tools": [],
+            "rejected": {"role": "assistant", "content": "release-wrong", "reasoning": "Bad fork thought."},
+            "student_model": smodel,
+            "source_sha256": "11",
+            "checkpoint_sha256": "22",
+            "step_checks": {"same_pre_state": True},
+        }
+        records.append((c4, pair))
+
+    # 6. C5 high-effort pass-rate-only run (must never enter S1, S2, or S3).
+    c5 = expert_run("c5-high", v3.FAR, 1, True, variant="base")
+    c5["experiment"]["reasoning_effort"] = "high"
+    c5["experiment"]["program"].update(collection="C5", use="pass_rate_only")
+    c5["no_loss_turns"] = list(c5["label_turns"])
+    records.append((c5, None))
+
+    monkeypatch.setattr(freeze, "packs", lambda *_: ((r, p, "arc") for r, p in records))
+    dest = tmp_path / "subnet-freeze"
+    manifest = freeze.freeze(tmp_path, dest, snapshot="4" * 64, short_words=16)
+
+    # ARM_ORDER and manifest["arm_counts"] remain strictly A1..A14.
+    assert tuple(manifest["arm_counts"]) == freeze.ARM_ORDER
+    assert tuple(manifest["subnet_arm_counts"]) == ("S1", "S2", "S3")
+
+    # S1: 12 C1 passes + 5 C2 brief passes + 3 C2 review passes + 8 P8 C2 passes + 2 C4 passes = 30 passes (no C5!).
+    assert manifest["subnet_arm_counts"]["S1"]["examples"] == 30
+    # S2: 2 C4 forks + 12 C1 pairs + 3 C2 brief pairs + 4 C2 review cross-teacher pairs (CLOSE 0% -> paired with FAR;
+    # FAR's identical-action failure skipped!) = 21 pairs!
+    assert manifest["subnet_arm_counts"]["S2"]["examples"] == 21
+    # S3: 3 groups from C1 (24 runs) + 1 group from C2 brief + 1 group from C2 review = 5 groups (zero-variance P8 excluded!).
+    assert manifest["subnet_arm_counts"]["S3"]["examples"] == 5
+
+    # Materialize default (reasoning stripped) vs --keep-short-reasoning across S1, S2, S3.
+    s1_default = tmp_path / "S1-default.jsonl"
+    assert freeze.materialize(dest, "S1", s1_default) == 30
+    assert all(
+        json.loads(line)["messages"][-1]["reasoning_content"] == ""
+        for line in s1_default.read_text().splitlines()
+    )
+
+    for arm in ("S1", "S2", "S3"):
+        out_file = tmp_path / f"{arm}-short.jsonl"
+        freeze.main(
+            [
+                "materialize",
+                "--bundle",
+                str(dest),
+                "--arm",
+                arm,
+                "--keep-short-reasoning",
+                "--output",
+                str(out_file),
+            ]
+        )
+        lines = [json.loads(line) for line in out_file.read_text().splitlines()]
+        assert len(lines) == manifest["subnet_arm_counts"][arm]["examples"]
+
+    s1_short = [json.loads(l) for l in (tmp_path / "S1-short.jsonl").read_text().splitlines()]
+    assert not any(r["run_id"] == "c5-high" for r in s1_short)
+    assert all(r["messages"][-1]["reasoning_content"] != "" for r in s1_short)
+
+    s2_short = [json.loads(l) for l in (tmp_path / "S2-short.jsonl").read_text().splitlines()]
+    # Verify every materialized S2 pair has distinct stripped actions AND includes cross-teacher review pairs!
+    rejected_ids = {p["rejected"]["run_id"] for p in s2_short}
+    assert {"c2-rev-close-1", "c2-rev-close-2", "c2-rev-close-3", "c2-rev-close-4"} <= rejected_ids
+    assert "c2-rev-far-same-action-fail" not in rejected_ids
+    for p in s2_short:
+        assert p["chosen"]["messages"][-1]["content"] != p["rejected"]["messages"][-1]["content"]
+        assert p["chosen"]["messages"][-1]["reasoning_content"] != ""
+
+    s3_short = [json.loads(l) for l in (tmp_path / "S3-short.jsonl").read_text().splitlines()]
+    for group in s3_short:
+        assert len(group["members"]) == 8
+        rewards = [m["reward"] for m in group["members"]]
+        assert min(rewards) < max(rewards)
+        assert all(not m["run_id"].startswith("c2-p8-") for m in group["members"])
+        assert all(m["row"]["messages"][-1]["reasoning_content"] != "" for m in group["members"])
+

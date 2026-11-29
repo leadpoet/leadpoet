@@ -14,7 +14,7 @@ Use a new output path for each freeze or materialization. Pass `--snapshot DIGES
 
 The original registered P9/P10 charter disagreed with its native task state in most scenarios. The current index marks these cases with `training_exclusion`. A freeze retains their original grades, reasoning and exact-state pairs under `diagnostics/` in `sources.zip`. The file `provenance.json` points back to each immutable private archive. Only the certified original P9 draw 145 and P10 draw 8 in the three training presentations can supply labels from this revision. New recipes omit diagnostic rows. If materializing an older recipe reports a diagnostic source, freeze the same snapshot to a new path and use the new recipes.
 
-In the second registered P9/P10 build, the prompts omitted the grader’s exact citation rule. A verified ordinary pass remains eligible. Failures, incomplete runs and corrections derived from these failures are diagnostic. The current case map counts them under `unstated_exact_citation_rule`. The third build states the rule in all training presentations.
+In the second registered P9/P10 build, the prompts omitted the grader’s exact citation rule. A verified ordinary pass remains eligible. A complete expert failure also remains eligible when its only lost native credit is the disposition: the model accessed the evidence, committed the full plan and supplied every required citation. Other failures, incomplete runs and continuations from this build remain diagnostic. The current case map counts them under `unstated_exact_citation_rule`. The third build states the rule in all training presentations.
 
 
 

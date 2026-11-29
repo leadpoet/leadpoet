@@ -523,3 +523,40 @@ def test_large_verified_event_uses_original_limit_on_the_serial_reader():
         journal = WorkflowJournal(ExportReads(SimpleNamespace(get_optional_bounded=read), pool, 2), "batch", "run")
         assert list(journal.read(expected)) == [(raw, expected[0])]
     assert seen == [(2 << 20, False), (MAX_EVENT_BYTES, True)]
+
+
+def test_primed_documents_bind_one_run_hash_and_limit_and_never_cache_mutable_pointers():
+    from concurrent.futures import ThreadPoolExecutor
+    from lab_arena.collection_journal import ExportReads
+
+    prefix = "collection/pack/run/"
+    body = b'{"verified":true}'
+    digest = sha256(body).hexdigest()
+    key = prefix + "generator-" + digest + ".json"
+    wrong = prefix + "settings-" + "0"*64 + ".json"
+    values = {key:body, wrong:b"damaged", prefix+"saved/quarantine.json":b"first"}
+    fetched = []
+    def get(ref, limit):
+        fetched.append(ref)
+        value = values[ref]
+        if len(value)>limit:
+            raise ValueError("object exceeds source size limit")
+        return value
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        store=ExportReads(SimpleNamespace(get_bounded=get,get_optional_bounded=get), pool, 3)
+        store.prime("pack","run",{
+            "generator":{"sha256":"sha256:"+digest},
+            "settings":{"sha256":"sha256:"+"0"*64},
+            "packet":{"key":"collection/unrelated/run/judge-input-"+digest+".json","sha256":"sha256:"+digest},
+        })
+        assert store.get_bounded(key,1024)==body and fetched.count(key)==1
+        with pytest.raises(ValueError,match="object exceeds"):
+            store.get_bounded(key,1)
+        assert store.get_bounded(wrong,1024)==b"damaged" and fetched.count(wrong)==2
+        assert not any("unrelated" in name for name in fetched)
+        assert store.get_optional_bounded(prefix+"saved/quarantine.json",1024)==b"first"
+        values[prefix+"saved/quarantine.json"]=b"new"
+        assert store.get_optional_bounded(prefix+"saved/quarantine.json",1024)==b"new"
+        store.prime("pack","next",{})
+        assert store.get_bounded(key,1024)==body and fetched.count(key)==2

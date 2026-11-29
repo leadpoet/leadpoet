@@ -20,6 +20,7 @@ class ExportReads:
     def __init__(self, objects, executor, width):
         self.objects, self.executor, self.width = objects, executor, width
         self._reader = local()
+        self._documents = {}
 
     def read_small(self, read, item):
         self._reader.prefetch = True
@@ -38,7 +39,37 @@ class ExportReads:
                 raise _RepeatSerial from exc
         return method(ref, limit)
 
+    def prime(self, batch, run, manifest):
+        """Keep only small, content-addressed documents from this one verified manifest."""
+        self._documents = {}
+        fields = (("settings", "settings"), ("generator", "generator"), ("packet", "judge-input"),
+                  ("split", "split"), ("calls", "generation-receipts"), ("verification", "native-verification"))
+        def load(field):
+            member, kind = field
+            link = manifest.get(member)
+            digest = link.get("sha256") if isinstance(link, dict) else None
+            if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                return None
+            key = f"collection/{batch}/{run}/{kind}-{digest[7:]}.json"
+            if link.get("key", key) != key:
+                return None
+            try:
+                value = self.objects.get_bounded(key, PREFETCH_BYTES)
+            except ValueError:
+                return None  # The ordinary validator can read larger documents serially.
+            if hashlib.sha256(value).hexdigest() == digest[7:]:
+                return key, value
+            # Do not supply unverified bytes. The ordinary read enforces its original
+            # hash, path and error classification when the caller needs this field.
+            return None
+        self._documents = dict(pair for pair in ordered_reads(self, load, fields) if pair is not None)
+
     def get_bounded(self, ref, limit):
+        if ref in self._documents:
+            raw = self._documents[ref]
+            if len(raw) > limit:
+                raise ValueError("object exceeds source size limit")
+            return raw
         return self._bounded(self.objects.get_bounded, ref, limit)
 
     def get_optional_bounded(self, ref, limit):

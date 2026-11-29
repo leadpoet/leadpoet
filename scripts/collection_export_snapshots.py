@@ -37,13 +37,12 @@ class ExportWindowExpired(Exception):
 class OfferRows:
     """Read one consistent job/grant roster across the pack's validation and export."""
 
-    def __init__(self, db, batch, experiment=None):
+    def __init__(self, db, batch, experiment=None, roster=None):
         self.batch = batch
         self.db = db
         self.experiment = experiment
         self.approval = None if experiment else db.rpc("collection_offer_schedule_v1", {"p_offer": batch})
-        self.rows = db.rpc("collection_batch_jobs_v1", {"p_batch": batch})
-        self.funding = db.rpc("collection_training_consents_v1", {"p_batch": batch})
+        self.rows, self.funding = _read_roster(db, batch) if roster is None else roster
 
     def rpc(self, name, args):
         if args == {"p_offer": self.batch} and name == "collection_offer_schedule_v1":
@@ -54,6 +53,24 @@ class OfferRows:
             if name == "collection_training_consents_v1":
                 return self.funding
         return self.db.rpc(name, args)
+
+
+def _read_roster(db, batch):
+    args = {"p_batch": batch}
+    return db.rpc("collection_batch_jobs_v1", args), db.rpc("collection_training_consents_v1", args)
+
+
+def _manifest_rosters(manifests, prior_offers, db, reads, width):
+    # Overlap only the two read-only queries for previously verified pool manifests.
+    # Every result still passes the ordinary identity and grant checks in manifest order.
+    for offset in range(0, len(manifests), width):
+        paths = manifests[offset:offset + width]
+        pending = {
+            path: reads.submit(_read_roster, db, path.stem)
+            for path in paths if path.stem.startswith("pool-") and path.stem in prior_offers
+        }
+        for path in paths:
+            yield path, pending.get(path)
 
 
 def _reason(exc):
@@ -245,7 +262,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         offers = {}
         awaiting_reader = 0
         awaiting_jobs = 0
-        for path in manifests:
+        for path, roster in _manifest_rosters(manifests, old, db, reads, objects.width):
             raw = json.loads(read_file(path))
             try:
                 experiment = load_experiment(raw, prompt) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
@@ -274,7 +291,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 raise ValueError("paid manifest name differs from its contents")
             if batch in inputs:
                 continue
-            data = OfferRows(db, batch, experiment)
+            data = OfferRows(db, batch, experiment, roster.result() if roster is not None else None)
             if not experiment and not data.approval:
                 if data.rows or batch in old:
                     raise ValueError("missing historical export approval")

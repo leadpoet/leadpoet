@@ -129,5 +129,69 @@
       "producer_partition_proof_bytes_sha256": "sha256:2a00e7224035f8eb20b62cd6a7eebc1cdd08b40ac0cbfa0e107a728007bf9a4a"
     },
     "route_policy": "openrouter.approved_revisions.distillable_zdr_no_fallback.v1"
+  },
+  {
+    "schema": "collection.sales-sandbox.v3",
+    "family": "P9",
+    "builder": "029d712842a754e34a3112a112bf0dd59cd965a5",
+    "partition": "sha256:3d0c61dc6c54a5adb6e93c3ae52d69dfdc5be391cd3fe927ad4425b1b8824c1b",
+    "grader": "outreach",
+    "kind": "train",
+    "patterns": 200,
+    "aliases": {
+      "base": {
+        "audience_release_desk": "audience_release_desk"
+      },
+      "brief": {
+        "audience_release_desk": "audience_permissions"
+      },
+      "review": {
+        "audience_release_desk": "release_register"
+      }
+    },
+    "allowed_variants": [
+      "base",
+      "brief",
+      "review"
+    ],
+    "evidence": {
+      "basis": "existing_approved_native_family",
+      "producer_commit": "029d712842a754e34a3112a112bf0dd59cd965a5",
+      "producer_partition_sha256": "sha256:3d0c61dc6c54a5adb6e93c3ae52d69dfdc5be391cd3fe927ad4425b1b8824c1b",
+      "producer_partition_proof_bytes_sha256": "sha256:1b6628f4cbc572a8168040d5c0397ed5996b1eaecdee9b5349d4a15a9352bdf9"
+    },
+    "route_policy": "openrouter.approved_revisions.distillable_zdr_no_fallback.v1"
+  },
+  {
+    "schema": "collection.sales-sandbox.v3",
+    "family": "P10",
+    "builder": "029d712842a754e34a3112a112bf0dd59cd965a5",
+    "partition": "sha256:14b92ad4512f7d05b382d7d2276a6a9c0b8072d10598383bfbd834a257f87227",
+    "grader": "outreach",
+    "kind": "train",
+    "patterns": 200,
+    "aliases": {
+      "base": {
+        "sequence_triage_desk": "sequence_triage_desk"
+      },
+      "brief": {
+        "sequence_triage_desk": "sequence_queue"
+      },
+      "review": {
+        "sequence_triage_desk": "contact_sequence"
+      }
+    },
+    "allowed_variants": [
+      "base",
+      "brief",
+      "review"
+    ],
+    "evidence": {
+      "basis": "existing_approved_native_family",
+      "producer_commit": "029d712842a754e34a3112a112bf0dd59cd965a5",
+      "producer_partition_sha256": "sha256:14b92ad4512f7d05b382d7d2276a6a9c0b8072d10598383bfbd834a257f87227",
+      "producer_partition_proof_bytes_sha256": "sha256:ff93fec39dec42b65c38f686e8b59aa5ed1bb89a5ebe6d9cb6866ec6db926eb2"
+    },
+    "route_policy": "openrouter.approved_revisions.distillable_zdr_no_fallback.v1"
   }
 ]

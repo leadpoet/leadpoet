@@ -186,19 +186,30 @@ def verify_admission(record, key):
 
 @lru_cache(maxsize=1)
 def _builtins():
-    path = Path(__file__).with_name("sandbox_programs_v3.json")
-    return {
-        entry["family"]: validate_catalog_entry(entry)
-        for entry in json.loads(path.read_bytes())
-    }
+    # Ordered oldest to newest. Preserve the exact old records for immutable replays.
+    versions = {}
+    for record in json.loads(Path(__file__).with_name("sandbox_programs_v3.json").read_bytes()):
+        entry = validate_catalog_entry(record)
+        family = versions.setdefault(entry["family"], {})
+        digest = _hash(entry)
+        if digest in family:
+            raise ValueError("duplicate registered sandbox revision")
+        family[digest] = entry
+    return versions
 
 
-def sandbox(family):
+def sandbox(family, registry_sha256=None):
     if not isinstance(family, str) or not FAMILY.fullmatch(family):
         raise ValueError("unknown sandbox family")
+    if registry_sha256 is not None and (not isinstance(registry_sha256, str) or not SHA.fullmatch(registry_sha256)):
+        raise ValueError("invalid sandbox registry digest")
     known = _builtins().get(family)
     if known:
-        return known
+        if registry_sha256 is None:
+            return known[next(reversed(known))]
+        if registry_sha256 not in known:
+            raise ValueError("unknown sandbox registry digest")
+        return known[registry_sha256]
     directory, key = os.getenv("LAB_ARENA_SANDBOX_REGISTRY"), os.getenv(
         "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
     )
@@ -213,9 +224,23 @@ def sandbox(family):
         json.loads(read_file(path, maximum=1 << 20)),
         load_pem_public_key(read_file(Path(key), maximum=8192, private=False)),
     )
-    if result["family"] != family:
+    if result["family"] != family or (registry_sha256 is not None and _hash(result) != registry_sha256):
         raise ValueError("registry identity changed")
     return result
+
+
+def initial_sandbox(family):
+    versions = _builtins().get(family)
+    return sandbox(family, next(iter(versions)) if versions else None)
+
+
+def sandbox_for_builder(family, revision):
+    versions = _builtins().get(family)
+    entries = versions.values() if versions else (sandbox(family),)
+    matches = [entry for entry in entries if entry["builder"] == revision]
+    if len(matches) != 1:
+        raise ValueError("no unique sandbox registration for this builder")
+    return matches[0]
 
 
 def identity(scenario):
@@ -229,8 +254,27 @@ def identity(scenario):
     return family, VARIANTS[band], ordinal
 
 
-def program(collection, family, variant, *, source_kind=None, selection=None):
-    entry = sandbox(family)
+def program_entry(doc):
+    digest = doc.get("registry_sha256")
+    if not isinstance(digest, str) or not SHA.fullmatch(digest):
+        raise ValueError("missing sandbox registry digest")
+    return sandbox(doc.get("sandbox"), digest)
+
+
+def is_retired_program(doc):
+    return bool(doc) and program_entry(doc) != sandbox(doc["sandbox"])
+
+
+def revision_scoped_program(doc):
+    """The initial revision keeps its original batch ID, including after retirement."""
+    if not doc:
+        return False
+    versions = _builtins().get(doc["sandbox"])
+    return bool(versions) and doc["registry_sha256"] != next(iter(versions))
+
+
+def program(collection, family, variant, *, source_kind=None, selection=None, registry_sha256=None):
+    entry = sandbox(family, registry_sha256)
     if entry["kind"] != "train" or variant not in entry["allowed_variants"]:
         raise ValueError("evaluation sandbox or variant cannot run in the funding pool")
     doc = {
@@ -262,7 +306,7 @@ def validate_program(raw):
     ):
         raise ValueError("effort comparisons require the frozen pass-rate selection")
     if collection not in {"C1", "C2", "C3", "C4", "C5"} or doc != program(
-        collection, family, variant, source_kind=source_kind, selection=selection
+        collection, family, variant, source_kind=source_kind, selection=selection, registry_sha256=doc.get("registry_sha256")
     ):
         raise ValueError("registered program or provenance changed")
     if any(
@@ -275,7 +319,7 @@ def validate_program(raw):
         )
     ):
         raise ValueError("a registered research program has finite assigned work")
-    if raw["split_sha256"] != sandbox(family)["partition"]:
+    if raw["split_sha256"] != program_entry(doc)["partition"]:
         raise ValueError("program split differs from its registry")
     cases, arms = raw["cases"], raw["arms"]
     models = [arm["model"] for arm in arms]
@@ -335,6 +379,8 @@ def validate_program(raw):
 
 
 def require_registered(database, doc):
+    if is_retired_program(doc):
+        raise ValueError("retired sandbox registration cannot fund new work")
     record = database.rpc(
         "collection_registered_sandbox_v1", {"p_family": doc["sandbox"]}
     )
@@ -349,14 +395,14 @@ def run_metadata(raw, scenario):
     return {
         "program": raw["program"],
         "ordinal": ordinal,
-        "case_pattern": ordinal % sandbox(family)["patterns"],
+        "case_pattern": ordinal % program_entry(raw["program"])["patterns"],
     }
 
 
 def canonical_tool(doc, name):
     if not doc:
         return name
-    aliases = sandbox(doc["sandbox"])["aliases"][doc["variant"]]
+    aliases = program_entry(doc)["aliases"][doc["variant"]]
     return next(
         (canonical for canonical, actual in aliases.items() if actual == name), name
     )
@@ -365,7 +411,7 @@ def canonical_tool(doc, name):
 def registered_builder(revision):
     if any(
         entry["kind"] == "train" and entry["builder"] == revision
-        for entry in _builtins().values()
+        for versions in _builtins().values() for entry in versions.values()
     ):
         return True
     directory = os.getenv("LAB_ARENA_SANDBOX_REGISTRY")
@@ -453,7 +499,7 @@ def verify_selection(proof, raw):
                 or r["scenario_id"] != sid
                 or r["experiment"]["repeat"] != obs["repeat"]
                 or r["experiment"]["program"]
-                != program("C1", raw["program"]["sandbox"], "base")
+                != program("C1", raw["program"]["sandbox"], "base", registry_sha256=raw["program"]["registry_sha256"])
                 or not r["verified_complete"]
                 or r["verified_task_pass"] is not obs["pass"]
             ):

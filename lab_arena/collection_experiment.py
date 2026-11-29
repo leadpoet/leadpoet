@@ -66,8 +66,8 @@ def source_revisions(raw=None):
     )
 
     if raw and "program" in raw:
-        from lab_arena.collection_programs import sandbox
-        agent, builder = CORRECTION_CHAMPION_REV, sandbox(raw["program"]["sandbox"])["builder"]
+        from lab_arena.collection_programs import program_entry
+        agent, builder = CORRECTION_CHAMPION_REV, program_entry(raw["program"])["builder"]
     else:
         agent, builder = experiment_revisions(c["scenario_id"] for c in (raw or {}).get("cases", []))
     if raw and raw.get("payment_rule") == POOL_PAYMENT_RULE and any(a["max_tokens"] > 8192 for a in raw["arms"]):
@@ -345,7 +345,15 @@ def load_experiment(raw, prompt):
             "prompt": judge.digest(prompt),
         }
     )
-    batch = ("pool-" if pool else "xp-") + identity
+    from lab_arena.collection_programs import revision_scoped_program
+    # Bind later registrations to a distinct DB-verifiable hash namespace. Old pack
+    # IDs and their original settings hashes remain replayable byte for byte.
+    batch_digest = identity
+    if pool and revision_scoped_program(raw.get("program")):
+        from hashlib import sha256
+        binding = raw["program"]["registry_sha256"] + "|sha256:" + identity
+        batch_digest = sha256(binding.encode("ascii")).hexdigest()
+    batch = ("pool-" if pool else "xp-") + batch_digest
     policy = judge.BatchPolicy(
         batch,
         identity,
@@ -377,7 +385,13 @@ def verify_provenance(spec, receipt, sources, *, objects=None):
         raise ValueError("trusted Poet producer key is required")
     key = load_pem_public_key(read_file(Path(path), maximum=8192, private=False))
     body = {k: v for k, v in receipt.items() if k != "signature"}
-    if not isinstance(key, Ed25519PublicKey) or set(body) != {
+    from lab_arena.collection_programs import revision_scoped_program
+
+    program = spec.raw.get("program")
+    registry_fields = {"registry_sha256"} if revision_scoped_program(program) else set()
+    if registry_fields and body.get("registry_sha256") != program["registry_sha256"]:
+        raise ValueError("Poet source registry differs from the correction")
+    if not isinstance(key, Ed25519PublicKey) or set(body) - registry_fields != {
         "schema",
         "producer",
         "split_sha256",
@@ -454,12 +468,14 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
         raise ValueError("experiment loaded the wrong pinned sources")
     split = read(spec.raw["split_sha256"])
     if "program" in spec.raw:
-        from lab_arena.collection_programs import sandbox, verify_selection
+        from lab_arena.collection_programs import (is_retired_program, program_entry,
+                                                   require_registered, verify_selection)
         doc = spec.raw["program"]
-        entry = sandbox(doc["sandbox"])
-        if database is not None:
-            from lab_arena.collection_programs import require_registered
-            require_registered(database,doc)
+        entry = program_entry(doc)
+        # Reading verified historical inputs is distinct from a new lease. The
+        # dispatcher always rechecks current admission immediately before earning.
+        if database is not None and not is_retired_program(doc):
+            require_registered(database, doc)
         if doc["collection"]=="C5":
             verify_selection(read(doc["selection_sha256"]),spec.raw)
         if _hash(split)!=entry["partition"]:
@@ -490,7 +506,11 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
                 from scripts.run_locked_collection import evidence_stores
 
                 database, objects = evidence_stores()
-            verify_funded_source(database, objects, source, prompt)
+            destination = spec.raw.get("program", {})
+            verify_funded_source(
+                database, objects, source, prompt,
+                expected_registry=destination.get("registry_sha256"),
+            )
             if any(a["role"] != "continuation" for a in spec.raw["arms"]):
                 raise ValueError("use a fresh native case for a fresh expert arm")
         else:

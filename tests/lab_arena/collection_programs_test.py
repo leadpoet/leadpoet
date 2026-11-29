@@ -133,7 +133,7 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
 ):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from lab_arena.collection_node_runs import verified_node_runs
+    from lab_arena.collection_node_runs import node_registry, verified_node_runs
     from lab_arena.collection_workflow import workflow_sources
     from scripts.collection_program_sources import sign_nodes
 
@@ -212,6 +212,7 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
         )
     )
     assert signed["runs"] == 2 and signed["correction_sources"] == 1
+    assert node_registry(bundle, pub) == ("P9", v3._hash(v3.sandbox("P9")))
     with workflow_sources(agent, poet, corrections=True, builder_revision=rev) as (
         h,
         b,
@@ -280,6 +281,12 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
             and pair["rejected"] == source["rejected"]
         )
     sig = json.loads((bundle / "nodes.json").read_bytes())
+    from scripts.prepare_collection_experiment import sign
+    old_index = sign({k: v for k, v in sig.items() if k not in {"registry_sha256", "signature"}}, pk)
+    (bundle / "nodes.json").write_text(json.dumps(old_index))
+    assert node_registry(bundle, pub) == ("P9", v3._hash(v3.initial_sandbox("P9")))
+    with pytest.raises(ValueError, match="signed node registry"):
+        list(verified_node_runs(bundle, harness=h, builders=b, public_key=pub))
     sig["producer"] = "substitute"
     (bundle / "nodes.json").write_text(json.dumps(sig))
     with pytest.raises(ValueError, match="signature"):
@@ -570,3 +577,49 @@ def test_followup_service_can_reach_a_later_case_in_its_bounded_tick():
     argv = shlex.split(line.split("=", 1)[1])
     assert argv[0:2] == ["-/usr/bin/timeout", "40s"]
     assert argv[argv.index("--max-cases") + 1] == "4"
+
+
+@pytest.mark.parametrize("pool_fixture", ["v3-original"], indirect=True)
+@pytest.mark.parametrize("family", ("P9", "P10"))
+def test_retired_world_replays_exact_archive_but_cannot_fund_new_or_mixed_work(
+    pool_fixture, family, tmp_path, monkeypatch
+):
+    from lab_arena.collection_pool_source import funded_source
+    from lab_arena.collection_intake import CollectionIntake, IntakeError
+
+    env = pool_fixture
+    sid = family + "-s10000000"
+    historical = v3.initial_sandbox(family)
+    doc = v3.program("C1", family, "base", registry_sha256=v3._hash(historical))
+    raw = _pack(doc, [{"scenario_id": sid}], v3.TEACHERS, dict.fromkeys(v3.TEACHERS, 100000))
+    producer = env.sources[1]
+    result = producer.perfect(producer.build(family, v3.BAND))
+    actions = list(result["calls"]) + [result["answer"]]
+    # Produce a real signed/settled fixture using the registry deployed before cutover.
+    before = {f: {v3._hash(v3.initial_sandbox(f)): v3.initial_sandbox(f)} for f in v3._builtins()}
+    with monkeypatch.context() as mp:
+        mp.setattr(v3, "_builtins", lambda: before)
+        spec = simulation(env, raw, [actions])
+        grant = deepcopy(env.grants)
+        original = tmp_path / "before.zip"
+        metadata = write_dataset(spec, env.db, env.objects, original, full_trajectories=True, prompt=PROMPT)
+    assert v3.sandbox_for_builder(family, historical["builder"]) == historical
+    assert v3.is_retired_program(doc) and xp.source_revisions(raw)[1] == historical["builder"]
+    assert xp.load_experiment(raw, PROMPT).batch_id == spec.batch_id == "pool-" + spec.settings_hash[7:]
+    xp.read_inputs(spec, env.inputs, env.sources, database=env.db, objects=env.objects, prompt=PROMPT)
+    with pytest.raises(ValueError, match="retired sandbox registration"):
+        simulation(env, raw, [])
+    with pytest.raises(IntakeError, match="retired_sandbox_registration"):
+        CollectionIntake(env.db, None, "live").claim_pool(spec, producer.source_revision)
+    (job,) = env.jobs
+    with pytest.raises(ValueError, match="different registered world"):
+        funded_source(env.db, env.objects, spec.batch_id, job["job_id"], PROMPT,
+                      expected_registry=v3._hash(v3.sandbox(family)))
+    assert xp.pool_verified_result(env.objects, job, spec)[1]["eligible"]
+    assert grant == env.grants
+    archive = tmp_path / "after.zip"
+    reproduced = write_dataset(spec, env.db, env.objects, archive, full_trajectories=True, prompt=PROMPT)
+    assert reproduced == metadata
+    with ZipFile(original) as old, ZipFile(archive) as restored:
+        assert restored.namelist() == old.namelist()
+        assert all(restored.read(name) == old.read(name) for name in old.namelist())

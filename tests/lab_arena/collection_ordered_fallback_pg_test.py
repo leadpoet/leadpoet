@@ -29,7 +29,7 @@ def install(p, n):
 
 @pytest.fixture
 def ordered(funded):
-    for n in (777, 778, 783, 786, 788):
+    for n in (777, 778, 783, 786, 788, 789):
         install(funded, n)
     return funded
 
@@ -49,6 +49,7 @@ def test_lower_draw_uses_only_stranded_key_and_preserves_new_funding(ordered):
     large = register(p, 3, 1, 10000, proof("large-wallet", 10000))
     for i in range(5):
         select(p, "top", i, 0, 100)
+    assert claim(p, "top", cost=100, expected=None) == {"model": A}
     # An unaffordable model before the eligible cheaper one must not starve this pack.
     select(p, "middle", 0, 1, 110)
     select(p, "middle", 1, 1, 45)
@@ -88,6 +89,7 @@ def test_no_overissue_under_race_and_no_rank_downgrade_without_proof(ordered):
     register(p, 1, 1, 48)  # unknown provider balance
     limited = register(p, 2, 0, 49, proof("bounded", 49))
     select(p, "main", 0, 0, 100)
+    assert claim(p, "main", cost=100, expected=None) == {"model": A}
     for i in range(8):
         select(p, "extra", i, 1, 45)
     with ThreadPoolExecutor(max_workers=5) as workers:
@@ -144,6 +146,26 @@ def test_shared_wallet_can_use_true_surplus_and_preserve_the_higher_grant(ordere
     lower = register(p, 1, 1, 45, proof("ample", 600, key_room=45))
     upper = register(p, 2, 1, 160, proof("ample", 600))
     select(p, "source", 0, 0, 100)
+    assert claim(p, "source", cost=100, expected=None) == {"model": A}
     select(p, "extra", 0, 1, 45)
     assert claim(p, "extra", cost=45)["registration_id"] == lower[0]
     assert claim(p, "source", cost=100)["registration_id"] == upper[0]
+
+
+def test_unregistered_higher_pack_cannot_release_an_affordable_grant(ordered):
+    p = ordered
+    expensive = register(p, 1, 1, 200, proof("normal", 200))
+    small = register(p, 2, 1, 45, proof("smaller", 45))
+    select(p, "higher", 0, 0, 400)
+    select(p, "lower", 0, 1, 45)
+    assert claim(p, "lower", cost=45, expected=A) is None
+    # A no-spend preview records the immutable manifest even when the hint is incorrect.
+    assert claim(p, "higher", cost=100, expected=None) is None
+    assert claim(p, "lower", cost=45, expected=A) is None
+    p.sql(
+        "update public.collection_selected_slots set draw_cap=100 where batch_id=%s",
+        ("pool-" + digest("higher"),),
+        owner=True,
+    )
+    assert claim(p, "lower", cost=45, expected=A)["registration_id"] == small[0]
+    assert claim(p, "higher", cost=100, expected=A)["registration_id"] == expensive[0]

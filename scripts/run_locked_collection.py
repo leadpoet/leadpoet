@@ -1013,6 +1013,13 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         except Exception as exc:
             # The same chain is used for every program. Trying unrelated packs
             # cannot restore finality or ownership evidence during an RPC outage.
+            if attempted and lane is not None and isinstance(exc, ArenaStoreUnavailable):
+                detail = getattr(exc, "store_error", {})
+                if exc.transaction_rolled_back and detail.get("resource") == "collection_governed_claim_v1":
+                    # A different job can use this lane on the normal refill. No lease was issued.
+                    print(json.dumps({"lane": lane, "status": "claim_rolled_back", **detail}),
+                          file=sys.stderr, flush=True)
+                    return 0
             if attempted or (lane is not None and isinstance(exc, chain.ArenaChainError)):
                 raise
             if not failures and _defer_unavailable_preclaim(exc, lane):

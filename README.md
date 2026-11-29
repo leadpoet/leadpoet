@@ -20,7 +20,7 @@ Subnet 71 is a Bittensor subnet where miners fund experiments to improve open sa
 
 Miners register their OpenRouter key and a total spending limit. Leadpoet runs the sales agent on sandbox experiments and records its decisions, available reasoning and tool evidence. One key can fund concurrent experiments while it has budget. A miner can also enroll distinct funding keys under the same hotkey with a separate signed limit for each.
 
-New standing funding agreements target **1.3× the actual settled OpenRouter cost**. Grants signed at 1.5× keep that rate. Each target is earned once the work is complete and verified. Passing and failing task outcomes both qualify. Validators convert dollar targets to subnet weights. Available emissions, validator votes and token prices affect the final alpha payment.
+New standing assignments target **1.5× the actual settled OpenRouter cost**, including assignments funded by existing grants. Previously assigned work retains its recorded rate. Each target is earned once the work is complete and verified. Passing and failing task outcomes both qualify. Validators convert dollar targets to subnet weights. Available emissions, validator votes and token prices affect the final alpha payment.
 
 Use your registered SN71 wallet to enroll. This example authorizes **$5 total**:
 

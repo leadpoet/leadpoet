@@ -354,8 +354,6 @@ def register_signatures():
         "collection_priced_claim_v1",
         tuple(("p_" + name, kind) for name, kind in _SIGNATURES["claim"]) + (("p_expected_model", "text"),),
     )
-    store.FUNCTION_SIGNATURES.setdefault("collection_observe_job_credit_v1",
-        (("p_job","uuid"),("p_token_hash","text"),("p_proof","jsonb")))
     store.FUNCTION_SIGNATURES.setdefault("collection_governed_claim_v1",
         store.FUNCTION_SIGNATURES["collection_priced_claim_v1"] + (("p_epoch","bigint"),("p_routes","jsonb")))
     store.FUNCTION_SIGNATURES.setdefault("collection_interrupted_pilot_judges_v1", (("p_batch", "text"),))

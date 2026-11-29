@@ -356,7 +356,10 @@ def test_service_role_authorization_reaches_whoami_and_functions_through_postgre
     store = ArenaStore(transport)
     identity = store.require_service_role()
     assert transport.rpc("collection_pool_active_v1", {}) is False
-    assert transport.rpc("collection_pool_reward_rate_bps_v1", {}) == 15_000
+    assert transport.rpc("collection_pool_reward_rate_bps_v1", {}) == 13_000
+    assert transport.rpc("collection_observe_job_credit_v1", {
+        "p_job": "00000000-0000-0000-0000-000000000000", "p_token_hash": "sha256:" + "0"*64, "p_proof": None,
+    }) is False
     assert transport.rpc("collection_worker_lanes_v1", {}) == 4
     assert transport.rpc("collection_pool_pack_state_v1", {"p_batch":"pool-"+"0"*64,"p_slots":1}) == "open"
     assert identity["current_user"] == "lab_arena_service" and identity["jwt_role"] == "lab_arena_service"
@@ -450,6 +453,9 @@ def test_anon_and_service_role_tokens_are_denied_on_arena_tables_and_functions(s
         assert client.get(stack["base_url"] + "/rest/v1/lab_arena_rounds", headers=headers).status_code in (401, 403), role
         rpc = client.post(stack["base_url"] + "/rest/v1/rpc/lab_arena_whoami", headers=headers, content=b"{}")
         assert rpc.status_code in (401, 403, 404), (role, rpc.text)
+        credit = client.post(stack["base_url"] + "/rest/v1/rpc/collection_observe_job_credit_v1", headers=headers,
+                             json={"p_job": "00000000-0000-0000-0000-000000000000", "p_token_hash": "sha256:" + "0"*64, "p_proof": None})
+        assert credit.status_code in (401, 403, 404), (role, credit.text)
         create = client.post(stack["base_url"] + "/rest/v1/rpc/lab_arena_create_round", headers=headers, content=json.dumps({"p_round_id": "arena-2026-09-03", "p_configuration_doc": {}}).encode())
         assert create.status_code in (401, 403, 404), (role, create.text)
 

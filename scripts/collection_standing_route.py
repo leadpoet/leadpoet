@@ -53,7 +53,7 @@ def require_current_outage(source, successor, prices=endpoint_prices):
     try:
         prices(source.routes, models=[REFERENCE_MODEL])
     except CatalogError as exc:
-        if exc.code != "configured_endpoint_unavailable":
+        if exc.code not in ("configured_endpoint_unavailable", "strict_retention_unavailable"):
             raise
     else:
         raise ValueError("original route is available; use the original draws")

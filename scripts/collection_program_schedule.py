@@ -72,6 +72,7 @@ def slot_keys(raw):
         for arm in raw["arms"]:
             for repeat in range(1, arm["repeats"] + 1):
                 yield (
+                    (raw.get("program") or {}).get("registry_sha256"),
                     case["scenario_id"],
                     case.get("decision_sha256", case.get("source_sha256")),
                     arm["model"],
@@ -85,7 +86,7 @@ def source_coverage(raws):
     coverage = defaultdict(set)
     for raw in raws:
         metadata = raw.get("program") or {}
-        if metadata.get("collection") != "C4":
+        if metadata.get("collection") != "C4" or programs.is_retired_program(metadata):
             continue
         for case in raw["cases"]:
             family, _, ordinal = programs.identity(case["scenario_id"])
@@ -119,6 +120,8 @@ def publish(packs, prompt, directory, inputs):
                 occupied.setdefault(slot, path.stem)
         for raw in packs:
             spec = load_experiment(raw, prompt)
+            if programs.is_retired_program(raw["program"]):
+                raise ValueError("retired sandbox versions cannot be purchased")
             bid = spec.batch_id
             overlap = {
                 occupied[s]
@@ -142,7 +145,7 @@ def publish(packs, prompt, directory, inputs):
         maps = defaultdict(set)
         for raw in all_manifests:
             doc = raw.get("program") or {}
-            if doc.get("collection") == "C5":
+            if doc.get("collection") == "C5" and not programs.is_retired_program(doc):
                 maps[doc["sandbox"]].update(
                     case["scenario_id"] for case in raw["cases"]
                 )
@@ -390,7 +393,7 @@ def stage_followups(
     manifests = {}
     for f in directory.glob("pool-*.json"):
         value = json.loads(read_file(f))
-        if value.get("program"):
+        if value.get("program") and not programs.is_retired_program(value["program"]):
             manifests[f.stem] = value
     prior_corrections = source_coverage(manifests.values())
     prior_maps = defaultdict(set)

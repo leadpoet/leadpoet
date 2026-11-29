@@ -871,6 +871,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
               file=sys.stderr, flush=True)
 
     active = {}
+    retired = False
     failures = False
     for path in sorted(directory.glob("pool-*.json")):
         try:
@@ -878,6 +879,11 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
             spec = load_experiment(raw, prompt)
             if spec.batch_id != path.stem:
                 raise ValueError("pool manifest differs from its frozen identity")
+            if raw.get("program"):
+                from lab_arena.collection_programs import is_retired_program
+                if is_retired_program(raw["program"]):
+                    retired = True
+                    continue
         except (OSError, ValueError, TypeError, KeyError) as exc:
             unavailable(path.stem, exc)
             failures = True
@@ -897,6 +903,8 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         if group not in active or seed > active[group][0]:
             active[group] = seed, spec
     if not active:
+        if retired and not failures:
+            return 0
         raise ValueError("active standing pool requires a valid operator experiment")
     cursor = directory / (
         ".last-pool-program" if not lane else f".last-pool-program-{lane}"
@@ -1186,6 +1194,11 @@ def _fundable_program(directory, database, funds):
     for path in sorted(directory.glob("pool-*.json")):
         try:
             raw = json.loads(read_file(path))
+            if raw.get("program"):
+                from lab_arena.collection_programs import is_retired_program
+                if is_retired_program(raw["program"]):
+                    configured = True
+                    continue
             arms = raw["arms"]
             caps = [a["budget_microusd"] for a in arms]
             slots = len(raw["cases"]) * sum(a["repeats"] for a in arms)

@@ -39,7 +39,7 @@ from lab_arena.collection_workflow import (
 from lab_arena.credentials import CredentialManager
 from lab_arena.owner_admission import resolve_finalized_owner
 from lab_arena.service import S3ObjectStore
-from lab_arena.store import PostgrestTransport
+from lab_arena.store import ArenaStoreError, ArenaStoreUnavailable, PostgrestTransport
 
 
 def paid_family(rule):
@@ -858,6 +858,21 @@ def _freeze_pool_successor(parent, directory, prompt, leader):
     return successor
 
 
+def _defer_unavailable_preclaim(exc, lane):
+    if lane is None or not isinstance(exc, ArenaStoreError):
+        return False
+    metadata = getattr(exc, "store_error", {})
+    if not (isinstance(exc, ArenaStoreUnavailable)
+            or metadata.get("http_status") in (502, 503, 504)
+            or metadata.get("code") in ("55P03", "40P01", "57014", "PGRST003")):
+        return False
+    # All lanes share the store. Yield to the existing refill/timer rather than
+    # scanning every remaining pack during the same unavailable read.
+    print(json.dumps({"lane": lane, "status": "preclaim_store_unavailable", **metadata}),
+          file=sys.stderr, flush=True)
+    return True
+
+
 def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None):
     """Try a disjoint healthy program after a pre-lease refusal, never after an ambiguous claim."""
     from lab_arena.collection_experiment import load_experiment, pool_program_id
@@ -1000,6 +1015,8 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
             # cannot restore finality or ownership evidence during an RPC outage.
             if attempted or (lane is not None and isinstance(exc, chain.ArenaChainError)):
                 raise
+            if not failures and _defer_unavailable_preclaim(exc, lane):
+                return 0
             unavailable(spec.batch_id, exc)
             failures = True
     if failures:
@@ -1154,12 +1171,17 @@ def governed_tick(args, lane, deadline):
         )
 
     try:
-        funds = db.rpc("collection_pool_fundable_v1", {})
-        if type(funds) is not int or funds < 0:
-            raise ValueError("invalid signed pool capacity")
-        if not funds:
-            return 0
-        selected = _selected_packs(db)
+        try:
+            funds = db.rpc("collection_pool_fundable_v1", {})
+            if type(funds) is not int or funds < 0:
+                raise ValueError("invalid signed pool capacity")
+            if not funds:
+                return 0
+            selected = _selected_packs(db)
+        except ArenaStoreError as exc:
+            if _defer_unavailable_preclaim(exc, lane):
+                return 0
+            raise
         if selected == set():
             return 0
         return poll_pool_experiments(

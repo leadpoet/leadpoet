@@ -51,6 +51,8 @@ def lab(tmp_path, monkeypatch):
         original[rid] = {"job_id": rid, "unresolved": unsettled, "generator_calls": 1}
 
     def rpc(name, args):
+        if name == "collection_export_rosters_v1":
+            return {key: {"jobs": list(jobs.get(key, [])), "consents": [original[r["job_id"]] for r in jobs.get(key, [])]} for key in args["p_batches"]}
         if name == "collection_registered_sandbox_v1":
             return registry.get(args["p_family"])
         if name == "collection_offer_schedule_v1":
@@ -99,8 +101,8 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(snapshots, "write_exports", build)
     monkeypatch.setattr(snapshots, "store_artifact", lambda *args: None)
 
-    def tick(prev=None):
-        return snapshots.observe(root, out, SimpleNamespace(rpc=rpc), None, prev, max_groups=20)
+    def tick(prev=None, transport=None):
+        return snapshots.observe(root, out, SimpleNamespace(rpc=transport or rpc), None, prev, max_groups=20)
 
     def index():
         link = json.loads((out / "current.json").read_bytes())["snapshot"]
@@ -637,3 +639,29 @@ def test_second_build_review_checks_individual_outcomes_from_the_original_zip(tm
     assert snapshots._review_citation_pack(tmp_path, case, other_hold)["diagnostic_runs"] == other_hold["diagnostic_runs"]
     with pytest.raises(ValueError, match="archive hash"):
         snapshots._review_citation_pack(tmp_path, case, {**group, "archive_sha256":"0"*64})
+
+def test_offer_inventory_pages_are_complete_and_failure_preserves_pointer(lab):
+    ids = ["dv-" + format(i, "064x") for i in range(17)]
+    for key in ids:
+        private(lab.root / "paid/offers" / (key + ".json"), {"id": key, "split_manifest": {}})
+        lab.jobs[key] = []
+    calls = []
+    def transport(name, args):
+        if name == "collection_export_rosters_v1":
+            keys = args["p_batches"]
+            calls.append(keys)
+            return {key: {"jobs": [], "consents": []} for key in keys}
+        if name == "collection_offer_schedule_v1":
+            return {"pilot_evidence":{"id":args["p_offer"]}}
+        assert args["p_batch"] == FIRST
+        return []
+    prior = lab.tick(transport=transport)
+    assert [key for page in calls for key in page] == sorted(ids)
+    assert len(calls) < len(ids)
+    def omitted(name,args):
+        if name == "collection_export_rosters_v1":
+            return {}
+        return transport(name,args)
+    with pytest.raises(ValueError, match="export roster"):
+        lab.tick(prior,transport=omitted)
+    assert json.loads((lab.out / "current.json").read_bytes())["snapshot"] == prior["snapshot"]

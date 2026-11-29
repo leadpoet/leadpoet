@@ -37,13 +37,16 @@ class ExportWindowExpired(Exception):
 class OfferRows:
     """Read one consistent job/grant roster across the pack's validation and export."""
 
-    def __init__(self, db, batch, experiment=None):
+    def __init__(self, db, batch, experiment=None, roster=None):
         self.batch = batch
         self.db = db
         self.experiment = experiment
         self.approval = None if experiment else db.rpc("collection_offer_schedule_v1", {"p_offer": batch})
-        self.rows = db.rpc("collection_batch_jobs_v1", {"p_batch": batch})
-        self.funding = db.rpc("collection_training_consents_v1", {"p_batch": batch})
+        if roster is None:
+            self.rows = db.rpc("collection_batch_jobs_v1", {"p_batch": batch})
+            self.funding = db.rpc("collection_training_consents_v1", {"p_batch": batch})
+        else:
+            self.rows, self.funding = roster["jobs"], roster["consents"]
 
     def rpc(self, name, args):
         if args == {"p_offer": self.batch} and name == "collection_offer_schedule_v1":
@@ -54,6 +57,25 @@ class OfferRows:
             if name == "collection_training_consents_v1":
                 return self.funding
         return self.db.rpc(name, args)
+
+
+def _manifest_rosters(paths, legacy, db):
+    """Fetch fresh projections for up to eight immutable offer names per database snapshot."""
+    for start in range(0, len(paths), 8):
+        page = paths[start:start + 8]
+        batches = [p.stem for p in page if p != legacy]
+        rosters = db.rpc("collection_export_rosters_v1", {"p_batches": batches}) if batches else {}
+        if not isinstance(rosters, dict) or set(rosters) != set(batches):
+            raise ValueError("incomplete export roster page")
+        for path in page:
+            roster = None if path == legacy else rosters[path.stem]
+            if path != legacy and (
+                not isinstance(roster, dict) or set(roster) != {"jobs", "consents"}
+                or not isinstance(roster["jobs"], list) or not isinstance(roster["consents"], list)
+                or any(row["batch_id"] != path.stem for row in roster["jobs"])
+            ):
+                raise ValueError("invalid export roster")
+            yield path, roster
 
 
 def _reason(exc):
@@ -245,7 +267,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         offers = {}
         awaiting_reader = 0
         awaiting_jobs = 0
-        for path in manifests:
+        for path, roster in _manifest_rosters(manifests, legacy, db):
             raw = json.loads(read_file(path))
             try:
                 experiment = load_experiment(raw, prompt) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
@@ -263,7 +285,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 registered = db.rpc("collection_registered_sandbox_v1", {"p_family": program["sandbox"]})
                 if registered != {"kind": "train", "registry_sha256": program["registry_sha256"]}:
                     raise
-                rows = db.rpc("collection_batch_jobs_v1", {"p_batch": batch})
+                rows = roster["jobs"]
                 if not isinstance(rows, list) or any(row["batch_id"] != batch for row in rows):
                     raise
                 awaiting_reader += 1
@@ -274,7 +296,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 raise ValueError("paid manifest name differs from its contents")
             if batch in inputs:
                 continue
-            data = OfferRows(db, batch, experiment)
+            data = OfferRows(db, batch, experiment, roster)
             if not experiment and not data.approval:
                 if data.rows or batch in old:
                     raise ValueError("missing historical export approval")

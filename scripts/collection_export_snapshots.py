@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from functools import lru_cache
+import multiprocessing
 import fcntl
 import hashlib
 import json
@@ -34,13 +36,17 @@ class ExportWindowExpired(TimeoutError):
 class OfferRows:
     """Read one consistent job/grant roster across the pack's validation and export."""
 
-    def __init__(self, db, batch, experiment=None):
+    def __init__(self, db, batch, experiment=None, *, records=None):
         self.batch = batch
         self.db = db
         self.experiment = experiment
-        self.approval = None if experiment else db.rpc("collection_offer_schedule_v1", {"p_offer": batch})
-        self.rows = db.rpc("collection_batch_jobs_v1", {"p_batch": batch})
-        self.funding = db.rpc("collection_training_consents_v1", {"p_batch": batch})
+        if records is None:
+            records = (
+                None if experiment else db.rpc("collection_offer_schedule_v1", {"p_offer": batch}),
+                db.rpc("collection_batch_jobs_v1", {"p_batch": batch}),
+                db.rpc("collection_training_consents_v1", {"p_batch": batch}),
+            )
+        self.approval, self.rows, self.funding = records
 
     def rpc(self, name, args):
         if args == {"p_offer": self.batch} and name == "collection_offer_schedule_v1":
@@ -67,7 +73,7 @@ def _reason(exc):
     raise exc
 
 
-def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
+def _pack(raw, prompt, source, objects, directory, scenario, members, previous, *, scratch=None):
     """A missing or unsafe attempt must not hide its independently verified siblings."""
     ready = {rid for rid, row in members.items() if row["state"] in {"settled", "partial_billing_pending"}}
     held = {}
@@ -75,7 +81,7 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
     if not ready:
         return result
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=directory) as td:
+    with tempfile.TemporaryDirectory(dir=scratch or directory) as td:
         file = Path(td) / "pack.zip"
 
         def build(ids, output):
@@ -152,6 +158,45 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
     return result
 
 
+@lru_cache(maxsize=1)
+def _process_readers(environment_file):
+    # Spawned processes open their own clients. No connection crosses a fork.
+    from lab_arena.service import S3ObjectStore
+    from lab_arena.store import PostgrestTransport
+    from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
+
+    env = _read_scoped_environment(environment_file)
+    intake.register_signatures()
+    db = PostgrestTransport(env["LAB_ARENA_SUPABASE_URL"], service_key=env["LAB_ARENA_SERVICE_KEY"], timeout_seconds=15)
+    objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
+    return db, objects
+
+
+def _pack_in_process(task):
+    env, raw, prompt, experiment, records, directory, case, members, previous, scratch = task
+    db, objects = _process_readers(env)
+    source = OfferRows(db, directory.name, experiment, records=records)
+    packed = _pack(raw, prompt, source, objects, directory, case, members, previous, scratch=scratch)
+    return directory.name, case, packed
+
+
+def _parallel_packs(tasks, deadline, build=_pack_in_process):
+    """Return completed immutable packs. The parent alone publishes the index."""
+    completed = {}
+    # The pool context terminates and joins outstanding processes before scratch cleanup.
+    with multiprocessing.get_context("spawn").Pool(min(4, len(tasks))) as workers:
+        try:
+            pending = workers.imap_unordered(build, tasks)
+            for _ in tasks:
+                remaining = None if deadline is None else max(0, deadline - time.monotonic() - 2)
+                batch, case, result = pending.next(remaining)
+                completed[batch, case] = result
+        except (multiprocessing.TimeoutError, ExportWindowExpired):
+            if not completed:
+                raise ExportWindowExpired("no export group completed within the watch window")
+    return completed
+
+
 def _save(directory, data):
     encoded = judge._json(data).encode()
     digest = hashlib.sha256(encoded).hexdigest()
@@ -185,7 +230,7 @@ def _partial_pointer(objects, key):
     return hashlib.sha256(pointer).hexdigest() if pointer is not None else None
 
 
-def observe(private_root, directory, db, objects, previous=None, *, max_groups=3, deadline=None):
+def observe(private_root, directory, db, objects, previous=None, *, max_groups=3, deadline=None, worker_environment=None):
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
@@ -298,6 +343,12 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     # cannot prove it is still safe. Rebuild before linking that ZIP.
                     kept = exists and all(i in before and members.get(i) == before[i] for i in published)
                     groups[case] = {**(prior_group if kept else {}), "members": members, "queued": True}
+                    if kept and prior_group.get("export_version") == 2 and all(
+                        rid in published or member["state"] not in {"settled", "partial_billing_pending"}
+                        for rid, member in members.items()
+                    ):
+                        # Funding an in-flight sibling changes the index, but adds no verified ZIP member.
+                        groups[case].pop("queued", None)
                 # A verified interruption seals its journal. Recovery and quarantine
                 # pointer changes still queue this case just like a billing change.
                 unsealed = any(
@@ -323,28 +374,45 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         if pass_number % 4 == 0:
             work = [(1 - priority, batch, case) for priority, batch, case in work]
         work.sort(key=lambda item: (item[0], "/".join(item[1:]) <= cursor, item[1:]))
-        last_pack_seconds = None
-        for _, batch, case in work[:max_groups]:
-            started = time.monotonic()
-            # Leave room to write the atomic index before the watch deadline.
-            if deadline is not None and last_pack_seconds is not None and deadline - started <= last_pack_seconds + 1:
-                break
-            raw, data = inputs[batch]
-            group = offers[batch][case]
-            try:
-                packed = _pack(
-                    raw, prompt, data, objects, directory / batch, case,
-                    group["members"], old.get(batch, {}).get(case, {}),
-                )
-            except ExportWindowExpired:
-                if last_pack_seconds is None:
-                    raise
-                # Publish earlier verified groups. The interrupted group retains
-                # its previous archive or queued state and is retried next time.
-                break
-            offers[batch][case] = packed
-            last_pack_seconds = time.monotonic() - started
-            cursor = batch + "/" + case
+        scheduled = work[:max_groups]
+        if worker_environment is not None and len(scheduled) > 1:
+            with tempfile.TemporaryDirectory(dir=directory) as scratch:
+                tasks = []
+                for _, batch, case in scheduled:
+                    raw, data = inputs[batch]
+                    records = data.approval, data.rows, data.funding
+                    tasks.append((
+                        worker_environment, raw, prompt, data.experiment, records, directory / batch,
+                        case, offers[batch][case]["members"], old.get(batch, {}).get(case, {}), scratch,
+                    ))
+                complete = _parallel_packs(tasks, deadline)
+            for _, batch, case in scheduled:
+                if (batch, case) in complete:
+                    offers[batch][case] = complete[batch, case]
+                    cursor = batch + "/" + case
+        else:
+            last_pack_seconds = None
+            for _, batch, case in scheduled:
+                started = time.monotonic()
+                # Leave room to write the atomic index before the watch deadline.
+                if deadline is not None and last_pack_seconds is not None and deadline - started <= last_pack_seconds + 1:
+                    break
+                raw, data = inputs[batch]
+                group = offers[batch][case]
+                try:
+                    packed = _pack(
+                        raw, prompt, data, objects, directory / batch, case,
+                        group["members"], old.get(batch, {}).get(case, {}),
+                    )
+                except ExportWindowExpired:
+                    if last_pack_seconds is None:
+                        raise
+                    # Publish earlier verified groups. The interrupted group retains
+                    # its previous archive or queued state and is retried next time.
+                    break
+                offers[batch][case] = packed
+                last_pack_seconds = time.monotonic() - started
+                cursor = batch + "/" + case
 
         # Apply a retrospective quality finding to the new index immediately.
         # Existing content-addressed archives remain valid original evidence.

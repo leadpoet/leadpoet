@@ -155,6 +155,20 @@ def test_staggered_registry_release_keeps_verified_siblings_available(lab, monke
     assert json.loads((lab.out / "current.json").read_bytes())["snapshot"] == updated["snapshot"]
 
 
+def test_unfinished_sibling_does_not_rebuild_verified_rows(lab):
+    lab.add(FIRST, "released")
+    first = lab.tick()
+    original = lab.index()[FIRST]["P7-s1"]["archive_sha256"]
+    lab.add(FIRST, "next", status="running")
+    second = lab.tick(first)
+    assert second["pending"] == 1 and second["released"] == 1
+    assert lab.builds == [["released"]]
+    assert lab.index()[FIRST]["P7-s1"]["archive_sha256"] == original
+    lab.jobs[FIRST][1]["status"] = "accepted"
+    assert lab.tick(second)["released"] == 2
+    assert lab.builds[-1] == ["next", "released"]
+
+
 def test_growth_keeps_prior_zip_and_scenario_preference(lab):
     lab.add(FIRST, "a")
     s = lab.tick()
@@ -475,3 +489,36 @@ def test_current_index_warns_about_old_desk_without_changing_released_bytes(lab,
     assert "training_exclusion" not in current["P10-s20000008"]
     assert prior_index.read_bytes() == prior_bytes and (lab.out / FIRST / old["file"]).read_bytes() == archived
     assert lab.tick(now)["snapshot"] == now["snapshot"]
+
+
+def _timed_pack_for_test(task):
+    import time
+
+    batch, case, marker = task
+    if case == "slow":
+        marker.touch()
+        time.sleep(45)
+    elif case == "corrupt":
+        raise ValueError("original receipt differs")
+    return batch, case, {"case": case}
+
+
+def test_parallel_export_keeps_finished_siblings_at_the_deadline(tmp_path):
+    import multiprocessing
+    import time
+
+    mark = tmp_path / "slow-started"
+    before = {p.pid for p in multiprocessing.active_children()}
+    start = time.monotonic()
+    result = snapshots._parallel_packs(
+        [("a", "slow", mark), ("b", "ready", mark)], start + 7, _timed_pack_for_test
+    )
+    assert mark.exists()
+    assert result == {("b", "ready"): {"case": "ready"}}
+    assert time.monotonic() - start < 25
+    assert not ({p.pid for p in multiprocessing.active_children()} - before)
+
+
+def test_parallel_export_propagates_integrity_errors(tmp_path):
+    with pytest.raises(ValueError, match="original receipt differs"):
+        snapshots._parallel_packs([("a", "corrupt", tmp_path)], None, _timed_pack_for_test)

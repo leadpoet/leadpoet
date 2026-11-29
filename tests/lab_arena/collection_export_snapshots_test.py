@@ -111,8 +111,9 @@ def lab(tmp_path, monkeypatch):
     return SimpleNamespace(**locals())
 
 
-def test_registered_new_revision_without_jobs_does_not_block_an_older_reader(lab, monkeypatch):
+def test_staggered_registry_release_keeps_verified_siblings_available(lab, monkeypatch):
     from lab_arena import collection_programs
+    from scripts.collection_participation_watch import notices
 
     batch = "pool-" + "e" * 64
     future_digest = "sha256:" + "f" * 64
@@ -135,10 +136,23 @@ def test_registered_new_revision_without_jobs_does_not_block_an_older_reader(lab
     assert state["released"] == 1 and set(lab.index()) == {FIRST}
     assert lab.index()[FIRST]["P7-s1"]["released"] == ["funded"]
 
-    lab.add(batch, "newly-funded")
+    lab.add(batch, "newly-funded", status="running")
+    lab.add(FIRST, "funded-2")
+    state = lab.tick(state)
+    assert state["awaiting_registry_jobs"] == 1 and state["released"] == 2
+    assert notices({"exports": state})["collection jobs awaiting a compatible export reader"] == 1
+    assert batch not in lab.index()
+
+    older_reader = snapshots.load_experiment
+    monkeypatch.setattr(snapshots, "load_experiment", lambda *_: SimpleNamespace(batch_id=batch))
+    updated = lab.tick(state)
+    assert "awaiting_registry_jobs" not in updated and "awaiting_registry_reader" not in updated
+    assert lab.index()[batch]["P7-s1"]["members"]["newly-funded"]["state"] == "running"
+
+    monkeypatch.setattr(snapshots, "load_experiment", older_reader)
     with pytest.raises(ValueError, match="unknown sandbox registry digest"):
-        lab.tick(state)
-    assert json.loads((lab.out / "current.json").read_bytes())["snapshot"] == state["snapshot"]
+        lab.tick(updated)
+    assert json.loads((lab.out / "current.json").read_bytes())["snapshot"] == updated["snapshot"]
 
 
 def test_growth_keeps_prior_zip_and_scenario_preference(lab):

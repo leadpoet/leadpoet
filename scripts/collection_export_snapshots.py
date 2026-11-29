@@ -298,6 +298,12 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     # cannot prove it is still safe. Rebuild before linking that ZIP.
                     kept = exists and all(i in before and members.get(i) == before[i] for i in published)
                     groups[case] = {**(prior_group if kept else {}), "members": members, "queued": True}
+                    if kept and prior_group.get("export_version") == 2 and all(
+                        rid in published or member["state"] not in {"settled", "partial_billing_pending"}
+                        for rid, member in members.items()
+                    ):
+                        # Funding an in-flight sibling changes the index, but adds no verified ZIP member.
+                        groups[case].pop("queued", None)
                 # A verified interruption seals its journal. Recovery and quarantine
                 # pointer changes still queue this case just like a billing change.
                 unsealed = any(

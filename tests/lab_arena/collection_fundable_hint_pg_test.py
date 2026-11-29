@@ -19,6 +19,10 @@ def test_known_higher_draws_wait_for_real_headroom_without_launching_idle_lanes(
 ):
     p = ordered
     install(p, 790)
+    # A never-previewed higher pack must remain visible for its native cap read.
+    select(p, "unknown-origin", 0, 0, 2_000_000)
+    assert "pool-" + digest("unknown-origin") in p.rpc("selected_packs")
+    assert claim(p, "unknown-origin", expected=None, cost=2_000_000) is None
     # An already claimed cheap slot must not keep an expensive sibling visible.
     select(p, "top", 0, 0, 20)
     select(p, "top", 1, 0, 2_000_000)
@@ -33,7 +37,10 @@ def test_known_higher_draws_wait_for_real_headroom_without_launching_idle_lanes(
     assert claim(p, "spare", cost=45, expected=A)["registration_id"] == low[0]
     assert p.rpc("selected_packs") == []
     big = register(p, 2, 1, 3_000_000, proof("restored", 3_000_000))
-    assert p.rpc("selected_packs") == ["pool-" + digest("top")]
+    assert set(p.rpc("selected_packs")) == {
+        "pool-" + digest("top"),
+        "pool-" + digest("unknown-origin"),
+    }
     # The epoch budget still applies at claim. A hint cannot authorize spending.
     assert claim(p, "top", cost={A: 20, B: 2_000_000}, expected=None) in (
         None,

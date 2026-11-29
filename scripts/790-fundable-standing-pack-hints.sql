@@ -19,7 +19,7 @@ BEGIN
  body:=replace(body,marker,marker||', CASE WHEN EXISTS (SELECT FROM public.collection_selected_slots WHERE work_rank>0) THEN public.collection_pool_fundable_v1() END max_available');
  marker:='AND (caps.rooms->s.work_rank::text IS NULL';
  IF cardinality(string_to_array(body,marker))<>2 THEN RAISE EXCEPTION 'unexpected ranked pack filter'; END IF;
- EXECUTE replace(body,marker,'AND (caps.max_available IS NULL OR s.draw_cap IS NULL OR s.draw_cap<=caps.max_available) '||marker);
+ EXECUTE replace(body,marker,'AND (caps.max_available IS NULL OR s.draw_cap IS NULL OR s.draw_cap<=caps.max_available OR NOT EXISTS(SELECT FROM public.collection_batches frozen WHERE frozen.batch_id=s.batch_id)) '||marker);
  IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM attrs THEN RAISE EXCEPTION 'hint authority changed'; END IF;
  IF NOT (SELECT had_create FROM pg_temp.hint_acl) THEN REVOKE CREATE ON SCHEMA public FROM lab_arena_owner; END IF;
  IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM (SELECT nspacl FROM pg_temp.hint_acl) THEN

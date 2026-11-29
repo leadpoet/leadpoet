@@ -597,3 +597,33 @@ def test_running_sibling_does_not_rebuild_a_valid_archive_before_it_can_export(l
     lab.jobs[FIRST][-1]["status"]="accepted"
     lab.tick(during)
     assert len(lab.builds)>count and set(lab.index()[FIRST]["P7-s1"]["released"])=={"done","busy"}
+
+
+def test_second_build_review_checks_individual_outcomes_from_the_original_zip(tmp_path):
+    from lab_arena.collection_training_eligibility import CITATION_DESKS, CITATION_RULE
+
+    case = "P10-s10000003"
+    data = {
+        rid: {
+            "run_id": rid, "scenario_id": case, "verified_complete": verdict is not None,
+            "verified_task_pass": verdict, "payment_eligible": verdict is not None,
+            "experiment": {"role": role, "program": {"sandbox": "P10", "registry_sha256": CITATION_DESKS["P10"]}},
+        }
+        for rid, verdict, role in [
+            ("paid-pass", True, "expert"), ("paid-fail", False, "expert"),
+            ("recoverable-prefix", None, "expert"), ("derived-pass", True, "continuation")
+        ]
+    }
+    file = tmp_path / "original.zip"
+    with ZipFile(file, "x") as z:
+        for rid, row in data.items():
+            z.writestr(f"trajectories/{rid}.jsonl", json.dumps(row))
+    blob = file.read_bytes()
+    group = {"released": sorted(data), "file": file.name, "archive_sha256": sha256(blob).hexdigest()}
+    reviewed = snapshots._review_citation_pack(tmp_path, case, group)
+    assert "diagnostic_runs" not in group and file.read_bytes() == blob
+    assert reviewed["diagnostic_runs"] == {rid:CITATION_RULE for rid in data if rid != "paid-pass"}
+    assert reviewed["archive_sha256"] == group["archive_sha256"]
+    assert snapshots._review_citation_pack(tmp_path, case, reviewed) is reviewed
+    with pytest.raises(ValueError, match="archive hash"):
+        snapshots._review_citation_pack(tmp_path, case, {**group, "archive_sha256":"0"*64})

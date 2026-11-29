@@ -16,7 +16,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
-from lab_arena.collection_training_eligibility import training_exclusion
+from lab_arena.collection_training_eligibility import (
+    CITATION_RULE, citation_desk, row_training_exclusion, training_exclusion,
+)
 from lab_arena import collection_judge as judge
 from lab_arena import collection_judge_review as review
 from lab_arena.collection_experiment import (
@@ -192,7 +194,11 @@ def _verify_student(spec, database, objects, prompt, student, proof):
             origin = student["origin"]
             original = read_artifact(objects, origin["batch_id"], origin["job_id"], "manifest",
                                      {"sha256": origin["artifact_sha256"]}, 1 << 20)
-            return training_exclusion(original["experiment"].get("program"), original["scenario_id"])
+            program = original["experiment"].get("program")
+            # This source came from a natively verified failure, even if the new expert passes.
+            if citation_desk(program):
+                return CITATION_RULE
+            return training_exclusion(program, original["scenario_id"])
     else:
         if proof is None or "provenance_sha256" not in spec.raw:
             raise ValueError("missing producer attestation")
@@ -315,7 +321,10 @@ def write_dataset(
                     "reasoning_effort": arm["reasoning_effort"],
                 }
 
-                exclusion = training_exclusion(spec.raw.get("program"), case["scenario_id"])
+                program = spec.raw.get("program")
+                exclusion = training_exclusion(program, case["scenario_id"])
+                if arm["role"] == "continuation" and citation_desk(program):
+                    exclusion = CITATION_RULE
                 native = None
                 def project(generator, packet, calls, stamp, student, **kwargs):
                     agent, builder = source_revisions(spec.raw)
@@ -346,9 +355,10 @@ def write_dataset(
                                              verified_task_pass=None, payment_eligible=False, earned_target_microusd=0)
                     if "program" in meta:
                         projected["manifest_sha256"] = job.get("artifact_sha256")
-                    if exclusion:
-                        projected["training_exclusion"] = exclusion
-                    if exclusion or meta.get("program", {}).get("use") == "pass_rate_only" or (pooled and projected["partial"]):
+                    reason = exclusion or row_training_exclusion(projected)
+                    if reason:
+                        projected["training_exclusion"] = reason
+                    if reason or meta.get("program", {}).get("use") == "pass_rate_only" or (pooled and projected["partial"]):
                         projected["no_loss_turns"] = list(projected["label_turns"])
                     if partial_bill:
                         projected.update(

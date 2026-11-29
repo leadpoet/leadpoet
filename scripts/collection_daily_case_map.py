@@ -21,7 +21,7 @@ from scripts.freeze_sales_sandbox import (
 )
 
 
-def released_counts(root, snapshot, metrics=None):
+def released_counts(root, snapshot, exclusion_reasons=None, metrics=None):
     counts = defaultdict(Counter)
     seen = set()
     eligible = {}
@@ -32,7 +32,9 @@ def released_counts(root, snapshot, metrics=None):
             raise ValueError("duplicate trajectory in daily snapshot")
         seen.add(o.run)
         outcome = {True: "pass", False: "fail", None: "incomplete"}[o.passed]
-        if row_training_exclusion(row):
+        if reason := row_training_exclusion(row):
+            if exclusion_reasons is not None:
+                exclusion_reasons[reason] += 1
             outcome = "excluded"
         else:
             eligible[o.run] = o
@@ -70,8 +72,9 @@ def released_counts(root, snapshot, metrics=None):
 
 
 def report(root, manifest_dir, db, snapshot):
+    exclusion_reasons = Counter()
     metrics = {"patterns": defaultdict(set), "capture": Counter()}
-    counts, recipes, by_source = released_counts(root, snapshot, metrics)
+    counts, recipes, by_source = released_counts(root, snapshot, exclusion_reasons, metrics)
     registered = 0
     released = 0
     for batch, cases in read_export_index(root, snapshot)["offers"].items():
@@ -140,6 +143,7 @@ def report(root, manifest_dir, db, snapshot):
         "snapshot": snapshot,
         "observed_utc": datetime.now(timezone.utc).isoformat(),
         "totals": dict(totals),
+        "training_exclusions": dict(exclusion_reasons),
         "registered": registered,
         "coverage": coverage,
         "capture": dict(metrics["capture"]),

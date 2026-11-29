@@ -132,6 +132,22 @@ Upstream = Callable[[str, str, str, Mapping[str, str], bytes, float, int], Upstr
 REQUEST_ID_HEADERS = frozenset({"x-generation-id", "x-deepline-request-id", "x-vercel-id"})
 
 
+def _record_standing_generation(receipt, headers, data=None):
+    if "standing_job" not in receipt or receipt["method"] != "POST":
+        return
+    identities = [value for name, value in headers if name == "x-generation-id"]
+    if data is not None:
+        try:
+            document = json.loads(data)
+        except (ValueError,UnicodeError,RecursionError):
+            document = None
+        if isinstance(document,dict) and "id" in document:
+            identities.append(document["id"])
+    if (identities and all(isinstance(i,str) and i==identities[0] for i in identities)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}",identities[0])):
+        receipt["generation_id"]=identities[0]
+
+
 def _kept_headers(headers) -> List[List[str]]:
     return [[name.lower(), value] for name, value in headers if name.lower() not in DROPPED_HEADERS]
 
@@ -582,8 +598,11 @@ class Vault:
             error = caught if isinstance(caught, UpstreamError) else UpstreamError("upstream_unavailable")
             receipt.update(outcome="transport_error", response_status=error.observed_status, response_sha256=None)
             observed = _kept_headers(error.observed_headers)
+            if header_echoes(secret, observed):
+                observed = []
+            _record_standing_generation(receipt,observed)
             return {"transport_error": str(error), "observed_status": error.observed_status,
-                    "observed_headers": [] if header_echoes(secret, observed) else observed,
+                    "observed_headers": observed,
                     "receipt": self._signed(receipt)}
         response_headers = _kept_headers(response.headers)
         if echoes(secret, response.body) or header_echoes(secret, response_headers):  # also URL-encoded
@@ -591,21 +610,9 @@ class Vault:
             ids = [[name, value] for name, value in response_headers
                    if name in REQUEST_ID_HEADERS
                    and not echoes(secret, value.encode("utf-8", errors="surrogatepass"))]
+            _record_standing_generation(receipt,ids)
             return _refusal(502, "vault_response_withheld", self._signed(receipt), ids)
-        if standing is not None and method == "POST":
-            try:
-                parsed = json.loads(response.body)
-            except (ValueError, UnicodeError, RecursionError):
-                parsed = None
-            ids = [v for k, v in response_headers if k == "x-generation-id"]
-            if isinstance(parsed, dict) and isinstance(parsed.get("id"), str):
-                ids.append(parsed["id"])
-            if (
-                ids
-                and all(v == ids[0] for v in ids)
-                and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}", ids[0])
-            ):
-                receipt["generation_id"] = ids[0]
+        _record_standing_generation(receipt,response_headers,response.body)
         receipt.update(outcome="response", response_status=response.status,
                        response_sha256=hashlib.sha256(response.body).hexdigest())
         return {"status": response.status, "headers": response_headers,

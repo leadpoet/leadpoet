@@ -136,7 +136,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
         if path == "/api/v1/chat/completions":
             wires.append(json.loads(body))
             if wires[-1]["messages"][0]["content"] == "interrupted":
-                raise UpstreamError("provider_interrupted")
+                raise UpstreamError("provider_interrupted",observed_headers=[("x-generation-id","gen-standing-interrupted")])
             assert headers["authorization"] == "Bearer " + OPENROUTER_KEY
             assert headers["x-openrouter-metadata"] == "enabled"
             return UpstreamResponse(
@@ -172,6 +172,8 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
                     }
                 ).encode(),
             )
+        if path=="/api/v1/generation?id=gen-standing-interrupted":
+            return UpstreamResponse(200,[],b'{"data":{"id":"gen-standing-interrupted","total_cost":0.000003}}')
         if path == "/api/v1/generation?id=" + late_id:
             return (
                 UpstreamResponse(
@@ -430,6 +432,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
             )["cost_microusd"]
             == 15
         )
+        assert reconcile(database,NoPlaintext(),NoPlaintext(),job["job_id"],"lost-provider")["cost_microusd"]==3
         assert len(wires) == 3
         reward_job = claim(
             pool,

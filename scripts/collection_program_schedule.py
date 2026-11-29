@@ -113,20 +113,28 @@ def publish(packs, prompt, directory, inputs):
     with lock_pool_directory(directory):
         occupied = {}
         existing = []
+        originals = {}
         for path in sorted(directory.glob("pool-*.json")):
             old = json.loads(read_file(path))
             existing.append(old)
+            if "route_parent" not in old:
+                originals[path.stem] = old
             for slot in slot_keys(old):
-                occupied.setdefault(slot, path.stem)
+                occupied.setdefault(slot, old.get("route_parent", path.stem))
         for raw in packs:
             spec = load_experiment(raw, prompt)
             if programs.is_retired_program(raw["program"]):
                 raise ValueError("retired sandbox versions cannot be purchased")
             bid = spec.batch_id
+            purchase = raw.get("route_parent", bid)
+            if purchase != bid:
+                original = originals.get(purchase)
+                if original is None or load_experiment(original, prompt).batch_id != purchase:
+                    raise ValueError("standing route successor requires the original frozen pack")
             overlap = {
                 occupied[s]
                 for s in slot_keys(raw)
-                if s in occupied and occupied[s] != bid
+                if s in occupied and occupied[s] != purchase
             }
             if overlap:
                 raise ValueError(
@@ -134,7 +142,7 @@ def publish(packs, prompt, directory, inputs):
                     + ",".join(sorted(overlap))
                 )
             for s in slot_keys(raw):
-                occupied[s] = bid
+                occupied[s] = purchase
             staged[bid] = spec
         all_manifests = existing + [v.raw for v in staged.values()]
         for (_, _, origin), decisions in source_coverage(all_manifests).items():

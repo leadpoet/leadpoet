@@ -262,8 +262,8 @@ def _derive(builders, original, model, scratch, provenance=None, model_revision=
         raise ValueError("student record contains credentials")
     meta = json.loads(original["meta.json"])
     if model_revision is not None:
-        from lab_arena.collection_programs import STUDENT, STUDENT_REVISION
-        if (model_revision != STUDENT_REVISION or str(model).lower() != STUDENT
+        from lab_arena.collection_programs import is_approved_student
+        if (not is_approved_student(model, model_revision)
                 or provenance is not None or meta.get("local") is not True):
             raise ValueError("invalid local student weights")
     for name, value in original.items():

@@ -19,7 +19,11 @@ from lab_arena.collection_intake import GENERATOR_ROUTES
 SCHEMA = "collection.sales-program.v3"
 REGISTRY_SCHEMA = "collection.sales-sandbox.v3"
 ROUTE_POLICY = "openrouter.approved_revisions.distillable_zdr_no_fallback.v1"
-STUDENT = "qwen/qwen3.5-4b"
+QWEN_STUDENT = "qwen/qwen3.5-4b"
+QWEN_STUDENT_REVISION = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
+INKLING_STUDENT = "thinkingmachines/inkling-2-mini"
+INKLING_STUDENT_REVISION = "ed40e7da625f594fc9c4990f5f66be24873c22d7"
+STUDENT = QWEN_STUDENT
 CLOSE = "qwen/qwen3.8-27b"
 FAR = "deepseek/deepseek-v4-pro-0813"
 TEACHERS = (
@@ -40,14 +44,27 @@ SCENARIO = re.compile(r"(P[1-9][0-9]{0,3})-s([1-9][0-9]{0,7})")
 # None of the six approved teacher endpoints serves these exact student weights.
 # S9 becomes available only after a real route/rights review pins the exact
 # student revision in GENERATOR_ROUTES and this reviewed identifier matches.
-STUDENT_REVISION = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
+STUDENT_REVISION = QWEN_STUDENT_REVISION
+APPROVED_STUDENTS = {
+    QWEN_STUDENT: QWEN_STUDENT_REVISION,
+    INKLING_STUDENT: INKLING_STUDENT_REVISION,
+}
 
 
-def hosted_student_route():
-    route = GENERATOR_ROUTES.get(STUDENT)
-    if route is None or route.revision != STUDENT_REVISION:
+def is_approved_student(model, revision):
+    if not isinstance(model, str) or not isinstance(revision, str):
+        return False
+    canonical = model.lower()
+    return canonical in APPROVED_STUDENTS and revision == APPROVED_STUDENTS[canonical]
+
+
+def hosted_student_route(model=STUDENT):
+    canonical = model.lower() if isinstance(model, str) else ""
+    revision = APPROVED_STUDENTS.get(canonical)
+    route = GENERATOR_ROUTES.get(canonical) if revision is not None else None
+    if route is None or route.revision != revision:
         raise ValueError(
-            "no approved hosted route for the exact untuned Qwen3.5-4B student"
+            f"no approved hosted route for the exact untuned {model} student"
         )
     return route
 
@@ -154,6 +171,9 @@ def verify_admission(record, key):
     def exact_count(x):
         return type(x) is int and x >= 0
 
+    student_model = (
+        student.get("model").lower() if isinstance(student.get("model"), str) else ""
+    )
     if (
         not all(
             exact_count(x)
@@ -174,7 +194,11 @@ def verify_admission(record, key):
         or teacher["misses_reviewed"] != teacher["tested"] - teacher["passed"]
         or student["tested"] <= 0
         or not 0.15 <= student["passed"] / student["tested"] <= 0.75
-        or str(student.get("model")).lower() != STUDENT
+        or student_model not in APPROVED_STUDENTS
+        or (
+            "model_revision" in student
+            and student.get("model_revision") != APPROVED_STUDENTS[student_model]
+        )
         or gates["lazy_policies"].get("failures")
         != ["suppress_all", "release_all", "copy_first", "cite_nothing"]
         or gates["patterns"].get("distinct") != entry["patterns"]
@@ -355,8 +379,8 @@ def validate_program(raw):
     ):
         raise ValueError("fresh program cannot include correction evidence")
     if collection == "C3":
-        hosted_student_route()
-        if models != [STUDENT]:
+        hosted_student_route(models[0] if len(models) == 1 else STUDENT)
+        if len(models) != 1 or models[0] not in APPROVED_STUDENTS:
             raise ValueError("a hosted student assignment must use the untuned student")
     if collection in {"C1", "C5"} and (
         set(models) != set(TEACHERS) or variant != "base"

@@ -434,8 +434,8 @@ def verify_provenance(spec, receipt, sources, *, objects=None):
     for digest, source in sources.items():
         info = body["sources"][digest]
         if bulk:
-            from lab_arena.collection_programs import STUDENT, STUDENT_REVISION
-            if str(info.get("model")).lower() != STUDENT or info.get("model_revision") != STUDENT_REVISION:
+            from lab_arena.collection_programs import is_approved_student
+            if not is_approved_student(info.get("model"), info.get("model_revision")):
                 raise ValueError("source is not the pinned untuned student")
         if (
             set(info)

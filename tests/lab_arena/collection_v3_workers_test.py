@@ -65,6 +65,38 @@ def test_only_healthy_lanes_continue_after_ambiguous_claim_and_refill_empty_lane
     assert seen.count(0) == 1 and all(seen.count(i) >= 4 for i in (1, 2, 3))
 
 
+def tick_with_unconfirmed_read(args, lane, deadline):
+    from lab_arena.collection_intake import register_signatures
+    from lab_arena.store import ArenaStoreUnavailable
+
+    register_signatures()
+    with (Path(args.directory) / f"lane-{lane}").open("a") as calls:
+        calls.write("tick\n")
+    if lane == 0:
+        raise ArenaStoreUnavailable(
+            "private response body", operation="rpc",
+            resource="collection_governed_claim_v1", transport_error="ReadTimeout",
+        )
+    return 1
+
+
+def test_stopped_lane_retains_safe_database_evidence_without_restarting_it(capsys, monkeypatch, tmp_path):
+    from lab_arena.store import FUNCTION_SIGNATURES
+
+    monkeypatch.delitem(FUNCTION_SIGNATURES, "collection_governed_claim_v1", raising=False)
+    with pytest.raises(RuntimeError, match="unconfirmed operation"):
+        worker.run_governed_lanes(
+            argparse.Namespace(max_jobs=1, directory=tmp_path), 4,
+            tick=tick_with_unconfirmed_read, timer_active=lambda: True,
+        )
+    assert all((tmp_path / f"lane-{i}").read_text() == "tick\n" for i in range(4))
+    assert json.loads(capsys.readouterr().err) == {
+        "lane": 0, "status": "lane_stopped", "reason": "ArenaStoreUnavailable",
+        "operation": "rpc", "resource": "collection_governed_claim_v1",
+        "transport_error": "ReadTimeout",
+    }
+
+
 def test_tick_uses_only_a_confirmed_terminal_failure_for_further_work(
     monkeypatch, tmp_path
 ):

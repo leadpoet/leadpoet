@@ -360,3 +360,65 @@ def test_finite_selection_skips_other_pack_preflights(tmp_path):
     assert worker.poll_pool_experiments(PROMPT,tmp_path,SimpleNamespace(rpc=rpc),run,
                                        lane=0,selected={selected.batch_id}) == 1
     assert checked == called == [selected.batch_id]
+
+
+@pytest.mark.parametrize("when", ["funding", "pack_state", "preview", "after_claim"])
+def test_store_outage_only_defers_before_a_paid_claim(monkeypatch, tmp_path, when):
+    from lab_arena.store import ArenaStoreUnavailable
+    raw = pool_raw(family="P7", repeats=1)
+    pack = load_experiment(raw, PROMPT)
+    offers = tmp_path / "offers"
+    store_private_json(offers / (pack.batch_id + ".json"), raw)
+    prompt = tmp_path / "prompt.json"
+    prompt.write_text(json.dumps(PROMPT))
+    args = argparse.Namespace(prompt=prompt, offer_directory=offers, successor_first_model=None)
+    ids = []
+    def rpc(name, params):
+        if name == "collection_pool_fundable_v1":
+            if when == "funding":
+                raise ArenaStoreUnavailable("unavailable read")
+            return 1_000_000
+        if name == "collection_selected_packs_v1":
+            return [pack.batch_id]
+        assert name == "collection_pool_pack_state_v1"
+        if when == "pack_state":
+            raise ArenaStoreUnavailable("unavailable read")
+        return "open"
+    monkeypatch.setattr(worker, "evidence_stores", lambda: (SimpleNamespace(rpc=rpc, close=lambda: None), None))
+    monkeypatch.setattr(worker, "_worker_timer_active", lambda: True)
+    def run(args, parser, raw, *, before_claim, **kwargs):
+        if when == "after_claim":
+            before_claim()
+            ids.append("attempted")
+        raise ArenaStoreUnavailable("connection lost")
+    monkeypatch.setattr(worker, "_run_options", run)
+    deadline = time.monotonic()+30
+    if when == "after_claim":
+        with pytest.raises(ArenaStoreUnavailable):
+            worker.governed_tick(args, 0, deadline)
+        assert ids == ["attempted"]
+    else:
+        assert worker.governed_tick(args, 0, deadline) == 0
+        assert not ids
+
+
+def test_all_preclaim_deferred_ticks_return_to_service_timer_without_retry():
+    calls = []
+    def tick(args, lane, deadline):
+        calls.append(lane)
+        return 0
+    assert worker.run_governed_lanes(argparse.Namespace(max_jobs=64), 4, executor=ThreadPoolExecutor(4),
+                                     tick=tick, timer_active=lambda: True) == 0
+    assert sorted(calls) == list(range(4))
+
+
+def test_durable_read_errors_still_stop_lane_and_diagnostics_do_not_expose_payloads(capsys):
+    from lab_arena.store import ArenaStoreError
+    from lab_arena.collection_intake import register_signatures
+    register_signatures()
+    args=dict(operation="rpc", resource="collection_pool_fundable_v1")
+    assert not worker._defer_unavailable_preclaim(ArenaStoreError("private text",http_status=403,**args),1)
+    assert worker._defer_unavailable_preclaim(ArenaStoreError("private text",http_status=504,**args),1)
+    message=json.loads(capsys.readouterr().err)
+    assert message["status"]=="preclaim_store_unavailable" and message["http_status"]==504
+    assert "private text" not in str(message)

@@ -756,6 +756,7 @@ class PostgrestTransport(StoreTransport):
         replayable_response = function in {
             "lab_arena_get_submission_credential",
             "collection_credential_v1",
+            "collection_working_credential_v1",
             "collection_job_usage_v1",
             "collection_batch_jobs_v1",
             "collection_training_consents_v1",

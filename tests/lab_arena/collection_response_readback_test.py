@@ -75,7 +75,7 @@ def test_lost_claim_response_reads_same_committed_lease(gov):
 
 
 @pytest.mark.parametrize(
-    "function", ["collection_credential_v1", "collection_job_usage_v1"]
+    "function", ["collection_credential_v1", "collection_working_credential_v1", "collection_job_usage_v1"]
 )
 def test_transient_lease_bound_read_uses_same_body_once(function):
     seen = []

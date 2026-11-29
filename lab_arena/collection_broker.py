@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from urllib.parse import urlencode
 from decimal import Decimal
 
@@ -283,8 +284,19 @@ class CollectionBroker:
             return self.judge_key
         return self.intake.credential(self.job["job_id"], self.job["lease_token"], provider)
 
+    def _deepline_readback(self, receipt_id, entry, secret):
+        if not receipt_id or not entry or secret in receipt_id:
+            return None
+        _, cost = broker._deepline_exact_readback(
+            transport=self.transport, secret=secret, request_id=receipt_id, execution_key=None,
+            operation=entry["tool_id"], provider=entry["provider"], operation_aliases=entry["operation_aliases"],
+            reconciliation_deadline=time.monotonic() + broker.DEEPLINE_DELAYED_RECONCILIATION_TIMEOUT_SECONDS,
+            poll=False,
+        )
+        return None if cost is None else cost.microusd
+
     def _call(
-        self, request_id, provider, url, content, reserve, *, model=None, timeout=120
+        self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None
     ):
         secret = self._credential(provider)
         if not secret or secret.encode() in content:
@@ -320,25 +332,26 @@ class CollectionBroker:
         except broker.ProviderTransportError as exc:
             # A provider can send the generation ID before interrupting the body.
             # Keep it for an exact billing lookup without treating the run as complete.
-            generation = exc.openrouter_generation_id if provider == "openrouter" else None
+            receipt_id = exc.deepline_job_id if provider == "deepline" else exc.openrouter_generation_id
+            cost = self._deepline_readback(receipt_id, deepline_entry, secret) if provider == "deepline" else None
             self._rpc(
                 "collection_record_call_v1",
                 request_id,
-                p_cost=None,
+                p_cost=cost,
                 p_status=0,
-                p_provider_id=generation if generation and secret not in generation else None,
-                p_hash=digest((exc.observed_body or b"") if provider == "openrouter" else b""),
+                p_provider_id=receipt_id if receipt_id and secret not in receipt_id else None,
+                p_hash=digest(exc.observed_body or b""),
             )
             if provider == "judge":
                 raise JudgeUnavailable(model, request_id, "transport_error") from None
             raise CollectionCallError(
-                "provider transport failed; reservation retained"
+                "provider transport failed; reservation retained" if cost is None else "provider transport failed after billing"
             ) from None
         try:
             body = json.loads(response.body)
             if not isinstance(body, dict):
                 body = {}
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             body = {}
         if provider in {"judge", "openrouter"}:
             cost = provider_costs.openrouter_cost(body)
@@ -366,18 +379,28 @@ class CollectionBroker:
                     )
                     if known:
                         cost = known.microusd
-                except (broker.ProviderTransportError, UnicodeError, ValueError):
+                except (broker.ProviderTransportError, UnicodeError, ValueError, RecursionError):
                     pass  # NULL receipt below retains the full hold.
 
         else:
-            cost = deepline_cost_microusd(response.body)
-            upstream_id = body.get("request_id") or response.headers.get("x-request-id")
+            upstream_id = broker.deepline_response_receipt_id(body, response.headers)
+            cost = deepline_cost_microusd(response.body, response_status=response.status)
+            if cost is None:
+                cost = self._deepline_readback(upstream_id, deepline_entry, secret)
         if (
             not isinstance(upstream_id, str)
             or len(upstream_id) > 256
             or secret in upstream_id
         ):
             upstream_id = None
+        self._rpc(
+            "collection_record_call_v1",
+            request_id,
+            p_hash=digest(response.body),
+            p_cost=cost,
+            p_status=response.status,
+            p_provider_id=upstream_id,
+        )
         # A vendor usage/generation cost, including a nonzero one, always wins.
         # Only attest an authenticated pre-generation HTTP
         # refusal with a proved zero auxiliary-service ceiling. A failed lookup
@@ -409,14 +432,6 @@ class CollectionBroker:
                     None,
                     policy_attestation=policy_proof,
                 )
-        self._rpc(
-            "collection_record_call_v1",
-            request_id,
-            p_hash=digest(response.body),
-            p_cost=cost,
-            p_status=response.status,
-            p_provider_id=upstream_id,
-        )
         if provider == "openrouter" and response.status == 429 and hasattr(self.intake, "respect_retry_after"):
             # The receipt trigger already applied the default cooldown. Honor a
             # longer provider delay without touching the unresolved cost.
@@ -660,9 +675,10 @@ class CollectionBroker:
         outbound = operations.build_outbound_request(
             "deepline.execute", parameters, deepline_catalog=self.catalog
         )
+        entry = deepline_catalog.tool_entry(self.catalog, parameters["tool"])
         price = provider_costs.deepline_reservation_cost(
             parameters,
-            catalog_entry=deepline_catalog.tool_entry(self.catalog, parameters["tool"]),
+            catalog_entry=entry,
         ) or provider_costs.deepline_reservation_cost(parameters)
         if price is None:
             raise CollectionCallError("unpriced Deepline operation")
@@ -673,4 +689,5 @@ class CollectionBroker:
             outbound.body,
             price.microusd,
             timeout=240,
+            deepline_entry=entry,
         )

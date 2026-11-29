@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,7 @@ from zipfile import ZipFile
 
 from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
+from lab_arena.collection_journal import ExportReads, ordered_reads
 from lab_arena.collection_programs import UnknownSandboxRevision
 from lab_arena.collection_training_eligibility import row_training_exclusion, training_exclusion
 from lab_arena.collection_experiment import load_experiment
@@ -189,8 +191,9 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
-    with (directory / ".lock").open("a") as lock:
+    with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=6) as reads:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        objects = ExportReads(objects, reads, 6)
         current = directory / "current.json"
         old_digest = None
         old = {}
@@ -253,6 +256,16 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             grants = {r["job_id"]: r for r in data.funding}
             if len(grants) != len(data.funding):
                 raise ValueError("duplicate original funding grant")
+            def failed_pointers(row):
+                rid = row["job_id"]
+                prefix = f"collection/{batch}/{rid}/"
+                return rid, {
+                    "interruption": _partial_pointer(objects, prefix + "interruption.json"),
+                    "quarantine": _partial_pointer(objects, prefix + "saved/quarantine.json"),
+                }
+
+            interrupted = (row for row in data.rows if experiment and row["status"] == "failed")
+            pointers = dict(ordered_reads(objects, failed_pointers, interrupted))
             by_case = defaultdict(dict)
             for j in data.rows:
                 rid = j["job_id"]
@@ -271,10 +284,8 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     "job_status": j["status"],
                     "evidence_sha256": judge.digest([j, auth]),
                 }
-                if experiment and j["status"] == "failed":
-                    prefix = f"collection/{batch}/{rid}/"
-                    member["interruption"] = _partial_pointer(objects, prefix + "interruption.json")
-                    member["quarantine"] = _partial_pointer(objects, prefix + "saved/quarantine.json")
+                if rid in pointers:
+                    member.update(pointers[rid])
                 by_case[j["scenario_id"]][rid] = member
             groups = offers[batch] = {}
             prior = old.get(batch, {})

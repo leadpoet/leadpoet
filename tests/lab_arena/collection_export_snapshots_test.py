@@ -475,3 +475,51 @@ def test_current_index_warns_about_old_desk_without_changing_released_bytes(lab,
     assert "training_exclusion" not in current["P10-s20000008"]
     assert prior_index.read_bytes() == prior_bytes and (lab.out / FIRST / old["file"]).read_bytes() == archived
     assert lab.tick(now)["snapshot"] == now["snapshot"]
+
+
+def test_sealed_event_reads_preserve_order_hashes_and_partial_boundaries():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, current_thread, main_thread
+    from lab_arena.collection_journal import ExportReads, WorkflowJournal
+
+    payloads = [json.dumps({"index": i}).encode() for i in range(3)]
+    expected = ["sha256:" + sha256(raw).hexdigest() for raw in payloads]
+    arrivals, seen = Barrier(3), []
+
+    def read(ref, limit):
+        index = int(Path(ref).stem)
+        seen.append(index)
+        if current_thread() is not main_thread():
+            # The three sealed rows must actually be in flight together.
+            arrivals.wait(timeout=3)
+        return payloads[index] if index < len(payloads) else None
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        original = SimpleNamespace(get_optional_bounded=read)
+        journal = WorkflowJournal(ExportReads(original, pool, 3), "batch", "run")
+        assert list(journal.read(expected)) == list(zip(payloads, expected))
+        with pytest.raises(ValueError, match="run journal is missing or changed"):
+            list(journal.read([expected[0], expected[1], "sha256:" + "0"*64]))
+        seen.clear()
+        assert list(journal.read()) == list(zip(payloads, expected))
+        assert seen == [0, 1, 2, 3]
+
+
+def test_large_verified_event_uses_original_limit_on_the_serial_reader():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import current_thread, main_thread
+    from lab_arena.collection_journal import ExportReads, WorkflowJournal, MAX_EVENT_BYTES
+
+    raw = json.dumps({"index": 0, "body": "x"*2_100_000}).encode()
+    expected = ["sha256:" + sha256(raw).hexdigest()]
+    seen = []
+    def read(ref, limit):
+        seen.append((limit, current_thread() is main_thread()))
+        if len(raw) > limit:
+            raise ValueError("object exceeds source size limit")
+        return raw
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        journal = WorkflowJournal(ExportReads(SimpleNamespace(get_optional_bounded=read), pool, 2), "batch", "run")
+        assert list(journal.read(expected)) == [(raw, expected[0])]
+    assert seen == [(2 << 20, False), (MAX_EVENT_BYTES, True)]

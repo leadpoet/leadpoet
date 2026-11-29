@@ -1,5 +1,8 @@
 """Immutable per-turn records shared by synthetic collection runners."""
 
+from collections import deque
+from itertools import islice
+from threading import local
 import hashlib
 import json
 import re
@@ -8,6 +11,69 @@ from lab_arena import collection_judge as judge
 
 MAX_EVENTS = 4096
 MAX_EVENT_BYTES = 128 * 1024 * 1024
+PREFETCH_BYTES = 2 * 1024 * 1024
+
+
+class ExportReads:
+    """Bound concurrent source reads to the private exporter. Keep validation in input order."""
+
+    def __init__(self, objects, executor, width):
+        self.objects, self.executor, self.width = objects, executor, width
+        self._reader = local()
+
+    def read_small(self, read, item):
+        self._reader.prefetch = True
+        try:
+            return read(item)
+        finally:
+            self._reader.prefetch = False
+
+    def _bounded(self, method, ref, limit):
+        # Large replies stay on the original serial path. Six simultaneous
+        # 128 MiB objects would multiply memory consumption during an export.
+        if getattr(self._reader, "prefetch", False) and limit > PREFETCH_BYTES:
+            try:
+                return method(ref, PREFETCH_BYTES)
+            except ValueError as exc:
+                raise _RepeatSerial from exc
+        return method(ref, limit)
+
+    def get_bounded(self, ref, limit):
+        return self._bounded(self.objects.get_bounded, ref, limit)
+
+    def get_optional_bounded(self, ref, limit):
+        return self._bounded(self.objects.get_optional_bounded, ref, limit)
+
+    def __getattr__(self, name):
+        return getattr(self.objects, name)
+
+
+class _RepeatSerial(Exception):
+    pass
+
+
+def ordered_reads(objects, read, items):
+    if not isinstance(objects, ExportReads):
+        yield from map(read, items)
+        return
+    items = iter(items)
+    def submit(item):
+        return item, objects.executor.submit(objects.read_small, read, item)
+
+    pending = deque(submit(item) for item in islice(items, objects.width))
+    try:
+        while pending:
+            item, future = pending.popleft()
+            try:
+                item_result = future.result()
+            except _RepeatSerial:
+                item_result = read(item)
+            yield item_result
+            for following in islice(items, 1):
+                pending.append(submit(following))
+    finally:
+        for _, future in pending:
+            future.cancel()
 
 
 class WorkflowJournal:
@@ -53,10 +119,14 @@ class WorkflowJournal:
             not isinstance(expected, list) or len(expected) > MAX_EVENTS
         ):
             raise ValueError("invalid collection event index")
-        for i in range(MAX_EVENTS if expected is None else len(expected)):
-            raw = self.objects.get_optional_bounded(
-                self.path + f"{i:05d}.json", MAX_EVENT_BYTES
-            )
+        def read_event(index):
+            return self.objects.get_optional_bounded(self.path + f"{index:05d}.json", MAX_EVENT_BYTES)
+
+        # The committed index fixes the exact range. An unsealed failure must
+        # still stop at its first missing event without probing past the boundary.
+        reads = (map(read_event, range(MAX_EVENTS)) if expected is None
+                 else ordered_reads(self.objects, read_event, range(len(expected))))
+        for i, raw in enumerate(reads):
             if raw is None and expected is None:
                 break
             if raw is None or json.loads(raw)["index"] != i:

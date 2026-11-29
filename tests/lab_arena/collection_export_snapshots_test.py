@@ -51,6 +51,9 @@ def lab(tmp_path, monkeypatch):
         original[rid] = {"job_id": rid, "unresolved": unsettled, "generator_calls": 1}
 
     def rpc(name, args):
+        if name == "collection_export_rosters_v1":
+            return {b: {"jobs": list(jobs[b]), "consents": [original[r["job_id"]] for r in jobs[b]]}
+                    for b in args["p_batches"]}
         if name == "collection_registered_sandbox_v1":
             return registry.get(args["p_family"])
         if name == "collection_offer_schedule_v1":
@@ -639,36 +642,37 @@ def test_second_build_review_checks_individual_outcomes_from_the_original_zip(tm
         snapshots._review_citation_pack(tmp_path, case, {**group, "archive_sha256":"0"*64})
 
 
-def test_independent_pool_rosters_can_arrive_while_an_earlier_read_waits(lab, monkeypatch):
-    from threading import Event
-
-    first, second = ("pool-" + letter * 64 for letter in "cd")
+def test_prior_pool_rosters_share_fresh_pages_and_a_failed_read_preserves_the_index(lab, monkeypatch):
+    batches = ["pool-" + f"{number:064x}" for number in range(19)]
     monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _: SimpleNamespace(batch_id=raw["id"]))
-    for batch in (first, second):
+    for batch in batches:
         private(lab.root / "paid/offers" / (batch + ".json"), {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE})
         lab.jobs[batch] = []
         lab.add(batch, batch + "-job", status="running")
     original = lab.tick()
     expected = lab.index()
-    second_read = Event()
+    calls = []
 
-    def delayed(name, args):
-        if name == "collection_batch_jobs_v1":
-            if args["p_batch"] == first:
-                assert second_read.wait(2), "a slow historical roster blocked the next paid offer"
-            elif args["p_batch"] == second:
-                second_read.set()
+    def transport(name, args):
+        if name == "collection_export_rosters_v1":
+            requested = args["p_batches"]
+            calls.append(tuple(requested))
+            return {b: {"jobs": list(lab.jobs[b]), "consents": [lab.original[r["job_id"]] for r in lab.jobs[b]]}
+                    for b in reversed(requested)}
+        assert args.get("p_batch") not in batches, "verified offers must not require separate job and grant round trips"
         return lab.rpc(name, args)
 
-    result = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=delayed), None, original)
+    result = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=transport), None, original)
+    assert sorted(key for page in calls for key in page) == batches
+    assert len(calls) < len(batches) and max(map(len, calls)) <= 8
     assert result["snapshot"] == original["snapshot"] and lab.index() == expected
-    assert result["pending"] == 2
+    assert result["pending"] == len(batches)
 
     def unavailable(name, args):
-        if name == "collection_training_consents_v1" and args["p_batch"] == second:
-            raise RuntimeError("consent read interrupted")
-        return lab.rpc(name, args)
+        if name == "collection_export_rosters_v1":
+            return {}
+        return transport(name, args)
 
-    with pytest.raises(RuntimeError, match="consent read interrupted"):
+    with pytest.raises(ValueError, match="incomplete export roster"):
         snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=unavailable), None, result)
     assert lab.index() == expected

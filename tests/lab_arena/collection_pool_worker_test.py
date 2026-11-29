@@ -199,6 +199,10 @@ def pool_fixture(tmp_path, monkeypatch, request):
 
     class Db:
         def rpc(self, name, params):
+            if name == "collection_export_rosters_v1":
+                return {b: {"jobs": self.rpc("collection_batch_jobs_v1", {"p_batch": b}),
+                            "consents": self.rpc("collection_training_consents_v1", {"p_batch": b})}
+                        for b in params["p_batches"]}
             if name == "collection_registered_sandbox_v1":
                 from lab_arena.collection_programs import sandbox, _hash
                 entry=sandbox(params["p_family"])

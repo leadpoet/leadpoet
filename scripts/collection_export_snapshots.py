@@ -60,17 +60,27 @@ def _read_roster(db, batch):
     return db.rpc("collection_batch_jobs_v1", args), db.rpc("collection_training_consents_v1", args)
 
 
-def _manifest_rosters(manifests, prior_offers, db, reads, width):
-    # Overlap only the two read-only queries for previously verified pool manifests.
-    # Every result still passes the ordinary identity and grant checks in manifest order.
-    for offset in range(0, len(manifests), width):
-        paths = manifests[offset:offset + width]
-        pending = {
-            path: reads.submit(_read_roster, db, path.stem)
-            for path in paths if path.stem.startswith("pool-") and path.stem in prior_offers
-        }
-        for path in paths:
-            yield path, pending.get(path)
+def _manifest_rosters(manifests, prior_offers, db, reads):
+    def read_page(paths):
+        batches = [p.stem for p in paths if p.stem.startswith("pool-") and p.stem in prior_offers]
+        page = db.rpc("collection_export_rosters_v1", {"p_batches": batches}) if batches else {}
+        if not isinstance(page, dict) or set(page) != set(batches):
+            raise ValueError("incomplete export roster page")
+        rosters = {}
+        for batch, value in page.items():
+            if (not isinstance(value, dict) or set(value) != {"jobs", "consents"}
+                    or not isinstance(value["jobs"], list) or not isinstance(value["consents"], list)
+                    or any(row["batch_id"] != batch for row in value["jobs"])):
+                raise ValueError("invalid export roster page")
+            rosters[batch] = value["jobs"], value["consents"]
+        return [(p, rosters.get(p.stem)) for p in paths]
+
+    # Two pages share the existing read pool. Limit memory and database concurrency,
+    # and retain manifest order. New offers still go through normal identity checks first.
+    pages = [manifests[i:i + 8] for i in range(0, len(manifests), 8)]
+    for i in range(0, len(pages), 2):
+        for page in reads.map(read_page, pages[i:i + 2]):
+            yield from page
 
 
 def _reason(exc):
@@ -262,7 +272,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         offers = {}
         awaiting_reader = 0
         awaiting_jobs = 0
-        for path, roster in _manifest_rosters(manifests, old, db, reads, objects.width):
+        for path, roster in _manifest_rosters(manifests, old, db, reads):
             raw = json.loads(read_file(path))
             try:
                 experiment = load_experiment(raw, prompt) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
@@ -291,7 +301,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 raise ValueError("paid manifest name differs from its contents")
             if batch in inputs:
                 continue
-            data = OfferRows(db, batch, experiment, roster.result() if roster is not None else None)
+            data = OfferRows(db, batch, experiment, roster)
             if not experiment and not data.approval:
                 if data.rows or batch in old:
                     raise ValueError("missing historical export approval")

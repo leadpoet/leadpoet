@@ -236,3 +236,11 @@ Each resulting job records the replacement batch, original batch, and actual
 provider route. Its case, model revision, FP8 quantization, limits, terms,
 and native grader stay frozen. A staged successor alone cannot spend.
 Previously issued draws of any status retain their original identity.
+
+If a standing expert finished generating and a store failure prevented final verification,
+an operator can run `python -m scripts.recover_verified_collection --job JOB --prompt PROMPT --local-port PORT --ca-file CA`
+using the original frozen prompt and the canonical migration connection. The default replay performs no writes.
+It checks the stored interruption, original signed grant, exact provider generations, request/response hashes,
+settled costs and native completion. An approved `--apply` stores the canonical verified manifest and uses the
+original job to earn its original signed rate in the current open funding epoch. The recovery row permanently
+links both artifact hashes. Reapplying the same recovery yields the existing earning. Finalized quotes stay immutable.

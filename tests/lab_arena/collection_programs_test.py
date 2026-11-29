@@ -633,3 +633,47 @@ def test_retired_world_replays_exact_archive_but_cannot_fund_new_or_mixed_work(
     with ZipFile(original) as old, ZipFile(archive) as restored:
         assert restored.namelist() == old.namelist()
         assert all(restored.read(name) == old.read(name) for name in old.namelist())
+
+
+@pytest.fixture
+def citation_catalog(monkeypatch, family):
+    from lab_arena.collection_training_eligibility import CITATION_DESKS
+
+    historical = dict(v3._builtins())
+    registry = CITATION_DESKS[family]
+    historical[family] = {registry: v3.sandbox(family, registry)}
+    monkeypatch.setattr(v3, "_builtins", lambda: historical)
+
+
+@pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
+@pytest.mark.parametrize("family", ["P9", "P10"])
+def test_mask_citation_failure_from_native_wires_and_keep_payment(citation_catalog, pool_fixture, family, tmp_path):
+    from lab_arena.collection_training_eligibility import CITATION_RULE
+
+    env = pool_fixture
+    case = family + "-s10000000"
+    pg = v3.program("C1", family, "base")
+    raw = _pack(pg, [{"scenario_id": case}], v3.TEACHERS, dict.fromkeys(v3.TEACHERS, 100000))
+    producer = env.sources[1]
+    oracle = producer.perfect(producer.build(family, v3.BAND))
+    correct = [*oracle["calls"], oracle["answer"]]
+    wrong = deepcopy(correct)
+    for decision in wrong[-2][1]["plan"]:
+        decision["evidence"] = ["Source: " + ref for ref in decision["evidence"]]
+    spec = simulation(env, raw, [correct, wrong])
+    target = tmp_path / "trajectories.zip"
+    meta = write_dataset(spec, env.db, env.objects, target, full_trajectories=True, prompt=PROMPT)
+    assert meta["preference_pairs"] == 0
+    with ZipFile(target) as archive:
+        for job, expected in zip(env.jobs, [True, False], strict=True):
+            traj = json.loads(archive.read("trajectories/" + job["job_id"] + ".jsonl"))
+            assert traj["verified_task_pass"] is expected
+            assert traj["native_grade"]["credits"]["dispositions"] == 1
+            assert traj["native_grade"]["credits"]["evidence"] == int(expected)
+            assert traj["payment_eligible"] and traj["earned_target_microusd"] == job["price_microusd"] > 0
+            assert traj["messages"] and traj["label_turns"]
+            if expected:
+                assert not traj.get("training_exclusion") and not traj["no_loss_turns"]
+            else:
+                assert traj["training_exclusion"] == CITATION_RULE
+                assert traj["label_turns"] == traj["no_loss_turns"]

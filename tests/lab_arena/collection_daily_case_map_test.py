@@ -81,3 +81,26 @@ def test_training_counts_use_arm_recipes_and_distinct_scenarios(monkeypatch):
             "arm_recipe_examples": {"A7": 2},
         }
     ]
+
+
+def test_second_build_citation_failures_are_diagnostic_in_counts_and_training_recipes(monkeypatch):
+    from lab_arena.collection_training_eligibility import CITATION_DESKS, CITATION_RULE
+    from lab_arena.collection_programs import program_entry
+    from collections import Counter
+
+    rows = [row(str(i), FAR, i, val) for i, val in enumerate([True,False,False])]
+    for r in rows:
+        pg = r["experiment"]["program"]
+        pg["registry_sha256"] = CITATION_DESKS["P9"]
+        entry = program_entry(pg)
+        r["builder_commit"] = entry["builder"]
+        r["split"]["manifest_sha256"] = entry["partition"][7:]
+        r["payment_eligible"] = True
+    rows[-1].update(verified_complete=False, verified_task_pass=None, final_turn_present=False, partial=True)
+    monkeypatch.setattr(report, "packs", lambda *_: ((r,None,"immutable") for r in rows))
+    reasons = Counter()
+    outcomes, arms, _ = report.released_counts(None, "fixed", reasons)
+    assert reasons == {CITATION_RULE: 2}
+    assert list(outcomes.values()) == [{"pass":1, "excluded":2}]
+    assert arms["A7"] == 1 and arms["A9"] == 0
+    assert all(r["payment_eligible"] for r in rows)

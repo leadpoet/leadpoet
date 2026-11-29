@@ -93,7 +93,8 @@ class VaultClient:
             if self._client is not None and (self._client is not failed):
                 return self._client
         try:
-            _, certificate = trust.connect(self._deployment)
+            identity, certificate = trust.connect(self._deployment)
+            trust.on_chain(self._deployment, identity, trust.BASE_RPC)
         except (trust.TrustError, OSError, ValueError, KeyError, TypeError):
             raise VaultUnavailable("vault_unverified", forwarded=False) from None
         fresh = httpx.Client(verify=trust.tls_context(certificate), follow_redirects=False, trust_env=False)
@@ -143,10 +144,13 @@ class VaultClient:
                                    forwarded=False if 400 <= status < 500 else None)
         return document
 
-    def check(self, *, provider: str, envelope: str, management_envelope: Optional[str]) -> Dict[str, Any]:
+    def check(self, *, provider: str, envelope: str, management_envelope: Optional[str],
+              standing_consent: Optional[Mapping] = None) -> Dict[str, Any]:
         document: Dict[str, Any] = {"provider": provider, "envelope": envelope}
         if management_envelope is not None:
             document["management_envelope"] = management_envelope
+        if standing_consent is not None:
+            document["standing_consent"] = standing_consent
         return self._post("/v1/check", document, CHECK_REQUEST_SECONDS)
 
     def call(self, document: Mapping[str, Any], timeout: float) -> Dict[str, Any]:

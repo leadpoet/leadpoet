@@ -268,17 +268,34 @@ class Vault:
     def check(self, request: Mapping) -> Mapping:
         """Validate a newly sealed key with its provider, as registration did."""
 
-        if not isinstance(request, Mapping) or not set(request) <= {"provider", "envelope", "management_envelope"}:
+        if not isinstance(request, Mapping) or not set(request) <= {"provider", "envelope", "management_envelope", "standing_consent"}:
             raise VaultError("request_invalid")
         provider = request.get("provider")
-        runtime, header = self._open(request.get("envelope"), provider, "runtime")
+        runtime_purpose, management_purpose = "runtime", "management"
+        consent = request.get("standing_consent")
+        if "standing_consent" in request:
+            if (provider != "openrouter" or not isinstance(consent, dict) or not isinstance(consent.get("body"), dict)
+                    or consent.get("scope") != "lab_arena.collection.register.v1"
+                    or consent.get("round_id") != "finney:71:locked-collection:live"
+                    or consent["body"].get("task_scope") != "sales_sandbox"):
+                raise VaultError("request_invalid")
+            consent_sha256 = "sha256:" + hashlib.sha256(env.canonical(consent)).hexdigest()
+            runtime_purpose = env.standing_purpose("runtime", consent_sha256)
+            management_purpose = env.standing_purpose("management", consent_sha256)
+        runtime, header = self._open(request.get("envelope"), provider, runtime_purpose)
+        if consent is not None and header.miner_hotkey != consent.get("hotkey"):
+            raise VaultError("envelope_mismatch")
         key_fingerprint = env.fingerprint(provider, runtime)
         result = {"provider": provider, "miner_hotkey": header.miner_hotkey, "key_fingerprint": key_fingerprint}
         try:
             if provider == "openrouter":
-                management, management_header = self._open(request.get("management_envelope"), provider, "management")
+                management, management_header = self._open(request.get("management_envelope"), provider, management_purpose)
                 if management_header.miner_hotkey != header.miner_hotkey:
                     raise VaultError("envelope_mismatch")
+                if consent is not None:
+                    keys = {"openrouter_api_key": runtime, "openrouter_management_key": management}
+                    if "sha256:" + hashlib.sha256(env.canonical(keys)).hexdigest() != consent["body"].get("credentials_sha256"):
+                        raise VaultError("standing_credentials_mismatch")
                 self._check_openrouter(runtime, management)
             else:
                 if request.get("management_envelope") is not None:
@@ -373,14 +390,14 @@ class Vault:
         if provider not in env.PROVIDERS or not isinstance(sealed, str):
             raise VaultError("request_invalid")
         try:
-            secret, header = env.open_envelope(sealed, self._encryption_key)
+            header, _ = env.read_header(sealed)
+            if header.provider != provider:
+                raise VaultError("provider_mismatch")
+            if header.purpose != purpose:
+                raise VaultError("purpose_mismatch")
+            return env.open_envelope(sealed, self._encryption_key)
         except env.EnvelopeError as error:
             raise VaultError(str(error)) from None
-        if header.provider != provider:
-            raise VaultError("provider_mismatch")
-        if header.purpose != purpose:
-            raise VaultError("purpose_mismatch")
-        return secret, header
 
     def _count(self, key_fingerprint: str) -> Tuple[int, int]:
         """Number a call with this key's next sequence number and the time."""

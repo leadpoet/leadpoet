@@ -1,0 +1,14 @@
+[Unit]
+Description=Build the private daily SN71 sandbox and model case map
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ec2-user
+Group=ec2-user
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=10
+WorkingDirectory=/home/ec2-user/.local/share/leadpoet/collection/watch-runner
+ExecStart=/home/ec2-user/venv311/bin/python3 -B -m scripts.collection_daily_case_map --collection-root /home/ec2-user/.local/share/leadpoet/collection --environment-file /home/ec2-user/.config/leadpoet/gateway.env

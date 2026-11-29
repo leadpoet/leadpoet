@@ -1199,10 +1199,14 @@ def test_idle_gate_preserves_short_responses_timeout():
 
 
 def test_gated_chat_keeps_existing_absolute_provider_deadline(monkeypatch):
+    elapsed = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: elapsed)
+
     class SlowStore(FakeLedgerStore):
         def reserve_call(self, **kwargs):
+            nonlocal elapsed
             result = super().reserve_call(**kwargs)
-            time.sleep(0.03)
+            elapsed += 0.03
             return result
 
     monkeypatch.setattr(operations, "BUDGET_ADMISSION_MAX_SECONDS", 0.01)

@@ -7282,7 +7282,7 @@ class Broker:
                 )
                 else openrouter_generation_id
                 if effective_operation.provider == "openrouter"
-                and raw_cost is openrouter_readback_cost
+                and (raw_cost is openrouter_native_cost or raw_cost is openrouter_readback_cost)
                 else None
             ),
         )

@@ -205,3 +205,21 @@ def test_committed_uncertainty_survives_process_interruption():
     resumed, _, _ = make_broker(store=store, transport=transport)
     assert execute(resumed).status == 200
     assert len(transport.sent) == 1
+
+
+@pytest.mark.parametrize(("body_identity", "headers", "expected_id"), [
+    ({"id": "gen-native-cost"}, {}, "gen-native-cost"),
+    ({}, {"x-generation-id": "gen-native-cost"}, "gen-native-cost"),
+    ({"id": "gen-native-cost"}, {"x-generation-id": "gen-native-cost"}, "gen-native-cost"),
+    ({"id": "gen-native-cost"}, {"x-generation-id": "gen-other"}, None),
+    ({}, {}, None),
+])
+def test_inline_openrouter_bill_retains_the_matching_generation_on_replay(body_identity, headers, expected_id):
+    reply = {**SUCCESS, **body_identity, "usage": {"cost": "0.001234"}}
+    instance, store, transport = make_broker(store=HistoryStore(), transport=FakeTransport([(200, reply, headers)]))
+    first = execute(instance)
+    assert first.status == 200 and first.call["actual_microusd"] == 1234
+    record = next(iter(store.calls.values()))["terminal"]["provider_cost"]
+    assert record["basis"] == "openrouter_usage_cost" and record.get("request_id") == expected_id
+    replay = execute(instance)
+    assert replay.body == first.body and len(transport.sent) == 1

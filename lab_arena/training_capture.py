@@ -419,6 +419,7 @@ def opaque_reasoning_field(name: str, child: Any, item_kind: str | None, safe_co
 def sanitize_training_value(value: Any, secrets: Sequence[str] = (), *,
                             max_nodes: int = MAX_VALUE_NODES,
                             aggregate_parts: bool = False,
+                            native_assistant_paths: frozenset[tuple[str, ...]] = frozenset(),
                             clean_text_digests: OrderedDict[bytes, None] | None = None) -> tuple[Any, list[str]]:
     """Redact private material without truncation; report every redaction class.
 
@@ -681,7 +682,8 @@ def sanitize_training_value(value: Any, secrets: Sequence[str] = (), *,
                     result[key] = "[REDACTED]"
                     reasons.add("credential")
                 elif (normalized == "reasoning_content" and isinstance(child, str)
-                      and approved_history_reasoning_content(value, path, item)):
+                      and (approved_history_reasoning_content(value, path, item)
+                           or (path in native_assistant_paths and item.get("role") == "assistant"))):
                     result[key] = clean(child, (*path, key), budget)
                 elif opaque_reasoning_field(normalized, child, item_kind, safe_config, path, value):
                     if empty_value(child):

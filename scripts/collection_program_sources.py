@@ -11,7 +11,7 @@ import re
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from lab_arena import collection_programs as programs
 from lab_arena.collection_checkpoint import _native_files, prepare_student_source
-from lab_arena.collection_node_runs import NODES, RESTATEMENTS, node_trajectory
+from lab_arena.collection_node_runs import NODES, RESTATEMENTS, node_trajectory, require_restatement_evidence
 from lab_arena.collection_experiment import NAME, _hash
 from lab_arena.collection_workflow import workflow_sources
 from scripts.collection_review import read_file
@@ -75,7 +75,7 @@ def sign_nodes(args):
                 and (row["first_failed_check"] or {}).get("kind") == "observed_branch"
             ):
                 source = prepare_student_source(
-                    h, b, folder, model=item["student_model"]
+                    h, b, folder, model=item["student_model"], model_revision=item["model_revision"]
                 )
                 source_hash = _hash(source)
                 store_private_json(out / "inputs" / (source_hash[7:] + ".json"), source)
@@ -148,9 +148,7 @@ def sign_restatements(args):
             or row["model_revision"] != programs.STUDENT_REVISION
         ):
             raise ValueError("unexpected or duplicate restatement")
-        from lab_arena.collection_checkpoint import require_private_evidence
-
-        require_private_evidence(row)
+        require_restatement_evidence(row)
         seen.add(rid)
         digest = _hash(row)
         store_private_json(args.output / "restatements" / (digest[7:] + ".json"), row)

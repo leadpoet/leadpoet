@@ -18,6 +18,7 @@ from lab_arena.collection_checkpoint import (
     MAX_SOURCE_BYTES,
     correction_scenario,
     require_private_evidence,
+    require_node_transcript,
     student_answer_complete,
 )
 from lab_arena.collection_programs import (
@@ -107,7 +108,10 @@ def node_trajectory(
             if name.endswith(".jsonl")
             else json.loads(data)
         )
-        require_private_evidence(value)
+        if name == "transcript.jsonl":
+            require_node_transcript(value)
+        else:
+            require_private_evidence(value)
         if builders.KEYS.search(data):
             raise ValueError("private credential in synthetic node log")
     spec = json.loads(original["trace.json"])
@@ -339,6 +343,14 @@ def restatement_verifier(builders):
     return module
 
 
+def require_restatement_evidence(row):
+    # Only the original returned message and its exact replay copy carry local
+    # student reasoning. Teacher evidence is checked against the released row.
+    require_private_evidence(row, native_assistant_paths=frozenset({
+        ("provider_response", "choices", "0", "message"), ("student_action",)
+    }))
+
+
 def verified_restatements(bundle, *, builders=None, public_key, teacher_by_id, builders_for_teacher=None):
     bundle = Path(bundle)
     body = authenticated(
@@ -355,6 +367,7 @@ def verified_restatements(bundle, *, builders=None, public_key, teacher_by_id, b
             or run_id in seen
         ):
             raise ValueError("restatement student identity or run ID differs")
+        require_restatement_evidence(record)
         seen.add(run_id)
         key = (
             record["teacher_run_id"],

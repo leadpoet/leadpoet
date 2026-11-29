@@ -33,6 +33,9 @@ In the second registered P9/P10 build, the prompts omitted the grader’s exact 
 | A11 | Equivalent restatements from independent, authenticated untuned student draws at a verified teacher state. |
 | A12, A13 | Balanced passes on three training presentations or two sandboxes. Materialize `--control` for an equal number of single-sandbox, base-presentation passes. |
 | A14 | Complete groups of eight untuned student runs with native rewards. Each member retains its own original actions and run ID. |
+| S1 | Multi-variant (`base`, `brief`, `review`) verified passing `C1`, `C2` and `C4` trajectories across the six approved open teachers (`manifest["subnet_arm_counts"]["S1"]`). |
+| S2 | Verified subnet exact-state correction forks (`A8` + `A9` across all training variants) plus matched `C1`/`C2` pass-versus-fail trajectory pairs with distinct visible actions (`manifest["subnet_arm_counts"]["S2"]`). |
+| S3 | Complete eight-run `C1`/`C2` frontier reward groups (`min(score) < max(score)`) grouped by matched scenario/tools for centered-advantage RLOO/GRPO (`manifest["subnet_arm_counts"]["S3"]`). |
 
 Signed C3 and C6 inputs are optional. Supply the private producer bundles with repeated `--node-bundle` or `--restatement-bundle` arguments, the two approved source repositories with `--champion-repo` and `--poet-repo`, and the independently pinned `LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE`. The verifier replays the original student run or compares the observed restatement with its frozen teacher state. An expert's success on a task cannot stand in for student evidence.
 

@@ -232,11 +232,17 @@ def pool_fixture(tmp_path, monkeypatch, request):
     env.db = Db()
     env.intake = Intake()
     from lab_arena.collection_workflow import SALES_EVIDENCE_POET_REV, LONG_TURN_CHAMPION_REV
-    from lab_arena.collection_programs import sandbox
-    v3 = getattr(request,"param",None) == "v3"
-    research = getattr(request, "param", None) == "P8"
+    from lab_arena.collection_programs import initial_sandbox, sandbox
+    kind = getattr(request, "param", None)
+    v3 = kind in ("v3", "v3-original")
+    research = kind == "P8"
+    revision = SALES_EVIDENCE_POET_REV if research else OUTREACH_POET_REV
+    if v3:
+        family = request.node.callspec.params.get("family", "P9")
+        entry = initial_sandbox(family) if kind == "v3-original" else sandbox(family)
+        revision = entry["builder"]
     with workflow_sources(
-        agent, poet, corrections=True, builder_revision=sandbox("P7")["builder"] if v3 else SALES_EVIDENCE_POET_REV if research else OUTREACH_POET_REV,
+        agent, poet, corrections=True, builder_revision=revision,
         agent_revision=LONG_TURN_CHAMPION_REV if getattr(request, "param", None) == "long_turn" else None,
     ) as src:
         env.sources = src

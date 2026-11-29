@@ -252,7 +252,7 @@ def pool_fixture(tmp_path, monkeypatch, request):
         yield env
 
 
-def simulation(env, raw, scripts, *, on_pool_failure=None):
+def simulation(env, raw, scripts, *, on_pool_failure=None, on_pool_settled=None):
     spec = xp.load_experiment(raw, PROMPT)
     env.scripts.extend(scripts)
     sources = env.sources
@@ -274,6 +274,7 @@ def simulation(env, raw, scripts, *, on_pool_failure=None):
         epoch=lambda: 123,
         prompt=PROMPT,
         on_pool_failure=on_pool_failure,
+        on_pool_settled=on_pool_settled,
     )
     assert count == len(scripts)
     return spec
@@ -373,6 +374,50 @@ def test_healthy_program_survives_preflight_failure_but_never_replays_ambiguous_
 
     with pytest.raises(RuntimeError, match="unknown claim"):
         poll_pool_experiments(PROMPT, tmp_path, None, ambiguous)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("first_write_committed", [False, True])
+def test_interruption_closes_its_own_lease_after_a_lost_finish(pool_fixture, monkeypatch, first_write_committed):
+    import lab_arena.collection_workflow as workflow
+
+    env = pool_fixture
+    attempts, executions, settled = [], [], []
+    original_complete = env.intake.complete
+
+    def interrupt(*args, **kwargs):
+        executions.append(1)
+        raise RuntimeError("provider interrupted")
+
+    def complete(*args):
+        attempts.append(args)
+        if env.jobs[0]["status"] == "running" and (first_write_committed or len(attempts) > 1):
+            original_complete(*args)
+        if len(attempts) == 1:
+            raise TimeoutError("finish response unavailable")
+        return {"status": "failed", "job_id": args[0]}
+
+    monkeypatch.setattr(workflow, "play_workflow", interrupt)
+    monkeypatch.setattr(env.intake, "complete", complete)
+    with pytest.raises(RuntimeError, match="experiment interrupted"):
+        simulation(env, pool_raw(), [[]], on_pool_settled=settled.append)
+    assert len(attempts) == 2
+    assert attempts[-1] == attempts[0]
+    assert executions == [1] and settled == ["failed"]
+    assert env.jobs[0]["status"] == "failed" and env.jobs[0]["price_microusd"] == 0
+
+
+def test_interrupted_finish_respects_a_confirmed_lease_refusal():
+    from lab_arena.collection_intake import IntakeError
+
+    calls = []
+    def refused(*args):
+        calls.append(args)
+        raise IntakeError("lease_invalid")
+
+    job = {"job_id": "id", "lease_token": "lease", "batch_id": "pool"}
+    with pytest.raises(IntakeError):
+        xp.finish_pool_job(SimpleNamespace(complete=refused), None, job, "failed", {}, None, lambda: 200)
     assert len(calls) == 1
 
 

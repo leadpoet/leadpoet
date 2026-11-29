@@ -198,6 +198,10 @@ Install migration 742 before enabling the gateway watch. Use a reviewed detached
 
 To preserve the first funded evidence automatically, install the reviewed private `first-funded-evidence` reader at the path in `deploy/leadpoet-collection-watch-first-funded.conf`. Install that file as `/etc/systemd/system/leadpoet-collection-watch.service.d/first-funded.conf` and reload systemd. Each watch pass can then retain one verified private receipt per arm in the gateway's `watch/first-funded/` directory. The reader uses the miner's settled billing and that same job's immutable objects. It can run again after an incomplete receipt or restart. Remove the drop-in and reload systemd to disable this readback.
 
+### Daily training counts
+
+The existing case-map timer writes one private report each day. The training team can read it in the Arena artifact bucket under `collection/case-maps/YYYY-MM-DD/`. The object name is the SHA-256 of its contents. Each report includes its source export snapshot, native pass/fail and incomplete outcomes, excluded and waiting rows, verified case patterns, and counts for each training recipe. Capture counts refer to released trajectories. Node-only data enters training through its own verified import and freeze.
+
 ### Exporting full synthetic trajectories
 
 Use the operator’s existing `python -m scripts.collection_batch export` command with the registered `--batch`, its frozen `--prompt`, a new private `--output` ZIP and the independent panel’s `--panel-batch`, `--panel-prompt`, `--receipt` and `--qualification`. Both public verification keys must be installed. Six-model comparisons require checkpointed capture and the training-enabled terms signed by each funder. Earlier comparison enrollments permit private audit. Correction and repeat experiments use the signed grant for their mode and scope.

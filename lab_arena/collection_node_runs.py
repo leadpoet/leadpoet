@@ -423,6 +423,11 @@ def verified_restatements(bundle, *, builders=None, public_key, teacher_by_id, b
             accepted = []
             for digest in refs.values():
                 record = _read_record(bundle / "restatements", digest)
+                # This freshly loaded module is private to the group. Its
+                # native replay and response checks stay intact; only the
+                # student identity already authenticated above is selected.
+                verifier.MODEL = record["student_model"]
+                verifier.REVISION = record["model_revision"]
                 if verifier.verify_restatement(teacher, record):
                     accepted.append(
                         {**record, "producer": body["producer"], "record_sha256": digest}

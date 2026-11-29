@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -20,7 +21,7 @@ from lab_arena.collection_workflow import workflow_sources
 from scripts.collection_review import read_file
 
 
-def _pack(doc, cases, models, cap, *, receipts=None):
+def _pack(doc, cases, models, cap, *, receipts=None, reference_route=REFERENCE_ROUTE, long_turn_models=()):
     collection = doc["collection"]
     role = {"C3": "student", "C4": "continuation"}.get(collection, "expert")
     repeat = {"C3": 8, "C4": 2}.get(collection, 4)
@@ -31,7 +32,7 @@ def _pack(doc, cases, models, cap, *, receipts=None):
             model=m,
             repeats=repeat,
             max_steps=32,
-            max_tokens=8192,
+            max_tokens=16384 if m in long_turn_models else 8192,
             max_run_tokens=65536,
             reasoning_effort="high" if collection == "C5" else "low",
             capture_reasoning=True,
@@ -57,7 +58,7 @@ def _pack(doc, cases, models, cap, *, receipts=None):
         question="Which observed sales decisions satisfy the frozen native checks?",
         pass_mark="Complete workflow and exact native task evidence.",
         routes={
-            m: REFERENCE_ROUTE if m == REFERENCE_MODEL else GENERATOR_ROUTES[m].tag
+            m: reference_route if m == REFERENCE_MODEL else GENERATOR_ROUTES[m].tag
             for m in models
         },
     )
@@ -182,6 +183,8 @@ def compile_program(args):
     from scripts.run_lab_arena_service import load_scoped_environment
     from lab_arena.collection_experiment import verify_provenance
 
+    make_pack = partial(_pack, reference_route=getattr(args, "reference_route", REFERENCE_ROUTE),
+                        long_turn_models=getattr(args, "long_turn_model", ()))
     if args.environment_file:
         load_scoped_environment(args.environment_file)
     if (
@@ -252,9 +255,9 @@ def compile_program(args):
                     ]
                     # The first case is always a separate canary. Expanding the
                     # series keeps that exact manifest and never buys its slots twice.
-                    packs.append(_pack(doc, cases[:1], models, cap))
+                    packs.append(make_pack(doc, cases[:1], models, cap))
                     for i in range(1, len(cases), size):
-                        packs.append(_pack(doc, cases[i : i + size], models, cap))
+                        packs.append(make_pack(doc, cases[i : i + size], models, cap))
                 continue
             if args.collection == "C4" and args.student_bundle:
                 receipt = json.loads(
@@ -298,7 +301,7 @@ def compile_program(args):
                     for i in range(0, len(values), size):
                         group = values[i : i + size]
                         cases = [programs.source_case(v) for _, v in group]
-                        raw = _pack(
+                        raw = make_pack(
                             programs.program(
                                 "C4", family, variant, source_kind="node_student"
                             ),
@@ -335,8 +338,16 @@ def compile_program(args):
     return publish(kept, prompt, args.directory, (args.inputs, objects))
 
 
+def generator_options(parser):
+    parser.add_argument("--reference-route", choices=(REFERENCE_ROUTE, GENERATOR_ROUTES[REFERENCE_MODEL].tag),
+                        default=REFERENCE_ROUTE, help="Pin the reviewed DeepSeek Pro route for new work")
+    parser.add_argument("--long-turn-model", action="append", choices=tuple(GENERATOR_ROUTES), default=[],
+                        help="Allow up to 16,384 tokens per turn for this model in new work")
+
+
 def cli(argv):
     parser = argparse.ArgumentParser(description=__doc__)
+    generator_options(parser)
     parser.add_argument("collection", choices=("C1", "C2", "C3", "C4"))
     parser.add_argument("--family", action="append", required=True)
     for field in ("prompt", "directory", "inputs", "champion-repo", "poet-repo"):
@@ -360,7 +371,8 @@ def cli(argv):
 
 
 def stage_followups(
-    *, directory, inputs, exports, prompt, database, objects, max_cases=1
+    *, directory, inputs, exports, prompt, database, objects, max_cases=1,
+    reference_route=REFERENCE_ROUTE, long_turn_models=(),
 ):
     """Reconcile a bounded number of newly released C1 groups. This never executes a model."""
     from lab_arena.collection_pool_source import funded_source, NoCorrectionState
@@ -498,6 +510,8 @@ def stage_followups(
                             [case],
                             teachers,
                             caps,
+                            reference_route=reference_route,
+                            long_turn_models=long_turn_models,
                         )
                     )
                     source_objects[case["source_sha256"]] = source
@@ -521,14 +535,17 @@ def stage_followups(
                 }
                 ref = _hash(proof)
                 source_objects[ref] = proof
-                packs.append(
-                    _pack(
-                        programs.program("C5", family, var, selection=ref),
-                        [{"scenario_id": sid}],
-                        programs.TEACHERS,
-                        caps,
-                    )
+                sweep = _pack(
+                    programs.program("C5", family, var, selection=ref),
+                    [{"scenario_id": sid}], programs.TEACHERS, caps,
+                    reference_route=raw["routes"][REFERENCE_MODEL],
                 )
+                # Reproduce the baseline limits and routes; effort is the variable in C5.
+                baseline = {a["model"]: a for a in raw["arms"]}
+                for arm in sweep["arms"]:
+                    for field in ("max_steps", "max_tokens", "max_run_tokens"):
+                        arm[field] = baseline[arm["model"]][field]
+                packs.append(sweep)
                 prior_maps[family].add(sid)
             published = publish(packs, prompt, directory, (inputs, source_objects))
             store_private_json(
@@ -558,6 +575,7 @@ def reconcile_cli(argv):
     parser = argparse.ArgumentParser(description=stage_followups.__doc__)
     for k in ("directory", "inputs", "exports", "prompt", "environment-file"):
         parser.add_argument("--" + k, type=Path, required=True)
+    generator_options(parser)
     parser.add_argument("--max-cases", type=int, default=1)
     a = parser.parse_args(argv)
     load_scoped_environment(a.environment_file)
@@ -571,6 +589,8 @@ def reconcile_cli(argv):
         database=db,
         objects=objects,
         max_cases=a.max_cases,
+        reference_route=a.reference_route,
+        long_turn_models=a.long_turn_model,
     )
     print(json.dumps({"reviewed": result}))
     return 0

@@ -155,6 +155,20 @@ def test_staggered_registry_release_keeps_verified_siblings_available(lab, monke
     assert json.loads((lab.out / "current.json").read_bytes())["snapshot"] == updated["snapshot"]
 
 
+def test_unfinished_sibling_does_not_rebuild_verified_rows(lab):
+    lab.add(FIRST, "released")
+    first = lab.tick()
+    original = lab.index()[FIRST]["P7-s1"]["archive_sha256"]
+    lab.add(FIRST, "next", status="running")
+    second = lab.tick(first)
+    assert second["pending"] == 1 and second["released"] == 1
+    assert lab.builds == [["released"]]
+    assert lab.index()[FIRST]["P7-s1"]["archive_sha256"] == original
+    lab.jobs[FIRST][1]["status"] = "accepted"
+    assert lab.tick(second)["released"] == 2
+    assert lab.builds[-1] == ["next", "released"]
+
+
 def test_growth_keeps_prior_zip_and_scenario_preference(lab):
     lab.add(FIRST, "a")
     s = lab.tick()

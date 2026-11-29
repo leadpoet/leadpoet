@@ -254,7 +254,8 @@ def test_one_replacement_preserves_unknown_first_charge_and_uses_only_residual_s
         db.close()
 
 
-def test_final_replacement_throttle_retains_the_native_failure_and_never_requests_another_retry():
+@pytest.mark.parametrize("archive_available", [True, False])
+def test_final_replacement_throttle_retains_the_native_failure_and_never_requests_another_retry(archive_available):
     from types import SimpleNamespace
     from lab_arena.collection_broker import CollectionBroker, CollectionCallError
     from lab_arena import contracts
@@ -297,11 +298,13 @@ def test_final_replacement_throttle_retains_the_native_failure_and_never_request
 
     def save(*args, **kwargs):
         if kwargs.get("policy_attestation"):
+            if not archive_available:
+                raise OSError("archive unavailable")
             evidence.append(kwargs["policy_attestation"])
         return {"sha256": "sha256:" + "d" * 64}
 
     client.record_generation = save
-    with pytest.raises(CollectionCallError, match="unavailable|unverified"):
+    with pytest.raises(CollectionCallError if archive_available else OSError, match="unavailable|unverified"):
         client._call(
             "generate-4",
             "openrouter",
@@ -311,4 +314,5 @@ def test_final_replacement_throttle_retains_the_native_failure_and_never_request
             model=req["model"],
         )
     assert calls == ["collection_reserve_call_v1", "collection_record_call_v1"]
-    assert len(evidence) == 1 and evidence[0]["http_status"] == 429
+    if archive_available:
+        assert len(evidence) == 1 and evidence[0]["http_status"] == 429

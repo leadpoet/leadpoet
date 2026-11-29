@@ -367,3 +367,21 @@ def test_a_deeply_nested_answer_settles_uncertain_instead_of_crashing(provider):
     nested = ProviderResponse(status=200, headers={}, body=b"[" * 200_000 + b"]" * 200_000)
     assert broker()._cost(provider, nested) is None
     assert broker()._request_id(provider, nested, None) is None
+    malformed_refusal = ProviderResponse(status=402, headers={}, body=nested.body)
+    assert broker()._cost(provider, malformed_refusal) is None
+
+
+@pytest.mark.parametrize("billing", [
+    {"pricing_status": "pending", "cost_usd": 0.01},
+    {"billing_mode": "async_hold", "credits_charged": 0},
+])
+def test_provisional_deepline_price_cannot_close_a_reservation(billing):
+    assert broker()._cost("deepline", bill(billing)) is None
+
+
+def test_deepline_body_receipt_links_the_call_but_conflicting_aliases_do_not():
+    response = ProviderResponse(200, {"x-vercel-id": "iad1::sfo1::trace"},
+                                b'{"job_id":"job-abc","billing":{"cost_usd":0.01}}')
+    assert broker()._request_id("deepline", response, None) == "job-abc"
+    conflict = ProviderResponse(200, {}, b'{"job_id":"job-abc","request_id":"job-other"}')
+    assert broker()._request_id("deepline", conflict, None) is None

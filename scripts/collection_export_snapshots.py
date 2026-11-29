@@ -17,7 +17,7 @@ from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
 from lab_arena.collection_journal import ExportReads, ordered_reads
 from lab_arena.collection_programs import UnknownSandboxRevision
-from lab_arena.collection_training_eligibility import CITATION_RULE, citation_desk, row_training_exclusion, training_exclusion
+from lab_arena.collection_training_eligibility import CITATION_REVIEW, CITATION_RULE, citation_desk, row_training_exclusion, training_exclusion
 from lab_arena.collection_experiment import load_experiment
 from lab_arena.collection_experiment_export import write_dataset
 from lab_arena.collection_workflow import store_artifact
@@ -129,7 +129,7 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
                 elif reason := row_training_exclusion(row):
                     diagnostic[rid] = reason
         if citation_desk(raw.get("program")):
-            result["label_review"] = CITATION_RULE
+            result["label_review"] = CITATION_REVIEW
         if diagnostic:
             result["diagnostic_runs"] = diagnostic
         with target.open("rb") as stream:
@@ -159,14 +159,15 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
 
 def _review_citation_pack(directory, case, group):
     """Apply the row-level finding to an unchanged archive without a second provider or DB replay."""
-    if not group.get("file") or group.get("label_review") == CITATION_RULE:
+    if not group.get("file") or group.get("label_review") == CITATION_REVIEW:
         return group
     file = directory / group["file"]
     with file.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != group["archive_sha256"]:
             raise ValueError("immutable archive hash mismatch in citation review")
         stream.seek(0)
-        diagnostic = {}
+        diagnostic = {rid: reason for rid, reason in group.get("diagnostic_runs", {}).items()
+                      if reason != CITATION_RULE}
         with ZipFile(stream) as archive:
             for rid in group.get("released", ()):
                 row = json.loads(archive.read(f"trajectories/{rid}.jsonl"))
@@ -174,9 +175,11 @@ def _review_citation_pack(directory, case, group):
                     raise ValueError("archived citation review run differs from the registered case")
                 if reason := row_training_exclusion(row):
                     diagnostic[rid] = reason
-    updated = dict(group, label_review=CITATION_RULE)
+    updated = dict(group, label_review=CITATION_REVIEW)
     if diagnostic:
         updated["diagnostic_runs"] = diagnostic
+    else:
+        updated.pop("diagnostic_runs", None)
     return updated
 
 

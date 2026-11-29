@@ -217,3 +217,20 @@ can populate `collection_selected_slots` with exact `(batch_id, slot)` pairs. Re
 the set in one transaction while holding the existing collection claim advisory lock.
 Both the preview and the paid claim apply the selection. Consumed slots stay in the
 selection and cannot claim again. An empty table restores normal scheduling.
+
+
+### Moving unissued standing C1 draws to an approved route
+
+When the selected DeepSeek V4 Pro FP8 provider becomes unavailable, use
+`python -m scripts.collection_standing_route stage` on the worker and
+`authorize` on the normal operator database tunnel. Both commands take the
+same original `--source` manifest, frozen `--prompt`, and one `--slot` per
+requested draw. Staging uses the existing `--inputs` directory. Authorization
+takes the normal TLS `--ca-file` and `--local-port`, checks current provider
+availability and the alternate route's privacy and pricing, and moves only
+eligible slots in the active operator selection.
+
+Each resulting job records the replacement batch, original batch, and actual
+provider route. Its case, model revision, FP8 quantization, limits, terms,
+and native grader stay frozen. A staged successor alone cannot spend.
+Previously issued draws of any status retain their original identity.

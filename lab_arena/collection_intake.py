@@ -543,8 +543,8 @@ class CollectionIntake:
             terms_hash=terms_hash,
         )
 
-    def _lease(self, token, expected_model, *, registry_settings=None, **arguments):
-        if registry_settings is not None:
+    def _lease(self, token, expected_model, *, registry_settings=None, route_parent=None, **arguments):
+        if registry_settings is not None or route_parent is not None:
             raise IntakeError("registered_work_requires_governed_claim")
         if expected_model == "*":
             job = self._rpc("claim", **arguments)
@@ -583,6 +583,7 @@ class CollectionIntake:
         models = [arm["model"] for _, arm, _ in experiment.slots]
         return self._lease(token, expected_model,
             registry_settings=experiment.settings_hash if revision_scoped_program(doc) else None,
+            **({"route_parent":experiment.raw["route_parent"]} if "route_parent" in experiment.raw else {}),
             job=str(uuid.uuid4()), token_hash=store.hash_lease_token(token),
             batch=experiment.batch_id, mode=self.mode, commit=harness_commit,
             scenarios=[case["scenario_id"] for case, _, _ in experiment.slots], models=models,

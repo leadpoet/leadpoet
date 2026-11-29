@@ -60,6 +60,8 @@ def retry_after_seconds(header):
 
 
 class GovernedIntake(CollectionIntake):
+    _credential_reader = "working_credential"
+
     def __init__(self, database, credentials, epoch, routes, current_epoch):
         super().__init__(database, credentials, "live")
         self.epoch = epoch

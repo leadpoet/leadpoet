@@ -271,6 +271,10 @@ class CredentialManager:
         self._validate_openrouter(runtime, management)
         return self._encrypt(runtime, submission_id=submission_id, miner_hotkey=miner_hotkey, provider="openrouter")
 
+    def standing_credit(self, runtime_key, *, management_key=None):
+        from lab_arena.collection_provider_credit import observe
+        return observe(self, runtime_key, management=management_key)
+
     def validate_and_encrypt(
         self,
         credentials: Mapping[str, Any],

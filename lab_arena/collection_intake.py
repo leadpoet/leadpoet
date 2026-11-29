@@ -6,6 +6,7 @@ expose terms, authenticated enrollment, revocation and the signer's statement.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import uuid
@@ -353,6 +354,8 @@ def register_signatures():
         "collection_priced_claim_v1",
         tuple(("p_" + name, kind) for name, kind in _SIGNATURES["claim"]) + (("p_expected_model", "text"),),
     )
+    store.FUNCTION_SIGNATURES.setdefault("collection_observe_job_credit_v1",
+        (("p_job","uuid"),("p_token_hash","text"),("p_proof","jsonb")))
     store.FUNCTION_SIGNATURES.setdefault("collection_governed_claim_v1",
         store.FUNCTION_SIGNATURES["collection_priced_claim_v1"] + (("p_epoch","bigint"),("p_routes","jsonb")))
     store.FUNCTION_SIGNATURES.setdefault("collection_interrupted_pilot_judges_v1", (("p_batch", "text"),))
@@ -378,6 +381,7 @@ class CollectionIntake:
         if mode not in ("pilot", "live"):
             raise IntakeError("collection_inactive", 404)
         register_signatures()
+        self._last_credit_attempt = None
         self.transport, self.credential_manager, self.mode = (
             transport,
             credential_manager,
@@ -448,6 +452,12 @@ class CollectionIntake:
                 "fingerprint": contracts.hash_bytes(credentials["openrouter_api_key"].encode()),
                 "ciphertext_b64": encrypted,
             }
+            if body["task_scope"] == POOL_SCOPE:
+                proof = self.credential_manager.standing_credit(
+                    credentials["openrouter_api_key"], management_key=credentials["openrouter_management_key"]
+                )
+                if proof is not None:
+                    key["provider_credit"] = proof
         return self._rpc(
             "register",
             id=registration,
@@ -602,7 +612,16 @@ class CollectionIntake:
         )
         if not row:
             raise IntakeError("collection_key_unavailable", 403)
-        return self.credential_manager.runtime_key(row, provider)
+        runtime = self.credential_manager.runtime_key(row, provider)
+        if row.get("credit_due") is True and provider == "openrouter" and self._last_credit_attempt != job_id:
+            self._last_credit_attempt = job_id
+            proof = self.credential_manager.standing_credit(runtime)
+            try:
+                self._rpc("observe_job_credit", job=job_id, token_hash=store.hash_lease_token(lease_token), proof=proof)
+            except store.ArenaStoreError:
+                # The signed lease still governs paid calls if a free observation cannot be saved.
+                logging.getLogger(__name__).warning("standing provider credit observation unavailable")
+        return runtime
 
     def complete(self, job_id, lease_token, status, quality, artifact_sha256, epoch, *, prepare_launch=False):
         if (

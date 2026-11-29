@@ -147,8 +147,15 @@ class VaultClient:
                                    forwarded=False if 400 <= status < 500 else None)
         return document
 
-    def check(self, *, provider: str, envelope: str, management_envelope: Optional[str],
-              standing_consent: Optional[Mapping] = None, standing_paid: bool = False) -> Dict[str, Any]:
+    def check(
+        self,
+        *,
+        provider: str,
+        envelope: str,
+        management_envelope: Optional[str],
+        standing_consent: Optional[Mapping] = None,
+        standing_paid: bool = False,
+    ) -> Dict[str, Any]:
         document: Dict[str, Any] = {"provider": provider, "envelope": envelope}
         if management_envelope is not None:
             document["management_envelope"] = management_envelope
@@ -159,31 +166,49 @@ class VaultClient:
         return self._post("/v1/check", document, CHECK_REQUEST_SECONDS)
 
     def standing_call(self, document, scope, timeout):
-        result = self._post("/v1/standing/call", {"request":document,"standing":scope}, timeout + VAULT_OVERHEAD_SECONDS + envelope.STANDING_CONSUME_TIMEOUT_SECONDS)
+        result = self._post(
+            "/v1/standing/call",
+            {"request": document, "standing": scope},
+            timeout + VAULT_OVERHEAD_SECONDS + envelope.STANDING_CONSUME_TIMEOUT_SECONDS + 2 * _VAULT_PROBE_SECONDS,
+        )
         signed = result.get("receipt")
         if signed is None:
             raise VaultUnavailable("standing_vault_receipt_missing", forwarded=None)
         try:
             receipt = trust.verify_signed(self._identity, signed)
-            wire = base64.b64decode(document.get("body_b64") or "",validate=True)
+            wire = base64.b64decode(document.get("body_b64") or "", validate=True)
             expected = hashlib.sha256(wire).hexdigest()
             sealed = document["headers"]["authorization"].removeprefix("Bearer ")
             header, _ = envelope.read_header(sealed)
             target = urlsplit(document["url"])
             path_query = target.path + ("?" + target.query if target.query else "")
-            if (receipt.get("standing_job") != scope["job"] or receipt.get("standing_request") != scope["request"]
-                    or receipt.get("request_sha256") != expected or receipt.get("method") != document["method"]
-                    or receipt.get("miner_hotkey") != header.miner_hotkey or receipt.get("provider") != "openrouter"
-                    or receipt.get("host") != target.hostname or receipt.get("path") != target.path
-                    or receipt.get("target_sha256") != hashlib.sha256(path_query.encode()).hexdigest()
-                    or receipt.get("standing_envelope") != hashlib.sha256(sealed.encode()).hexdigest()):
+            if (
+                receipt.get("standing_job") != scope["job"]
+                or receipt.get("standing_request") != scope["request"]
+                or receipt.get("request_sha256") != expected
+                or receipt.get("method") != document["method"]
+                or receipt.get("miner_hotkey") != header.miner_hotkey
+                or receipt.get("provider") != "openrouter"
+                or receipt.get("host") != target.hostname
+                or receipt.get("path") != target.path
+                or receipt.get("target_sha256") != hashlib.sha256(path_query.encode()).hexdigest()
+                or receipt.get("standing_envelope") != hashlib.sha256(sealed.encode()).hexdigest()
+            ):
+                raise ValueError
+            if ("standing_credit" in result or "standing_credit_sha256" in receipt) and (
+                "standing_credit" not in result
+                or receipt.get("standing_credit_sha256")
+                != hashlib.sha256(envelope.canonical(result["standing_credit"])).hexdigest()
+            ):
                 raise ValueError
             if receipt.get("outcome") == "response" and (
-                    result.get("status") != receipt.get("response_status")
-                    or hashlib.sha256(base64.b64decode(result["body_b64"],validate=True)).hexdigest() != receipt.get("response_sha256")):
+                result.get("status") != receipt.get("response_status")
+                or hashlib.sha256(base64.b64decode(result["body_b64"], validate=True)).hexdigest()
+                != receipt.get("response_sha256")
+            ):
                 raise ValueError
-        except (trust.TrustError,ValueError,KeyError,TypeError):
-            raise VaultUnavailable("standing_vault_receipt_invalid",forwarded=None) from None
+        except (trust.TrustError, ValueError, KeyError, TypeError):
+            raise VaultUnavailable("standing_vault_receipt_invalid", forwarded=None) from None
         return result
 
     def call(self, document: Mapping[str, Any], timeout: float) -> Dict[str, Any]:

@@ -26,7 +26,7 @@ CREATE FUNCTION public.collection_consume_vault_call_v1(
  p_job uuid,p_lease text,p_request text,p_hash text,p_envelope_hash text,p_hotkey text,
  p_model text,p_route text,p_minimum bigint,p_boot uuid)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
-DECLARE j public.collection_jobs; k public.collection_keys; g public.collection_governed_jobs;
+DECLARE j public.collection_jobs; k public.collection_keys; g public.collection_governed_jobs; observe_credit boolean;
 BEGIN
  IF p_boot IS NULL OR p_minimum IS NULL OR p_minimum<1 THEN RETURN NULL; END IF;
  SELECT * INTO j FROM public.collection_jobs WHERE job_id=p_job AND mode='live' AND status='running'
@@ -45,10 +45,32 @@ BEGIN
    AND c.request_hash=p_hash AND c.reserved_microusd>=p_minimum
    FOR UPDATE;
  IF NOT FOUND OR EXISTS (SELECT FROM public.collection_call_receipts r WHERE (r.job_id,r.request_id)=(p_job,p_request)) THEN RETURN NULL; END IF;
+ SELECT NOT EXISTS(SELECT FROM public.collection_vault_dispatches d WHERE d.job_id=p_job)
+   AND coalesce((public.collection_credential_v1(p_job,p_lease,'openrouter')->>'credit_due')::boolean,false)
+   INTO observe_credit;
  INSERT INTO public.collection_vault_dispatches(job_id,request_id,boot) VALUES(p_job,p_request,p_boot) ON CONFLICT DO NOTHING;
  IF NOT FOUND THEN RETURN NULL; END IF;
- RETURN jsonb_build_object('authorized',true,'request_hash',p_hash,'boot',p_boot);
+ RETURN jsonb_build_object('authorized',true,'request_hash',p_hash,'boot',p_boot,'observe_credit',observe_credit);
 END $$;
+
+CREATE FUNCTION public.collection_vault_readback_v1(p_job uuid,p_request text,p_envelope_hash text,p_boot uuid,p_hash text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+ SELECT EXISTS(SELECT FROM public.collection_vault_dispatches d
+ JOIN public.collection_calls c USING(job_id,request_id) JOIN public.collection_keys k ON k.key_id=c.key_id
+ JOIN public.collection_registrations r USING(registration_id)
+ WHERE d.job_id=p_job AND d.request_id=p_request AND d.boot=p_boot AND c.request_hash=p_hash
+ AND r.revoked_at IS NULL AND k.revoked_at IS NULL
+ AND encode(extensions.digest(convert_to(k.ciphertext_b64,'UTF8'),'sha256'),'hex')=p_envelope_hash);
+$$;
+
+CREATE FUNCTION public.collection_vault_billing_receipt_v1(p_job uuid,p_request text) RETURNS jsonb
+ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+ SELECT d.receipt FROM public.collection_vault_dispatches d
+ JOIN public.collection_calls c USING(job_id,request_id) JOIN public.collection_call_receipts r USING(job_id,request_id)
+ JOIN public.collection_keys k ON k.key_id=c.key_id JOIN public.collection_registrations g USING(registration_id)
+ WHERE d.job_id=p_job AND d.request_id=p_request AND k.revoked_at IS NULL AND g.revoked_at IS NULL
+ AND r.cost_microusd IS NULL AND r.provider_id=d.receipt#>>'{document,generation_id}';
+$$;
 
 CREATE FUNCTION public.collection_record_vault_call_v1(p_job uuid,p_lease text,p_request text,
  p_hash text,p_provider_id text,p_cost bigint,p_status integer,p_receipt jsonb)
@@ -69,7 +91,8 @@ BEGIN
    RAISE EXCEPTION 'standing_vault_unverified_settlement';
  END IF;
  IF p_receipt IS NOT NULL AND (
-   dispatch.boot IS NULL OR p_receipt#>>'{document,boot_id}' IS DISTINCT FROM dispatch.boot::text
+   jsonb_typeof(p_receipt)<>'object' OR pg_column_size(p_receipt)>8192
+   OR dispatch.boot IS NULL OR p_receipt#>>'{document,boot_id}' IS DISTINCT FROM dispatch.boot::text
    OR p_receipt#>>'{document,standing_job}' IS DISTINCT FROM p_job::text
    OR p_receipt#>>'{document,standing_request}' IS DISTINCT FROM p_request
    OR p_receipt#>>'{document,provider}' IS DISTINCT FROM 'openrouter'
@@ -94,6 +117,8 @@ DECLARE fn regprocedure;
 BEGIN
  FOREACH fn IN ARRAY ARRAY[
   'public.collection_vault_protocol_v1()'::regprocedure,
+  'public.collection_vault_billing_receipt_v1(uuid,text)'::regprocedure,
+  'public.collection_vault_readback_v1(uuid,text,text,uuid,text)'::regprocedure,
   'public.collection_consume_vault_call_v1(uuid,text,text,text,text,text,text,text,bigint,uuid)'::regprocedure,
   'public.collection_record_vault_call_v1(uuid,text,text,text,text,bigint,integer,jsonb)'::regprocedure
  ] LOOP

@@ -78,21 +78,26 @@ def fingerprint(provider: str, secret: str) -> str:
 
 def standing_purpose(kind: str, consent_sha256: str) -> str:
     """Bind an OpenRouter ownership-check envelope to one existing signed registration."""
-    if (kind not in (*PURPOSES, "paid") or not isinstance(consent_sha256, str)
-            or not re.fullmatch(r"sha256:[0-9a-f]{64}", consent_sha256)):
+    if (
+        kind not in (*PURPOSES, "paid")
+        or not isinstance(consent_sha256, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", consent_sha256)
+    ):
         raise EnvelopeError("purpose_invalid")
     return "standing-" + kind + ":" + consent_sha256[7:]
 
 
 def reservation_mac(token: bytes, claim: Mapping) -> str:
     # An intercepted callback signature cannot authenticate to the marketplace vault.
-    return hmac.new(token, b"leadpoet.standing.reserve.v1\0"+canonical(claim), hashlib.sha256).hexdigest()
+    return hmac.new(token, b"leadpoet.standing.reserve.v1\0" + canonical(claim), hashlib.sha256).hexdigest()
 
 
 def _check_header(header: Header) -> None:
     if header.provider not in PROVIDERS:
         raise EnvelopeError("provider_invalid")
-    standing = isinstance(header.purpose, str) and re.fullmatch(r"standing-(?:runtime|management|paid):[0-9a-f]{64}", header.purpose)
+    standing = isinstance(header.purpose, str) and re.fullmatch(
+        r"standing-(?:runtime|management|paid):[0-9a-f]{64}", header.purpose
+    )
     if (header.purpose not in PURPOSES and not standing) or (
             (header.purpose == "management" or standing) and header.provider != "openrouter"):
         raise EnvelopeError("purpose_invalid")
@@ -210,3 +215,22 @@ def open_envelope(envelope: str, private_key: ec.EllipticCurvePrivateKey) -> Tup
     if not _key_ok(plaintext):  # fails its check, not every call
         raise EnvelopeError("envelope_invalid")
     return plaintext.decode("ascii"), header
+
+
+def seal_standing_keys(signed, identity, keys, *, paid):
+    consent = "sha256:" + hashlib.sha256(canonical(signed)).hexdigest()
+    if "sha256:" + hashlib.sha256(canonical(keys)).hexdigest() != signed["body"]["credentials_sha256"]:
+        raise ValueError("keys differ from signed enrollment")
+    sealed = {"provider": "openrouter"}
+    for field, kind, secret in (
+        ("envelope", "paid" if paid else "runtime", keys["openrouter_api_key"]),
+        ("management_envelope", "management", keys["openrouter_management_key"]),
+    ):
+        header = Header(
+            "openrouter",
+            standing_purpose(kind, consent),
+            signed["hotkey"],
+            identity["encryption"]["public_key"],
+        )
+        sealed[field] = seal(secret, header)
+    return sealed

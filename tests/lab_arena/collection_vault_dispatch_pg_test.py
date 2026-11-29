@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import json
 
 import pytest
+from psycopg2.extras import Json
 from fastapi.testclient import TestClient
 from lab_arena.api import create_app
 from lab_arena.service import ArenaService
@@ -50,6 +51,11 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
         q.execute("SET ROLE rate_test_migrator")
         q.execute(
             (
+                Path(__file__).parents[2] / "scripts/780-standing-provider-credit.sql"
+            ).read_text()
+        )
+        q.execute(
+            (
                 Path(__file__).parents[2] / "scripts/782-standing-vault-dispatch.sql"
             ).read_text()
         )
@@ -90,8 +96,23 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setattr(funding, "route_prices", lambda m, r, minute: price)
     _base(monkeypatch)
-    network = _openrouter_provider()
+    private_owner = "Private provider account identity"
+    network = _openrouter_provider(
+        current={
+            "data": {
+                "organization_id": None,
+                "creator_user_id": private_owner,
+                "is_management_key": False,
+                "limit_remaining": 0.8,
+            }
+        }
+    )
+    network.responses["/api/v1/credits"] = UpstreamResponse(
+        200, [], b'{"data":{"total_credits":2.5,"total_usage":1}}'
+    )
     gen_id = "gen-standing-123"
+    late_id = "gen-standing-delayed"
+    late_cost_available = False
     wires = []
     authorizations = []
 
@@ -123,7 +144,17 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
                 [],
                 json.dumps(
                     {
-                        "id": gen_id,
+                        "id": {
+                            "delayed-cost": late_id,
+                            "reward-positive": "gen-standing-reward",
+                            "reward-new": "gen-standing-reward-new",
+                        }.get(wires[-1]["messages"][0]["content"], gen_id),
+                        **(
+                            {"usage": {"cost": 0.000010}}
+                            if wires[-1]["messages"][0]["content"]
+                            in ("reward-positive", "reward-new")
+                            else {}
+                        ),
                         "model": model,
                         "provider": "DeepInfra",
                         "choices": [{"message": {"content": "test"}}],
@@ -140,6 +171,18 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
                         },
                     }
                 ).encode(),
+            )
+        if path == "/api/v1/generation?id=" + late_id:
+            return (
+                UpstreamResponse(
+                    200,
+                    [],
+                    json.dumps(
+                        {"data": {"id": late_id, "total_cost": 0.000015}}
+                    ).encode(),
+                )
+                if late_cost_available
+                else UpstreamResponse(404, [], b"{}")
             )
         if path == "/api/v1/generation?id=" + gen_id:
             return UpstreamResponse(
@@ -175,6 +218,29 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
         entry = intake.CollectionIntake(database, NoPlaintext(), "live")
         response = entry.register(signed, miner.ss58_address, sealed)
         assert response["status"] == "enrolled"
+        # This previously signed grant is grandfathered after prospective 130% activation.
+        with pool.driver.connect(**pool.dsn) as con, con.cursor() as cursor:
+            cursor.execute("SET ROLE rate_test_migrator")
+            cursor.execute(
+                (
+                    Path(__file__).parents[2]
+                    / "scripts/779-standing-signed-reward-rate.sql"
+                ).read_text()
+            )
+        assert pool.rpc("pool_reward_rate_bps") == 13000
+
+        account = pool.sql(
+            "select account_room from public.collection_provider_credit where key_room=800000",
+            owner=True,
+        )
+        assert account == 1500000
+        pool.sql(
+            "update public.collection_provider_credit set checked_at=now()-interval '1 hour'",
+            owner=True,
+        )
+        network.responses["/api/v1/credits"] = UpstreamResponse(
+            200, [], b'{"data":{"total_credits":2.5,"total_usage":1.1}}'
+        )
         token = "test-lease"
         lease = store.hash_lease_token(token)
         assert capacity(pool)
@@ -182,7 +248,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
             pool,
             "standing-vault-test",
             models=(model,) * 4,
-            cost=1_000_000,
+            cost=500_000,
             token=lease,
             routes={model: tag},
         )
@@ -261,6 +327,17 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
             owner=True,
         )
         assert signed_receipt["document"]["generation_id"] == gen_id
+        assert "standing_credit_sha256" in signed_receipt["document"]
+        assert private_owner not in json.dumps(
+            signed_receipt
+        ) and "account_room" not in json.dumps(signed_receipt)
+        assert (
+            pool.sql(
+                "select account_room from public.collection_provider_credit where key_room=800000",
+                owner=True,
+            )
+            == 1400000
+        )
         body_sha = auth["request_hash"]
 
         def reserve(rid, n=10000):
@@ -322,6 +399,113 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
             "select exists(select 1 from public.collection_vault_dispatches where job_id=%s and request_id='underpriced')",
             (job["job_id"],),
             owner=True,
+        )
+        with pytest.raises(CollectionCallError):
+            m.model_call(
+                "late-bill",
+                dict(params, messages=[{"role": "user", "content": "delayed-cost"}]),
+            )
+        assert (
+            pool.rpc(
+                "finish",
+                job["job_id"],
+                lease,
+                "failed",
+                Json({"reason": "unresolved_test_call"}),
+                None,
+                None,
+            )["status"]
+            == "failed"
+        )
+        from scripts.reconcile_collection_generation import reconcile
+
+        late_cost_available = True
+        settled = reconcile(
+            database, NoPlaintext(), NoPlaintext(), job["job_id"], "late-bill"
+        )
+        assert settled["status"] == "settled" and settled["cost_microusd"] == 15
+        assert (
+            reconcile(
+                database, NoPlaintext(), NoPlaintext(), job["job_id"], "late-bill"
+            )["cost_microusd"]
+            == 15
+        )
+        assert len(wires) == 3
+        reward_job = claim(
+            pool,
+            "standing-vault-reward",
+            models=(model,) * 4,
+            cost=10000,
+            token=lease,
+            routes={model: tag},
+        )
+        reward_job.update(lease_token=token)
+        m.job = reward_job
+        m.model_call(
+            "reward",
+            dict(params, messages=[{"role": "user", "content": "reward-positive"}]),
+        )
+        assert pool.finish(reward_job, lease)["status"] == "accepted"
+        assert (
+            pool.sql(
+                "select price_microusd from public.collection_jobs where job_id=%s",
+                (reward_job["job_id"],),
+                owner=True,
+            )
+            == 15
+        )
+        assert reward_job["reward_rate_bps"] == 15000
+        assert (
+            entry.revoke(miner.ss58_address, response["registration_id"])["status"]
+            == "revoked"
+        )
+        fresh = contracts.build_signed_request(
+            scope=signed["scope"],
+            round_id=signed["round_id"],
+            hotkey=signed["hotkey"],
+            body=dict(signed["body"], terms_sha256=intake.POOL_TERMS_BY_RATE[13000][1]),
+            timestamp=2,
+            sign_message=lambda message: miner.sign(message).hex(),
+        )
+        new_envelope = seal_funding(
+            registration(fresh),
+            vault.identity(),
+            lambda prompt: keys[
+                (
+                    "openrouter_management_key"
+                    if "ownership" in prompt
+                    else "openrouter_api_key"
+                )
+            ],
+            paid=True,
+        )
+        assert (
+            entry.register(fresh, miner.ss58_address, new_envelope)["status"]
+            == "enrolled"
+        )
+        award = claim(
+            pool,
+            "standing-vault-new-award",
+            models=(model,) * 4,
+            cost=10000,
+            token=lease,
+            routes={model: tag},
+        )
+        assert award["reward_rate_bps"] == 13000
+        award.update(lease_token=token)
+        m.job = award
+        m.model_call(
+            "new-reward",
+            dict(params, messages=[{"role": "user", "content": "reward-new"}]),
+        )
+        assert pool.finish(award, lease)["status"] == "accepted"
+        assert (
+            pool.sql(
+                "select price_microusd from public.collection_jobs where job_id=%s",
+                (award["job_id"],),
+                owner=True,
+            )
+            == 13
         )
     gateway.close()
     database.close()

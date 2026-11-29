@@ -750,8 +750,12 @@ def max_openrouter_cost_microusd(price_table: Mapping[str, Any], model: str, par
 
 
 def openrouter_text_cost_usd(pricing, input_tokens: int, output_tokens: int) -> Decimal:
-    return (Decimal(pricing["prompt"]) * input_tokens + Decimal(pricing["completion"]) * output_tokens
-            + Decimal(pricing["internal_reasoning"]) * output_tokens + Decimal(pricing["request"]))
+    return (
+        Decimal(pricing["prompt"]) * input_tokens
+        + Decimal(pricing["completion"]) * output_tokens
+        + Decimal(pricing["internal_reasoning"]) * output_tokens
+        + Decimal(pricing["request"])
+    )
 
 
 def _max_openrouter_cost_for_pricing(
@@ -782,7 +786,7 @@ def _max_openrouter_cost_for_pricing(
     else:
         intrinsic_search_price = Decimal("0")
     usd = (
-        openrouter_text_cost_usd(pricing,input_tokens,output_tokens)
+        openrouter_text_cost_usd(pricing, input_tokens, output_tokens)
         + web_search_price * web_search_calls
         + intrinsic_search_price
     )
@@ -915,7 +919,6 @@ def actual_openrouter_cost_microusd(price_table: Mapping[str, Any], model: str, 
 # ---------------------------------------------------------------------------
 # Credentials and transport
 # ---------------------------------------------------------------------------
-
 
 
 def openrouter_normalized(parameters: Mapping[str, Any], *, allow_full_thinking: bool = False) -> Dict[str, Any]:
@@ -1882,7 +1885,6 @@ def _deepline_execution_response_readback(
             return None
         return response
     return None
-
 
 
 def _deepline_exact_readback(

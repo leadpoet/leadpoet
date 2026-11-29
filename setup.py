@@ -28,11 +28,12 @@ setup(
     author="Subnet 71",  
     author_email="hello@leadpoet.com",  
     license="AGPL-3.0-only",
-    packages=find_packages(include=['Leadpoet', 'Leadpoet.*', 'gateway', 'gateway.*', 'leadpoet_canonical', 'leadpoet_canonical.*', 'qualification', 'qualification.*', 'leadpoet_verifier', 'leadpoet_verifier.*', 'leadpoet_observability', 'leadpoet_observability.*', 'lab_arena', 'lab_arena.*', 'arena_reviewer_runtime', 'arena_reviewer_runtime.*', 'neurons', 'validator_tee']) + ['leadpoet_canonical.config'],
+    packages=find_packages(include=['Leadpoet', 'Leadpoet.*', 'gateway', 'gateway.*', 'leadpoet_canonical', 'leadpoet_canonical.*', 'qualification', 'qualification.*', 'leadpoet_verifier', 'leadpoet_verifier.*', 'leadpoet_observability', 'leadpoet_observability.*', 'lab_arena', 'lab_arena.*', 'lead_order_vault', 'arena_reviewer_runtime', 'arena_reviewer_runtime.*', 'neurons', 'validator_tee']) + ['leadpoet_canonical.config'],
     # Ship the existing public mapping as package data, without a second copy
     # in the source tree or a change to deployment's config/ path.
     package_dir={"leadpoet_canonical.config": "config"},
     package_data={
+        "lead_order_vault": ["deployment.json"],
         "leadpoet_verifier": [
             "leadpoet_industry_taxonomy.json",
             "identity/public_suffix_list.dat",

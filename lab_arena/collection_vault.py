@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from functools import lru_cache
 import hmac
+import logging
 import os
 import time
 
@@ -53,6 +54,29 @@ def consume(database, document, caller):
         )
     ):
         raise ValueError("standing_vault_unauthorized")
+    if document.get("readback") is True:
+        if set(document) != {
+            "readback",
+            "job",
+            "request",
+            "boot",
+            "request_hash",
+            "envelope_hash",
+        }:
+            raise ValueError("standing_vault_invalid_readback")
+        ok = database.rpc(
+            "collection_vault_readback_v1",
+            {
+                "p_job": document["job"],
+                "p_request": document["request"],
+                "p_envelope_hash": document["envelope_hash"],
+                "p_boot": document["boot"],
+                "p_hash": document["request_hash"],
+            },
+        )
+        if ok is not True:
+            raise ValueError("standing_vault_readback_unavailable")
+        return {"authorized": True}
     if set(document) != {
         "job",
         "lease",
@@ -137,6 +161,17 @@ def consume(database, document, caller):
 store.FUNCTION_SIGNATURES.update(
     {
         "collection_vault_protocol_v1": (),
+        "collection_vault_billing_receipt_v1": (
+            ("p_job", "uuid"),
+            ("p_request", "text"),
+        ),
+        "collection_vault_readback_v1": (
+            ("p_job", "uuid"),
+            ("p_request", "text"),
+            ("p_envelope_hash", "text"),
+            ("p_boot", "uuid"),
+            ("p_hash", "text"),
+        ),
         "collection_consume_vault_call_v1": tuple(
             (f"p_{name}", kind)
             for name, kind in (
@@ -176,6 +211,7 @@ class StandingRequest:
         self.vault = vault
         self.scope = {"job": job, "lease": lease_hash, "request": request}
         self.receipt = None
+        self.credit = None
 
     def call(self, document, timeout):
         if document["method"] == "GET":
@@ -183,10 +219,35 @@ class StandingRequest:
                 raise VaultUnavailable(
                     "standing_readback_has_no_receipt", forwarded=False
                 )
-            scope = dict(self.scope, original_receipt=self.receipt)
+            scope = {
+                "job": self.scope["job"],
+                "request": self.scope["request"],
+                "original_receipt": self.receipt,
+            }
         else:
             scope = self.scope
         result = self.vault.standing_call(document, scope, timeout)
         if document["method"] == "POST":
             self.receipt = result["receipt"]
+            self.credit = result.get("standing_credit")
         return result
+
+    def record_credit(self, database):
+        if (
+            self.receipt is None
+            or "standing_credit_sha256" not in self.receipt["document"]
+        ):
+            return
+        try:
+            database.rpc(
+                "collection_observe_job_credit_v1",
+                {
+                    "p_job": self.scope["job"],
+                    "p_token_hash": self.scope["lease"],
+                    "p_proof": self.credit,
+                },
+            )
+        except store.ArenaStoreError:
+            logging.getLogger(__name__).warning(
+                "standing provider credit observation unavailable"
+            )

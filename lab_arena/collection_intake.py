@@ -421,9 +421,12 @@ class CollectionIntake:
             and body["terms_sha256"] in POOL_GRANT_HASHES
             and body["terms_sha256"] != published["terms_sha256"]
         )
-        sealed = (body.get("task_scope") == POOL_SCOPE and isinstance(credentials, dict)
-                  and set(credentials) == {"provider", "envelope", "management_envelope"}
-                  and credentials.get("provider") == "openrouter")
+        sealed = (
+            body.get("task_scope") == POOL_SCOPE
+            and isinstance(credentials, dict)
+            and set(credentials) == {"provider", "envelope", "management_envelope"}
+            and credentials.get("provider") == "openrouter"
+        )
         if (
             (body["terms_sha256"] != published["terms_sha256"] and not replay_only)
             or body.get("offer_id") != published.get("offer_id")
@@ -451,31 +454,46 @@ class CollectionIntake:
                 from lab_arena import collection_vault
                 from lab_arena.lead_orders.vault_client import VaultUnavailable
                 from lead_order_vault import trust
+
                 try:
-                    if not collection_vault.enabled() or self.transport.rpc("collection_vault_protocol_v1",{}) != "native-reservation-v1":
+                    if (
+                        not collection_vault.enabled()
+                        or self.transport.rpc("collection_vault_protocol_v1", {}) != "native-reservation-v1"
+                    ):
                         raise ValueError("standing_vault_unavailable")
-                    check = collection_vault.client().check(**credentials,standing_consent=signed,standing_paid=True)
-                except (ValueError,trust.TrustError,VaultUnavailable):
-                    raise IntakeError("collection_vault_unverified",503) from None
-                fingerprint=check.get("standing_fingerprint")
-                if (check.get("standing_protocol")!="native-reservation-v1" or check.get("status")!="valid"
-                        or check.get("miner_hotkey")!=hk or not isinstance(fingerprint,str)
-                        or not contracts.SHA256_RE.fullmatch(fingerprint)):
-                    raise IntakeError("collection_vault_key_unverified",422)
-                encrypted=credentials["envelope"]
+                    check = collection_vault.client().check(
+                        **credentials, standing_consent=signed, standing_paid=True
+                    )
+                except (ValueError, trust.TrustError, VaultUnavailable):
+                    raise IntakeError("collection_vault_unverified", 503) from None
+                fingerprint = check.get("standing_fingerprint")
+                if (
+                    check.get("standing_protocol") != "native-reservation-v1"
+                    or check.get("status") != "valid"
+                    or check.get("miner_hotkey") != hk
+                    or not isinstance(fingerprint, str)
+                    or not contracts.SHA256_RE.fullmatch(fingerprint)
+                ):
+                    raise IntakeError("collection_vault_key_unverified", 422)
+                encrypted = credentials["envelope"]
             else:
                 encrypted = self.credential_manager.validate_openrouter_funding(
                     credentials, submission_id=prefix, miner_hotkey=hk
                 )
-                fingerprint=contracts.hash_bytes(credentials["openrouter_api_key"].encode())
+                fingerprint = contracts.hash_bytes(credentials["openrouter_api_key"].encode())
             key = {
                 "key_id": str(uuid.uuid5(uuid.UUID(registration), "openrouter")),
                 "fingerprint": fingerprint,
                 "ciphertext_b64": encrypted,
             }
             if body["task_scope"] == POOL_SCOPE:
-                proof = check.get("provider_credit") if sealed else self.credential_manager.standing_credit(
-                    credentials["openrouter_api_key"], management_key=credentials["openrouter_management_key"]
+                proof = (
+                    check.get("provider_credit")
+                    if sealed
+                    else self.credential_manager.standing_credit(
+                        credentials["openrouter_api_key"],
+                        management_key=credentials["openrouter_management_key"],
+                    )
                 )
                 if proof is not None:
                     key["provider_credit"] = proof
@@ -634,13 +652,18 @@ class CollectionIntake:
         )
         if not row:
             raise IntakeError("collection_key_unavailable", 403)
-        sealed=row.get("ciphertext_b64") or ""
+        sealed = row.get("ciphertext_b64") or ""
         if sealed.startswith("lov1."):
             from lead_order_vault import envelope
-            header,_=envelope.read_header(sealed)
-            if (provider!="openrouter" or header.provider!=provider or header.miner_hotkey!=row.get("miner_hotkey")
-                    or not header.purpose.startswith("standing-paid:")):
-                raise IntakeError("collection_vault_key_mismatch",403)
+
+            header, _ = envelope.read_header(sealed)
+            if (
+                provider != "openrouter"
+                or header.provider != provider
+                or header.miner_hotkey != row.get("miner_hotkey")
+                or not header.purpose.startswith("standing-paid:")
+            ):
+                raise IntakeError("collection_vault_key_mismatch", 403)
             return sealed
         runtime = self.credential_manager.runtime_key(row, provider)
         if row.get("credit_due") is True and provider == "openrouter" and self._last_credit_attempt != job_id:

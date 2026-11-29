@@ -12,6 +12,9 @@ python -m scripts.freeze_sales_sandbox materialize \
 
 Use a new output path for each freeze or materialization. Pass `--snapshot DIGEST` to reproduce a specific immutable index. The private bundle contains each training trajectory once in `sources.zip`. Recipe files point into that ZIP. The case map counts passes, failures and incomplete runs separately by case, model and presentation. Earlier sandbox data is marked separately from v3.
 
+The original registered P9/P10 charter disagreed with its native task state in most scenarios. The current index marks these cases with `training_exclusion`. A freeze retains their original grades, reasoning and exact-state pairs under `diagnostics/` in `sources.zip`. The file `provenance.json` points back to each immutable private archive. Only the certified original P9 draw 145 and P10 draw 8 in the three training presentations can supply labels from this revision. New recipes omit diagnostic rows. If materializing an older recipe reports a diagnostic source, freeze the same snapshot to a new path and use the new recipes.
+
+
 | Arms | Inputs and use |
 | --- | --- |
 | A1, A2 | Untuned student passes. A2 uses full groups of eight with two to six verified passes. |

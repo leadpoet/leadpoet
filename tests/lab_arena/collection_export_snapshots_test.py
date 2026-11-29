@@ -401,3 +401,30 @@ def test_backlogged_watcher_restarts_within_thirty_seconds():
     config.read(units / "leadpoet-collection-watch.timer")
     assert config["Timer"]["OnUnitInactiveSec"] == "30s"
     assert config["Timer"]["AccuracySec"] == "1s"
+
+
+def test_current_index_warns_about_old_desk_without_changing_released_bytes(lab, monkeypatch):
+    from lab_arena.collection_training_eligibility import DESK_CONFLICT, ORIGINAL_DESKS
+
+    raw_path = lab.root / "paid" / "batch.json"
+    raw = json.loads(raw_path.read_bytes())
+    raw["program"] = {"sandbox": "P10", "registry_sha256": ORIGINAL_DESKS["P10"][0]}
+    private(raw_path, raw)
+    lab.add(FIRST, "inconsistent", case="P10-s20000003")
+    lab.add(FIRST, "coherent", case="P10-s20000008")
+    with monkeypatch.context() as patch:
+        patch.setattr(snapshots, "training_exclusion", lambda *_: None)
+        original = lab.tick()
+    old = lab.index()[FIRST]["P10-s20000003"]
+    archived = (lab.out / FIRST / old["file"]).read_bytes()
+    prior_index = lab.out / "snapshots" / (original["snapshot"] + ".json")
+    prior_bytes = prior_index.read_bytes()
+    builds = len(lab.builds)
+    now = lab.tick(original)
+    assert now["released"] == 2 and now["held"] == 0 and now["diagnostic_released"] == 1
+    assert now["snapshot"] != original["snapshot"] and len(lab.builds) == builds
+    current = lab.index()[FIRST]
+    assert current["P10-s20000003"] == {**old, "training_exclusion": DESK_CONFLICT}
+    assert "training_exclusion" not in current["P10-s20000008"]
+    assert prior_index.read_bytes() == prior_bytes and (lab.out / FIRST / old["file"]).read_bytes() == archived
+    assert lab.tick(now)["snapshot"] == now["snapshot"]

@@ -13,8 +13,9 @@ def test_original_registered_desks_keep_only_certified_exact_world_draws(family,
     for band in (1, 2, 3):
         seed = band * 10_000_000
         assert training_exclusion(program, f"{family}-s{seed + coherent}") is None
-        for ordinal in (0, 52, 200, coherent + 200, 452):
+        for ordinal in (0, 52, 200, 252, 400, 452):
             assert training_exclusion(program, f"{family}-s{seed + ordinal}") == "retired_desk_policy_state_conflict"
+        assert training_exclusion(program, f"{family}-s{seed + coherent + 200}") == "retired_desk_policy_state_unverified"
     assert training_exclusion(program, f"{family}-s{40_000_000 + coherent}") is not None
     assert training_exclusion({}, f"{family}-s81000") is None
     assert training_exclusion(dict(program, registry_sha256="sha256:" + "1" * 64), f"{family}-s10000000") is None

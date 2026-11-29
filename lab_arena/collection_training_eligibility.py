@@ -9,6 +9,7 @@ ORIGINAL_DESKS = {
     "P10": ("sha256:9d68e74d091899fc613453b7a941050421cc7994f34979e55442c8662c338936", 8),
 }
 DESK_CONFLICT = "retired_desk_policy_state_conflict"
+DESK_UNVERIFIED = "retired_desk_policy_state_unverified"
 
 
 def training_exclusion(program, scenario_id):
@@ -16,8 +17,23 @@ def training_exclusion(program, scenario_id):
     family = (program or {}).get("sandbox")
     reviewed = ORIGINAL_DESKS.get(family)
     if reviewed and program.get("registry_sha256") == reviewed[0]:
-        for band in (1, 2, 3):
-            if scenario_id == f"{family}-s{band * 10_000_000 + reviewed[1]}":
-                return None
-        return DESK_CONFLICT
+        prefix = family + "-s"
+        seed = scenario_id.removeprefix(prefix)
+        if scenario_id.startswith(prefix) and seed.isascii() and seed.isdigit():
+            band, ordinal = divmod(int(seed), 10_000_000)
+            if band in (1, 2, 3):
+                if ordinal == reviewed[1]:
+                    return None
+                if ordinal < 200 or ordinal in (200, 252, 400, 452):
+                    return DESK_CONFLICT
+            if band == 4 and ordinal < 200:
+                return DESK_CONFLICT
+        return DESK_UNVERIFIED
     return None
+
+
+def row_training_exclusion(row):
+    """Recheck both original program identity and any authenticated source hold on new rows."""
+    return row.get("training_exclusion") or training_exclusion(
+        (row.get("experiment") or {}).get("program"), row["scenario_id"]
+    )

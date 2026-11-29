@@ -6,9 +6,11 @@ from scripts import freeze_sales_sandbox as f
 
 
 def row(
-    run, model, rep, passed, *, family="P9", variant="base", ordinal=18, student=False
+    run, model, rep, passed, *, family="P9", variant="base", ordinal=None, student=False
 ):
     band = {"base": 1, "brief": 2, "review": 3}.get(variant, 4)
+    if ordinal is None:
+        ordinal = 8 if family == "P10" else 145
     scenario = f"{family}-s{band*10_000_000+ordinal}"
     from lab_arena import collection_programs as programs
 
@@ -132,7 +134,7 @@ def test_shared_rows_materialize_genuine_training_objectives(tmp_path, monkeypat
         for i in range(8)
     ]
     dest = tmp_path / "out"
-    restate = row("restate", f.STUDENT, 0, True, student=True)
+    restate = dict(row("restate", f.STUDENT, 0, True, student=True), teacher_run_id="c")
     m = f.freeze(
         tmp_path,
         dest,
@@ -235,3 +237,72 @@ def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path):
     archive.write_bytes(archive.read_bytes() + b"x")
     with pytest.raises(ValueError, match="archive hash"):
         list(f.packs(root, ident))
+
+
+def test_retired_policy_preserves_diagnostics_and_removes_all_training_uses(tmp_path, monkeypatch):
+    from lab_arena.collection_programs import program_entry
+    from lab_arena.collection_training_eligibility import DESK_CONFLICT, ORIGINAL_DESKS
+
+    def old(run, model=f.CLOSE, ordinal=52, passed=True, family="P9", student=False, rep=1):
+        record = row(run, model, rep, passed, family=family, ordinal=ordinal, student=student)
+        pg = record["experiment"]["program"]
+        pg["registry_sha256"] = ORIGINAL_DESKS[family][0]
+        entry = program_entry(pg)
+        record["builder_commit"] = entry["builder"]
+        record["split"]["manifest_sha256"] = entry["partition"][7:]
+        return record
+
+    bad = old("ambiguous")
+    bad.update(payment_eligible=True, earned_target_microusd=31)
+    negative = old("negative", f.STUDENT, passed=False, student=True)
+    fixed = old("coherent", ordinal=145)
+    unaffected = row("source", f.FAR, 1, True, family="P8")
+    legacy = row("earlier", f.CLOSE, 1, True)
+    legacy["experiment"].pop("program")
+    legacy["scenario_id"] = "P9-s81000"
+    earlier = old("held-pair", f.FAR)
+    earlier["experiment"].update(role="continuation")
+    earlier["experiment"]["program"].update(collection="C4", source_kind="funded_failure")
+    pair = dict(run_id=earlier["run_id"], scenario_id=earlier["scenario_id"], split=earlier["split"],
+                chosen=earlier["messages"][-1], rejected={"role":"assistant","content":"opposite"},
+                context=earlier["messages"][:-1], tools=[], student_model=f.CLOSE,
+                checkpoint_sha256="aa", source_sha256="bb", step_checks={"same_pre_state":True})
+    good = [fixed, unaffected, legacy]
+    def stream(*_):
+        yield from ((r, None, "private") for r in [bad, negative, *good])
+        yield earlier, pair, "private"
+    monkeypatch.setattr(f, "packs", stream)
+    dest = tmp_path / "current"
+    m = f.freeze(tmp_path, dest, snapshot="a"*64)
+    assert m["runs"] == 6 and m["training_eligible_runs"] == 3
+    assert m["diagnostic_runs"] == {DESK_CONFLICT: 3}
+    prov = json.loads((dest / "provenance.json").read_bytes())
+    assert prov["ambiguous"]["training_exclusion"] == DESK_CONFLICT
+    for arm in f.ARM_ORDER:
+        rows = (dest / "arms" / f"{arm}.jsonl").read_text()
+        assert not any(rid in rows for rid in ("ambiguous", "negative", "held-pair"))
+    assert m["arm_counts"]["A5"]["examples"] == 2
+    assert m["arm_counts"]["A9"]["examples"] == 0
+    with ZipFile(dest / "sources.zip") as z:
+        assert json.loads(z.read("diagnostics/runs/ambiguous.jsonl")) == bad
+        assert json.loads(z.read("diagnostics/pairs/held-pair.jsonl")) == pair
+        assert sorted(n for n in z.namelist() if n.startswith("runs/")) == [
+            "runs/coherent.jsonl", "runs/earlier.jsonl", "runs/source.jsonl"
+        ]
+    # A new reader must also reject contaminated recipes in a pre-fix immutable bundle.
+    old_dest = tmp_path / "historical"
+    with monkeypatch.context() as patch:
+        patch.setattr(f, "row_training_exclusion", lambda _: None)
+        f.freeze(tmp_path, old_dest, snapshot="a"*64)
+    original = (old_dest / "sources.zip").read_bytes()
+    for arm in ("A5", "A9"):
+        with pytest.raises(ValueError, match="diagnostic"):
+            f.materialize(old_dest, arm, tmp_path / arm)
+        assert not (tmp_path / arm).exists()
+    assert (old_dest / "sources.zip").read_bytes() == original
+
+    def restate(lookup):
+        lookup("ambiguous")
+        return []
+    with pytest.raises(ValueError, match="diagnostic"):
+        f.freeze(tmp_path, tmp_path / "restatements", snapshot="a"*64, restated=restate)

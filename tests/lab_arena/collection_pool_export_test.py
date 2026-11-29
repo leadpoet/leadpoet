@@ -15,7 +15,7 @@ from tests.lab_arena.collection_judge_test import PROMPT
 from tests.lab_arena.collection_pool_worker_test import EXPERT, pool_fixture, pool_raw, scripts_for, simulation
 
 
-def test_pool_siblings_repeats_and_actual_counterfactual_export(pool_fixture, tmp_path):
+def test_pool_siblings_repeats_and_actual_counterfactual_export(pool_fixture, tmp_path, monkeypatch):
     env = pool_fixture
     raw = pool_raw()
     yes, no = scripts_for(env, "P9")
@@ -81,6 +81,32 @@ def test_pool_siblings_repeats_and_actual_counterfactual_export(pool_fixture, tm
         assert pair["context"] == source["checkpoint"]["messages"] and pair["rejected"] == source["rejected"]
         assert pair["chosen"] != pair["rejected"] and pair["final_turn_retained"]
         assert pair["expert_model"] != pair["student_model"]
+
+    # Impose a source-only historical hold after native and financial verification.
+    # The verified continuation is kept in diagnostics and cannot supervise a new arm.
+    from lab_arena import collection_experiment_export as exporter
+    from lab_arena.collection_training_eligibility import DESK_CONFLICT
+
+    seen = []
+    def source_only(program, scenario):
+        seen.append(scenario)
+        return DESK_CONFLICT if len(seen) == 2 else None
+
+    monkeypatch.setattr(exporter, "training_exclusion", source_only)
+    diag = tmp_path / "diagnostic.zip"
+    held_meta = write_dataset(resumed, env.db, env.objects, diag, full_trajectories=True, prompt=PROMPT)
+    assert seen == [case, case]
+    assert held_meta["diagnostic_correction_pairs"] == 1 and held_meta.get("correction_pairs", 0) == 0
+    with ZipFile(diag) as z, ZipFile(out) as trusted:
+        assert f"pairs/{rid}.jsonl" not in z.namelist()
+        assert z.read(f"diagnostics/pairs/{rid}.jsonl") == trusted.read(f"pairs/{rid}.jsonl")
+        row = json.loads(z.read(f"trajectories/{rid}.jsonl"))
+        prior = json.loads(trusted.read(f"trajectories/{rid}.jsonl"))
+        assert row == {**prior, "training_exclusion": DESK_CONFLICT, "no_loss_turns": prior["label_turns"]}
+    seen.clear()
+    with pytest.raises(ValueError, match="eligible|accepted|row|correction|positive"):
+        write_dataset(resumed, env.db, env.objects, tmp_path / "no-train.zip", corrections_only=True, prompt=PROMPT)
+    assert not (tmp_path / "no-train.zip").exists()
 
 
 def test_interrupted_pool_prefix_exports_before_its_final_bill(pool_fixture, tmp_path, monkeypatch):

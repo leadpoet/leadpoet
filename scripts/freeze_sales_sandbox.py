@@ -245,7 +245,7 @@ def observation(row, short_words, *, node=False):
     )
 
 
-def packs(root, snapshot):
+def read_export_index(root, snapshot):
     if not INPUT_SHA.fullmatch(snapshot):
         raise ValueError("invalid snapshot digest")
     raw = read_file(root / "snapshots" / (snapshot + ".json"), maximum=128 << 20)
@@ -254,6 +254,11 @@ def packs(root, snapshot):
     index = json.loads(raw)
     if index["schema"] != "collection.private-export-index.v1":
         raise ValueError("unknown capture format")
+    return index
+
+
+def packs(root, snapshot):
+    index = read_export_index(root, snapshot)
     for batch, cases in sorted(index["offers"].items()):
         if not POOL_ID.fullmatch(batch):
             raise ValueError("unexpected batch identity")

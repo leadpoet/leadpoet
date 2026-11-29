@@ -1,0 +1,119 @@
+"""Publish a private daily count of native outcomes from one immutable export snapshot."""
+
+import argparse
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from lab_arena.collection_training_eligibility import row_training_exclusion
+from scripts.collection_review import read_file
+from scripts.freeze_sales_sandbox import observation, packs, read_export_index
+
+
+def released_counts(root, snapshot):
+    counts = defaultdict(Counter)
+    seen = set()
+    for row, _, _ in packs(root, snapshot):
+        o = observation(row, 256)
+        if o.run in seen:
+            raise ValueError("duplicate trajectory in daily snapshot")
+        seen.add(o.run)
+        outcome = {True: "pass", False: "fail", None: "incomplete"}[o.passed]
+        if row_training_exclusion(row):
+            outcome = "excluded"
+        counts[o.family, o.variant, o.collection, o.case, o.model][outcome] += 1
+    return counts
+
+
+def report(root, manifest_dir, db, snapshot):
+    counts = released_counts(root, snapshot)
+    registered = 0
+    released = 0
+    for batch, cases in read_export_index(root, snapshot)["offers"].items():
+        missing = {}
+        for case, group in cases.items():
+            ids = set(group["members"])
+            ready = set(group.get("released", []))
+            held = group.get("held", {})
+            if not (ready | held.keys()) <= ids or ready & held.keys():
+                raise ValueError("case map membership mismatch")
+            registered += len(ids)
+            released += len(ready)
+            for job in ids - ready:
+                missing[job] = (case, "held" if job in held else "pending_export")
+        if not missing:
+            continue
+        jobs = db.rpc("collection_batch_jobs_v1", {"p_batch": batch})
+        manifest = manifest_dir / "offers" / (batch + ".json")
+        raw = json.loads(
+            read_file(manifest if manifest.exists() else manifest_dir / "batch.json")
+        )
+        program = raw.get("program") or {}
+        for job in jobs:
+            if job["job_id"] not in missing:
+                continue
+            case, status = missing.pop(job["job_id"])
+            if case != job["scenario_id"] or job["batch_id"] != batch:
+                raise ValueError("unreleased job differs from immutable index")
+            counts[
+                case.split("-s")[0],
+                program.get("variant", "base"),
+                program.get("collection", "unclassified"),
+                case,
+                job["model"],
+            ][status] += 1
+        if missing:
+            raise ValueError("unreleased job missing from ledger")
+    totals = Counter()
+    for group in counts.values():
+        totals.update(group)
+    if (
+        sum(totals.values()) != registered
+        or sum(totals[k] for k in ("pass", "fail", "incomplete", "excluded"))
+        != released
+    ):
+        raise ValueError("case map totals differ from immutable membership")
+    columns = ("sandbox", "presentation", "collection", "scenario", "model")
+    return {
+        "snapshot": snapshot,
+        "observed_utc": datetime.now(timezone.utc).isoformat(),
+        "totals": dict(totals),
+        "registered": registered,
+        "released": released,
+        "cases": [dict(zip(columns, key), **c) for key, c in sorted(counts.items())],
+    }
+
+
+def main():
+    from lab_arena.store import PostgrestTransport
+    from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
+
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--collection-root", type=Path, required=True)
+    p.add_argument("--environment-file", type=Path, required=True)
+    args = p.parse_args()
+    env = _read_scoped_environment(args.environment_file)
+    db = PostgrestTransport(
+        env["LAB_ARENA_SUPABASE_URL"],
+        service_key=env["LAB_ARENA_SERVICE_KEY"],
+        timeout_seconds=15,
+    )
+    root = args.collection_root / "watch" / "exports"
+    snapshot = json.loads(read_file(root / "current.json"))["snapshot"]
+    result = report(root, args.collection_root / "pilot" / "paid", db, snapshot)
+    directory = args.collection_root / "watch" / "case-maps"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    day = result["observed_utc"][:10]
+    with tempfile.TemporaryDirectory(dir=directory) as private:
+        staged = Path(private) / "report.json"
+        staged.write_text(json.dumps(result, separators=(",", ":")) + "\n")
+        staged.chmod(0o600)
+        os.replace(staged, directory / (day + ".json"))
+    print(json.dumps({k: v for k, v in result.items() if k != "cases"}))
+
+
+if __name__ == "__main__":
+    main()

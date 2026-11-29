@@ -1045,18 +1045,19 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
     assert empty_calls == ["statement", "register"]
 
 
-def test_c2_followups_reconcile_without_mutating_existing_packs_and_use_default_caps(tmp_path, monkeypatch):
+def test_c2_followups_reconcile_without_mutating_existing_packs_and_keep_parent_caps(tmp_path, monkeypatch):
     from hashlib import sha256
     import pathlib
     import shlex
     from zipfile import ZipFile
     from scripts.collection_review import write_new
 
-    # Check deploy config enables --include-c2 and --use-default-caps.
+    # C2 follow-ups keep the original explicit caps, not automatic small defaults.
     config = pathlib.Path("deploy/leadpoet-collection-v3-followups.conf").read_text()
     line = next(l for l in config.splitlines() if l.startswith("ExecStopPost="))
     argv = shlex.split(line.split("=", 1)[1])
-    assert "--include-c2" in argv and "--use-default-caps" in argv
+    assert "--include-c2" in argv and "--use-default-caps" not in argv
+    assert "/home/ec2-user/venv311/bin/python3" in argv
 
     # Validate C2 followups == ["C4"] allowed and ["C4", "C5"] rejected on C2.
     c2_opted = schedule._pack(
@@ -1112,7 +1113,7 @@ def test_c2_followups_reconcile_without_mutating_existing_packs_and_use_default_
             v3.program("C4", "P9", "base", source_kind="funded_failure"),
             [v3.source_case(base_src)],
             (v3.FAR, "nvidia/nemotron-3.5-super-vl"),
-            dict(schedule.DEFAULT_MODEL_CAPS_MICROUSD),
+            dict.fromkeys((v3.FAR, "nvidia/nemotron-3.5-super-vl"), 100_000),
         )
         c4_spec = xp.load_experiment(c4_base, PROMPT)
         write_new(offers / (c4_spec.batch_id + ".json"), c4_base)
@@ -1203,7 +1204,7 @@ def test_c2_followups_reconcile_without_mutating_existing_packs_and_use_default_
         == []
     )
 
-    # With include_c2=True and use_default_caps=True, reconciles both C2 variants into right-sized C4 packs (no C5).
+    # Explicitly include C2; both variants retain the parent ceiling (and no C5).
     reviewed = schedule.stage_followups(
         directory=offers,
         inputs=inputs,
@@ -1214,7 +1215,6 @@ def test_c2_followups_reconcile_without_mutating_existing_packs_and_use_default_
         max_cases=10,
         reference_route="deepinfra/fp8",
         include_c2=True,
-        use_default_caps=True,
     )
     assert len(reviewed) == 2
     staged_batches = [b for item in reviewed for b in item["staged"]]
@@ -1225,8 +1225,7 @@ def test_c2_followups_reconcile_without_mutating_existing_packs_and_use_default_
         assert raw_c4["program"]["variant"] in {"brief", "review"}
         assert raw_c4["program"]["source_kind"] == "funded_failure"
         for arm in raw_c4["arms"]:
-            assert arm["budget_microusd"] == schedule.DEFAULT_MODEL_CAPS_MICROUSD[arm["model"]]
-            assert arm["budget_microusd"] < 100_000
+            assert arm["budget_microusd"] == 100_000
 
     # Original C2 manifests on disk remain byte-for-byte untouched, and zero C5 packs were created.
     for bid, orig_bytes in original_c2_bytes.items():
@@ -1246,7 +1245,6 @@ def test_c2_followups_reconcile_without_mutating_existing_packs_and_use_default_
             objects=None,
             max_cases=10,
             include_c2=True,
-            use_default_caps=True,
         )
         == []
     )
@@ -1263,13 +1261,13 @@ def test_subnet_arms_s1_s2_s3_freeze_and_materialize_with_short_reasoning(tmp_pa
         r["native_grade"] = {"score": 1.0 if passed else 0.25}
         return r
 
-    # 1. C1 base: 6 approved teachers x 4 repeats = 24 runs on P9-s10000145 (half pass, half fail -> 3 groups of 8 in S3).
+    # 1. C1 base: 6 teachers x 4 repeats. Different policies cannot form an eight-draw S3 group.
     for m_idx, teacher_model in enumerate(v3.TEACHERS):
         for rep in range(1, 5):
             passed = (m_idx + rep) % 2 == 0
             records.append((expert_run(f"c1-{m_idx}-{rep}", teacher_model, rep, passed, variant="base"), None))
 
-    # 2. C2 brief: CLOSE (2 pass, 2 fail) + FAR (3 pass, 1 fail) = 8 runs on P9-s20000145 (1 group of 8 in S3).
+    # 2. C2 brief: four draws each from CLOSE and FAR, still two separate policies.
     for rep in range(1, 5):
         records.append((expert_run(f"c2-brief-close-{rep}", v3.CLOSE, rep, rep <= 2, variant="brief"), None))
         records.append((expert_run(f"c2-brief-far-{rep}", v3.FAR, rep, rep <= 3, variant="brief"), None))
@@ -1330,8 +1328,8 @@ def test_subnet_arms_s1_s2_s3_freeze_and_materialize_with_short_reasoning(tmp_pa
     # S2: 2 C4 forks + 12 C1 pairs + 3 C2 brief pairs + 4 C2 review cross-teacher pairs (CLOSE 0% -> paired with FAR;
     # FAR's identical-action failure skipped!) = 21 pairs!
     assert manifest["subnet_arm_counts"]["S2"]["examples"] == 21
-    # S3: 3 groups from C1 (24 runs) + 1 group from C2 brief + 1 group from C2 review = 5 groups (zero-variance P8 excluded!).
-    assert manifest["subnet_arm_counts"]["S3"]["examples"] == 5
+    # S3 must stay empty: no policy has eight verified independent draws.
+    assert manifest["subnet_arm_counts"]["S3"]["examples"] == 0
 
     # Materialize default (reasoning stripped) vs --keep-short-reasoning across S1, S2, S3.
     s1_default = tmp_path / "S1-default.jsonl"

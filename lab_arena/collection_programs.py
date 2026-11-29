@@ -393,7 +393,9 @@ def validate_program(raw):
             "the variant comparison requires the paired close and far teachers"
         )
     expected_followups = {"C1": ["C4", "C5"], "C2": ["C4"]}.get(collection)
-    if "followups" in raw and raw["followups"] != expected_followups:
+    if "followups" in raw and (
+        expected_followups is None or raw["followups"] != expected_followups
+    ):
         raise ValueError("only C1 and C2 programs may request their approved follow-ups")
     role = {"C3": "student", "C4": "continuation"}.get(collection, "expert")
     repeat = {"C3": 8, "C4": 2}.get(collection, 4)

@@ -371,7 +371,7 @@ def cli(argv):
     parser.add_argument("--family", action="append", required=True)
     for field in ("prompt", "directory", "inputs", "champion-repo", "poet-repo"):
         parser.add_argument("--" + field, type=Path, required=True)
-    parser.add_argument("--cap-microusd", type=int, default=None)
+    parser.add_argument("--cap-microusd", type=int, required=True)
     parser.add_argument(
         "--cap-for", action="append", default=[], metavar="MODEL=MICROUSD"
     )
@@ -394,7 +394,7 @@ def cli(argv):
 def stage_followups(
     *, directory, inputs, exports, prompt, database, objects, max_cases=1,
     reference_route=REFERENCE_ROUTE, long_turn_models=(),
-    include_c2=False, use_default_caps=False,
+    include_c2=False,
 ):
     """Reconcile a bounded number of newly released C1/C2 groups. This never executes a model."""
     from lab_arena.collection_pool_source import funded_source, NoCorrectionState
@@ -435,14 +435,10 @@ def stage_followups(
         if spec.batch_id != batch:
             raise ValueError("baseline source identity changed")
         baseline_caps = {a["model"]: a["budget_microusd"] for a in raw["arms"]}
-        c4_caps = (
-            {
-                m: DEFAULT_MODEL_CAPS_MICROUSD.get(m, DEFAULT_CAP_MICROUSD)
-                for m in GENERATOR_ROUTES
-            }
-            if use_default_caps
-            else {**DEFAULT_MODEL_CAPS_MICROUSD, **baseline_caps}
-        )
+        # Preserve each parent's explicit ceiling. A C2 correction can use a
+        # third approved teacher, whose ceiling stays within the parent's maximum.
+        c4_caps = {m: max(baseline_caps.values()) for m in GENERATOR_ROUTES}
+        c4_caps.update(baseline_caps)
         for sid, g in sorted(roster.get(batch, {}).items()):
             if not g.get("file"):
                 continue
@@ -621,11 +617,6 @@ def reconcile_cli(argv):
         action="store_true",
         help="Reconcile released C2 brief and review runs into C4 exact-state corrections",
     )
-    parser.add_argument(
-        "--use-default-caps",
-        action="store_true",
-        help="Use DEFAULT_MODEL_CAPS_MICROUSD on newly staged C4 packs instead of parent ceilings",
-    )
     a = parser.parse_args(argv)
     load_scoped_environment(a.environment_file)
     register_signatures()
@@ -641,7 +632,6 @@ def reconcile_cli(argv):
         reference_route=a.reference_route,
         long_turn_models=a.long_turn_model,
         include_c2=a.include_c2,
-        use_default_caps=a.use_default_caps,
     )
     print(json.dumps({"reviewed": result}))
     return 0

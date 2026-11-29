@@ -111,17 +111,31 @@ def reasoning(message):
 
 
 def _stripped_assistant_turn(message):
-    out = {
-        k: v
-        for k, v in message.items()
-        if k not in ("reasoning", "reasoning_content", "reasoning_details")
-    }
-    content = out.get("content")
+    # Compare actions as the trainer renders them, not transport IDs or JSON
+    # spacing. This view never replaces the original captured message.
+    content = message.get("content") or ""
     if isinstance(content, str) and content.lstrip().startswith("<think>"):
-        out["content"] = (
+        content = (
             content.split("</think>", 1)[1].lstrip() if "</think>" in content else ""
         )
-    out["reasoning_content"] = ""
+    out = {"role": message.get("role"), "content": content.strip() if isinstance(content, str) else content}
+    if message.get("tool_calls"):
+        calls = []
+        for call in message["tool_calls"]:
+            function = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(function, dict) or call.get("type") != "function":
+                calls.append(call)
+                continue
+            arguments = function.get("arguments")
+            if isinstance(arguments, str):
+                try:
+                    parsed = json.loads(arguments)
+                    if isinstance(parsed, dict):
+                        arguments = parsed
+                except ValueError:
+                    pass  # Retained malformed attempts must not break the freeze.
+            calls.append({"name": function.get("name"), "arguments": arguments})
+        out["tool_calls"] = calls
     return out
 
 
@@ -536,8 +550,8 @@ def make_subnet_arms(
             and o.has_targets
         ):
             expert_by_case[o.matched_case].append(o)
-            if o.score is not None:
-                scored_by_case[o.matched_case].append(o)
+            if o.score is not None and o.group and o.revision and o.route:
+                scored_by_case[(o.matched_case, o.group, o.model, o.revision, o.route, o.effort)].append(o)
     for case_key in sorted(expert_by_case):
         case_members = expert_by_case[case_key]
         any_good = [o for o in case_members if o.passed]
@@ -572,12 +586,20 @@ def make_subnet_arms(
         )
         for idx in range(0, len(ordered), 8):
             chunk = ordered[idx : idx + 8]
-            if len(chunk) != 8 or len({x.run for x in chunk}) != 8:
+            if (len(chunk) != 8 or len({x.run for x in chunk}) != 8
+                    or len({x.repeat for x in chunk}) != 8):
                 continue
             scores = [x.score for x in chunk]
             if min(scores) < max(scores):
-                subnet["S3"].append({"group": [[x.run, x.score] for x in chunk]})
+                subnet["S3"].append({"group": [[x.run, x.score] for x in chunk],
+                                     "behavior": _behavior(chunk[0])})
     return subnet
+
+
+def _behavior(observation):
+    return {"model": observation.model, "model_revision": observation.revision,
+            "provider_route": observation.route, "reasoning_effort": observation.effort,
+            "repeat_group_id": observation.group}
 
 
 def trainer_row(row, *, short_words=0):
@@ -1038,12 +1060,28 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                     )
                 example = {"chosen": chosen_row, "rejected": rejected_row}
             elif "group" in item:
+                if arm == "S3":
+                    facts = [observation(get(rid), manifest["short_reasoning_words"])
+                             for rid, _ in item["group"]]
+                    if (len(facts) != 8 or len({o.run for o in facts}) != 8
+                            or len({o.repeat for o in facts}) != 8
+                            or len({o.matched_case for o in facts}) != 1
+                            or any(o.passed is None or o.collection not in {"C1", "C2"}
+                                   or o.role != "expert" or o.model not in TEACHERS or not o.has_targets
+                                   or not o.route or not o.revision or not o.group
+                                   or _behavior(o) != item.get("behavior") for o in facts)
+                            or [o.score for o in facts] != [score for _, score in item["group"]]
+                            or any(o.score is None for o in facts)
+                            or min(o.score for o in facts) == max(o.score for o in facts)):
+                        raise ValueError("subnet reward group lacks one verified generator policy; refreeze")
                 example = {
                     "members": [
                         {"run_id": rid, "reward": score, "row": shape(get(rid))}
                         for rid, score in item["group"]
                     ]
                 }
+                if arm == "S3":
+                    example["behavior"] = item["behavior"]
             else:
                 record = read_member(z, f"restatements/{item['restatement']}.jsonl")
                 get(record["teacher_run_id"])

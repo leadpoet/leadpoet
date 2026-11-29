@@ -92,9 +92,12 @@ def sign_nodes(args):
                 "source_sha256": source_hash,
                 "scenario_id": row["scenario_id"],
             }
+    # Legacy indexes implicitly refer to the original producer for their family.
+    registry = {"registry_sha256": _hash(entry)} if entry != programs.initial_sandbox(args.family) else {}
     node = sign(
         {
             "schema": NODES,
+            **registry,
             "producer": args.producer,
             "records": runs,
             "rights": "owned_synthetic_training_and_review",
@@ -104,6 +107,7 @@ def sign_nodes(args):
     receipt = sign(
         {
             "schema": "collection.poet-student-sources.v2",
+            **registry,
             "producer": args.producer,
             "split_sha256": entry["partition"],
             "sources": sources,
@@ -200,10 +204,10 @@ def admit(args):
             (entry["family"], entry["kind"], ref),
         )
         cur.execute(
-            "SELECT kind,registry_sha256 FROM public.collection_registered_sandboxes WHERE family=%s",
+            "SELECT public.collection_registered_sandbox_v1(%s)",
             (entry["family"],),
         )
-        if cur.fetchone() != (entry["kind"], ref):
+        if cur.fetchone()[0] != {"kind": entry["kind"], "registry_sha256": ref}:
             raise ValueError("a different sandbox registration already exists")
     return {"family": entry["family"], "kind": entry["kind"], "registry_sha256": ref}
 

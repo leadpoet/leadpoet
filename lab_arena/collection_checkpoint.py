@@ -37,12 +37,13 @@ def digest(value):
 
 def correction_scenario(builders, source):
     spec = json.loads(source["original"]["trace.json"])
-    if not re.fullmatch(r"C\d{2}|K\d{2}|B[1-8]|E[1-7]|P[1-9]|P10", spec["task"]):
-        from lab_arena.collection_programs import sandbox
-        if sandbox(spec["task"])["builder"] != builders.source_revision:
-            raise ValueError("unsupported student task")
     if type(spec["seed"]) is not int or not 0 < spec["seed"] <= 99999999:
         raise ValueError("invalid student seed")
+    if not re.fullmatch(r"C\d{2}|K\d{2}|B[1-8]|E[1-7]|P[1-9]|P10", spec["task"]) or (
+        spec["task"].startswith("P") and spec["seed"] >= 10_000_000
+    ):
+        from lab_arena.collection_programs import sandbox_for_builder
+        sandbox_for_builder(spec["task"], builders.source_revision)
     task = builders.build(
         spec["task"], spec["seed"], spec.get("shape"), spec.get("product")
     )

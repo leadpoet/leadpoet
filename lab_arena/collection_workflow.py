@@ -196,10 +196,9 @@ def build_scenario(builders, scenario_id):
     if not match:
         raise ValueError("unknown workflow scenario id")
     task_id, seed = match[1], int(match[2])
-    if task_id.startswith("P") and int(task_id[1:]) > 10:
-        from lab_arena.collection_programs import sandbox
-        if sandbox(task_id)["builder"] != builders.source_revision:
-            raise ValueError("unapproved registered builder")
+    if task_id.startswith("P") and (int(task_id[1:]) > 10 or seed >= 10_000_000):
+        from lab_arena.collection_programs import sandbox_for_builder
+        sandbox_for_builder(task_id, builders.source_revision)
     task = builders.build(task_id, seed)
     if not builders.guard.stamped(builders.plain(task)):
         raise ValueError("unverified scenario build")

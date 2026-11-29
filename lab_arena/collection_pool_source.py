@@ -18,7 +18,7 @@ class NoCorrectionState(ValueError):
 
 
 def funded_source(
-    database, objects, batch_id, run_id, prompt, *, classify_grounding=False
+    database, objects, batch_id, run_id, prompt, *, classify_grounding=False, expected_registry=None
 ):
     """Reconstruct the source from original provider replies, ledger funding and per-turn state."""
     from lab_arena.collection_experiment import load_experiment, pool_verified_result
@@ -58,6 +58,8 @@ def funded_source(
         ),
         prompt,
     )
+    if expected_registry is not None and spec.raw.get("program", {}).get("registry_sha256") != expected_registry:
+        raise ValueError("funded checkpoint belongs to a different registered world")
     _, evidence = pool_verified_result(objects, job, spec)
     if (
         not evidence["complete_verified"]
@@ -117,7 +119,7 @@ def funded_source(
     }
 
 
-def verify_funded_source(database, objects, student, prompt):
+def verify_funded_source(database, objects, student, prompt, *, expected_registry=None):
     origin = student["origin"]
     original = funded_source(
         database,
@@ -126,6 +128,7 @@ def verify_funded_source(database, objects, student, prompt):
         origin["job_id"],
         prompt,
         classify_grounding="unrepaired_grounding" in student["failure"],
+        expected_registry=expected_registry,
     )
     if original != student:
         raise ValueError("funded checkpoint differs from its original paid run")

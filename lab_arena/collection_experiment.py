@@ -101,6 +101,7 @@ def load_experiment(raw, prompt):
                 "successor_seeds",
                 "correction_model",
                 "auto_from_program",
+                "route_parent",
                 "program",
                 "followups",
                 "series_arm_order",
@@ -333,6 +334,17 @@ def load_experiment(raw, prompt):
                 or seeds[0] < 300
             ):
                 raise ValueError("invalid renewable training seed range")
+    if "route_parent" in raw:
+        from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
+        allowed = {REFERENCE_ROUTE, GENERATOR_ROUTES[REFERENCE_MODEL].tag}
+        selected = raw["routes"].get(REFERENCE_MODEL)
+        if not v3 or raw["program"]["collection"] != "C1" or selected not in allowed:
+            raise ValueError("invalid standing reference route successor")
+        original, = allowed - {selected}
+        parent = {k:v for k,v in raw.items() if k != "route_parent"}
+        parent["routes"] = {**raw["routes"], REFERENCE_MODEL:original}
+        if load_experiment(parent, prompt).batch_id != raw["route_parent"]:
+            raise ValueError("standing route successor differs from its original funded draw")
     agent_revision, builder_revision = source_revisions(raw)
     identity = judge.digest(
         {

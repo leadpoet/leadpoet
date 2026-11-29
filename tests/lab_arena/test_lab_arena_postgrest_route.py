@@ -260,6 +260,10 @@ def stack(tmp_path_factory):
                     "772-standing-pool-reward-rate.sql",
                     "773-governed-standing-workers.sql",
                     "774-registered-sales-sandboxes.sql",
+                    "775-revise-sales-sandbox-registrations.sql",
+                    "776-standing-multiple-funding-keys.sql",
+                    "777-collection-program-slot-selection.sql",
+                    "778-collection-selected-packs.sql",
                 ):
                     cursor.execute((Path(__file__).resolve().parents[2] / "scripts" / migration).read_text())
             # Install additive current readers before PostgREST takes its

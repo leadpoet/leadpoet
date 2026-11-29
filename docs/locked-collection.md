@@ -12,11 +12,13 @@ Miners enroll an OpenRouter funding key for operator-run synthetic sales workflo
 leadpoet collection-register --wallet-name miner --spend-limit-usd 5
 ```
 
-This example lets the sandbox spend up to $5 across experiments. Spending authority does not refill at midnight. Calls already sent and pending provider bills count against available funds. Normal funders have priority 1 by default. Reserve funders choose `--priority 0`. For a given assignment the worker tries eligible normal keys first, then reserves. Within each group it uses the largest available budget, then the earliest enrollment. A run must fit its authorized budget.
+This example lets the sandbox spend up to $5 across experiments. Spending authority does not refill at midnight. Calls already sent and pending provider bills count against available funds. Normal funders have priority 1 by default. Reserve funders choose `--priority 0`. For a given assignment the worker tries eligible normal keys first, then reserves. Within each group, the worker ranks grants by the lower of their uncommitted signed limit and verified OpenRouter funds. An account balance shared by several keys covers each concurrent lease only once. Key and shared budget caps can reduce this amount. Equal amounts use the earliest enrollment. A job must fit the signed limit and any known provider limit.
+
+The gateway checks provider metadata during enrollment and when a live worker already has permission to use that key. Checks are free. They refresh after five minutes of use. A missing or older-than-15-minute reading gives a key no price advantage. Such keys can still receive work, in enrollment order, behind verified funds at their priority. This lets old grants and top-ups establish a fresh reading. Other uses of an account can change its balance between checks. Management keys remain admission-only.
 
 One registered hotkey and one funded key can support several runs at the same time, including runs in different experiments. Each running job holds its spending ceiling against that grant. If you have additional OpenRouter keys, run the same registration command with the same wallet and each distinct key. Each signed grant has its own limit and registration ID. The subnet pays verified targets to the same hotkey. Use the registration ID on your statement to revoke a specific grant. To change the budget for an existing key, revoke that grant and sign a new one.
 
-**Rewards.** A newly assigned run earns a dollar target of 1.5× its settled, authorized OpenRouter charges once the work is complete and verifiable. The higher rate applies automatically to existing enrollments. Each assignment keeps the rate in effect when it was made. Correct answers and mistakes both qualify. The worker checks the original provider receipts, task execution and trace. Interrupted runs and unverifiable or unauthorized charges earn no target. Leadpoet pays for private verification. If the epoch pool is insufficient, all targets scale proportionally. Network votes and token prices affect actual payouts.
+**Rewards.** New agreements offer a dollar target of 1.3× the settled, authorized OpenRouter charges for complete, verifiable work. Grants signed at 1.5× keep that rate. Older 1.25× grants earn the new 1.3× rate on future assignments. Each assignment keeps the rate in effect when it was made. Correct answers and mistakes both qualify. The worker checks the original provider receipts, task execution and trace. Interrupted runs and unverifiable or unauthorized charges earn no target. Leadpoet pays for private verification. If the epoch pool is insufficient, all targets scale proportionally. Network votes and token prices affect actual payouts.
 
 **Check or withdraw funding.**
 
@@ -217,3 +219,20 @@ can populate `collection_selected_slots` with exact `(batch_id, slot)` pairs. Re
 the set in one transaction while holding the existing collection claim advisory lock.
 Both the preview and the paid claim apply the selection. Consumed slots stay in the
 selection and cannot claim again. An empty table restores normal scheduling.
+
+
+### Moving unissued standing C1 draws to an approved route
+
+When the selected DeepSeek V4 Pro FP8 provider becomes unavailable, use
+`python -m scripts.collection_standing_route stage` on the worker and
+`authorize` on the normal operator database tunnel. Both commands take the
+same original `--source` manifest, frozen `--prompt`, and one `--slot` per
+requested draw. Staging uses the existing `--inputs` directory. Authorization
+takes the normal TLS `--ca-file` and `--local-port`, checks current provider
+availability and the alternate route's privacy and pricing, and moves only
+eligible slots in the active operator selection.
+
+Each resulting job records the replacement batch, original batch, and actual
+provider route. Its case, model revision, FP8 quantization, limits, terms,
+and native grader stay frozen. A staged successor alone cannot spend.
+Previously issued draws of any status retain their original identity.

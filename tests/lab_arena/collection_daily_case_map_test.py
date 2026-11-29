@@ -8,7 +8,7 @@ def test_paid_status_is_not_a_task_verdict_and_diagnostics_stay_visible(monkeypa
     rows[2]["verified_complete"] = False
     rows[3]["training_exclusion"] = "historical_fault"
     monkeypatch.setattr(report, "packs", lambda *_: ((r, None, "hash") for r in rows))
-    result = report.released_counts(None, "hash")
+    result, _, _ = report.released_counts(None, "hash")
     k = ("P9", "base", "C1", rows[0]["scenario_id"], FAR)
     assert result[k] == {"pass": 1, "fail": 1, "incomplete": 1, "excluded": 1}
 
@@ -31,7 +31,7 @@ def test_unreleased_work_uses_frozen_snapshot_membership(tmp_path, monkeypatch):
     monkeypatch.setattr(
         report,
         "released_counts",
-        lambda *_: defaultdict(Counter, {key: Counter({"fail": 1})}),
+        lambda *_: (defaultdict(Counter, {key: Counter({"fail": 1})}), {}, {}),
     )
     offers = tmp_path / "offers"
     offers.mkdir()
@@ -50,3 +50,34 @@ def test_unreleased_work_uses_frozen_snapshot_membership(tmp_path, monkeypatch):
     out = report.report(tmp_path, tmp_path, DB(), "original")
     assert out["registered"] == 3 and out["released"] == 1
     assert out["totals"] == {"fail": 1, "held": 1, "pending_export": 1}
+
+
+def test_training_counts_use_arm_recipes_and_distinct_scenarios(monkeypatch):
+    rows = [row(str(i), FAR, i, True) for i in range(1, 4)]
+    rows[2]["training_exclusion"] = "historical_fault"
+    monkeypatch.setattr(report, "packs", lambda *_: ((r, None, "hash") for r in rows))
+    monkeypatch.setattr(
+        report,
+        "read_export_index",
+        lambda *_: {
+            "offers": {
+                rows[0]["batch_id"]: {
+                    rows[0]["scenario_id"]: {
+                        "released": [r["run_id"] for r in rows],
+                        "members": {r["run_id"]: {} for r in rows},
+                    }
+                }
+            }
+        },
+    )
+    result = report.report(None, None, None, "hash")
+    assert result["arm_recipe_examples"]["A7"] == 2
+    assert result["coverage"] == [
+        {
+            "sandbox": "P9",
+            "presentation": "base",
+            "model": FAR,
+            "distinct_scenarios": 1,
+            "arm_recipe_examples": {"A7": 2},
+        }
+    ]

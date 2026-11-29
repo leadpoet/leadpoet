@@ -394,6 +394,7 @@ def run_metadata(raw, scenario):
     family, _, ordinal = identity(scenario)
     return {
         "program": raw["program"],
+        **({"route_parent":raw["route_parent"], "reference_route":raw["routes"][FAR]} if "route_parent" in raw else {}),
         "ordinal": ordinal,
         "case_pattern": ordinal % program_entry(raw["program"])["patterns"],
     }

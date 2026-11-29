@@ -33,7 +33,9 @@ POOL_TERMS_HASH = contracts.hash_bytes(POOL_TERMS.encode())
 
 
 POOL_TERMS_150 = POOL_TERMS.replace("1.25 times", "1.50 times")
+POOL_TERMS_130 = POOL_TERMS.replace("1.25 times", "1.30 times")
 POOL_TERMS_BY_RATE = {
+    13000: (POOL_TERMS_130, contracts.hash_bytes(POOL_TERMS_130.encode())),
     12500: (POOL_TERMS, POOL_TERMS_HASH),
     15000: (POOL_TERMS_150, contracts.hash_bytes(POOL_TERMS_150.encode())),
 }

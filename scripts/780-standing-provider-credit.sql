@@ -70,11 +70,16 @@ CREATE FUNCTION public.collection_credit_debits_v1(p_keys uuid[],at_time timesta
  SELECT coalesce(sum(greatest(used,held)),0)::bigint FROM (
    SELECT j.job_id,coalesce(sum(CASE WHEN j.finished_at>=at_time OR j.status='running' OR r.cost_microusd IS NULL
                                THEN coalesce(r.cost_microusd,c.reserved_microusd) ELSE 0 END),0) used,
-       CASE WHEN j.status='running' AND j.lease_expires_at>statement_timestamp() THEN j.budget_microusd ELSE 0 END held
-   FROM public.collection_jobs j LEFT JOIN public.collection_calls c ON c.job_id=j.job_id AND c.key_id=j.openrouter_key_id
+       CASE WHEN j.status='running' AND active_key.revoked_at IS NULL AND j.lease_expires_at>statement_timestamp() THEN j.budget_microusd ELSE 0 END held
+   FROM public.collection_jobs j JOIN public.collection_keys active_key ON active_key.key_id=j.openrouter_key_id
+   LEFT JOIN public.collection_calls c ON c.job_id=j.job_id AND c.key_id=j.openrouter_key_id
    LEFT JOIN public.collection_call_receipts r ON r.job_id=c.job_id AND r.request_id=c.request_id
-   WHERE j.openrouter_key_id=ANY(p_keys)
-   GROUP BY j.job_id
+   WHERE j.openrouter_key_id IN (
+     SELECT historic.key_id FROM public.collection_keys enrolled JOIN public.collection_keys historic
+     ON historic.provider=enrolled.provider AND historic.fingerprint=enrolled.fingerprint
+     WHERE enrolled.key_id=ANY(p_keys)
+   )
+   GROUP BY j.job_id,active_key.revoked_at
  ) exposure
 $$;
 

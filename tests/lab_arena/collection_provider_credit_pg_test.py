@@ -151,3 +151,25 @@ def test_data_access_roles_cannot_read_keys_or_supply_an_unleased_balance(funded
         "sha256:" + digest("absent"),
         Json(proof("x", 999)),
     )
+
+
+def test_reenrollment_carries_prior_holds_on_same_provider_key(funded):
+    p = funded
+    first = register(p, 3, 1, 20000, proof("wallet", 90000, 1000))
+    token = "sha256:" + digest("old-grant")
+    j = claim(p, "inflight-prior", cost=700, token=token)
+    assert j["registration_id"] == first[0]
+    assert p.reserve(j, token, "unresolved", 300) == "reserved"
+    assert p.rpc("revoke", first[0], first[1], "live")["status"] == "revoked"
+    new = list(
+        p.enrollment(
+            4,
+            1,
+            50000,
+            fingerprint=first[6].adapted["fingerprint"],
+            alter={"terms_sha256": NEW_TERMS},
+        )
+    )
+    new[6] = Json(dict(new[6].adapted, provider_credit=proof("wallet", 90000, 1000)))
+    assert p.rpc("register", *new)["status"] == "enrolled"
+    assert claim(p, "over-prior-hold", cost=750)["registration_id"] != new[0]

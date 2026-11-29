@@ -117,7 +117,7 @@ def node_trajectory(
     repeat,
 ):
     """Return a checked run, including an unfinished/rejected one. A node's grade is never authoritative."""
-    from lab_arena.collection_checkpoint import _student_history
+    from lab_arena.collection_checkpoint import _student_history, student_system_prompt
 
     if type(repeat) is not int or not 0 <= repeat < 8:
         raise ValueError("unexpected student repeat")
@@ -182,10 +182,7 @@ def node_trajectory(
         if messages[:2] != [
             {
                 "role": "system",
-                "content": br.run_any.SYSTEM.format(
-                    names=", ".join(x["function"]["name"] for x in tools["tools"]),
-                    today=br.run_any.TODAY_TEXT,
-                ),
+                "content": student_system_prompt(br.run_any, tools["tools"], meta),
             },
             {"role": "user", "content": task["prompt"]},
         ]:

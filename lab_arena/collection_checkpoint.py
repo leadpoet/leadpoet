@@ -235,6 +235,20 @@ def _student_history(builders, task, hist, scratch):
     return {"states": states, "turns": steps}
 
 
+def student_system_prompt(runner, tools, meta):
+    """Rebuild the selected opening from reviewed text. Never accept supplied instructions."""
+    source = meta.get("system_prompt_source")
+    if source == "funded-workflow-v1" and meta.get("local") is True:
+        # Opening of the pinned sales_workflow.runner used for funded C1.
+        return ("Complete this sales workflow with the available workspace tools. "
+                "Read the job instructions and use the sources provided. Finish with your answer.")
+    if source is not None:
+        raise ValueError("unknown or nonlocal student system prompt source")
+    return runner.SYSTEM.format(
+        names=", ".join(t["function"]["name"] for t in tools), today=runner.TODAY_TEXT,
+    )
+
+
 def student_answer_complete(meta):
     # The native harness calls any final text "answered", including a truncated reply.
     # Hosted runs verify provider finish reasons in _owner_evidence.
@@ -326,10 +340,7 @@ def _derive(builders, original, model, scratch, provenance=None, model_revision=
         raise ValueError("student tool results differ during replay")
     if provenance is not None:
         _owner_evidence(provenance, model, hist, rep["tools"])
-    expected_system = br.run_any.SYSTEM.format(
-        names=", ".join(t["function"]["name"] for t in rep["tools"]),
-        today=br.run_any.TODAY_TEXT,
-    )
+    expected_system = student_system_prompt(br.run_any, rep["tools"], meta)
     if messages[0] != {"role": "system", "content": expected_system}:
         raise ValueError("student system prompt differs from the recorded harness")
     cut = steps[branch]

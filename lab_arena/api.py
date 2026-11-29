@@ -396,6 +396,25 @@ def create_app(service: ArenaService) -> FastAPI:
         args = (task_scope, offer_id) if offer_id is not None else (task_scope,)
         return await no_store_public_call(service.collection_terms, *args)
 
+    @app.post("/arena/v1/collection/vault/consume")
+    async def consume_standing_vault(request: Request) -> Any:
+        from lab_arena import collection_vault
+
+        if not collection_vault.enabled():
+            raise HTTPException(status_code=404, detail="Not Found")
+        caller = request.headers.get("x-sn71-standing-reservation")
+        document = await _read_json(
+            request,
+            limits=contracts.StrictLimits(
+                max_depth=3, max_list_items=0, max_object_keys=20, max_string_bytes=256, max_total_bytes=4096
+            ),
+        )
+        try:
+            result = await run_in_threadpool(service.consume_standing_vault, document, caller)
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(status_code=403, detail="standing_vault_not_authorized") from None
+        return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+
     @app.post("/arena/v1/collection/{operation}")
     async def collection_request(operation: str, request: Request) -> Any:
         if operation not in ("register", "statement", "revoke"):

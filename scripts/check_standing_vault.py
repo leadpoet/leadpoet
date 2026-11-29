@@ -22,19 +22,10 @@ def registration(document):
     return signed
 
 
-def seal_funding(signed, identity, read_secret):
-    consent = contracts.document_hash(signed)
+def seal_funding(signed, identity, read_secret, *, paid=False):
     keys = {"openrouter_api_key": read_secret("OpenRouter runtime key: "),
             "openrouter_management_key": read_secret("OpenRouter ownership-check key: ")}
-    if contracts.document_hash(keys) != signed["body"]["credentials_sha256"]:
-        raise ValueError("keys differ from signed enrollment")
-    sealed = {"provider": "openrouter"}
-    for field, kind, secret in (("envelope", "runtime", keys["openrouter_api_key"]),
-                                ("management_envelope", "management", keys["openrouter_management_key"])):
-        header = envelope.Header("openrouter", envelope.standing_purpose(kind, consent), signed["hotkey"],
-                                 identity["encryption"]["public_key"])
-        sealed[field] = envelope.seal(secret, header)
-    return sealed
+    return envelope.seal_standing_keys(signed, identity, keys, paid=paid)
 
 
 def main(argv=None):
@@ -43,6 +34,11 @@ def main(argv=None):
     for name in ("seal", "check"):
         command = commands.add_parser(name)
         command.add_argument("--registration", required=True, type=Path)
+        command.add_argument(
+            "--paid-standing",
+            action="store_true",
+            help="explicitly bind a new envelope to metered standing use",
+        )
         if name == "check":
             command.add_argument("--sealed", required=True, type=Path)
     args = parser.parse_args(argv)
@@ -51,13 +47,13 @@ def main(argv=None):
     if args.action == "seal":
         identity, _ = trust.connect(deployment)
         trust.on_chain(deployment, identity, trust.BASE_RPC)
-        result = seal_funding(signed, identity, getpass.getpass)
+        result = seal_funding(signed, identity, getpass.getpass, paid=args.paid_standing)
     else:
         sealed = json.loads(read_file(args.sealed, maximum=16384))
         if set(sealed) != {"provider", "envelope", "management_envelope"} or sealed["provider"] != "openrouter":
             raise ValueError("expected sealed standing OpenRouter ownership check")
         client = VaultClient(deployment, os.environ["LEAD_ORDER_VAULT_CALLER_TOKEN"])
-        result = client.check(**sealed, standing_consent=signed)
+        result = client.check(**sealed, standing_consent=signed, standing_paid=args.paid_standing)
         if result.get("provider") != "openrouter" or result.get("miner_hotkey") != signed["hotkey"]:
             raise ValueError("vault returned a different funding identity")
     print(json.dumps(result))

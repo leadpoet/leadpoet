@@ -267,6 +267,7 @@ def stack(tmp_path_factory):
                     "779-standing-signed-reward-rate.sql",
                     "780-standing-provider-credit.sql",
                     "781-sales-contact-citation-registrations.sql",
+                    "782-standing-vault-dispatch.sql",
                     "783-standing-route-slot-successors.sql",
                 ):
                     cursor.execute((Path(__file__).resolve().parents[2] / "scripts" / migration).read_text())

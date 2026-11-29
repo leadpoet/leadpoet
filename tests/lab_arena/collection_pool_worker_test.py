@@ -231,12 +231,13 @@ def pool_fixture(tmp_path, monkeypatch, request):
     monkeypatch.setattr(cb, "CollectionBroker", broker)
     env.db = Db()
     env.intake = Intake()
-    from lab_arena.collection_workflow import SALES_EVIDENCE_POET_REV
+    from lab_arena.collection_workflow import SALES_EVIDENCE_POET_REV, LONG_TURN_CHAMPION_REV
     from lab_arena.collection_programs import sandbox
     v3 = getattr(request,"param",None) == "v3"
     research = getattr(request, "param", None) == "P8"
     with workflow_sources(
-        agent, poet, corrections=True, builder_revision=sandbox("P7")["builder"] if v3 else SALES_EVIDENCE_POET_REV if research else OUTREACH_POET_REV
+        agent, poet, corrections=True, builder_revision=sandbox("P7")["builder"] if v3 else SALES_EVIDENCE_POET_REV if research else OUTREACH_POET_REV,
+        agent_revision=LONG_TURN_CHAMPION_REV if getattr(request, "param", None) == "long_turn" else None,
     ) as src:
         env.sources = src
         for family in (("P7","P8","P9","P10") if v3 else ("P8",) if research else ("P9", "P10")):
@@ -955,3 +956,26 @@ def test_installed_worker_extends_only_a_paid_burst(tmp_path, monkeypatch, termi
         == 0
     )
     assert len(calls) == (5 if terminal == "accepted" else 1)
+
+
+@pytest.mark.parametrize("pool_fixture", ["long_turn"], indirect=True)
+def test_long_turn_uses_the_pinned_harness_and_verifies_the_export(pool_fixture):
+    from lab_arena.collection_experiment_export import write_dataset
+    from lab_arena.collection_workflow import LONG_TURN_CHAMPION_REV
+    from zipfile import ZipFile
+
+    env = pool_fixture
+    env.assignment_rate = 15000
+    raw = pool_raw(family="P9", repeats=2)
+    raw["arms"][0]["max_tokens"] = 16384
+    correct, wrong = scripts_for(env, "P9")
+    spec = simulation(env, raw, [correct, wrong])
+    output = env.inputs.parent / "wide.zip"
+    write_dataset(spec, env.db, env.objects, output, full_trajectories=True, prompt=PROMPT)
+    with ZipFile(output) as archive:
+        for job, passed in zip(env.jobs, (True, False), strict=True):
+            manifest, proof = xp.pool_verified_result(env.objects, job, spec)
+            row = json.loads(archive.read("trajectories/" + job["job_id"] + ".jsonl"))
+            assert row["harness_commit"] == manifest["harness_commit"] == LONG_TURN_CHAMPION_REV
+            assert row["verified_task_pass"] is passed and row["payment_eligible"]
+            assert row["earned_target_microusd"] == (3 * proof["cost_microusd"] + 1) // 2

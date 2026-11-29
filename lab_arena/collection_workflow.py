@@ -34,6 +34,7 @@ CHAMPION_REV = "1f3b2039bdd1234b69ecfa5d6ef8c61c549948ff"
 POET_REV = "2c9a9ab870f2e8f15a4c81615d91876a4c80c874"
 # Existing comparison batches retain both pinned revisions in their batch identity.
 CORRECTION_CHAMPION_REV = "a9be241e0060b5ae8eefe55b79779eb6e73bd863"
+LONG_TURN_CHAMPION_REV = "99cae28fc6c705414c71aa6ea03e8134b0add4cb"
 CORRECTION_POET_REV = "d37173aca32ea59c7c5ffea46b0941726c55f30f"
 
 
@@ -128,9 +129,13 @@ def _load(name, path):
 
 @contextmanager
 def workflow_sources(
-    champion_repo, poet_repo, *, corrections=False, builder_revision=None
+    champion_repo, poet_repo, *, corrections=False, builder_revision=None, agent_revision=None
 ):
     """Enter once in a dedicated worker process: Poet9B uses flat sibling imports."""
+    if agent_revision is None:
+        agent_revision = CORRECTION_CHAMPION_REV if corrections else CHAMPION_REV
+    elif not corrections or agent_revision not in (CORRECTION_CHAMPION_REV, LONG_TURN_CHAMPION_REV):
+        raise ValueError("unapproved workflow harness revision")
     if builder_revision is None:
         builder_revision = CORRECTION_POET_REV if corrections else POET_REV
     allowed = (
@@ -146,7 +151,7 @@ def workflow_sources(
         agent, poet = root / "agent", root / "poet"
         _materialize(
             champion_repo,
-            CORRECTION_CHAMPION_REV if corrections else CHAMPION_REV,
+            agent_revision,
             agent,
         )
         _materialize(
@@ -163,9 +168,7 @@ def workflow_sources(
             if corrections:
                 builders.branch = _load("collection_branches", tasks / "branch_runs.py")
             harness = _load("collection_harness", agent / "harness.py")
-            harness.source_revision = (
-                CORRECTION_CHAMPION_REV if corrections else CHAMPION_REV
-            )
+            harness.source_revision = agent_revision
             builders.source_revision = builder_revision
             builders.poet_repo = Path(poet_repo).resolve()
             # These are the producer's committed frozen evaluation identities.

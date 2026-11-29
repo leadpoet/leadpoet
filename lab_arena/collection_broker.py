@@ -84,6 +84,10 @@ class CollectionCallError(RuntimeError):
     pass
 
 
+class ReservationExceedsBudget(CollectionCallError):
+    """The ledger refused the maximum charge before any provider dispatch."""
+
+
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -298,6 +302,8 @@ class CollectionBroker:
                 "already_reserved",
             ):
                 raise JudgeUnavailable(model, request_id, admitted["status"])
+            if admitted["status"] == "budget_exhausted":
+                raise ReservationExceedsBudget(admitted["status"])
             raise CollectionCallError(admitted["status"])
         try:
             response = self.transport.send(

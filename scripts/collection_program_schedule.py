@@ -204,6 +204,8 @@ def compile_program(args):
     from scripts.run_lab_arena_service import load_scoped_environment
     from lab_arena.collection_experiment import verify_provenance
 
+    if getattr(args, "student_model", None) is not None and args.collection != "C3":
+        raise ValueError("student model selection applies only to C3")
     make_pack = partial(_pack, reference_route=getattr(args, "reference_route", REFERENCE_ROUTE),
                         long_turn_models=getattr(args, "long_turn_model", ()))
     if args.environment_file:
@@ -398,6 +400,8 @@ def cli(argv):
     parser.add_argument("--followups", action="store_true")
     parser.add_argument("--exports", type=Path)
     parser.add_argument("--student-bundle", type=Path)
+    parser.add_argument("--student-model", type=str.lower, choices=tuple(programs.APPROVED_STUDENTS),
+                        help="Exact approved hosted C3 student; the route must also pin its revision")
     parser.add_argument("--environment-file", type=Path)
     args = parser.parse_args(argv)
     if len(set(args.family)) != len(args.family):

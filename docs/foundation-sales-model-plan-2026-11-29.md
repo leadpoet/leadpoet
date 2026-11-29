@@ -3,6 +3,16 @@
 **Date:** November 29, 2026  
 **Repositories Audited:** `leadpoet/Poet-9B` (`9eff248`) and `leadpoet/leadpoet` (`683b6a05e`)
 
+**Scope and status:** This is a research proposal, not a replacement for signed
+funding terms or the C1–C6/A1–A14 collection plan. PR #1458 adds pinned Inkling
+student compatibility, optional short-reasoning materialization, bounded default
+reservations and safer enrollment tools. It does not activate a hosted student
+route, retire existing funding modes, replace the queue, change rewards, launch
+new experiments or implement the proposed Inkling preference/RL trainer. Existing
+1.5× grants keep their signed rate; current new grants use the published 1.3×
+terms. Gamma remains separate. Proposed trainer changes below require their own
+implementation and evaluation; collecting a trace does not establish a model gain.
+
 ---
 
 ## 1. Executive Summary: What Happened & Where Things Stand
@@ -10,7 +20,7 @@
 1. **No malicious sabotage by Claude Fable or Opus, but real code bugs and SFT limits:**
    - Core gradient math, LoRA merging, and serving parity in `Poet-9B/train_lora.py` and `Poet-9B/node/train_inkling.py` are clean and verified (`T0(b)` logprob gap `< 0.003` nats; stock HF `Trainer` in `STD` reproduced `T4`; `ANC4` KL-anchoring stopped `Q4G`'s collapse; closed models were excluded from targets).
    - **Unintentional bugs confounded specific runs:** `--keep-reasoning` in `Poet-9B/render.py` left `<think>...</think>` unsupervised (`trained=False`) while `FINDINGS.md` falsely claimed those tokens were in `E`'s loss (`E` and `Q4R` trained on oracle DeepSeek thoughts as input, then ran with untrained self-thoughts at eval); `32K`/`112K` token cuts stripped `94%`/`50%` of final answers; and live sales-set evals omitted `presence_penalty=1.5`.
-   - **Scientific truth:** Unanchored off-policy SFT (`lr = 2e-5` to `2e-4`) on narrow synthetic/Arena trajectories sharpens token probabilities and causes multi-turn repetition loops and skipped `stop_sequence` checks. Anchoring to base (`ANC4`, `BETA = 4`) stops the collapse (`0.700` vs `0.721`), proving **plain off-policy SFT on simple traces does not add capability.**
+   - **Reported experimental result:** The tested unanchored off-policy SFT settings (`lr = 2e-5` to `2e-4`) regressed on the reported narrow synthetic/Arena evaluations. Anchoring to base (`ANC4`, `BETA = 4`) reduced that regression (`0.700` vs `0.721`). These results motivate controlled follow-up experiments; they do not prove that all off-policy SFT on simple traces cannot add capability.
 
 2. **Current `leadpoet` + `Poet-9B` `v3` state is over-engineered in the wrong places and targeting the wrong base model:**
    - **The Phala TEE vault itself is clean (~1,100 LOC):** [lead_order_vault](gamma-lead-order-vault.md) seals miner OpenRouter and Deepline keys inside Intel TDX with Base KMS attestation and signed receipts so plaintext keys never hit Leadpoet workers.
@@ -58,7 +68,7 @@ flowchart LR
 
 ### What to Keep Unchanged
 - **Phala Intel TDX Key Vault ([lead_order_vault](gamma-lead-order-vault.md)):** Make `--attested-vault` (`LAB_ARENA_STANDING_VAULT=1`) the **single standard path** for miner credentials. Plaintext keys never enter Leadpoet servers; Base KMS attestation and monotonic per-key receipt sequence numbers let miners audit every cent spent.
-- **Cost-Plus Verified Emission Payouts:** Pay `1.3x` settled provider cost on every completed, Deterministically/Receipt-Verified assignment (pass or fail), governed by the `90%` epoch emission cap so miners are never diluted pro-rata.
+- **Cost-Plus Verified Emission Payouts:** Preserve each assignment's signed rate and actual settled provider cost, for complete verified passes and failures. New grants currently use `1.3x`; grants signed at `1.5x` keep that rate. The existing governor and final allocation rules remain authoritative. They do not guarantee a fixed alpha payment or eliminate the documented proportional scaling when epoch targets exceed the available pool.
 - **Strict Train/Test Partition Guards:** Keep test seeds (`101–299`), held-out sandboxes (`V3-H1`, `V3-H2`), and the 640-chain benchmark sealed outside training.
 
 ### Four Concrete Simplifications in `leadpoet/leadpoet`

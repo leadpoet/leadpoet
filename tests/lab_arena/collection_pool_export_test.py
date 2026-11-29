@@ -337,3 +337,27 @@ def test_unknown_assignment_rate_cannot_dispatch_a_generation(pool_fixture):
         simulation(env, pool_raw(repeats=1), [good])
     assert env.jobs[0]["status"] == "failed" and env.jobs[0]["price_microusd"] == 0
     assert env.run_costs == {}
+
+
+def test_replayed_stamp_ref_keeps_original_partition(pool_fixture, tmp_path):
+    from lab_arena.collection_workflow import read_artifact, store_artifact
+
+    env = pool_fixture
+    yes, _ = scripts_for(env, "P9")
+    spec = simulation(env, pool_raw(repeats=1), [yes])
+    row = env.jobs[0]
+    batch, rid = spec.batch_id, row["job_id"]
+    manifest = read_artifact(env.objects, batch, rid, "manifest", {"sha256":row["artifact_sha256"]}, 8<<20)
+    stamp = manifest["split_stamp"]
+    ref = store_artifact(env.objects,batch,rid,"split-stamp",stamp)
+    manifest["split_stamp"] = ref
+    row["artifact_sha256"] = store_artifact(env.objects,batch,rid,"manifest",manifest)["sha256"]
+    dest=tmp_path/"replayed.zip"
+    write_dataset(spec,env.db,env.objects,dest,full_trajectories=True,only_jobs={rid},publish=False,prompt=PROMPT)
+    with ZipFile(dest) as z:
+        released=json.loads(z.read(f"trajectories/{rid}.jsonl"))
+        assert released["split"]==stamp and released["verified_complete"]
+    manifest["split_stamp"] = {**ref, "key": "collection/other-run/split-stamp.json"}
+    row["artifact_sha256"] = store_artifact(env.objects,batch,rid,"manifest",manifest)["sha256"]
+    with pytest.raises(ValueError,match="cross-run"):
+        write_dataset(spec,env.db,env.objects,tmp_path/"bad.zip",full_trajectories=True,only_jobs={rid},publish=False,prompt=PROMPT)

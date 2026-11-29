@@ -10,5 +10,6 @@ UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
 Nice=10
+Environment=AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
 WorkingDirectory=/home/ec2-user/.local/share/leadpoet/collection/watch-runner
-ExecStart=/home/ec2-user/venv311/bin/python3 -B -m scripts.collection_daily_case_map --collection-root /home/ec2-user/.local/share/leadpoet/collection --environment-file /home/ec2-user/.config/leadpoet/gateway.env
+ExecStart=/home/ec2-user/venv311/bin/python3 -B -m scripts.collection_daily_case_map --publish-private-map --collection-root /home/ec2-user/.local/share/leadpoet/collection --environment-file /home/ec2-user/.config/leadpoet/gateway.env

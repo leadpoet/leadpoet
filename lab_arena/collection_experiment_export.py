@@ -613,9 +613,14 @@ def write_dataset(
                         z.writestr(f"{rid}/votes/{request_id}.json", judge._json(vote))
                 if seen != set(observed):
                     raise ValueError("claim vote count differs from source")
-                verify_split(manifest["split_stamp"], split)
-                origin = {k: manifest["split_stamp"][k] for k in ("template_id", "rule_pool", "tool_variant")}
-                packet_split = manifest["split_stamp"] if pooled else origin
+                stamp = manifest["split_stamp"]
+                # Early recovered manifests bound the original stamp by its
+                # content-addressed reference. Apply the same partition checks.
+                if pooled and isinstance(stamp, dict) and set(stamp) == {"key", "sha256"}:
+                    stamp = read("split-stamp", stamp)
+                verify_split(stamp, split)
+                origin = {k: stamp[k] for k in ("template_id", "rule_pool", "tool_variant")}
+                packet_split = stamp if pooled else origin
                 if row.get("split") != origin or packet.get("split") != packet_split:
                     raise ValueError(
                         "recorded split differs from verified student source"
@@ -660,7 +665,7 @@ def write_dataset(
                             arm=arm["id"],
                             settings_sha256=spec.settings_hash,
                             source_sha256=case["source_sha256"],
-                            split=manifest["split_stamp"],
+                            split=stamp,
                         )
                     else:
                         pair = None
@@ -678,7 +683,7 @@ def write_dataset(
                             None if hold else row,
                             None if hold else packet,
                             calls,
-                            manifest["split_stamp"],
+                            stamp,
                             student,
                             hold=hold,
                         ),

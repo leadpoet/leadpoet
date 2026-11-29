@@ -16,6 +16,7 @@ from lab_arena import collection_judge as judge
 from lab_arena.collection_claims import CLAIM_RUBRIC
 from lab_arena.collection_intake import (
     GENERATOR_ROUTES,
+    IntakeError,
     SYNTHETIC_SCENARIO,
     MAX_MICROUSD,
 )
@@ -650,7 +651,13 @@ def finish_pool_job(intake, database, job, status, quality, artifact, epoch):
     args = (job["job_id"], job["lease_token"], status, quality, artifact)
     try:
         return intake.complete(*args, epoch())
-    except Exception:
+    except Exception as exc:
+        if status == "failed":
+            if isinstance(exc, IntakeError):
+                raise
+            # A partial run can have no manifest. Confirm the original lease with
+            # the idempotent finish RPC, including when the first reply was lost.
+            return intake.complete(*args, epoch())
         rows = database.rpc("collection_batch_jobs_v1", {"p_batch": job["batch_id"]})
         prior = next((j for j in rows if j["job_id"] == job["job_id"]), {})
         if prior.get("status") == status and prior.get("artifact_sha256") == artifact:
@@ -939,14 +946,11 @@ def run_experiment(
                 f"collection/{batch}/{run_id}/interruption.json",
                 judge._json(interruption).encode(),
             )
-            saved_failure = intake.complete(
-                run_id,
-                job["lease_token"],
-                "failed",
-                {},
-                interruption["sha256"] if generator_finished else None,
-                epoch(),
-            )
+            failure_ref = interruption["sha256"] if generator_finished else None
+            if pool:
+                saved_failure = finish_pool_job(intake, database, job, "failed", {}, failure_ref, epoch)
+            else:
+                saved_failure = intake.complete(run_id, job["lease_token"], "failed", {}, failure_ref, epoch())
             if pool and on_pool_settled and saved_failure == {"status": "failed", "job_id": run_id}:
                 on_pool_settled("failed")
             raise RuntimeError(

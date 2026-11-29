@@ -39,6 +39,8 @@ Use `systemctl show SERVICE -p ActiveState -p SubState -p MainPID -p ControlPID 
 
 The governed paid service starts four independent worker processes. Each can start up to 64 jobs per cycle, with a shared 30-minute limit on new work. It finishes work already leased. The paid timer checks idle funding every 30 seconds. A verified task failure earns the same rate as a pass. A confirmed interruption preserves its partial evidence and original cost holds, and another safe slot can run. A rate-limited model and route rest while other approved routes continue.
 
+A newly claimed standing job has five minutes to authenticate its active worker. Its first authenticated credential request or successful provider-call reservation gives it the rest of its original two-hour lease. A revoked key, a refused reservation, or a wrong lease token cannot start it. If the worker never starts and no call was reserved, the existing expiry sweep frees the lane. A reservation that already committed keeps its full cost hold and lease.
+
 Drain the existing worker, apply migration 773, and install `deploy/leadpoet-collection-paid.conf` on the service and `deploy/leadpoet-collection-paid-timer.conf` on its timer. Reload systemd before restarting the timer. Use `collection_worker_lanes_v1()` to read the approved limit. The database owner can call `collection_set_worker_lanes_v1(N)` to advance from 4 to 16, 40 and 66 once a group of genuinely overlapping runs at the prior tier has settled. A lower setting applies to new leases. Credentials and signed limits are checked for every assignment.
 
 Before authorizing new work the governor reserves running job ceilings and unsettled bills against 90% of the measured finalized epoch emission. It also counts current accepted targets and closed unsuccessful spend. A missing or stale valuation stops new claims. Network valuations and independent validator votes can still change realized payments.
@@ -197,6 +199,10 @@ Read `~/.local/share/leadpoet/collection/watch/status.json` on the gateway for c
 Install migration 742 before enabling the gateway watch. Use a reviewed detached checkout at the service's working directory and install its matching service and timer. Rollback is `systemctl disable --now leadpoet-collection-watch.timer` and unloading `com.leadpoet.collection-watch` on the operator Mac. Both observers perform read-only checks against production.
 
 To preserve the first funded evidence automatically, install the reviewed private `first-funded-evidence` reader at the path in `deploy/leadpoet-collection-watch-first-funded.conf`. Install that file as `/etc/systemd/system/leadpoet-collection-watch.service.d/first-funded.conf` and reload systemd. Each watch pass can then retain one verified private receipt per arm in the gateway's `watch/first-funded/` directory. The reader uses the miner's settled billing and that same job's immutable objects. It can run again after an incomplete receipt or restart. Remove the drop-in and reload systemd to disable this readback.
+
+### Daily training counts
+
+The existing case-map timer writes one private report each day. The training team can read it in the Arena artifact bucket under `collection/case-maps/YYYY-MM-DD/`. The object name is the SHA-256 of its contents. Each report includes its source export snapshot, native pass/fail and incomplete outcomes, excluded and waiting rows, verified case patterns, and counts for each training recipe. Capture counts refer to released trajectories. Node-only data enters training through its own verified import and freeze.
 
 ### Exporting full synthetic trajectories
 

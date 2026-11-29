@@ -265,6 +265,9 @@ def notices(data):
                 signals["inspect " + arm + " admission hold"] = 1
         if not worker["recent_arms"] and worker["worker"] not in ("activating", "active"):
             signals["no queue readback in 20 minutes"] = 1
+    waiting = data.get("exports", {}).get("awaiting_registry_jobs", 0)
+    if waiting:
+        signals["collection jobs awaiting a compatible export reader"] = waiting
     weights = data.get("weights")
     if weights:
         if weights.get("live_epoch") is not None and weights["live_epoch"] > weights["epoch"]:

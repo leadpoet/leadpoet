@@ -14,6 +14,7 @@ from zipfile import ZipFile
 
 from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
+from lab_arena.collection_programs import UnknownSandboxRevision
 from lab_arena.collection_training_eligibility import row_training_exclusion, training_exclusion
 from lab_arena.collection_experiment import load_experiment
 from lab_arena.collection_experiment_export import write_dataset
@@ -210,9 +211,32 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         inputs = {}
         work = []
         offers = {}
+        awaiting_reader = 0
+        awaiting_jobs = 0
         for path in manifests:
             raw = json.loads(read_file(path))
-            experiment = load_experiment(raw, prompt) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
+            try:
+                experiment = load_experiment(raw, prompt) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
+            except UnknownSandboxRevision:
+                # A rolling release may stage the next catalog before this reader updates.
+                # Its ledger stays authoritative until a compatible reader verifies the pack.
+                batch = path.stem
+                if (
+                    batch in old
+                    or not batch.startswith("pool-")
+                    or not intake.SHA.fullmatch("sha256:" + batch.removeprefix("pool-"))
+                ):
+                    raise
+                program = raw["program"]
+                registered = db.rpc("collection_registered_sandbox_v1", {"p_family": program["sandbox"]})
+                if registered != {"kind": "train", "registry_sha256": program["registry_sha256"]}:
+                    raise
+                rows = db.rpc("collection_batch_jobs_v1", {"p_batch": batch})
+                if not isinstance(rows, list) or any(row["batch_id"] != batch for row in rows):
+                    raise
+                awaiting_reader += 1
+                awaiting_jobs += len(rows)
+                continue
             batch = experiment.batch_id if experiment else load_batch(raw, prompt).batch_id
             if path != legacy and path.stem != batch:
                 raise ValueError("paid manifest name differs from its contents")
@@ -345,4 +369,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 counts["pending"] += (
                     len(group["members"]) - len(group.get("released", ())) - len(group.get("held", {}))
                 )
+        if awaiting_reader:
+            counts["awaiting_registry_reader"] = awaiting_reader
+            counts["awaiting_registry_jobs"] = awaiting_jobs
         return {"snapshot": digest, "last_group": cursor, "pass": pass_number, **counts}

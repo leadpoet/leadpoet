@@ -32,6 +32,7 @@ def lab(tmp_path, monkeypatch):
     original = {}
     missing = set()
     denied = set()
+    registry = {}
     held = set()
     reads = []
     builds = []
@@ -50,6 +51,8 @@ def lab(tmp_path, monkeypatch):
         original[rid] = {"job_id": rid, "unresolved": unsettled, "generator_calls": 1}
 
     def rpc(name, args):
+        if name == "collection_registered_sandbox_v1":
+            return registry.get(args["p_family"])
         if name == "collection_offer_schedule_v1":
             key = args["p_offer"]
             reads.append(key)
@@ -106,6 +109,50 @@ def lab(tmp_path, monkeypatch):
         return json.loads(blob)["offers"]
 
     return SimpleNamespace(**locals())
+
+
+def test_staggered_registry_release_keeps_verified_siblings_available(lab, monkeypatch):
+    from lab_arena import collection_programs
+    from scripts.collection_participation_watch import notices
+
+    batch = "pool-" + "e" * 64
+    future_digest = "sha256:" + "f" * 64
+    raw = {
+        "payment_rule": snapshots.POOL_PAYMENT_RULE,
+        "program": {"sandbox": "P9", "registry_sha256": future_digest},
+    }
+    private(lab.root / "paid/offers" / (batch + ".json"), raw)
+    lab.jobs[batch] = []
+    lab.add(FIRST, "funded")
+    monkeypatch.setattr(
+        snapshots, "load_experiment", lambda doc, _: collection_programs.program_entry(doc["program"])
+    )
+    with pytest.raises(ValueError, match="unknown sandbox registry digest"):
+        lab.tick()
+
+    lab.registry["P9"] = {"kind": "train", "registry_sha256": future_digest}
+    state = lab.tick()
+    assert state["awaiting_registry_reader"] == 1
+    assert state["released"] == 1 and set(lab.index()) == {FIRST}
+    assert lab.index()[FIRST]["P7-s1"]["released"] == ["funded"]
+
+    lab.add(batch, "newly-funded", status="running")
+    lab.add(FIRST, "funded-2")
+    state = lab.tick(state)
+    assert state["awaiting_registry_jobs"] == 1 and state["released"] == 2
+    assert notices({"exports": state})["collection jobs awaiting a compatible export reader"] == 1
+    assert batch not in lab.index()
+
+    older_reader = snapshots.load_experiment
+    monkeypatch.setattr(snapshots, "load_experiment", lambda *_: SimpleNamespace(batch_id=batch))
+    updated = lab.tick(state)
+    assert "awaiting_registry_jobs" not in updated and "awaiting_registry_reader" not in updated
+    assert lab.index()[batch]["P7-s1"]["members"]["newly-funded"]["state"] == "running"
+
+    monkeypatch.setattr(snapshots, "load_experiment", older_reader)
+    with pytest.raises(ValueError, match="unknown sandbox registry digest"):
+        lab.tick(updated)
+    assert json.loads((lab.out / "current.json").read_bytes())["snapshot"] == updated["snapshot"]
 
 
 def test_growth_keeps_prior_zip_and_scenario_preference(lab):

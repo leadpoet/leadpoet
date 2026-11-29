@@ -120,7 +120,7 @@ def test_multiple_active_grants_require_exact_selection_and_preserve_priority(se
     assert a["registration_id"] not in json.dumps(calls[-1])
 
 
-@pytest.mark.parametrize("selected", ["invalid", str(uuid4())])
+@pytest.mark.parametrize("selected", ["invalid", "ffffffff-ffff-4fff-8fff-ffffffffffff"])
 def test_invalid_or_missing_selection_never_mutates(setup, selected):
     terms, key = setup
     calls = []
@@ -138,7 +138,7 @@ def test_legacy_scope_is_not_selected_for_replacement(setup):
     assert "replaces_registration_id" not in calls[-1][1]["authorization"]["body"]
 
 
-@pytest.mark.parametrize("value", [None, 1, "x", str(uuid4()).upper()])
+@pytest.mark.parametrize("value", [None, 1, "x", "FFFFFFFF-FFFF-4FFF-8FFF-FFFFFFFFFFFF"])
 def test_replacement_signed_id_must_be_exact_uuid(value):
     body = dict(credentials_sha256="sha256:" + "a" * 64, terms_sha256=next(iter(intake.POOL_GRANT_HASHES)),
                 task_scope=intake.POOL_SCOPE, spend_limit_microusd=1000000, priority=1, replaces_registration_id=value)

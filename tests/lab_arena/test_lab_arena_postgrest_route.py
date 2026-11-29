@@ -264,6 +264,11 @@ def stack(tmp_path_factory):
                     "776-standing-multiple-funding-keys.sql",
                     "777-collection-program-slot-selection.sql",
                     "778-collection-selected-packs.sql",
+                    "779-standing-signed-reward-rate.sql",
+                    "780-standing-provider-credit.sql",
+                    "781-sales-contact-citation-registrations.sql",
+                    "782-standing-vault-dispatch.sql",
+                    "783-standing-route-slot-successors.sql",
                 ):
                     cursor.execute((Path(__file__).resolve().parents[2] / "scripts" / migration).read_text())
             # Install additive current readers before PostgREST takes its

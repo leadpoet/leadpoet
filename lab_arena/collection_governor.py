@@ -66,18 +66,20 @@ class GovernedIntake(CollectionIntake):
         self.routes = routes
         self.current_epoch = current_epoch
 
-    def _lease(self, token, expected_model, **params):
+    def _lease(self, token, expected_model, *, registry_settings=None, **params):
         if not params["batch"].startswith("pool-"):
             raise ValueError("governor only admits standing collection")
         if expected_model is not None and self.current_epoch() != self.epoch:
             return None  # The next preview must use the new finalized epoch.
-        roster = set(params["models"])
+        routes = {m: self.routes[m] for m in set(params["models"])}
+        if registry_settings is not None:
+            routes["_registry_settings_sha256"] = registry_settings
         job = self._rpc(
             "governed_claim",
             **params,
             expected_model=expected_model,
             epoch=self.epoch,
-            routes={m: self.routes[m] for m in roster},
+            routes=routes,
         )
         if expected_model is None or not job:
             return job

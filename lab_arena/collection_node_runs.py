@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import base64
 import json
 from pathlib import Path
@@ -24,6 +25,9 @@ from lab_arena.collection_programs import (
     _hash,
     identity,
     sandbox,
+    sandbox_for_builder,
+    initial_sandbox,
+    SHA,
     producer_partition,
 )
 from lab_arena.collection_quality import admit_built_split
@@ -42,7 +46,8 @@ def authenticated(document, public_key, schema):
     body = {k: v for k, v in document.items() if k != "signature"}
     if (
         not isinstance(key, Ed25519PublicKey)
-        or set(body) != {"schema", "producer", "records", "rights"}
+        or set(body) - ({"registry_sha256"} if schema == NODES else set()) != {"schema", "producer", "records", "rights"}
+        or ("registry_sha256" in body and not SHA.fullmatch(str(body["registry_sha256"])))
         or body.get("rights") != "owned_synthetic_training_and_review"
         or body["schema"] != schema
         or not isinstance(body["producer"], str)
@@ -107,8 +112,8 @@ def node_trajectory(
     spec = json.loads(original["trace.json"])
     scenario = f"{spec['task']}-s{spec['seed']}"
     family, variant, ordinal = identity(scenario)
-    entry = sandbox(family)
-    if entry["kind"] != "train" or builders.source_revision != entry["builder"]:
+    entry = sandbox_for_builder(family, builders.source_revision)
+    if entry["kind"] != "train":
         raise ValueError("wrong node producer or held-out sandbox")
     task = correction_scenario(builders, {"original": original})
     part = producer_partition(builders, family, spec["seed"])
@@ -243,6 +248,21 @@ def node_trajectory(
         }
 
 
+def _node_registry(body):
+    families = {identity(record["scenario_id"])[0] for record in body["records"].values()}
+    if len(families) != 1:
+        raise ValueError("signed node bundle must name exactly one sandbox")
+    family, = families
+    digest = body.get("registry_sha256", _hash(initial_sandbox(family)))
+    sandbox(family, digest)
+    return family, digest
+
+
+def node_registry(bundle, public_key):
+    body = authenticated(json.loads(read_file(Path(bundle) / "nodes.json")), public_key, NODES)
+    return _node_registry(body)
+
+
 def verified_node_runs(bundle, *, harness, builders, public_key):
     bundle = Path(bundle)
     body = authenticated(
@@ -266,6 +286,9 @@ def verified_node_runs(bundle, *, harness, builders, public_key):
             raise ValueError("duplicate authenticated student draw")
         seen.add(info["producer_run_id"])
         draws.add(draw)
+    family, registry = _node_registry(body)
+    if sandbox(family, registry)["builder"] != builders.source_revision:
+        raise ValueError("signed node registry differs from replay builder")
     for digest, info in body["records"].items():
         row = node_trajectory(
             _read_record(bundle / "nodes", digest),
@@ -323,12 +346,11 @@ def restatement_verifier(builders):
     return module
 
 
-def verified_restatements(bundle, *, builders, public_key, teacher_by_id):
+def verified_restatements(bundle, *, builders=None, public_key, teacher_by_id, builders_for_teacher=None):
     bundle = Path(bundle)
     body = authenticated(
         json.loads(read_file(bundle / "restatements.json")), public_key, RESTATEMENTS
     )
-    verifier = restatement_verifier(builders)
     seen = set()
     groups = {}
     for digest, run_id in body["records"].items():
@@ -356,19 +378,21 @@ def verified_restatements(bundle, *, builders, public_key, teacher_by_id):
         raise ValueError("incomplete eight-draw restatement group")
     for state, refs in groups.items():
         teacher = teacher_by_id(state[0])
-        family, _, _ = identity(teacher["scenario_id"])
-        if (
-            not teacher["verified_complete"]
-            or not teacher["verified_task_pass"]
-            or teacher.get("builder_commit") != builders.source_revision
-            or builders.source_revision != sandbox(family)["builder"]
-        ):
-            raise ValueError("teacher lacks verified registered training evidence")
-        accepted = []
-        for digest in refs.values():
-            record = _read_record(bundle / "restatements", digest)
-            if verifier.verify_restatement(teacher, record):
-                accepted.append(
-                    {**record, "producer": body["producer"], "record_sha256": digest}
-                )
+        with (builders_for_teacher(teacher) if builders_for_teacher else nullcontext(builders)) as active:
+            verifier = restatement_verifier(active)
+            family, _, _ = identity(teacher["scenario_id"])
+            if (
+                not teacher["verified_complete"]
+                or not teacher["verified_task_pass"]
+                or teacher.get("builder_commit") != active.source_revision
+                or sandbox_for_builder(family, active.source_revision)["kind"] != "train"
+            ):
+                raise ValueError("teacher lacks verified registered training evidence")
+            accepted = []
+            for digest in refs.values():
+                record = _read_record(bundle / "restatements", digest)
+                if verifier.verify_restatement(teacher, record):
+                    accepted.append(
+                        {**record, "producer": body["producer"], "record_sha256": digest}
+                    )
         yield from accepted

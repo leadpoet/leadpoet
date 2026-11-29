@@ -385,7 +385,13 @@ def verify_provenance(spec, receipt, sources, *, objects=None):
         raise ValueError("trusted Poet producer key is required")
     key = load_pem_public_key(read_file(Path(path), maximum=8192, private=False))
     body = {k: v for k, v in receipt.items() if k != "signature"}
-    if not isinstance(key, Ed25519PublicKey) or set(body) != {
+    from lab_arena.collection_programs import revision_scoped_program
+
+    program = spec.raw.get("program")
+    registry_fields = {"registry_sha256"} if revision_scoped_program(program) else set()
+    if registry_fields and body.get("registry_sha256") != program["registry_sha256"]:
+        raise ValueError("Poet source registry differs from the correction")
+    if not isinstance(key, Ed25519PublicKey) or set(body) - registry_fields != {
         "schema",
         "producer",
         "split_sha256",
@@ -462,12 +468,14 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
         raise ValueError("experiment loaded the wrong pinned sources")
     split = read(spec.raw["split_sha256"])
     if "program" in spec.raw:
-        from lab_arena.collection_programs import program_entry, verify_selection
+        from lab_arena.collection_programs import (is_retired_program, program_entry,
+                                                   require_registered, verify_selection)
         doc = spec.raw["program"]
         entry = program_entry(doc)
-        if database is not None:
-            from lab_arena.collection_programs import require_registered
-            require_registered(database,doc)
+        # Reading verified historical inputs is distinct from a new lease. The
+        # dispatcher always rechecks current admission immediately before earning.
+        if database is not None and not is_retired_program(doc):
+            require_registered(database, doc)
         if doc["collection"]=="C5":
             verify_selection(read(doc["selection_sha256"]),spec.raw)
         if _hash(split)!=entry["partition"]:
@@ -498,7 +506,11 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
                 from scripts.run_locked_collection import evidence_stores
 
                 database, objects = evidence_stores()
-            verify_funded_source(database, objects, source, prompt)
+            destination = spec.raw.get("program", {})
+            verify_funded_source(
+                database, objects, source, prompt,
+                expected_registry=destination.get("registry_sha256"),
+            )
             if any(a["role"] != "continuation" for a in spec.raw["arms"]):
                 raise ValueError("use a fresh native case for a fresh expert arm")
         else:

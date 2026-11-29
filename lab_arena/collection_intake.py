@@ -543,7 +543,9 @@ class CollectionIntake:
             terms_hash=terms_hash,
         )
 
-    def _lease(self, token, expected_model, **arguments):
+    def _lease(self, token, expected_model, *, registry_settings=None, **arguments):
+        if registry_settings is not None:
+            raise IntakeError("registered_work_requires_governed_claim")
         if expected_model == "*":
             job = self._rpc("claim", **arguments)
         else:
@@ -574,8 +576,13 @@ class CollectionIntake:
         if not re.fullmatch("[0-9a-f]{40}", harness_commit):
             raise IntakeError("collection_harness_unpinned")
         token = store.new_lease_token()
+        from lab_arena.collection_programs import is_retired_program, revision_scoped_program
+        doc = experiment.raw.get("program")
+        if is_retired_program(doc):
+            raise IntakeError("retired_sandbox_registration")
         models = [arm["model"] for _, arm, _ in experiment.slots]
         return self._lease(token, expected_model,
+            registry_settings=experiment.settings_hash if revision_scoped_program(doc) else None,
             job=str(uuid.uuid4()), token_hash=store.hash_lease_token(token),
             batch=experiment.batch_id, mode=self.mode, commit=harness_commit,
             scenarios=[case["scenario_id"] for case, _, _ in experiment.slots], models=models,

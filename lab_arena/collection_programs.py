@@ -201,6 +201,8 @@ def _builtins():
 def sandbox(family, registry_sha256=None):
     if not isinstance(family, str) or not FAMILY.fullmatch(family):
         raise ValueError("unknown sandbox family")
+    if registry_sha256 is not None and (not isinstance(registry_sha256, str) or not SHA.fullmatch(registry_sha256)):
+        raise ValueError("invalid sandbox registry digest")
     known = _builtins().get(family)
     if known:
         if registry_sha256 is None:
@@ -225,6 +227,20 @@ def sandbox(family, registry_sha256=None):
     if result["family"] != family or (registry_sha256 is not None and _hash(result) != registry_sha256):
         raise ValueError("registry identity changed")
     return result
+
+
+def initial_sandbox(family):
+    versions = _builtins().get(family)
+    return sandbox(family, next(iter(versions)) if versions else None)
+
+
+def sandbox_for_builder(family, revision):
+    versions = _builtins().get(family)
+    entries = versions.values() if versions else (sandbox(family),)
+    matches = [entry for entry in entries if entry["builder"] == revision]
+    if len(matches) != 1:
+        raise ValueError("no unique sandbox registration for this builder")
+    return matches[0]
 
 
 def identity(scenario):

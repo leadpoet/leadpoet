@@ -15,11 +15,13 @@ def test_774_catalog_fails_closed_and_preserves_allocator_permissions(pool):
         c.execute("SET ROLE rate_test_migrator")
         c.execute((scripts / "773-governed-standing-workers.sql").read_text())
         c.execute((scripts / "774-registered-sales-sandboxes.sql").read_text())
+        first = {"P9": "sha256:dbd16488760b192b79e2762b9fa1f967c8b37a8a6d58d5928e0d40fb425a53d0",
+                 "P10": "sha256:9d68e74d091899fc613453b7a941050421cc7994f34979e55442c8662c338936"}
         for f in ("P7", "P8", "P9", "P10"):
             c.execute("SELECT public.collection_registered_sandbox_v1(%s)", (f,))
             assert c.fetchone()[0] == {
                 "kind": "train",
-                "registry_sha256": _hash(sandbox(f)),
+                "registry_sha256": _hash(sandbox(f, first.get(f))),
             }
         for sid, allowed in [
             ("P7-s10000000", True),
@@ -49,3 +51,98 @@ def test_774_catalog_fails_closed_and_preserves_allocator_permissions(pool):
             "SELECT has_table_privilege('lab_arena_service','public.collection_registered_sandboxes','INSERT'),has_function_privilege('lab_arena_service','public.collection_registered_sandbox_v1(text)','EXECUTE')"
         )
         assert c.fetchone() == (False, True)
+
+
+def test_revised_registered_worlds_admit_only_new_hashes_and_keep_issued_jobs(pool):
+    from uuid import uuid4
+    from lab_arena import collection_programs as programs
+    from lab_arena.collection_experiment import load_experiment
+    from lab_arena.collection_governor import GovernedIntake
+    from lab_arena.collection_pool import POOL_TERMS_HASH
+    from lab_arena.store import FUNCTION_SIGNATURES
+    from scripts.collection_program_schedule import _pack
+    from tests.lab_arena.collection_judge_test import PROMPT
+    from tests.lab_arena.collection_pool_reward_rate_pg_test import NEW_TERMS
+    from tests.lab_arena.collection_v3_governor_pg_test import capacity, install_governor
+
+    p = pool
+    migrate(p)
+    install_governor(p)
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+
+    def migration(name):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as c:
+            c.execute("SET ROLE rate_test_migrator")
+            c.execute((scripts / name).read_text())
+
+    migration("774-registered-sales-sandboxes.sql")
+    p.activate()
+    p.register(0, 0, 1_000_000, alter={"terms_sha256": NEW_TERMS})
+    capacity(p)
+    token = "sha256:" + "c" * 64
+
+    def pack(family, historical=False):
+        entry = programs.initial_sandbox(family) if historical else sandbox(family)
+        doc = programs.program("C2", family, "brief", registry_sha256=_hash(entry))
+        models = (programs.CLOSE, programs.FAR)
+        raw = _pack(doc, [{"scenario_id": family + "-s20000000"}], models, dict.fromkeys(models, 100_000))
+        return load_experiment(raw, PROMPT)
+
+    def request(spec, *, expect=None, job=None, settings=None, cases=None, governed=True):
+        models = [arm["model"] for _, arm, _ in spec.slots]
+        routes = {model: spec.raw["routes"][model] for model in models}
+        if settings:
+            routes["_registry_settings_sha256"] = settings
+        args = [job or str(uuid4()), token, spec.batch_id, "live", p.harness,
+                Json(cases or [case["scenario_id"] for case, _, _ in spec.slots]),
+                Json(models), Json(dict.fromkeys(models, 0)), Json(dict.fromkeys(models, 100_000)),
+                POOL_TERMS_HASH, expect]
+        if governed:
+            return p.rpc("governed_claim", *args, 201, Json(routes))
+        return p.rpc("priced_claim", *args)
+
+    old = pack("P9", historical=True)
+    before = request(old, expect="*")
+    assert before["slot"] == 0
+    migration("775-revise-sales-sandbox-registrations.sql")
+
+    class Native:
+        def rpc(self, name, args):
+            fields = FUNCTION_SIGNATURES[name]
+            assert {field for field, _ in fields} == args.keys()
+            return p.rpc(name[len("collection_"):-3],
+                         *[Json(args[k]) if t == "jsonb" else args[k] for k, t in fields])
+
+    denied = {"error": "current_sandbox_registration_required"}
+    for family in ("P9", "P10"):
+        original, revised = pack(family, historical=True), pack(family)
+        assert original.batch_id == "pool-" + original.settings_hash[7:]
+        assert revised.batch_id != "pool-" + revised.settings_hash[7:]
+        assert original.batch_id != revised.batch_id
+        assert p.rpc("registered_sandbox", family) == {"kind": "train", "registry_sha256": _hash(sandbox(family))}
+        assert request(original) == denied and request(original, expect="*") == denied
+        assert request(original, settings=revised.settings_hash) == denied
+        assert request(original, governed=False) == denied
+        assert request(revised) == denied
+        assert request(revised, settings=original.settings_hash) == denied
+        assert request(revised, settings=revised.settings_hash,
+                       cases=[family + "-s20000000"] * 7 + ["P8-s20000000"]) == denied
+        assert request(revised, settings=revised.settings_hash,
+                       cases=[family + "-s20000000"] * 7 + [family + "-s1000"]) == denied
+        intake = GovernedIntake(Native(), None, 201, revised.routes, lambda: 201)
+        model = intake.claim_pool(revised, p.harness, expected_model=None)["model"]
+        corrected = intake.claim_pool(revised, p.harness, expected_model=model)
+        assert corrected["batch_id"] == revised.batch_id
+        assert corrected["reward_rate_bps"] == 15000 and corrected["slot"] == 0
+
+    assert request(old, job=before["job_id"], expect="*") == before
+    assert p.rpc("batch_jobs", old.batch_id)[0]["job_id"] == before["job_id"]
+    for family in ("P7", "P8"):
+        assert pack(family).batch_id == pack(family, historical=True).batch_id
+        assert request(pack(family))["model"] in (programs.CLOSE, programs.FAR)
+    assert p.sql("select count(*) from public.collection_registered_sandboxes",owner=True) == 6
+    with pytest.raises(p.driver.Error):
+        p.sql("UPDATE public.collection_registered_sandboxes SET kind='evaluation' WHERE family='P9' AND revision=1", owner=True)
+    with pytest.raises(p.driver.Error):
+        p.sql("INSERT INTO public.collection_registered_sandboxes(family,kind,registry_sha256) "
+              "VALUES ('P88','train',%s)", ('sha256:' + 'b'*64,))

@@ -691,7 +691,7 @@ class PostgrestTransport(StoreTransport):
         return "PostgrestTransport(%r)" % self._base_url
 
     def _raise_for_status(self, response: httpx.Response, context: str,
-                          *, operation: str, resource: str) -> None:
+                          *, operation: str, resource: str, prior_response_uncertain: bool = False) -> None:
         if 200 <= response.status_code < 300:
             return
         detail = ""
@@ -706,7 +706,7 @@ class PostgrestTransport(StoreTransport):
         if response.status_code == 500 and isinstance(code, str) and code in {"55P03", DEADLOCK_SQLSTATE}:
             raise ArenaStoreUnavailable(
                 "%s failed: HTTP %d%s" % (context, response.status_code, detail),
-                transaction_rolled_back=True,
+                transaction_rolled_back=not prior_response_uncertain,
                 operation=operation, resource=resource,
                 http_status=response.status_code, code=code,
             )
@@ -816,7 +816,9 @@ class PostgrestTransport(StoreTransport):
                     % (function, response.status_code), operation="rpc", resource=function,
                     http_status=response.status_code,
                 )
-            self._raise_for_status(response, "rpc %s" % function, operation="rpc", resource=function)
+            # A later SQL rollback cannot disprove a commit whose response was lost.
+            self._raise_for_status(response, "rpc %s" % function, operation="rpc",
+                                   resource=function, prior_response_uncertain=read_retry_used)
             try:
                 return response.json()
             except ValueError as exc:

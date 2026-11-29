@@ -94,7 +94,7 @@ def prepare_pool(args):
     if args.first_seed + args.scenario_count > 10_000_000:
         raise ValueError("new training seed bands belong to the registered finite V3 programs")
     cases = [{"scenario_id":f"{args.family}-s{i}"} for i in range(args.first_seed,args.first_seed+args.scenario_count)]
-    agent,builder=experiment_revisions(c["scenario_id"] for c in cases)
+    _,builder=experiment_revisions(c["scenario_id"] for c in cases)
     with workflow_sources(args.champion_repo,args.poet_repo,corrections=True,builder_revision=builder) as sources:
         split=sources[1].training_partition(args.family)
     routes = {m: REFERENCE_ROUTE if m == REFERENCE_MODEL else GENERATOR_ROUTES[m].tag for m in args.model}
@@ -154,7 +154,9 @@ def prepare_pool(args):
             store_private_json(path, raw)
     else:
         store_private_json(path, raw)
-    print(json.dumps({"batch":spec.batch_id,"slots":len(spec.slots),"builder":builder,"harness":agent}))
+    from lab_arena.collection_experiment import source_revisions
+    agent, builder = source_revisions(spec.raw)
+    print(json.dumps({"batch": spec.batch_id, "slots": len(spec.slots), "builder": builder, "harness": agent}))
     return 0
 
 

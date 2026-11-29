@@ -1561,6 +1561,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         if experiment or "capture_version" in raw
         else {}
     )
+    if experiment:
+        source_args["agent_revision"] = agent
     with workflow_sources(args.champion_repo, args.poet_repo, **source_args) as sources:
         experiment_inputs = experiments.read_inputs(experiment, args.experiment_inputs, sources, prompt=prompt) if experiment else None
         try:

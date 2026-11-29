@@ -396,7 +396,7 @@ def native_payment_evidence(objects, job, manifest, *, receipts_out=None):
     run, batch, model = job["job_id"], job["batch_id"], job["model"]
     rule = task_payment_rule(job)
     family = job["scenario_id"].split("-s")[0]
-    from lab_arena.collection_workflow import NATIVE_PARTITIONS
+    from lab_arena.collection_workflow import LONG_TURN_CHAMPION_REV, NATIVE_PARTITIONS
 
     capture = {
         "capture_version": COMPARISON_CAPTURE,
@@ -417,6 +417,10 @@ def native_payment_evidence(objects, job, manifest, *, receipts_out=None):
         grader = entry["grader"]
     else:
         agent, builder = comparison_revisions(capture)
+        if rule == POOL_PAYMENT_RULE and job["harness_commit"] == LONG_TURN_CHAMPION_REV:
+            from lab_arena.collection_experiment import source_revisions
+            settings = read_artifact(objects, batch, run, "settings", manifest["settings"], 2 << 20)
+            agent, builder = source_revisions(settings)
         partition = NATIVE_PARTITIONS.get(family)
         grader = {"P7":"posting","P8":"qualification","P9":"outreach","P10":"outreach"}.get(family)
     if (

@@ -312,3 +312,52 @@ def test_final_grade_exception_preserves_the_original_answer(tmp_path):
         json.loads(event)["kind"] == "reply"
         for event, _ in journal.read(journal.hashes)
     )
+
+
+def test_long_turn_is_a_new_standing_assignment_only():
+    from lab_arena.collection_workflow import CORRECTION_CHAMPION_REV
+    from tests.lab_arena.collection_pool_worker_test import pool_raw, PROMPT
+
+    original = pool_raw()
+    longer = deepcopy(original)
+    longer["arms"][0]["max_tokens"] = 16384
+    a = experiments.load_experiment(original, PROMPT)
+    b = experiments.load_experiment(longer, PROMPT)
+    assert a.batch_id != b.batch_id
+    assert experiments.source_revisions(original)[0] == CORRECTION_CHAMPION_REV
+    assert experiments.source_revisions(longer)[0] != CORRECTION_CHAMPION_REV
+    assert experiments.source_revisions(longer)[1] == experiments.source_revisions(original)[1]
+    for raw, cap in ((longer, 16385), (settings(), 16384)):
+        raw["arms"][0]["max_tokens"] = cap
+        with pytest.raises(ValueError):
+            experiments.load_experiment(raw, {})
+
+
+def test_long_turn_retries_only_a_declined_reservation_at_the_original_allowance():
+    from lab_arena import collection_broker
+    from tests.lab_arena.collection_pool_worker_test import pool_raw
+
+    arm = dict(pool_raw()["arms"][0], max_tokens=16384)
+    model = arm["model"]
+    calls = []
+
+    def dispatch(request, parameters):
+        calls.append((request, parameters["max_tokens"]))
+        if len(calls) == 1:
+            raise collection_broker.ReservationExceedsBudget("budget_exhausted")
+        return {"id": "gen-x", "model": model, "usage": {"completion_tokens": 79}}
+
+    meter = experiments.ExperimentMeter(SimpleNamespace(model_call=dispatch, versions={model: "rev"}), arm)
+    meter.model_call("step-1", {"model": model, "max_tokens": 16384})
+    assert calls == [("step-1", 16384), ("step-1", 8192)]
+    assert meter.calls[0]["output_allowance"] == 8192
+    assert meter.remaining == arm["max_run_tokens"] - 79
+
+    def ambiguous(request, parameters):
+        calls.append((request, parameters["max_tokens"]))
+        raise collection_broker.CollectionCallError("unknown provider outcome")
+
+    meter.broker.model_call = ambiguous
+    with pytest.raises(collection_broker.CollectionCallError, match="unknown provider outcome"):
+        meter.model_call("step-2", {"model": model, "max_tokens": 16384})
+    assert calls[2:] == [("step-2", 16384)]

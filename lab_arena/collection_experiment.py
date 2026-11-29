@@ -59,13 +59,20 @@ class Experiment:
 
 
 def source_revisions(raw=None):
-    from lab_arena.collection_workflow import experiment_revisions
+    from lab_arena.collection_workflow import (
+        CORRECTION_CHAMPION_REV,
+        LONG_TURN_CHAMPION_REV,
+        experiment_revisions,
+    )
 
     if raw and "program" in raw:
         from lab_arena.collection_programs import sandbox
-        from lab_arena.collection_workflow import CORRECTION_CHAMPION_REV
-        return CORRECTION_CHAMPION_REV, sandbox(raw["program"]["sandbox"])["builder"]
-    return experiment_revisions(c["scenario_id"] for c in (raw or {}).get("cases", []))
+        agent, builder = CORRECTION_CHAMPION_REV, sandbox(raw["program"]["sandbox"])["builder"]
+    else:
+        agent, builder = experiment_revisions(c["scenario_id"] for c in (raw or {}).get("cases", []))
+    if raw and raw.get("payment_rule") == POOL_PAYMENT_RULE and any(a["max_tokens"] > 8192 for a in raw["arms"]):
+        agent = LONG_TURN_CHAMPION_REV
+    return agent, builder
 
 
 def pool_program_id(raw):
@@ -211,7 +218,7 @@ def load_experiment(raw, prompt):
             or model not in GENERATOR_ROUTES
             or not _integer(arm["repeats"], 1, slot_limit)
             or not _integer(arm["max_steps"], 1, 90)
-            or not _integer(arm["max_tokens"], 1, 8192)
+            or not _integer(arm["max_tokens"], 1, 16384 if pool else 8192)
             or not _integer(
                 arm.get("max_run_tokens", arm["max_tokens"]), 1, MAX_RUN_TOKENS
             )
@@ -554,7 +561,17 @@ class ExperimentMeter:
                 "exclude": not self.arm["capture_reasoning"],
             },
         )
-        result = self.broker.model_call(request_id, params)
+        from lab_arena.collection_broker import ReservationExceedsBudget
+
+        try:
+            result = self.broker.model_call(request_id, params)
+        except ReservationExceedsBudget:
+            # The ledger declined before any provider call. A longer arm may still
+            # afford the original turn size under the same job, key and request ID.
+            if limit <= 8192:
+                raise
+            limit = 8192
+            result = self.broker.model_call(request_id, dict(params, max_tokens=limit))
         usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
         counter = output_charge(usage, limit)
         # Unknown output is privately labelled and charged its maximum only for admission.

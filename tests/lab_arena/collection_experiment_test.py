@@ -455,7 +455,7 @@ def test_real_harness_checkpoint_and_archive_under_funded_job_contract(
             "".join(json.dumps(l) + "\n" for l in transcript)
         )
         m = json.loads((path / "meta.json").read_bytes())
-        m["local"] = True
+        m.update(local=True, last_finish_reason="stop")
         (path / "meta.json").write_text(json.dumps(m))
         student = prepare_student_source(harness, builders, path, model=m["model"])
         h = xp._hash(student)

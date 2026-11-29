@@ -51,7 +51,7 @@ def test_real_native_replay_accepts_only_the_verified_pre_turn_state(runtime, tm
         "".join(json.dumps(line) + "\n" for line in lines)
     )
     meta = json.loads((src / "meta.json").read_text())
-    meta["local"] = True
+    meta.update(local=True, last_finish_reason="stop")
     (src / "meta.json").write_text(json.dumps(meta))
     source = prepare_student_source(harness, builders, src, model=meta["model"])
     assert validate_student_source(harness, builders, source) == source

@@ -814,7 +814,6 @@ def signed_students(bundles, harness, builders, key, *, sources_for_bundle=None)
                 "repeat_group_id": "sha256:" + digest(group),
                 "partial": not row["verified_complete"],
                 "final_turn_present": row["verified_complete"],
-                "no_loss_turns": [],
                 "experiment": {
                     "program": program,
                     "ordinal": row["ordinal"],

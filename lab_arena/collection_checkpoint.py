@@ -16,12 +16,21 @@ MAX_SOURCE_BYTES = 16 * 1024 * 1024
 SCHEMA = "leadpoet.collection.student-source.v1"
 
 
-def require_private_evidence(value):
+def require_private_evidence(value, *, native_assistant_paths=frozenset()):
     from lab_arena.training_capture import sanitize_training_value
 
-    _, changes = sanitize_training_value(value, aggregate_parts=True)
+    _, changes = sanitize_training_value(value, aggregate_parts=True, native_assistant_paths=native_assistant_paths)
     if changes:
         raise ValueError("sensitive or opaque material in collection evidence")
+
+
+def require_node_transcript(messages):
+    """The local model exposes plain reasoning on top-level assistant messages only."""
+    if not isinstance(messages, list):
+        raise ValueError("invalid native transcript")
+    paths = frozenset((str(i),) for i, message in enumerate(messages)
+                      if isinstance(message, dict) and message.get("role") == "assistant")
+    require_private_evidence(messages, native_assistant_paths=paths)
 
 
 def digest(value):
@@ -238,7 +247,7 @@ def student_answer_complete(meta):
     )
 
 
-def _derive(builders, original, model, scratch, provenance=None):
+def _derive(builders, original, model, scratch, provenance=None, model_revision=None):
     # The CLI reads the producer's original files. Downstream users rebuild from
     # these same bytes; the stored student checkpoint itself is never trusted.
 
@@ -251,18 +260,26 @@ def _derive(builders, original, model, scratch, provenance=None):
         raise ValueError("student source exceeds its size limit")
     if any(builders.KEYS.search(s) for s in original.values()):
         raise ValueError("student record contains credentials")
+    meta = json.loads(original["meta.json"])
+    if model_revision is not None:
+        from lab_arena.collection_programs import STUDENT, STUDENT_REVISION
+        if (model_revision != STUDENT_REVISION or str(model).lower() != STUDENT
+                or provenance is not None or meta.get("local") is not True):
+            raise ValueError("invalid local student weights")
     for name, value in original.items():
         parsed = (
             [json.loads(line) for line in value.splitlines() if line.strip()]
             if name.endswith(".jsonl")
             else json.loads(value)
         )
-        require_private_evidence(parsed)
+        if name == "transcript.jsonl" and model_revision is not None:
+            require_node_transcript(parsed)
+        else:
+            require_private_evidence(parsed)
     src = scratch / "source"
     src.mkdir()
     for name in FILES:
         (src / name).write_text(original[name], encoding="utf-8")
-    meta = json.loads(original["meta.json"])
     if not isinstance(model, str) or not model.strip() or meta.get("model") != model:
         raise ValueError("student source needs the assigned model identity")
     if type(meta.get("local")) is not bool or meta["local"] != (provenance is None):
@@ -335,6 +352,7 @@ def _derive(builders, original, model, scratch, provenance=None):
         "original": original,
         "source_sha256": digest(original),
         "student_model": model,
+        **({"student_model_revision": model_revision} if model_revision is not None else {}),
         **({"provenance": provenance} if provenance is not None else {}),
         "scenario_id": f"{spec['task']}-s{spec['seed']}",
         "split": scenario_split(builders, task, spec.get("shape")),
@@ -347,9 +365,9 @@ def _derive(builders, original, model, scratch, provenance=None):
     }
 
 
-def prepare_student_source(harness, builders, folder, *, model, provenance=None):
+def prepare_student_source(harness, builders, folder, *, model, provenance=None, model_revision=None):
     with tempfile.TemporaryDirectory(prefix="collection-student-") as temp:
-        return _derive(builders, _native_files(folder), model, Path(temp), provenance)
+        return _derive(builders, _native_files(folder), model, Path(temp), provenance, model_revision)
 
 
 def validate_student_source(harness, builders, source):
@@ -360,6 +378,7 @@ def validate_student_source(harness, builders, source):
             source["student_model"],
             Path(temp),
             source.get("provenance"),
+            source.get("student_model_revision"),
         )
     if digest(proof) != digest(source):
         raise ValueError("student branch does not match its replay")

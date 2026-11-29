@@ -361,3 +361,71 @@ def test_replayed_stamp_ref_keeps_original_partition(pool_fixture, tmp_path):
     row["artifact_sha256"] = store_artifact(env.objects,batch,rid,"manifest",manifest)["sha256"]
     with pytest.raises(ValueError,match="cross-run"):
         write_dataset(spec,env.db,env.objects,tmp_path/"bad.zip",full_trajectories=True,only_jobs={rid},publish=False,prompt=PROMPT)
+
+
+def test_export_reuses_only_unchanged_signed_parent_and_rechecks_source_holds(pool_fixture, monkeypatch):
+    from copy import deepcopy
+    from lab_arena import collection_experiment, collection_pool_source
+
+    env = pool_fixture
+    good, bad = scripts_for(env, "P9")
+    spec = simulation(env, pool_raw(repeats=2), [good, bad])
+    job = env.jobs[-1]
+    source = funded_source(env.db, env.objects, spec.batch_id, job["job_id"], PROMPT)
+    original = collection_experiment.pool_verified_result
+    visits = []
+
+    def replay(*args, **kwargs):
+        visits.append(args[1]["job_id"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(collection_experiment, "pool_verified_result", replay)
+    checked = {}
+    def verify(student):
+        collection_pool_source.verify_funded_source(env.db, env.objects, student, PROMPT, replay_cache=checked)
+
+    verify(source)
+    verify(deepcopy(source))
+    assert visits == [job["job_id"]]
+    altered = deepcopy(source)
+    altered["failure"]["turn"] += 1
+    with pytest.raises(ValueError, match="differs from its original"):
+        verify(altered)
+    grant = env.grants[job["job_id"]]
+    grant["unresolved"] = 1
+    with pytest.raises(ValueError, match="unconfirmed|evidence differs"):
+        verify(source)
+    grant["unresolved"] = 0
+    env.objects.put(f"collection/{spec.batch_id}/{job['job_id']}/saved/quarantine.json", b"{}")
+    with pytest.raises(ValueError, match="quarantined"):
+        verify(source)
+    assert visits == [job["job_id"]]
+
+
+def test_two_exported_continuations_check_the_same_native_parent_once(pool_fixture, tmp_path, monkeypatch):
+    from lab_arena import collection_experiment
+
+    env = pool_fixture
+    good, bad = scripts_for(env, "P9")
+    initial = simulation(env, pool_raw(repeats=2), [good, bad])
+    original_id = env.jobs[-1]["job_id"]
+    source = funded_source(env.db, env.objects, initial.batch_id, original_id, PROMPT)
+    digest = "sha256:" + judge.digest(source)
+    write_new(env.inputs / (digest[7:] + ".json"), source)
+    continuation = pool_raw("P9", EXPERT, 2)
+    continuation.pop("successor_seeds")
+    continuation["arms"][0]["role"] = "continuation"
+    continuation["cases"][0]["source_sha256"] = digest
+    spec = simulation(env, continuation, [good[-2:], good[-2:]])
+    original = collection_experiment.pool_verified_result
+    replayed = []
+
+    def count(*args, **kwargs):
+        replayed.append(args[1]["job_id"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(collection_experiment, "pool_verified_result", count)
+    result = write_dataset(spec, env.db, env.objects, tmp_path / "siblings.zip", full_trajectories=True, prompt=PROMPT)
+    assert result["correction_pairs"] == result["trajectory_rows"] == 2
+    assert replayed.count(original_id) == 1
+    assert len(replayed) == 3

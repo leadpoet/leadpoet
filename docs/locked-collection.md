@@ -268,3 +268,13 @@ registers each pack’s immutable caps. Lower-ranked work waits until every
 unfinished higher-rank draw has a confirmed cap. The ordinary key priority, normal/reserve preference,
 epoch limit, route controls and once-only draw rules still apply. The pack
 list is a read-only hint; the actual grant decision runs inside the claim lock.
+
+A missing cost on a first generator reply is unresolved billing. After three distinct
+terminal, first-turn HTTP 200s with original OpenRouter generation IDs remain unpriced
+for 30 seconds within five minutes, new governed purchases on that funding account,
+model and route wait. The existing unsettled ledger supplies the evidence; when account
+identity is unavailable the hold applies to the individual key. Other accounts and
+models can use their original grants. Positive charges and verified zero charges are
+both settled outcomes. Exact-generation reconciliation can clear the condition early.
+Otherwise eligibility returns automatically as those failures leave the five-minute
+window. Existing jobs, earned rewards, and unknown cost reservations keep their identity.

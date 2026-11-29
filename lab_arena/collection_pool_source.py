@@ -18,7 +18,7 @@ class NoCorrectionState(ValueError):
 
 
 def funded_source(
-    database, objects, batch_id, run_id, prompt, *, classify_grounding=False, expected_registry=None
+    database, objects, batch_id, run_id, prompt, *, classify_grounding=False, expected_registry=None, replay_cache=None
 ):
     """Reconstruct the source from original provider replies, ledger funding and per-turn state."""
     from lab_arena.collection_experiment import load_experiment, pool_verified_result
@@ -44,6 +44,14 @@ def funded_source(
         digest=POOL_TERMS_HASH,
         subset=True,
     )
+    if replay_cache is not None:
+        # Export siblings can share the exact source. Re-read the authenticated
+        # parent ledger and privacy pointer on every visit before reusing its replay.
+        if objects.get_optional_bounded(f"collection/{batch_id}/{run_id}/saved/quarantine.json", 8192) is not None:
+            raise ValueError("funded checkpoint is quarantined")
+        key = judge.digest([job, grants[run_id], prompt, classify_grounding, expected_registry])
+        if key in replay_cache:
+            return replay_cache[key]
     manifest = read_artifact(
         objects,
         batch_id,
@@ -103,7 +111,7 @@ def funded_source(
         )
         fatal = True
     origin = {k: job[k] for k in ("batch_id", "job_id", "artifact_sha256")}
-    return {
+    result = {
         "schema": SCHEMA,
         "origin": origin,
         "scenario_id": job["scenario_id"],
@@ -117,9 +125,13 @@ def funded_source(
         "failure": {"reason": reason, "turn": turn, **labels},
         "split": row["split"],
     }
+    if replay_cache is not None:
+        replay_cache.clear()
+        replay_cache[key] = result
+    return result
 
 
-def verify_funded_source(database, objects, student, prompt, *, expected_registry=None):
+def verify_funded_source(database, objects, student, prompt, *, expected_registry=None, replay_cache=None):
     origin = student["origin"]
     original = funded_source(
         database,
@@ -128,7 +140,7 @@ def verify_funded_source(database, objects, student, prompt, *, expected_registr
         origin["job_id"],
         prompt,
         classify_grounding="unrepaired_grounding" in student["failure"],
-        expected_registry=expected_registry,
+        expected_registry=expected_registry, replay_cache=replay_cache,
     )
     if original != student:
         raise ValueError("funded checkpoint differs from its original paid run")

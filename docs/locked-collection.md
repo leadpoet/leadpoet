@@ -244,3 +244,20 @@ It checks the stored interruption, original signed grant, exact provider generat
 settled costs and native completion. An approved `--apply` stores the canonical verified manifest and uses the
 original job to earn its original signed rate in the current open funding epoch. The recovery row permanently
 links both artifact hashes. Reapplying the same recovery yields the existing earning. Finalized quotes stay immutable.
+
+### Ordered work from otherwise stranded standing grants
+
+An operator may annotate a frozen selected slot with `work_rank` (0 first) and
+`draw_cap` (its original provider reservation in microusd). Set these only
+from the existing verified manifests and replace the selection atomically
+under the collection claim lock. The default rank is zero and a default
+selection keeps its original behavior.
+
+A grant can serve a lower rank while an earlier rank remains unfinished only
+if the lower draw fits both its signed limit and a fresh provider balance. The
+allocator protects the minimum ceiling of every unfinished earlier rank,
+including live leases. It considers other grants on the same provider account
+and the funds that active reservations might release. Missing higher-rank
+ceilings fail closed. The ordinary key priority, normal/reserve preference,
+epoch limit, route controls and once-only draw rules still apply. The pack
+list is a read-only hint; the actual grant decision runs inside the claim lock.

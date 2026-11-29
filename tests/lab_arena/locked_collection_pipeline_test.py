@@ -540,3 +540,76 @@ def test_incomplete_model_response_keeps_only_its_safe_generation_id(
     assert call.kwargs["p_cost"] is None and call.kwargs["p_status"] == 0
     assert call.kwargs["p_hash"] == contracts.hash_bytes(b"partial").removeprefix("sha256:")
     assert call.kwargs["p_provider_id"] == ("gen-original" if header_id == "gen-original" else None)
+
+
+@pytest.mark.parametrize(("body_ids", "headers", "expected"), [
+    ({"job_id": "dl-real"}, {"x-vercel-id": "iad1::example-legacy"}, "dl-real"),
+    ({"requestId": "dl-real"}, {"X-Deepline-Request-Id": "dl-real"}, "dl-real"),
+    ({}, {"X-Deepline-Request-Id": "dl-headers"}, "dl-headers"),
+    ({}, {"x-request-id": "legacy-id"}, "legacy-id"),
+    ({"job_id": "dl-one", "request_id": "dl-two"}, {}, None),
+    ({"job_id": "dl-real"}, {"x-deepline-request-id": "dl-other"}, None),
+    ({"job_id": "dl-real"}, {"x-deepline-request-id": "invalid id"}, None),
+    ({"job_id": "ctx-tool-" + "a" * 32}, {}, None),
+])
+def test_research_call_keeps_one_unambiguous_deepline_receipt(body_ids, headers, expected):
+    from unittest.mock import Mock
+
+    transport = Mock()
+    transport.send.return_value = broker.ProviderResponse(
+        200, headers, json.dumps({**body_ids, "billing": {"cost_usd": 0.003}}).encode())
+    meter = setup_broker(None, None, {}, transport)
+    meter._credential = Mock(return_value="test-secret")
+    meter._rpc = Mock(side_effect=[{"status": "reserved"}, None])
+    meter._call("research-one", "deepline", "https://code.deepline.com/api/v2/integrations/tool/execute", b"{}", 5000)
+    receipt = meter._rpc.call_args.kwargs
+    assert receipt["p_provider_id"] == expected
+    assert receipt["p_cost"] == 3000 and receipt["p_status"] == 200
+    transport.send.assert_called_once()
+
+
+@pytest.mark.parametrize(("provider", "observed_id"), [("deepline", "dl-interrupted"), ("judge", "gen-judge")])
+def test_interrupted_provider_call_retains_receipt_identity_without_settling(provider, observed_id):
+    from unittest.mock import Mock
+
+    transport = Mock()
+    transport.send.side_effect = broker.ProviderTransportError(
+        "ReadTimeout", deepline_job_id="dl-interrupted", openrouter_generation_id="gen-judge", observed_body=b"partial")
+    meter = setup_broker(None, None, {}, transport)
+    meter._credential = Mock(return_value="test-secret")
+    meter._rpc = Mock(side_effect=[{"status": "reserved"}, None])
+    with pytest.raises((CollectionCallError, judge.JudgeUnavailable)):
+        meter._call("one", provider, "https://invalid.test/", b"{}", 5000)
+    receipt = meter._rpc.call_args.kwargs
+    assert receipt["p_provider_id"] == observed_id and receipt["p_cost"] is None
+    transport.send.assert_called_once()
+
+
+@pytest.mark.parametrize("state", ["posted", "pending", "wrong_request"])
+def test_deepline_research_resolves_provisional_usage_only_from_original_exact_bill(state):
+    from unittest.mock import Mock
+    from tests.lab_arena.test_deepline_catalog import frozen
+
+    rid, tool = "vendor-original", "vendor_company_search"
+    original = {"job_id": rid, "billing": {"credits_charged": 0, "pricing_status": "pending"}}
+    amount = {"id": "charge", "request_id": rid, "provider": "vendor", "operation": tool,
+              "credits": 0.02, "delta": -0.02, "charge_state": state, "charge_finality": "final"}
+    final = {"recent": {"request_id": "other" if state == "wrong_request" else rid, "entries": [amount]}}
+    http = Mock()
+    http.send.side_effect = [broker.ProviderResponse(200, {}, json.dumps(doc).encode()) for doc in (original, final)]
+    meter = setup_broker(None, None, {"deepline_key_id": "original-key"}, http)
+    meter.catalog = frozen()
+    meter._credential = Mock(return_value="fixture-key")
+    meter._rpc = Mock(side_effect=[{"status": "reserved"}, None])
+    request = {"tool": tool, "payload": {"query": "fixture"}}
+    if state == "posted":
+        assert meter.deepline("research", request) == original
+    else:
+        with pytest.raises(CollectionCallError, match="unverified"):
+            meter.deepline("research", request)
+    assert [call.kwargs["method"] for call in http.send.call_args_list] == ["POST", "GET"]
+    assert http.send.call_args.kwargs["url"] == broker.DEEPLINE_EXACT_BILLING_URL + rid
+    assert http.send.call_args.kwargs["headers"]["authorization"] == "Bearer fixture-key"
+    receipt = meter._rpc.call_args.kwargs
+    assert receipt["p_cost"] == (2000 if state == "posted" else None)
+    assert receipt["p_provider_id"] == rid

@@ -1570,6 +1570,25 @@ def _deepline_job_request_id(document: Any) -> Optional[str]:
     return present[0]
 
 
+def deepline_response_receipt_id(document: Any, headers: Mapping[str, str]) -> Optional[str]:
+    """Bind native IDs across response aliases before falling back to a gateway trace."""
+    headers = {name.lower(): value for name, value in headers.items()}
+    body_present = isinstance(document, Mapping) and any(
+        name in document for name in ("job_id", "request_id", "requestId")
+    )
+    body_id = _deepline_job_request_id(document)
+    header_id = _deepline_response_header_request_id(headers, allow_edge_fallback=not body_present)
+    if (body_present and body_id is None) or ("x-deepline-request-id" in headers and header_id is None):
+        return None
+    if body_id and header_id and body_id != header_id:
+        return None
+    receipt = body_id or header_id or headers.get("x-request-id")
+    if (not isinstance(receipt, str) or not _DEEPLINE_NATIVE_REQUEST_ID_RE.fullmatch(receipt)
+            or _DEEPLINE_REQUEST_ID_RE.fullmatch(receipt)):
+        return None
+    return receipt
+
+
 def _deepline_terminal_failure(
     response: ProviderResponse, document: Any, *, execution_key: Optional[str],
     operation: Optional[str] = None, operation_aliases: Sequence[str] = (),

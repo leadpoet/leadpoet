@@ -334,6 +334,7 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
         database=env.db,
         objects=env.objects,
     )
+    args["reference_route"] = "deepinfra/fp8"
     unfinished = compiler.stage_followups(**args)
     assert all(
         p["program"]["collection"] != "C5" for d in unfinished for p in d["staged"]
@@ -361,7 +362,9 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
     assert 1 <= len(c4) <= 7 and all(
         r["max_slots"] == 4 and len(r["arms"]) == 2 for r in c4
     )
+    assert all(r["routes"].get(v3.FAR, "deepinfra/fp8") == "deepinfra/fp8" for r in c4)
     (c5,) = [r for r in staged.values() if r["program"]["collection"] == "C5"]
+    assert c5["routes"][v3.FAR] == "coreweave/fp8"
     spec5 = simulation(env, c5, [yes, bad])
     out = tmp_path / "map.zip"
     m = write_dataset(
@@ -539,3 +542,22 @@ def test_registry_verifies_gate_signer_results_and_refuses_evaluation(
     assert v3.sandbox("P88")["kind"] == "evaluation"
     with pytest.raises(ValueError, match="evaluation"):
         v3.program("C1", "P88", "base")
+
+
+def test_fresh_correction_can_pin_existing_approved_route_and_turn_limit():
+    from scripts import collection_program_schedule as schedule
+    from lab_arena.collection_broker import GENERATOR_ROUTES, REFERENCE_MODEL, REFERENCE_ROUTE
+
+    teachers = (v3.CLOSE, v3.FAR)
+    caps = dict.fromkeys(teachers, 100000)
+    args = (v3.program("C2", "P9", "brief"), [{"scenario_id": "P9-s20000000"}], teachers, caps)
+    before = _pack(*args)
+    after = _pack(*args, reference_route=GENERATOR_ROUTES[REFERENCE_MODEL].tag, long_turn_models={v3.FAR})
+    assert before["routes"][v3.FAR] == REFERENCE_ROUTE and before["arms"][1]["max_tokens"] == 8192
+    assert after["routes"][v3.FAR] == GENERATOR_ROUTES[v3.FAR].tag
+    assert [a["max_tokens"] for a in after["arms"]] == [8192, 16384]
+    assert before["budget_microusd"] == after["budget_microusd"] and before["cases"] == after["cases"]
+    assert xp.load_experiment(before, PROMPT).batch_id != xp.load_experiment(after, PROMPT).batch_id
+    assert set(schedule.slot_keys(before)) == set(schedule.slot_keys(after))
+    with pytest.raises(ValueError):
+        xp.load_experiment(_pack(*args, reference_route="unreviewed/upstream"), PROMPT)

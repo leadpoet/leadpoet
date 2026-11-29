@@ -561,3 +561,12 @@ def test_fresh_correction_can_pin_existing_approved_route_and_turn_limit():
     assert set(schedule.slot_keys(before)) == set(schedule.slot_keys(after))
     with pytest.raises(ValueError):
         xp.load_experiment(_pack(*args, reference_route="unreviewed/upstream"), PROMPT)
+
+def test_followup_service_can_reach_a_later_case_in_its_bounded_tick():
+    import shlex
+
+    config = Path("deploy/leadpoet-collection-v3-followups.conf").read_text()
+    line = next(line for line in config.splitlines() if line.startswith("ExecStopPost="))
+    argv = shlex.split(line.split("=", 1)[1])
+    assert argv[0:2] == ["-/usr/bin/timeout", "40s"]
+    assert argv[argv.index("--max-cases") + 1] == "4"

@@ -165,3 +165,25 @@ def test_pinned_private_subtree_needs_no_other_project_blobs(tmp_path):
     _materialize(partial, rev, out, "harness/gtm-tasks")
     assert (out / "harness/gtm-tasks/sample").read_text() == "harness/gtm-tasks"
     assert not (out / "unrelated").exists()
+
+
+def test_local_matched_opening_is_the_real_funded_request(runtime):
+    from lab_arena.collection_checkpoint import student_system_prompt
+
+    harness, builders = runtime
+    task = builders.build("C06", 3013)
+
+    class OpeningObserved(Exception):
+        pass
+
+    def inspect(body):
+        wanted = student_system_prompt(builders.branch.run_any, body["tools"],
+                                      {"local": True, "system_prompt_source": "funded-workflow-v1"})
+        assert body["messages"] == [{"role": "system", "content": wanted}, {"role": "user", "content": task["prompt"]}]
+        raise OpeningObserved()
+
+    with pytest.raises(OpeningObserved):
+        harness.run_task({"type": "workflow", "scenario": task}, model="local/probe", complete=inspect,
+                         world=builders.world(task), max_steps=1)
+    with pytest.raises(ValueError, match="nonlocal"):
+        student_system_prompt(builders.branch.run_any, [], {"local": False, "system_prompt_source": "funded-workflow-v1"})

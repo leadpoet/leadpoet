@@ -1377,3 +1377,40 @@ def test_subnet_arms_s1_s2_s3_freeze_and_materialize_with_short_reasoning(tmp_pa
         assert all(not m["run_id"].startswith("c2-p8-") for m in group["members"])
         assert all(m["row"]["messages"][-1]["reasoning_content"] != "" for m in group["members"])
 
+
+
+def test_signed_node_and_failure_checkpoint_match_the_funded_opening(monkeypatch, tmp_path):
+    from lab_arena.collection_checkpoint import prepare_student_source, validate_student_source
+    from lab_arena.collection_node_runs import FILES, node_trajectory
+    from lab_arena import collection_programs as programs
+
+    harness, builders, _, prompt = _mock_native_sources(monkeypatch)
+    source = tmp_path / "local"
+    system = ("Complete this sales workflow with the available workspace tools. "
+              "Read the job instructions and use the sources provided. Finish with your answer.")
+    _make_dossier(source, model=programs.STUDENT, disposition="release", system_text=system, prompt_text=prompt)
+    meta = json.loads((source / "meta.json").read_text())
+    meta["system_prompt_source"] = "funded-workflow-v1"
+    (source / "meta.json").write_text(json.dumps(meta))
+
+    def replay():
+        return node_trajectory({name: (source / name).read_text() for name in FILES}, harness=harness,
+                               builders=builders, producer_run_id="matched-opening", student_model=programs.STUDENT,
+                               model_revision=programs.STUDENT_REVISION, repeat=0)
+
+    row = replay()
+    assert row["verified_task_pass"] is False and row["messages"][0] == {"role": "system", "content": system}
+    failure = prepare_student_source(harness, builders, source, model=programs.STUDENT, model_revision=programs.STUDENT_REVISION)
+    assert validate_student_source(harness, builders, failure) == failure
+    assert failure["checkpoint"]["messages"][0] == row["messages"][0]
+
+    del meta["system_prompt_source"]
+    (source / "meta.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="frozen harness"):
+        replay()
+    meta["system_prompt_source"] = "funded-workflow-v1"
+    (source / "meta.json").write_text(json.dumps(meta))
+    transcript = (source / "transcript.jsonl").read_text().replace(system, system + " Extra.")
+    (source / "transcript.jsonl").write_text(transcript)
+    with pytest.raises(ValueError, match="frozen harness"):
+        replay()

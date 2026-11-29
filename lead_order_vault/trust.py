@@ -27,6 +27,7 @@ from . import chain
 from .envelope import (ENCRYPTION_DOMAIN, IDENTITY_SCHEMA, KEY_ALGORITHM, RECEIPTS_DOMAIN, TLS_SCHEMA, canonical,
                        spki_sha256)
 
+BASE_RPC = "https://mainnet.base.org"
 DEPLOYMENT_FILE = Path(__file__).with_name("deployment.json")
 _DEPLOYMENT_FIELDS = ("url", "app_id", "kms_root_public_key", "kms_contract", "chain")
 

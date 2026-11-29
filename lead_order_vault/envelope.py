@@ -21,6 +21,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Mapping, Tuple
 
@@ -73,10 +74,20 @@ def fingerprint(provider: str, secret: str) -> str:
     return "sha256:" + hashlib.sha256(material).hexdigest()
 
 
+def standing_purpose(kind: str, consent_sha256: str) -> str:
+    """Bind an OpenRouter ownership-check envelope to one existing signed registration."""
+    if (kind not in PURPOSES or not isinstance(consent_sha256, str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", consent_sha256)):
+        raise EnvelopeError("purpose_invalid")
+    return "standing-" + kind + ":" + consent_sha256[7:]
+
+
 def _check_header(header: Header) -> None:
     if header.provider not in PROVIDERS:
         raise EnvelopeError("provider_invalid")
-    if header.purpose not in PURPOSES or (header.purpose == "management" and header.provider != "openrouter"):
+    standing = isinstance(header.purpose, str) and re.fullmatch(r"standing-(?:runtime|management):[0-9a-f]{64}", header.purpose)
+    if (header.purpose not in PURPOSES and not standing) or (
+            (header.purpose == "management" or standing) and header.provider != "openrouter"):
         raise EnvelopeError("purpose_invalid")
     if not (40 <= len(header.miner_hotkey) <= 64) or not set(header.miner_hotkey) <= _HOTKEY_CHARS:
         raise EnvelopeError("miner_hotkey_invalid")

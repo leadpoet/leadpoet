@@ -405,6 +405,9 @@ def test_miner_keys_never_fall_back_to_the_direct_transport():
 def test_a_vault_receipt_the_store_does_not_keep_is_logged(caplog):
     from lab_arena.lead_orders.broker import LeadOrderBroker
 
+    # Bittensor initialization sets existing application loggers to CRITICAL.
+    caplog.set_level("CRITICAL", logger="lab_arena.lead_orders.broker")
+
     class Store:
         def __init__(self, answer):
             self.answer = answer

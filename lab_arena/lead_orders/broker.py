@@ -564,7 +564,7 @@ class LeadOrderBroker:
         except Exception as error:  # noqa: BLE001 (store outage; nothing secret is in the receipt)
             status = type(error).__name__
         if status not in ("recorded", "exists"):
-            _LOG.error("lead-order vault receipt not kept: call %s, %s, %s", call_id, kind, status)
+            _LOG.critical("lead-order vault receipt not kept: call %s, %s, %s", call_id, kind, status)
 
     # -- the call -------------------------------------------------------------
     def call(self, token: str, request: BrokerRequest) -> ProviderResponse:

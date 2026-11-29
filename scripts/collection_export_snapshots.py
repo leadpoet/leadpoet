@@ -14,6 +14,7 @@ from zipfile import ZipFile
 
 from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
+from lab_arena.collection_programs import UnknownSandboxRevision
 from lab_arena.collection_training_eligibility import row_training_exclusion, training_exclusion
 from lab_arena.collection_experiment import load_experiment
 from lab_arena.collection_experiment_export import write_dataset
@@ -210,9 +211,25 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         inputs = {}
         work = []
         offers = {}
+        awaiting_reader = 0
         for path in manifests:
             raw = json.loads(read_file(path))
-            experiment = load_experiment(raw, prompt) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
+            try:
+                experiment = load_experiment(raw, prompt) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
+            except UnknownSandboxRevision:
+                # A rolling release may stage the next catalog before this reader updates.
+                # Defer only a newly registered pack with no work or publication to lose.
+                batch = path.stem
+                if not batch.startswith("pool-") or not intake.SHA.fullmatch("sha256:" + batch[5:]) or batch in old:
+                    raise
+                program = raw["program"]
+                registered = db.rpc("collection_registered_sandbox_v1", {"p_family": program["sandbox"]})
+                if registered != {"kind": "train", "registry_sha256": program["registry_sha256"]}:
+                    raise
+                if db.rpc("collection_batch_jobs_v1", {"p_batch": batch}) != []:
+                    raise
+                awaiting_reader += 1
+                continue
             batch = experiment.batch_id if experiment else load_batch(raw, prompt).batch_id
             if path != legacy and path.stem != batch:
                 raise ValueError("paid manifest name differs from its contents")
@@ -345,4 +362,6 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 counts["pending"] += (
                     len(group["members"]) - len(group.get("released", ())) - len(group.get("held", {}))
                 )
+        if awaiting_reader:
+            counts["awaiting_registry_reader"] = awaiting_reader
         return {"snapshot": digest, "last_group": cursor, "pass": pass_number, **counts}

@@ -14,6 +14,7 @@ from zipfile import ZipFile
 
 from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
+from lab_arena.collection_training_eligibility import row_training_exclusion, training_exclusion
 from lab_arena.collection_experiment import load_experiment
 from lab_arena.collection_experiment_export import write_dataset
 from lab_arena.collection_workflow import store_artifact
@@ -109,6 +110,7 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
                     candidate.read(name) != saved.read(name) for name in candidate.namelist()
                 ):
                     raise ValueError("previous private archive differs from verified rows")
+        diagnostic = {}
         with ZipFile(target) as z:
             if z.testzip() or json.loads(z.read("metadata.json")) != meta:
                 raise ValueError("invalid stored private trajectory archive")
@@ -120,6 +122,10 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
                     if row["messages"]:
                         raise ValueError("held transcript in private archive")
                     held[rid] = row["capture_hold"]
+                elif reason := row_training_exclusion(row):
+                    diagnostic[rid] = reason
+        if diagnostic:
+            result["diagnostic_runs"] = diagnostic
         with target.open("rb") as stream:
             archive_hash = hashlib.file_digest(stream, "sha256").hexdigest()
         if previous.get("dataset_sha256") != meta["dataset_sha256"]:
@@ -316,13 +322,25 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             last_pack_seconds = time.monotonic() - started
             cursor = batch + "/" + case
 
+        # Apply a retrospective quality finding to the new index immediately.
+        # Existing content-addressed archives remain valid original evidence.
+        for batch, groups in offers.items():
+            manifest_program = inputs[batch][0].get("program")
+            for case, group in groups.items():
+                reason = training_exclusion(manifest_program, case)
+                if reason:
+                    groups[case] = dict(group, training_exclusion=reason)
         manifest = {"schema": "collection.private-export-index.v1", "offers": offers}
         digest = _save(directory, manifest) if offers != old or old_digest is None else old_digest
         counts = Counter()
         for groups in offers.values():
             for group in groups.values():
                 counts["registered"] += len(group["members"])
-                counts["released"] += len(group.get("released", ()))
+                released = len(group.get("released", ()))
+                counts["released"] += released
+                diagnostic = released if group.get("training_exclusion") else len(group.get("diagnostic_runs", {}))
+                if diagnostic:
+                    counts["diagnostic_released"] += diagnostic
                 counts["held"] += len(group.get("held", {}))
                 counts["pending"] += (
                     len(group["members"]) - len(group.get("released", ())) - len(group.get("held", {}))

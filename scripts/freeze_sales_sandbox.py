@@ -15,6 +15,7 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from lab_arena.collection_judge import digest
+from lab_arena.collection_training_eligibility import row_training_exclusion
 from scripts.collection_review import read_file
 
 STUDENT = "Qwen/Qwen3.5-4B"
@@ -170,7 +171,7 @@ def observation(row, short_words, *, node=False):
     if program:
         from lab_arena import collection_programs as programs
 
-        entry = programs.sandbox(family)
+        entry = programs.program_entry(program)
         identified_family, identified_variant, ordinal = programs.identity(
             row["scenario_id"]
         )
@@ -283,10 +284,17 @@ def packs(root, snapshot):
                         case,
                     ):
                         raise ValueError("trajectory identity mismatch")
+                    exclusion = row_training_exclusion(row)
+                    index_reason = group.get("training_exclusion") or group.get("diagnostic_runs", {}).get(rid)
+                    if index_reason and index_reason != exclusion:
+                        raise ValueError("export index training exclusion differs from its original row")
                     pair_path = f"pairs/{rid}.jsonl"
-                    pair = (
-                        read_member(z, pair_path) if pair_path in z.namelist() else None
-                    )
+                    diagnostic_path = f"diagnostics/{pair_path}"
+                    if diagnostic_path in z.NameToInfo:
+                        if not exclusion or pair_path in z.NameToInfo:
+                            raise ValueError("invalid diagnostic pair in export archive")
+                        pair_path = diagnostic_path
+                    pair = read_member(z, pair_path) if pair_path in z.NameToInfo else None
                     yield row, pair, group["archive_sha256"]
 
 
@@ -470,6 +478,8 @@ def freeze(
     corrections = {}
     seen = set()
     provenance = {}
+    diagnostic = {}
+    diagnostic_pairs = Counter()
     restatements = set()
     lineage = sha256()
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -486,12 +496,23 @@ def freeze(
                 observations.append(o)
                 blob = encoded(row)
                 row_hash = sha256(blob).hexdigest()
-                archive_entry(z, "runs/" + o.run + ".jsonl", blob)
+                reason = row_training_exclusion(row)
+                prefix = ""
+                if reason:
+                    diagnostic[o.run] = reason
+                    prefix = "diagnostics/"
+                archive_entry(z, prefix + "runs/" + o.run + ".jsonl", blob)
                 if pair is not None:
-                    corrections[o.run] = validate_pair(row, pair)
-                    archive_entry(z, "pairs/" + o.run + ".jsonl", encoded(pair))
+                    kind = validate_pair(row, pair)
+                    if reason:
+                        diagnostic_pairs[reason] += 1
+                    else:
+                        corrections[o.run] = kind
+                    archive_entry(z, prefix + "pairs/" + o.run + ".jsonl", encoded(pair))
                 lineage.update(encoded([o.run, source, row_hash]))
                 provenance[o.run] = {"archive": source, "trajectory": row_hash}
+                if reason:
+                    provenance[o.run]["training_exclusion"] = reason
 
             for row, pair, source in packs(root, snapshot):
                 add(row, pair, source, False)
@@ -501,6 +522,8 @@ def freeze(
             def teacher_by_id(run):
                 if run not in seen:
                     raise ValueError("unknown teacher in frozen snapshot")
+                if run in diagnostic:
+                    raise ValueError("diagnostic teacher is ineligible for restatement")
                 teacher = read_member(z, f"runs/{run}.jsonl")
                 o = observation(teacher, short_words)
                 if (
@@ -522,12 +545,12 @@ def freeze(
                     or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
                 ):
                     raise ValueError("duplicate or invalid restatement ID")
+                teacher_by_id(rec["teacher_run_id"])
                 restatements.add(key)
                 archive_entry(z, "restatements/" + key + ".jsonl", encoded(rec))
                 lineage.update(encoded([key, digest(rec)]))
-        arms = make_arms(
-            observations, corrections, restatements, variant_family, second_family
-        )
+        eligible = [o for o in observations if o.run not in diagnostic]
+        arms = make_arms(eligible, corrections, restatements, variant_family, second_family)
         (bundle / "arms").mkdir(mode=0o700)
         counts = {}
         for arm, rows in arms.items():
@@ -542,7 +565,7 @@ def freeze(
         for arm in ("A12", "A13"):
             base_ids = {
                 o.run
-                for o in observations
+                for o in eligible
                 if o.family == variant_family and o.variant == "base"
             }
             matches = [r for r in arms["A1"] if r["run"] in base_ids][: len(arms[arm])]
@@ -566,11 +589,12 @@ def freeze(
                     o.model,
                     o.role,
                     o.group,
+                    diagnostic.get(o.run, ""),
                 )
             ].append(o)
         with (bundle / "case-map.jsonl").open("xb") as f:
             for key, g in sorted(maps.items()):
-                origin, coll, fam, v, case, model, role, group_id = key
+                origin, coll, fam, v, case, model, role, group_id, exclusion = key
                 f.write(
                     encoded(
                         dict(
@@ -583,6 +607,7 @@ def freeze(
                             role=role,
                             pattern=g[0].pattern,
                             repeat_group_id=group_id,
+                            **({"training_exclusion": exclusion} if exclusion else {}),
                             repeats=sorted(o.repeat for o in g),
                             reasoning_effort=g[0].effort,
                             route=g[0].route,
@@ -611,6 +636,9 @@ def freeze(
             ).hexdigest(),
             "short_reasoning_words": short_words,
             "runs": len(observations),
+            "training_eligible_runs": len(eligible),
+            "diagnostic_runs": dict(Counter(diagnostic.values())),
+            "diagnostic_correction_pairs": dict(diagnostic_pairs),
             "arm_counts": counts,
             "controls": controls,
             "case_patterns_by_sandbox": {
@@ -669,7 +697,12 @@ def materialize(bundle, arm, output, *, control=False):
     with ZipFile(source) as z, tempfile.NamedTemporaryFile(dir=output.parent) as temp:
 
         def get(run):
-            return read_member(z, f"runs/{run}.jsonl")
+            if f"diagnostics/runs/{run}.jsonl" in z.NameToInfo:
+                raise ValueError("diagnostic source in training recipe; refreeze the verified snapshot")
+            row = read_member(z, f"runs/{run}.jsonl")
+            if row_training_exclusion(row):
+                raise ValueError("historical recipe includes a diagnostic source; refreeze the verified snapshot")
+            return row
 
         def shape(r):
             return trainer_row(
@@ -703,6 +736,7 @@ def materialize(bundle, arm, output, *, control=False):
                     example["label_turns"] = [len(example["messages"]) - 1]
                     example["no_loss_turns"] = []
             elif "pair" in item:
+                get(item["pair"])
                 pair = read_member(z, f"pairs/{item['pair']}.jsonl")
 
                 def branch(action):
@@ -735,9 +769,9 @@ def materialize(bundle, arm, output, *, control=False):
                     ]
                 }
             else:
-                example = shape(
-                    read_member(z, f"restatements/{item['restatement']}.jsonl")
-                )
+                record = read_member(z, f"restatements/{item['restatement']}.jsonl")
+                get(record["teacher_run_id"])
+                example = shape(record)
             temp.write(encoded(example))
         temp.flush()
         os.fsync(temp.fileno())
@@ -745,14 +779,19 @@ def materialize(bundle, arm, output, *, control=False):
     return expected["examples"]
 
 
-def signed_students(bundles, harness, builders, key):
+def signed_students(bundles, harness, builders, key, *, sources_for_bundle=None):
+    from contextlib import nullcontext
     from lab_arena.collection_node_runs import verified_node_runs
+    from lab_arena.collection_programs import program as make_program, sandbox_for_builder
+
+    def rows(bundle):
+        sources = sources_for_bundle(bundle) if sources_for_bundle else nullcontext((harness, builders))
+        with sources as (agent, producer):
+            yield from verified_node_runs(bundle, harness=agent, builders=producer, public_key=key)
 
     seen_repeats = set()
     for bundle in bundles:
-        for row in verified_node_runs(
-            bundle, harness=harness, builders=builders, public_key=key
-        ):
+        for row in rows(bundle):
             family = row["split"]["template_id"]
             group = [
                 row["model_revision"],
@@ -768,9 +807,8 @@ def signed_students(bundles, harness, builders, key):
             ):
                 raise ValueError("invalid or duplicate node repetition")
             seen_repeats.add((tuple(group), rep))
-            from lab_arena.collection_programs import program as make_program
-
-            program = make_program("C3", family, row["variant"])
+            entry = sandbox_for_builder(family, row["builder_commit"])
+            program = make_program("C3", family, row["variant"], registry_sha256="sha256:" + digest(entry))
             exact = {
                 **row,
                 "repeat_group_id": "sha256:" + digest(group),
@@ -789,13 +827,14 @@ def signed_students(bundles, harness, builders, key):
             yield exact, row["native_sha256"]
 
 
-def signed_restatements(bundles, builders, key, teacher_by_id):
+def signed_restatements(bundles, builders, key, teacher_by_id, *, builders_for_teacher=None):
     from lab_arena.collection_node_runs import verified_restatements
 
     seen = set()
     for bundle in bundles:
         for row in verified_restatements(
-            bundle, builders=builders, public_key=key, teacher_by_id=teacher_by_id
+            bundle, builders=builders, public_key=key, teacher_by_id=teacher_by_id,
+            builders_for_teacher=builders_for_teacher,
         ):
             turn = row["message_index"]
             teacher = teacher_by_id(row["teacher_run_id"])
@@ -855,42 +894,47 @@ def main(argv=None):
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.action == "freeze":
-        from contextlib import ExitStack
+        nodes = ()
+        restatements = ()
+        if args.node_bundle or args.restatement_bundle:
+            from contextlib import contextmanager
+            from lab_arena.collection_node_runs import node_registry
+            from lab_arena.collection_programs import sandbox
+            from lab_arena.collection_workflow import workflow_sources
 
-        with ExitStack() as stack:
-            nodes = ()
-            restatements = ()
-            if args.node_bundle or args.restatement_bundle:
-                from lab_arena.collection_workflow import workflow_sources
-                from lab_arena.collection_programs import sandbox
+            key_file = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
+            if not key_file or not args.champion_repo or not args.poet_repo:
+                parser.error(
+                    "signed node input requires the pinned producer public key and both source checkouts"
+                )
+            key = Path(key_file)
 
-                key = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
-                if not key or not args.champion_repo or not args.poet_repo:
-                    parser.error(
-                        "signed node input requires the pinned producer public key and both source checkouts"
-                    )
-                h, b = stack.enter_context(
-                    workflow_sources(
-                        args.champion_repo,
-                        args.poet_repo,
-                        corrections=True,
-                        builder_revision=sandbox("P9")["builder"],
-                    )
-                )
-                nodes = signed_students(args.node_bundle, h, b, Path(key))
-                restatements = lambda lookup: signed_restatements(
-                    args.restatement_bundle, b, Path(key), lookup
-                )
-            m = freeze(
-                args.export_root,
-                args.output,
-                snapshot=args.snapshot,
-                short_words=args.short_words,
-                variant_family=args.variant_family,
-                second_family=args.second_family,
-                node_rows=nodes,
-                restated=restatements,
+            def sources(builder):
+                return workflow_sources(args.champion_repo, args.poet_repo, corrections=True, builder_revision=builder)
+
+            def sources_for_bundle(bundle):
+                family, registration = node_registry(bundle, key)
+                return sources(sandbox(family, registration)["builder"])
+
+            @contextmanager
+            def builders_for_teacher(teacher):
+                with sources(teacher["builder_commit"]) as (_, builders):
+                    yield builders
+
+            nodes = signed_students(args.node_bundle, None, None, key, sources_for_bundle=sources_for_bundle)
+            restatements = lambda lookup: signed_restatements(
+                args.restatement_bundle, None, key, lookup, builders_for_teacher=builders_for_teacher
             )
+        m = freeze(
+            args.export_root,
+            args.output,
+            snapshot=args.snapshot,
+            short_words=args.short_words,
+            variant_family=args.variant_family,
+            second_family=args.second_family,
+            node_rows=nodes,
+            restated=restatements,
+        )
         print(
             json.dumps(
                 {

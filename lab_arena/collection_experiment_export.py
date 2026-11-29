@@ -16,6 +16,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
+from lab_arena.collection_training_eligibility import training_exclusion
 from lab_arena import collection_judge as judge
 from lab_arena import collection_judge_review as review
 from lab_arena.collection_experiment import (
@@ -183,6 +184,15 @@ def _verify_student(spec, database, objects, prompt, student, proof):
                 or "provenance_sha256" in spec.raw or proof is not None):
             raise ValueError("unexpected internal student source")
         verify_funded_source(database, objects, student, prompt)
+        # Funding and native replay attest execution even for a diagnostic source.
+        # Check the source's own pinned program before its branch supplies a target.
+        if student["scenario_id"].startswith(("P9-s", "P10-s")):
+            from lab_arena.collection_workflow import read_artifact
+
+            origin = student["origin"]
+            original = read_artifact(objects, origin["batch_id"], origin["job_id"], "manifest",
+                                     {"sha256": origin["artifact_sha256"]}, 1 << 20)
+            return training_exclusion(original["experiment"].get("program"), original["scenario_id"])
     else:
         if proof is None or "provenance_sha256" not in spec.raw:
             raise ValueError("missing producer attestation")
@@ -305,6 +315,7 @@ def write_dataset(
                     "reasoning_effort": arm["reasoning_effort"],
                 }
 
+                exclusion = training_exclusion(spec.raw.get("program"), case["scenario_id"])
                 native = None
                 def project(generator, packet, calls, stamp, student, **kwargs):
                     agent, builder = source_revisions(spec.raw)
@@ -335,9 +346,9 @@ def write_dataset(
                                              verified_task_pass=None, payment_eligible=False, earned_target_microusd=0)
                     if "program" in meta:
                         projected["manifest_sha256"] = job.get("artifact_sha256")
-                    if meta.get("program", {}).get("use") == "pass_rate_only":
-                        projected["no_loss_turns"] = list(projected["label_turns"])
-                    if pooled and projected["partial"]:
+                    if exclusion:
+                        projected["training_exclusion"] = exclusion
+                    if exclusion or meta.get("program", {}).get("use") == "pass_rate_only" or (pooled and projected["partial"]):
                         projected["no_loss_turns"] = list(projected["label_turns"])
                     if partial_bill:
                         projected.update(
@@ -452,7 +463,7 @@ def write_dataset(
                                 if proof is None and "provenance_sha256" in spec.raw:
                                     hold = "missing_producer_attestation"
                                 else:
-                                    _verify_student(spec, database, objects, prompt, student, proof)
+                                    exclusion = _verify_student(spec, database, objects, prompt, student, proof) or exclusion
                         if stamp is None or split_doc is None:
                             hold = "missing_verified_split"
                         else:
@@ -533,7 +544,7 @@ def write_dataset(
                 if trained and student is not None:
                     ref = manifest.get("producer_attestation")
                     proof = read("producer-attestation", ref) if ref else None
-                    _verify_student(spec, database, objects, prompt, student, proof)
+                    exclusion = _verify_student(spec, database, objects, prompt, student, proof) or exclusion
                 observed = {}
                 protocol = spec.raw.get("claim_protocol", "collection.fresh-claims.v1")
                 proofs = packet.get("fresh_claim_proof", {})
@@ -663,7 +674,7 @@ def write_dataset(
                         ),
                         pair,
                     )
-                elif pair is not None:
+                elif pair is not None and not exclusion:
                     data = (judge._json(pair) + "\n").encode()
                     z.writestr(f"pairs/{rid}.jsonl", data)
                     training_rows.update(data)

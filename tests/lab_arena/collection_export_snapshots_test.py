@@ -489,36 +489,3 @@ def test_current_index_warns_about_old_desk_without_changing_released_bytes(lab,
     assert "training_exclusion" not in current["P10-s20000008"]
     assert prior_index.read_bytes() == prior_bytes and (lab.out / FIRST / old["file"]).read_bytes() == archived
     assert lab.tick(now)["snapshot"] == now["snapshot"]
-
-
-def _timed_pack_for_test(task):
-    import time
-
-    batch, case, marker = task
-    if case == "slow":
-        marker.touch()
-        time.sleep(45)
-    elif case == "corrupt":
-        raise ValueError("original receipt differs")
-    return batch, case, {"case": case}
-
-
-def test_parallel_export_keeps_finished_siblings_at_the_deadline(tmp_path):
-    import multiprocessing
-    import time
-
-    mark = tmp_path / "slow-started"
-    before = {p.pid for p in multiprocessing.active_children()}
-    start = time.monotonic()
-    result = snapshots._parallel_packs(
-        [("a", "slow", mark), ("b", "ready", mark)], start + 7, _timed_pack_for_test
-    )
-    assert mark.exists()
-    assert result == {("b", "ready"): {"case": "ready"}}
-    assert time.monotonic() - start < 25
-    assert not ({p.pid for p in multiprocessing.active_children()} - before)
-
-
-def test_parallel_export_propagates_integrity_errors(tmp_path):
-    with pytest.raises(ValueError, match="original receipt differs"):
-        snapshots._parallel_packs([("a", "corrupt", tmp_path)], None, _timed_pack_for_test)

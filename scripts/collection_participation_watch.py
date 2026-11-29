@@ -413,8 +413,7 @@ def main():
                 signal.alarm(window)
                 objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
                 data["exports"] = observe(private_root, args.state_directory / "exports", db, objects,
-                                          prior.get("exports"), deadline=deadline, max_groups=50,
-                                          worker_environment=args.environment_file)
+                                          prior.get("exports"), deadline=deadline, max_groups=50)
             finally:
                 signal.alarm(0)
                 signal.signal(signal.SIGALRM, prior_alarm)

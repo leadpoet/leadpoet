@@ -79,6 +79,9 @@ CREATE FUNCTION public.collection_credit_debits_v1(p_keys uuid[],at_time timesta
      ON historic.provider=enrolled.provider AND historic.fingerprint=enrolled.fingerprint
      WHERE enrolled.key_id=ANY(p_keys)
    )
+   -- A standing acceptance requires every generator receipt to have settled.
+   -- Its completed historical bill is already reflected in a later provider read.
+   AND (j.status<>'accepted' OR j.batch_id NOT LIKE 'pool-%' OR j.finished_at>=at_time)
    GROUP BY j.job_id,active_key.revoked_at
  ) exposure
 $$;

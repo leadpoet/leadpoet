@@ -177,7 +177,7 @@ def _pair(row, packet, student, *, native=None):
     }
 
 
-def _verify_student(spec, database, objects, prompt, student, proof):
+def _verify_student(spec, database, objects, prompt, student, proof, checked_parent):
     from lab_arena.collection_pool_source import SCHEMA as FUNDED_STUDENT, verify_funded_source
     from lab_arena.collection_experiment import verify_provenance
 
@@ -185,7 +185,7 @@ def _verify_student(spec, database, objects, prompt, student, proof):
         if (spec.raw.get("payment_rule") != POOL_PAYMENT_RULE or prompt is None
                 or "provenance_sha256" in spec.raw or proof is not None):
             raise ValueError("unexpected internal student source")
-        verify_funded_source(database, objects, student, prompt)
+        verify_funded_source(database, objects, student, prompt, replay_cache=checked_parent)
         # Funding and native replay attest execution even for a diagnostic source.
         # Check the source's own pinned program before its branch supplies a target.
         if student["scenario_id"].startswith(("P9-s", "P10-s")):
@@ -268,6 +268,7 @@ def write_dataset(
             )}} for j in rows]
     pending = []
     split = None
+    checked_parent = {}
     stats = Counter()
     class_costs = {}
     training_rows = sha256()
@@ -473,7 +474,7 @@ def write_dataset(
                                 if proof is None and "provenance_sha256" in spec.raw:
                                     hold = "missing_producer_attestation"
                                 else:
-                                    exclusion = _verify_student(spec, database, objects, prompt, student, proof) or exclusion
+                                    exclusion = _verify_student(spec, database, objects, prompt, student, proof, checked_parent) or exclusion
                         if stamp is None or split_doc is None:
                             hold = "missing_verified_split"
                         else:
@@ -554,7 +555,7 @@ def write_dataset(
                 if trained and student is not None:
                     ref = manifest.get("producer_attestation")
                     proof = read("producer-attestation", ref) if ref else None
-                    exclusion = _verify_student(spec, database, objects, prompt, student, proof) or exclusion
+                    exclusion = _verify_student(spec, database, objects, prompt, student, proof, checked_parent) or exclusion
                 observed = {}
                 protocol = spec.raw.get("claim_protocol", "collection.fresh-claims.v1")
                 proofs = packet.get("fresh_claim_proof", {})

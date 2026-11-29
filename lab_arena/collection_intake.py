@@ -414,8 +414,8 @@ class CollectionIntake:
         # an existing identical signed envelope (including its credential digest).
         replay_only = (
             self.mode == "live" and body["task_scope"] == POOL_SCOPE
-            and body["terms_sha256"] == POOL_TERMS_HASH
-            and published["terms_sha256"] == POOL_TERMS_BY_RATE[15000][1]
+            and body["terms_sha256"] in POOL_GRANT_HASHES
+            and body["terms_sha256"] != published["terms_sha256"]
         )
         if (
             (body["terms_sha256"] != published["terms_sha256"] and not replay_only)

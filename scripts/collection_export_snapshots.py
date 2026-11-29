@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import json
@@ -14,6 +15,7 @@ from zipfile import ZipFile
 
 from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
+from lab_arena.collection_journal import ExportReads, ordered_reads
 from lab_arena.collection_programs import UnknownSandboxRevision
 from lab_arena.collection_training_eligibility import row_training_exclusion, training_exclusion
 from lab_arena.collection_experiment import load_experiment
@@ -25,6 +27,7 @@ from scripts.run_locked_collection import load_batch, verify_live_panel
 
 
 TERMINAL = {"accepted", "failed", "rejected"}
+EXPORTABLE = {"settled", "partial_billing_pending"}
 
 
 class ExportWindowExpired(TimeoutError):
@@ -69,7 +72,7 @@ def _reason(exc):
 
 def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
     """A missing or unsafe attempt must not hide its independently verified siblings."""
-    ready = {rid for rid, row in members.items() if row["state"] in {"settled", "partial_billing_pending"}}
+    ready = {rid for rid, row in members.items() if row["state"] in EXPORTABLE}
     held = {}
     result = {"members": members, "held": held, "export_version": 2}
     if not ready:
@@ -189,8 +192,9 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
-    with (directory / ".lock").open("a") as lock:
+    with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=6) as reads:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        objects = ExportReads(objects, reads, 6)
         current = directory / "current.json"
         old_digest = None
         old = {}
@@ -253,6 +257,16 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             grants = {r["job_id"]: r for r in data.funding}
             if len(grants) != len(data.funding):
                 raise ValueError("duplicate original funding grant")
+            def failed_pointers(row):
+                rid = row["job_id"]
+                prefix = f"collection/{batch}/{rid}/"
+                return rid, {
+                    "interruption": _partial_pointer(objects, prefix + "interruption.json"),
+                    "quarantine": _partial_pointer(objects, prefix + "saved/quarantine.json"),
+                }
+
+            interrupted = (row for row in data.rows if experiment and row["status"] == "failed")
+            pointers = dict(ordered_reads(objects, failed_pointers, interrupted))
             by_case = defaultdict(dict)
             for j in data.rows:
                 rid = j["job_id"]
@@ -271,10 +285,8 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     "job_status": j["status"],
                     "evidence_sha256": judge.digest([j, auth]),
                 }
-                if experiment and j["status"] == "failed":
-                    prefix = f"collection/{batch}/{rid}/"
-                    member["interruption"] = _partial_pointer(objects, prefix + "interruption.json")
-                    member["quarantine"] = _partial_pointer(objects, prefix + "saved/quarantine.json")
+                if rid in pointers:
+                    member.update(pointers[rid])
                 by_case[j["scenario_id"]][rid] = member
             groups = offers[batch] = {}
             prior = old.get(batch, {})
@@ -287,7 +299,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 exists = (
                     not prior_group.get("file") or (directory / batch / prior_group["file"]).is_file()
                 )
-                if same and exists:
+                if same and exists and not prior_group.get("queued"):
                     groups[case] = prior_group
                 else:
                     # A change to a queued attempt cannot invalidate its published siblings.
@@ -297,13 +309,14 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     # An older index without the failed row's pointer fingerprints
                     # cannot prove it is still safe. Rebuild before linking that ZIP.
                     kept = exists and all(i in before and members.get(i) == before[i] for i in published)
-                    groups[case] = {**(prior_group if kept else {}), "members": members, "queued": True}
-                    if kept and prior_group.get("export_version") == 2 and all(
-                        rid in published or member["state"] not in {"settled", "partial_billing_pending"}
-                        for rid, member in members.items()
-                    ):
-                        # Funding an in-flight sibling changes the index, but adds no verified ZIP member.
+                    eligible = {rid for rid, member in members.items() if member["state"] in EXPORTABLE}
+                    if kept and prior_group.get("export_version") == 2 and eligible == published:
+                        # Every exportable row has already been checked. A running sibling
+                        # may change its receipts every tick without adding a training row.
+                        groups[case] = {**prior_group, "members": members}
                         groups[case].pop("queued", None)
+                    else:
+                        groups[case] = {**(prior_group if kept else {}), "members": members, "queued": True}
                 # A verified interruption seals its journal. Recovery and quarantine
                 # pointer changes still queue this case just like a billing change.
                 unsealed = any(

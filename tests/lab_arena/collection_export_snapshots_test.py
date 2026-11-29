@@ -489,3 +489,111 @@ def test_current_index_warns_about_old_desk_without_changing_released_bytes(lab,
     assert "training_exclusion" not in current["P10-s20000008"]
     assert prior_index.read_bytes() == prior_bytes and (lab.out / FIRST / old["file"]).read_bytes() == archived
     assert lab.tick(now)["snapshot"] == now["snapshot"]
+
+
+def test_sealed_event_reads_preserve_order_hashes_and_partial_boundaries():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, current_thread, main_thread
+    from lab_arena.collection_journal import ExportReads, WorkflowJournal
+
+    payloads = [json.dumps({"index": i}).encode() for i in range(3)]
+    expected = ["sha256:" + sha256(raw).hexdigest() for raw in payloads]
+    arrivals, seen = Barrier(3), []
+
+    def read(ref, limit):
+        index = int(Path(ref).stem)
+        seen.append(index)
+        if current_thread() is not main_thread():
+            # The three sealed rows must actually be in flight together.
+            arrivals.wait(timeout=3)
+        return payloads[index] if index < len(payloads) else None
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        original = SimpleNamespace(get_optional_bounded=read)
+        journal = WorkflowJournal(ExportReads(original, pool, 3), "batch", "run")
+        assert list(journal.read(expected)) == list(zip(payloads, expected))
+        with pytest.raises(ValueError, match="run journal is missing or changed"):
+            list(journal.read([expected[0], expected[1], "sha256:" + "0"*64]))
+        seen.clear()
+        assert list(journal.read()) == list(zip(payloads, expected))
+        assert seen == [0, 1, 2, 3]
+
+
+def test_large_verified_event_uses_original_limit_on_the_serial_reader():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import current_thread, main_thread
+    from lab_arena.collection_journal import ExportReads, WorkflowJournal, MAX_EVENT_BYTES
+
+    raw = json.dumps({"index": 0, "body": "x"*2_100_000}).encode()
+    expected = ["sha256:" + sha256(raw).hexdigest()]
+    seen = []
+    def read(ref, limit):
+        seen.append((limit, current_thread() is main_thread()))
+        if len(raw) > limit:
+            raise ValueError("object exceeds source size limit")
+        return raw
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        journal = WorkflowJournal(ExportReads(SimpleNamespace(get_optional_bounded=read), pool, 2), "batch", "run")
+        assert list(journal.read(expected)) == [(raw, expected[0])]
+    assert seen == [(2 << 20, False), (MAX_EVENT_BYTES, True)]
+
+
+def test_primed_documents_bind_one_run_hash_and_limit_and_never_cache_mutable_pointers():
+    from concurrent.futures import ThreadPoolExecutor
+    from lab_arena.collection_journal import ExportReads
+
+    prefix = "collection/pack/run/"
+    body = b'{"verified":true}'
+    digest = sha256(body).hexdigest()
+    key = prefix + "generator-" + digest + ".json"
+    wrong = prefix + "settings-" + "0"*64 + ".json"
+    values = {key:body, wrong:b"damaged", prefix+"saved/quarantine.json":b"first"}
+    fetched = []
+    def get(ref, limit):
+        fetched.append(ref)
+        value = values[ref]
+        if isinstance(value, Exception):
+            raise value
+        if len(value)>limit:
+            raise ValueError("object exceeds source size limit")
+        return value
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        store=ExportReads(SimpleNamespace(get_bounded=get,get_optional_bounded=get), pool, 3)
+        store.prime("pack","run",{
+            "generator":{"sha256":"sha256:"+digest},
+            "settings":{"sha256":"sha256:"+"0"*64},
+            "packet":{"key":"collection/unrelated/run/judge-input-"+digest+".json","sha256":"sha256:"+digest},
+        })
+        assert store.get_bounded(key,1024)==body and fetched.count(key)==1
+        with pytest.raises(ValueError,match="object exceeds"):
+            store.get_bounded(key,1)
+        assert store.get_bounded(wrong,1024)==b"damaged" and fetched.count(wrong)==2
+        assert not any("unrelated" in name for name in fetched)
+        values[key]=OSError("upstream unavailable")
+        store.prime("pack","run",{"generator":{"sha256":"sha256:"+digest}})
+        with pytest.raises(OSError, match="upstream unavailable"):
+            store.get_bounded(key,1024)
+        values[key]=body
+        assert store.get_optional_bounded(prefix+"saved/quarantine.json",1024)==b"first"
+        values[prefix+"saved/quarantine.json"]=b"new"
+        assert store.get_optional_bounded(prefix+"saved/quarantine.json",1024)==b"new"
+        store.prime("pack","next",{})
+        assert store.get_bounded(key,1024)==body and fetched.count(key)==3
+
+
+def test_running_sibling_does_not_rebuild_a_valid_archive_before_it_can_export(lab):
+    lab.add(FIRST,"done")
+    first=lab.tick()
+    before=lab.index()[FIRST]["P7-s1"]
+    count=len(lab.builds)
+    lab.add(FIRST,"busy",status="running")
+    during=lab.tick(first)
+    assert during["pending"]==1 and during["released"]==1
+    assert len(lab.builds)==count
+    now=lab.index()[FIRST]["P7-s1"]
+    assert now["file"]==before["file"] and not now.get("queued")
+    lab.jobs[FIRST][-1]["status"]="accepted"
+    lab.tick(during)
+    assert len(lab.builds)>count and set(lab.index()[FIRST]["P7-s1"]["released"])=={"done","busy"}

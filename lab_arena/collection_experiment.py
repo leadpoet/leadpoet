@@ -1003,6 +1003,9 @@ def pool_verified_result(objects, job, spec):
         != (manifest.get("student_source") or {}).get("sha256")
     ):
         raise ValueError("standing assignment differs from its original manifest")
+    from lab_arena.collection_journal import ExportReads
+    if isinstance(objects, ExportReads):
+        objects.prime(batch, run, manifest)
     proof = native_payment_evidence(objects, job, manifest)
     recorded = read_artifact(
         objects, batch, run, "native-verification", manifest["verification"], 4 << 20

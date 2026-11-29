@@ -391,7 +391,7 @@ def _paid_reply(objects, job, index, event, message):
 
 def native_payment_evidence(objects, job, manifest, *, receipts_out=None):
     """Bind the terminal trajectory and outcome to the assigned task, funding route and original receipts."""
-    from lab_arena.collection_journal import WorkflowJournal
+    from lab_arena.collection_journal import WorkflowJournal, ordered_reads
 
     run, batch, model = job["job_id"], job["batch_id"], job["model"]
     rule = task_payment_rule(job)
@@ -498,10 +498,11 @@ def native_payment_evidence(objects, job, manifest, *, receipts_out=None):
         or len(replies) != ev["generation"]["generated_calls"]
     ):
         raise ValueError("incomplete generator receipt set")
-    receipts = [
-        _paid_reply(objects, job, i, event, message)
-        for i, (event, message) in enumerate(zip(replies, messages), 1)
-    ]
+    def receipt_for_turn(turn):
+        index, (event, message) = turn
+        return _paid_reply(objects, job, index, event, message)
+
+    receipts = list(ordered_reads(objects, receipt_for_turn, enumerate(zip(replies, messages), 1)))
     if len({rid for rid, _, _ in receipts}) != len(receipts):
         raise ValueError("duplicate generation receipt")
     total = sum(cost for _, cost, _ in receipts)

@@ -81,7 +81,7 @@ def test_tick_uses_only_a_confirmed_terminal_failure_for_further_work(
             on_pool_settled("failed")
         raise RuntimeError("experiment interrupted")
 
-    db = SimpleNamespace(rpc=lambda *a: 100, close=lambda: None)
+    db = SimpleNamespace(rpc=lambda name, _: None if name == "collection_selected_packs_v1" else 100, close=lambda: None)
     monkeypatch.setattr(worker, "evidence_stores", lambda: (db, None))
     monkeypatch.setattr(worker, "_worker_timer_active", lambda: True)
     monkeypatch.setattr(worker, "_run_options", run_options)
@@ -116,6 +116,8 @@ def test_governed_lane_drains_without_scanning_or_recording_a_claim(
     states = []
 
     def rpc(name, params):
+        if name == "collection_selected_packs_v1":
+            return None
         if name == "collection_pool_fundable_v1":
             return 100000
         assert name == "collection_pool_pack_state_v1"
@@ -335,3 +337,26 @@ def test_new_producer_does_not_buy_a_second_slot_under_the_old_identity():
     changed_price = deepcopy(revised)
     changed_price["arms"][0]["budget_microusd"] += 1
     assert set(slot_keys(changed_price)) == set(slot_keys(revised))
+
+
+def test_finite_selection_skips_other_pack_preflights(tmp_path):
+    specs = []
+    for family in ("P7", "P8"):
+        raw = pool_raw(family=family, repeats=1)
+        raw.pop("successor_seeds")
+        spec = load_experiment(raw, PROMPT)
+        store_private_json(tmp_path / (spec.batch_id + ".json"), raw)
+        specs.append(spec)
+    selected = specs[-1]
+    checked = []
+    called = []
+    def rpc(name, params):
+        assert name == "collection_pool_pack_state_v1"
+        checked.append(params["p_batch"])
+        return "open"
+    def run(raw, *, before_claim):
+        called.append(load_experiment(raw, PROMPT).batch_id)
+        return 1
+    assert worker.poll_pool_experiments(PROMPT,tmp_path,SimpleNamespace(rpc=rpc),run,
+                                       lane=0,selected={selected.batch_id}) == 1
+    assert checked == called == [selected.batch_id]

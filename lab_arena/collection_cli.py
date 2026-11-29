@@ -32,6 +32,9 @@ from lab_arena.miner_submit import (
 _ERROR_GUIDANCE = {
     "collection_vault_unavailable": "The attested standing vault could not be verified. No plaintext fallback was sent.",
     "collection_vault_unverified": "The gateway has no verified metered standing vault. No funding changes were made.",
+    "collection_replacement_ambiguous": "Several standing grants are active. Select exactly one with --replace-registration-id.",
+    "collection_replacement_conflict": "The selected active standing grant changed or is unavailable. Read collection-statement and retry. No funding changes were made.",
+    "collection_replacement_busy": "The selected grant still funds active work. Let that work finish before replacing it. No funding changes were made.",
     "collection_pool_options_invalid": "Use --spend-limit-usd for a lifetime limit across sandbox experiments. This enrollment has no offer or daily slot limit.",
     "collection_standing_consent_required": "Register with --spend-limit-usd to authorize the live sales sandbox.",
     "collection_pool_inactive": "The live sales sandbox is not accepting standing keys.",
@@ -75,6 +78,10 @@ def add_commands(commands, common_options):
         if action == "terms":
             parser.add_argument("--offer", help="Read prices for a specific published offer")
         if action in ("register", "topup"):
+            parser.add_argument(
+                "--replace-registration-id",
+                help="replace only this active standing grant; required when several are active",
+            )
             vault_group = parser.add_mutually_exclusive_group()
             vault_group.add_argument(
                 "--attested-vault",
@@ -92,7 +99,7 @@ def add_commands(commands, common_options):
                 parser.add_argument(
                     "--replace-active",
                     action="store_true",
-                    help="revoke any existing active live grant on this hotkey before enrolling the new spending cap",
+                    help="atomically replace one active standing grant after validating the new funding key and cap",
                 )
                 parser.add_argument(
                     "--max-slots-per-day", type=int, choices=range(1, MAX_DAILY_SLOTS + 1),
@@ -178,8 +185,10 @@ def _report_http_failure(response):
 
 def run(args, wallet, *, session=requests):
     raw_action = args.command.removeprefix("collection-")
-    replace_active = raw_action == "topup" or getattr(args, "replace_active", False)
+    replacement_id = getattr(args, "replace_registration_id", None)
+    replace_active = raw_action == "topup" or getattr(args, "replace_active", False) or replacement_id is not None
     action = "register" if raw_action == "topup" else raw_action
+    replacement_sent = False
     try:
         base = _api_base_url(args.api_base_url) + "/arena/v1/collection/"
         requested_scope = getattr(args, "task_scope", None)
@@ -249,8 +258,9 @@ def run(args, wallet, *, session=requests):
                         raise MinerSubmissionError("review_collection_terms_and_supply_published_accept_flags")
                     print(text, file=sys.stderr)
                     if standing:
+                        shown_priority = "preserve the selected grant (1 for a new grant)" if replace_active and priority is None else str(1 if priority is None else priority)
                         print(f"Total spending limit: ${Decimal(cap).scaleb(-6):f}. "
-                              f"Priority: {1 if priority is None else priority}.", file=sys.stderr)
+                              f"Priority: {shown_priority}.", file=sys.stderr)
                     if input("Sign this enrollment and spending cap? Type yes to continue: ").strip().lower() != "yes":
                         raise MinerSubmissionError("collection_enrollment_cancelled")
                 deployment = None
@@ -259,8 +269,10 @@ def run(args, wallet, *, session=requests):
 
                     try:
                         candidate = trust.load_deployment()
-                    except (trust.TrustError, OSError, ValueError):
+                    except trust.VaultNotConfigured:
                         candidate = None
+                    except (trust.TrustError, OSError, ValueError):
+                        raise MinerSubmissionError("collection_vault_unavailable") from None
                     if (
                         candidate is not None
                         and isinstance(candidate.get("url"), str)
@@ -338,23 +350,31 @@ def run(args, wallet, *, session=requests):
                 enrollments = stmt.get("enrollments") if isinstance(stmt, dict) else None
                 if not isinstance(enrollments, list):
                     raise ValueError("invalid statement enrollments")
+                active = []
                 for entry in enrollments:
-                    if not isinstance(entry, dict) or entry.get("revoked_at") is not None:
-                        continue
-                    rid = str(uuid.UUID(str(entry["registration_id"])))
-                    rev_signed = _signed_request(
-                        scope=SCOPE["revoke"],
-                        round_id=scope_id(args.mode),
-                        body={"registration_id": rid},
-                        keypair=keypair,
-                        now=time.time,
-                    )
-                    rev_resp = session.post(
-                        base + "revoke", json=rev_signed, timeout=65, allow_redirects=False
-                    )
-                    if not 200 <= rev_resp.status_code < 300:
-                        return _report_http_failure(rev_resp)
-                    revoked_ids.append(rid)
+                    if not isinstance(entry, dict):
+                        raise ValueError("invalid statement enrollment")
+                    if entry.get("revoked_at") is None and entry.get("task_scope") == POOL_SCOPE:
+                        rid = str(uuid.UUID(str(entry["registration_id"])))
+                        if rid != entry["registration_id"]:
+                            raise ValueError("invalid statement registration ID")
+                        active.append(entry)
+                if replacement_id is not None:
+                    if str(uuid.UUID(replacement_id)) != replacement_id:
+                        raise MinerSubmissionError("collection_replacement_conflict")
+                    active = [entry for entry in active if entry["registration_id"] == replacement_id]
+                    if len(active) != 1:
+                        raise MinerSubmissionError("collection_replacement_conflict")
+                elif len(active) > 1:
+                    raise MinerSubmissionError("collection_replacement_ambiguous")
+                if active:
+                    entry = active[0]
+                    body["replaces_registration_id"] = entry["registration_id"]
+                    if priority is None:
+                        if type(entry.get("priority")) is not int or entry["priority"] not in (0, 1):
+                            raise ValueError("invalid statement priority")
+                        body["priority"] = entry["priority"]
+                    revoked_ids.append(entry["registration_id"])
             signed = _signed_request(
                 scope=SCOPE[action],
                 round_id=scope_id(args.mode),
@@ -371,6 +391,7 @@ def run(args, wallet, *, session=requests):
                 if creds is None
                 else {"authorization": signed, "credentials": creds}
             )
+            replacement_sent = action == "register" and "replaces_registration_id" in body
             response = session.post(
                 base + action, json=payload, timeout=65, allow_redirects=False
             )
@@ -400,6 +421,8 @@ def run(args, wallet, *, session=requests):
             (
                 _ERROR_GUIDANCE.get(exc.code, exc.code)
                 if isinstance(exc, MinerSubmissionError)
+                else "Replacement result unavailable. Check collection-statement before retrying; the replacement may already be enrolled."
+                if replacement_sent and isinstance(exc, requests.RequestException)
                 else "Collection request failed."
             ),
             file=sys.stderr,

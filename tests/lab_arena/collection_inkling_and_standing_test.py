@@ -935,7 +935,7 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
     capsys.readouterr()
     assert set(posted[0][1]["credentials"]) == {"openrouter_api_key", "openrouter_management_key"}
 
-    # 4. --replace-active (and collection-topup) queries live statement, revokes active grant, and registers new cap.
+    # 4. Replacement is one signed registration write after the live statement.
     monkeypatch.setattr(trust, "connect", lambda _: (_identity(), None))
     active_id = str(uuid.uuid4())
     revoked_already = str(uuid.uuid4())
@@ -961,6 +961,7 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
                             "registration_id": active_id,
                             "revoked_at": None,
                             "task_scope": intake.POOL_SCOPE,
+                            "priority": 0,
                             "available_microusd": 80_000,
                         },
                         {
@@ -973,16 +974,6 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
                     "jobs": [],
                 },
             )
-        if action == "revoke":
-            checked = contracts.validate_signed_request(
-                json,
-                expected_scope=intake.SCOPE["revoke"],
-                expected_round_id=intake.scope_id("live"),
-                now=json["timestamp"],
-                verify_signature=wallet_signature_verifier,
-            )
-            assert checked["body"] == {"registration_id": active_id}
-            return SimpleNamespace(status_code=200, json=lambda: {"registration_id": active_id})
         assert action == "register"
         auth = json["authorization"]
         checked = contracts.validate_signed_request(
@@ -993,6 +984,8 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
             verify_signature=wallet_signature_verifier,
         )
         assert checked["body"]["spend_limit_microusd"] == 50_000_000
+        assert checked["body"]["priority"] == 0
+        assert checked["body"]["replaces_registration_id"] == active_id
         assert "envelope" in json["credentials"]
         return SimpleNamespace(status_code=200, json=lambda: {"registration_id": replacement_id})
 
@@ -1026,7 +1019,7 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
             "revoked_registration_ids": [active_id],
             "status": "register",
         }
-        assert [c[0] for c in calls] == ["statement", "revoke", "register"]
+        assert [c[0] for c in calls] == ["statement", "register"]
 
     # 5. If no active grant exists, --replace-active skips revoke and enrolls cleanly.
     empty_calls = []

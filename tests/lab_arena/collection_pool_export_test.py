@@ -337,3 +337,42 @@ def test_unknown_assignment_rate_cannot_dispatch_a_generation(pool_fixture):
         simulation(env, pool_raw(repeats=1), [good])
     assert env.jobs[0]["status"] == "failed" and env.jobs[0]["price_microusd"] == 0
     assert env.run_costs == {}
+
+
+def test_finalized_recovery_reads_original_hash_bound_split_stamp(pool_fixture, tmp_path):
+    from lab_arena.collection_workflow import store_artifact, read_artifact
+
+    env = pool_fixture
+    raw = pool_raw(repeats=1)
+    actions, _ = scripts_for(env, "P9")
+    spec = simulation(env, raw, [actions])
+    job, = env.jobs
+    rid, batch = job["job_id"], job["batch_id"]
+    manifest = read_artifact(env.objects, batch, rid, "manifest", {"sha256":job["artifact_sha256"]}, 1 << 20)
+    stamp = manifest["split_stamp"]
+    original = tmp_path / "ordinary.zip"
+    write_dataset(spec, env.db, env.objects, original, full_trajectories=True, publish=False, prompt=PROMPT)
+    with ZipFile(original) as z:
+        old = json.loads(z.read(f"trajectories/{rid}.jsonl"))
+    original_bytes = original.read_bytes()
+
+    def snapshot_split(pointer, target):
+        repaired = {**manifest, "split_stamp": pointer}
+        job["artifact_sha256"] = store_artifact(env.objects, batch, rid, "manifest", repaired)["sha256"]
+        return write_dataset(spec, env.db, env.objects, target, full_trajectories=True, publish=False, prompt=PROMPT)
+
+    ref = store_artifact(env.objects, batch, rid, "split-stamp", stamp)
+    path = tmp_path / "recovered.zip"
+    snapshot_split(ref, path)
+    with ZipFile(path) as z:
+        new = json.loads(z.read(f"trajectories/{rid}.jsonl"))
+    assert new == {**old, "manifest_sha256":job["artifact_sha256"]}
+    assert old["payment_eligible"] and old["earned_target_microusd"] == job["price_microusd"]
+    assert new["verified_task_pass"] and new["split"] == stamp and len(new["messages"]) > 1
+    assert original.read_bytes() == original_bytes
+    foreign = store_artifact(env.objects, batch, "other-job", "split-stamp", stamp)
+    with pytest.raises(ValueError, match="cross-run"):
+        snapshot_split(foreign, tmp_path / "cross.zip")
+    invalid = store_artifact(env.objects,batch,rid,"split-stamp",{**stamp,"manifest_sha256":"f"*64})
+    with pytest.raises(ValueError, match="training split binding"):
+        snapshot_split(invalid, tmp_path / "wrong.zip")

@@ -14,6 +14,7 @@ from lab_arena.collection_experiment import (
     source_revisions,
 )
 from lab_arena.collection_judge import claim_verdict
+from lab_arena.collection_quality import verify_split
 from lab_arena.collection_pool import (
     POOL_PAYMENT_RULE,
     POOL_SCOPE,
@@ -103,6 +104,11 @@ def replay(db, objects, job_id, prompt):
     packet = read_artifact(
         objects, batch, job_id, "judge-input", archive["judge-input"], 8 << 20
     )
+    split = read_artifact(objects, batch, job_id, "split", archive["split"], 128 << 20)
+    stamp = read_artifact(objects, batch, job_id, "split-stamp", archive["split-stamp"], 8192)
+    verify_split(stamp, split)
+    if archive["split"]["sha256"] != raw["split_sha256"] or packet.get("split") != stamp:
+        raise ValueError("recovered partition differs from the funded assignment or judge packet")
     manifest = dict(
         schema=SCHEMA,
         job_id=job_id,
@@ -115,7 +121,7 @@ def replay(db, objects, job_id, prompt):
         generator=archive["generator"],
         packet=archive["judge-input"],
         split=archive["split"],
-        split_stamp=archive["split-stamp"],
+        split_stamp=stamp,
         settings=archive["settings"],
         calls=archive["generation-receipts"],
         claim_verdict=claim_verdict(packet),

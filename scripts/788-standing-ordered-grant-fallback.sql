@@ -21,6 +21,15 @@ CREATE FUNCTION public.collection_spare_grants_v1(protect bigint) RETURNS jsonb
    SELECT * FROM public.collection_provider_rooms_v1() WHERE provider_room>0
  ), funded_accounts AS MATERIALIZED (
    SELECT DISTINCT proof.account FROM fresh_rooms z JOIN public.collection_provider_credit proof USING(key_id)
+ ), wallet_credit AS MATERIALIZED (
+   -- Conservative lower bound on genuinely unencumbered common funding.
+   -- Subtract all account debits since its oldest current proof, using the
+   -- existing accounting routine. Key-specific ceilings are checked separately.
+   SELECT h.account, greatest(0,
+     min(least(h.account_room,h.shared_room)) FILTER (WHERE h.observed_at>statement_timestamp()-interval '15 minutes')
+       - public.collection_credit_debits_v1(array_agg(h.key_id),
+         min(h.observed_at) FILTER (WHERE h.observed_at>statement_timestamp()-interval '15 minutes'))) free_pool
+   FROM public.collection_provider_credit h JOIN funded_accounts f USING(account) GROUP BY h.account
  ), active_holds AS MATERIALIZED (
    SELECT openrouter_key_id key_id, sum(budget_microusd) held FROM public.collection_jobs
    WHERE mode='live' AND status='running' AND lease_expires_at>statement_timestamp() GROUP BY openrouter_key_id
@@ -37,13 +46,16 @@ CREATE FUNCTION public.collection_spare_grants_v1(protect bigint) RETURNS jsonb
  ), wallet_holds AS (
    SELECT g.*,sum(g.held) OVER (PARTITION BY g.account) account_held
    FROM grants g WHERE g.account IS NOT NULL
+ ), potentials AS (
+   SELECT h.*,least(h.signed_room+h.held,h.provider_room+h.account_held) upper_room FROM wallet_holds h
  ), wallets AS (
-   SELECT h.*,max(least(h.signed_room+h.held,h.provider_room+h.account_held))
-              OVER (PARTITION BY h.account) upper_room
-   FROM wallet_holds h
+   SELECT g.*, coalesce(sum(g.upper_room) FILTER(WHERE g.upper_room>=protect)
+                          OVER (PARTITION BY g.account),0) protected_pool
+   FROM potentials g
  ), usable AS (
-   SELECT w.key_id,w.priority,least(w.signed_room,w.provider_room) available
-   FROM wallets w WHERE w.upper_room<protect AND w.provider_room>0 AND w.signed_room>0
+   SELECT w.key_id,w.priority,least(w.signed_room,w.provider_room,greatest(0,v.free_pool-w.protected_pool)) available
+   FROM wallets w JOIN wallet_credit v USING(account)
+   WHERE w.upper_room<protect AND w.provider_room>0 AND w.signed_room>0
    AND NOT EXISTS (SELECT FROM public.collection_calls c JOIN public.collection_call_receipts b USING(job_id,request_id)
        WHERE c.key_id=w.key_id AND b.http_status IN(401,402) AND c.created_at>statement_timestamp()-interval '1 hour')
  )

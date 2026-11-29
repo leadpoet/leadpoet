@@ -137,3 +137,13 @@ def test_understated_or_unconfirmed_candidate_is_not_an_affordability_bound(orde
     )
     assert claim(p, "fallback", expected=A, cost=45) is None
     assert claim(p, "priority", expected=A, cost=100) is None
+
+
+def test_shared_wallet_can_use_true_surplus_and_preserve_the_higher_grant(ordered):
+    p = ordered
+    lower = register(p, 1, 1, 45, proof("ample", 600, key_room=45))
+    upper = register(p, 2, 1, 160, proof("ample", 600))
+    select(p, "source", 0, 0, 100)
+    select(p, "extra", 0, 1, 45)
+    assert claim(p, "extra", cost=45)["registration_id"] == lower[0]
+    assert claim(p, "source", cost=100)["registration_id"] == upper[0]

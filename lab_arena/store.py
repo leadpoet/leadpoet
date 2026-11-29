@@ -18,6 +18,10 @@ import re
 import secrets
 import threading
 import time
+# Tests substitute a stub clock for the module's ``time`` to drive elapsed-time
+# branches; the wall clock used to stamp a telemetry span is bound separately so
+# a stub without it cannot break a stored-data call.
+from time import time_ns as _wall_time_ns
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
@@ -726,7 +730,7 @@ class PostgrestTransport(StoreTransport):
         never raises.
         """
         started = time.monotonic()
-        start_ns = time.time_ns()
+        start_ns = _wall_time_ns()
         outcome, status = "unavailable", 0
         try:
             response = self._client.post(

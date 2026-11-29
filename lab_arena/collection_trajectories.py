@@ -513,7 +513,8 @@ class TrajectoryArchive:
         self.stats["capture_holds"] += bool(row.get("capture_hold"))
         self.stats["model_transcripts"] += bool(row["messages"])
         if (
-            row["verified_task_pass"] is not None
+            not row.get("training_exclusion")
+            and row["verified_task_pass"] is not None
             and row.get("experiment", {}).get("program", {}).get("use") != "pass_rate_only"
             and row["final_turn_present"] and not row["partial"] and not row.get("capture_hold")
             and (row["judgment_status"] != "cannot_judge" or row.get("verified_complete") is True)
@@ -522,8 +523,12 @@ class TrajectoryArchive:
                 dict(ref, run_id=run)
             )
         if pair:
-            self.emit("pairs/" + run + ".jsonl", pair)
-            self.stats["correction_pairs"] += 1
+            if row.get("training_exclusion"):
+                self.emit("diagnostics/pairs/" + run + ".jsonl", pair)
+                self.stats["diagnostic_correction_pairs"] += 1
+            else:
+                self.emit("pairs/" + run + ".jsonl", pair)
+                self.stats["correction_pairs"] += 1
 
     def finish(self):
         preferences = []

@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the daily SN71 sandbox case map
+
+[Timer]
+OnCalendar=*-*-* 05:00:00 UTC
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

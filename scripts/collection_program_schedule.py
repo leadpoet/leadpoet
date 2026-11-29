@@ -20,17 +20,6 @@ from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 from lab_arena.collection_workflow import workflow_sources
 from scripts.collection_review import read_file
 
-DEFAULT_CAP_MICROUSD = 25_000
-DEFAULT_MODEL_CAPS_MICROUSD = {
-    "moonshotai/kimi-k3.1-pro": 35_000,
-    "deepseek/deepseek-v4-pro-0813": 35_000,
-    "mistralai/mistral-large-4-0": DEFAULT_CAP_MICROUSD,
-    "qwen/qwen3.8-27b": DEFAULT_CAP_MICROUSD,
-    "nvidia/nemotron-3.5-super-vl": 15_000,
-    "deepseek/deepseek-v4.1-flash-1017": 15_000,
-}
-
-
 def _pack(doc, cases, models, cap, *, receipts=None, reference_route=REFERENCE_ROUTE, long_turn_models=()):
     collection = doc["collection"]
     role = {"C3": "student", "C4": "continuation"}.get(collection, "expert")
@@ -212,22 +201,12 @@ def compile_program(args):
         load_scoped_environment(args.environment_file)
     cap_microusd = getattr(args, "cap_microusd", None)
     if (
-        (
-            cap_microusd is not None
-            and (type(cap_microusd) is not int or not 1 <= cap_microusd <= 10_000_000_000)
-        )
+        (type(cap_microusd) is not int or not 1 <= cap_microusd <= 10_000_000_000)
         or args.start_pack < 0
         or (args.pack_count is not None and args.pack_count < 1)
     ):
         raise ValueError("invalid spending ceiling or pack range")
-    cap = (
-        dict.fromkeys(GENERATOR_ROUTES, cap_microusd)
-        if cap_microusd is not None
-        else {
-            m: DEFAULT_MODEL_CAPS_MICROUSD.get(m, DEFAULT_CAP_MICROUSD)
-            for m in GENERATOR_ROUTES
-        }
-    )
+    cap = dict.fromkeys(GENERATOR_ROUTES, cap_microusd)
     overrides = set()
     for override in args.cap_for:
         model, sep, value = override.partition("=")
@@ -286,7 +265,7 @@ def compile_program(args):
                         models = (student_model.lower(),)
                         cap.setdefault(
                             models[0],
-                            cap_microusd if cap_microusd is not None else DEFAULT_CAP_MICROUSD,
+                            cap_microusd,
                         )
                     cases = [
                         {"scenario_id": f"{family}-s{band*programs.BAND+n}"}
@@ -391,7 +370,7 @@ def cli(argv):
     parser.add_argument("--family", action="append", required=True)
     for field in ("prompt", "directory", "inputs", "champion-repo", "poet-repo"):
         parser.add_argument("--" + field, type=Path, required=True)
-    parser.add_argument("--cap-microusd", type=int, default=None)
+    parser.add_argument("--cap-microusd", type=int, required=True)
     parser.add_argument(
         "--cap-for", action="append", default=[], metavar="MODEL=MICROUSD"
     )

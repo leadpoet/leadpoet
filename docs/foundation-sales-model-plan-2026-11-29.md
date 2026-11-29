@@ -5,8 +5,9 @@
 
 **Scope and status:** This is a research proposal, not a replacement for signed
 funding terms or the C1–C6/A1–A14 collection plan. PR #1458 adds pinned Inkling
-student compatibility, optional short-reasoning materialization, bounded default
-reservations and safer enrollment tools. It does not activate a hosted student
+student compatibility, optional short-reasoning materialization and safer
+enrollment tools. Explicit per-run spending caps remain required because the
+proposed defaults can be below the broker's first-call reservation. It does not activate a hosted student
 route, retire existing funding modes, replace the queue, change rewards, launch
 new experiments or implement the proposed Inkling preference/RL trainer. Existing
 1.5× grants keep their signed rate; current new grants use the published 1.3×

@@ -755,16 +755,8 @@ def test_inkling_freeze_keep_short_reasoning_and_student_model_isolation(tmp_pat
         assert m_qwen["arm_counts"][arm]["examples"] > 0
 
 
-def test_default_right_sized_model_caps_and_explicit_override_in_schedule(tmp_path, monkeypatch, capsys):
+def test_explicit_model_caps_and_override_in_schedule(tmp_path, monkeypatch, capsys):
     from contextlib import contextmanager
-
-    assert set(schedule.DEFAULT_MODEL_CAPS_MICROUSD) == set(GENERATOR_ROUTES)
-    assert schedule.DEFAULT_MODEL_CAPS_MICROUSD["deepseek/deepseek-v4-pro-0813"] == 35_000
-    assert schedule.DEFAULT_MODEL_CAPS_MICROUSD["moonshotai/kimi-k3.1-pro"] == 35_000
-    assert schedule.DEFAULT_MODEL_CAPS_MICROUSD["mistralai/mistral-large-4-0"] == 25_000
-    assert schedule.DEFAULT_MODEL_CAPS_MICROUSD["qwen/qwen3.8-27b"] == 25_000
-    assert schedule.DEFAULT_MODEL_CAPS_MICROUSD["deepseek/deepseek-v4.1-flash-1017"] == 15_000
-    assert schedule.DEFAULT_MODEL_CAPS_MICROUSD["nvidia/nemotron-3.5-super-vl"] == 15_000
 
     entry = v3.sandbox("P9")
     fake_split = {"partition": "fixture"}
@@ -802,6 +794,8 @@ def test_default_right_sized_model_caps_and_explicit_override_in_schedule(tmp_pa
             "P9",
             "--pack-count",
             "1",
+            "--cap-microusd",
+            "100000",
             "--prompt",
             str(prompt_file),
             "--directory",
@@ -823,7 +817,7 @@ def test_default_right_sized_model_caps_and_explicit_override_in_schedule(tmp_pa
     pack = json.loads(pack_path.read_text())
     caps_by_model = {arm["model"]: arm["budget_microusd"] for arm in pack["arms"]}
     expected_caps = {
-        **schedule.DEFAULT_MODEL_CAPS_MICROUSD,
+        **dict.fromkeys(GENERATOR_ROUTES, 100000),
         "qwen/qwen3.8-27b": 20_000,
     }
     assert caps_by_model == expected_caps

@@ -4,13 +4,14 @@ V3 runs through the existing standing miner pool. The operator selects the tasks
 
 ## Starting a program
 
-Use the approved champion repository, the private Poet repository and the production rubric. Stage a finite one-case C1 pack with the following command. When `--cap-microusd` is omitted, `prepare-v3` applies right-sized per-model reservations (`DEFAULT_MODEL_CAPS_MICROUSD`: `$0.035` for `deepseek/deepseek-v4-pro-0813` and `moonshotai/kimi-k3.1-pro`, `$0.025` for `mistralai/mistral-large-4-0` and `qwen/qwen3.8-27b`, and `$0.015` for `deepseek/deepseek-v4.1-flash-1017` and `nvidia/nemotron-3.5-super-vl`). Pass `--cap-microusd` for a uniform ceiling or `--cap-for MODEL=MICROUSD` to override individual models. Each assignment reserves only its own model's ceiling.
+Use the approved champion repository, the private Poet repository and the production rubric. Stage a finite one-case C1 pack with the following command. Set an explicit approved per-run ceiling with `--cap-microusd`, and use `--cap-for MODEL=MICROUSD` for individual models. The ceiling must cover the broker's worst-case request reservation and the full run, not only average observed cost. The proposed automatic $0.015–$0.035 caps were not retained: the current Kimi route reserves more than $0.078 for even a minimal 8,192-token request. Each assignment reserves only its own model's ceiling; existing packs keep their signed limits.
 
 ```sh
 python -m scripts.prepare_collection_experiment prepare-v3 C1 \
   --family P9 --pack-count 1 --followups \
   --directory "$OFFERS" --inputs "$INPUTS" --prompt "$PROMPT" \
-  --champion-repo "$AGENT" --poet-repo "$POET"
+  --champion-repo "$AGENT" --poet-repo "$POET" \
+  --cap-microusd "$APPROVED_RUN_CAP"
 ```
 
 Miners enrolling in the standing pool automatically seal their credentials to a configured, verified Phala TDX vault. A malformed deployment or failed attestation stops enrollment without a plaintext fallback. The shipped empty deployment retains the existing KMS path; `--legacy-kms` is an explicit opt-out.

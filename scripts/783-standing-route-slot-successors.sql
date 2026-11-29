@@ -30,6 +30,7 @@ CREATE TRIGGER route_slot_immutable BEFORE UPDATE OR DELETE ON public.collection
 CREATE FUNCTION public.collection_check_standing_route_slot_v1() RETURNS trigger
  LANGUAGE plpgsql SET search_path=pg_catalog AS $guard$
 BEGIN
+ IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'standing route registration requires read committed'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
  IF EXISTS (SELECT FROM public.collection_standing_route_slots r
     WHERE (r.source_batch=NEW.source_batch AND (r.successor_batch,r.model,r.source_route,r.successor_route)

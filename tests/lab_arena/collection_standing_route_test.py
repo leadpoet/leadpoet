@@ -1,5 +1,4 @@
 import copy
-import json
 from pathlib import Path
 import pytest
 from lab_arena import collection_programs as programs

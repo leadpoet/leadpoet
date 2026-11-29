@@ -65,6 +65,7 @@ def authorize(connection, source, successor, slots):
     moved, issued = [], []
     connection.autocommit = False
     with connection, connection.cursor() as cur:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         cur.execute("SET LOCAL ROLE lab_arena_owner")
         cur.execute("SET LOCAL lock_timeout = '5s'")
         cur.execute(

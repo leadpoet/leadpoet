@@ -78,7 +78,6 @@ def test_prospective_route_slot_blocks_both_sides_from_buying_twice(gov):
 
 
 def test_operator_moves_only_unissued_selected_logical_draws(gov):
-    from uuid import uuid4
     from lab_arena import collection_programs as programs
     from lab_arena.collection_experiment import load_experiment
     from lab_arena.collection_governor import GovernedIntake

@@ -26,6 +26,7 @@ from lab_arena.collection_programs import (
     STUDENT_REVISION,
     _hash,
     identity,
+    is_approved_student,
     sandbox,
     sandbox_for_builder,
     initial_sandbox,
@@ -120,7 +121,7 @@ def node_trajectory(
 
     if type(repeat) is not int or not 0 <= repeat < 8:
         raise ValueError("unexpected student repeat")
-    if student_model.lower() != STUDENT or model_revision != STUDENT_REVISION:
+    if not is_approved_student(student_model, model_revision):
         raise ValueError("unexpected student weights")
     if (
         set(original) != set(FILES)
@@ -245,7 +246,7 @@ def node_trajectory(
                     messages[idx]["reasoning"] = exposed[1]
         return {
             "run_id": producer_run_id,
-            "model": STUDENT,
+            "model": student_model.lower(),
             "repeat": repeat,
             "model_revision": model_revision,
             "role": "student",
@@ -386,8 +387,7 @@ def verified_restatements(bundle, *, builders=None, public_key, teacher_by_id, b
         record = _read_record(bundle / "restatements", digest)
         if (
             record["producer_run_id"] != run_id
-            or str(record["student_model"]).lower() != STUDENT
-            or record["model_revision"] != STUDENT_REVISION
+            or not is_approved_student(record.get("student_model"), record.get("model_revision"))
             or run_id in seen
         ):
             raise ValueError("restatement student identity or run ID differs")
@@ -398,6 +398,8 @@ def verified_restatements(bundle, *, builders=None, public_key, teacher_by_id, b
             record["teacher_trajectory_sha256"],
             record["checkpoint_sha256"],
             record["message_index"],
+            str(record["student_model"]).lower(),
+            record["model_revision"],
         )
         refs = groups.setdefault(key, {})
         rep = record["repeat"]
@@ -421,6 +423,11 @@ def verified_restatements(bundle, *, builders=None, public_key, teacher_by_id, b
             accepted = []
             for digest in refs.values():
                 record = _read_record(bundle / "restatements", digest)
+                # This freshly loaded module is private to the group. Its
+                # native replay and response checks stay intact; only the
+                # student identity already authenticated above is selected.
+                verifier.MODEL = record["student_model"]
+                verifier.REVISION = record["model_revision"]
                 if verifier.verify_restatement(teacher, record):
                     accepted.append(
                         {**record, "producer": body["producer"], "record_sha256": digest}

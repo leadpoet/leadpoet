@@ -325,11 +325,13 @@ def signed_daily_slots(body):
 
 
 def standing_limit(body):
-    if (set(body) != {"credentials_sha256", "terms_sha256", "task_scope", "spend_limit_microusd", "priority"}
+    if (set(body) - {"replaces_registration_id"} != {"credentials_sha256", "terms_sha256", "task_scope", "spend_limit_microusd", "priority"}
             or body["task_scope"] != POOL_SCOPE or not isinstance(body["terms_sha256"], str)
             or body["terms_sha256"] not in POOL_GRANT_HASHES
             or type(body["priority"]) is not int or body["priority"] not in (0, 1)):
         raise IntakeError("collection_consent_invalid")
+    if "replaces_registration_id" in body:
+        _uuid(body["replaces_registration_id"])
     return _micros(body["spend_limit_microusd"], 1)
 
 

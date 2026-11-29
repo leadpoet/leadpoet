@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections import Counter
+from copy import deepcopy
 from hashlib import sha256
 import json
 import math
@@ -40,6 +41,47 @@ CORRECTIONS = "collection.correction-pairs.v1"
 AUDIT = "collection.experiment-private-audit.v1"
 FEEDBACK = "collection.poet-evaluation.v1"
 LIMIT = 128 * 1024 * 1024
+
+
+def _rejected_with_node_reasoning(student):
+    """Enrich only the exported target; never change the executed checkpoint."""
+    from lab_arena.collection_checkpoint import SCHEMA as NODE_SOURCE, require_node_transcript
+    from lab_arena.collection_programs import is_approved_student
+
+    rejected = student["rejected"]
+    revision = student.get("student_model_revision")
+    if student.get("schema") != NODE_SOURCE or revision is None:
+        return rejected
+    if not is_approved_student(student["student_model"], revision):
+        raise ValueError("correction reasoning has an unapproved student identity")
+    original = student["original"]
+    meta = json.loads(original["meta.json"])
+    literal = [json.loads(line) for line in original["transcript.jsonl"].splitlines() if line.strip()]
+    require_node_transcript(literal)
+    assistant = [m for m in literal if m.get("role") == "assistant"]
+    branch = student["branch_turn"]
+    turns = student["student_history"]["turns"]
+    if (judge.digest(original) != student["source_sha256"]
+            or meta.get("local") is not True or meta.get("model") != student["student_model"]
+            or len(assistant) != len(turns) or type(branch) is not int
+            or not 0 <= branch < len(assistant)
+            or turns[branch]["message"] != len(student["checkpoint"]["messages"])):
+        raise ValueError("correction reasoning differs from its original student turn")
+    message = assistant[branch]
+    visible = {"role": "assistant", "content": message.get("content") or ""}
+    if message.get("tool_calls"):
+        visible["tool_calls"] = [{"id": c["id"], "type": "function", "function": {
+            "name": c["function"]["name"], "arguments": c["function"]["arguments"]}}
+            for c in message["tool_calls"]]
+    if visible != rejected:
+        raise ValueError("correction reasoning belongs to a different student action")
+    enriched = {**rejected, **{key: deepcopy(message[key])
+        for key in ("reasoning", "reasoning_content", "reasoning_details") if message.get(key)}}
+    if not enriched.get("reasoning") and not enriched.get("reasoning_content"):
+        exposed = re.match(r"^\s*<think>(.*?)</think>", message.get("raw_content") or "", re.DOTALL)
+        if exposed:
+            enriched["reasoning"] = exposed[1]
+    return enriched
 
 
 def verified_panel(
@@ -158,7 +200,7 @@ def _pair(row, packet, student, *, native=None):
     return {
         "context": msgs[:at],
         "tools": row["tools"],
-        "rejected": link["rejected"],
+        "rejected": _rejected_with_node_reasoning(student),
         "chosen": msgs[at],
         "step_checks": checks,
         **({"failure_kind": "unrepaired_grounding"} if grounding_error else {}),

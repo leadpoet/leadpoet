@@ -15,11 +15,21 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from lab_arena.collection_judge import digest
+from lab_arena.collection_programs import (
+    APPROVED_STUDENTS,
+    INKLING_STUDENT,
+    INKLING_STUDENT_REVISION,
+    QWEN_STUDENT,
+    QWEN_STUDENT_REVISION,
+    TEACHERS,
+    is_approved_student,
+)
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from scripts.collection_review import read_file
 
 STUDENT = "Qwen/Qwen3.5-4B"
-STUDENT_REV = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
+STUDENT_REV = QWEN_STUDENT_REVISION
+INKLING_REV = INKLING_STUDENT_REVISION
 CLOSE = "qwen/qwen3.8-27b"
 FAR = "deepseek/deepseek-v4-pro-0813"
 ARM_NAMES = (
@@ -38,10 +48,18 @@ ARM_NAMES = (
     "two training sandboxes",
     "groups of eight scored student runs",
 )
+SUBNET_ARM_NAMES = (
+    "multi-variant teacher and continuation passes",
+    "subnet exact-state forks and frontier trajectory pairs",
+    "subnet eight-run frontier reward groups",
+)
 MAX_ROW = 128 << 20
 INPUT_SHA = re.compile(r"[0-9a-f]{64}")
 POOL_ID = re.compile(r"(?:pool|dv)-[0-9a-f]{64}")
 ARM_ORDER = tuple(f"A{n}" for n in range(1, 15))
+SUBNET_ARM_ORDER = ("S1", "S2", "S3")
+ALL_ARM_ORDER = ARM_ORDER + SUBNET_ARM_ORDER
+SHORT_REASONING_ARMS = frozenset(ALL_ARM_ORDER) - {"A5", "A7"}
 
 
 def encoded(value):
@@ -92,6 +110,41 @@ def reasoning(message):
     return ""
 
 
+def _stripped_assistant_turn(message):
+    # Compare actions as the trainer renders them, not transport IDs or JSON
+    # spacing. This view never replaces the original captured message.
+    content = message.get("content") or ""
+    if isinstance(content, str) and content.lstrip().startswith("<think>"):
+        content = (
+            content.split("</think>", 1)[1].lstrip() if "</think>" in content else ""
+        )
+    out = {"role": message.get("role"), "content": content.strip() if isinstance(content, str) else content}
+    if message.get("tool_calls"):
+        calls = []
+        for call in message["tool_calls"]:
+            function = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(function, dict) or call.get("type") != "function":
+                calls.append(call)
+                continue
+            arguments = function.get("arguments")
+            if isinstance(arguments, str):
+                try:
+                    parsed = json.loads(arguments)
+                    if isinstance(parsed, dict):
+                        arguments = parsed
+                except ValueError:
+                    pass  # Retained malformed attempts must not break the freeze.
+            calls.append({"name": function.get("name"), "arguments": arguments})
+        out["tool_calls"] = calls
+    return out
+
+
+def _stripped_actions_digest(messages):
+    return digest(
+        [_stripped_assistant_turn(m) for m in messages if m.get("role") == "assistant"]
+    )
+
+
 def initial_context(row):
     messages = row["messages"]
     first = next(
@@ -125,6 +178,8 @@ class Observation:
     route: str | None
     revision: str
     checkpoint: str | None
+    has_targets: bool = True
+    action_digest: str = ""
 
     @property
     def matched_case(self):
@@ -191,9 +246,7 @@ def observation(row, short_words, *, node=False):
         raise ValueError(
             "unclassified high-effort record cannot become a training target"
         )
-    is_student = (
-        row["model"].lower() == STUDENT.lower() and row["model_revision"] == STUDENT_REV
-    )
+    is_student = is_approved_student(row["model"], row["model_revision"])
     if (
         node or collection in ("C3", "C6") or experiment.get("role") == "student"
     ) and not is_student:
@@ -242,6 +295,8 @@ def observation(row, short_words, *, node=False):
         row.get("provider_route"),
         row["model_revision"],
         row.get("student_source_sha256"),
+        bool(turns),
+        _stripped_actions_digest(row["messages"]),
     )
 
 
@@ -303,15 +358,51 @@ def packs(root, snapshot):
                     yield row, pair, group["archive_sha256"]
 
 
-def make_arms(observations, corrections, restatements, variant_family, second_family):
+def make_arms(
+    observations,
+    corrections,
+    restatements,
+    variant_family,
+    second_family,
+    *,
+    student_model=None,
+    pair_student_models=None,
+    restatement_models=None,
+):
+    target_student = student_model.lower() if isinstance(student_model, str) else None
     arms = {a: [] for a in ARM_ORDER}
     groups = defaultdict(list)
     teachers = defaultdict(list)
     obs = sorted(observations, key=lambda o: o.run)
+    if target_student is None:
+        observed_students = {
+            o.model.lower()
+            for o in obs
+            if o.passed is not None and o.collection == "C3" and o.role == "student"
+        }
+        if pair_student_models:
+            observed_students.update(
+                pair_student_models[o.run]
+                for o in obs
+                if o.passed is not None
+                and o.collection != "C5"
+                and corrections.get(o.run) == "student"
+                and o.run in pair_student_models
+            )
+        if restatement_models:
+            observed_students.update(
+                restatement_models[k] for k in restatements if k in restatement_models
+            )
+        if len(observed_students) > 1:
+            raise ValueError(
+                "multiple student models present; pass --student-model to isolate student training arms"
+            )
     for o in obs:
         if o.passed is None or o.collection == "C5":
             continue
         if o.role == "student" and o.collection == "C3":
+            if target_student is not None and o.model.lower() != target_student:
+                continue
             groups[o.group].append(o)
             if o.passed and o.variant == "base":
                 arms["A1"].append({"run": o.run})
@@ -330,16 +421,22 @@ def make_arms(observations, corrections, restatements, variant_family, second_fa
             if o.model == FAR:
                 arms["A7"].append({"run": o.run})
         if o.run in corrections:
-            arms["A8" if corrections[o.run] == "student" else "A9"].append(
-                {"pair": o.run}
-            )
+            if corrections[o.run] == "student":
+                if (
+                    target_student is None
+                    or pair_student_models is None
+                    or pair_student_models.get(o.run) == target_student
+                ):
+                    arms["A8"].append({"pair": o.run})
+            else:
+                arms["A9"].append({"pair": o.run})
     for members in groups.values():
         # Frozen student groups are complete only with all eight original repetitions.
         repeats = [o.repeat for o in members]
         if (
             len(set(repeats)) != len(repeats)
             or len({o.matched_case for o in members}) != 1
-            or len({o.model for o in members}) != 1
+            or len({(o.model.lower(), o.revision) for o in members}) != 1
         ):
             raise ValueError(
                 "student repeat group crosses cases or duplicates a repetition"
@@ -360,8 +457,9 @@ def make_arms(observations, corrections, restatements, variant_family, second_fa
                         ]
                     }
                 )
-        for g, b in zip(good, bad):
-            arms["A3"].append({"chosen": g.run, "rejected": b.run})
+        for i, b in enumerate(bad):
+            if good:
+                arms["A3"].append({"chosen": good[i % len(good)].run, "rejected": b.run})
         candidates = teachers.get(members[0].matched_case, [])
         for i, b in enumerate(bad):
             if candidates:
@@ -369,12 +467,23 @@ def make_arms(observations, corrections, restatements, variant_family, second_fa
                     {"chosen": candidates[i % len(candidates)].run, "rejected": b.run}
                 )
     arms["A10"] += arms["A1"]
-    arms["A11"].extend({"restatement": key} for key in sorted(restatements))
+    arms["A11"].extend(
+        {"restatement": key}
+        for key in sorted(restatements)
+        if target_student is None
+        or restatement_models is None
+        or restatement_models.get(key) == target_student
+    )
 
     # Use distinct runs in both the treatment and the same-size base control.
     # Match variants by the producer ordinal rather than cosmetic IDs.
     candidates = [
-        o for o in obs if o.role == "student" and o.passed and o.collection == "C3"
+        o
+        for o in obs
+        if o.role == "student"
+        and o.passed
+        and o.collection == "C3"
+        and (target_student is None or o.model.lower() == target_student)
     ]
     baseline = [
         o for o in candidates if o.family == variant_family and o.variant == "base"
@@ -398,6 +507,99 @@ def make_arms(observations, corrections, restatements, variant_family, second_fa
             break
         arms["A13"].extend([{"run": first.run}, {"run": second.run}])
     return arms
+
+
+def make_subnet_arms(
+    observations,
+    corrections,
+    *,
+    student_model=None,
+    pair_student_models=None,
+    distinct_pair_runs=None,
+):
+    target_student = student_model.lower() if isinstance(student_model, str) else None
+    subnet = {a: [] for a in SUBNET_ARM_ORDER}
+    obs = sorted(observations, key=lambda o: o.run)
+    expert_by_case = defaultdict(list)
+    scored_by_case = defaultdict(list)
+    for o in obs:
+        if o.passed is None or o.collection == "C5":
+            continue
+        if (
+            o.passed is True
+            and o.role != "student"
+            and o.collection in {"C1", "C2", "C4"}
+            and o.model in TEACHERS
+            and o.has_targets
+        ):
+            subnet["S1"].append({"run": o.run})
+        if o.run in corrections and (
+            distinct_pair_runs is None or o.run in distinct_pair_runs
+        ):
+            if (
+                corrections[o.run] != "student"
+                or target_student is None
+                or pair_student_models is None
+                or pair_student_models.get(o.run) == target_student
+            ):
+                subnet["S2"].append({"pair": o.run})
+        if (
+            o.role == "expert"
+            and o.collection in {"C1", "C2"}
+            and o.model in TEACHERS
+            and o.has_targets
+        ):
+            expert_by_case[o.matched_case].append(o)
+            if o.score is not None and o.group and o.revision and o.route:
+                scored_by_case[(o.matched_case, o.group, o.model, o.revision, o.route, o.effort)].append(o)
+    for case_key in sorted(expert_by_case):
+        case_members = expert_by_case[case_key]
+        any_good = [o for o in case_members if o.passed]
+        if not any_good:
+            continue
+        by_model = defaultdict(list)
+        for o in case_members:
+            by_model[o.model].append(o)
+        for model_name in sorted(by_model):
+            model_runs = by_model[model_name]
+            good_m = [o for o in model_runs if o.passed]
+            bad_m = [o for o in model_runs if not o.passed]
+            for i, b in enumerate(bad_m):
+                chosen = None
+                for pool in ((good_m, any_good) if good_m else (any_good,)):
+                    rotated = pool[i % len(pool) :] + pool[: i % len(pool)]
+                    chosen = next(
+                        (
+                            g
+                            for g in rotated
+                            if g.run != b.run and g.action_digest != b.action_digest
+                        ),
+                        None,
+                    )
+                    if chosen is not None:
+                        break
+                if chosen is not None:
+                    subnet["S2"].append({"chosen": chosen.run, "rejected": b.run})
+    for case_key in sorted(scored_by_case):
+        ordered = sorted(
+            scored_by_case[case_key], key=lambda x: (x.repeat, x.model, x.run)
+        )
+        for idx in range(0, len(ordered), 8):
+            chunk = ordered[idx : idx + 8]
+            if (len(chunk) != 8 or len({x.run for x in chunk}) != 8
+                    or len({x.repeat for x in chunk}) != 8):
+                continue
+            scores = [x.score for x in chunk]
+            if min(scores) < max(scores):
+                subnet["S3"].append({"group": [[x.run, x.score] for x in chunk],
+                                     "behavior": _behavior(chunk[0])})
+    return subnet
+
+
+def _behavior(observation):
+    return {"model": observation.model, "model_revision": observation.revision,
+            "provider_route": observation.route, "reasoning_effort": observation.effort,
+            "repeat_group_id": observation.group}
 
 
 def trainer_row(row, *, short_words=0):
@@ -454,7 +656,7 @@ def validate_pair(row, pair):
         or pair["step_checks"]["same_pre_state"] is not True
     ):
         raise ValueError("correction requires the original verified counterfactual")
-    if pair["student_model"].lower() == STUDENT.lower():
+    if pair["student_model"].lower() in APPROVED_STUDENTS:
         if (
             row.get("experiment", {}).get("program", {}).get("source_kind")
             != "node_student"
@@ -474,18 +676,28 @@ def freeze(
     second_family="P10",
     node_rows=(),
     restated=(),
+    student_model=None,
 ):
     if dest.exists() or not 1 <= short_words <= 4096 or variant_family == second_family:
         raise ValueError("invalid or existing training output")
+    if student_model is not None and (
+        not isinstance(student_model, str)
+        or student_model.lower() not in APPROVED_STUDENTS
+    ):
+        raise ValueError("unknown or unapproved student model")
+    selected_student = student_model.lower() if student_model is not None else None
     if snapshot is None:
         snapshot = json.loads(read_file(root / "current.json"))["snapshot"]
     observations = []
     corrections = {}
+    pair_student_models = {}
+    distinct_pair_runs = set()
     seen = set()
     provenance = {}
     diagnostic = {}
     diagnostic_pairs = Counter()
     restatements = set()
+    restatement_models = {}
     lineage = sha256()
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
@@ -513,6 +725,12 @@ def freeze(
                         diagnostic_pairs[reason] += 1
                     else:
                         corrections[o.run] = kind
+                        if _stripped_assistant_turn(
+                            pair["chosen"]
+                        ) != _stripped_assistant_turn(pair["rejected"]):
+                            distinct_pair_runs.add(o.run)
+                        if kind == "student":
+                            pair_student_models[o.run] = pair["student_model"].lower()
                     archive_entry(z, prefix + "pairs/" + o.run + ".jsonl", encoded(pair))
                 lineage.update(encoded([o.run, source, row_hash]))
                 provenance[o.run] = {"archive": source, "trajectory": row_hash}
@@ -550,12 +768,49 @@ def freeze(
                     or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
                 ):
                     raise ValueError("duplicate or invalid restatement ID")
+                rec_model = rec.get("student_model") or rec.get("model")
+                if not is_approved_student(rec_model, rec.get("model_revision")):
+                    raise ValueError(
+                        "student training source differs from the approved untuned weights"
+                    )
                 teacher_by_id(rec["teacher_run_id"])
                 restatements.add(key)
+                restatement_models[key] = rec_model.lower()
                 archive_entry(z, "restatements/" + key + ".jsonl", encoded(rec))
                 lineage.update(encoded([key, digest(rec)]))
         eligible = [o for o in observations if o.run not in diagnostic]
-        arms = make_arms(eligible, corrections, restatements, variant_family, second_family)
+        present_students = (
+            {
+                o.model.lower()
+                for o in eligible
+                if o.role == "student" and o.passed is not None and o.collection != "C5"
+            }
+            | set(pair_student_models.values())
+            | set(restatement_models.values())
+        )
+        if selected_student is None:
+            if len(present_students) > 1:
+                raise ValueError(
+                    "multiple student models present; pass --student-model to isolate student training arms"
+                )
+            selected_student = next(iter(present_students), None)
+        arms = make_arms(
+            eligible,
+            corrections,
+            restatements,
+            variant_family,
+            second_family,
+            student_model=selected_student,
+            pair_student_models=pair_student_models,
+            restatement_models=restatement_models,
+        )
+        subnet_arms = make_subnet_arms(
+            eligible,
+            corrections,
+            student_model=selected_student,
+            pair_student_models=pair_student_models,
+            distinct_pair_runs=distinct_pair_runs,
+        )
         (bundle / "arms").mkdir(mode=0o700)
         counts = {}
         for arm, rows in arms.items():
@@ -563,6 +818,15 @@ def freeze(
             (bundle / "arms" / f"{arm}.jsonl").write_bytes(content)
             counts[arm] = {
                 "recipe": ARM_NAMES[int(arm[1:]) - 1],
+                "examples": len(rows),
+                "sha256": sha256(content).hexdigest(),
+            }
+        subnet_counts = {}
+        for arm, rows in subnet_arms.items():
+            content = b"".join(encoded(r) for r in rows)
+            (bundle / "arms" / f"{arm}.jsonl").write_bytes(content)
+            subnet_counts[arm] = {
+                "recipe": SUBNET_ARM_NAMES[int(arm[1:]) - 1],
                 "examples": len(rows),
                 "sha256": sha256(content).hexdigest(),
             }
@@ -640,11 +904,14 @@ def freeze(
                 (bundle / "case-map.jsonl").read_bytes()
             ).hexdigest(),
             "short_reasoning_words": short_words,
+            "student_model": selected_student,
             "runs": len(observations),
-            "training_eligible_runs": len(eligible),
+            "training_eligible_runs": sum(o.passed is not None for o in eligible),
+            "retained_incomplete_runs": sum(o.passed is None for o in eligible),
             "diagnostic_runs": dict(Counter(diagnostic.values())),
             "diagnostic_correction_pairs": dict(diagnostic_pairs),
             "arm_counts": counts,
+            "subnet_arm_counts": subnet_counts,
             "controls": controls,
             "case_patterns_by_sandbox": {
                 family: sorted(
@@ -679,9 +946,9 @@ def freeze(
     return manifest
 
 
-def materialize(bundle, arm, output, *, control=False):
+def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=False):
     if (
-        arm not in ARM_ORDER
+        arm not in ALL_ARM_ORDER
         or output.exists()
         or (control and arm not in {"A12", "A13"})
     ):
@@ -695,7 +962,16 @@ def materialize(bundle, arm, output, *, control=False):
             raise ValueError("shared training data changed")
     name = arm + ("-control" if control else "")
     recipe = read_file(bundle / "arms" / (name + ".jsonl"))
-    expected = (manifest["controls"] if control else manifest["arm_counts"])[arm]
+    if control:
+        expected = manifest["controls"][arm]
+    elif arm in SUBNET_ARM_ORDER:
+        if "subnet_arm_counts" not in manifest or arm not in manifest["subnet_arm_counts"]:
+            raise ValueError(
+                "bundle predates subnet training arms; refreeze the verified snapshot"
+            )
+        expected = manifest["subnet_arm_counts"][arm]
+    else:
+        expected = manifest["arm_counts"][arm]
     if sha256(recipe).hexdigest() != expected["sha256"]:
         raise ValueError("training recipe hash differs")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -709,10 +985,14 @@ def materialize(bundle, arm, output, *, control=False):
                 raise ValueError("historical recipe includes a diagnostic source; refreeze the verified snapshot")
             return row
 
+        keep_words = (
+            manifest["short_reasoning_words"]
+            if arm == "A6" or (keep_short_reasoning and arm in SHORT_REASONING_ARMS)
+            else 0
+        )
+
         def shape(r):
-            return trainer_row(
-                r, short_words=manifest["short_reasoning_words"] if arm == "A6" else 0
-            )
+            return trainer_row(r, short_words=keep_words)
 
         for raw in recipe.splitlines():
             item = json.loads(raw)
@@ -765,14 +1045,43 @@ def materialize(bundle, arm, output, *, control=False):
                     raise ValueError(
                         "paired trajectories have different initial contexts"
                     )
-                example = {"chosen": shape(better), "rejected": shape(worse)}
+                chosen_row, rejected_row = shape(better), shape(worse)
+                if arm == "S2" and [
+                    _stripped_assistant_turn(m)
+                    for m in better["messages"]
+                    if m.get("role") == "assistant"
+                ] == [
+                    _stripped_assistant_turn(m)
+                    for m in worse["messages"]
+                    if m.get("role") == "assistant"
+                ]:
+                    raise ValueError(
+                        "subnet preference pair has identical visible actions"
+                    )
+                example = {"chosen": chosen_row, "rejected": rejected_row}
             elif "group" in item:
+                if arm == "S3":
+                    facts = [observation(get(rid), manifest["short_reasoning_words"])
+                             for rid, _ in item["group"]]
+                    if (len(facts) != 8 or len({o.run for o in facts}) != 8
+                            or len({o.repeat for o in facts}) != 8
+                            or len({o.matched_case for o in facts}) != 1
+                            or any(o.passed is None or o.collection not in {"C1", "C2"}
+                                   or o.role != "expert" or o.model not in TEACHERS or not o.has_targets
+                                   or not o.route or not o.revision or not o.group
+                                   or _behavior(o) != item.get("behavior") for o in facts)
+                            or [o.score for o in facts] != [score for _, score in item["group"]]
+                            or any(o.score is None for o in facts)
+                            or min(o.score for o in facts) == max(o.score for o in facts)):
+                        raise ValueError("subnet reward group lacks one verified generator policy; refreeze")
                 example = {
                     "members": [
                         {"run_id": rid, "reward": score, "row": shape(get(rid))}
                         for rid, score in item["group"]
                     ]
                 }
+                if arm == "S3":
+                    example["behavior"] = item["behavior"]
             else:
                 record = read_member(z, f"restatements/{item['restatement']}.jsonl")
                 get(record["teacher_run_id"])
@@ -842,7 +1151,13 @@ def signed_restatements(bundles, builders, key, teacher_by_id, *, builders_for_t
         ):
             turn = row["message_index"]
             teacher = teacher_by_id(row["teacher_run_id"])
-            repeat = (row["teacher_run_id"], row["checkpoint_sha256"], row["repeat"])
+            repeat = (
+                row["teacher_run_id"],
+                row["checkpoint_sha256"],
+                str(row["student_model"]).lower(),
+                row["model_revision"],
+                row["repeat"],
+            )
             if repeat in seen:
                 raise ValueError("duplicate restatement repetition")
             seen.add(repeat)
@@ -875,6 +1190,10 @@ def main(argv=None):
     snap.add_argument("--variant-family", default="P9")
     snap.add_argument("--second-family", default="P10")
     snap.add_argument(
+        "--student-model",
+        help="Approved student model to isolate in student training arms when multiple students exist",
+    )
+    snap.add_argument(
         "--node-bundle",
         type=Path,
         action="append",
@@ -892,8 +1211,13 @@ def main(argv=None):
     snap.add_argument("--poet-repo", type=Path)
     train = sub.add_parser("materialize")
     train.add_argument("--bundle", required=True, type=Path)
-    train.add_argument("--arm", choices=ARM_ORDER, required=True)
+    train.add_argument("--arm", choices=ALL_ARM_ORDER, required=True)
     train.add_argument("--control", action="store_true")
+    train.add_argument(
+        "--keep-short-reasoning",
+        action="store_true",
+        help="Preserve concise exposed reasoning up to manifest short_reasoning_words on student, pair and group arms",
+    )
     train.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -938,6 +1262,7 @@ def main(argv=None):
             second_family=args.second_family,
             node_rows=nodes,
             restated=restatements,
+            student_model=args.student_model,
         )
         print(
             json.dumps(
@@ -945,6 +1270,9 @@ def main(argv=None):
                     "snapshot": m["snapshot"],
                     "runs": m["runs"],
                     "examples": {k: v["examples"] for k, v in m["arm_counts"].items()},
+                    "subnet_examples": {
+                        k: v["examples"] for k, v in m["subnet_arm_counts"].items()
+                    },
                 }
             )
         )
@@ -954,7 +1282,11 @@ def main(argv=None):
                 {
                     "arm": args.arm,
                     "examples": materialize(
-                        args.bundle, args.arm, args.output, control=args.control
+                        args.bundle,
+                        args.arm,
+                        args.output,
+                        control=args.control,
+                        keep_short_reasoning=args.keep_short_reasoning,
                     ),
                 }
             )

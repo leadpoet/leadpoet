@@ -20,6 +20,10 @@ def main(argv=None):
         "--model", required=True, help="Exact student model in the producer record"
     )
     parser.add_argument(
+        "--model-revision",
+        help="Pinned local student weight revision when importing a local student run",
+    )
+    parser.add_argument(
         "--provenance",
         type=Path,
         help="Private receipt pack for an approved owner-funded student",
@@ -38,7 +42,11 @@ def main(argv=None):
             else None
         )
         source = prepare_student_source(
-            *sources, args.run, model=args.model, provenance=provenance
+            *sources,
+            args.run,
+            model=args.model,
+            provenance=provenance,
+            model_revision=args.model_revision,
         )
         write_new(args.output, source)
     print(

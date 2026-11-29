@@ -36,8 +36,16 @@ class TrustError(Exception):
     """The vault, or something it signed, cannot be trusted."""
 
 
+class VaultNotConfigured(TrustError):
+    """The shipped empty deployment has not selected a vault yet."""
+
+
 def load_deployment(path: Path = DEPLOYMENT_FILE) -> Mapping:
     deployment = json.loads(path.read_text())
+    if not isinstance(deployment, Mapping):
+        raise TrustError("deployment.json must be an object")
+    if set(deployment) == set(_DEPLOYMENT_FIELDS) and all(deployment[name] is None for name in _DEPLOYMENT_FIELDS):
+        raise VaultNotConfigured("The vault is not deployed yet (empty deployment.json).")
     missing = [name for name in _DEPLOYMENT_FIELDS if not deployment.get(name)]
     if missing:
         raise TrustError("The vault is not deployed yet (deployment.json is missing %s)." % ", ".join(missing))

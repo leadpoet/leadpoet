@@ -67,7 +67,9 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
             # A pre-existing grant can receive a prospective increase. A job
             # must never be assigned below the miner's signed standing terms.
             rate = job_reward_rate(j)
-            if terms_hash != POOL_TERMS_HASH and terms_hash != POOL_TERMS_BY_RATE[rate][1]:
+            signed_rate = next((value for value, (_, signed_hash) in POOL_TERMS_BY_RATE.items()
+                                if terms_hash == signed_hash), None)
+            if signed_rate is None or rate < signed_rate:
                 raise ValueError("job rate is below its signed standing terms")
             valid = (type(auth.get("spend_limit_microusd")) is int and cap == auth["spend_limit_microusd"]
                      and type(auth.get("priority")) is int and body["priority"] == auth["priority"])

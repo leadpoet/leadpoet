@@ -1,7 +1,6 @@
 """A real fixed quote can settle while the separate judge study is incomplete."""
 
 from pathlib import Path
-import time
 from uuid import uuid4
 
 from psycopg2.extras import Json
@@ -133,12 +132,16 @@ def test_paid_offer_through_first_epoch(db):
         with pytest.raises(pg.Error, match="unsettled"):
             rpc("collection_verified_p7_fees_v1", source, Json([job]))
         q.execute("ROLLBACK TO sample")
+        # The disposable database may run on a VM with a different wall clock.
+        # Build this local fixture from the clock used by its cutover guard.
+        q.execute("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint")
+        observed_at = q.fetchone()[0]
         anchor = {
             "epoch": 100,
             "state_hash": prior["state_hash"],
             "head_block": 25,
             "head_hash": "0x" + "a" * 64,
-            "observed_at": int(time.time()),
+            "observed_at": observed_at,
         }
         approval = {
             **measured,

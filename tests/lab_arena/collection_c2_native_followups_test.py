@@ -1,0 +1,94 @@
+"""Native variant failures retain their exact state and explicit correction caps."""
+from copy import deepcopy
+import json
+from zipfile import ZipFile
+
+import pytest
+
+from lab_arena import collection_programs as v3, collection_experiment as xp
+from lab_arena.collection_experiment_export import write_dataset
+from scripts import collection_program_schedule as compiler
+from scripts.collection_export_snapshots import observe
+from scripts.collection_review import write_new
+from tests.lab_arena.collection_judge_test import PROMPT
+from tests.lab_arena.collection_pool_worker_test import pool_fixture, simulation
+
+
+def test_unsupported_collection_cannot_request_null_followups():
+    raw = compiler._pack(
+        v3.program("C4", "P9", "base", source_kind="funded_failure"),
+        [{"scenario_id": "P9-s10000000", "source_sha256": "sha256:" + "1" * 64,
+          "decision_sha256": "sha256:" + "2" * 64}],
+        (v3.CLOSE, v3.FAR), dict.fromkeys((v3.CLOSE, v3.FAR), 100_000),
+    )
+    assert xp.load_experiment(raw, PROMPT)
+    raw["followups"] = None
+    with pytest.raises(ValueError, match="follow-ups"):
+        xp.load_experiment(raw, PROMPT)
+
+
+@pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
+@pytest.mark.parametrize("band,variant", [(2, "brief"), (3, "review")])
+@pytest.mark.parametrize("failed_model", [v3.CLOSE, v3.FAR])
+def test_native_variant_failure_to_exact_state_correction(
+    pool_fixture, tmp_path, monkeypatch, band, variant, failed_model,
+):
+    env = pool_fixture
+    folder = tmp_path / "pilot"
+    offers = folder / "paid/offers"
+    offers.mkdir(parents=True)
+    exports = tmp_path / "exports"
+    monkeypatch.setenv("LAB_ARENA_COLLECTION_EXPORT_DIRECTORY", str(exports))
+    sid = f"P9-s{band * v3.BAND}"
+    caps = {v3.CLOSE: 80_000, v3.FAR: 120_000}
+    raw = compiler._pack(v3.program("C2", "P9", variant),
+        [{"scenario_id": sid}], (v3.CLOSE, v3.FAR), caps)
+    spec = xp.load_experiment(raw, PROMPT)
+    write_new(offers / (spec.batch_id + ".json"), raw)
+    write_new(folder / "prompt.json", PROMPT)
+    original_bytes = (offers / (spec.batch_id + ".json")).read_bytes()
+    producer = env.sources[1]
+    reference = producer.perfect(producer.build("P9", band * v3.BAND))
+    good = list(reference["calls"]) + [reference["answer"]]
+    bad = deepcopy(good)
+    for item in bad[-2][1]["plan"]:
+        item["disposition"] = "release"
+    scripts = [good] * 8
+    scripts[next(i for i, (_, arm, _) in enumerate(spec.slots) if arm["model"] == failed_model)] = bad
+    simulation(env, raw, scripts)
+    observe(folder, exports, env.db, env.objects)
+    args = dict(directory=offers, inputs=env.inputs, exports=exports,
+        prompt=PROMPT, database=env.db, objects=env.objects, max_cases=10)
+    assert compiler.stage_followups(**args) == []
+    reviewed = compiler.stage_followups(**args, include_c2=True)
+    staged = [entry for group in reviewed for entry in group["staged"]]
+    assert len(staged) == 1
+    correction = json.loads((offers / (staged[0]["batch"] + ".json")).read_bytes())
+    assert correction["program"]["collection"] == "C4"
+    assert correction["program"]["variant"] == variant
+    assert correction["split_sha256"] == raw["split_sha256"]
+    assert correction["max_slots"] == 4 and len(correction["arms"]) == 2
+    assert all(arm["repeats"] == 2 and arm["role"] == "continuation"
+        for arm in correction["arms"])
+    original_teacher = v3.FAR if failed_model == v3.CLOSE else v3.CLOSE
+    assert {arm["model"] for arm in correction["arms"]} == {
+        original_teacher, "nvidia/nemotron-3.5-super-vl"}
+    assert {arm["model"]: arm["budget_microusd"] for arm in correction["arms"]} == {
+        original_teacher: caps[original_teacher],
+        "nvidia/nemotron-3.5-super-vl": max(caps.values()),
+    }
+    child = simulation(env, correction, [good[-2:]] * 4)
+    out = tmp_path / "corrected.zip"
+    meta = write_dataset(child, env.db, env.objects, out,
+        full_trajectories=True, prompt=PROMPT)
+    assert meta["correction_pairs"] == meta["trajectory_rows"] == 4
+    with ZipFile(out) as archive:
+        for job in env.jobs[-4:]:
+            row = json.loads(archive.read("trajectories/" + job["job_id"] + ".jsonl"))
+            pair = json.loads(archive.read("pairs/" + job["job_id"] + ".jsonl"))
+            assert row["verified_complete"] and row["verified_task_pass"] and row["payment_eligible"]
+            assert row["experiment"]["program"]["variant"] == variant
+            assert pair["scenario_id"] == sid and pair["step_checks"]["same_pre_state"]
+            assert pair["source_sha256"] == correction["cases"][0]["source_sha256"]
+    assert (offers / (spec.batch_id + ".json")).read_bytes() == original_bytes
+    assert compiler.stage_followups(**args, include_c2=True) == []

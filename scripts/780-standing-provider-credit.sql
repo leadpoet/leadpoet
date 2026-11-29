@@ -110,13 +110,17 @@ $$;
 
 CREATE FUNCTION pg_temp.credit_patch(f regprocedure,old_sql text,new_sql text) RETURNS void
  LANGUAGE plpgsql AS $$
-DECLARE body text; saved jsonb;
+DECLARE body text; saved jsonb; defaults text;
 BEGIN
- SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,saved FROM pg_proc p
+ -- Some PostgreSQL versions retain source offsets in the default expression tree.
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-ARRAY['prosrc','proargdefaults'],pg_get_expr(p.proargdefaults,0)
+ INTO STRICT body,saved,defaults FROM pg_proc p
  WHERE p.oid=f AND p.prosecdef AND p.proowner='lab_arena_owner'::regrole;
  IF cardinality(string_to_array(body,old_sql))<>2 THEN RAISE EXCEPTION '780 unexpected predecessor: %',f; END IF;
  EXECUTE replace(body,old_sql,new_sql);
- IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM saved THEN RAISE EXCEPTION '780 changed function authority'; END IF;
+ IF (SELECT to_jsonb(p)-ARRAY['prosrc','proargdefaults'] FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM saved
+    OR (SELECT pg_get_expr(p.proargdefaults,0) FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM defaults
+ THEN RAISE EXCEPTION '780 changed function authority or defaults: %',f; END IF;
 END $$;
 
 DO $migration$

@@ -95,3 +95,43 @@ def test_transient_lease_bound_read_uses_same_body_once(function):
         )
         assert api.rpc(function, {"p_job": str(uuid4())}) == {"ok": True}
     assert len(seen) == 2 and seen[0] == seen[1]
+
+
+def test_export_inventory_recovers_only_the_lost_read():
+    from scripts.collection_export_snapshots import OfferRows
+
+    batch = "pool-" + "a" * 64
+    attempts = {}
+
+    def handler(request):
+        function = request.url.path.rsplit("/", 1)[-1]
+        assert json.loads(request.content) == {"p_batch": batch}
+        attempts[function] = attempts.get(function, 0) + 1
+        if attempts[function] == 1:
+            if function == "collection_batch_jobs_v1":
+                raise httpx.ReadTimeout("response not received", request=request)
+            return httpx.Response(503)
+        return httpx.Response(200, json=[{"job_id": "paid"}])
+
+    collection_intake.register_signatures()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        api = store.PostgrestTransport(
+            "https://example.invalid", service_key="sb_secret_test", http_client=client
+        )
+        ready = OfferRows(api, batch, experiment=True)
+    assert ready.rows == ready.funding == [{"job_id": "paid"}]
+    assert attempts == {"collection_batch_jobs_v1": 2, "collection_training_consents_v1": 2}
+
+
+def test_export_watch_deadline_survives_the_http_transport():
+    # Exercise the socket timeout mapping used by the installed HTTPX transport.
+    # A watch alarm inside recv must return to the archive publisher with its own type.
+    from httpcore._backends.sync import SyncStream
+    from unittest.mock import Mock
+    from scripts.collection_export_snapshots import ExportWindowExpired
+
+    sock = Mock()
+    sock.recv.side_effect = ExportWindowExpired("private export tick exceeded its time budget")
+    with pytest.raises(ExportWindowExpired):
+        SyncStream(sock).read(16, timeout=2)
+    assert sock.recv.call_count == 1

@@ -749,13 +749,15 @@ class PostgrestTransport(StoreTransport):
                 write=timeout.write,
                 pool=timeout.pool,
             )
-        # These lease-bound reads have no spend side effects. A governed claim
+        # These lease and export inventory reads have no spend side effects. A governed claim
         # replays by its original job UUID and lease-token hash under the claim
         # lock, even if PostgreSQL committed before the HTTP response was lost.
         replayable_response = function in {
             "lab_arena_get_submission_credential",
             "collection_credential_v1",
             "collection_job_usage_v1",
+            "collection_batch_jobs_v1",
+            "collection_training_consents_v1",
             "collection_governed_claim_v1",
         }
         read_retry_used = False

@@ -30,8 +30,8 @@ TERMINAL = {"accepted", "failed", "rejected"}
 EXPORTABLE = {"settled", "partial_billing_pending"}
 
 
-class ExportWindowExpired(TimeoutError):
-    """The watcher's allotted export time has elapsed."""
+class ExportWindowExpired(Exception):
+    """Stop the watch tick without being translated into a retryable socket timeout."""
 
 
 class OfferRows:

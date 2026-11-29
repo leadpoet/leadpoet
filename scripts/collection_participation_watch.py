@@ -340,7 +340,7 @@ def save(directory, data):
 
 
 def main():
-    from lab_arena.store import PostgrestTransport
+    from lab_arena.store import PostgrestTransport, safe_store_error_metadata
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment-file", type=Path, required=True)
@@ -419,6 +419,10 @@ def main():
                 signal.signal(signal.SIGALRM, prior_alarm)
         except Exception as exc:
             data["read_errors"]["exports"] = type(exc).__name__
+            detail = safe_store_error_metadata(getattr(exc, "store_error", None))
+            if detail:
+                data["export_store_error"] = detail
+                print(json.dumps({"collection_export_read_error": detail}), flush=True)
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
     return bool(data["read_errors"].keys() - {"settlement", "exports"})

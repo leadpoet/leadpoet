@@ -81,8 +81,8 @@ def test_revised_registered_worlds_admit_only_new_hashes_and_keep_issued_jobs(po
     capacity(p)
     token = "sha256:" + "c" * 64
 
-    def pack(family, historical=False):
-        entry = programs.initial_sandbox(family) if historical else sandbox(family)
+    def pack(family, historical=False, digest=None):
+        entry = programs.initial_sandbox(family) if historical else sandbox(family, digest)
         doc = programs.program("C2", family, "brief", registry_sha256=_hash(entry))
         models = (programs.CLOSE, programs.FAR)
         raw = _pack(doc, [{"scenario_id": family + "-s20000000"}], models, dict.fromkeys(models, 100_000))
@@ -106,12 +106,31 @@ def test_revised_registered_worlds_admit_only_new_hashes_and_keep_issued_jobs(po
     assert before["slot"] == 0
     migration("775-revise-sales-sandbox-registrations.sql")
 
+    second_hashes = {
+        "P9": "sha256:bc01e547f16ce7869fda052cebcd44757f21179dd401a5ee28580c16921c0aa2",
+        "P10": "sha256:fa96858329a26c2cddd8d9c0371180651132b8953091a77b0a9091e6357a01c7",
+    }
+    predecessors = {family: pack(family, digest=digest) for family, digest in second_hashes.items()}
+    for family, spec in predecessors.items():
+        assert p.rpc("registered_sandbox", family)["registry_sha256"] == second_hashes[family]
+        assert request(spec, settings=spec.settings_hash)["model"] in (programs.CLOSE, programs.FAR)
+    predecessor = predecessors["P9"]
+    issued = request(predecessor, settings=predecessor.settings_hash, expect="*")
+    assert issued["batch_id"] == predecessor.batch_id
+    migration("781-sales-contact-citation-registrations.sql")
+    migration("781-sales-contact-citation-registrations.sql")
+    assert request(predecessor, job=issued["job_id"], expect="*", settings=predecessor.settings_hash) == issued
+
     class Native:
         def rpc(self, name, args):
             fields = FUNCTION_SIGNATURES[name]
             assert {field for field, _ in fields} == args.keys()
             return p.rpc(name[len("collection_"):-3],
                          *[Json(args[k]) if t == "jsonb" else args[k] for k, t in fields])
+
+    for family in ("P7", "P8"):
+        assert pack(family).batch_id == pack(family, historical=True).batch_id
+        assert request(pack(family))["model"] in (programs.CLOSE, programs.FAR)
 
     denied = {"error": "current_sandbox_registration_required"}
     for family in ("P9", "P10"):
@@ -121,6 +140,9 @@ def test_revised_registered_worlds_admit_only_new_hashes_and_keep_issued_jobs(po
         assert original.batch_id != revised.batch_id
         assert p.rpc("registered_sandbox", family) == {"kind": "train", "registry_sha256": _hash(sandbox(family))}
         assert request(original) == denied and request(original, expect="*") == denied
+        previous = predecessors[family]
+        assert previous.batch_id != revised.batch_id
+        assert request(previous, settings=previous.settings_hash) == denied
         assert request(original, settings=revised.settings_hash) == denied
         assert request(original, governed=False) == denied
         assert request(revised) == denied
@@ -137,10 +159,7 @@ def test_revised_registered_worlds_admit_only_new_hashes_and_keep_issued_jobs(po
 
     assert request(old, job=before["job_id"], expect="*") == before
     assert p.rpc("batch_jobs", old.batch_id)[0]["job_id"] == before["job_id"]
-    for family in ("P7", "P8"):
-        assert pack(family).batch_id == pack(family, historical=True).batch_id
-        assert request(pack(family))["model"] in (programs.CLOSE, programs.FAR)
-    assert p.sql("select count(*) from public.collection_registered_sandboxes",owner=True) == 6
+    assert p.sql("select count(*) from public.collection_registered_sandboxes",owner=True) == 8
     with pytest.raises(p.driver.Error):
         p.sql("UPDATE public.collection_registered_sandboxes SET kind='evaluation' WHERE family='P9' AND revision=1", owner=True)
     with pytest.raises(p.driver.Error):

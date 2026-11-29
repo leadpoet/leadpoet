@@ -27,6 +27,7 @@ from scripts.run_locked_collection import load_batch, verify_live_panel
 
 
 TERMINAL = {"accepted", "failed", "rejected"}
+EXPORTABLE = {"settled", "partial_billing_pending"}
 
 
 class ExportWindowExpired(TimeoutError):
@@ -71,7 +72,7 @@ def _reason(exc):
 
 def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
     """A missing or unsafe attempt must not hide its independently verified siblings."""
-    ready = {rid for rid, row in members.items() if row["state"] in {"settled", "partial_billing_pending"}}
+    ready = {rid for rid, row in members.items() if row["state"] in EXPORTABLE}
     held = {}
     result = {"members": members, "held": held, "export_version": 2}
     if not ready:
@@ -298,7 +299,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 exists = (
                     not prior_group.get("file") or (directory / batch / prior_group["file"]).is_file()
                 )
-                if same and exists:
+                if same and exists and not prior_group.get("queued"):
                     groups[case] = prior_group
                 else:
                     # A change to a queued attempt cannot invalidate its published siblings.
@@ -308,7 +309,14 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     # An older index without the failed row's pointer fingerprints
                     # cannot prove it is still safe. Rebuild before linking that ZIP.
                     kept = exists and all(i in before and members.get(i) == before[i] for i in published)
-                    groups[case] = {**(prior_group if kept else {}), "members": members, "queued": True}
+                    eligible = {rid for rid, member in members.items() if member["state"] in EXPORTABLE}
+                    if kept and prior_group.get("export_version") == 2 and eligible == published:
+                        # Every exportable row has already been checked. A running sibling
+                        # may change its receipts every tick without adding a training row.
+                        groups[case] = {**prior_group, "members": members}
+                        groups[case].pop("queued", None)
+                    else:
+                        groups[case] = {**(prior_group if kept else {}), "members": members, "queued": True}
                 # A verified interruption seals its journal. Recovery and quarantine
                 # pointer changes still queue this case just like a billing change.
                 unsealed = any(

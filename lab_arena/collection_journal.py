@@ -44,6 +44,7 @@ class ExportReads:
         self._documents = {}
         fields = (("settings", "settings"), ("generator", "generator"), ("packet", "judge-input"),
                   ("split", "split"), ("calls", "generation-receipts"), ("verification", "native-verification"))
+
         def load(field):
             member, kind = field
             link = manifest.get(member)
@@ -57,16 +58,22 @@ class ExportReads:
                 value = self.objects.get_bounded(key, PREFETCH_BYTES)
             except ValueError:
                 return None  # The ordinary validator can read larger documents serially.
+            except Exception as error:
+                # Raise a source error only if the ordinary validator reaches this field.
+                return key, error
             if hashlib.sha256(value).hexdigest() == digest[7:]:
                 return key, value
             # Do not supply unverified bytes. The ordinary read enforces its original
             # hash, path and error classification when the caller needs this field.
             return None
+
         self._documents = dict(pair for pair in ordered_reads(self, load, fields) if pair is not None)
 
     def get_bounded(self, ref, limit):
         if ref in self._documents:
             raw = self._documents[ref]
+            if isinstance(raw, Exception):
+                raise raw
             if len(raw) > limit:
                 raise ValueError("object exceeds source size limit")
             return raw
@@ -88,6 +95,7 @@ def ordered_reads(objects, read, items):
         yield from map(read, items)
         return
     items = iter(items)
+
     def submit(item):
         return item, objects.executor.submit(objects.read_small, read, item)
 

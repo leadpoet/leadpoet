@@ -539,6 +539,8 @@ def test_primed_documents_bind_one_run_hash_and_limit_and_never_cache_mutable_po
     def get(ref, limit):
         fetched.append(ref)
         value = values[ref]
+        if isinstance(value, Exception):
+            raise value
         if len(value)>limit:
             raise ValueError("object exceeds source size limit")
         return value
@@ -555,8 +557,29 @@ def test_primed_documents_bind_one_run_hash_and_limit_and_never_cache_mutable_po
             store.get_bounded(key,1)
         assert store.get_bounded(wrong,1024)==b"damaged" and fetched.count(wrong)==2
         assert not any("unrelated" in name for name in fetched)
+        values[key]=OSError("upstream unavailable")
+        store.prime("pack","run",{"generator":{"sha256":"sha256:"+digest}})
+        with pytest.raises(OSError, match="upstream unavailable"):
+            store.get_bounded(key,1024)
+        values[key]=body
         assert store.get_optional_bounded(prefix+"saved/quarantine.json",1024)==b"first"
         values[prefix+"saved/quarantine.json"]=b"new"
         assert store.get_optional_bounded(prefix+"saved/quarantine.json",1024)==b"new"
         store.prime("pack","next",{})
-        assert store.get_bounded(key,1024)==body and fetched.count(key)==2
+        assert store.get_bounded(key,1024)==body and fetched.count(key)==3
+
+
+def test_running_sibling_does_not_rebuild_a_valid_archive_before_it_can_export(lab):
+    lab.add(FIRST,"done")
+    first=lab.tick()
+    before=lab.index()[FIRST]["P7-s1"]
+    count=len(lab.builds)
+    lab.add(FIRST,"busy",status="running")
+    during=lab.tick(first)
+    assert during["pending"]==1 and during["released"]==1
+    assert len(lab.builds)==count
+    now=lab.index()[FIRST]["P7-s1"]
+    assert now["file"]==before["file"] and not now.get("queued")
+    lab.jobs[FIRST][-1]["status"]="accepted"
+    lab.tick(during)
+    assert len(lab.builds)>count and set(lab.index()[FIRST]["P7-s1"]["released"])=={"done","busy"}

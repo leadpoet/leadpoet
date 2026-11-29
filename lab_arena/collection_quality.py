@@ -79,9 +79,9 @@ def require_release_partition(settings):
     from lab_arena.collection_workflow import NATIVE_PARTITIONS as pins
 
     if "program" in settings:
-        from lab_arena.collection_programs import identity, sandbox
+        from lab_arena.collection_programs import identity, program_entry
         family = settings["program"]["sandbox"]
-        entry = sandbox(family)
+        entry = program_entry(settings["program"])
         if (entry["kind"] != "train" or settings["split_sha256"] != entry["partition"]
                 or any(identity(c["scenario_id"])[0] != family for c in settings["cases"])):
             raise ValueError("registered sandbox lacks its pinned training partition")

@@ -404,14 +404,14 @@ def native_payment_evidence(objects, job, manifest, *, receipts_out=None):
     }
     program = manifest.get("experiment", {}).get("program")
     if program is not None:
-        from lab_arena.collection_programs import sandbox, validate_program, run_metadata
+        from lab_arena.collection_programs import program_entry, validate_program, run_metadata
         from lab_arena.collection_experiment import source_revisions
         settings = read_artifact(objects, batch, run, "settings", manifest["settings"], 2 << 20)
         validate_program(settings)
         if (settings["program"] != program or program["sandbox"] != family
                 or any(manifest["experiment"].get(k) != v for k,v in run_metadata(settings,job["scenario_id"]).items())):
             raise ValueError("registered work differs from the pinned program")
-        entry = sandbox(family)
+        entry = program_entry(program)
         agent, builder = source_revisions(settings)
         partition = entry["partition"].removeprefix("sha256:")
         grader = entry["grader"]

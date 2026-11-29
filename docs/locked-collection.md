@@ -263,7 +263,8 @@ A grant can serve a lower rank while an earlier rank remains unfinished only
 if the lower draw fits both its signed limit and a fresh provider balance. The
 allocator protects the minimum ceiling of every unfinished earlier rank,
 including live leases. It considers other grants on the same provider account
-and the funds that active reservations might release. Missing higher-rank
-ceilings fail closed. The ordinary key priority, normal/reserve preference,
+and the funds that active reservations might release. The normal no-spend preview
+registers each pack’s immutable caps. Lower-ranked work waits until every
+unfinished higher-rank draw has a confirmed cap. The ordinary key priority, normal/reserve preference,
 epoch limit, route controls and once-only draw rules still apply. The pack
 list is a read-only hint; the actual grant decision runs inside the claim lock.

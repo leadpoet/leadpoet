@@ -80,6 +80,31 @@ def _read_record(folder, digest):
     return value
 
 
+def native_assistant_sources(literal, hist, native, scratch):
+    """Locate surviving original messages with the pinned reader's own filtering rules."""
+    assistant = [m for m in literal if m.get("role") == "assistant"]
+    if len(assistant) == len(hist["turns"]):
+        return assistant, {}
+    marker = "_sn71_original_message_index"
+    if any(marker in message for message in literal):
+        raise ValueError("unexpected reserved field in original student transcript")
+    indexed = scratch / "indexed-history"
+    indexed.mkdir(mode=0o700)
+    (indexed / "transcript.jsonl").write_text(
+        "".join(json.dumps({**m, marker: i}, ensure_ascii=False) + "\n" for i, m in enumerate(literal)),
+        encoding="utf8",
+    )
+    mapped = native.history_of(indexed)
+    if any(mapped[k] != hist[k] for k in ("messages", "turns", "nudges")):
+        raise ValueError("student transcript indexing changed native replay")
+    positions = [m[marker] for m in mapped["lines"] if m["role"] == "assistant"]
+    if len(positions) != len(hist["turns"]):
+        raise ValueError("student transcript could not be mapped to native decisions")
+    return [literal[i] for i in positions], {
+        "native_transcript": literal, "native_assistant_message_indices": positions
+    }
+
+
 def node_trajectory(
     original,
     *,
@@ -202,24 +227,22 @@ def node_trajectory(
             for line in original["transcript.jsonl"].splitlines()
             if line.strip()
         ]
-        assistant = [m for m in literal if m.get("role") == "assistant"]
-        if len(assistant) == len(hist["turns"]):
-            for idx, native in zip(hist["turns"], assistant, strict=True):
-                for name in ("reasoning", "reasoning_content"):
-                    if isinstance(native.get(name), str) and native[name]:
-                        messages[idx][name] = native[name]
-                if not messages[idx].get("reasoning") and not messages[idx].get(
-                    "reasoning_content"
-                ):
-                    import re
-
-                    exposed = re.match(
-                        r"^\s*<think>(.*?)</think>",
-                        native.get("raw_content") or "",
-                        re.DOTALL,
-                    )
-                    if exposed:
-                        messages[idx]["reasoning"] = exposed[1]
+        assistant, original_history = native_assistant_sources(literal, hist, br, root)
+        for idx, native in zip(hist["turns"], assistant, strict=True):
+            for name in ("reasoning", "reasoning_content"):
+                if isinstance(native.get(name), str) and native[name]:
+                    messages[idx][name] = native[name]
+            if not messages[idx].get("reasoning") and not messages[idx].get(
+                "reasoning_content"
+            ):
+                import re
+                exposed = re.match(
+                    r"^\s*<think>(.*?)</think>",
+                    native.get("raw_content") or "",
+                    re.DOTALL,
+                )
+                if exposed:
+                    messages[idx]["reasoning"] = exposed[1]
         return {
             "run_id": producer_run_id,
             "model": STUDENT,
@@ -232,6 +255,7 @@ def node_trajectory(
             "case_pattern": ordinal % entry["patterns"],
             "split": stamp,
             "messages": messages,
+            **original_history,
             "tools": tools["tools"],
             "label_turns": hist["turns"],
             "no_loss_turns": [] if complete else hist["turns"],

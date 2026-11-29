@@ -306,3 +306,32 @@ def test_fundable_program_skips_completed_finite_and_running_packs(tmp_path):
     assert not worker._fundable_program(tmp_path,db("complete"),100000)
     assert not worker._fundable_program(tmp_path,db("running"),100000)
     assert worker._fundable_program(tmp_path,db("open"),100000)
+
+
+def test_retired_programs_sit_out_before_any_native_claim(tmp_path, monkeypatch):
+    from lab_arena import collection_programs as programs
+    from scripts.collection_program_schedule import _pack
+
+    old = _pack(programs.program("C1", "P9", "base"), [{"scenario_id": "P9-s10000000"}],
+                programs.TEACHERS, dict.fromkeys(programs.TEACHERS, 100000))
+    spec = load_experiment(old, PROMPT)
+    store_private_json(tmp_path / (spec.batch_id + ".json"), old)
+    monkeypatch.setattr(programs, "is_retired_program", lambda doc: doc == old["program"], raising=False)
+    no_lease = SimpleNamespace(rpc=lambda *args: pytest.fail("retired program touched the lease allocator"))
+    assert worker._fundable_program(tmp_path, no_lease, 100000) is False
+    assert worker.poll_pool_experiments(PROMPT, tmp_path, no_lease, lambda *a, **k: pytest.fail("paid"),
+                                        lane=1, fundable=100000) == 0
+
+
+def test_new_producer_does_not_buy_a_second_slot_under_the_old_identity():
+    from scripts.collection_program_schedule import slot_keys
+    from copy import deepcopy
+
+    a = pool_raw()
+    a["program"] = {"registry_sha256": "sha256:" + "1" * 64}
+    revised = deepcopy(a)
+    revised["program"]["registry_sha256"] = "sha256:" + "2" * 64
+    assert set(slot_keys(revised)).isdisjoint(slot_keys(a))
+    changed_price = deepcopy(revised)
+    changed_price["arms"][0]["budget_microusd"] += 1
+    assert set(slot_keys(changed_price)) == set(slot_keys(revised))

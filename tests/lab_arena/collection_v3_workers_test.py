@@ -434,6 +434,50 @@ def test_store_outage_only_defers_before_a_paid_claim(monkeypatch, tmp_path, whe
         assert not ids
 
 
+@pytest.mark.parametrize("first", ["rollback", "lost_response", "upstream_timeout", "settlement"])
+def test_paid_lane_defers_only_a_proven_uncommitted_claim(first, tmp_path):
+    import httpx
+    from lab_arena.collection_intake import register_signatures
+    from lab_arena.store import ArenaStoreUnavailable, PostgrestTransport
+
+    register_signatures()
+    raw = pool_raw(family="P7", repeats=1)
+    pack = load_experiment(raw, PROMPT)
+    store_private_json(tmp_path / (pack.batch_id + ".json"), raw)
+    posts = []
+    leases = []
+
+    def handler(request):
+        posts.append(request.content)
+        if len(posts) == 1 and first in {"lost_response", "upstream_timeout"}:
+            # The first request could have committed before the response was lost.
+            leases.append(request.content)
+            if first == "upstream_timeout":
+                return httpx.Response(504)
+            raise httpx.ReadTimeout("response lost", request=request)
+        return httpx.Response(500, json={"code": "55P03", "message": "lock timeout"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        api = PostgrestTransport("https://example.invalid", service_key="sb_secret_test", http_client=client)
+
+        def run(raw, *, before_claim):
+            before_claim()
+            rpc = "collection_record_call_v1" if first == "settlement" else "collection_governed_claim_v1"
+            return api.rpc(rpc, {"p_job": "same-job"})
+
+        def poll():
+            return worker.poll_pool_experiments(PROMPT, tmp_path, SimpleNamespace(rpc=lambda *args: "open"), run, lane=1)
+
+        if first == "rollback":
+            assert poll() == 0
+        else:
+            with pytest.raises(ArenaStoreUnavailable):
+                poll()
+    assert len(posts) == (2 if first in {"lost_response", "upstream_timeout"} else 1)
+    assert len(set(posts)) == 1
+    assert len(leases) == int(first in {"lost_response", "upstream_timeout"})
+
+
 def test_all_preclaim_deferred_ticks_return_to_service_timer_without_retry():
     calls = []
     def tick(args, lane, deadline):

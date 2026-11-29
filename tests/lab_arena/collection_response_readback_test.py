@@ -21,7 +21,8 @@ from tests.lab_arena.collection_v3_governor_pg_test import (
 )
 
 
-def test_lost_claim_response_reads_same_committed_lease(gov):
+@pytest.mark.parametrize("outcome", ["readback", "rollback", "lost_then_rollback"])
+def test_governed_claim_response_and_rollback_match_durable_lease(gov, outcome):
     assert capacity(gov)
     token = "sha256:" + digest("replay")
     b = "pool-" + digest("lost-response")
@@ -49,6 +50,16 @@ def test_lost_claim_response_reads_same_committed_lease(gov):
             Json(params[k]) if isinstance(params[k], (dict, list)) else params[k]
             for k, _ in store.FUNCTION_SIGNATURES["collection_governed_claim_v1"]
         ]
+        if outcome == "rollback" or (outcome == "lost_then_rollback" and responses):
+            with gov.driver.connect(**gov.dsn) as blocker, blocker.cursor() as lock:
+                lock.execute("SELECT pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0))")
+                with pytest.raises(gov.driver.errors.LockNotAvailable) as failure:
+                    with gov.driver.connect(**gov.dsn) as caller, caller.cursor() as cur:
+                        cur.execute("SET LOCAL ROLE lab_arena_service")
+                        cur.execute("SET LOCAL lock_timeout='50ms'")
+                        placeholders = ",".join(["%s"] * len(args))
+                        cur.execute(f"SELECT public.collection_governed_claim_v1({placeholders})", args)
+            return httpx.Response(500, json={"code": failure.value.pgcode})
         row = gov.rpc("governed_claim", *args)
         responses.append(row)
         if len(responses) == 1:
@@ -62,15 +73,20 @@ def test_lost_claim_response_reads_same_committed_lease(gov):
         api = store.PostgrestTransport(
             "https://example.invalid", service_key="sb_secret_test", http_client=client
         )
-        job = api.rpc("collection_governed_claim_v1", p)
-    assert responses == [job, job] and job["job_id"] == p["p_job"] and job["slot"] == 0
+        if outcome == "readback":
+            job = api.rpc("collection_governed_claim_v1", p)
+            assert responses == [job, job] and job["job_id"] == p["p_job"] and job["slot"] == 0
+        else:
+            with pytest.raises(store.ArenaStoreUnavailable) as failure:
+                api.rpc("collection_governed_claim_v1", p)
+            assert failure.value.transaction_rolled_back is (outcome == "rollback")
     assert (
         gov.sql(
             "select count(*) from public.collection_jobs where batch_id=%s",
             (b,),
             owner=True,
         )
-        == 1
+        == int(outcome != "rollback")
     )
 
 

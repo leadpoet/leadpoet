@@ -4,6 +4,7 @@ Keep this file and `CLAUDE.md` byte-identical.
 
 ## Delivery
 
+- Send an external message only when the user explicitly requests that message and its destination. When a review asks to publish or post a case map or report, save it in the appropriate repository and report the results to the user in Codex. Do not start a Slack, Discord, or email posting workflow or ask for posting approval based on a review.
 - Make the smallest durable change. Carry forward the user's scope and approvals. Use existing code to resolve routine choices. New production dependencies require approval. Preserve user data, unrelated files and requested functionality unless removal is authorized.
 - The owning task tests, pushes, merges and, where applicable, deploys and verifies live unless the user directs otherwise. Use canonical controllers, shared release locks and configured approvals. Wait for a held lock, then check what is already live.
 - Fetch at start, resumption and integration or release. Inspect status, divergence and recent commits. Branch from the latest remote default or continue the existing PR. Verify the intended base and stacked parent before push or merge. Use git and its credential helper for pushes.

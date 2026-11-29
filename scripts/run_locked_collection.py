@@ -858,7 +858,7 @@ def _freeze_pool_successor(parent, directory, prompt, leader):
     return successor
 
 
-def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None):
+def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None):
     """Try a disjoint healthy program after a pre-lease refusal, never after an ambiguous claim."""
     from lab_arena.collection_experiment import load_experiment, pool_program_id
     from scripts.collection_review import read_file
@@ -910,6 +910,8 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         ".last-pool-program" if not lane else f".last-pool-program-{lane}"
     )
     groups = sorted(k for k, (_, spec) in active.items() if spec is not None)
+    if selected is not None:
+        groups = [k for k in groups if active[k][1].batch_id in selected]
     if lane and groups:
         offset = lane % len(groups)
         groups = groups[offset:] + groups[:offset]
@@ -971,7 +973,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
                     continue
             elif state != "complete":
                 raise ValueError("unknown governed pack status")
-            if not spec.raw.get("successor_seeds"):
+            if selected is not None or not spec.raw.get("successor_seeds"):
                 continue
             if lane is None:
                 jobs = database.rpc(
@@ -1105,6 +1107,17 @@ class LaneDraining(Exception):
     pass
 
 
+def _selected_packs(database):
+    result = database.rpc("collection_selected_packs_v1", {})
+    if result is None:
+        return None
+    if not isinstance(result, list) or not all(
+        isinstance(b, str) and re.fullmatch(r"pool-[0-9a-f]{64}", b) for b in result
+    ):
+        raise ValueError("invalid standing pack selection")
+    return set(result)
+
+
 def governed_tick(args, lane, deadline):
     """One authenticated experiment in this process; no shared harness module globals."""
     from lab_arena.collection_intake import register_signatures
@@ -1146,6 +1159,9 @@ def governed_tick(args, lane, deadline):
             raise ValueError("invalid signed pool capacity")
         if not funds:
             return 0
+        selected = _selected_packs(db)
+        if selected == set():
+            return 0
         return poll_pool_experiments(
             prompt,
             args.offer_directory,
@@ -1153,6 +1169,7 @@ def governed_tick(args, lane, deadline):
             run,
             lane=lane,
             fundable=funds,
+            selected=selected,
             successor_leader=args.successor_first_model,
         )
     except LaneDraining:
@@ -1373,7 +1390,9 @@ def main(argv=None):
                 if type(funds) is not int or funds<0:
                     raise ValueError("invalid signed pool capacity")
                 from lab_arena.collection_chain_access import chain_cooling
-                if not chain_cooling(args.offer_directory) and _fundable_program(args.offer_directory, database, funds):
+                if (not chain_cooling(args.offer_directory)
+                    and _fundable_program(args.offer_directory, database, funds)
+                    and _selected_packs(database) != set()):
                     run_governed_lanes(args,database.rpc("collection_worker_lanes_v1",{}))
                 return 0
             def scan():

@@ -749,16 +749,22 @@ class PostgrestTransport(StoreTransport):
                 write=timeout.write,
                 pool=timeout.pool,
             )
-        # This one STABLE credential lookup is safe to repeat after an
-        # ambiguous read. Other RPCs may already have committed a write.
-        credential_read = function == "lab_arena_get_submission_credential"
+        # These lease-bound reads have no spend side effects. A governed claim
+        # replays by its original job UUID and lease-token hash under the claim
+        # lock, even if PostgreSQL committed before the HTTP response was lost.
+        replayable_response = function in {
+            "lab_arena_get_submission_credential",
+            "collection_credential_v1",
+            "collection_job_usage_v1",
+            "collection_governed_claim_v1",
+        }
         read_retry_used = False
         deadlock_attempts = 0
-        for _ in range(DEADLOCK_RETRIES + 1 + int(credential_read)):
+        for _ in range(DEADLOCK_RETRIES + 1 + int(replayable_response)):
             try:
                 response = self._client.post("%s/rest/v1/rpc/%s" % (self._base_url, function), headers=self._headers, content=content, **request_options)
             except httpx.TransportError as exc:
-                if (credential_read and not read_retry_used
+                if (replayable_response and not read_retry_used
                     and isinstance(exc, READ_RETRY_TRANSPORT_ERRORS)):
                     read_retry_used = True
                     continue
@@ -767,7 +773,7 @@ class PostgrestTransport(StoreTransport):
                 raise ArenaStoreUnavailable("rpc %s transport failure: %s" % (function, type(exc).__name__), operation="rpc", resource=function, transport_error=type(exc).__name__) from exc
             except httpx.HTTPError as exc:
                 raise ArenaStoreError("rpc %s transport failure: %s" % (function, type(exc).__name__), operation="rpc", resource=function, transport_error=type(exc).__name__) from exc
-            if credential_read and response.status_code in SELECT_UNAVAILABLE_HTTP_STATUSES:
+            if replayable_response and response.status_code in SELECT_UNAVAILABLE_HTTP_STATUSES:
                 if not read_retry_used:
                     read_retry_used = True
                     continue

@@ -391,3 +391,137 @@ def test_reader_rejects_ambiguous_or_mismatched_exact_block() -> None:
 def test_invalid_snapshots_fail_closed(updates, error) -> None:
     with pytest.raises(SubnetEpochError, match=error):
         _snapshot(**updates)
+
+
+class _BatchKey:
+    def __init__(self, name):
+        self.name = name
+
+    def to_hex(self):
+        return "0x" + self.name.encode().hex()
+
+    def decode_scale_value(self, data):
+        if data is None and self.name == "PendingEpochAt":
+            return _Scale(0)  # Metadata default at an absent storage cell.
+        return _Scale(int.from_bytes(bytes(data.data), "little"))
+
+
+class _BatchSubstrate(_Substrate):
+    def __init__(self):
+        super().__init__()
+        self.head = PRE_CUTOVER_BLOCK_HASH
+        self.batches = []
+        self.mutate = lambda response: response
+
+    def get_chain_finalised_head(self):
+        return self.head
+
+    def create_storage_key(self, module, name, params, *, block_hash):
+        assert block_hash == self.head
+        assert (module, params) == (("Timestamp", []) if name == "Now" else ("SubtensorModule", [71]))
+        return _BatchKey(name)
+
+    def rpc_request(self, method, params):
+        keys, block_hash = params
+        assert method == "state_queryStorageAt" and block_hash == self.head
+        self.batches.append((block_hash, keys))
+        changes = []
+        for key in reversed(keys):
+            name = bytes.fromhex(key[2:]).decode()
+            is_time = name == "Now"
+            value = super().query(module="Timestamp" if is_time else "SubtensorModule", storage_function=name,
+                                  params=[] if is_time else [71], block_hash=block_hash).value
+            changes.append([key, "0x" + value.to_bytes(8, "little").hex()])
+        return {"result": [self.mutate({"block": block_hash, "changes": changes})]}
+
+    def query(self, **kwargs):
+        raise AssertionError("an incomplete batch must not fall back to individual queries")
+
+
+def test_epoch_storage_batch_keeps_all_fields_and_rereads_finalized_head_on_rollover():
+    batched, ordinary = _Subtensor(), _Subtensor()
+    batched.substrate = _BatchSubstrate()
+    for block in (PRE_CUTOVER_BLOCK_HASH, CUTOVER_BLOCK_HASH):
+        batched.substrate.head = block
+        ordinary.substrate.get_chain_finalised_head = lambda: block
+        state = read_subnet_epoch_snapshot(batched, netuid=71, finalized=True, batch_storage=True)
+        assert state == read_subnet_epoch_snapshot(ordinary, netuid=71, finalized=True)
+        assert len(batched.substrate.batches[-1][1]) == 6
+    assert [h for h, _ in batched.substrate.batches] == [PRE_CUTOVER_BLOCK_HASH, CUTOVER_BLOCK_HASH]
+    assert state.settlement_epoch_id(_cutover()) == 23_993
+    with pytest.raises(SubnetEpochError, match="genesis"):
+        state.settlement_epoch_id(_cutover(network_genesis_hash=BLOCK_HASH))
+    with pytest.raises(SubnetEpochError, match="netuid"):
+        state.settlement_epoch_id(_cutover(netuid=72))
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda group: dict(group, block=BLOCK_HASH),
+    lambda group: dict(group, changes=group["changes"][:-1]),
+    lambda group: dict(group, changes=dict(group["changes"])),
+    lambda group: dict(group, changes=[[group["changes"][0][0], "0x11 22"], *group["changes"][1:]]),
+    lambda group: dict(group, changes=[[group["changes"][0][0], "0x1"], *group["changes"][1:]]),
+    lambda group: dict(group, changes=[group["changes"][0], *group["changes"][:-1]]),
+    lambda group: dict(group, changes=[["0x00", "0x00"], *group["changes"][1:]]),
+])
+def test_epoch_batch_rejects_mismatched_or_partial_storage(mutation):
+    subtensor = _Subtensor()
+    subtensor.substrate = _BatchSubstrate()
+    subtensor.substrate.mutate = mutation
+    with pytest.raises(SubnetEpochError, match="batch"):
+        read_subnet_epoch_snapshot(subtensor, netuid=71, finalized=True, batch_storage=True)
+
+
+def test_epoch_batch_uses_original_reader_for_clients_without_storage_key_support():
+    ordinary = _Subtensor()
+    assert read_subnet_epoch_snapshot(ordinary, netuid=71, finalized=True, batch_storage=True) == (
+        read_subnet_epoch_snapshot(_Subtensor(), netuid=71, finalized=True)
+    )
+    assert [name for name, _ in ordinary.substrate.calls] == [
+        "number", "Tempo", "LastEpochBlock", "PendingEpochAt", "SubnetEpochIndex", "BlocksSinceLastStep", "Now"
+    ]
+
+
+@pytest.mark.parametrize("rpc_error", ["response", "exception"])
+def test_explicit_unsupported_rpc_retries_only_the_same_reference_hash(rpc_error):
+    subtensor = _Subtensor()
+    node = subtensor.substrate = _BatchSubstrate()
+    expected = _Subtensor()
+    expected.substrate.get_chain_finalised_head = lambda: node.head
+    node.query = _Substrate.query.__get__(node)
+
+    def unsupported(method, args):
+        assert method == "state_queryStorageAt" and args[1] == node.head
+        error = {"code": -32601, "message": "Method not found"}
+        if rpc_error == "exception":
+            raise RuntimeError(error)
+        return {"error": error}
+
+    node.rpc_request = unsupported
+    assert read_subnet_epoch_snapshot(subtensor, netuid=71, finalized=True, batch_storage=True) == (
+        read_subnet_epoch_snapshot(expected, netuid=71, finalized=True)
+    )
+    assert {h for _, h in node.calls} == {node.head}
+
+
+def test_epoch_batch_rejects_contradictory_rpc_response():
+    subtensor = _Subtensor()
+    node = subtensor.substrate = _BatchSubstrate()
+    good = node.rpc_request
+    node.rpc_request = lambda *args: dict(good(*args), error={"code": -32601})
+    with pytest.raises(SubnetEpochError, match="batch"):
+        read_subnet_epoch_snapshot(subtensor, netuid=71, finalized=True, batch_storage=True)
+
+
+
+def test_epoch_batch_uses_storage_metadata_default_and_explicit_timestamp():
+    subtensor = _Subtensor()
+    node = subtensor.substrate = _BatchSubstrate()
+    absent_key = _BatchKey("PendingEpochAt").to_hex()
+    node.mutate = lambda group: dict(group, changes=[
+        [key, None if key == absent_key else data] for key, data in group["changes"]
+    ])
+    stamp = "2026-11-30T23:24:00Z"
+    state = read_subnet_epoch_snapshot(subtensor, netuid=71, finalized=True, batch_storage=True, observed_at=stamp)
+    assert (state.observed_at, state.pending_epoch_at) == (stamp, 0)
+    assert len(node.batches[0][1]) == 5

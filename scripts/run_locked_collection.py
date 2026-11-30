@@ -1789,7 +1789,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                     lock = partial(lock_pool_admission, args.offer_directory.resolve())
                     epoch_id = (epoch_for_tick or prepare_epoch)(client, cutover, db, lock)
                     intake = GovernedIntake(db,cm,epoch_id,experiment.routes,
-                        lambda: chain.current_settlement_epoch(client,cutover),
+                        lambda: chain.current_settlement_epoch(client, cutover, batch_storage=True),
                         admission_lock=lock,
                         before_claim=before_claim)
                     before_claim = None  # Rechecked inside admission after any wait.

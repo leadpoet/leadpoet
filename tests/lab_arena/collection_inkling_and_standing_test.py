@@ -50,14 +50,15 @@ def test_approved_students_and_inkling_admission_gate(monkeypatch, tmp_path):
     assert not v3.is_approved_student(None, v3.INKLING_STUDENT_REVISION)
 
     with pytest.raises(ValueError, match="exact untuned"):
-        v3.hosted_student_route(v3.INKLING_STUDENT)
+        v3.hosted_student_route(v3.QWEN_STUDENT)
+    assert v3.hosted_student_route("ThinkingMachines/Inkling-2-Mini").tag == "primeintellect/fp4"
     with monkeypatch.context() as mp:
         mp.setitem(
             GENERATOR_ROUTES,
-            v3.INKLING_STUDENT,
-            GeneratorRoute(v3.INKLING_STUDENT_REVISION, "deepinfra/bf16"),
+            v3.QWEN_STUDENT,
+            GeneratorRoute(v3.QWEN_STUDENT_REVISION, "deepinfra/bf16"),
         )
-        assert v3.hosted_student_route("ThinkingMachines/Inkling-2-Mini").tag == "deepinfra/bf16"
+        assert v3.hosted_student_route("Qwen/Qwen3.5-4B").tag == "deepinfra/bf16"
 
     key = Ed25519PrivateKey.generate()
     pk = tmp_path / "gate.pem"

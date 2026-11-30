@@ -10,7 +10,12 @@ import os
 import time
 
 from lab_arena import broker, contracts, store
-from lab_arena.collection_intake import GENERATOR_ROUTES, MAX_MICROUSD
+from lab_arena.collection_intake import (
+    GENERATOR_ROUTES,
+    HOSTED_STUDENT_ROUTES,
+    MAX_MICROUSD,
+    STANDING_ROUTES,
+)
 from lab_arena.collection_prices import endpoint_prices
 from lab_arena.lead_orders.vault_client import (
     VaultClient,
@@ -37,9 +42,17 @@ def client():
 def route_prices(model, route, minute):
     # Only a bounded roster of approved models may reach this public catalog lookup.
     from lab_arena.collection_broker import VERSIONS
+    from lab_arena.collection_judge import QUALIFICATION_JUDGES
 
-    routes = dict.fromkeys(VERSIONS, "")
-    routes[model] = route
+    if model in HOSTED_STUDENT_ROUTES:
+        routes = {
+            **{m: r.tag for m, r in GENERATOR_ROUTES.items()},
+            **{m: j.route for m, j in QUALIFICATION_JUDGES.items()},
+            model: route,
+        }
+    else:
+        routes = dict.fromkeys(VERSIONS, "")
+        routes[model] = route
     return endpoint_prices(routes, models=[model])["models"][model]
 
 
@@ -94,7 +107,7 @@ def consume(database, document, caller):
         raise ValueError("standing_vault_invalid")
     model, route = document["model"], document["route"]
     if (
-        model not in GENERATOR_ROUTES
+        model not in STANDING_ROUTES
         or not isinstance(route, str)
         or type(document["tokens"]) is not int
         or not 1 <= document["tokens"] <= 16384
@@ -103,7 +116,7 @@ def consume(database, document, caller):
     ):
         raise ValueError("standing_vault_invalid_policy")
     # The claim binds the exact route; restrict the catalog lookup to the approved production routes too.
-    if route != GENERATOR_ROUTES[model].tag:
+    if route != STANDING_ROUTES[model].tag:
         from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
 
         if model != REFERENCE_MODEL or route != REFERENCE_ROUTE:

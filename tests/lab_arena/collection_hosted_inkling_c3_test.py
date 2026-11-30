@@ -1,0 +1,326 @@
+"""Subnet hosted fp4 Inkling-2-Mini C3->C4 failure mining and bf16 SFT/RLOO quarantine."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import pytest
+
+from lab_arena import collection_broker as broker_mod
+from lab_arena import collection_experiment as xp
+from lab_arena import collection_programs as programs
+from lab_arena.collection_intake import (
+    GENERATOR_ROUTES,
+    HOSTED_STUDENT_ROUTES,
+    MODELS,
+    STANDING_ROUTES,
+)
+from lab_arena.collection_judge import QUALIFICATION_JUDGES, digest
+from scripts import collection_program_schedule as schedule
+from scripts import freeze_sales_sandbox as freeze
+from tests.lab_arena.collection_judge_test import PROMPT
+from tests.lab_arena.sales_training_freeze_test import row
+
+
+def _hosted_inkling_row(
+    run_id: str,
+    rep: int,
+    passed: bool,
+    *,
+    family: str = "P9",
+    variant: str = "base",
+    ordinal: int | None = None,
+):
+    r = row(
+        run_id,
+        programs.INKLING_STUDENT,
+        rep,
+        passed,
+        student=True,
+        family=family,
+        variant=variant,
+        ordinal=ordinal,
+    )
+    pinned = HOSTED_STUDENT_ROUTES[programs.INKLING_STUDENT]
+    r["model_revision"] = pinned.revision
+    r["provider_route"] = pinned.tag
+    if not passed:
+        r["messages"][2]["content"] = f'{{"plan":"wrong-{rep}"}}'
+    return r
+
+
+def test_hosted_student_route_and_standing_isolation():
+    # Legacy 6-teacher pilot roster must remain untouched.
+    assert len(MODELS) == 6
+    assert programs.INKLING_STUDENT not in GENERATOR_ROUTES
+    assert programs.INKLING_STUDENT in HOSTED_STUDENT_ROUTES
+    assert programs.INKLING_STUDENT in STANDING_ROUTES
+
+    # Default Qwen student still has no reviewed hosted route.
+    with pytest.raises(ValueError, match="exact untuned"):
+        programs.hosted_student_route()
+
+    route = programs.hosted_student_route("ThinkingMachines/Inkling-2-Mini")
+    assert route.revision == "thinkingmachines/inkling-2-mini-20261120"
+    assert route.tag == "primeintellect/fp4"
+    assert programs.is_hosted_quantized_student(
+        "ThinkingMachines/Inkling-2-Mini",
+        "thinkingmachines/inkling-2-mini-20261120",
+        "primeintellect/fp4",
+    )
+    assert not programs.is_hosted_quantized_student(
+        "ThinkingMachines/Inkling-2-Mini",
+        "thinkingmachines/inkling-2-mini-20261120",
+        "deepinfra/fp4",
+    )
+    assert not programs.is_hosted_quantized_student(
+        programs.QWEN_STUDENT,
+        programs.QWEN_STUDENT_REVISION,
+        "primeintellect/fp4",
+    )
+
+
+def test_batch_versions_and_broker_route_guard_for_standing_c3():
+    base_routes = {
+        **{m: r.tag for m, r in GENERATOR_ROUTES.items()},
+        **{m: j.route for m, j in QUALIFICATION_JUDGES.items()},
+    }
+    versions_6 = broker_mod.batch_versions(base_routes)
+    assert programs.INKLING_STUDENT not in versions_6
+
+    standing_routes = {
+        **base_routes,
+        programs.INKLING_STUDENT: "primeintellect/fp4",
+    }
+    versions_7 = broker_mod.batch_versions(standing_routes)
+    assert (
+        versions_7[programs.INKLING_STUDENT]
+        == "thinkingmachines/inkling-2-mini-20261120"
+    )
+
+    bad_routes = {**base_routes, programs.INKLING_STUDENT: "unapproved/fp4"}
+    with pytest.raises(ValueError, match="unverified hosted student route"):
+        broker_mod.batch_versions(bad_routes)
+
+    pool_broker = broker_mod.CollectionBroker(
+        intake=None,
+        database=None,
+        transport=None,
+        job={"batch_id": "pool-" + "a" * 64, "mode": "live"},
+        pricing={"models": {}, "endpoint_providers": {}},
+        routes=standing_routes,
+    )
+    assert pool_broker._approved_generator_route(
+        programs.INKLING_STUDENT, "primeintellect/fp4"
+    )
+    assert not pool_broker._approved_generator_route(
+        programs.INKLING_STUDENT, "deepinfra/fp4"
+    )
+
+    non_pool_broker = broker_mod.CollectionBroker(
+        intake=None,
+        database=None,
+        transport=None,
+        job={"batch_id": "dv-" + "a" * 64, "mode": "live"},
+        pricing={"models": {}, "endpoint_providers": {}},
+        routes=standing_routes,
+    )
+    assert not non_pool_broker._approved_generator_route(
+        programs.INKLING_STUDENT, "primeintellect/fp4"
+    )
+
+
+def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monkeypatch):
+    prompt = PROMPT
+    doc = programs.program("C3", "P9", "base")
+    raw = schedule._pack(
+        doc,
+        [{"scenario_id": f"P9-s{programs.BAND}"}],
+        (programs.INKLING_STUDENT,),
+        {programs.INKLING_STUDENT: 15_000},
+    )
+    raw["followups"] = ["C4"]
+
+    spec = xp.load_experiment(raw, prompt)
+    assert spec.batch_id.startswith("pool-")
+    assert spec.routes[programs.INKLING_STUDENT] == "primeintellect/fp4"
+
+    offers = tmp_path / "offers"
+    inputs = tmp_path / "inputs"
+    exports = tmp_path / "exports"
+    offers.mkdir(mode=0o700)
+    inputs.mkdir(mode=0o700)
+    (exports / "snapshots").mkdir(mode=0o700, parents=True)
+    offer_file = offers / f"{spec.batch_id}.json"
+    offer_file.write_text(json.dumps(raw))
+    offer_file.chmod(0o600)
+
+    run_id = "00000000-0000-4000-8000-000000000001"
+    traj = _hosted_inkling_row(run_id, 1, False, family="P9", variant="base", ordinal=0)
+    traj["batch_id"] = spec.batch_id
+    traj["experiment"]["program"] = doc
+
+    batch_export_dir = exports / spec.batch_id
+    batch_export_dir.mkdir(mode=0o700)
+    dataset_sha = "b" * 64
+    zip_path = batch_export_dir / f"{dataset_sha}.zip"
+    with ZipFile(zip_path, "w", compression=ZIP_DEFLATED) as zf:
+        zf.writestr(f"trajectories/{run_id}.jsonl", json.dumps(traj) + "\n")
+    zip_path.chmod(0o600)
+    archive_sha = sha256(zip_path.read_bytes()).hexdigest()
+
+    snap_doc = {
+        "schema": "collection.private-export-index.v1",
+        "offers": {
+            spec.batch_id: {
+                f"P9-s{programs.BAND}": {
+                    "file": f"{dataset_sha}.zip",
+                    "dataset_sha256": f"sha256:{dataset_sha}",
+                    "archive_sha256": archive_sha,
+                    "released": [run_id],
+                }
+            }
+        },
+    }
+    snap_bytes = json.dumps(snap_doc).encode()
+    snap_sha = sha256(snap_bytes).hexdigest()
+    snap_file = exports / "snapshots" / f"{snap_sha}.json"
+    snap_file.write_bytes(snap_bytes)
+    snap_file.chmod(0o600)
+    curr_file = exports / "current.json"
+    curr_file.write_text(json.dumps({"snapshot": snap_sha}))
+    curr_file.chmod(0o600)
+
+    fake_checkpoint = {
+        "messages": traj["messages"][:2],
+        "tools": [],
+        "state": {},
+        "files": {},
+        "log": [],
+    }
+    fake_source = {
+        "schema": "collection.funded-student.v1",
+        "origin": {
+            "batch_id": spec.batch_id,
+            "job_id": run_id,
+            "artifact_sha256": "c" * 64,
+        },
+        "scenario_id": f"P9-s{programs.BAND}",
+        "student_model": programs.INKLING_STUDENT,
+        "source_sha256": "d" * 64,
+        "branch_turn": 0,
+        "checkpoint": fake_checkpoint,
+        "checkpoint_sha256": digest(fake_checkpoint),
+        "rejected": traj["messages"][2],
+        "rejected_fatal": True,
+        "failure": {"reason": "incorrect_terminal_decision", "turn": 0},
+        "split": traj["split"],
+    }
+    import lab_arena.collection_pool_source as pool_source_mod
+
+    monkeypatch.setattr(pool_source_mod, "funded_source", lambda *a, **kw: fake_source)
+    staged_packs = []
+
+    def _capture_publish(packs, p, directory, input_pair):
+        out = []
+        for c4_raw in packs:
+            c4_spec = xp.load_experiment(c4_raw, p)
+            staged_packs.append((c4_spec.batch_id, c4_raw))
+            (directory / f"{c4_spec.batch_id}.json").write_text(json.dumps(c4_raw))
+            (directory / f"{c4_spec.batch_id}.json").chmod(0o600)
+            out.append(
+                {
+                    "batch": c4_spec.batch_id,
+                    "slots": len(c4_spec.slots),
+                    "program": c4_raw["program"],
+                    "max_microusd": c4_raw["budget_microusd"],
+                }
+            )
+        return out
+
+    monkeypatch.setattr(schedule, "publish", _capture_publish)
+    reviewed = schedule.stage_followups(
+        directory=offers,
+        inputs=inputs,
+        exports=exports,
+        prompt=prompt,
+        database=None,
+        objects=None,
+        max_cases=4,
+    )
+    assert len(reviewed) == 1
+    assert len(reviewed[0]["staged"]) == 1
+    c4_batch = reviewed[0]["staged"][0]["batch"]
+    c4_raw = json.loads((offers / f"{c4_batch}.json").read_text())
+    assert c4_raw["program"]["collection"] == "C4"
+    assert c4_raw["program"]["source_kind"] == "funded_failure"
+    # Frontier C4 rescue teachers get >= 35,000 microusd rather than the 15,000 student cap.
+    assert all(a["budget_microusd"] == 35_000 for a in c4_raw["arms"])
+    assert {a["model"] for a in c4_raw["arms"]} == {programs.CLOSE, programs.FAR}
+
+
+def test_fp4_hosted_student_quarantine_in_freezer(tmp_path, monkeypatch):
+    # Node runs must still reject quantized OpenRouter revisions.
+    bad_node = _hosted_inkling_row("bad-node", 1, True)
+    with pytest.raises(ValueError, match="approved untuned weights"):
+        freeze.observation(bad_node, 256, node=True)
+
+    # 8 hosted fp4 Inkling C3 draws on the same base case (4 pass, 4 fail),
+    # plus passing frontier C1 teachers and a C4 funded_failure rescue on Inkling.
+    c3_rows = [_hosted_inkling_row(f"ink-c3-{i}", i + 1, i < 4) for i in range(8)]
+    teacher_pass = row("teacher-pass", freeze.FAR, 1, True)
+    c4_rescue = row("c4-ink-rescue", freeze.FAR, 1, True)
+    c4_rescue["experiment"]["role"] = "continuation"
+    c4_rescue["experiment"]["program"].update(
+        collection="C4", source_kind="funded_failure"
+    )
+    pair = {
+        "run_id": "c4-ink-rescue",
+        "scenario_id": c4_rescue["scenario_id"],
+        "split": c4_rescue["split"],
+        "context": c4_rescue["messages"][:2],
+        "chosen": c4_rescue["messages"][2],
+        "rejected": {"role": "assistant", "content": '{"plan":"wrong"}'},
+        "student_model": programs.INKLING_STUDENT,
+        "checkpoint_sha256": "sha256:" + "e" * 64,
+        "source_sha256": "sha256:" + "f" * 64,
+        "step_checks": {"same_pre_state": True},
+    }
+
+    stream_items = [(r, None, "archive-1") for r in c3_rows] + [
+        (teacher_pass, None, "archive-1"),
+        (c4_rescue, pair, "archive-1"),
+    ]
+    monkeypatch.setattr(freeze, "packs", lambda *_: iter(stream_items))
+
+    bundle = tmp_path / "frozen"
+    manifest = freeze.freeze(
+        tmp_path,
+        bundle,
+        snapshot="1" * 64,
+        student_model=programs.INKLING_STUDENT,
+    )
+    ac = manifest["arm_counts"]
+    sc = manifest["subnet_arm_counts"]
+
+    # Strict quarantine: ZERO fp4 hosted runs in positive student SFT, self-DPO, diagnosis, or RLOO!
+    for forbidden in ("A1", "A2", "A3", "A10", "A12", "A13", "A14"):
+        assert ac[forbidden]["examples"] == 0, f"{forbidden} must exclude fp4 hosted runs"
+
+    # Safe negative/counterfactual usage: A4 (4 failed C3 draws vs teacher_pass) & A8 (1 C4 rescue) & S2 (5 total)!
+    assert ac["A4"]["examples"] == 4
+    assert ac["A8"]["examples"] == 1
+    assert sc["S1"]["examples"] == 2  # teacher_pass + c4_rescue (both FAR teachers)
+    assert sc["S2"]["examples"] == 5  # 1 C4 rescue pair + 4 teacher_pass vs failed Inkling C3 pairs
+    assert sc["S3"]["examples"] == 0
+
+    # Qwen has no hosted route, so funded_failure claiming Qwen must still fail validation.
+    qwen_bad_pair = deepcopy(pair)
+    qwen_bad_pair["student_model"] = programs.QWEN_STUDENT
+    with pytest.raises(ValueError, match="verified node provenance"):
+        freeze.validate_pair(c4_rescue, qwen_bad_pair)

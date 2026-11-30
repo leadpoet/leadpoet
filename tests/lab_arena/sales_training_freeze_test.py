@@ -123,7 +123,7 @@ def test_shared_rows_materialize_genuine_training_objectives(tmp_path, monkeypat
             i < 4,
             family=family,
             variant=variant,
-            student=True,
+            student=True, ordinal=145,
         )
         for family, variant in (
             ("P9", "base"),
@@ -146,6 +146,9 @@ def test_shared_rows_materialize_genuine_training_objectives(tmp_path, monkeypat
         assert entry["examples"] > 0, arm
         out = tmp_path / f"{arm}.jsonl"
         assert f.materialize(dest, arm, out) == entry["examples"]
+    group = json.loads((tmp_path / "A14.jsonl").read_text().splitlines()[0])
+    assert group["model_revision"] == f.STUDENT_REV
+    assert group["scenario_id"].startswith("P")
     a5 = json.loads((tmp_path / "A5.jsonl").read_text())
     a6 = json.loads((tmp_path / "A6.jsonl").read_text())
     assert a5["run_id"] == a6["run_id"] == "c"

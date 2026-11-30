@@ -509,7 +509,7 @@ def test_inkling_node_trajectory_checkpoint_restatement_and_provenance(monkeypat
 
 
 def _student_row(run, model, revision, rep, passed, *, family="P9", variant="base", reasoning_text="Concise suppression check."):
-    r = freeze_row(run, model, rep, passed, family=family, variant=variant, student=True)
+    r = freeze_row(run, model, rep, passed, family=family, variant=variant, ordinal=145, student=True)
     r["model"] = model
     r["model_revision"] = revision
     r["messages"][-1]["reasoning"] = reasoning_text

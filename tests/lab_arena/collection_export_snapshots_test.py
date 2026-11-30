@@ -128,7 +128,7 @@ def test_staggered_registry_release_keeps_verified_siblings_available(lab, monke
     lab.jobs[batch] = []
     lab.add(FIRST, "funded")
     monkeypatch.setattr(
-        snapshots, "load_experiment", lambda doc, _: collection_programs.program_entry(doc["program"])
+        snapshots, "load_experiment", lambda doc, _, *, for_archive: collection_programs.program_entry(doc["program"])
     )
     with pytest.raises(ValueError, match="unknown sandbox registry digest"):
         lab.tick()
@@ -147,7 +147,7 @@ def test_staggered_registry_release_keeps_verified_siblings_available(lab, monke
     assert batch not in lab.index()
 
     older_reader = snapshots.load_experiment
-    monkeypatch.setattr(snapshots, "load_experiment", lambda *_: SimpleNamespace(batch_id=batch))
+    monkeypatch.setattr(snapshots, "load_experiment", lambda *_, for_archive: SimpleNamespace(batch_id=batch))
     updated = lab.tick(state)
     assert "awaiting_registry_jobs" not in updated and "awaiting_registry_reader" not in updated
     assert lab.index()[batch]["P7-s1"]["members"]["newly-funded"]["state"] == "running"
@@ -334,7 +334,7 @@ def test_watcher_exports_standing_experiments_without_legacy_offer_approval(lab,
     raw = {"id": "safety", "payment_rule": snapshots.POOL_PAYMENT_RULE, "split_sha256": "sha256:" + "b" * 64}
     private(lab.root / "paid/offers" / (batch + ".json"), raw)
     spec = SimpleNamespace(raw=raw, batch_id=batch)
-    monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt: spec if doc == raw else None)
+    monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt, *, for_archive: spec if doc == raw else None)
     built = []
     def dataset(experiment, db, objs, output, *, only_jobs, full_trajectories, publish, prompt, _prior_teacher_row=None):
         assert experiment == spec and full_trajectories and not publish
@@ -644,7 +644,7 @@ def test_second_build_review_checks_individual_outcomes_from_the_original_zip(tm
 
 def test_prior_pool_rosters_share_fresh_pages_and_a_failed_read_preserves_the_index(lab, monkeypatch):
     batches = ["pool-" + f"{number:064x}" for number in range(19)]
-    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _: SimpleNamespace(batch_id=raw["id"]))
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _, *, for_archive: SimpleNamespace(batch_id=raw["id"]))
     for batch in batches:
         private(lab.root / "paid/offers" / (batch + ".json"), {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE})
         lab.jobs[batch] = []
@@ -681,7 +681,7 @@ def test_prior_pool_rosters_share_fresh_pages_and_a_failed_read_preserves_the_in
 def test_only_signed_p8_corrections_refresh_their_archived_pair_policy(lab, monkeypatch):
     target = "pool-" + "b" * 64
     teacher = "pool-" + "c" * 64
-    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _: SimpleNamespace(batch_id=raw["id"]))
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _, *, for_archive: SimpleNamespace(batch_id=raw["id"]))
     for batch, kind in [(target, "node_student"), (teacher, "funded_failure")]:
         private(
             lab.root / "paid/offers" / (batch + ".json"),

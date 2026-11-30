@@ -71,4 +71,11 @@ def row_training_exclusion(row):
     ):
         # Even a passing continuation was selected using the ambiguous source failure.
         return CITATION_RULE
+    if not reason and program:
+        from lab_arena import collection_programs as programs
+
+        if program.get("schema") == programs.SCHEMA:
+            _, _, ordinal = programs.identity(row["scenario_id"])
+            if not programs.is_eligible_training_ordinal(ordinal):
+                return "reserved_dev_ordinal"
     return reason

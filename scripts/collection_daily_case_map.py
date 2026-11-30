@@ -27,7 +27,7 @@ def released_counts(root, snapshot, exclusion_reasons=None, metrics=None):
     eligible = {}
     corrections = {}
     for row, pair, _ in packs(root, snapshot):
-        o = observation(row, 256)
+        o = observation(row, 256, for_archive=True)
         if o.run in seen:
             raise ValueError("duplicate trajectory in daily snapshot")
         seen.add(o.run)

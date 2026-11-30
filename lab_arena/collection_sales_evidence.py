@@ -109,7 +109,12 @@ def _check_memo(memo, reference, state, visible):
 
 
 def signed_memo_retrieval(source, row):
-    """Prove that the first expert action obtained evidence for a persistent, observed memo error."""
+    """Check an evidence retrieval without admitting a direct edit."""
+    return signed_memo_repair(source, row, {})
+
+
+def signed_memo_repair(source, row, packet):
+    """Prove the first expert action corrected a persistent memo error or retrieved its missing evidence."""
     from lab_arena.collection_checkpoint import SCHEMA as NODE_SOURCE
     from lab_arena.collection_programs import is_approved_student
 
@@ -184,6 +189,38 @@ def signed_memo_retrieval(source, row):
     findings = _findings(_memo(final_file))
     if not findings:
         return None
+    calls = messages[at].get("tool_calls") or []
+    if len(calls) == 1 and calls[0]["function"]["name"] == "write_file":
+        # Both branches wrote at the same checkpoint. Confirm the teacher's first
+        # write itself passed using only documents visible before either edit.
+        edit = arguments(calls[0])
+        reply = messages[at + 1] if at + 1 < len(messages) else {}
+        if (
+            edit.get("path") != "qualification.json" or edit.get("content") != final_file
+            or final_file == checkpoint["files"].get("qualification.json")
+            or not isinstance(calls[0].get("id"), str) or not calls[0]["id"]
+            or reply.get("tool_call_id") != calls[0]["id"]
+            or reply.get("role") != "tool" or reply.get("content") != "saved qualification.json"
+            or list(memo_writes(messages[at + 1 :]))
+        ):
+            return None
+        files = _memo(packet.get("reference_answer")).get("files")
+        reference = _memo(files.get("qualification.json")) if isinstance(files, dict) else {}
+        if not _findings(reference):
+            return None
+        state = checkpoint["state"]
+        visible = set(state["opened"])
+        expert_check = _check_memo(_memo(final_file), reference, state, visible)
+        if not expert_check["passed"]:
+            return None
+        original_check = _check_memo(_memo(student_file), reference, state, visible)
+        repaired = sorted(
+            field for field in failed_fields
+            if original_check["claim_checks"].get(field) is False
+            or original_check["citation_checks"].get(field) is False
+        )
+        return {"fields": repaired, "newly_opened": []} if repaired else None
+
     cited = {}
     for field in failed_fields:
         citations = findings.get(field, {}).get("citations")
@@ -193,7 +230,6 @@ def signed_memo_retrieval(source, row):
             return None
         cited[field] = {item["source_id"] for item in citations}
     allowed = set().union(*cited.values()) - set(checkpoint["state"].get("opened", []))
-    calls = messages[at].get("tool_calls") or []
     opened = set()
     for offset, call in enumerate(calls, start=1):
         if call["function"]["name"] != "archive_open" or at + offset >= len(messages):

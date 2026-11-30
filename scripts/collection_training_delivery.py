@@ -7,7 +7,6 @@ from hashlib import sha256, file_digest
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 from tempfile import TemporaryDirectory
 import tarfile
@@ -18,27 +17,24 @@ from scripts.collection_review import read_file
 from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
 
 
-def admitted(directory, index):
-    found = []
-    for item in sorted(directory.glob("qwen-4b-local-*")):
-        name = item.name.removeprefix("qwen-4b-local-")
-        if not re.fullmatch("[0-9a-f]{64}", name) or item.is_symlink():
-            raise ValueError("invalid admitted node directory")
-        if sha256(read_file(item / index)).hexdigest() != name:
-            raise ValueError("admitted student index differs from its address")
-        found.append(item)
-    return found
-
-
-def signed_inkling_inputs(directory, index, key):
+def signed_student_inputs(directory, index, key, model):
     """Select by signed data from the existing intake, independently of the folder label."""
     from lab_arena.collection_node_runs import NODES, RESTATEMENTS, authenticated, _read_record
 
     found = {}
-    for file in sorted(directory.glob("*/" + index)):
+    folders = {p.parent for p in directory.glob("*/" + index)}
+    folders.update(directory.glob("qwen-4b-local-*"))
+    revision = training.APPROVED_STUDENTS[model.lower()]
+    for folder in sorted(folders):
+        if folder.name.startswith("."):
+            continue  # Intake builds each new bundle in private until it is atomically admitted.
+        file = folder / index
         if file.is_symlink() or file.parent.is_symlink():
             raise ValueError("invalid admitted node path")
         contents = read_file(file)
+        address = sha256(contents).hexdigest()
+        if folder.name.startswith("qwen-4b-local-") and folder.name.removeprefix("qwen-4b-local-") != address:
+            raise ValueError("admitted student index differs from its address")
         document = json.loads(contents)
         schema = NODES if index == "nodes.json" else RESTATEMENTS
         body = authenticated(document, key, schema)
@@ -47,8 +43,8 @@ def signed_inkling_inputs(directory, index, key):
         else:
             rows = (_read_record(file.parent / "restatements", digest) for digest in body["records"])
         if any(((r.get("student_model") or r.get("model") or "").lower(), r.get("model_revision"))
-               == (training.INKLING_STUDENT, training.INKLING_REV) for r in rows):
-            found.setdefault(sha256(contents).hexdigest(), file.parent)
+               == (model.lower(), revision) for r in rows):
+            found.setdefault(address, folder)
     return found
 
 
@@ -86,20 +82,15 @@ def refresh(root, output, *, student_model=training.STUDENT):
     with (output.parent / ".training-refresh.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         paid = root / "pilot" / "paid"
-        if student_model == training.INKLING_STUDENT:
-            key = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
-            found = signed_inkling_inputs(paid / "node-bundles", "nodes.json", key)
-            if not found:
-                return False
-            restatements = signed_inkling_inputs(paid / "restatement-bundles", "restatements.json", key)
-            nodes, restated = list(found.values()), list(restatements.values())
-            node_ids, restatement_ids = sorted(found), sorted(restatements)
-        elif student_model == training.STUDENT:
-            nodes = admitted(paid / "node-bundles", "nodes.json")
-            restated = admitted(paid / "restatement-bundles", "restatements.json")
-            node_ids, restatement_ids = [n.name for n in nodes], [n.name for n in restated]
-        else:
+        if student_model not in (training.STUDENT, training.INKLING_STUDENT):
             raise ValueError("unapproved student delivery model")
+        key = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
+        found = signed_student_inputs(paid / "node-bundles", "nodes.json", key, student_model)
+        if student_model == training.INKLING_STUDENT and not found:
+            return False
+        restatements = signed_student_inputs(paid / "restatement-bundles", "restatements.json", key, student_model)
+        nodes, restated = list(found.values()), list(restatements.values())
+        node_ids, restatement_ids = sorted(found), sorted(restatements)
         exports = root / "watch" / "exports"
         snapshot = json.loads(read_file(exports / "current.json"))["snapshot"]
         agent, = (root / "sources").glob("sales-agent-*.git")

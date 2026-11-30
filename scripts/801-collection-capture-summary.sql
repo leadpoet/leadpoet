@@ -80,6 +80,17 @@ ALTER FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,int
 REVOKE ALL ON FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,integer)
  FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,integer) TO lab_arena_service;
+DO $usage_acl801$
+BEGIN
+  IF (SELECT p.proacl::TEXT FROM pg_catalog.pg_proc p
+      WHERE p.oid = 'public.collection_record_call_usage_v1(uuid,text,text,integer,integer)'::regprocedure)
+     IS DISTINCT FROM '{lab_arena_owner=X/lab_arena_owner,lab_arena_service=X/lab_arena_owner}'
+     OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c, aclexplode(c.relacl) AS a
+                WHERE c.oid = 'public.collection_call_usage'::regclass AND a.grantee <> c.relowner) THEN
+    RAISE EXCEPTION 'collection usage801 privileges differ' USING ERRCODE='55000';
+  END IF;
+END;
+$usage_acl801$;
 
 CREATE OR REPLACE FUNCTION public.collection_capture_summary_v1(p_since DATE)
 RETURNS TABLE (

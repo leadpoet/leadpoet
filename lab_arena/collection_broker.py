@@ -48,6 +48,13 @@ store.FUNCTION_SIGNATURES.update(
             ("p_cost", "bigint"),
             ("p_status", "integer"),
         ),
+        "collection_record_call_usage_v1": (
+            ("p_job", "uuid"),
+            ("p_lease", "text"),
+            ("p_request", "text"),
+            ("p_completion_tokens", "integer"),
+            ("p_reasoning_tokens", "integer"),
+        ),
     }
 )
 
@@ -329,9 +336,11 @@ class CollectionBroker:
         and its receipt stand and that call's reasoning stays unknown.
         """
         usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
-        details = usage.get("completion_tokens_details")
+        # Chat completions report completion_tokens; the Responses API reports output_tokens.
+        prefix = "completion" if "completion_tokens" in usage or "completion_tokens_details" in usage else "output"
+        details = usage.get(prefix + "_tokens_details")
         reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
-        completion = usage.get("completion_tokens")
+        completion = usage.get(prefix + "_tokens")
         reasoning = reasoning if type(reasoning) is int and 0 <= reasoning < 2**31 else None
         completion = completion if type(completion) is int and 0 <= completion < 2**31 else None
         if reasoning is None and completion is None:

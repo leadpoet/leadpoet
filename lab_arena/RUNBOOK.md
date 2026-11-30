@@ -183,12 +183,14 @@ spend. Judge calls are excluded. A spend column is NULL while any of its calls
 lacks a costed receipt, so an interrupted job, or a failed call billed without a
 cost, leaves that batch-day's spend unknown for good. It returns no hotkeys, keys, prompts, bodies, model
 output or scenario text. The broker also records each completed OpenRouter
-call's reported completion and reasoning tokens in `collection_call_usage`
+call's reported completion (or Responses output) and reasoning tokens in
+`collection_call_usage`
 (append-only, written once per call by the job's lease holder through
 `collection_record_call_usage_v1`), and the summary returns calls with
 reasoning (more than zero reasoning tokens) and reasoning tokens per batch-day
-and per model. Both are NULL while any completed model call has no recorded
-usage, so days before 801 is applied stay unknown; a backfill from the saved
+(reasoning tokens only) per model. Both are NULL while any completed model
+call has no recorded reasoning tokens, including a reply that reported only
+completion tokens, so days before 801 is applied stay unknown; a backfill from the saved
 bodies in S3 would need its own reviewed operator. A failed usage write never
 fails the paid call: it only leaves that call's reasoning unknown.
 

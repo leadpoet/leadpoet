@@ -780,18 +780,19 @@ def load_arena_cutover(
         raise ArenaChainError("subnet epoch cutover manifest is unavailable or invalid") from exc
 
 
-def finalized_epoch_snapshot(chain: ArenaChain) -> SubnetEpochSnapshot:
+def finalized_epoch_snapshot(chain: ArenaChain, *, batch_storage: bool = False) -> SubnetEpochSnapshot:
     """Official scheduler state at the finalized head through the Arena's client."""
 
     if not isinstance(chain, ArenaChain):
         raise ArenaChainError("chain must be an ArenaChain")
     try:
-        return read_subnet_epoch_snapshot(chain.epoch_subtensor(), netuid=chain.config.netuid, finalized=True)
+        options = {"batch_storage": True} if batch_storage else {}
+        return read_subnet_epoch_snapshot(chain.epoch_subtensor(), netuid=chain.config.netuid, finalized=True, **options)
     except SubnetEpochError as exc:
         raise ArenaChainError("finalized subnet epoch state is unavailable") from exc
 
 
-def current_settlement_epoch(chain: ArenaChain, cutover: SubnetEpochCutover) -> int:
+def current_settlement_epoch(chain: ArenaChain, cutover: SubnetEpochCutover, *, batch_storage: bool = False) -> int:
     """The settlement epoch ordinal at the finalized head.
 
     Reads ``SubnetEpochIndex`` and its sibling fields at the finalized hash via
@@ -806,7 +807,7 @@ def current_settlement_epoch(chain: ArenaChain, cutover: SubnetEpochCutover) -> 
         raise ArenaChainError("chain must be an ArenaChain")
     if cutover.netuid != chain.config.netuid:
         raise ArenaChainError("cutover manifest netuid differs from the Arena chain configuration")
-    snapshot = finalized_epoch_snapshot(chain)
+    snapshot = finalized_epoch_snapshot(chain, batch_storage=True) if batch_storage else finalized_epoch_snapshot(chain)
     try:
         return int(snapshot.settlement_epoch_id(cutover))
     except SubnetEpochError as exc:

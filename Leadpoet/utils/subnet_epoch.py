@@ -20,6 +20,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import time
 from typing import Any, Mapping, Optional
@@ -529,6 +530,65 @@ def validate_validator_shared_epoch_file(
     return snapshot
 
 
+def _rpc_method_not_found(error):
+    return isinstance(error, dict) and type(error.get("code")) is int and error["code"] == -32601
+
+
+def _batch_epoch_storage(substrate, block_hash, netuid, *, include_timestamp):
+    """Decode keyed values from one RPC at the reference hash. Older clients use query()."""
+    make_key = getattr(substrate, "create_storage_key", None)
+    request = getattr(substrate, "rpc_request", None)
+    if not callable(make_key) or not callable(request):
+        return None
+    try:
+        from scalecodec.base import ScaleBytes
+
+        keys = {
+            name: make_key("SubtensorModule", name, [netuid], block_hash=block_hash)
+            for name in _STORAGE_FIELDS.values()
+        }
+        if include_timestamp:
+            keys["Now"] = make_key("Timestamp", "Now", [], block_hash=block_hash)
+        names = {key.to_hex(): name for name, key in keys.items()}
+        if len(names) != len(keys):
+            raise SubnetEpochError("duplicate requested epoch storage key")
+        try:
+            response = request("state_queryStorageAt", [list(names), block_hash])
+        except Exception as exc:
+            # Some SDKs raise the node's structured JSON-RPC error.
+            error = exc.args[0] if len(exc.args) == 1 else None
+            if _rpc_method_not_found(error) and "result" not in error:
+                return None
+            raise
+        if "error" in response:
+            error = response["error"]
+            if "result" not in response and _rpc_method_not_found(error):
+                return None
+            raise SubnetEpochError("invalid epoch storage batch response")
+        groups = response["result"]
+        if not isinstance(groups, list) or len(groups) != 1 or groups[0]["block"] != block_hash:
+            raise SubnetEpochError("epoch storage batch returned a different block")
+        changes = groups[0]["changes"]
+        if not isinstance(changes, list) or any(not isinstance(pair, list) or len(pair) != 2 for pair in changes):
+            raise SubnetEpochError("invalid epoch storage batch changes")
+        values = dict(changes)
+        if len(changes) != len(names) or values.keys() != names.keys():
+            raise SubnetEpochError("epoch storage batch returned a different key set")
+        if any(value is not None and (
+            not isinstance(value, str) or not re.fullmatch(r"0x(?:[0-9a-fA-F]{2})+", value)
+        ) for value in values.values()):
+            raise SubnetEpochError("invalid epoch storage batch SCALE bytes")
+        # Match by key, preserving the requested field order and SDK metadata defaults.
+        return {
+            name: keys[name].decode_scale_value(ScaleBytes(values[key]) if values[key] is not None else None)
+            for key, name in names.items()
+        }
+    except SubnetEpochError:
+        raise
+    except Exception as exc:
+        raise SubnetEpochError("failed to read epoch storage batch at the reference block") from exc
+
+
 def read_subnet_epoch_snapshot(
     subtensor: Any,
     *,
@@ -537,6 +597,7 @@ def read_subnet_epoch_snapshot(
     block_number: Optional[int] = None,
     block_hash: Optional[str] = None,
     observed_at: Optional[str] = None,
+    batch_storage: bool = False,
 ) -> SubnetEpochSnapshot:
     """Read scheduler fields at one exact best, finalized, or requested hash.
 
@@ -584,10 +645,14 @@ def read_subnet_epoch_snapshot(
     if expected_block is not None and current_block != expected_block:
         raise SubnetEpochError("resolved block hash and block number differ")
 
+    values = (
+        _batch_epoch_storage(substrate, reference_hash, normalized_netuid, include_timestamp=observed_at is None)
+        if batch_storage else None
+    )
     decoded: dict[str, int] = {}
     for field, storage_name in _STORAGE_FIELDS.items():
         try:
-            value = substrate.query(
+            value = values[storage_name] if values is not None else substrate.query(
                 module="SubtensorModule",
                 storage_function=storage_name,
                 params=[normalized_netuid],
@@ -601,7 +666,7 @@ def read_subnet_epoch_snapshot(
 
     if observed_at is None:
         try:
-            chain_moment = substrate.query(
+            chain_moment = values["Now"] if values is not None else substrate.query(
                 module="Timestamp",
                 storage_function="Now",
                 params=[],

@@ -158,6 +158,16 @@ def initial_context(row):
     return digest({"messages": messages[:first], "tools": row["tools"]})
 
 
+def student_protocol(row):
+    """Compare the same agent instructions while allowing the advertised tool names to vary."""
+    names = ", ".join(tool["function"]["name"] for tool in row["tools"])
+    system = [message.get("content") for message in row["messages"] if message["role"] == "system"]
+    if names:
+        system = [text.replace("Your tools are: " + names + ".", "Your tools are: {names}.")
+                  if isinstance(text, str) else text for text in system]
+    return digest([row.get("harness_commit"), system])
+
+
 @dataclass(frozen=True)
 class Observation:
     run: str
@@ -184,6 +194,7 @@ class Observation:
     checkpoint: str | None
     has_targets: bool = True
     action_digest: str = ""
+    protocol: str = ""
 
     @property
     def matched_case(self):
@@ -320,6 +331,7 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
         row.get("student_source_sha256"),
         bool(turns),
         _stripped_actions_digest(row["messages"]),
+        student_protocol(row) if collection == "C3" else "",
     )
 
 
@@ -391,6 +403,7 @@ def make_arms(
     student_model=None,
     pair_student_models=None,
     restatement_models=None,
+    comparison_controls=None,
 ):
     target_student = student_model.lower() if isinstance(student_model, str) else None
     arms = {a: [] for a in ARM_ORDER}
@@ -506,38 +519,37 @@ def make_arms(
         or restatement_models.get(key) == target_student
     )
 
-    # Use distinct runs in both the treatment and the same-size base control.
-    # Match variants by the producer ordinal rather than cosmetic IDs.
-    candidates = [
-        o
-        for o in obs
-        if o.role == "student"
-        and o.origin != "hosted_quantized_student"
-        and o.passed
-        and o.collection == "C3"
-        and (target_student is None or o.model.lower() == target_student)
-    ]
-    baseline = [
-        o for o in candidates if o.family == variant_family and o.variant == "base"
-    ]
-    variants = defaultdict(lambda: defaultdict(list))
-    families = defaultdict(list)
-    for o in candidates:
-        if o.family == variant_family:
+    # A base-only control must cover the same producer ordinals as the treatment.
+    controls = comparison_controls if comparison_controls is not None else {}
+    controls.update(A12=[], A13=[])
+    comparisons = defaultdict(lambda: defaultdict(list))
+    for o in obs:
+        if (o.role == "student" and o.collection == "C3" and o.passed and o.has_targets
+                and o.origin != "hosted_quantized_student"
+                and (target_student is None or o.model.lower() == target_student)):
             ordinal = int(o.case.rpartition("-s")[2]) % 10_000_000
-            variants[(o.builder, ordinal)][o.variant].append(o)
-        if o.variant == "base":
-            families[o.family].append(o)
-    for _, same_case in sorted(variants.items()):
-        draws = zip(*(same_case[name] for name in ("base", "brief", "review")))
-        for drawn in draws:
-            if len(arms["A12"]) + 3 > len(baseline):
-                break
-            arms["A12"].extend({"run": o.run} for o in drawn)
-    for first, second in zip(families[variant_family], families[second_family]):
-        if len(arms["A13"]) + 2 > len(baseline):
-            break
-        arms["A13"].extend([{"run": first.run}, {"run": second.run}])
+            comparisons[o.model.lower(), o.revision, o.effort, o.origin, o.route or "", o.protocol, ordinal][
+                o.family, o.builder, o.split, o.variant
+            ].append(o)
+    for cells in comparisons.values():
+        other = [o for (family, _, _, variant), rows in cells.items()
+                 if family == second_family and variant == "base" for o in rows]
+        for (family, builder, split, variant), base in list(cells.items()):
+            if family != variant_family or variant != "base":
+                continue
+            # Include one of the same base runs on both sides of each matched block.
+            brief = cells.get((family, builder, split, "brief"), [])
+            review = cells.get((family, builder, split, "review"), [])
+            for i in range(min(len(base) // 3, len(brief), len(review))):
+                block = base[3*i:3*i+3]
+                arms["A12"].extend({"run": o.run} for o in (block[0], brief[i], review[i]))
+                controls["A12"].extend({"run": o.run} for o in block)
+            n = min(len(base) // 2, len(other))
+            for i in range(n):
+                block = base[2*i:2*i+2]
+                arms["A13"].extend({"run": o.run} for o in (block[0], other[i]))
+                controls["A13"].extend({"run": o.run} for o in block)
+            other = other[n:]
     return arms
 
 
@@ -861,6 +873,7 @@ def freeze(
         current = [o for o in eligible if o.origin != "verified_node" or o.revision == active_revision]
         current_restatements = {run: model for run, (model, revision) in restatement_models.items()
                                 if revision == active_revision}
+        selected_controls = {}
         arms = make_arms(
             current,
             corrections,
@@ -871,6 +884,7 @@ def freeze(
             pair_student_models={run: model for run, model in pair_student_models.items()
                                  if not pair_revisions[run] or pair_revisions[run] == active_revision},
             restatement_models=current_restatements,
+            comparison_controls=selected_controls,
         )
         subnet_arms = make_subnet_arms(
             eligible,
@@ -900,14 +914,7 @@ def freeze(
             }
         controls = {}
         for arm in ("A12", "A13"):
-            base_ids = {
-                o.run
-                for o in eligible
-                if o.family == variant_family and o.variant == "base"
-            }
-            matches = [r for r in arms["A1"] if r["run"] in base_ids][: len(arms[arm])]
-            if len(matches) != len(arms[arm]):
-                raise ValueError("unmatched base control")
+            matches = selected_controls[arm]
             content = b"".join(encoded(r) for r in matches)
             (bundle / "arms" / (arm + "-control.jsonl")).write_bytes(content)
             controls[arm] = {
@@ -1151,11 +1158,14 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                 }
                 if arm == "S3":
                     example["behavior"] = item["behavior"]
-                if arm == "A14" and manifest.get("student_revisions"):
-                    revision, = manifest["student_revisions"]
+                if arm == "A14":
                     rows = [get(rid) for rid, _ in item["group"]]
-                    if any(row["model_revision"] != revision
-                           or row["model"].lower() != manifest["student_model"] for row in rows):
+                    models = {(r["model"].lower(), r["model_revision"]) for r in rows}
+                    if len(models) != 1 or len({r["scenario_id"] for r in rows}) != 1:
+                        raise ValueError("reward group crosses student checkpoints or scenarios")
+                    model, revision = models.pop()
+                    allowed = manifest.get("student_revisions") or [APPROVED_STUDENTS.get(model)]
+                    if model != (manifest.get("student_model") or model) or revision not in allowed:
                         raise ValueError("reward group belongs to another student checkpoint")
                     example.update(model_revision=revision, scenario_id=rows[0]["scenario_id"])
             else:

@@ -241,6 +241,7 @@ def observation(row, short_words, *, node=False, student_revisions=()):
             or row["builder_commit"] != entry["builder"]
             or "sha256:" + split["manifest_sha256"] != entry["partition"]
             or (identified_family, identified_variant) != (family, variant)
+            or not programs.is_eligible_training_ordinal(ordinal)
             or type(experiment.get("ordinal")) is not int
             or experiment["ordinal"] != ordinal
             or experiment.get("case_pattern") != ordinal % entry["patterns"]

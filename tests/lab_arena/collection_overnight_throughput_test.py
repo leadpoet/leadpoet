@@ -1,0 +1,498 @@
+"""Tests for overnight C1/C2/S3 expansion, A15 ordinal sealing, right-sized caps, and full-yield C4 rescues."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+import pytest
+
+from lab_arena import collection_experiment as xp, collection_programs as v3
+from lab_arena.collection_checkpoint import prepare_student_source
+from lab_arena.collection_node_runs import node_trajectory
+from scripts import (
+    collection_program_schedule as schedule,
+    freeze_sales_sandbox as freeze,
+    import_collection_student as student_import,
+)
+from scripts.collection_review import write_new
+from scripts.prepare_collection_experiment import sign, store_private_json
+from tests.lab_arena.collection_inkling_and_standing_test import (
+    _make_dossier,
+    _mock_native_sources,
+)
+from tests.lab_arena.collection_judge_test import PROMPT
+from tests.lab_arena.sales_training_freeze_test import row as freeze_row
+
+
+def _install_fake_p9_sources(monkeypatch):
+    entry = v3.sandbox("P9")
+    fake_split = {"schema": "collection.split.v1", "training": {}, "heldout": {}}
+    patched = {**entry, "partition": "sha256:" + freeze.digest(fake_split)}
+    monkeypatch.setattr(
+        v3,
+        "_builtins",
+        lambda: {"P9": {"sha256:" + freeze.digest(patched): patched}},
+    )
+
+    @contextmanager
+    def fake_workflow_sources(champion, poet, *, corrections=False, builder_revision=None):
+        producer = SimpleNamespace(
+            source_revision=patched["builder"],
+            training_partition=lambda fam, seed=None: fake_split,
+            sandbox_v3=SimpleNamespace(
+                tool_aliases=lambda fam, band: patched["aliases"][v3.VARIANTS[band]]
+            ),
+        )
+        yield SimpleNamespace(source_revision="1" * 40), producer
+
+    monkeypatch.setattr(schedule, "workflow_sources", fake_workflow_sources)
+    return patched, fake_split
+
+
+def test_a15_reserved_ordinals_sealed_across_programs_nodes_imports_and_freezer(
+    monkeypatch, tmp_path
+):
+    for bad_ord in (200, 250, 299, 300, 399, -1, v3.BAND):
+        assert not v3.is_eligible_training_ordinal(bad_ord)
+    for good_ord in (0, 1, 51, 199, 400, 401, 599):
+        assert v3.is_eligible_training_ordinal(good_ord)
+
+    # 1. Program validation rejects A15 fit/pick ordinals across all three variants.
+    for band, variant in v3.VARIANTS.items():
+        coll = "C1" if band == 1 else "C2"
+        models = v3.TEACHERS if band == 1 else (v3.CLOSE, v3.FAR)
+        bad_raw = schedule._pack(
+            v3.program(coll, "P9", variant),
+            [{"scenario_id": f"P9-s{band * v3.BAND + 250}"}],
+            models,
+            dict.fromkeys(models, 35_000),
+        )
+        with pytest.raises(ValueError, match="case or model roster"):
+            v3.validate_program(bad_raw)
+
+        good_wave2 = schedule._pack(
+            v3.program(coll, "P9", variant),
+            [{"scenario_id": f"P9-s{band * v3.BAND + 405}"}],
+            models,
+            dict.fromkeys(models, 35_000),
+            repeats=8,
+        )
+        v3.validate_program(good_wave2)
+        assert xp.load_experiment(good_wave2, PROMPT)
+
+    # 2. Schedule ordinal window helper rejects overlap with 200..399.
+    for start, count in ((150, 60), (200, 100), (350, 100)):
+        with pytest.raises(ValueError, match="200..399"):
+            schedule.calibration_ordinals("P9", start=start, count=count)
+    assert schedule.calibration_ordinals("P9", start=400, count=5) == [400, 401, 402, 403, 404]
+
+    # 3. import_collection_student builder resolution handles legacy (<10M) vs V3 (>=10M) and blocks 200..399.
+    _, legacy_builder = student_import.experiment_revisions(["C06-s3013"])
+    assert (
+        student_import._resolve_builder_revision({"task": "C06", "seed": 3013})
+        == legacy_builder
+    )
+    assert (
+        student_import._resolve_builder_revision({"task": "P9", "seed": 10_000_051})
+        == v3.sandbox("P9")["builder"]
+    )
+    assert (
+        student_import._resolve_builder_revision({"task": "P9", "seed": 10_000_405})
+        == v3.sandbox("P9")["builder"]
+    )
+    with pytest.raises(ValueError, match="reserved dev ordinals"):
+        student_import._resolve_builder_revision({"task": "P9", "seed": 10_000_250})
+
+    # 4. Node trajectory & freezer reject 200..399 and accept odd (51) and wave-2 (405) ordinals.
+    harness, builders, _, _ = _mock_native_sources(monkeypatch, family="P9", seed=10_000_250)
+    builders.build = lambda task, s, shape=None, product=None: {
+        "id": f"{task}-template",
+        "prompt": f"Resolve outreach for {task}-s{s}",
+        "files": {},
+        "guard": "guarded",
+    }
+    sys_text = "Tools: commit_plan Today: 2026-11-29"
+    bad_files = _make_dossier(
+        tmp_path / "node-250",
+        model=v3.INKLING_STUDENT,
+        disposition="hold",
+        seed=10_000_250,
+        system_text=sys_text,
+        prompt_text="Resolve outreach for P9-s10000250",
+    )
+    with pytest.raises(ValueError, match="reserved dev ordinals"):
+        node_trajectory(
+            bad_files,
+            harness=harness,
+            builders=builders,
+            producer_run_id="ink-250",
+            student_model=v3.INKLING_STUDENT,
+            model_revision=v3.INKLING_STUDENT_REVISION,
+            repeat=0,
+        )
+
+    good_files = _make_dossier(
+        tmp_path / "node-405",
+        model=v3.INKLING_STUDENT,
+        disposition="hold",
+        seed=10_000_405,
+        system_text=sys_text,
+        prompt_text="Resolve outreach for P9-s10000405",
+    )
+    traj_405 = node_trajectory(
+        good_files,
+        harness=harness,
+        builders=builders,
+        producer_run_id="ink-405",
+        student_model=v3.INKLING_STUDENT,
+        model_revision=v3.INKLING_STUDENT_REVISION,
+        repeat=0,
+    )
+    assert traj_405["scenario_id"] == "P9-s10000405"
+
+    bad_freeze_row = freeze_row("r-250", v3.CLOSE, 1, True, family="P9", ordinal=250)
+    with pytest.raises(ValueError, match="program identity"):
+        freeze.observation(bad_freeze_row, 256)
+    good_freeze_row = freeze_row("r-405", v3.CLOSE, 1, True, family="P9", ordinal=405)
+    obs_405 = freeze.observation(good_freeze_row, 256)
+    assert obs_405.pattern == 5
+
+
+def test_expand_overnight_compiles_alongside_baseline_packs_with_recommended_caps(
+    monkeypatch, tmp_path, capsys
+):
+    _install_fake_p9_sources(monkeypatch)
+    prompt_file = tmp_path / "prompt.json"
+    write_new(prompt_file, PROMPT)
+    offers = tmp_path / "offers"
+    inputs = tmp_path / "inputs"
+    common = [
+        "--family",
+        "P9",
+        "--prompt",
+        str(prompt_file),
+        "--directory",
+        str(offers),
+        "--inputs",
+        str(inputs),
+        "--champion-repo",
+        str(tmp_path),
+        "--poet-repo",
+        str(tmp_path),
+    ]
+
+    # Compile baseline C1 (0..199 base, 4,800 slots) and C2 (0..198 even paired, 1,600 slots).
+    assert schedule.cli(["C1", "--cap-microusd", "95000", "--followups", *common]) == 0
+    out_c1 = json.loads(capsys.readouterr().out)
+    assert out_c1["slots"] == 4800
+
+    assert schedule.cli(["C2", "--cap-microusd", "95000", "--followups", *common]) == 0
+    out_c2 = json.loads(capsys.readouterr().out)
+    assert out_c2["slots"] == 1600
+
+    # Now compile expand-overnight into the SAME offers directory with --recommended-caps!
+    assert (
+        schedule.cli(
+            [
+                "expand-overnight",
+                "--recommended-caps",
+                "--followups",
+                *common,
+            ]
+        )
+        == 0
+    )
+    out_exp = json.loads(capsys.readouterr().out)
+    # 3,200 (C2 even remaining 4 teachers) + 4,800 (C2 odd all 6 teachers) + 9,600 (C1 400..599 8 repeats) = 17,600!
+    assert out_exp["slots"] == 17_600
+
+    new_batch_ids = {b["batch"] for b in out_exp["batches"]}
+    assert len(new_batch_ids) == 29  # 4 * 5 C2 packs + 9 C1 packs
+    for bid in new_batch_ids:
+        raw = json.loads((offers / f"{bid}.json").read_text())
+        spec = xp.load_experiment(raw, PROMPT)
+        assert spec.batch_id == bid
+        caps = {a["model"]: a["budget_microusd"] for a in raw["arms"]}
+        assert min(caps.values()) == 25_000
+        assert max(caps.values()) == 45_000
+        if raw["program"]["collection"] == "C1":
+            assert raw["followups"] == ["C4", "C5"]
+            assert all(a["repeats"] == 8 for a in raw["arms"])
+            assert all(v3.identity(c["scenario_id"])[2] >= 400 for c in raw["cases"])
+        else:
+            assert raw["program"]["collection"] == "C2"
+            assert raw["followups"] == ["C4"]
+            assert all(a["repeats"] == 4 for a in raw["arms"])
+
+
+def test_eight_repeat_c1_and_c2_populate_s3_and_guard_c5_mid_batch(
+    monkeypatch, tmp_path
+):
+    # 1. Verify 8-repeat C1 (ordinal 400) and 8-repeat C2 (brief, ordinal 401) populate S1, S2, and S3!
+    rows = []
+    for coll, variant, ordinal in (("C1", "base", 400), ("C2", "brief", 401)):
+        for rep in range(1, 9):
+            passed = rep <= 5
+            r = freeze_row(
+                f"{coll.lower()}-{rep}",
+                v3.CLOSE,
+                rep,
+                passed,
+                family="P9",
+                variant=variant,
+                ordinal=ordinal,
+            )
+            r["experiment"]["program"]["collection"] = coll
+            r["provider_route"] = "deepinfra/fp8"
+            r["messages"][-1]["content"] = "hold" if passed else f"release-{rep}"
+            rows.append(r)
+
+    monkeypatch.setattr(
+        freeze,
+        "packs",
+        lambda *_: iter((r, None, "verified-arc") for r in rows),
+    )
+    bundle = tmp_path / "freeze-s3"
+    manifest = freeze.freeze(tmp_path, bundle, snapshot="a" * 64)
+    assert manifest["subnet_arm_counts"]["S1"]["examples"] == 10
+    assert manifest["subnet_arm_counts"]["S2"]["examples"] == 6
+    assert manifest["subnet_arm_counts"]["S3"]["examples"] == 2
+
+    # 2. Verify stage_followups on an 8-repeat C1 pack at ordinal 1 (partial 4-of-8 release)
+    #    and at ordinal 401 stages C4 on failures (including odd ordinals & >=400) WITHOUT
+    #    triggering C5, and skips lock_pool_directory when a case produces 0 new packs.
+    patched, fake_split = _install_fake_p9_sources(monkeypatch)
+    offers = tmp_path / "offers"
+    offers.mkdir()
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    store_private_json(inputs / f"{patched['partition'][7:]}.json", fake_split)
+    exports = tmp_path / "exports"
+    (exports / "snapshots").mkdir(parents=True)
+
+    c1_8rep = schedule._pack(
+        v3.program("C1", "P9", "base"),
+        [{"scenario_id": "P9-s10000001"}, {"scenario_id": "P9-s10000401"}],
+        v3.TEACHERS,
+        dict.fromkeys(v3.TEACHERS, 35_000),
+        repeats=8,
+    )
+    c1_8rep["followups"] = ["C4", "C5"]
+    spec = xp.load_experiment(c1_8rep, PROMPT)
+    write_new(offers / f"{spec.batch_id}.json", c1_8rep)
+
+    roster_cases = {}
+    fake_sources = {}
+    for idx, (sid, has_failure) in enumerate(
+        (("P9-s10000001", False), ("P9-s10000401", True))
+    ):
+        ordinal = v3.identity(sid)[2]
+        released = []
+        ds_sha = sha256(f"ds-{sid}".encode()).hexdigest()
+        zip_path = exports / spec.batch_id / f"{ds_sha}.zip"
+        zip_path.parent.mkdir(parents=True, exist_ok=True)
+        with ZipFile(zip_path, "w", compression=ZIP_DEFLATED) as zf:
+            zf.writestr("metadata.json", json.dumps({"dataset_sha256": f"sha256:{ds_sha}"}))
+            # Simulate mid-batch snapshot where repeats 1..4 of all 6 teachers (24 runs, 50% pass) finished!
+            for m_i, model_name in enumerate(v3.TEACHERS):
+                for rep in range(1, 5):
+                    rid = f"run-{ordinal}-{m_i}-{rep}"
+                    passed = (
+                        True
+                        if not has_failure
+                        else (rep <= 2)
+                    )
+                    traj = freeze_row(
+                        rid, model_name, rep, passed, family="P9", variant="base", ordinal=ordinal
+                    )
+                    traj["batch_id"] = spec.batch_id
+                    traj["experiment"]["program"] = deepcopy(c1_8rep["program"])
+                    zf.writestr(f"trajectories/{rid}.jsonl", json.dumps(traj))
+                    released.append(rid)
+                    if not passed:
+                        src_doc = {
+                            "schema": "collection.funded-student.v1",
+                            "scenario_id": sid,
+                            "student_model": model_name,
+                            "checkpoint_sha256": sha256(f"cp-{rid}".encode()).hexdigest(),
+                            "rejected": {"role": "assistant", "content": f"bad-{rid}"},
+                            "rejected_fatal": True,
+                            "failure": {},
+                        }
+                        fake_sources[(spec.batch_id, rid)] = src_doc
+        zip_path.chmod(0o600)
+        arc_sha = sha256(zip_path.read_bytes()).hexdigest()
+        roster_cases[sid] = {
+            "file": f"{ds_sha}.zip",
+            "dataset_sha256": f"sha256:{ds_sha}",
+            "archive_sha256": arc_sha,
+            "released": released,
+        }
+
+    snap_bytes = freeze.encoded(
+        {"schema": "collection.private-export-index.v1", "offers": {spec.batch_id: roster_cases}}
+    )
+    snap_sha = sha256(snap_bytes).hexdigest()
+    snap_file = exports / "snapshots" / f"{snap_sha}.json"
+    snap_file.write_bytes(snap_bytes)
+    snap_file.chmod(0o600)
+    write_new(exports / "current.json", {"snapshot": snap_sha})
+    monkeypatch.setattr(
+        "lab_arena.collection_pool_source.funded_source",
+        lambda db, objs, batch, rid, p, **kw: fake_sources[(batch, rid)],
+    )
+
+    # First case (P9-s10000001, all pass -> 0 follow-up packs) must NOT enter lock_pool_directory!
+    with monkeypatch.context() as quiet:
+        quiet.setattr(
+            "scripts.prepare_collection_experiment.lock_pool_directory",
+            lambda _: pytest.fail("empty follow-up case acquired paid admission lock"),
+        )
+        first = schedule.stage_followups(
+            directory=offers,
+            inputs=inputs,
+            exports=exports,
+            prompt=PROMPT,
+            database=None,
+            objects=None,
+            max_cases=1,
+        )
+    assert len(first) == 1 and first[0]["scenario"] == "P9-s10000001" and first[0]["staged"] == []
+
+    # Second case (P9-s10000401, odd wave-2 ordinal >= 400!) stages 3 C4 rescues and ZERO C5 packs!
+    second = schedule.stage_followups(
+        directory=offers,
+        inputs=inputs,
+        exports=exports,
+        prompt=PROMPT,
+        database=None,
+        objects=None,
+        max_cases=4,
+    )
+    assert len(second) == 1 and second[0]["scenario"] == "P9-s10000401"
+    staged = second[0]["staged"]
+    assert len(staged) == v3.SOURCES_PER_ORDINAL["funded_failure"] == 3
+    assert all(b["program"]["collection"] == "C4" for b in staged)
+    assert not any(
+        json.loads(p.read_text())["program"]["collection"] == "C5"
+        for p in offers.glob("pool-*.json")
+    )
+
+
+def test_node_student_c4_import_retains_odd_and_wave2_ordinals(monkeypatch, tmp_path):
+    patched, fake_split = _install_fake_p9_sources(monkeypatch)
+    harness, builders, _, _ = _mock_native_sources(monkeypatch, family="P9", seed=10_000_051)
+    builders.build = lambda task, s, shape=None, product=None: {
+        "id": f"{task}-template",
+        "prompt": f"Resolve outreach for {task}-s{s}",
+        "files": {},
+        "guard": "guarded",
+    }
+
+    @contextmanager
+    def student_workflow_sources(champion, poet, *, corrections=False, builder_revision=None):
+        builders.sandbox_v3 = SimpleNamespace(
+            tool_aliases=lambda fam, band: v3.sandbox("P9")["aliases"][v3.VARIANTS[band]]
+        )
+        yield harness, builders
+
+    monkeypatch.setattr(schedule, "workflow_sources", student_workflow_sources)
+
+    key = Ed25519PrivateKey.generate()
+    pk = tmp_path / "node-pk.pem"
+    pub = tmp_path / "node-pub.pem"
+    pk.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    pk.chmod(0o600)
+    pub.write_bytes(
+        key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    monkeypatch.setenv("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE", str(pub))
+
+    bundle = tmp_path / "student-bundle"
+    sources_meta = {}
+    sys_text = "Tools: commit_plan Today: 2026-11-29"
+    # Test odd ordinal 51 (previously dropped by [::2]!) AND wave-2 ordinal 401 (previously dropped by <200!).
+    for seed in (10_000_051, 10_000_401, 20_000_051):
+        d = tmp_path / f"fail-{seed}"
+        _make_dossier(
+            d,
+            model=v3.INKLING_STUDENT,
+            disposition="release",
+            repeat=0,
+            seed=seed,
+            system_text=sys_text,
+            prompt_text=f"Resolve outreach for P9-s{seed}",
+        )
+        src = prepare_student_source(
+            harness,
+            builders,
+            d,
+            model=v3.INKLING_STUDENT,
+            model_revision=v3.INKLING_STUDENT_REVISION,
+        )
+        ref = xp._hash(src)
+        store_private_json(bundle / "inputs" / f"{ref[7:]}.json", src)
+        sources_meta[ref] = {
+            "role": "untuned_student",
+            "model": v3.INKLING_STUDENT,
+            "model_revision": v3.INKLING_STUDENT_REVISION,
+            "source_run_id": f"ink-fail-{seed}",
+            "rights": "owned_synthetic_training_and_review",
+            "split": "training",
+        }
+
+    entry_now = v3.sandbox("P9")
+    receipt = sign(
+        {
+            "schema": "collection.poet-student-sources.v2",
+            "producer": "inkling-bf16-node",
+            "split_sha256": entry_now["partition"],
+            "sources": sources_meta,
+        },
+        pk,
+    )
+    store_private_json(bundle / "attestation.json", receipt)
+
+    prompt_file = tmp_path / "prompt.json"
+    write_new(prompt_file, PROMPT)
+    offers = tmp_path / "c4-offers"
+    inputs = tmp_path / "c4-inputs"
+
+    compiled = schedule.compile_program(
+        SimpleNamespace(
+            collection="C4",
+            family=["P9"],
+            recommended_caps=True,
+            cap_microusd=None,
+            cap_for=[],
+            directory=offers,
+            inputs=inputs,
+            prompt=prompt_file,
+            student_bundle=bundle,
+            exports=None,
+            environment_file=None,
+            champion_repo=tmp_path,
+            poet_repo=tmp_path,
+            start_pack=0,
+            pack_count=None,
+        )
+    )
+    # 2 base cases (51 and 401 -> 8 slots) + 1 brief case (51 -> 4 slots) = 12 slots (100% retained!).
+    assert sum(b["slots"] for b in compiled) == 12
+    assert {b["program"]["variant"] for b in compiled} == {"base", "brief"}

@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from lab_arena import collection_judge as judge
-from lab_arena.collection_intake import GENERATOR_ROUTES
+from lab_arena.collection_intake import GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES
 
 SCHEMA = "collection.sales-program.v3"
 REGISTRY_SCHEMA = "collection.sales-sandbox.v3"
@@ -58,8 +58,22 @@ def is_approved_student(model, revision):
     return canonical in APPROVED_STUDENTS and revision == APPROVED_STUDENTS[canonical]
 
 
+def is_hosted_quantized_student(model, revision, route):
+    if not isinstance(model, str) or not isinstance(revision, str):
+        return False
+    canonical = model.lower()
+    if canonical not in APPROVED_STUDENTS or canonical not in HOSTED_STUDENT_ROUTES:
+        return False
+    pinned = HOSTED_STUDENT_ROUTES[canonical]
+    if revision != pinned.revision:
+        return False
+    return route == pinned.tag
+
+
 def hosted_student_route(model=STUDENT):
     canonical = model.lower() if isinstance(model, str) else ""
+    if canonical in APPROVED_STUDENTS and canonical in HOSTED_STUDENT_ROUTES:
+        return HOSTED_STUDENT_ROUTES[canonical]
     revision = APPROVED_STUDENTS.get(canonical)
     route = GENERATOR_ROUTES.get(canonical) if revision is not None else None
     if route is None or route.revision != revision:
@@ -392,11 +406,11 @@ def validate_program(raw):
         raise ValueError(
             "the variant comparison requires the paired close and far teachers"
         )
-    expected_followups = {"C1": ["C4", "C5"], "C2": ["C4"]}.get(collection)
+    expected_followups = {"C1": ["C4", "C5"], "C2": ["C4"], "C3": ["C4"]}.get(collection)
     if "followups" in raw and (
         expected_followups is None or raw["followups"] != expected_followups
     ):
-        raise ValueError("only C1 and C2 programs may request their approved follow-ups")
+        raise ValueError("only C1, C2 and C3 programs may request their approved follow-ups")
     role = {"C3": "student", "C4": "continuation"}.get(collection, "expert")
     repeat = {"C3": 8, "C4": 2}.get(collection, 4)
     effort = "high" if collection == "C5" else "low"

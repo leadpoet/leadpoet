@@ -14,6 +14,7 @@ import re
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from lab_arena.collection_intake import HOSTED_STUDENT_ROUTES
 from lab_arena.collection_judge import digest
 from lab_arena.collection_programs import (
     APPROVED_STUDENTS,
@@ -23,6 +24,7 @@ from lab_arena.collection_programs import (
     QWEN_STUDENT_REVISION,
     TEACHERS,
     is_approved_student,
+    is_hosted_quantized_student,
 )
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from scripts.collection_review import read_file
@@ -246,13 +248,20 @@ def observation(row, short_words, *, node=False):
         raise ValueError(
             "unclassified high-effort record cannot become a training target"
         )
-    is_student = is_approved_student(row["model"], row["model_revision"])
-    if (
-        node or collection in ("C3", "C6") or experiment.get("role") == "student"
-    ) and not is_student:
-        raise ValueError(
-            "student training source differs from the approved untuned weights"
-        )
+    model = row["model"]
+    revision = row["model_revision"]
+    route = row.get("provider_route")
+    quantized_route = HOSTED_STUDENT_ROUTES.get(model.lower())
+    is_hosted_student = is_hosted_quantized_student(model, revision, route)
+    if quantized_route and (not node or route == quantized_route.tag):
+        # Only the authenticated node input supplies this student's bf16 weights.
+        if not (is_hosted_student and not node and collection == "C3"
+                and experiment.get("role") == "student"):
+            raise ValueError("student training source differs from the approved untuned weights or hosted C3 route")
+    elif (node or collection in ("C3", "C6") or experiment.get("role") == "student") and not (
+        is_approved_student(model, revision)
+    ):
+        raise ValueError("student training source differs from the approved untuned weights")
     passed = (
         row.get("verified_task_pass") if row.get("verified_complete") is True else None
     )
@@ -272,6 +281,15 @@ def observation(row, short_words, *, node=False):
     score = (row.get("native_grade") or {}).get("score")
     if score is not None and (type(score) not in (int, float) or not 0 <= score <= 1):
         raise ValueError("invalid native score")
+    origin = (
+        "verified_node"
+        if node
+        else (
+            "hosted_quantized_student"
+            if is_hosted_student
+            else ("v3" if program else "earlier_training")
+        )
+    )
     return Observation(
         run,
         row["model"],
@@ -280,7 +298,7 @@ def observation(row, short_words, *, node=False):
         variant,
         experiment.get("case_pattern"),
         collection,
-        "verified_node" if node else ("v3" if program else "earlier_training"),
+        origin,
         experiment.get("role", "expert"),
         experiment.get("repeat", 1),
         row["repeat_group_id"],
@@ -404,10 +422,11 @@ def make_arms(
             if target_student is not None and o.model.lower() != target_student:
                 continue
             groups[o.group].append(o)
-            if o.passed and o.variant == "base":
-                arms["A1"].append({"run": o.run})
-            if not o.passed and o.first_failure and o.variant == "base":
-                arms["A10"].append({"run": o.run, "task": "diagnose_failure"})
+            if o.origin != "hosted_quantized_student":
+                if o.passed and o.variant == "base":
+                    arms["A1"].append({"run": o.run})
+                if not o.passed and o.first_failure and o.variant == "base":
+                    arms["A10"].append({"run": o.run, "task": "diagnose_failure"})
         if (
             o.role == "expert"
             and o.collection == "C1"
@@ -436,7 +455,7 @@ def make_arms(
         if (
             len(set(repeats)) != len(repeats)
             or len({o.matched_case for o in members}) != 1
-            or len({(o.model.lower(), o.revision) for o in members}) != 1
+            or len({(o.model.lower(), o.revision, o.origin) for o in members}) != 1
         ):
             raise ValueError(
                 "student repeat group crosses cases or duplicates a repetition"
@@ -445,27 +464,34 @@ def make_arms(
         bad = [o for o in members if not o.passed]
         if members[0].variant != "base":
             continue
-        if len(members) == 8 and set(repeats) in (set(range(8)), set(range(1, 9))):
-            if 2 <= len(good) <= 6:
-                arms["A2"].extend({"run": o.run} for o in good)
-            if all(o.score is not None for o in members):
-                arms["A14"].append(
-                    {
-                        "group": [
-                            [o.run, o.score]
-                            for o in sorted(members, key=lambda x: x.repeat)
-                        ]
-                    }
-                )
-        for i, b in enumerate(bad):
-            if good:
-                arms["A3"].append({"chosen": good[i % len(good)].run, "rejected": b.run})
+        # Quantized hosted student runs (fp4) are quarantined from positive SFT (A2),
+        # student self-preference (A3) and on-policy RLOO (A14), feeding only A4/A8/S2.
+        if members[0].origin != "hosted_quantized_student":
+            if len(members) == 8 and set(repeats) in (set(range(8)), set(range(1, 9))):
+                if 2 <= len(good) <= 6:
+                    arms["A2"].extend({"run": o.run} for o in good)
+                if all(o.score is not None for o in members):
+                    arms["A14"].append(
+                        {
+                            "group": [
+                                [o.run, o.score]
+                                for o in sorted(members, key=lambda x: x.repeat)
+                            ]
+                        }
+                    )
+            for i, b in enumerate(bad):
+                if good:
+                    arms["A3"].append({"chosen": good[i % len(good)].run, "rejected": b.run})
         candidates = teachers.get(members[0].matched_case, [])
         for i, b in enumerate(bad):
-            if candidates:
-                arms["A4"].append(
-                    {"chosen": candidates[i % len(candidates)].run, "rejected": b.run}
-                )
+            choices = candidates
+            if b.origin == "hosted_quantized_student":
+                choices = [
+                    teacher for teacher in candidates
+                    if b.has_targets and teacher.has_targets and teacher.action_digest != b.action_digest
+                ]
+            if choices:
+                arms["A4"].append({"chosen": choices[i % len(choices)].run, "rejected": b.run})
     arms["A10"] += arms["A1"]
     arms["A11"].extend(
         {"restatement": key}
@@ -481,6 +507,7 @@ def make_arms(
         o
         for o in obs
         if o.role == "student"
+        and o.origin != "hosted_quantized_student"
         and o.passed
         and o.collection == "C3"
         and (target_student is None or o.model.lower() == target_student)
@@ -521,6 +548,7 @@ def make_subnet_arms(
     subnet = {a: [] for a in SUBNET_ARM_ORDER}
     obs = sorted(observations, key=lambda o: o.run)
     expert_by_case = defaultdict(list)
+    student_bad_by_case = defaultdict(list)
     scored_by_case = defaultdict(list)
     for o in obs:
         if o.passed is None or o.collection == "C5":
@@ -543,6 +571,13 @@ def make_subnet_arms(
                 or pair_student_models.get(o.run) == target_student
             ):
                 subnet["S2"].append({"pair": o.run})
+        if (
+            o.origin == "hosted_quantized_student"
+            and not o.passed
+            and o.has_targets
+            and (target_student is None or o.model.lower() == target_student)
+        ):
+            student_bad_by_case[o.matched_case].append(o)
         if (
             o.role == "expert"
             and o.collection in {"C1", "C2"}
@@ -580,6 +615,18 @@ def make_subnet_arms(
                         break
                 if chosen is not None:
                     subnet["S2"].append({"chosen": chosen.run, "rejected": b.run})
+        for i, b in enumerate(student_bad_by_case.get(case_key, ())):
+            rotated = any_good[i % len(any_good) :] + any_good[: i % len(any_good)]
+            chosen = next(
+                (
+                    g
+                    for g in rotated
+                    if g.run != b.run and g.action_digest != b.action_digest
+                ),
+                None,
+            )
+            if chosen is not None:
+                subnet["S2"].append({"chosen": chosen.run, "rejected": b.run})
     for case_key in sorted(scored_by_case):
         ordered = sorted(
             scored_by_case[case_key], key=lambda x: (x.repeat, x.model, x.run)
@@ -656,10 +703,11 @@ def validate_pair(row, pair):
         or pair["step_checks"]["same_pre_state"] is not True
     ):
         raise ValueError("correction requires the original verified counterfactual")
-    if pair["student_model"].lower() in APPROVED_STUDENTS:
-        if (
-            row.get("experiment", {}).get("program", {}).get("source_kind")
-            != "node_student"
+    student_name = pair["student_model"].lower()
+    if student_name in APPROVED_STUDENTS:
+        source_kind = row.get("experiment", {}).get("program", {}).get("source_kind")
+        if source_kind != "node_student" and not (
+            source_kind == "funded_failure" and student_name in HOSTED_STUDENT_ROUTES
         ):
             raise ValueError("student correction lacks verified node provenance")
         return "student"

@@ -15,8 +15,9 @@ from lab_arena import collection_programs as programs
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
 from lab_arena.collection_experiment import SCHEMA, NAME, _hash, load_experiment
 from lab_arena.collection_generation import CAPTURE_V2
-from lab_arena.collection_intake import GENERATOR_ROUTES
+from lab_arena.collection_intake import GENERATOR_ROUTES, STANDING_ROUTES
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
+from lab_arena.collection_training_eligibility import row_training_exclusion
 from lab_arena.collection_workflow import workflow_sources
 from scripts.collection_review import read_file
 
@@ -57,7 +58,7 @@ def _pack(doc, cases, models, cap, *, receipts=None, reference_route=REFERENCE_R
         question="Which observed sales decisions satisfy the frozen native checks?",
         pass_mark="Complete workflow and exact native task evidence.",
         routes={
-            m: reference_route if m == REFERENCE_MODEL else GENERATOR_ROUTES[m].tag
+            m: reference_route if m == REFERENCE_MODEL else STANDING_ROUTES[m].tag
             for m in models
         },
     )
@@ -206,7 +207,7 @@ def compile_program(args):
         or (args.pack_count is not None and args.pack_count < 1)
     ):
         raise ValueError("invalid spending ceiling or pack range")
-    cap = dict.fromkeys(GENERATOR_ROUTES, cap_microusd)
+    cap = dict.fromkeys(STANDING_ROUTES, cap_microusd)
     overrides = set()
     for override in args.cap_for:
         model, sep, value = override.partition("=")
@@ -247,9 +248,18 @@ def compile_program(args):
             if args.collection in ("C1", "C2", "C3"):
                 if args.student_bundle or args.exports:
                     raise ValueError("fresh programs do not take source evidence")
-                for band in ((2, 3) if args.collection == "C2" else (1,)):
+                bands = (
+                    (2, 3)
+                    if args.collection == "C2"
+                    else (
+                        (1, 2, 3)
+                        if args.collection == "C3" and getattr(args, "all_variants", False)
+                        else (1,)
+                    )
+                )
+                for band in bands:
                     ordinals = calibration_ordinals(family)[
-                        :: 2 if args.collection == "C2" else 1
+                        :: 2 if band in (2, 3) else 1
                     ]
                     doc = programs.program(
                         args.collection, family, programs.VARIANTS[band]
@@ -344,8 +354,8 @@ def compile_program(args):
                 "funded C4 and C5 are compiled by reconcile-v3 from an opted-in C1 pack"
             )
     if getattr(args, "followups", False):
-        if args.collection not in ("C1", "C2"):
-            raise ValueError("only C1 and C2 programs can opt into follow-ups")
+        if args.collection not in ("C1", "C2", "C3"):
+            raise ValueError("only C1, C2 and C3 programs can opt into follow-ups")
         followup_kinds = ["C4", "C5"] if args.collection == "C1" else ["C4"]
         for raw in packs:
             raw["followups"] = list(followup_kinds)
@@ -378,6 +388,11 @@ def cli(argv):
     parser.add_argument("--start-pack", type=int, default=0)
     parser.add_argument("--pack-count", type=int)
     parser.add_argument("--followups", action="store_true")
+    parser.add_argument(
+        "--all-variants",
+        action="store_true",
+        help="For hosted C3, compile base, brief and review variants in one pass",
+    )
     parser.add_argument("--exports", type=Path)
     parser.add_argument("--student-bundle", type=Path)
     parser.add_argument("--student-model", type=str.lower, choices=tuple(programs.APPROVED_STUDENTS),
@@ -395,13 +410,20 @@ def stage_followups(
     *, directory, inputs, exports, prompt, database, objects, max_cases=1,
     reference_route=REFERENCE_ROUTE, long_turn_models=(),
     include_c2=False,
+    include_c3=False,
+    c4_teacher_cap_microusd=None,
 ):
-    """Reconcile a bounded number of newly released C1/C2 groups. This never executes a model."""
+    """Reconcile a bounded number of newly released C1/C2/C3 groups. This never executes a model."""
     from lab_arena.collection_pool_source import funded_source, NoCorrectionState
     from scripts.prepare_collection_experiment import store_private_json
 
     if type(max_cases) is not int or not 1 <= max_cases <= 100:
         raise ValueError("invalid follow-up scan bound")
+    if c4_teacher_cap_microusd is not None and (
+        type(c4_teacher_cap_microusd) is not int
+        or not 1 <= c4_teacher_cap_microusd <= 10_000_000_000
+    ):
+        raise ValueError("invalid C4 teacher cap")
     digest = json.loads(read_file(exports / "current.json"))["snapshot"]
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("invalid release index")
@@ -429,6 +451,9 @@ def stage_followups(
         elif collection == "C2":
             if not include_c2 and raw.get("followups") != ["C4"]:
                 continue
+        elif collection == "C3":
+            if not include_c3 and raw.get("followups") != ["C4"]:
+                continue
         else:
             continue
         spec = load_experiment(raw, prompt)
@@ -437,8 +462,21 @@ def stage_followups(
         baseline_caps = {a["model"]: a["budget_microusd"] for a in raw["arms"]}
         # Preserve each parent's explicit ceiling. A C2 correction can use a
         # third approved teacher, whose ceiling stays within the parent's maximum.
-        c4_caps = {m: max(baseline_caps.values()) for m in GENERATOR_ROUTES}
-        c4_caps.update(baseline_caps)
+        # For cheap C3 hosted student runs, allow a frontier teacher ceiling so C4 rescues
+        # do not inherit the smaller student cap.
+        teacher_cap = (
+            (
+                c4_teacher_cap_microusd
+                if c4_teacher_cap_microusd is not None
+                else max(max(baseline_caps.values()), 35_000)
+            )
+            if collection == "C3"
+            else max(baseline_caps.values())
+        )
+        c4_caps = {m: teacher_cap for m in GENERATOR_ROUTES}
+        for m, v in baseline_caps.items():
+            if m in c4_caps:
+                c4_caps[m] = v
         for sid, g in sorted(roster.get(batch, {}).items()):
             if not g.get("file"):
                 continue
@@ -453,7 +491,11 @@ def stage_followups(
             if len(result) >= max_cases:
                 return result
             family, var, ordn = programs.identity(sid)
-            expected_variants = {"base"} if collection == "C1" else {"brief", "review"}
+            expected_variants = (
+                {"base"}
+                if collection == "C1"
+                else ({"brief", "review"} if collection == "C2" else {"base", "brief", "review"})
+            )
             if var not in expected_variants or var != raw["program"]["variant"]:
                 raise ValueError("unexpected calibration variant")
             filename = g["dataset_sha256"].removeprefix("sha256:") + ".zip"
@@ -471,6 +513,12 @@ def stage_followups(
             observations = []
             packs = []
             source_objects = {}
+            expected_role = "student" if collection == "C3" else "expert"
+            eligible_ordinals = (
+                calibration_ordinals(family)
+                if collection == "C3" and var == "base"
+                else calibration_ordinals(family)[::2]
+            )
             with ZipFile(path) as archive:
                 for rid in sorted(g["released"]):
                     data = archive.read("trajectories/" + rid + ".jsonl")
@@ -484,7 +532,7 @@ def stage_followups(
                         row["scenario_id"] != sid
                         or row["run_id"] != rid
                         or row["experiment"]["program"] != raw["program"]
-                        or row["experiment"]["role"] != "expert"
+                        or row["experiment"]["role"] != expected_role
                         or row.get("capture_hold")
                     ):
                         raise ValueError("invalid baseline evidence")
@@ -500,7 +548,8 @@ def stage_followups(
                     )
                     if (
                         row["verified_task_pass"]
-                        or ordn not in calibration_ordinals(family)[::2]
+                        or row_training_exclusion(row)
+                        or ordn not in eligible_ordinals
                         or len(prior_corrections[(family, var, ordn, "funded_failure")])
                         >= programs.SOURCES_PER_ORDINAL["funded_failure"]
                     ):
@@ -617,6 +666,17 @@ def reconcile_cli(argv):
         action="store_true",
         help="Reconcile released C2 brief and review runs into C4 exact-state corrections",
     )
+    parser.add_argument(
+        "--include-c3",
+        action="store_true",
+        help="Reconcile released hosted C3 student failures into C4 exact-state corrections",
+    )
+    parser.add_argument(
+        "--c4-teacher-cap-microusd",
+        type=int,
+        default=None,
+        help="Explicit teacher cap for C3->C4 exact-state rescues",
+    )
     a = parser.parse_args(argv)
     load_scoped_environment(a.environment_file)
     register_signatures()
@@ -632,6 +692,8 @@ def reconcile_cli(argv):
         reference_route=a.reference_route,
         long_turn_models=a.long_turn_model,
         include_c2=a.include_c2,
+        include_c3=a.include_c3,
+        c4_teacher_cap_microusd=a.c4_teacher_cap_microusd,
     )
     print(json.dumps({"reviewed": result}))
     return 0

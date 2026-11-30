@@ -48,6 +48,15 @@ GENERATOR_ROUTES = {
     ),
 }
 MODELS = tuple(GENERATOR_ROUTES)
+# Strict zero-retention hosted student routes for subnet C3 failure-state mining.
+# Hosted student routes serve quantized weights (fp4) and must remain quarantined
+# out of positive bf16 SFT and on-policy RLOO arms during dataset freezing.
+HOSTED_STUDENT_ROUTES = {
+    "thinkingmachines/inkling-2-mini": GeneratorRoute(
+        "thinkingmachines/inkling-2-mini-20261120", "primeintellect/fp4"
+    ),
+}
+STANDING_ROUTES = {**GENERATOR_ROUTES, **HOSTED_STUDENT_ROUTES}
 PROVIDERS = ("openrouter",)
 TASK_SCOPE = "synthetic_workflows"
 SYNTHETIC_SCENARIO = re.compile(

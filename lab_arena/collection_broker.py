@@ -11,7 +11,13 @@ from decimal import Decimal
 
 from lab_arena import broker, contracts, operations, provider_costs, store
 from lab_arena.collection_judge import QUALIFICATION_JUDGES, JudgeUnavailable, model_family
-from lab_arena.collection_intake import GENERATOR_ROUTES, VERIFIED_PRICE_SCHEMA, VERIFIED_TASK_PRICE_SCHEMA
+from lab_arena.collection_intake import (
+    GENERATOR_ROUTES,
+    HOSTED_STUDENT_ROUTES,
+    STANDING_ROUTES,
+    VERIFIED_PRICE_SCHEMA,
+    VERIFIED_TASK_PRICE_SCHEMA,
+)
 from lab_arena.lead_orders.broker import deepline_cost_microusd
 
 store.FUNCTION_SIGNATURES.update(
@@ -71,12 +77,17 @@ def approved_reference_route(model, tag, batch, mode):
 def batch_versions(routes):
     if set(routes) == set(VERSIONS):
         return VERSIONS
-    if set(routes) == set(GENERATOR_ROUTES) | QUALIFICATION_JUDGES.keys():
+    base = set(GENERATOR_ROUTES) | QUALIFICATION_JUDGES.keys()
+    extra = set(routes) - base
+    if base <= set(routes) and extra <= set(HOSTED_STUDENT_ROUTES):
         if any(routes[m] != j.route for m, j in QUALIFICATION_JUDGES.items()):
             raise ValueError("unverified qualification judge route")
+        if any(routes[m] != HOSTED_STUDENT_ROUTES[m].tag for m in extra):
+            raise ValueError("unverified hosted student route")
         return {
             **{m: v.revision for m, v in GENERATOR_ROUTES.items()},
             **{m: j.revision for m, j in QUALIFICATION_JUDGES.items()},
+            **{m: HOSTED_STUDENT_ROUTES[m].revision for m in extra},
         }
     raise ValueError("incomplete collection route set")
 
@@ -112,7 +123,9 @@ def model_only_rejection(request, response, *, batch=None, mode=None):
     ):
         return None
     model = request.get("model")
-    route = GENERATOR_ROUTES.get(model) if isinstance(model, str) else None
+    is_pool = mode == "live" and isinstance(batch, str) and re.fullmatch(r"pool-[0-9a-f]{64}", batch) is not None
+    route_table = STANDING_ROUTES if is_pool else GENERATOR_ROUTES
+    route = route_table.get(model) if isinstance(model, str) else None
     if route is None:
         return None
     policy = request.get("provider")
@@ -238,11 +251,13 @@ class CollectionBroker:
         self.record_generation = None
 
     def _approved_generator_route(self, model, route):
-        if model not in GENERATOR_ROUTES:
-            return False
         batch, mode = self.job.get("batch_id"), self.job.get("mode")
         if mode == "live" and re.fullmatch(r"pool-[0-9a-f]{64}", str(batch)):
-            return route == GENERATOR_ROUTES[model].tag or (model, route) == (REFERENCE_MODEL, REFERENCE_ROUTE)
+            if model not in STANDING_ROUTES:
+                return False
+            return route == STANDING_ROUTES[model].tag or (model, route) == (REFERENCE_MODEL, REFERENCE_ROUTE)
+        if model not in GENERATOR_ROUTES:
+            return False
         if mode == "live" and re.fullmatch(r"dv-[0-9a-f]{64}", str(batch)):
             approved = (self.database.rpc("collection_offer_schedule_v1", {"p_offer": batch}) or {}).get("pilot_evidence", {})
             return (

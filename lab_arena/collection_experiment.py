@@ -17,8 +17,9 @@ from lab_arena.collection_claims import CLAIM_RUBRIC
 from lab_arena.collection_intake import (
     GENERATOR_ROUTES,
     IntakeError,
-    SYNTHETIC_SCENARIO,
     MAX_MICROUSD,
+    STANDING_ROUTES,
+    SYNTHETIC_SCENARIO,
 )
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH, job_reward_rate, pool_target_microusd
 from lab_arena.collection_workflow import store_artifact
@@ -217,7 +218,7 @@ def load_experiment(raw, prompt):
             not NAME.fullmatch(arm["id"])
             or arm["id"] in arm_names
             or arm["role"] not in ({"expert", "continuation", "student"} if v3 else {"expert", "continuation"})
-            or model not in GENERATOR_ROUTES
+            or model not in (STANDING_ROUTES if (pool and v3) else GENERATOR_ROUTES)
             or not _integer(arm["repeats"], 1, slot_limit)
             or not _integer(arm["max_steps"], 1, 90)
             or not _integer(arm["max_tokens"], 1, 16384 if pool else 8192)
@@ -282,11 +283,12 @@ def load_experiment(raw, prompt):
             validate_program(raw)
         require_release_partition(raw)
         selected = raw.get("routes")
+        allowed_routes = STANDING_ROUTES if v3 else GENERATOR_ROUTES
         if (
             not isinstance(selected, dict)
             or set(selected) != set(caps)
             or not all(
-                route == GENERATOR_ROUTES[m].tag
+                route == allowed_routes[m].tag
                 or (m, route) == (REFERENCE_MODEL, REFERENCE_ROUTE)
                 for m, route in selected.items()
             )
@@ -352,7 +354,7 @@ def load_experiment(raw, prompt):
             "manifest": raw,
             "agent": agent_revision,
             "builder": builder_revision,
-            "models": {m: list(GENERATOR_ROUTES[m]) for m in caps},
+            "models": {m: list(STANDING_ROUTES[m]) for m in caps},
             "readers": {m: list(r) for m, r in judge.QUALIFICATION_JUDGES.items()},
             "claim_reader_protocol": CLAIM_RUBRIC,
             "prompt": judge.digest(prompt),

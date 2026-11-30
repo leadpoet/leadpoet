@@ -1,0 +1,118 @@
+"""Refresh the private trainer download from one export snapshot and the admitted node bundles."""
+import argparse
+from contextlib import redirect_stdout
+import fcntl
+from hashlib import sha256, file_digest
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+import tarfile
+
+from scripts import freeze_sales_sandbox as training
+from scripts.collection_review import read_file
+from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
+
+
+def admitted(directory, index):
+    found = []
+    for item in sorted(directory.glob("qwen-4b-local-*")):
+        name = item.name.removeprefix("qwen-4b-local-")
+        if not re.fullmatch("[0-9a-f]{64}", name) or item.is_symlink():
+            raise ValueError("invalid admitted node directory")
+        if sha256(read_file(item / index)).hexdigest() != name:
+            raise ValueError("admitted student index differs from its address")
+        found.append(item)
+    return found
+
+
+def refresh(root, output):
+    output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (output.parent / ".training-refresh.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        exports = root / "watch" / "exports"
+        snapshot = json.loads(read_file(exports / "current.json"))["snapshot"]
+        paid = root / "pilot" / "paid"
+        nodes = admitted(paid / "node-bundles", "nodes.json")
+        restated = admitted(paid / "restatement-bundles", "restatements.json")
+        agent, = (root / "sources").glob("sales-agent-*.git")
+        poet, = (root / "sources").glob("poet-workflows-*.git")
+        identity = dict(snapshot=snapshot, nodes=[n.name for n in nodes], restatements=[n.name for n in restated],
+                        compiler=sha256(Path(training.__file__).read_bytes()).hexdigest(),
+                        release=subprocess.check_output(
+                            ["git", "rev-parse", "HEAD"], cwd=Path(training.__file__).parent, text=True
+                        ).strip(),
+                        model=training.STUDENT, comparisons=[["P9", "P10"], ["P7", "P8"]])
+        if output.is_file():
+            try:
+                with tarfile.open(output, "r|gz") as prior:
+                    header = prior.next()
+                    if header and header.name == "delivery.json" and header.size <= 4 << 20:
+                        if json.load(prior.extractfile(header)).get("inputs") == identity:
+                            return False
+            except (tarfile.ReadError, EOFError, json.JSONDecodeError):
+                pass  # A damaged download can be rebuilt from the immutable originals.
+        with TemporaryDirectory(dir=output.parent) as td:
+            temp = Path(td)
+            base = ["freeze", "--snapshot", snapshot, "--export-root", str(exports),
+                    "--champion-repo", str(agent), "--poet-repo", str(poet), "--student-model", training.STUDENT]
+            for flag, paths in (("--node-bundle", nodes), ("--restatement-bundle", restated)):
+                for path in paths:
+                    base.extend([flag, str(path)])
+            files = {}
+            metadata = {}
+            for i, (family, second) in enumerate(identity["comparisons"]):
+                bundle = temp / ("freeze-" + family)
+                with open(os.devnull, "w") as sink, redirect_stdout(sink):
+                    training.main([*base, "--output", str(bundle), "--variant-family", family, "--second-family", second])
+                m = json.loads(read_file(bundle / "manifest.json"))
+                if m["snapshot"] != snapshot or (i and m["source_sha256"] != source_hash):
+                    raise ValueError("comparison inputs differ")
+                source_hash = m["source_sha256"]
+                label = family + "-" + second
+                metadata[label] = {"counts": m["arm_counts"], "controls": m["controls"]}
+                files[label + "/manifest.json"] = bundle / "manifest.json"
+                if not i:
+                    files["sources.zip"] = bundle / "sources.zip"
+                    files["case-map.jsonl"] = bundle / "case-map.jsonl"
+                arms = ("A12", "A13") if i else training.ALL_ARM_ORDER
+                for arm in arms:
+                    for ctrl in ((False, True) if arm in ("A12", "A13") else (False,)):
+                        fname = arm + ("-control" if ctrl else "") + ".jsonl"
+                        path = temp / (label + "-" + fname)
+                        training.materialize(bundle, arm, path, control=ctrl)
+                        files[label + "/" + fname] = path
+            sums = {}
+            for name, path in files.items():
+                with path.open("rb") as f:
+                    sums[name] = file_digest(f, "sha256").hexdigest()
+            delivery = dict(inputs=identity, source_sha256=source_hash, comparisons=metadata, files=sums)
+            header = temp / "delivery.json"
+            header.write_bytes(training.encoded(delivery))
+            staged = temp / "ready.tar.gz"
+            with tarfile.open(staged, "w:gz", compresslevel=1) as archive:
+                archive.add(header, arcname="delivery.json")
+                for name, path in files.items():
+                    archive.add(path, arcname=name, recursive=False)
+            # Keep the previous download available until the new one is complete.
+            os.replace(staged, output)
+            return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--collection-root", type=Path, required=True)
+    parser.add_argument("--environment-file", type=Path, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    env = _read_scoped_environment(args.environment_file)
+    key = "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
+    os.environ[key] = env[key]
+    dest = args.collection_root / "poet-training" / "current" / "qwen-training.tar.gz"
+    print(json.dumps({"refreshed": refresh(args.collection_root, dest), "file": str(dest)}))
+
+
+if __name__ == "__main__":
+    main()

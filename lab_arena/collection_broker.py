@@ -321,6 +321,31 @@ class CollectionBroker:
         scoped.record_credit(self.database)
         return result
 
+    def _record_usage(self, request_id, body):
+        """Record the reply's reported completion and reasoning tokens for the capture summary.
+
+        A reply without usage records nothing, so its reasoning stays unknown. The record is
+        bookkeeping only: if it fails, including before script 801 is applied, the paid call
+        and its receipt stand and that call's reasoning stays unknown.
+        """
+        usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+        details = usage.get("completion_tokens_details")
+        reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+        completion = usage.get("completion_tokens")
+        reasoning = reasoning if type(reasoning) is int and 0 <= reasoning < 2**31 else None
+        completion = completion if type(completion) is int and 0 <= completion < 2**31 else None
+        if reasoning is None and completion is None:
+            return
+        try:
+            self._rpc(
+                "collection_record_call_usage_v1",
+                request_id,
+                p_completion_tokens=completion,
+                p_reasoning_tokens=reasoning,
+            )
+        except Exception:  # noqa: BLE001 - see docstring: never fail a settled call over bookkeeping.
+            pass
+
     def _reserve_for_call(self, request_id, provider, amount, body_hash, timeout):
         # A route hold precedes the INSERT. Only this explicit refusal proves
         # that neither a reservation nor a provider request exists.
@@ -455,6 +480,8 @@ class CollectionBroker:
             p_status=response.status,
             p_provider_id=upstream_id,
         )
+        if provider == "openrouter" and 200 <= response.status < 300:
+            self._record_usage(request_id, body)
         # A vendor usage/generation cost, including a nonzero one, always wins.
         # Only attest an authenticated pre-generation HTTP
         # refusal with a proved zero auxiliary-service ceiling. A failed lookup

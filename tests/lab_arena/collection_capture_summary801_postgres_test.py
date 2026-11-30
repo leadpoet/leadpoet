@@ -39,7 +39,7 @@ def _job(cur, batch, day, model, status, scenario, calls):
          "1" * 40, status, "sha256:" + "0" * 64, started, started + timedelta(hours=1),
          None if status == "running" else started + timedelta(minutes=30),
          1 if status == "accepted" else None, "sha256:" + "1" * 64 if status == "accepted" else None))
-    for index, (provider, http_status, cost) in enumerate(calls):
+    for index, (provider, http_status, cost, *usage) in enumerate(calls):
         request = f"req-{index}"
         cur.execute(
             "INSERT INTO public.collection_calls (job_id,request_id,provider,key_id,request_hash,reserved_microusd,created_at) "
@@ -50,6 +50,11 @@ def _job(cur, batch, day, model, status, scenario, calls):
             cur.execute(
                 "INSERT INTO public.collection_call_receipts (job_id,request_id,response_hash,cost_microusd,http_status) "
                 "VALUES (%s,%s,%s,%s,%s)", (job, request, "b" * 64, cost, http_status))
+        if usage:
+            cur.execute(
+                "INSERT INTO public.collection_call_usage (job_id,request_id,completion_tokens,reasoning_tokens) "
+                "VALUES (%s,%s,%s,%s)", (job, request, 100, usage[0]))
+    return job
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +66,7 @@ def seeded(database):
         cur.execute("SET session_replication_role = replica")
         # Pool: two jobs on one model, every call costed; a judge call never counts.
         _job(cur, POOL, DAY, "m/one", "accepted", "scenario-1",
-             [("openrouter", 200, 100), ("openrouter", 200, 50), ("deepline", 200, 7), ("judge", 200, 999)])
+             [("openrouter", 200, 100, 40), ("openrouter", 200, 50, 0), ("deepline", 200, 7), ("judge", 200, 999)])
         _job(cur, POOL, DAY, "m/one", "rejected", "scenario-2", [("openrouter", 502, 0)])
         # Experiment: one call is still unbilled, so its spend is unknown, not a partial sum.
         _job(cur, XP, DAY, "m/two", "running", "scenario-1", [("openrouter", 200, 30), ("openrouter", None, None)])
@@ -89,9 +94,12 @@ def test_pool_counts_completed_calls_and_full_spend(database, seeded):
     assert pool["run_day"] == DAY.isoformat() and pool["lane"] == "pool" and pool["mode"] == "live"
     assert (pool["jobs"], pool["finished_jobs"], pool["accepted_jobs"]) == (2, 2, 1)
     assert (pool["model_calls"], pool["completed_model_calls"], pool["cost_microusd"]) == (3, 2, 150)
+    # One of the two completed calls reported reasoning tokens; the failed call is not counted.
+    assert (pool["reasoning_calls"], pool["reasoning_tokens"]) == (1, 40)
     assert (pool["tool_calls"], pool["completed_tool_calls"], pool["tool_cost_microusd"]) == (1, 1, 7)
     assert pool["scenario_keys"] == sorted([_key("scenario-1"), _key("scenario-2")])
-    assert pool["models"] == [{"model": "m/one", "jobs": 2, "completed_model_calls": 2, "cost_microusd": 150}]
+    assert pool["models"] == [
+        {"model": "m/one", "jobs": 2, "completed_model_calls": 2, "cost_microusd": 150, "reasoning_tokens": 40}]
 
 
 def test_unbilled_call_leaves_spend_unknown(database, seeded):
@@ -99,10 +107,12 @@ def test_unbilled_call_leaves_spend_unknown(database, seeded):
     assert xp["lane"] == "experiment"
     assert (xp["jobs"], xp["finished_jobs"], xp["accepted_jobs"]) == (2, 1, 0)
     assert (xp["model_calls"], xp["completed_model_calls"], xp["cost_microusd"]) == (2, 1, None)
+    # The completed call has no recorded usage, so reasoning is unknown, not zero.
+    assert (xp["reasoning_calls"], xp["reasoning_tokens"]) == (None, None)
     assert (xp["tool_calls"], xp["tool_cost_microusd"]) == (0, 0)
     assert xp["models"] == [
-        {"model": "m/two", "jobs": 1, "completed_model_calls": 1, "cost_microusd": None},
-        {"model": "m/three", "jobs": 1, "completed_model_calls": 0, "cost_microusd": 0},
+        {"model": "m/two", "jobs": 1, "completed_model_calls": 1, "cost_microusd": None, "reasoning_tokens": None},
+        {"model": "m/three", "jobs": 1, "completed_model_calls": 0, "cost_microusd": 0, "reasoning_tokens": 0},
     ]
 
 
@@ -125,6 +135,34 @@ def test_reader_holds_only_aggregate_functions(database, seeded):
             cur.execute("SELECT has_function_privilege(%s, 'public.collection_capture_summary_v1(date)', 'EXECUTE')",
                         (role,))
             assert cur.fetchone()[0] is False
+
+
+def test_usage_is_recorded_once_by_the_lease_holder_for_a_completed_call(database, seeded):
+    psycopg2, dsn = database
+    connection = psycopg2.connect(**dsn)
+    connection.autocommit = True
+    lease = "sha256:" + "0" * 64
+    with connection.cursor() as cur:
+        cur.execute("SET session_replication_role = replica")
+        job = _job(cur, "pool-" + "c" * 64, DAY, "m/one", "running", "scenario-4",
+                   [("openrouter", 200, 5), ("openrouter", 429, 0)])
+        cur.execute("SET session_replication_role = origin")
+        cur.execute("SET ROLE lab_arena_service")
+        record = "SELECT public.collection_record_call_usage_v1(%s,%s,%s,%s,%s)"
+        cur.execute(record, (job, lease, "req-0", 120, 64))
+        assert cur.fetchone()[0] == {"status": "recorded"}
+        cur.execute(record, (job, lease, "req-0", 120, 64))  # a retry of the same record
+        assert cur.fetchone()[0] == {"status": "recorded"}
+        for args, error in (((job, lease, "req-0", 120, 65), "collection_usage_conflict"),
+                            ((job, "sha256:" + "9" * 64, "req-0", 120, 64), "invalid_collection_lease"),
+                            ((job, lease, "req-1", 120, 64), "collection_usage_without_completed_call")):
+            with pytest.raises(psycopg2.Error, match=error):
+                cur.execute(record, args)
+        cur.execute("RESET ROLE")
+        with pytest.raises(psycopg2.Error):
+            cur.execute("UPDATE public.collection_call_usage SET reasoning_tokens = 0 WHERE job_id = %s", (job,))
+    connection.close()
+    assert _summary(database, DAY)["pool-" + "c" * 64]["reasoning_tokens"] == 64
 
 
 def test_reapplying_is_idempotent(database, seeded):

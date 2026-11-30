@@ -13,6 +13,14 @@
 -- model and tool calls. Spend is the provider-reported receipt cost; a column
 -- is NULL while any of its admitted calls lacks a costed receipt, so a partial
 -- sum is never presented as the total.
+--
+-- Reasoning: the broker records each completed OpenRouter call's reported
+-- completion and reasoning tokens in collection_call_usage, an append-only
+-- sidecar of the receipt, through collection_record_call_usage_v1. A call
+-- "with reasoning" reported more than zero reasoning tokens. Reasoning counts
+-- are NULL while any completed model call has no recorded reasoning usage, so
+-- days before this script, and calls whose provider omitted usage, stay
+-- unknown rather than zero.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -35,12 +43,51 @@ CREATE TEMP TABLE capture_reader801_schema ON COMMIT DROP AS
   FROM pg_catalog.pg_namespace WHERE nspname='public';
 GRANT CREATE ON SCHEMA public TO lab_arena_owner;
 
+CREATE TABLE IF NOT EXISTS public.collection_call_usage (
+ job_id uuid NOT NULL,
+ request_id text NOT NULL,
+ completion_tokens integer CHECK(completion_tokens >= 0),
+ reasoning_tokens integer CHECK(reasoning_tokens >= 0),
+ recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ CHECK(completion_tokens IS NOT NULL OR reasoning_tokens IS NOT NULL),
+ PRIMARY KEY(job_id,request_id),
+ FOREIGN KEY(job_id,request_id) REFERENCES public.collection_call_receipts
+);
+ALTER TABLE public.collection_call_usage OWNER TO lab_arena_owner;
+ALTER TABLE public.collection_call_usage ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.collection_call_usage FROM PUBLIC,anon,authenticated,service_role,lab_arena_service;
+CREATE OR REPLACE TRIGGER collection_call_usage_immutable BEFORE UPDATE OR DELETE ON public.collection_call_usage
+ FOR EACH ROW EXECUTE FUNCTION public.lab_arena_append_only_v1();
+
+-- Only the job's lease holder records usage, once, for its own completed OpenRouter call.
+CREATE OR REPLACE FUNCTION public.collection_record_call_usage_v1(
+  p_job uuid, p_lease text, p_request text, p_completion_tokens integer, p_reasoning_tokens integer)
+ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $usage801$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.collection_jobs WHERE job_id=p_job AND lease_token_hash=p_lease)
+ THEN RAISE EXCEPTION 'invalid_collection_lease'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.collection_calls c JOIN public.collection_call_receipts r USING(job_id,request_id)
+   WHERE c.job_id=p_job AND c.request_id=p_request AND c.provider='openrouter' AND r.http_status BETWEEN 200 AND 299)
+ THEN RAISE EXCEPTION 'collection_usage_without_completed_call'; END IF;
+ INSERT INTO public.collection_call_usage(job_id,request_id,completion_tokens,reasoning_tokens)
+ VALUES(p_job,p_request,p_completion_tokens,p_reasoning_tokens) ON CONFLICT DO NOTHING;
+ IF NOT EXISTS(SELECT 1 FROM public.collection_call_usage WHERE job_id=p_job AND request_id=p_request
+   AND completion_tokens IS NOT DISTINCT FROM p_completion_tokens AND reasoning_tokens IS NOT DISTINCT FROM p_reasoning_tokens)
+ THEN RAISE EXCEPTION 'collection_usage_conflict'; END IF;
+ RETURN jsonb_build_object('status','recorded');
+END $usage801$;
+ALTER FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,integer) OWNER TO lab_arena_owner;
+REVOKE ALL ON FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,integer)
+ FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,integer) TO lab_arena_service;
+
 CREATE OR REPLACE FUNCTION public.collection_capture_summary_v1(p_since DATE)
 RETURNS TABLE (
   run_day DATE, batch_id TEXT, lane TEXT, mode TEXT,
   jobs INTEGER, finished_jobs INTEGER, accepted_jobs INTEGER,
   scenario_keys TEXT[],
   model_calls INTEGER, completed_model_calls INTEGER, cost_microusd BIGINT,
+  reasoning_calls INTEGER, reasoning_tokens BIGINT,
   tool_calls INTEGER, completed_tool_calls INTEGER, tool_cost_microusd BIGINT,
   models JSONB, first_job_at TIMESTAMPTZ, last_activity_at TIMESTAMPTZ)
 LANGUAGE sql STABLE SECURITY DEFINER
@@ -54,10 +101,11 @@ AS $summary801$
   ), calls AS (
     SELECT c.job_id, c.provider, c.created_at,
            r.http_status BETWEEN 200 AND 299 AS completed,
-           r.cost_microusd
+           r.cost_microusd, u.reasoning_tokens
     FROM window_jobs w
     JOIN public.collection_calls c ON c.job_id = w.job_id
     LEFT JOIN public.collection_call_receipts r ON r.job_id = c.job_id AND r.request_id = c.request_id
+    LEFT JOIN public.collection_call_usage u ON u.job_id = c.job_id AND u.request_id = c.request_id
     WHERE c.provider IN ('openrouter','deepline')
   ), per_job AS (
     SELECT w.*,
@@ -65,6 +113,11 @@ AS $summary801$
       count(c.*) FILTER (WHERE c.provider='openrouter' AND c.completed)::INTEGER AS completed_model_calls,
       count(c.*) FILTER (WHERE c.provider='openrouter' AND c.cost_microusd IS NULL)::INTEGER AS uncosted_model_calls,
       sum(c.cost_microusd) FILTER (WHERE c.provider='openrouter')::NUMERIC AS cost_microusd,
+      count(c.*) FILTER (WHERE c.provider='openrouter' AND c.completed AND c.reasoning_tokens IS NULL)::INTEGER
+        AS unknown_reasoning_calls,
+      count(c.*) FILTER (WHERE c.provider='openrouter' AND c.completed AND c.reasoning_tokens > 0)::INTEGER
+        AS reasoning_calls,
+      sum(c.reasoning_tokens) FILTER (WHERE c.provider='openrouter' AND c.completed)::NUMERIC AS reasoning_tokens,
       count(c.*) FILTER (WHERE c.provider='deepline')::INTEGER AS tool_calls,
       count(c.*) FILTER (WHERE c.provider='deepline' AND c.completed)::INTEGER AS completed_tool_calls,
       count(c.*) FILTER (WHERE c.provider='deepline' AND c.cost_microusd IS NULL)::INTEGER AS uncosted_tool_calls,
@@ -75,7 +128,8 @@ AS $summary801$
   ), per_model AS (
     SELECT collection_day, batch_id, model,
            count(*)::INTEGER AS jobs, sum(completed_model_calls)::INTEGER AS completed_model_calls,
-           CASE WHEN sum(uncosted_model_calls) = 0 THEN COALESCE(sum(cost_microusd), 0) END AS cost_microusd
+           CASE WHEN sum(uncosted_model_calls) = 0 THEN COALESCE(sum(cost_microusd), 0) END AS cost_microusd,
+           CASE WHEN sum(unknown_reasoning_calls) = 0 THEN COALESCE(sum(reasoning_tokens), 0) END AS reasoning_tokens
     FROM per_job GROUP BY collection_day, batch_id, model
   )
   SELECT j.collection_day, j.batch_id,
@@ -89,12 +143,16 @@ AS $summary801$
     sum(j.model_calls)::INTEGER, sum(j.completed_model_calls)::INTEGER,
     CASE WHEN sum(j.uncosted_model_calls) = 0 AND COALESCE(sum(j.cost_microusd), 0) <= 9223372036854775807
          THEN COALESCE(sum(j.cost_microusd), 0)::BIGINT END,
+    CASE WHEN sum(j.unknown_reasoning_calls) = 0 THEN sum(j.reasoning_calls)::INTEGER END,
+    CASE WHEN sum(j.unknown_reasoning_calls) = 0 AND COALESCE(sum(j.reasoning_tokens), 0) <= 9223372036854775807
+         THEN COALESCE(sum(j.reasoning_tokens), 0)::BIGINT END,
     sum(j.tool_calls)::INTEGER, sum(j.completed_tool_calls)::INTEGER,
     CASE WHEN sum(j.uncosted_tool_calls) = 0 AND COALESCE(sum(j.tool_cost_microusd), 0) <= 9223372036854775807
          THEN COALESCE(sum(j.tool_cost_microusd), 0)::BIGINT END,
     (SELECT jsonb_agg(jsonb_build_object('model', m.model, 'jobs', m.jobs,
               'completed_model_calls', m.completed_model_calls,
-              'cost_microusd', CASE WHEN m.cost_microusd <= 9223372036854775807 THEN m.cost_microusd::BIGINT END)
+              'cost_microusd', CASE WHEN m.cost_microusd <= 9223372036854775807 THEN m.cost_microusd::BIGINT END,
+              'reasoning_tokens', CASE WHEN m.reasoning_tokens <= 9223372036854775807 THEN m.reasoning_tokens::BIGINT END)
             ORDER BY m.completed_model_calls DESC, m.model)
      FROM per_model m WHERE m.collection_day = j.collection_day AND m.batch_id = j.batch_id),
     min(j.created_at),

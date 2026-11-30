@@ -29,7 +29,7 @@ def install(p, n):
 
 @pytest.fixture
 def ordered(funded):
-    for n in (777, 778, 783, 786, 788, 789):
+    for n in (777, 778, 783, 786, 788, 789, 803):
         install(funded, n)
     return funded
 

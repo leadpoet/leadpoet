@@ -15,6 +15,14 @@ from lab_arena.collection_governor import retry_after_seconds
 _client = None
 
 
+class ChainHandshakeThrottled(chain.ArenaChainError):
+    """The provider throttled opening the chain socket before the worker could claim."""
+
+
+def awaiting_handshake(directory):
+    return _client is None and chain_cooling(directory)
+
+
 def chain_cooling(directory):
     path = directory / ".chain-admission" / "retry-at.json"
     try:
@@ -75,13 +83,14 @@ def lane_chain(config, directory):
     if _client is None:
         with lock_pool_directory(folder):
             if chain_cooling(directory):
-                raise chain.ArenaChainError("sandbox chain connection is cooling down")
+                raise ChainHandshakeThrottled("sandbox chain connection is cooling down")
             try:
                 _client = chain.ArenaChain(config, chain.connect_substrate(config))
             except chain.ArenaChainError as exc:
                 seconds = _retry_after(exc)
                 if seconds is not None:
                     _hold(folder, seconds)
+                    raise ChainHandshakeThrottled("chain connection rate limited") from exc
                 raise
     try:
         yield _client

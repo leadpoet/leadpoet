@@ -879,6 +879,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
     from scripts.collection_review import read_file
     from lab_arena.collection_prices import CatalogError
     from lab_arena.collection_governor import HeldRoute
+    from lab_arena.collection_chain_access import ChainHandshakeThrottled
 
     def unavailable(name, exc):
         reason = exc.code if isinstance(exc, CatalogError) else type(exc).__name__
@@ -1035,6 +1036,8 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
                     print(json.dumps({"lane": lane, "status": "claim_rolled_back", **detail}),
                           file=sys.stderr, flush=True)
                     return 0
+            if lane is not None and not attempted and isinstance(exc, ChainHandshakeThrottled):
+                return 0
             if attempted or (lane is not None and isinstance(exc, chain.ArenaChainError)):
                 raise
             if not failures and _defer_unavailable_preclaim(exc, lane):
@@ -1190,6 +1193,10 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
     """One authenticated experiment in this process; no shared harness module globals."""
     from lab_arena.collection_intake import register_signatures
 
+    from lab_arena.collection_chain_access import awaiting_handshake
+
+    if awaiting_handshake(args.offer_directory):
+        return 0
     register_signatures()
     db, _ = evidence_stores()
     settled = []

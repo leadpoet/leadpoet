@@ -97,6 +97,9 @@ MIN_CALLER_TOKEN = 32
 
 OPENROUTER_CURRENT_KEY_URL = "https://openrouter.ai/api/v1/key"
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/keys/{key_hash}"
+_DIRECT_LICENSE_STUDENT_ROUTES = frozenset(
+    {("thinkingmachines/inkling-2-mini", "primeintellect/fp4")}
+)
 
 
 class VaultError(Exception):
@@ -494,6 +497,14 @@ class Vault:
                         or any(not isinstance(m,dict) or not isinstance(m.get("content"),str)
                                or m.get("role") not in ("system","user","assistant","tool") for m in parsed["messages"])):
                     raise ValueError
+            only = policy["only"] if isinstance(policy, dict) and "only" in policy else None
+            direct_student = (
+                not responses
+                and isinstance(only, list)
+                and len(only) == 1
+                and isinstance(only[0], str)
+                and (parsed.get("model"), only[0]) in _DIRECT_LICENSE_STUDENT_ROUTES
+            )
             if (
                 set(parsed) - allowed
                 or not isinstance(policy, dict)
@@ -509,7 +520,11 @@ class Vault:
                 }
                 or policy.get("zdr") is not True
                 or policy.get("allow_fallbacks") is not False
-                or policy.get("enforce_distillable_text") is not True
+                or (
+                    policy.get("enforce_distillable_text") is not True
+                    if not direct_student
+                    else policy.get("enforce_distillable_text", True) is not True
+                )
                 or policy.get("data_collection") != "deny"
                 or not isinstance(policy["only"], list)
                 or len(policy["only"]) != 1

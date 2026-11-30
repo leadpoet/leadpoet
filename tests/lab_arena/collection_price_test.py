@@ -95,18 +95,31 @@ def test_safety_retention_or_unknown_tier_cannot_admit_a_funding_job(safety):
     assert error.value.code == "strict_retention_unavailable"
 
 
-@pytest.mark.parametrize("quantization,parameters,permission,expected", [
-    ("fp4", ["tools", "reasoning"], "approved", True),
-    ("bf16", ["tools", "reasoning"], "approved", False),
-    ("fp4", ["reasoning"], "approved", False),
-    ("fp4", ["tools", "reasoning"], "unlisted", False),
-    ("fp4", ["tools", "reasoning"], "other_revision", False),
+@pytest.mark.parametrize("quantization,parameters,permission,direct_license,expected", [
+    ("fp4", ["tools", "reasoning"], "approved", True, True),
+    # Apache-2.0 direct-licensed Inkling succeeds even when OpenRouter's /models?distillable=true omits it,
+    # provided /api/v1/models still carries the pinned canonical_slug:
+    ("fp4", ["tools", "reasoning"], "unlisted_distillable", True, True),
+    ("bf16", ["tools", "reasoning"], "approved", True, False),
+    ("fp4", ["reasoning"], "approved", True, False),
+    ("fp4", ["tools", "reasoning"], "unlisted_all", True, False),
+    ("fp4", ["tools", "reasoning"], "other_revision", True, False),
+    # Any hosted student NOT in DIRECT_LICENSE_HOSTED_STUDENTS still requires /models?distillable=true:
+    ("fp4", ["tools", "reasoning"], "unlisted_distillable", False, False),
 ])
-def test_hosted_inkling_endpoint_matches_training_format_and_supports_tools(quantization, parameters, permission, expected):
+def test_hosted_inkling_endpoint_matches_training_format_and_supports_tools(
+    monkeypatch, quantization, parameters, permission, direct_license, expected
+):
+    from lab_arena import collection_prices as prices_mod
     from lab_arena.collection_intake import GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
 
     model, pin = next(iter(HOSTED_STUDENT_ROUTES.items()))
+    monkeypatch.setattr(
+        prices_mod,
+        "DIRECT_LICENSE_HOSTED_STUDENTS",
+        {model: "apache-2.0"} if direct_license else {},
+    )
     routes = {m: r.tag for m, r in GENERATOR_ROUTES.items()}
     routes.update({m: r.route for m, r in QUALIFICATION_JUDGES.items()})
     routes[model] = pin.tag
@@ -117,10 +130,11 @@ def test_hosted_inkling_endpoint_matches_training_format_and_supports_tools(quan
 
     def catalog(req, timeout):
         data = [row] if req.full_url.endswith("/zdr") else {"id": model, "endpoints": [row]}
+        slug_entry = [{"id": model, "canonical_slug": pin.revision if permission in ("approved", "unlisted_distillable") else "other-revision"}]
         if req.full_url.endswith("/models?distillable=true"):
-            data = [] if permission == "unlisted" else [
-                {"id": model, "canonical_slug": pin.revision if permission == "approved" else "other-revision"}
-            ]
+            data = [] if permission in ("unlisted_distillable", "unlisted_all") else slug_entry
+        elif req.full_url.endswith("/api/v1/models"):
+            data = [] if permission == "unlisted_all" else slug_entry
         return io.BytesIO(json.dumps({"data": data}).encode())
 
     from lab_arena.collection_prices import claim_at_current_price

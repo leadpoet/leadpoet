@@ -48,6 +48,31 @@ def signed_student_inputs(directory, index, key, model):
     return found
 
 
+def hosted_student_released(offers_dir, exports_dir, snapshot, student_model):
+    """True when the frozen export snapshot contains released hosted C3 runs for student_model."""
+    if not offers_dir.is_dir():
+        return False
+    if not (exports_dir / "snapshots" / (snapshot + ".json")).is_file():
+        return False
+    roster = training.read_export_index(exports_dir, snapshot).get("offers", {})
+    canonical = student_model.lower()
+    for batch, cases in sorted(roster.items()):
+        if not any(group.get("released") for group in cases.values()):
+            continue
+        offer_path = offers_dir / (batch + ".json")
+        if not offer_path.is_file():
+            continue
+        raw = json.loads(read_file(offer_path))
+        if raw.get("program", {}).get("collection") != "C3":
+            continue
+        if any(
+            isinstance(arm, dict) and str(arm.get("model", "")).lower() == canonical
+            for arm in raw.get("arms", ())
+        ):
+            return True
+    return False
+
+
 def current_download(path, identity):
     if not path.is_file():
         return False
@@ -84,15 +109,20 @@ def refresh(root, output, *, student_model=training.STUDENT):
         paid = root / "pilot" / "paid"
         if student_model not in (training.STUDENT, training.INKLING_STUDENT):
             raise ValueError("unapproved student delivery model")
+        exports = root / "watch" / "exports"
         key = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
         found = signed_student_inputs(paid / "node-bundles", "nodes.json", key, student_model)
         if student_model == training.INKLING_STUDENT and not found:
-            return False
+            if not (exports / "current.json").is_file():
+                return False
+            snapshot = json.loads(read_file(exports / "current.json"))["snapshot"]
+            if not hosted_student_released(paid / "offers", exports, snapshot, student_model):
+                return False
+        else:
+            snapshot = json.loads(read_file(exports / "current.json"))["snapshot"]
         restatements = signed_student_inputs(paid / "restatement-bundles", "restatements.json", key, student_model)
         nodes, restated = list(found.values()), list(restatements.values())
         node_ids, restatement_ids = sorted(found), sorted(restatements)
-        exports = root / "watch" / "exports"
-        snapshot = json.loads(read_file(exports / "current.json"))["snapshot"]
         agent, = (root / "sources").glob("sales-agent-*.git")
         poet, = (root / "sources").glob("poet-workflows-*.git")
         identity = dict(snapshot=snapshot, nodes=node_ids, restatements=restatement_ids,

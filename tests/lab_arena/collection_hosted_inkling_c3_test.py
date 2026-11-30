@@ -134,6 +134,171 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
         programs.INKLING_STUDENT, "primeintellect/fp4"
     )
 
+    # Verify model_call omits enforce_distillable_text ONLY for direct-licensed hosted student
+    # in a live standing pool batch, while keeping strict ZDR/no-fallback/data_collection=deny,
+    # and still sets enforce_distillable_text=True for teachers:
+    captured = {}
+
+    def fake_call(request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None):
+        captured[model] = json.loads(content)
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    pricing = broker_mod.broker.price_table_from_models_response(
+        {
+            "data": [
+                {"id": programs.INKLING_STUDENT, "pricing": {"prompt": "0.00000006", "completion": "0.00000024"}},
+                {"id": programs.FAR, "pricing": {"prompt": "0.0000003", "completion": "0.0000012"}},
+            ]
+        },
+        (programs.INKLING_STUDENT, programs.FAR),
+        fetched_at="2026-11-30T00:00:00Z",
+    )
+    pricing["endpoint_providers"] = {programs.INKLING_STUDENT: "PrimeIntellect", programs.FAR: "DeepInfra"}
+
+    student_broker = broker_mod.CollectionBroker(
+        intake=None,
+        database=None,
+        transport=None,
+        job={"batch_id": "pool-" + "b" * 64, "mode": "live", "model": programs.INKLING_STUDENT},
+        pricing=pricing,
+        routes=standing_routes,
+    )
+    student_broker._call = fake_call
+    student_broker.model_call(
+        "req-ink",
+        {
+            "model": programs.INKLING_STUDENT,
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [],
+            "max_tokens": 64,
+        },
+    )
+    ink_policy = captured[programs.INKLING_STUDENT]["provider"]
+    assert "enforce_distillable_text" not in ink_policy
+    assert ink_policy["only"] == ["primeintellect/fp4"]
+    assert ink_policy["zdr"] is True
+    assert ink_policy["data_collection"] == "deny"
+    assert ink_policy["allow_fallbacks"] is False
+
+    teacher_broker = broker_mod.CollectionBroker(
+        intake=None,
+        database=None,
+        transport=None,
+        job={"batch_id": "pool-" + "b" * 64, "mode": "live", "model": programs.FAR},
+        pricing=pricing,
+        routes=standing_routes,
+    )
+    teacher_broker._call = fake_call
+    teacher_broker.model_call(
+        "req-far",
+        {
+            "model": programs.FAR,
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [],
+            "max_tokens": 64,
+        },
+    )
+    assert captured[programs.FAR]["provider"]["enforce_distillable_text"] is True
+
+    # Verify model_only_rejection accepts omitted enforce_distillable_text on live pool
+    # Inkling C3, rejects explicit False, and still requires True on teachers:
+    throttle_resp = broker_mod.broker.ProviderResponse(
+        429,
+        {},
+        json.dumps(
+            {
+                "id": "gen-demo",
+                "error": {
+                    "code": 429,
+                    "message": "Provider rate limit",
+                    "metadata": {"error_type": "rate_limit_exceeded"},
+                },
+            }
+        ).encode(),
+    )
+    assert (
+        broker_mod.model_only_rejection(
+            captured[programs.INKLING_STUDENT],
+            throttle_resp,
+            batch="pool-" + "b" * 64,
+            mode="live",
+        )
+        is not None
+    )
+    bad_ink = deepcopy(captured[programs.INKLING_STUDENT])
+    bad_ink["provider"]["enforce_distillable_text"] = False
+    assert (
+        broker_mod.model_only_rejection(
+            bad_ink,
+            throttle_resp,
+            batch="pool-" + "b" * 64,
+            mode="live",
+        )
+        is None
+    )
+    bad_teacher = deepcopy(captured[programs.FAR])
+    bad_teacher["provider"].pop("enforce_distillable_text", None)
+    assert (
+        broker_mod.model_only_rejection(
+            bad_teacher,
+            throttle_resp,
+            batch="pool-" + "b" * 64,
+            mode="live",
+        )
+        is None
+    )
+
+    # Verify standing vault authorizes Inkling C3 on primeintellect/fp4 without enforce_distillable_text,
+    # while rejecting teachers missing enforce_distillable_text:
+    import base64
+    from lead_order_vault import envelope
+    from lead_order_vault.vault import UpstreamResponse, VaultError
+    from tests.lead_order_vault.vault_test import HOTKEY, VAULT_KEY, _call, _vault
+
+    keys = {"openrouter_api_key": "test-openrouter", "openrouter_management_key": "test-management"}
+    consent = {
+        "body": {
+            "credentials_sha256": "sha256:" + sha256(envelope.canonical(keys)).hexdigest(),
+            "task_scope": "sales_sandbox",
+        },
+        "hotkey": HOTKEY,
+    }
+    sealed = envelope.seal_standing_keys(consent, {"encryption": {"public_key": VAULT_KEY}}, keys, paid=True)
+
+    upstream_calls = []
+
+    def upstream(method, host, path, headers, body, timeout, max_bytes):
+        upstream_calls.append(host)
+        if host == "gateway.subnet71.com":
+            claim = json.loads(body)
+            return UpstreamResponse(
+                200,
+                [],
+                json.dumps(dict(authorized=True, request_hash=claim["request_hash"], boot=claim["boot"])).encode(),
+            )
+        return UpstreamResponse(200, [], b'{"id":"gen-1","choices":[{"message":{"content":"ok"}}]}')
+
+    vault = _vault(upstream)
+    ink_wire = envelope.canonical(captured[programs.INKLING_STUDENT])
+    req = _call(
+        "https://openrouter.ai/api/v1/chat/completions",
+        sealed["envelope"],
+        body_b64=base64.b64encode(ink_wire).decode(),
+    )
+    res = vault.standing_call({"request": req, "standing": {"job": "job-1", "lease": "lease-1", "request": "req-1"}})
+    assert res["status"] == 200
+    assert upstream_calls == ["gateway.subnet71.com", "openrouter.ai"]
+
+    bad_teacher_wire = envelope.canonical(bad_teacher)
+    bad_req = _call(
+        "https://openrouter.ai/api/v1/chat/completions",
+        sealed["envelope"],
+        body_b64=base64.b64encode(bad_teacher_wire).decode(),
+    )
+    with pytest.raises(VaultError, match="standing_reservation_unavailable"):
+        vault.standing_call({"request": bad_req, "standing": {"job": "job-2", "lease": "lease-1", "request": "req-2"}})
+    assert upstream_calls == ["gateway.subnet71.com", "openrouter.ai"]
+
 
 @pytest.mark.parametrize("diagnostic", [False, True])
 def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monkeypatch, diagnostic):

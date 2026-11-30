@@ -67,6 +67,12 @@ HOSTED_STUDENT_ROUTES = {
         "thinkingmachines/inkling-2-mini-20261120", "primeintellect/fp4"
     ),
 }
+# Pinned hosted student routes whose upstream model license (Apache-2.0) directly
+# authorizes downstream training under OpenRouter's passthrough terms without
+# relying on OpenRouter's optional catalog distillable=true filter.
+DIRECT_LICENSE_HOSTED_STUDENTS = {
+    "thinkingmachines/inkling-2-mini": "apache-2.0",
+}
 STANDING_ROUTES = {**GENERATOR_ROUTES, **HOSTED_STUDENT_ROUTES}
 PROVIDERS = ("openrouter",)
 RESEARCH_PROVIDERS = ("openrouter", "deepline")

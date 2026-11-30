@@ -58,7 +58,7 @@ def is_approved_student(model, revision):
     return canonical in APPROVED_STUDENTS and revision == APPROVED_STUDENTS[canonical]
 
 
-def is_hosted_quantized_student(model, revision, route=None):
+def is_hosted_quantized_student(model, revision, route):
     if not isinstance(model, str) or not isinstance(revision, str):
         return False
     canonical = model.lower()
@@ -67,7 +67,7 @@ def is_hosted_quantized_student(model, revision, route=None):
     pinned = HOSTED_STUDENT_ROUTES[canonical]
     if revision != pinned.revision:
         return False
-    return route is None or route == pinned.tag
+    return route == pinned.tag
 
 
 def hosted_student_route(model=STUDENT):

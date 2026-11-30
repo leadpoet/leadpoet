@@ -135,7 +135,8 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
     )
 
 
-def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monkeypatch):
+@pytest.mark.parametrize("diagnostic", [False, True])
+def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monkeypatch, diagnostic):
     prompt = PROMPT
     doc = programs.program("C3", "P9", "base")
     raw = schedule._pack(
@@ -163,6 +164,8 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
     run_id = "00000000-0000-4000-8000-000000000001"
     traj = _hosted_inkling_row(run_id, 1, False, family="P9", variant="base", ordinal=0)
     traj["batch_id"] = spec.batch_id
+    if diagnostic:
+        traj["training_exclusion"] = "unverified_source"
     traj["experiment"]["program"] = doc
 
     batch_export_dir = exports / spec.batch_id
@@ -253,6 +256,9 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
         objects=None,
         max_cases=4,
     )
+    if diagnostic:
+        assert reviewed[0]["staged"] == []
+        return
     assert len(reviewed) == 1
     assert len(reviewed[0]["staged"]) == 1
     c4_batch = reviewed[0]["staged"][0]["batch"]

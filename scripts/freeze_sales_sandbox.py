@@ -248,21 +248,20 @@ def observation(row, short_words, *, node=False):
         raise ValueError(
             "unclassified high-effort record cannot become a training target"
         )
-    is_exact_student = is_approved_student(row["model"], row["model_revision"])
-    is_hosted_student = (
-        not node
-        and collection == "C3"
-        and experiment.get("role") == "student"
-        and is_hosted_quantized_student(
-            row["model"], row["model_revision"], row.get("provider_route")
-        )
-    )
-    if (
-        node or collection in ("C3", "C6") or experiment.get("role") == "student"
-    ) and not (is_exact_student or is_hosted_student):
-        raise ValueError(
-            "student training source differs from the approved untuned weights"
-        )
+    model = row["model"]
+    revision = row["model_revision"]
+    route = row.get("provider_route")
+    quantized_route = HOSTED_STUDENT_ROUTES.get(model.lower())
+    is_hosted_student = is_hosted_quantized_student(model, revision, route)
+    if quantized_route and (not node or route == quantized_route.tag):
+        # Only the authenticated node input supplies this student's bf16 weights.
+        if not (is_hosted_student and not node and collection == "C3"
+                and experiment.get("role") == "student"):
+            raise ValueError("student training source differs from the approved untuned weights or hosted C3 route")
+    elif (node or collection in ("C3", "C6") or experiment.get("role") == "student") and not (
+        is_approved_student(model, revision)
+    ):
+        raise ValueError("student training source differs from the approved untuned weights")
     passed = (
         row.get("verified_task_pass") if row.get("verified_complete") is True else None
     )
@@ -485,10 +484,14 @@ def make_arms(
                     arms["A3"].append({"chosen": good[i % len(good)].run, "rejected": b.run})
         candidates = teachers.get(members[0].matched_case, [])
         for i, b in enumerate(bad):
-            if candidates:
-                arms["A4"].append(
-                    {"chosen": candidates[i % len(candidates)].run, "rejected": b.run}
-                )
+            choices = candidates
+            if b.origin == "hosted_quantized_student":
+                choices = [
+                    teacher for teacher in candidates
+                    if b.has_targets and teacher.has_targets and teacher.action_digest != b.action_digest
+                ]
+            if choices:
+                arms["A4"].append({"chosen": choices[i % len(choices)].run, "rejected": b.run})
     arms["A10"] += arms["A1"]
     arms["A11"].extend(
         {"restatement": key}
@@ -569,8 +572,7 @@ def make_subnet_arms(
             ):
                 subnet["S2"].append({"pair": o.run})
         if (
-            o.role == "student"
-            and o.collection == "C3"
+            o.origin == "hosted_quantized_student"
             and not o.passed
             and o.has_targets
             and (target_student is None or o.model.lower() == target_student)

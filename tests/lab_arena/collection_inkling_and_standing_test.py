@@ -1046,7 +1046,7 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
     assert empty_calls == ["statement", "register"]
 
 
-def test_c2_followups_reconcile_without_mutating_existing_packs_and_keep_parent_caps(tmp_path, monkeypatch):
+def test_explicit_legacy_cap_replay_preserves_existing_c2_packs(tmp_path, monkeypatch):
     from hashlib import sha256
     import pathlib
     import shlex
@@ -1216,6 +1216,7 @@ def test_c2_followups_reconcile_without_mutating_existing_packs_and_keep_parent_
         max_cases=10,
         reference_route="deepinfra/fp8",
         include_c2=True,
+        recommended_c4_caps=False,
     )
     assert len(reviewed) == 2
     staged_batches = [b for item in reviewed for b in item["staged"]]

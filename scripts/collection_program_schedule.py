@@ -21,13 +21,14 @@ from lab_arena.collection_training_eligibility import row_training_exclusion
 from lab_arena.collection_workflow import workflow_sources
 from scripts.collection_review import read_file
 
+# Per-run ceilings include the next call reservation while earlier charges remain spent.
 RECOMMENDED_CAPS_MICROUSD = {
-    "qwen/qwen3.8-27b": 25_000,
+    "qwen/qwen3.8-27b": 45_000,
     "deepseek/deepseek-v4.1-flash-1017": 25_000,
     "nvidia/nemotron-3.5-super-vl": 25_000,
-    "deepseek/deepseek-v4-pro-0813": 45_000,
-    "moonshotai/kimi-k3.1-pro": 45_000,
-    "mistralai/mistral-large-4-0": 45_000,
+    "deepseek/deepseek-v4-pro-0813": 100_000,
+    "moonshotai/kimi-k3.1-pro": 180_000,
+    "mistralai/mistral-large-4-0": 65_000,
     "thinkingmachines/inkling-2-mini": 15_000,
 }
 
@@ -303,7 +304,7 @@ def compile_program(args):
         if args.start_pack < 0 or (args.pack_count is not None and args.pack_count < 1):
             raise ValueError("invalid spending ceiling or pack range")
         cap = {
-            m: RECOMMENDED_CAPS_MICROUSD.get(m, 45_000) for m in STANDING_ROUTES
+            m: RECOMMENDED_CAPS_MICROUSD[m] for m in STANDING_ROUTES
         }
     else:
         if (
@@ -587,7 +588,7 @@ def cli(argv):
     cap_group.add_argument(
         "--recommended-caps",
         action="store_true",
-        help="Use right-sized per-model ceilings (15k-45k microUSD) so small miner grants stay fundable",
+        help="Use per-model ceilings that cover approved route reservations",
     )
     parser.add_argument(
         "--cap-for", action="append", default=[], metavar="MODEL=MICROUSD"
@@ -706,17 +707,23 @@ def stage_followups(
         for sid, g in sorted(roster.get(batch, {}).items()):
             if not g.get("file"):
                 continue
+            family, var, ordn = programs.identity(sid)
+            # The older marker did not cover C4 outside its calibration subset.
+            # Keep its receipt and review these cases once under the expanded scope.
+            old_ordinals = calibration_ordinals(family)
+            if collection != "C3" or var != "base":
+                old_ordinals = old_ordinals[::2]
+            suffix = ".json" if ordn in old_ordinals else ".all-ordinals.json"
             mark = (
                 inputs
                 / "program-followups"
                 / batch
-                / (g["dataset_sha256"].removeprefix("sha256:") + ".json")
+                / (g["dataset_sha256"].removeprefix("sha256:") + suffix)
             )
             if mark.exists():
                 continue
             if len(result) >= max_cases:
                 return result
-            family, var, ordn = programs.identity(sid)
             expected_variants = (
                 {"base"}
                 if collection == "C1"

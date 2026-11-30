@@ -222,7 +222,17 @@ def test_expand_overnight_compiles_alongside_baseline_packs_with_recommended_cap
         assert spec.batch_id == bid
         caps = {a["model"]: a["budget_microusd"] for a in raw["arms"]}
         assert min(caps.values()) == 25_000
-        assert max(caps.values()) == 45_000
+        # Required headroom in accepted native runs includes the next reserved call
+        # as well as the cost of all earlier turns (integer microUSD).
+        required = {
+            "moonshotai/kimi-k3.1-pro": 176_181,
+            "mistralai/mistral-large-4-0": 64_943,
+            "deepseek/deepseek-v4-pro-0813": 99_329,
+            "qwen/qwen3.8-27b": 41_782,
+            "deepseek/deepseek-v4.1-flash-1017": 10_153,
+            "nvidia/nemotron-3.5-super-vl": 12_051,
+        }
+        assert all(cap >= required[model] for model, cap in caps.items())
         if raw["program"]["collection"] == "C1":
             assert raw["followups"] == ["C4", "C5"]
             assert all(a["repeats"] == 8 for a in raw["arms"])
@@ -366,6 +376,12 @@ def test_eight_repeat_c1_and_c2_populate_s3_and_guard_c5_mid_batch(
             max_cases=1,
         )
     assert len(first) == 1 and first[0]["scenario"] == "P9-s10000001" and first[0]["staged"] == []
+
+    # Older reconcilers marked newly eligible failures as reviewed while skipping them.
+    legacy = roster_cases["P9-s10000401"]["dataset_sha256"].removeprefix("sha256:")
+    store_private_json(inputs / "program-followups" / spec.batch_id / (legacy + ".json"), {
+        "batch": spec.batch_id, "scenario": "P9-s10000401", "dataset_sha256": "sha256:" + legacy,
+    })
 
     # Second case (P9-s10000401, odd wave-2 ordinal >= 400!) stages 3 C4 rescues and ZERO C5 packs!
     second = schedule.stage_followups(

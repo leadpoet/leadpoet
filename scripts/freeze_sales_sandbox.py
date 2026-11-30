@@ -714,6 +714,27 @@ def trainer_row(row, *, short_words=0):
     )
 
 
+def correction_branch(pair, action, short_words, run_id):
+    return trainer_row(
+        {"messages": [*pair["context"], pair[action]], "tools": pair["tools"],
+         "label_turns": [len(pair["context"])], "run_id": run_id},
+        short_words=short_words,
+    )
+
+
+def correction_fingerprint(pair, short_words):
+    # IDs, receipts and grades remain in the source archive. The learner sees these two branches.
+    return digest([correction_branch(pair, side, short_words, "")
+                   for side in ("chosen", "rejected")])
+
+
+def distinct_corrections(entries, fingerprints):
+    selected = {}
+    for entry in entries:
+        selected.setdefault(fingerprints[entry["pair"]], entry)
+    return list(selected.values())
+
+
 def validate_pair(row, pair):
     if (
         pair["run_id"] != row["run_id"]
@@ -770,6 +791,7 @@ def freeze(
         snapshot = json.loads(read_file(root / "current.json"))["snapshot"]
     observations = []
     corrections = {}
+    plain_forks, bounded_forks = {}, {}
     pair_student_models = {}
     pair_revisions = {}
     distinct_pair_runs = set()
@@ -807,6 +829,8 @@ def freeze(
                         diagnostic_pairs[reason] += 1
                     else:
                         corrections[o.run] = kind
+                        plain_forks[o.run] = correction_fingerprint(pair, 0)
+                        bounded_forks[o.run] = correction_fingerprint(pair, short_words)
                         if _stripped_assistant_turn(
                             pair["chosen"]
                         ) != _stripped_assistant_turn(pair["rejected"]):
@@ -914,6 +938,10 @@ def freeze(
         (bundle / "arms").mkdir(mode=0o700)
         counts = {}
         for arm, rows in arms.items():
+            bounded = None
+            if arm in ("A8", "A9"):
+                bounded = distinct_corrections(rows, bounded_forks)
+                rows = distinct_corrections(rows, plain_forks)
             content = b"".join(encoded(r) for r in rows)
             (bundle / "arms" / f"{arm}.jsonl").write_bytes(content)
             counts[arm] = {
@@ -921,6 +949,12 @@ def freeze(
                 "examples": len(rows),
                 "sha256": sha256(content).hexdigest(),
             }
+            if bounded is not None and bounded != rows:
+                bounded_content = b"".join(encoded(r) for r in bounded)
+                (bundle / "arms" / f"{arm}-short.jsonl").write_bytes(bounded_content)
+                counts[arm]["with_short_reasoning"] = {
+                    "examples": len(bounded), "sha256": sha256(bounded_content).hexdigest(),
+                }
         subnet_counts = {}
         for arm, rows in subnet_arms.items():
             content = b"".join(encoded(r) for r in rows)
@@ -1055,7 +1089,6 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
         if file_digest(stream, "sha256").hexdigest() != manifest["source_sha256"]:
             raise ValueError("shared training data changed")
     name = arm + ("-control" if control else "")
-    recipe = read_file(bundle / "arms" / (name + ".jsonl"))
     if control:
         expected = manifest["controls"][arm]
     elif arm in SUBNET_ARM_ORDER:
@@ -1066,6 +1099,10 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
         expected = manifest["subnet_arm_counts"][arm]
     else:
         expected = manifest["arm_counts"][arm]
+        if keep_short_reasoning and "with_short_reasoning" in expected:
+            name += "-short"
+            expected = expected["with_short_reasoning"]
+    recipe = read_file(bundle / "arms" / (name + ".jsonl"))
     if sha256(recipe).hexdigest() != expected["sha256"]:
         raise ValueError("training recipe hash differs")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -1121,18 +1158,9 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                 get(item["pair"])
                 pair = read_member(z, f"pairs/{item['pair']}.jsonl")
 
-                def branch(action):
-                    row = {
-                        "messages": [*pair["context"], action],
-                        "tools": pair["tools"],
-                        "label_turns": [len(pair["context"])],
-                        "run_id": pair["run_id"],
-                    }
-                    return shape(row)
-
                 example = {
-                    "chosen": branch(pair["chosen"]),
-                    "rejected": branch(pair["rejected"]),
+                    "chosen": correction_branch(pair, "chosen", keep_words, pair["run_id"]),
+                    "rejected": correction_branch(pair, "rejected", keep_words, pair["run_id"]),
                     "checkpoint_sha256": pair["checkpoint_sha256"],
                     "source_sha256": pair["source_sha256"],
                 }

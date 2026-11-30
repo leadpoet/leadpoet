@@ -12,6 +12,8 @@ import tempfile
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from scripts.collection_review import read_file
 from scripts.freeze_sales_sandbox import (
+    correction_fingerprint,
+    distinct_corrections,
     make_arms,
     observation,
     packs,
@@ -26,6 +28,7 @@ def released_counts(root, snapshot, exclusion_reasons=None, metrics=None):
     seen = set()
     eligible = {}
     corrections = {}
+    fingerprints = {}
     for row, pair, _ in packs(root, snapshot):
         o = observation(row, 256, for_archive=True)
         if o.run in seen:
@@ -40,6 +43,7 @@ def released_counts(root, snapshot, exclusion_reasons=None, metrics=None):
             eligible[o.run] = o
             if pair is not None:
                 corrections[o.run] = validate_pair(row, pair)
+                fingerprints[o.run] = correction_fingerprint(pair, 0)
         if metrics is not None:
             key = (o.family, o.variant, o.model)
             if outcome in ("pass", "fail") and o.origin == "v3":
@@ -57,6 +61,8 @@ def released_counts(root, snapshot, exclusion_reasons=None, metrics=None):
             capture["rows_without_usage_summary"] += "known_reasoning_tokens" not in tokens
         counts[o.family, o.variant, o.collection, o.case, o.model][outcome] += 1
     arms = make_arms(eligible.values(), corrections, (), "P9", "P10")
+    for arm in ("A8", "A9"):
+        arms[arm] = distinct_corrections(arms[arm], fingerprints)
     by_source = defaultdict(Counter)
     for arm, examples in arms.items():
         for example in examples:

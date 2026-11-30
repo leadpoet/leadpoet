@@ -309,3 +309,50 @@ def test_retired_policy_preserves_diagnostics_and_removes_all_training_uses(tmp_
         return []
     with pytest.raises(ValueError, match="diagnostic"):
         f.freeze(tmp_path, tmp_path / "restatements", snapshot="a"*64, restated=restate)
+
+
+@pytest.mark.parametrize("arm, prior, source_kind", [
+    ("A8", f.STUDENT, "node_student"),
+    ("A9", f.CLOSE, "funded_failure"),
+])
+def test_correction_recipes_count_distinct_supervised_forks(tmp_path, monkeypatch, arm, prior, source_kind):
+    def stream(*_):
+        for rid, rationale, rejected in (
+            ("alpha", "Grant was revoked.", "send"),
+            ("beta", "Grant was revoked.", "send"),
+            ("gamma", "Consent has expired.", "send"),
+            ("delta", "Grant was revoked.", "contact later"),
+        ):
+            run = row(rid, f.FAR, 1, True)
+            run["experiment"]["role"] = "continuation"
+            run["experiment"]["program"].update(collection="C4", source_kind=source_kind)
+            run["messages"][-1]["reasoning"] = rationale
+            yield run, dict(
+                run_id=rid, scenario_id=run["scenario_id"], split=run["split"],
+                context=run["messages"][:-1], chosen=run["messages"][-1],
+                rejected={"role": "assistant", "content": rejected}, tools=[],
+                student_model=prior, source_sha256="aa", checkpoint_sha256="bb",
+                step_checks={"same_pre_state": True},
+            ), "archive"
+
+    monkeypatch.setattr(f, "packs", stream)
+    bundle = tmp_path / "freeze"
+    m = f.freeze(tmp_path, bundle, snapshot="1" * 64)
+    assert m["arm_counts"][arm]["examples"] == 2
+    from scripts import collection_daily_case_map as daily
+    monkeypatch.setattr(daily, "packs", stream)
+    _, counted, _ = daily.released_counts(tmp_path, "1" * 64)
+    assert counted[arm] == 2
+    assert f.materialize(bundle, arm, tmp_path / "plain") == 2
+    assert f.materialize(bundle, arm, tmp_path / "bounded", keep_short_reasoning=True) == 3
+    plain, bounded = (
+        [json.loads(line) for line in path.read_text().splitlines()]
+        for path in (tmp_path / "plain", tmp_path / "bounded")
+    )
+    assert {b["rejected"]["messages"][-1]["content"] for b in plain} == {"send", "contact later"}
+    assert {b["chosen"]["messages"][-1]["reasoning_content"] for b in bounded} == {
+        "Grant was revoked.", "Consent has expired.",
+    }
+    with ZipFile(bundle / "sources.zip") as source:
+        assert sum(name.startswith("pairs/") for name in source.namelist()) == 4
+        assert sum(name.startswith("runs/") for name in source.namelist()) == 4

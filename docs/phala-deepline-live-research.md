@@ -9,54 +9,30 @@ This runbook covers the four production capabilities added for Finney SN71 stand
 
 ---
 
-## 1. Turnkey Phala TEE Vault Activation (`scripts/deploy_lead_order_vault.py`)
+## 1. Activate and verify the Phala TDX vault
 
-`collection-register` and `collection-topup` automatically seal miner credentials locally to the Intel TDX enclave as soon as `lead_order_vault/deployment.json` is populated.
+Build the vault using the existing **Lead-order vault release** workflow. Take the OCI digest from its reproducible `release.json`. Use the [Phala production dstack 0.6.5 image](https://cloud.phala.com/dstack/0.6.5) and the [published Base KmsAuth proxy](https://github.com/Phala-Network/phala-pay/blob/a851670d6c6835dd1b936160edbfb88a5ffe8d5f/deploy/onchain-kms.json).
 
-### Step 1: Build Reproducible Image & Compute `compose_hash`
+1. Prepare the app through Phala with the release's exact Docker Compose YAML, Base KMS, sealed `LEAD_ORDER_VAULT_CALLER_TOKEN`, private logs/sysinfo and TLS passthrough to port 8080. Save the **exact serialized app-compose JSON** from provisioning. If using `phala cvms attestation --json`, extract the string with `jq -jer '.compose_file'` to preserve its bytes. Review the complete envelope and check its hash against Phala's proposed on-chain transaction. The CLI checks the embedded YAML against this repository's template rendered with the reproducible OCI digest.
+2. Have the designated Base app owner approve the reviewed hash and confirm registration. Configure the existing caller secret through the operator credential path.
+3. For hardware verification, use the official dstack 0.6.5 `dstack-verifier` executable on a trusted operator host, or preload its reviewed image with `docker pull --platform linux/amd64 ghcr.io/dstack-tee/dstack-verifier:0.6.5@sha256:a8f4d606ec53bbbf05bb128d618de1de8fbe2f0b8679d326b34710260a290ca4`. The verifier needs access to Intel collateral and dstack's OS measurements. The CLI invokes Docker with `--pull=never` when a local verifier executable is unavailable.
 
-Build the reproducible image via `.github/scripts/lead_order_vault_build.sh` (or download the `lead-order-vault-<sha>` release artifact) and compute the deterministic SHA-256 `compose_hash` for Base `addComposeHash`:
-
-```bash
+```sh
 python scripts/deploy_lead_order_vault.py compose-hash \
-  --compose-file dist/lead-order-vault/docker-compose.yml
-```
+  --app-compose prepared-app-compose.json --image-digest "$RELEASE_DIGEST"
 
-Or compute the hash directly for a reproducible OCI digest:
-
-```bash
-python scripts/deploy_lead_order_vault.py compose-hash \
-  --image-digest sha256:<64-hex-digest>
-```
-
-### Step 2: Approve on Base & Activate `deployment.json`
-
-After deploying the compose file on Phala Cloud (with `-8080s` TLS passthrough) and approving `compose_hash` on the Base app contract (`addComposeHash`), verify live TDX attestation + Base KMS state and atomically write `lead_order_vault/deployment.json`:
-
-```bash
 python scripts/deploy_lead_order_vault.py activate \
-  --url https://<app>-8080s.<gateway-domain> \
-  --app-id 0x<40-hex-app-id> \
-  --kms-contract 0x<40-hex-base-kms-contract> \
-  --chain base \
-  --expected-compose-hash 0x<64-hex-compose-hash> \
-  --verify-live
+  --url "$TLS_PASSTHROUGH_ORIGIN" --app-id "$APP_ID" \
+  --kms-contract 0x2f83172A49584C017F2B256F0FB2Dca14126Ba9C \
+  --app-compose prepared-app-compose.json --image-digest "$RELEASE_DIGEST" \
+  --expected-compose-hash "$OWNER_APPROVED_HASH"
+
+python scripts/deploy_lead_order_vault.py status --verify-live
 ```
 
-In `--verify-live` mode (the default), `activate`:
-- Fetches `kmsInfo()` from `--kms-contract` on Base (when `--kms-root-public-key` is omitted),
-- Connects over TLS 1.3 directly to `/v1/identity` and proves TLS terminates inside the enclave (`tls.spki_sha256`),
-- Verifies both secp256k1 key chains (`encryption` and `receipts`) back to the KMS root for `app_id`,
-- Confirms `registeredApps`, `currentAppEpoch == 0`, and `allowedComposeHashes(compose_hash) == true` on Base, and
-- Atomically replaces `lead_order_vault/deployment.json`.
+At startup the vault requests a dstack V1 attestation binding both public keys and its fresh TLS key to the measured workload. Activation checks the full Intel TDX quote, current TCB status, event log, production OS measurement, application ID, compose hash and measured KMS CA. It also verifies both key signatures, TLS key possession, the app registration and current Base approval. Only a successful check writes the deployment file. Distribute these public pins through the existing release process. `--offline` previews the configuration without activating it.
 
-To stage a pre-verified config without network calls (e.g., in CI or air-gapped packaging), pass `--offline --kms-root-public-key <compressed-secp256k1-hex>`.
-
-### Step 3: Check Deployment Status
-
-```bash
-python scripts/deploy_lead_order_vault.py status
-```
+Miners verify the published boot TLS key on their live connection. After a restart, a client with the full verifier can authenticate the new boot automatically. Re-run activation and publish the refreshed pins so other miners can enroll without installing that verifier. A pending verification fails before the CLI reads credentials. Plain `status` reports the local configuration. `status --verify-live` also checks the serving vault and current Base approval.
 
 ---
 

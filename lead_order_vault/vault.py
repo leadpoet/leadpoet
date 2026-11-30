@@ -257,7 +257,7 @@ class Vault:
 
     def __init__(self, *, encryption_key: ec.EllipticCurvePrivateKey, receipts_key: ec.EllipticCurvePrivateKey,
                  identity: Mapping, caller_token: str, tls_spki_sha256: str, upstream: Upstream = https_upstream,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, attest: Optional[Callable[[str], Mapping]] = None) -> None:
         if not isinstance(caller_token, str) or len(caller_token) < MIN_CALLER_TOKEN:
             raise ValueError("caller token too short")
         self._encryption_key = encryption_key
@@ -272,6 +272,8 @@ class Vault:
         # Binds this boot's TLS key to the KMS-issued receipts key.
         self._identity["tls"] = self._signed({"schema": TLS_SCHEMA, "boot_id": self.boot_id,
                                               "spki_sha256": tls_spki_sha256})
+        # Produce the hardware report once, before this boot begins serving.
+        self._attestation = attest(env.boot_report_data(self._identity)) if attest else None
         self._lock = threading.Lock()
         self._calls: Dict[str, int] = {}
 
@@ -279,6 +281,11 @@ class Vault:
 
     def identity(self) -> Mapping:
         return self._identity
+
+    def attestation(self) -> Mapping:
+        if self._attestation is None:
+            raise VaultError("attestation_unavailable", 503)
+        return self._attestation
 
     # -- Leadpoet's broker only ---------------------------------------------------
 
@@ -887,7 +894,8 @@ def make_handler(vault: Vault):
         def do_GET(self) -> None:
             self.server.request_read()
             parts = urlsplit(self.path)
-            routes = {"/v1/identity": vault.identity, "/healthz": lambda: {"ok": True}}
+            routes = {"/v1/identity": vault.identity, "/v1/attestation": vault.attestation,
+                      "/healthz": lambda: {"ok": True}}
             route = routes.get(parts.path)
             self._handle(route if route else _not_found)
 
@@ -1107,7 +1115,8 @@ def main() -> None:
     identity.update(encryption=encryption, receipts=receipts)
     tls_context, tls_spki = tls_server_context()
     vault = Vault(encryption_key=encryption_key, receipts_key=receipts_key, identity=identity,
-                  caller_token=caller_token, tls_spki_sha256=tls_spki)
+                  caller_token=caller_token, tls_spki_sha256=tls_spki,
+                  attest=lambda report: dstack.post("Attest", {"report_data": report}))
     server = BoundedServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), make_handler(vault), tls_context)
     # On stop, refuse new connections and let calls in flight finish; each
     # ends within MAX_TIMEOUT_SECONDS plus REQUEST_READ_SECONDS.

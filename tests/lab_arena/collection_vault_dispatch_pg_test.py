@@ -27,11 +27,11 @@ from lead_order_vault.vault import make_handler, UpstreamError, UpstreamResponse
 from scripts.check_standing_vault import registration, seal_funding
 from tests.lead_order_vault.vault_test import (
     _base,
+    _boot_deployment,
     _openrouter_provider,
     _serving,
     _tls_vault,
     TOKEN,
-    DEPLOYMENT,
     OPENROUTER_KEY,
     MANAGEMENT_KEY,
 )
@@ -196,7 +196,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
 
     vault, tls = _tls_vault(upstream)
     with _serving(make_handler(vault), tls) as (_, url):
-        client = VaultClient(dict(DEPLOYMENT, url=url), TOKEN)
+        client = VaultClient(_boot_deployment(url, tls[1]), TOKEN)
         monkeypatch.setattr(funding, "client", lambda: client)
         sealed = seal_funding(
             signed,

@@ -31,7 +31,6 @@ from lab_arena.service import ArenaService, ServiceError
 from lead_order_vault import chain, envelope as env, trust
 from lead_order_vault.vault import UpstreamResponse, Vault
 from scripts import collection_program_schedule as schedule
-from scripts import deploy_lead_order_vault as deploy_cli
 from scripts import freeze_sales_sandbox as freeze
 from scripts.prepare_collection_experiment import sign, store_private_json
 from tests.lab_arena.collection_inkling_and_standing_test import (
@@ -46,165 +45,10 @@ from tests.lead_order_vault.vault_test import (
     COMPOSE_HASH,
     DEPLOYMENT,
     ENCRYPTION,
-    KMS_ROOT,
     RECEIPTS,
     TOKEN,
-    _base,
-    _compressed,
     _identity,
 )
-
-
-# ---------------------------------------------------------------------------
-# 1. Turnkey Phala TEE Vault Activation & Verification CLI
-# ---------------------------------------------------------------------------
-
-
-def test_deploy_vault_cli_compose_hash_status_and_offline_activate(tmp_path, capsys):
-    rc = deploy_cli.main(["compose-hash"])
-    assert rc == 0
-    out = json.loads(capsys.readouterr().out)
-    expected_sha = hashlib.sha256(deploy_cli.DEFAULT_COMPOSE_FILE.read_bytes()).hexdigest()
-    assert out["sha256"] == expected_sha
-    assert out["compose_hash"] == "0x" + expected_sha
-
-    pinned_digest = "sha256:" + "ab" * 32
-    rc = deploy_cli.main(["compose-hash", "--image-digest", pinned_digest])
-    assert rc == 0
-    out_pinned = json.loads(capsys.readouterr().out)
-    assert out_pinned["pinned_image"] == f"{deploy_cli.DEFAULT_IMAGE}@{pinned_digest}"
-    assert out_pinned["compose_hash"] != out["compose_hash"]
-    # Deterministic across repeated calls:
-    assert deploy_cli.compute_compose_hash(image_digest=pinned_digest) == out_pinned
-
-    assert deploy_cli.main(["compose-hash", "--image-digest", "not-a-digest"]) == 1
-    capsys.readouterr()
-
-    # Unconfigured deployment.json status:
-    empty_file = tmp_path / "deployment.json"
-    empty_file.write_text(
-        json.dumps({k: None for k in trust._DEPLOYMENT_FIELDS}, indent=2) + "\n"
-    )
-    assert deploy_cli.main(["status", "--deployment", str(empty_file)]) == 0
-    status_before = json.loads(capsys.readouterr().out)
-    assert status_before == {
-        "active": False,
-        "deployment_file": str(empty_file),
-        "status": "unconfigured",
-        "url": None,
-    }
-
-    # Invalid URL / hex / chain / missing offline root pubkey rejected without mutating file:
-    root_hex = _compressed(KMS_ROOT).hex()
-    for bad_args in (
-        ["activate", "--url", "http://insecure.example", "--app-id", APP_ID.hex(), "--kms-contract", "0x" + "11" * 20, "--kms-root-public-key", root_hex, "--output", str(empty_file), "--offline"],
-        ["activate", "--url", "https://vault.example/extra", "--app-id", APP_ID.hex(), "--kms-contract", "0x" + "11" * 20, "--kms-root-public-key", root_hex, "--output", str(empty_file), "--offline"],
-        ["activate", "--url", "https://vault.example", "--app-id", "not-hex", "--kms-contract", "0x" + "11" * 20, "--kms-root-public-key", root_hex, "--output", str(empty_file), "--offline"],
-        ["activate", "--url", "https://vault.example", "--app-id", APP_ID.hex(), "--kms-contract", "11" * 20, "--kms-root-public-key", root_hex, "--output", str(empty_file), "--offline"],
-        ["activate", "--url", "https://vault.example", "--app-id", APP_ID.hex(), "--kms-contract", "0x" + "11" * 20, "--chain", "sepolia", "--kms-root-public-key", root_hex, "--output", str(empty_file), "--offline"],
-        ["activate", "--url", "https://vault.example", "--app-id", APP_ID.hex(), "--kms-contract", "0x" + "11" * 20, "--output", str(empty_file), "--offline"],
-    ):
-        assert deploy_cli.main(bad_args) == 1
-        capsys.readouterr()
-    assert json.loads(empty_file.read_text())["url"] is None
-
-    # Valid offline activation atomically writes deployment.json:
-    assert (
-        deploy_cli.main(
-            [
-                "activate",
-                "--url",
-                "https://app123-8080s.dstack.phala.network/",
-                "--app-id",
-                "0x" + APP_ID.hex().upper(),
-                "--kms-contract",
-                "0x" + ("11" * 20),
-                "--chain",
-                "base",
-                "--kms-root-public-key",
-                root_hex,
-                "--output",
-                str(empty_file),
-                "--offline",
-            ]
-        )
-        == 0
-    )
-    act = json.loads(capsys.readouterr().out)
-    assert act["active"] is True and act["verified_live"] is False
-    assert act["deployment"]["url"] == "https://app123-8080s.dstack.phala.network"
-    assert act["deployment"]["app_id"] == APP_ID.hex()
-    assert trust.load_deployment(empty_file) == act["deployment"]
-
-    assert deploy_cli.main(["status", "--deployment", str(empty_file)]) == 0
-    status_after = json.loads(capsys.readouterr().out)
-    assert status_after["active"] is True
-    assert status_after["status"] == "active"
-    assert status_after["url"] == "https://app123-8080s.dstack.phala.network"
-
-
-def test_deploy_vault_cli_verify_live_attestation_and_base_kms(tmp_path, monkeypatch, capsys):
-    _base(monkeypatch, epoch=0)
-    live_identity = _identity(
-        compose_hash=COMPOSE_HASH,
-        tls={"document": {"spki_sha256": "cd" * 32}},
-    )
-    monkeypatch.setattr(trust, "connect", lambda dep: (trust.verified_identity(dep, live_identity), "CERT"))
-
-    out_file = tmp_path / "deployment.json"
-    # Wrong expected compose hash aborts before writing deployment.json:
-    assert (
-        deploy_cli.main(
-            [
-                "activate",
-                "--url",
-                DEPLOYMENT["url"],
-                "--app-id",
-                "0x" + APP_ID.hex(),
-                "--kms-contract",
-                DEPLOYMENT["kms_contract"],
-                "--chain",
-                "base",
-                "--expected-compose-hash",
-                "0x" + "ff" * 32,
-                "--output",
-                str(out_file),
-                "--verify-live",
-            ]
-        )
-        == 1
-    )
-    capsys.readouterr()
-    assert not out_file.exists()
-
-    # Live verification auto-fetches kmsInfo() root key from Base and writes deployment.json:
-    assert (
-        deploy_cli.main(
-            [
-                "activate",
-                "--url",
-                DEPLOYMENT["url"],
-                "--app-id",
-                "0x" + APP_ID.hex(),
-                "--kms-contract",
-                DEPLOYMENT["kms_contract"],
-                "--chain",
-                "base",
-                "--expected-compose-hash",
-                "0x" + COMPOSE_HASH,
-                "--output",
-                str(out_file),
-                "--verify-live",
-            ]
-        )
-        == 0
-    )
-    report = json.loads(capsys.readouterr().out)
-    assert report["verified_live"] is True
-    assert report["app_owner"] == "0x" + "99" * 20
-    assert report["compose_hash"] == "0x" + COMPOSE_HASH
-    assert report["deployment"] == DEPLOYMENT
-    assert trust.load_deployment(out_file) == DEPLOYMENT
 
 
 # ---------------------------------------------------------------------------

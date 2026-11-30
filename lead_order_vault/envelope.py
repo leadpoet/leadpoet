@@ -128,6 +128,11 @@ def _aes_key(shared: bytes, ephemeral: bytes, vault_key: bytes) -> bytes:
                 info=_HKDF_INFO + ephemeral + vault_key).derive(shared)
 
 
+def boot_report_data(identity: Mapping) -> str:
+    """Bind the dstack report to this boot's TLS key and both vault public keys."""
+    return hashlib.sha512(b"leadpoet.vault.boot.v1\0" + canonical(identity)).hexdigest()
+
+
 def spki_sha256(certificate_der: bytes) -> str:
     """SHA-256 of a certificate's public key, which is what the identity signs."""
 

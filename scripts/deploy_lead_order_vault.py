@@ -23,6 +23,8 @@ from lead_order_vault import chain, trust  # noqa: E402
 DEFAULT_COMPOSE_FILE = REPO_ROOT / "lead_order_vault" / "docker-compose.yml"
 DEFAULT_DEPLOYMENT_FILE = trust.DEPLOYMENT_FILE
 DEFAULT_IMAGE = "ghcr.io/leadpoet/lead-order-vault"
+# Phala's published Base KmsAuth proxy (phala-pay/deploy/onchain-kms.json).
+BASE_KMS = chain.BASE_KMS
 _HEX_40_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]{40})$")
 _HEX_ADDRESS_RE = re.compile(r"^0x([0-9a-fA-F]{40})$")
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -32,37 +34,36 @@ class DeploymentConfigError(ValueError):
     """Invalid deployment parameters or failed live attestation."""
 
 
-def compute_compose_hash(
-    compose_file: Path = DEFAULT_COMPOSE_FILE,
-    *,
-    image_digest: Optional[str] = None,
-    image_name: str = DEFAULT_IMAGE,
-) -> dict[str, str]:
-    raw_bytes = Path(compose_file).read_bytes()
-    if image_digest is not None:
-        if not isinstance(image_digest, str) or not _IMAGE_DIGEST_RE.fullmatch(image_digest):
-            raise DeploymentConfigError("image_digest must match sha256:<64 lowercase hex chars>")
-        text = raw_bytes.decode("utf-8")
-        pinned = f"{image_name}@{image_digest}"
-        replaced, count = re.subn(
-            r"^(\s*image:\s*).*$",
-            rf"\g<1>{pinned}",
-            text,
-            count=1,
-            flags=re.MULTILINE,
-        )
-        if count != 1:
-            raise DeploymentConfigError("docker-compose.yml has no replaceable image line")
-        raw_bytes = replaced.encode("utf-8")
-    digest = hashlib.sha256(raw_bytes).hexdigest()
-    result = {
-        "compose_file": str(compose_file),
-        "compose_hash": "0x" + digest,
-        "sha256": digest,
-    }
-    if image_digest is not None:
-        result["pinned_image"] = f"{image_name}@{image_digest}"
-    return result
+def compute_compose_hash(compose_file: Path, *, image_digest: str) -> dict[str, str]:
+    """Hash the exact app-compose JSON Phala prepared, including its runtime options."""
+    if not _IMAGE_DIGEST_RE.fullmatch(image_digest or "") or image_digest == "sha256:" + "0" * 64:
+        raise DeploymentConfigError("the reviewed non-placeholder OCI digest is required")
+    raw = Path(compose_file).read_bytes()
+    if len(raw) > 256 * 1024:
+        raise DeploymentConfigError("app-compose is too large")
+    app = json.loads(raw)
+    pinned = f"{DEFAULT_IMAGE}@{image_digest}"
+    expected = DEFAULT_COMPOSE_FILE.read_text().replace(f"{DEFAULT_IMAGE}@sha256:" + "0" * 64, pinned)
+    fields = {"allowed_envs", "docker_compose_file", "features", "gateway_enabled", "init_script",
+              "kms_enabled", "local_key_provider_enabled", "manifest_version", "name", "no_instance_id",
+              "port_policy", "pre_launch_script", "public_logs", "public_sysinfo", "public_tcbinfo",
+              "runner", "secure_time", "storage_fs", "tproxy_enabled", "key_provider", "key_provider_id",
+              "requirements", "env_pubkey", "salt"}
+    if (not isinstance(app, dict) or set(app) - fields or app.get("docker_compose_file") != expected
+            or app.get("runner") != "docker-compose" or str(app.get("manifest_version")) not in {"2", "3"}
+            or app.get("kms_enabled") is not True or app.get("key_provider") != "kms"
+            or not re.fullmatch(r"(?:[0-9a-f]{2})+", str(app.get("key_provider_id", "")))
+            or app.get("allowed_envs") != ["LEAD_ORDER_VAULT_CALLER_TOKEN"]
+            or app.get("public_logs") is not False or app.get("public_sysinfo") is not False
+            or app.get("no_instance_id", False) is not False
+            or app.get("features", ["kms", "tproxy-net"]) != ["kms", "tproxy-net"]
+            or app.get("local_key_provider_enabled", False) is not False
+            or app.get("requirements") not in (None, {}, {"tdx_measure_acpi_tables": True})
+            or app.get("init_script") or app.get("pre_launch_script")):
+        raise DeploymentConfigError("app-compose differs from the reviewed vault workload or KMS policy")
+    digest = hashlib.sha256(raw).hexdigest()
+    return {"compose_hash": "0x" + digest, "sha256": digest, "pinned_image": pinned,
+            "kms_ca_public_key": app["key_provider_id"]}
 
 
 def _normalize_https_url(raw_url: str) -> str:
@@ -116,27 +117,16 @@ def _normalize_kms_root_pubkey(raw_pubkey: str) -> str:
     return compressed.hex()
 
 
-def fetch_kms_root_public_key(*, rpc_url: str, chain_name: str, kms_contract_hex: str) -> str:
-    try:
-        if int(chain._rpc(rpc_url, "eth_chainId", []), 16) != chain.CHAIN_IDS.get(chain_name):
-            raise DeploymentConfigError("Base RPC reported unexpected chainId")
-        kms = bytes.fromhex(kms_contract_hex.removeprefix("0x"))
-        info = chain._call(rpc_url, kms, "kmsInfo()")
-        start = int.from_bytes(info[:32], "big")
-        length = int.from_bytes(info[start : start + 32], "big")
-        compressed = chain._compressed(info[start + 32 : start + 32 + length])
-    except DeploymentConfigError:
-        raise
-    except Exception as exc:
-        raise DeploymentConfigError(f"unable to read kmsInfo() from Base KMS contract: {exc}") from exc
-    return compressed.hex()
+def fetch_kms_keys(rpc_url: str, chain_name: str, kms_contract_hex: str) -> tuple[str, str]:
+    if int(chain._rpc(rpc_url, "eth_chainId", []), 16) != chain.CHAIN_IDS[chain_name]:
+        raise DeploymentConfigError("unexpected Base chain id")
+    return chain.kms_public_keys(rpc_url, bytes.fromhex(kms_contract_hex[2:]))
 
 
 def atomic_write_deployment(path: Path, deployment: Mapping[str, Optional[str]]) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    ordered = {name: deployment[name] for name in trust._DEPLOYMENT_FIELDS}
-    payload = json.dumps(ordered, indent=2) + "\n"
+    payload = json.dumps(deployment, indent=2, sort_keys=True) + "\n"
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{target.name}.",
         suffix=".tmp",
@@ -155,100 +145,58 @@ def atomic_write_deployment(path: Path, deployment: Mapping[str, Optional[str]])
         raise
 
 
-def deployment_status(path: Path = DEFAULT_DEPLOYMENT_FILE) -> dict[str, object]:
+def deployment_status(path: Path = DEFAULT_DEPLOYMENT_FILE, *, verify_live=False, rpc_url=trust.BASE_RPC) -> dict[str, object]:
     target = Path(path)
     try:
         loaded = trust.load_deployment(target)
     except trust.VaultNotConfigured:
+        if verify_live:
+            raise DeploymentConfigError("live check requires a configured vault") from None
         return {
             "active": False,
             "status": "unconfigured",
             "deployment_file": str(target),
             "url": None,
         }
-    return {
-        "active": True,
-        "status": "active",
-        "deployment_file": str(target),
-        "url": loaded["url"],
-        "app_id": loaded["app_id"],
-        "kms_contract": loaded["kms_contract"],
-        "kms_root_public_key": loaded["kms_root_public_key"],
-        "chain": loaded["chain"],
-    }
-
-
-def activate_deployment(
-    *,
-    url: str,
-    app_id: str,
-    kms_contract: str,
-    chain_name: str = "base",
-    kms_root_public_key: Optional[str] = None,
-    output_path: Path = DEFAULT_DEPLOYMENT_FILE,
-    verify_live: bool = True,
-    rpc_url: str = trust.BASE_RPC,
-    expected_compose_hash: Optional[str] = None,
-) -> dict[str, object]:
-    normalized_url = _normalize_https_url(url)
-    normalized_app = _normalize_app_id(app_id)
-    normalized_kms = _normalize_kms_contract(kms_contract)
-    normalized_chain = _normalize_chain(chain_name)
-
-    if kms_root_public_key is not None:
-        normalized_root = _normalize_kms_root_pubkey(kms_root_public_key)
-    elif verify_live:
-        normalized_root = fetch_kms_root_public_key(
-            rpc_url=rpc_url,
-            chain_name=normalized_chain,
-            kms_contract_hex=normalized_kms,
-        )
-    else:
-        raise DeploymentConfigError(
-            "kms_root_public_key is required with --offline because Base KMS cannot be queried"
-        )
-
-    deployment = {
-        "url": normalized_url,
-        "app_id": normalized_app,
-        "kms_root_public_key": normalized_root,
-        "kms_contract": normalized_kms,
-        "chain": normalized_chain,
-    }
-
-    verification: dict[str, object] = {"verified_live": False}
+    report = {"active": True, "status": "configured", "deployment_file": str(target),
+              "url": loaded["url"], "app_id": loaded["app_id"], "compose_hash": loaded["compose_hash"]}
     if verify_live:
-        try:
-            identity, _ = trust.connect(deployment)
-            owner = trust.on_chain(deployment, identity, rpc_url)
-        except trust.TrustError as exc:
-            raise DeploymentConfigError(str(exc)) from exc
-        observed_compose = str(identity.get("compose_hash") or "").lower().removeprefix("0x")
-        if expected_compose_hash is not None:
-            expected_clean = str(expected_compose_hash).strip().lower().removeprefix("0x")
-            if len(expected_clean) != 64 or any(c not in "0123456789abcdef" for c in expected_clean):
-                raise DeploymentConfigError("expected_compose_hash must be 32-byte hex")
-            if observed_compose != expected_clean:
-                raise DeploymentConfigError(
-                    f"live vault compose_hash 0x{observed_compose} differs from expected 0x{expected_clean}"
-                )
-        verification = {
-            "verified_live": True,
-            "app_owner": owner,
-            "compose_hash": "0x" + observed_compose if observed_compose else None,
-            "encryption_public_key": identity["encryption"]["public_key"],
-            "receipts_public_key": identity["receipts"]["public_key"],
-            "tls_spki_sha256": identity["tls"]["document"]["spki_sha256"],
-        }
+        identity, _ = trust.connect(loaded)
+        report.update(verified_live=True, app_owner=trust.on_chain(loaded, identity, rpc_url))
+    return report
 
+
+def activate_deployment(*, url: str, app_id: str, kms_contract: str, chain_name: str = "base",
+                        kms_root_public_key=None, output_path=DEFAULT_DEPLOYMENT_FILE,
+                        verify_live=True, rpc_url=trust.BASE_RPC, expected_compose_hash=None,
+                        app_compose=None, image_digest=None) -> dict[str, object]:
+    deployment = {"url": _normalize_https_url(url), "app_id": _normalize_app_id(app_id),
+                  "kms_contract": _normalize_kms_contract(kms_contract), "chain": _normalize_chain(chain_name)}
+    if kms_root_public_key is not None:
+        deployment["kms_root_public_key"] = _normalize_kms_root_pubkey(kms_root_public_key)
+    if not verify_live:
+        return {"active": False, "verified_live": False, "deployment": deployment}
+    if deployment["kms_contract"] != BASE_KMS:
+        raise DeploymentConfigError("live activation requires the published Phala Base KMS contract")
+    if app_compose is None:
+        raise DeploymentConfigError("the exact prepared app-compose and release image digest are required")
+    measured = compute_compose_hash(app_compose, image_digest=image_digest)
+    if expected_compose_hash is not None and str(expected_compose_hash).lower().removeprefix("0x") != measured["sha256"]:
+        raise DeploymentConfigError("prepared app-compose hash differs from the expected value")
+    root, ca = fetch_kms_keys(rpc_url, deployment["chain"], deployment["kms_contract"])
+    if deployment.get("kms_root_public_key", root) != root or measured["kms_ca_public_key"] != ca:
+        raise DeploymentConfigError("prepared workload or pinned root differs from Base kmsInfo()")
+    deployment.update(kms_root_public_key=root, kms_ca_public_key=ca, compose_hash=measured["sha256"],
+                      os_image_hash=trust.PRODUCTION_OS)
+    identity, pem = trust.connect_identity(deployment)
+    if str(identity.get("compose_hash")).lower().removeprefix("0x") != deployment["compose_hash"]:
+        raise DeploymentConfigError("live vault differs from the reviewed app-compose")
+    trust.verify_boot(deployment, identity, pem)
+    owner = trust.on_chain(deployment, identity, rpc_url)
+    deployment["verified_tls_spki_sha256"] = identity["tls"]["document"]["spki_sha256"]
     atomic_write_deployment(output_path, deployment)
-    verified_disk = trust.load_deployment(output_path)
-    return {
-        "active": True,
-        "deployment_file": str(output_path),
-        "deployment": dict(verified_disk),
-        **verification,
-    }
+    return {"active": True, "verified_live": True, "app_owner": owner, "compose_hash": measured["compose_hash"],
+            "deployment": trust.load_deployment(output_path), "deployment_file": str(output_path)}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -259,26 +207,16 @@ def build_parser() -> argparse.ArgumentParser:
         "compose-hash",
         help="Compute deterministic SHA-256 compose_hash for Base KMS approval",
     )
-    compose.add_argument(
-        "--compose-file",
-        type=Path,
-        default=DEFAULT_COMPOSE_FILE,
-        help="Path to docker-compose.yml (default: lead_order_vault/docker-compose.yml)",
-    )
-    compose.add_argument(
-        "--image-digest",
-        help="Optional reproducible OCI manifest digest (sha256:...) to substitute before hashing",
-    )
-    compose.add_argument(
-        "--image-name",
-        default=DEFAULT_IMAGE,
-        help="Container image repository when --image-digest is supplied",
-    )
+    compose.add_argument("--app-compose", "--compose-file", dest="compose_file", required=True, type=Path,
+                         help="Exact serialized Phala app-compose JSON")
+    compose.add_argument("--image-digest", required=True, help="OCI digest from the reproducible vault release")
 
     activate = sub.add_parser(
         "activate",
         help="Validate Phala TDX vault config and atomically write deployment.json",
     )
+    activate.add_argument("--app-compose", type=Path, help="Exact serialized app-compose required for activation")
+    activate.add_argument("--image-digest", help="Reviewed OCI digest required for activation")
     activate.add_argument("--url", required=True, help="TLS passthrough HTTPS URL (e.g. https://<id>-8080s.<domain>)")
     activate.add_argument("--app-id", required=True, help="Phala dstack 20-byte app ID (hex, with or without 0x)")
     activate.add_argument("--kms-contract", required=True, help="Base Onchain KMS contract address (0x...)")
@@ -314,13 +252,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--offline",
         dest="verify_live",
         action="store_false",
-        help="Validate formats and write deployment.json offline without live TDX/Base network calls",
+        help="Preview identifiers offline, without writing a deployment",
     )
 
     status = sub.add_parser(
         "status",
         help="Report whether lead_order_vault/deployment.json is active or unconfigured",
     )
+    status.add_argument("--verify-live", action="store_true", help="Check the serving vault boot and current Base approvals")
+    status.add_argument("--rpc", default=trust.BASE_RPC, help="Trusted Base RPC for live status")
     status.add_argument(
         "--deployment",
         type=Path,
@@ -338,7 +278,6 @@ def main(argv: Optional[list[str]] = None) -> int:
             report = compute_compose_hash(
                 args.compose_file,
                 image_digest=args.image_digest,
-                image_name=args.image_name,
             )
         elif args.command == "activate":
             report = activate_deployment(
@@ -350,11 +289,12 @@ def main(argv: Optional[list[str]] = None) -> int:
                 output_path=args.output,
                 verify_live=args.verify_live,
                 rpc_url=args.rpc,
-                expected_compose_hash=args.expected_compose_hash,
+                expected_compose_hash=args.expected_compose_hash, app_compose=args.app_compose,
+                image_digest=args.image_digest,
             )
         else:
-            report = deployment_status(args.deployment)
-    except (DeploymentConfigError, trust.TrustError, OSError, ValueError) as exc:
+            report = deployment_status(args.deployment, verify_live=args.verify_live, rpc_url=args.rpc)
+    except (DeploymentConfigError, trust.TrustError, chain.ChainError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2, sort_keys=True))

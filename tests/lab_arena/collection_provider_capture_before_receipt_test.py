@@ -36,6 +36,11 @@ class Database:
             if self.fail_receipt:
                 raise RuntimeError("simulated receipt database outage")
             return {"status": "recorded"}
+        if name == "collection_record_call_usage_v1":
+            self.events.append("usage")
+            assert params["p_completion_tokens"] == 15
+            assert params["p_reasoning_tokens"] is None
+            return {"status": "recorded"}
         raise AssertionError(name)
 
 
@@ -364,7 +369,7 @@ def test_proved_receipt_rollback_repeats_only_the_idempotent_database_write():
 
     assert result["id"] == "gen-exact-capture-test"
     assert len(captures) == 1
-    assert events == ["reserve", "capture", "receipt", "receipt"]
+    assert events == ["reserve", "capture", "receipt", "receipt", "usage"]
     assert db.events.count("reserve") == 1
 
 

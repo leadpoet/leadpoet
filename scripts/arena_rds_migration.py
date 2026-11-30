@@ -13,9 +13,9 @@ import sys
 import psycopg2
 
 try:
-    from scripts.gateway_iam_session import AWS_CLIENT_CONFIG, gateway_iam_session
+    from scripts.gateway_iam_session import ADMIN_PROFILE, DEFAULT_PROFILE, AWS_CLIENT_CONFIG, gateway_iam_session
 except ModuleNotFoundError:
-    from gateway_iam_session import AWS_CLIENT_CONFIG, gateway_iam_session
+    from gateway_iam_session import ADMIN_PROFILE, DEFAULT_PROFILE, AWS_CLIENT_CONFIG, gateway_iam_session
 
 ACCOUNT = "493765492819"
 REGION = "us-east-1"
@@ -88,12 +88,13 @@ def verified_sql(repo, migration, commit, expected_hash):
     return sql
 
 
-def connect(local_port, ca_file):
+def connect(local_port, ca_file, *, profile=DEFAULT_PROFILE):
+    require(profile in (DEFAULT_PROFILE, ADMIN_PROFILE), "unapproved AWS profile")
     require(isinstance(local_port, int) and 1 <= local_port <= 65535,
             "invalid local tunnel port")
     ca_file = Path(ca_file).expanduser().resolve()
     require(ca_file.is_file(), "CA file is unavailable")
-    session = gateway_iam_session(profile="leadpoet-lab")
+    session = gateway_iam_session(profile=profile)
     db = session.client("rds", config=AWS_CLIENT_CONFIG).describe_db_instances(
         DBInstanceIdentifier=INSTANCE)["DBInstances"]
     require(len(db) == 1 and db[0].get("DBInstanceArn") ==
@@ -150,6 +151,7 @@ def main(argv=None):
     parser.add_argument("--expected-sha256")
     parser.add_argument("--local-port", type=int)
     parser.add_argument("--ca-file", type=Path)
+    parser.add_argument("--aws-profile", choices=(DEFAULT_PROFILE, ADMIN_PROFILE), default=DEFAULT_PROFILE)
     args = parser.parse_args(argv)
     try:
         if args.check_access:
@@ -160,7 +162,7 @@ def main(argv=None):
         if not args.verify_only:
             require(args.local_port is not None and args.ca_file is not None,
                     "local-port and ca-file are required")
-            connection = connect(args.local_port, args.ca_file)
+            connection = connect(args.local_port, args.ca_file, profile=args.aws_profile)
             try:
                 if args.apply:
                     with connection.cursor() as cursor:

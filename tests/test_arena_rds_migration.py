@@ -286,3 +286,22 @@ def test_other_owner_definer_access_blocks_migration(access, monkeypatch):
                          '--ca-file', str(access.ca)]) == 1
     assert access.connection.statements == [subject.ROLE_QUERY]
     assert access.connection.closed
+
+
+def test_explicit_cached_admin_uses_same_migration_identity(access, monkeypatch):
+    current = subject.gateway_iam_session
+    profiles = []
+    def cached_only(*, profile):
+        profiles.append(profile)
+        assert profile == 'leadpoet-admin'
+        return current(profile='leadpoet-lab')  # existing fixture client, not a role fallback
+    monkeypatch.setattr(subject, 'gateway_iam_session', cached_only)
+    assert subject.main(['--check-access', '--aws-profile', 'leadpoet-admin',
+                         '--local-port', '25551', '--ca-file', str(access.ca)]) == 0
+    assert profiles == ['leadpoet-admin']
+    assert access.calls == [{'SecretId': subject.SECRET}]
+    assert access.options['user'] == subject.USER and access.options['sslmode'] == 'verify-full'
+    assert access.connection.statements == [subject.ROLE_QUERY]
+    with pytest.raises(subject.MigrationError, match='profile'):
+        subject.connect(25551, access.ca, profile='default')
+    assert profiles == ['leadpoet-admin']

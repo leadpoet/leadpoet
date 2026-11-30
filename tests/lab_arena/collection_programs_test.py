@@ -188,7 +188,10 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
             )
             meta = json.loads((folder / "meta.json").read_bytes())
             meta.update(
-                model="Qwen/Qwen3.5-4B", local=True, run=rep, last_finish_reason=finish_reason
+                model="Qwen/Qwen3.5-4B", local=True, run=rep, last_finish_reason=finish_reason,
+                temperature=0.7, max_tokens=8192,
+                request_extra={"seed": rep, "chat_template_kwargs": {"enable_thinking": True},
+                               **({"reasoning_effort": "high"} if rep == 1 else {})}
             )
             (folder / "meta.json").write_text(json.dumps(meta))
             inputs.append(
@@ -236,6 +239,23 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
         prepared = list(freeze.signed_students([bundle], h, b, pub))
         facts = [freeze.observation(r, 256, node=True) for r, _ in prepared]
         assert len({o.run for o in facts}) == 3
+        exact = {row["run_id"]: row for row, _ in prepared}
+        default, high, repeated = (exact["node-" + str(i)] for i in range(3))
+        assert default["experiment"]["reasoning_effort"] == "unspecified"
+        assert high["experiment"]["reasoning_effort"] == "high"
+        assert default["native_decoding"] == repeated["native_decoding"]
+        assert default["native_decoding"]["max_tokens"] == 8192
+        assert default["native_decoding"]["temperature"] == 0.7
+        assert default["native_decoding"]["enable_thinking"] is True
+        assert default["repeat_group_id"] == repeated["repeat_group_id"]
+        assert default["repeat_group_id"] != high["repeat_group_id"]
+        protocol = freeze.student_protocol(default)
+        assert protocol == freeze.student_protocol(repeated)
+        assert protocol != freeze.student_protocol(dict(default, producer="another-node"))
+        assert protocol != freeze.student_protocol(dict(
+            default, native_decoding=dict(default["native_decoding"], max_tokens=1024)
+        ))
+
         truncated = next(r for r, _ in prepared if r["run_id"] == "node-2")
         assert truncated["source_sha256"] is None and truncated["partial"]
         assert truncated["label_turns"] == truncated["no_loss_turns"]

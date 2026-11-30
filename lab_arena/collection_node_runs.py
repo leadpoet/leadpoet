@@ -159,6 +159,17 @@ def node_trajectory(
         raise ValueError("node partition differs from registry")
     stamp = admit_built_split(builders, task, spec.get("shape"), part)
     meta = json.loads(original["meta.json"])
+    options = meta.get("request_extra") or {}
+    template = options.get("chat_template_kwargs") or {}
+    # Each draw has its own seed. Keep all other request options bound to its sampler.
+    decoding = {
+        "temperature": meta.get("temperature"),
+        "max_tokens": meta.get("max_tokens"),
+        "reasoning_effort": options.get("reasoning_effort") or "unspecified",
+        "enable_thinking": template.get("enable_thinking"),
+        "options_sha256": _hash({k: v for k, v in options.items() if k != "seed"}),
+        "max_tokens_lowered": bool((meta.get("fixes") or {}).get("max_tokens_lowered")),
+    }
     end = json.loads(original["out.json"])
     if (
         meta.get("local") is not True
@@ -251,6 +262,7 @@ def node_trajectory(
         return {
             "run_id": producer_run_id,
             "model": student_model.lower(),
+            "native_decoding": decoding,
             "repeat": repeat,
             "model_revision": model_revision,
             "role": "student",

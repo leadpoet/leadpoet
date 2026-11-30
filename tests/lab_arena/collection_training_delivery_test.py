@@ -58,3 +58,66 @@ def test_download_is_atomic_and_resumes_on_new_inputs(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="incomplete source"):
         delivery.refresh(tmp_path, dest)
     assert dest.read_bytes() == original
+
+
+def test_explicit_inkling_delivery_has_its_own_model_identity_and_requires_a_return(tmp_path, monkeypatch):
+    out=tmp_path/"current"/"inkling-training.tar.gz"
+    # No signed source has arrived for the separate Inkling download.
+    assert not delivery.refresh(tmp_path,out,student_model=delivery.training.INKLING_STUDENT)
+    assert not out.exists()
+
+
+def test_signed_inkling_discovery_uses_signatures_and_checkpoint_instead_of_folder_names(tmp_path):
+    from base64 import b64encode
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from lab_arena import collection_judge as judge
+    from lab_arena.collection_node_runs import NODES
+    from lab_arena.collection_programs import QWEN_STUDENT, QWEN_STUDENT_REVISION, INKLING_STUDENT, INKLING_STUDENT_REVISION
+
+    key = Ed25519PrivateKey.generate()
+    def write(folder, model, revision):
+        folder.mkdir()
+        body = {"schema": NODES, "producer": "trusted-node",
+                "rights": "owned_synthetic_training_and_review",
+                "records": {"sha256:" + "0"*64: {"student_model": model, "model_revision": revision}}}
+        data = {**body, "signature": b64encode(key.sign(judge._json(body).encode())).decode()}
+        path=folder/"nodes.json"
+        path.write_text(json.dumps(data)); path.chmod(0o600)
+        return path
+
+    write(tmp_path/"arbitrary-qwen-name", QWEN_STUDENT, QWEN_STUDENT_REVISION)
+    write(tmp_path/"quantized-hosted-revision", INKLING_STUDENT, "hosted-alias")
+    path = write(tmp_path/"arbitrary-inkling-name", INKLING_STUDENT, INKLING_STUDENT_REVISION)
+    result = delivery.signed_inkling_inputs(tmp_path, "nodes.json", key.public_key())
+    assert result == {sha256(path.read_bytes()).hexdigest(): path.parent}
+    with pytest.raises(ValueError, match="signature"):
+        delivery.signed_inkling_inputs(tmp_path, "nodes.json", Ed25519PrivateKey.generate().public_key())
+
+
+def test_mixed_training_delivery_selects_exact_model_without_touching_qwen(tmp_path, monkeypatch):
+    root=tmp_path
+    current=root/"watch/exports/current.json";current.parent.mkdir(parents=True)
+    current.write_text(json.dumps({"snapshot":"1"*64}));current.chmod(0o600)
+    sources=root/"sources";sources.mkdir()
+    for name in ("sales-agent-a.git","poet-workflows-b.git"):(sources/name).mkdir()
+    nodes=root/"pilot/paid/node-bundles";nodes.mkdir(parents=True)
+    checked=nodes/"signed-inkling";checked.mkdir()
+    monkeypatch.setattr(delivery,"signed_inkling_inputs",lambda _,index,key:{"node-digest":checked} if index=="nodes.json" else {})
+    def freeze(args):
+        assert args[args.index("--student-model")+1] == delivery.training.INKLING_STUDENT
+        assert args[args.index("--node-bundle")+1] == str(checked)
+        path=Path(args[args.index("--output")+1]);path.mkdir()
+        (path/"manifest.json").write_text(json.dumps({"snapshot":"1"*64,"source_sha256":"shared","controls":{},"arm_counts":{}}))
+        (path/"manifest.json").chmod(0o600)
+        for part in ("sources.zip","case-map.jsonl"):(path/part).write_bytes(b"verified")
+    monkeypatch.setattr(delivery.training,"main",freeze)
+    monkeypatch.setattr(delivery.training,"materialize",lambda b,a,p,control:p.write_text(a))
+    old=root/"qwen-training.tar.gz";old.write_bytes(b"existing qwen")
+    out=root/"inkling-training.tar.gz"
+    assert delivery.refresh(root,out,student_model=delivery.training.INKLING_STUDENT)
+    with open_tar(out) as z:
+        header=json.load(z.extractfile("delivery.json"))
+        assert header["inputs"]["model"]==delivery.training.INKLING_STUDENT
+        assert header["inputs"]["nodes"]==["node-digest"]
+    assert old.read_bytes()==b"existing qwen"
+    assert not delivery.refresh(root,out,student_model=delivery.training.INKLING_STUDENT)

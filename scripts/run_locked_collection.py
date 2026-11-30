@@ -1706,7 +1706,11 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                     from lab_arena.collection_governor import GovernedIntake, prepare_epoch
                     from scripts.prepare_collection_experiment import lock_pool_directory
                     epoch_id = (epoch_for_tick or prepare_epoch)(client,cutover,db,partial(lock_pool_directory,args.offer_directory))
-                    intake = GovernedIntake(db,cm,epoch_id,experiment.routes,lambda: chain.current_settlement_epoch(client,cutover))
+                    intake = GovernedIntake(db,cm,epoch_id,experiment.routes,
+                        lambda: chain.current_settlement_epoch(client,cutover),
+                        admission_lock=partial(lock_pool_directory,args.offer_directory.resolve()),
+                        before_claim=before_claim)
+                    before_claim = None  # Rechecked inside admission after any wait.
                     price = intake.prices
                 completed = experiments.run_experiment(
                     spec=experiment, sources=sources, inputs=experiment_inputs,

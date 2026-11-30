@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -62,29 +63,37 @@ def retry_after_seconds(header):
 class GovernedIntake(CollectionIntake):
     _credential_reader = "working_credential"
 
-    def __init__(self, database, credentials, epoch, routes, current_epoch):
+    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, before_claim=None):
         super().__init__(database, credentials, "live")
         self.epoch = epoch
         self.routes = routes
         self.current_epoch = current_epoch
+        self.admission_lock = admission_lock
+        self.before_claim = before_claim
 
     def _lease(self, token, expected_model, *, registry_settings=None, route_parent=None, **params):
         if not params["batch"].startswith("pool-"):
             raise ValueError("governor only admits standing collection")
-        if expected_model is not None and self.current_epoch() != self.epoch:
-            return None  # The next preview must use the new finalized epoch.
         routes = {m: self.routes[m] for m in set(params["models"])}
         if registry_settings is not None:
             routes["_registry_settings_sha256"] = registry_settings
         if route_parent is not None:
             routes = {**routes, "_standing_route_parent": route_parent}
-        job = self._rpc(
-            "governed_claim",
-            **params,
-            expected_model=expected_model,
-            epoch=self.epoch,
-            routes=routes,
-        )
+        # Admission is already serialized by the database. Queue same-host
+        # claimants outside its connection pool so paid replies can still settle.
+        with self.admission_lock():
+            if expected_model is not None:
+                if self.current_epoch() != self.epoch:
+                    return None
+                if self.before_claim:
+                    self.before_claim()
+            job = self._rpc(
+                "governed_claim",
+                **params,
+                expected_model=expected_model,
+                epoch=self.epoch,
+                routes=routes,
+            )
         if expected_model is None or not job:
             return job
         return dict(job, lease_token=token)

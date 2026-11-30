@@ -1,0 +1,110 @@
+"""Serialize only the existing DB admission, never the funded execution."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event, Lock
+from types import SimpleNamespace
+from pathlib import Path
+import os
+import time
+
+import pytest
+
+from lab_arena.collection_governor import GovernedIntake
+from scripts.prepare_collection_experiment import lock_pool_directory
+from scripts.run_locked_collection import LaneDraining
+
+MODEL = 'qwen/qwen3.8-27b'
+
+
+def intake(tmp_path, rpc, *, epoch=lambda: 201, before=None):
+    obj = GovernedIntake(SimpleNamespace(rpc=rpc), None, 201, {MODEL:'reviewed/route'}, epoch,
+        admission_lock=lambda: lock_pool_directory(tmp_path), before_claim=before)
+    obj._rpc = rpc
+    return obj
+
+
+def lease(obj, name='one', expected=MODEL):
+    return obj._lease('original-token', expected, batch='pool-'+'a'*64, models=[MODEL], job=name)
+
+
+def test_claims_use_one_connection_while_model_work_remains_parallel(tmp_path):
+    guard=Lock(); active=0; peak=0; finished=[]; barrier=Barrier(4)
+    def rpc(name, **args):
+        nonlocal active,peak
+        with guard:active+=1;peak=max(peak,active)
+        time.sleep(.02)
+        with guard:active-=1
+        return {'job_id':args['job']}
+    def worker(i):
+        job=lease(intake(tmp_path,rpc),str(i))
+        assert job['lease_token']=='original-token'
+        barrier.wait(timeout=3)  # Execution is outside the admission lock.
+        finished.append(job['job_id'])
+    with ThreadPoolExecutor(4)as workers:list(workers.map(worker,range(4)))
+    assert peak==1 and sorted(finished)==['0','1','2','3']
+
+
+def test_waiting_actual_claim_rechecks_epoch_and_does_not_mark_dispatch(tmp_path):
+    current=[201]; started=Event(); calls=[]
+    obj=intake(tmp_path,lambda *a,**k:calls.append(k),epoch=lambda:current[0],before=lambda:calls.append('dispatch'))
+    def queued():started.set();return lease(obj)
+    with ThreadPoolExecutor(1)as workers:
+        with lock_pool_directory(tmp_path):
+            future=workers.submit(queued);assert started.wait(1)
+            current[0]=202
+        assert future.result(timeout=2) is None
+    assert calls==[]
+
+
+def test_waiting_claim_rechecks_drain_and_preview_does_not_mark_paid_work(tmp_path):
+    drain=[False]; calls=[]
+    def before():
+        if drain[0]:raise LaneDraining()
+        calls.append('dispatch')
+    obj=intake(tmp_path,lambda *a,**k:calls.append(k) or {'model':MODEL},before=before)
+    assert lease(obj,expected=None)=={'model':MODEL}
+    assert 'dispatch' not in calls
+    calls.clear()
+    with ThreadPoolExecutor(1)as workers:
+        with lock_pool_directory(tmp_path):
+            future=workers.submit(lease,obj);drain[0]=True
+        with pytest.raises(LaneDraining):future.result(timeout=2)
+    assert calls==[]
+
+
+def test_failed_rpc_releases_host_lock_without_retrying_the_request(tmp_path):
+    calls=[]
+    def fail(*a,**k):calls.append(k);raise RuntimeError('original ambiguous response')
+    with pytest.raises(RuntimeError,match='original ambiguous'):
+        lease(intake(tmp_path,fail))
+    assert len(calls)==1
+    assert lease(intake(tmp_path,lambda *a,**k:{'job_id':'later'}))['job_id']=='later'
+
+
+def _process_claim(directory, barrier, result):
+    from scripts.run_locked_collection import _init_collection_process
+    _init_collection_process()
+    directory=Path(directory)
+    def rpc(name, **params):
+        marker=directory/'one-database-claim'
+        fd=os.open(marker,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+        try:time.sleep(.05)
+        finally:os.close(fd);marker.unlink()
+        return {'job_id':str(os.getpid())}
+    job=lease(intake(directory,rpc))
+    barrier.wait(timeout=15)
+    result.put(job['job_id'])
+
+
+def test_spawned_workers_queue_admission_but_execute_together(tmp_path):
+    from multiprocessing import get_context
+    ctx=get_context('spawn');barrier=ctx.Barrier(4);result=ctx.Queue()
+    workers=[ctx.Process(target=_process_claim,args=(str(tmp_path),barrier,result))for _ in range(4)]
+    try:
+        for process in workers:process.start()
+        values=[result.get(timeout=20)for _ in workers]
+        for process in workers:process.join(timeout=10)
+        assert len(set(values))==4 and all(p.exitcode==0 for p in workers)
+    finally:
+        for process in workers:
+            if process.is_alive():process.terminate();process.join(timeout=5)
+        result.close();result.join_thread()

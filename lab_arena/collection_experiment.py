@@ -86,7 +86,7 @@ def pool_program_id(raw):
     return judge.digest(settings)
 
 
-def load_experiment(raw, prompt):
+def load_experiment(raw, prompt, *, for_archive=False):
     from lab_arena.collection_claims import protocol_of
 
     protocol_of(raw)
@@ -280,7 +280,7 @@ def load_experiment(raw, prompt):
         from lab_arena.collection_quality import require_release_partition
 
         if v3:
-            validate_program(raw)
+            validate_program(raw, for_archive=for_archive)
         require_release_partition(raw)
         selected = raw.get("routes")
         allowed_routes = STANDING_ROUTES if v3 else GENERATOR_ROUTES
@@ -346,7 +346,7 @@ def load_experiment(raw, prompt):
         original, = allowed - {selected}
         parent = {k:v for k,v in raw.items() if k != "route_parent"}
         parent["routes"] = {**raw["routes"], REFERENCE_MODEL:original}
-        if load_experiment(parent, prompt).batch_id != raw["route_parent"]:
+        if load_experiment(parent, prompt, for_archive=for_archive).batch_id != raw["route_parent"]:
             raise ValueError("standing route successor differs from its original funded draw")
     agent_revision, builder_revision = source_revisions(raw)
     identity = judge.digest(

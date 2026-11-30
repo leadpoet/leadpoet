@@ -66,6 +66,20 @@ ALL_ARM_ORDER = ARM_ORDER + SUBNET_ARM_ORDER
 SHORT_REASONING_ARMS = frozenset(ALL_ARM_ORDER) - {"A5", "A7"}
 
 
+
+# The original local Inkling release has BF16 dense weights and packed NVFP4/MXFP8
+# experts. This identifies the checkpoint bytes, not a server's activation dtype.
+INKLING_NATIVE_WEIGHT_SHA256 = "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1"
+# Poet's compute_checkpoint_revision hashes the ordered shard names and SHA-256 values.
+# This is the same release expressed as a local content revision.
+INKLING_NATIVE_REVISIONS = {INKLING_STUDENT_REVISION, "ca20bbbcf1c91fe9939871f53b7852f8e840f47b"}
+QUANTIZED_STUDENT_ORIGINS = {"hosted_quantized_student", "verified_node_mixed_checkpoint"}
+BF16_ONLY_STUDENT_ARMS = {"A1", "A2", "A3", "A10", "A11", "A12", "A13", "A14"}
+
+
+def original_native_inkling(model, revision):
+    return model.lower() == INKLING_STUDENT and revision in INKLING_NATIVE_REVISIONS
+
 def encoded(value):
     return (
         json.dumps(
@@ -270,7 +284,7 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
     quantized_route = HOSTED_STUDENT_ROUTES.get(model.lower())
     is_hosted_student = is_hosted_quantized_student(model, revision, route)
     if quantized_route and (not node or route == quantized_route.tag):
-        # Only the authenticated node input supplies this student's bf16 weights.
+        # Node and hosted checkpoint identities are verified through separate inputs.
         if not (is_hosted_student and not node and collection == "C3"
                 and experiment.get("role") == "student"):
             raise ValueError("student training source differs from the approved untuned weights or hosted C3 route")
@@ -297,15 +311,12 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
     score = (row.get("native_grade") or {}).get("score")
     if score is not None and (type(score) not in (int, float) or not 0 <= score <= 1):
         raise ValueError("invalid native score")
-    origin = (
-        "verified_node"
-        if node
-        else (
-            "hosted_quantized_student"
-            if is_hosted_student
-            else ("v3" if program else "earlier_training")
-        )
-    )
+    if node:
+        origin = "verified_node_mixed_checkpoint" if original_native_inkling(row["model"], row["model_revision"]) else "verified_node"
+    elif is_hosted_student:
+        origin = "hosted_quantized_student"
+    else:
+        origin = "v3" if program else "earlier_training"
     return Observation(
         run,
         row["model"],
@@ -440,7 +451,7 @@ def make_arms(
             if target_student is not None and o.model.lower() != target_student:
                 continue
             groups[o.group].append(o)
-            if o.origin != "hosted_quantized_student":
+            if o.origin not in QUANTIZED_STUDENT_ORIGINS:
                 if o.passed and o.variant == "base":
                     arms["A1"].append({"run": o.run})
                 if not o.passed and o.first_failure and o.variant == "base":
@@ -482,9 +493,9 @@ def make_arms(
         bad = [o for o in members if not o.passed]
         if members[0].variant != "base":
             continue
-        # Quantized hosted student runs (fp4) are quarantined from positive SFT (A2),
+        # Quantized student runs are quarantined from positive SFT (A2),
         # student self-preference (A3) and on-policy RLOO (A14), feeding only A4/A8/S2.
-        if members[0].origin != "hosted_quantized_student":
+        if members[0].origin not in QUANTIZED_STUDENT_ORIGINS:
             if len(members) == 8 and set(repeats) in (set(range(8)), set(range(1, 9))):
                 if 2 <= len(good) <= 6:
                     arms["A2"].extend({"run": o.run} for o in good)
@@ -503,7 +514,7 @@ def make_arms(
         candidates = teachers.get(members[0].matched_case, [])
         for i, b in enumerate(bad):
             choices = candidates
-            if b.origin == "hosted_quantized_student":
+            if b.origin in QUANTIZED_STUDENT_ORIGINS:
                 choices = [
                     teacher for teacher in candidates
                     if b.has_targets and teacher.has_targets and teacher.action_digest != b.action_digest
@@ -525,7 +536,7 @@ def make_arms(
     comparisons = defaultdict(lambda: defaultdict(list))
     for o in obs:
         if (o.role == "student" and o.collection == "C3" and o.passed and o.has_targets
-                and o.origin != "hosted_quantized_student"
+                and o.origin not in QUANTIZED_STUDENT_ORIGINS
                 and (target_student is None or o.model.lower() == target_student)):
             ordinal = int(o.case.rpartition("-s")[2]) % 10_000_000
             comparisons[o.model.lower(), o.revision, o.effort, o.origin, o.route or "", o.protocol, ordinal][
@@ -589,7 +600,7 @@ def make_subnet_arms(
             ):
                 subnet["S2"].append({"pair": o.run})
         if (
-            o.origin == "hosted_quantized_student"
+            o.origin in QUANTIZED_STUDENT_ORIGINS
             and not o.passed
             and o.has_targets
             and (target_student is None or o.model.lower() == target_student)
@@ -806,6 +817,11 @@ def freeze(
                     archive_entry(z, prefix + "pairs/" + o.run + ".jsonl", encoded(pair))
                 lineage.update(encoded([o.run, source, row_hash]))
                 provenance[o.run] = {"archive": source, "trajectory": row_hash}
+                if o.origin == "verified_node_mixed_checkpoint":
+                    provenance[o.run].update(
+                        checkpoint_weight_encoding="mixed_nvfp4_mxfp8",
+                        checkpoint_weight_file_sha256=INKLING_NATIVE_WEIGHT_SHA256,
+                    )
                 if reason:
                     provenance[o.run]["training_exclusion"] = reason
 
@@ -870,9 +886,11 @@ def freeze(
                 )
             selected_student = next(iter(present_students), None)
         active_revision = allowed_revisions[0] if allowed_revisions else APPROVED_STUDENTS.get(selected_student)
-        current = [o for o in eligible if o.origin != "verified_node" or o.revision == active_revision]
-        current_restatements = {run: model for run, (model, revision) in restatement_models.items()
-                                if revision == active_revision}
+        current = [o for o in eligible if o.origin not in {"verified_node", "verified_node_mixed_checkpoint"} or o.revision == active_revision]
+        current_restatements = {
+            run: model for run, (model, revision) in restatement_models.items()
+            if revision == active_revision and not original_native_inkling(model, revision)
+        }
         selected_controls = {}
         arms = make_arms(
             current,
@@ -1059,6 +1077,9 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
             row = read_member(z, f"runs/{run}.jsonl")
             if row_training_exclusion(row):
                 raise ValueError("historical recipe includes a diagnostic source; refreeze the verified snapshot")
+            if (arm in BF16_ONLY_STUDENT_ARMS and original_native_inkling(row["model"], row["model_revision"])
+                    and (row.get("experiment") or {}).get("role") == "student"):
+                raise ValueError("bf16 recipe includes the native mixed-weight checkpoint; refreeze the verified snapshot")
             return row
 
         keep_words = (
@@ -1170,6 +1191,9 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                     example.update(model_revision=revision, scenario_id=rows[0]["scenario_id"])
             else:
                 record = read_member(z, f"restatements/{item['restatement']}.jsonl")
+                rec_model = record.get("student_model") or record.get("model") or ""
+                if original_native_inkling(rec_model, record.get("model_revision")):
+                    raise ValueError("bf16 restatement uses the native mixed-weight checkpoint; refreeze the verified snapshot")
                 get(record["teacher_run_id"])
                 example = shape(record)
             temp.write(encoded(example))

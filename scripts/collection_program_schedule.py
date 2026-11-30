@@ -243,7 +243,7 @@ def _append_chunked_packs(
         packs.append(make_pack(doc, cases[i : i + size], models, cap, repeats=repeats))
 
 
-def publish(packs, prompt, directory, inputs):
+def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
     """Fail before publishing a changed purchase of a slot. Retries reuse the original immutable ID."""
     from scripts.prepare_collection_experiment import (
         lock_pool_directory,
@@ -273,7 +273,13 @@ def publish(packs, prompt, directory, inputs):
             if programs.is_retired_program(raw["program"]):
                 raise ValueError("retired sandbox versions cannot be purchased")
             bid = spec.batch_id
-            if raw["program"]["collection"] == "C4":
+            available = raw["cases"]
+            if skip_owned_cases:
+                # An extension can grow a previously staged, short final chunk.
+                available = [case for case in available
+                             if all(occupied.get(key, bid) == bid
+                                    for key in slot_keys(dict(raw, cases=[case])))]
+            elif raw["program"]["collection"] == "C4":
                 # The discovery pass runs outside this lock. A concurrent publisher
                 # may already have bought this exact decision using different teachers.
                 available = []
@@ -285,15 +291,16 @@ def publish(packs, prompt, directory, inputs):
                         if load_experiment(owner[1], prompt).batch_id != owner[0]:
                             raise ValueError("prior correction differs from its frozen manifest")
                         verified_owners.add(owner[0])
-                if not available:
-                    continue
-                if len(available) != len(raw["cases"]):
-                    repeats = sum(a["repeats"] for a in raw["arms"])
-                    case_cap = sum(a["repeats"] * a["budget_microusd"] for a in raw["arms"])
-                    raw = dict(raw, cases=available, max_slots=len(available) * repeats,
-                               budget_microusd=len(available) * case_cap)
-                    spec = load_experiment(raw, prompt)
-                    bid = spec.batch_id
+            if not available:
+                continue
+            if len(available) != len(raw["cases"]):
+                repeats = sum(a["repeats"] for a in raw["arms"])
+                case_cap = sum(a["repeats"] * a["budget_microusd"] for a in raw["arms"])
+                raw = dict(raw, cases=available, max_slots=len(available) * repeats,
+                           budget_microusd=len(available) * case_cap)
+                spec = load_experiment(raw, prompt)
+                bid = spec.batch_id
+            if raw["program"]["collection"] == "C4":
                 for case in available:
                     correction_owners[_correction_key(raw, case)] = (bid, raw)
             purchase = raw.get("route_parent", bid)
@@ -723,22 +730,8 @@ def compile_program(args):
             args.start_pack + args.pack_count if args.pack_count is not None else None
         )
     ]
-    if args.collection == "scale-overnight" and args.directory.is_dir():
-        prior_slots = {}
-        for path in sorted(args.directory.glob("pool-*.json")):
-            old = json.loads(read_file(path))
-            owner = old.get("route_parent", path.stem)
-            for s in slot_keys(old):
-                prior_slots.setdefault(s, owner)
-        filtered = []
-        for raw in kept:
-            bid = load_experiment(raw, prompt).batch_id
-            purchase = raw.get("route_parent", bid)
-            if any(prior_slots.get(s, purchase) != purchase for s in slot_keys(raw)):
-                continue
-            filtered.append(raw)
-        kept = filtered
-    return publish(kept, prompt, args.directory, (args.inputs, objects))
+    return publish(kept, prompt, args.directory, (args.inputs, objects),
+                   skip_owned_cases=args.collection == "scale-overnight")
 
 
 def generator_options(parser):

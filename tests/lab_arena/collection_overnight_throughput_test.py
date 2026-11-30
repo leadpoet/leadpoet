@@ -739,3 +739,28 @@ def test_scale_overnight_layers_inkling_c3_and_wave2_c2_alongside_expand_overnig
 
     conf = (Path(__file__).resolve().parents[2] / "deploy" / "leadpoet-collection-v3-followups.conf").read_text()
     assert "--max-cases 16" in conf and "timeout 40s" in conf
+
+
+def test_scale_extension_keeps_unowned_cases_in_a_partly_owned_chunk(monkeypatch, tmp_path, capsys):
+    _install_fake_p9_sources(monkeypatch)
+    prompt = tmp_path / "prompt.json"
+    offers = tmp_path / "offers"
+    write_new(prompt, PROMPT)
+    common = [
+        "--family", "P9", "--prompt", str(prompt), "--directory", str(offers),
+        "--inputs", str(tmp_path / "inputs"), "--champion-repo", str(tmp_path),
+        "--poet-repo", str(tmp_path), "--ordinal-start", "400",
+    ]
+
+    def stage(count):
+        assert schedule.cli(["scale-overnight", "--ordinal-count", str(count), *common]) == 0
+        capsys.readouterr()
+        return {p.name: p.read_bytes() for p in offers.glob("pool-*.json")}
+
+    start = stage(4)
+    extended = stage(6)
+    assert start.items() <= extended.items()
+    manifests = [json.loads(data) for data in extended.values()]
+    slots = [k for raw in manifests for k in schedule.slot_keys(raw)]
+    assert len(slots) == len(set(slots)) == 6 * (3 * 8 + 2 * len(v3.TEACHERS) * 8)
+    assert stage(6) == extended

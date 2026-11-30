@@ -306,6 +306,19 @@ def _partial_pointer(objects, key):
     return hashlib.sha256(pointer).hexdigest() if pointer is not None else None
 
 
+def _retry_possible(objects, batch, rid, member, hold, *, native):
+    unsealed = member["job_status"] == "failed" and not member.get("interruption")
+    if not unsealed and (not hold or (hold == "quarantine" and member.get("quarantine"))):
+        return False
+    if native and hold == "missing_verified_split" and member["job_status"] == "failed":
+        # The private partial exporter needs both saved partition pointers.
+        # Their arrival warrants a full replay, which still authenticates each.
+        prefix = f"collection/{batch}/{rid}/saved/"
+        return all(_partial_pointer(objects, prefix + name) is not None
+                   for name in ("split.json", "split-stamp.json"))
+    return True
+
+
 def observe(private_root, directory, db, objects, previous=None, *, max_groups=3, deadline=None):
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
@@ -436,15 +449,6 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                         groups[case].pop("queued", None)
                     else:
                         groups[case] = {**(prior_group if kept else {}), "members": members, "queued": True}
-                # A verified interruption seals its journal. Recovery and quarantine
-                # pointer changes still queue this case just like a billing change.
-                unsealed = any(
-                    m["job_status"] == "failed" and not m.get("interruption") for m in members.values()
-                )
-                retry_hold = any(
-                    reason != "quarantine" or not members[rid].get("quarantine")
-                    for rid, reason in prior_group.get("held", {}).items()
-                )
                 if groups[case].get("queued"):
                     # A verified archive is already available during a format upgrade.
                     # New funded work comes first; the regular retry pass backfills old packs.
@@ -453,7 +457,11 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     if version == 3 and prior_group.get("export_version") != version:
                         priority = -1  # Newly usable signed student corrections precede ordinary backfill.
                     work.append((priority, batch, case))
-                elif retry_hold or unsealed:
+                elif any(
+                    _retry_possible(objects, batch, rid, member, prior_group.get("held", {}).get(rid),
+                                    native=experiment is not None)
+                    for rid, member in members.items()
+                ):
                     work.append((1, batch, case))
         if not set(old) <= set(offers):
             raise ValueError("a historical paid export manifest is missing")

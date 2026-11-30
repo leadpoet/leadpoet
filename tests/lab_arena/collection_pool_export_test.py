@@ -195,7 +195,36 @@ def test_interrupted_pool_prefix_exports_before_its_final_bill(pool_fixture, tmp
         assert any(m.get("reasoning") for m in row["messages"]) and any(m["role"] == "tool" for m in row["messages"])
         return state, path, row
 
-    before, old, partial = tick()
+    # A failed execution can finish writing the split pointers after its first
+    # export. Replaying siblings while either pointer is absent cannot release it.
+    from scripts import collection_export_snapshots as snapshots
+    original_get = env.objects.get_optional_bounded
+    saved = f"collection/{spec.batch_id}/{rid}/saved/"
+    absent = {saved + "split.json", saved + "split-stamp.json"}
+
+    corrupt = set()
+
+    def read_available(key, limit):
+        if key in corrupt:
+            return b"{}"
+        return None if key in absent else original_get(key, limit)
+
+    with monkeypatch.context() as late:
+        late.setattr(env.objects, "get_optional_bounded", read_available)
+        initial = observe(root, output, env.db, env.objects)
+        assert initial["held"] == 1
+        original_pack = snapshots._pack
+        late.setattr(snapshots, "_pack", lambda *a, **k: pytest.fail("replayed without partition evidence"))
+        assert observe(root, output, env.db, env.objects, initial)["snapshot"] == initial["snapshot"]
+        absent.remove(saved + "split.json")
+        assert observe(root, output, env.db, env.objects, initial)["snapshot"] == initial["snapshot"]
+        absent.clear()
+        late.setattr(snapshots, "_pack", original_pack)
+        corrupt.add(saved + "split-stamp.json")
+        damaged = observe(root, output, env.db, env.objects, initial)
+        assert damaged["held"] == 1 and damaged["released"] == 1
+        corrupt.clear()
+        before, old, partial = tick(damaged)
     prior_bytes = old.read_bytes()
     from scripts import collection_export_snapshots as snapshots
 

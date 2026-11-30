@@ -34,7 +34,7 @@ def test_download_is_atomic_and_resumes_on_new_inputs(tmp_path, monkeypatch):
     def freeze(flags):
         folder = Path(flags[flags.index("--output") + 1])
         folder.mkdir()
-        spec = {"arm_counts": {}, "controls": {}, "source_sha256": "shared",
+        spec = {"arm_counts": {"A9": {"with_short_reasoning": {"examples": 3}}}, "controls": {}, "source_sha256": "shared",
                 "snapshot": flags[flags.index("--snapshot") + 1]}
         manifest = folder / "manifest.json"
         manifest.write_text(json.dumps(spec))
@@ -42,11 +42,13 @@ def test_download_is_atomic_and_resumes_on_new_inputs(tmp_path, monkeypatch):
         for name in ("sources.zip", "case-map.jsonl"):
             (folder / name).write_bytes(b"verified")
     monkeypatch.setattr(delivery.training, "main", freeze)
-    monkeypatch.setattr(delivery.training, "materialize", lambda b, a, p, control: p.write_text(a))
+    monkeypatch.setattr(delivery.training, "materialize", lambda b, a, p, control=False, keep_short_reasoning=False: p.write_text(a + ("-short" if keep_short_reasoning else "")))
     assert delivery.refresh(tmp_path, dest)
     with open_tar(dest) as t:
         assert "P9-P10/A14.jsonl" in t.getnames() and "P7-P8/A12-control.jsonl" in t.getnames()
         assert t.getnames().count("sources.zip") == 1
+        assert t.extractfile("P9-P10/A9-short.jsonl").read() == b"A9-short"
+        assert "P7-P8/A9-short.jsonl" not in t.getnames()
     dest.write_bytes(b"interrupted download")
     assert delivery.refresh(tmp_path, dest)
     original = dest.read_bytes()

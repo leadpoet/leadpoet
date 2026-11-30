@@ -31,7 +31,7 @@ In the second registered P9/P10 build, the prompts omitted the grader’s exact 
 | A3, A4 | Pair a student's failure with its own pass or a teacher's pass on the identical initial task and tools. |
 | A5, A6 | Identical close-teacher passes and action targets. A5 strips reasoning. A6 preserves complete short exposed reasoning on the same rows. The manifest records the threshold, default 256 words per turn. Use the Poet trainer’s `--train-short-reasoning 512` option for A6 to put short reasoning tokens under supervision. |
 | A7 | Passing low-effort DeepSeek Pro trajectories with action targets. |
-| A8, A9 | Verified pairs from the exact state before a student or expert mistake. Only the differing next action is a loss target. The recipe counts each distinct pair of learner inputs and targets once. The optional short-reasoning rendering retains distinct rationales. Every original attempt stays in the shared archive. |
+| A8, A9 | Verified pairs from the exact state before a student or expert mistake. Only the differing next action is a loss target. The recipe counts each distinct pair of learner inputs and targets once. When short rationales yield additional examples, the private download includes the corresponding `-short.jsonl` file. Every original attempt stays in the shared archive. |
 | A10 | Student passes and observed failures tagged with their first failed check. In the failure example the model predicts the check label from the trajectory. |
 | A11 | Equivalent restatements from independent, authenticated untuned student draws at a verified teacher state. |
 | A12, A13 | Balanced passes on three training presentations or two sandboxes. Materialize `--control` for an equal number of single-sandbox, base-presentation passes. |

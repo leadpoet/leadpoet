@@ -147,7 +147,7 @@ def verify_funded_source(database, objects, student, prompt, *, expected_registr
 
 
 def _locked_mistake(objects, job, manifest, row, kind):
-    if kind not in {"posting","outreach","native"}:
+    if kind not in {"posting","outreach","native","chain"}:
         raise ValueError("unknown irreversible decision schema")
     evidence = row["evidence"]
     grade = evidence["grade"]

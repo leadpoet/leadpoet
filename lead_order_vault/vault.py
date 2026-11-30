@@ -290,6 +290,7 @@ class Vault:
             "provider",
             "envelope",
             "management_envelope",
+            "deepline_envelope",
             "standing_consent",
             "standing_paid",
         }:
@@ -301,11 +302,18 @@ class Vault:
             raise VaultError("request_invalid")
         runtime_purpose, management_purpose = "runtime", "management"
         consent = request.get("standing_consent")
+        if "deepline_envelope" in request and (
+            request["deepline_envelope"] is None
+            or not isinstance(consent, dict)
+            or not isinstance(consent.get("body"), dict)
+            or consent["body"].get("task_scope") != "live_gtm_research"
+        ):
+            raise VaultError("request_invalid")
         if "standing_consent" in request:
             if (provider != "openrouter" or not isinstance(consent, dict) or not isinstance(consent.get("body"), dict)
                     or consent.get("scope") != "lab_arena.collection.register.v1"
                     or consent.get("round_id") != "finney:71:locked-collection:live"
-                    or consent["body"].get("task_scope") != "sales_sandbox"):
+                    or consent["body"].get("task_scope") not in ("sales_sandbox", "live_gtm_research")):
                 raise VaultError("request_invalid")
             consent_sha256 = "sha256:" + hashlib.sha256(env.canonical(consent)).hexdigest()
             runtime_purpose = env.standing_purpose(
@@ -322,18 +330,34 @@ class Vault:
                 management, management_header = self._open(request.get("management_envelope"), provider, management_purpose)
                 if management_header.miner_hotkey != header.miner_hotkey:
                     raise VaultError("envelope_mismatch")
+                deepline_runtime = None
+                if request.get("deepline_envelope") is not None:
+                    deepline_runtime, deepline_header = self._open(
+                        request.get("deepline_envelope"), "deepline", "runtime"
+                    )
+                    if deepline_header.miner_hotkey != header.miner_hotkey:
+                        raise VaultError("envelope_mismatch")
                 if consent is not None:
                     keys = {"openrouter_api_key": runtime, "openrouter_management_key": management}
+                    if deepline_runtime is not None:
+                        keys["deepline_api_key"] = deepline_runtime
                     if "sha256:" + hashlib.sha256(env.canonical(keys)).hexdigest() != consent["body"].get("credentials_sha256"):
                         raise VaultError("standing_credentials_mismatch")
                 checked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 current = self._check_openrouter(runtime, management)
+                if deepline_runtime is not None:
+                    dl_tool = TOOLS["deepline"]
+                    self._probe(dl_tool, dl_tool.balance_url, deepline_runtime, "deepline_api_key")
                 if request.get("standing_paid"):
                     result["standing_fingerprint"] = "sha256:" + hashlib.sha256(runtime.encode()).hexdigest()
                     result["standing_protocol"] = "native-reservation-v1"
                     result["provider_credit"] = self._standing_credit(
                         runtime, current, checked_at, management=management
                     )
+                    if deepline_runtime is not None:
+                        result["deepline_fingerprint"] = "sha256:" + hashlib.sha256(
+                            deepline_runtime.encode()
+                        ).hexdigest()
             else:
                 if request.get("management_envelope") is not None:
                     raise VaultError("request_invalid")

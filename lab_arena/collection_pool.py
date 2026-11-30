@@ -57,3 +57,54 @@ def pool_target_microusd(job, settled_microusd):
     if type(settled_microusd) is not int or settled_microusd < 0:
         raise ValueError("invalid settled generator cost")
     return (settled_microusd * job_reward_rate(job) + 9999) // 10000
+
+
+LIVE_RESEARCH_POOL_SCOPE = "live_gtm_research"
+LIVE_RESEARCH_POOL_TERMS_150 = (
+    "I authorize Leadpoet to use my OpenRouter key and my enrolled Deepline key for "
+    "operator-run grounded B2B sales and GTM research workflows on Finney subnet 71, "
+    "including live web research, tool-grounded company and contact discovery, multi-step "
+    "qualification, comparisons, same-model repeats and continuations from saved states. "
+    "The subnet selects the tasks, agents, Deepline tools and approved model routes, and "
+    "may seal and dispatch my enrolled keys through the attested Phala TDX vault. My signed "
+    "spending limit applies jointly across all OpenRouter and Deepline calls dispatched "
+    "under this enrollment and does not reset daily. Settled charges and unresolved "
+    "reservations across both providers consume this limit. I may revoke funding at any "
+    "time. Revocation stops new calls; already dispatched calls may still be billed. "
+    "Normal keys have priority over reserve keys. Within each priority, available "
+    "authorized budget and then earliest enrollment determine selection. For each "
+    "authorized, verified complete run, my hotkey earns a USD reward target of 1.50 times "
+    "its actual verified settled OpenRouter and Deepline charges, whether the agent passes "
+    "or fails the task. Partial or unverifiable work may cost credits and earns no target. "
+    "Leadpoet funds private verification. If total targets exceed available emissions, "
+    "targets scale proportionally; unpaid differences do not carry forward. Validator "
+    "votes, weight rounding and token prices affect realized alpha payments. Leadpoet may "
+    "record, store, evaluate, train on, publish and license eligible messages, provider-"
+    "exposed reasoning, tool calls, research results, evidence, intermediate states, costs, "
+    "checks and outcomes from successful, failed and partial runs, including full "
+    "trajectories and chosen/rejected pairs. I assign any rights I hold in these outputs to "
+    "Leadpoet, or grant a perpetual worldwide royalty-free transferable and sublicensable "
+    "license where assignment is unavailable. Other rights holders' licenses and privacy "
+    "protections still apply. I will disable provider input/output logging, sharing and "
+    "external trace broadcast, keep private run data confidential and retain no copies "
+    "beyond my funding statements. The read-only OpenRouter management key verifies "
+    "ownership and settings of my OpenRouter runtime key."
+)
+LIVE_RESEARCH_POOL_TERMS_HASH = contracts.hash_bytes(LIVE_RESEARCH_POOL_TERMS_150.encode())
+LIVE_RESEARCH_POOL_TERMS_BY_RATE = {
+    15000: (LIVE_RESEARCH_POOL_TERMS_150, LIVE_RESEARCH_POOL_TERMS_HASH),
+}
+LIVE_RESEARCH_GRANT_HASHES = frozenset(
+    digest for _, digest in LIVE_RESEARCH_POOL_TERMS_BY_RATE.values()
+)
+STANDING_POOL_SCOPES = (POOL_SCOPE, LIVE_RESEARCH_POOL_SCOPE)
+
+
+def standing_terms_for_scope(task_scope, reward_rate_bps=15000):
+    if task_scope == POOL_SCOPE:
+        return POOL_TERMS_BY_RATE[require_reward_rate(reward_rate_bps)]
+    if task_scope == LIVE_RESEARCH_POOL_SCOPE:
+        if type(reward_rate_bps) is not int or reward_rate_bps not in LIVE_RESEARCH_POOL_TERMS_BY_RATE:
+            raise ValueError("unknown standing reward rate")
+        return LIVE_RESEARCH_POOL_TERMS_BY_RATE[reward_rate_bps]
+    raise ValueError("unknown standing pool scope")

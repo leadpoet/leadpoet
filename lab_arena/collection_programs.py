@@ -49,6 +49,23 @@ APPROVED_STUDENTS = {
     QWEN_STUDENT: QWEN_STUDENT_REVISION,
     INKLING_STUDENT: INKLING_STUDENT_REVISION,
 }
+STUDENT_CHECKPOINT_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def normalize_student_revisions(extra_revisions=()):
+    if not extra_revisions:
+        return ()
+    if isinstance(extra_revisions, str):
+        extra_revisions = (extra_revisions,)
+    normalized = []
+    for rev in extra_revisions:
+        if not isinstance(rev, str) or not STUDENT_CHECKPOINT_SHA.fullmatch(rev):
+            raise ValueError(
+                "student checkpoint revision must be a 40-char lowercase hex SHA"
+            )
+        if rev not in normalized:
+            normalized.append(rev)
+    return tuple(normalized)
 
 
 def is_approved_student(model, revision):
@@ -56,6 +73,20 @@ def is_approved_student(model, revision):
         return False
     canonical = model.lower()
     return canonical in APPROVED_STUDENTS and revision == APPROVED_STUDENTS[canonical]
+
+
+def is_approved_student_checkpoint(model, revision, *, extra_revisions=()):
+    allowed = normalize_student_revisions(extra_revisions)
+    if is_approved_student(model, revision):
+        return True
+    if not isinstance(model, str) or not isinstance(revision, str):
+        return False
+    canonical = model.lower()
+    return (
+        canonical in APPROVED_STUDENTS
+        and STUDENT_CHECKPOINT_SHA.fullmatch(revision) is not None
+        and revision in allowed
+    )
 
 
 def is_hosted_quantized_student(model, revision, route=None):
@@ -124,7 +155,7 @@ def validate_catalog_entry(entry):
         or not re.fullmatch(r"[0-9a-f]{40}", str(entry["builder"]))
         or not SHA.fullmatch(str(entry["partition"]))
         or entry["route_policy"] != ROUTE_POLICY
-        or entry["grader"] not in {"posting", "qualification", "outreach", "native"}
+        or entry["grader"] not in {"posting", "qualification", "outreach", "native", "chain"}
         or type(entry["patterns"]) is not int
         or not 24 <= entry["patterns"] <= 10000
         or not isinstance(entry["allowed_variants"], list)

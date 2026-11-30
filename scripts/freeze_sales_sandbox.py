@@ -24,7 +24,9 @@ from lab_arena.collection_programs import (
     QWEN_STUDENT_REVISION,
     TEACHERS,
     is_approved_student,
+    is_approved_student_checkpoint,
     is_hosted_quantized_student,
+    normalize_student_revisions,
 )
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from scripts.collection_review import read_file
@@ -189,7 +191,7 @@ class Observation:
         return self.case, self.builder, self.split, self.variant, self.context
 
 
-def observation(row, short_words, *, node=False):
+def observation(row, short_words, *, node=False, student_revisions=()):
     run = row["run_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run) or row.get("capture_hold"):
         raise ValueError("invalid or quarantined training source")
@@ -248,7 +250,9 @@ def observation(row, short_words, *, node=False):
         raise ValueError(
             "unclassified high-effort record cannot become a training target"
         )
-    is_exact_student = is_approved_student(row["model"], row["model_revision"])
+    is_exact_student = is_approved_student_checkpoint(
+        row["model"], row["model_revision"], extra_revisions=student_revisions
+    )
     is_hosted_student = (
         not node
         and collection == "C3"
@@ -723,6 +727,7 @@ def freeze(
     node_rows=(),
     restated=(),
     student_model=None,
+    student_revisions=(),
 ):
     if dest.exists() or not 1 <= short_words <= 4096 or variant_family == second_family:
         raise ValueError("invalid or existing training output")
@@ -731,6 +736,7 @@ def freeze(
         or student_model.lower() not in APPROVED_STUDENTS
     ):
         raise ValueError("unknown or unapproved student model")
+    allowed_revisions = normalize_student_revisions(student_revisions)
     selected_student = student_model.lower() if student_model is not None else None
     if snapshot is None:
         snapshot = json.loads(read_file(root / "current.json"))["snapshot"]
@@ -752,7 +758,9 @@ def freeze(
         with ZipFile(bundle / "sources.zip", "x", compression=ZIP_DEFLATED) as z:
 
             def add(row, pair, source, node):
-                o = observation(row, short_words, node=node)
+                o = observation(
+                    row, short_words, node=node, student_revisions=allowed_revisions
+                )
                 if o.run in seen:
                     raise ValueError("duplicate source ID")
                 seen.add(o.run)
@@ -815,7 +823,11 @@ def freeze(
                 ):
                     raise ValueError("duplicate or invalid restatement ID")
                 rec_model = rec.get("student_model") or rec.get("model")
-                if not is_approved_student(rec_model, rec.get("model_revision")):
+                if not is_approved_student_checkpoint(
+                    rec_model,
+                    rec.get("model_revision"),
+                    extra_revisions=allowed_revisions,
+                ):
                     raise ValueError(
                         "student training source differs from the approved untuned weights"
                     )
@@ -951,6 +963,7 @@ def freeze(
             ).hexdigest(),
             "short_reasoning_words": short_words,
             "student_model": selected_student,
+            **({"student_revisions": list(allowed_revisions)} if allowed_revisions else {}),
             "runs": len(observations),
             "training_eligible_runs": sum(o.passed is not None for o in eligible),
             "retained_incomplete_runs": sum(o.passed is None for o in eligible),
@@ -1139,7 +1152,9 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
     return expected["examples"]
 
 
-def signed_students(bundles, harness, builders, key, *, sources_for_bundle=None):
+def signed_students(
+    bundles, harness, builders, key, *, sources_for_bundle=None, student_revisions=()
+):
     from contextlib import nullcontext
     from lab_arena.collection_node_runs import verified_node_runs
     from lab_arena.collection_programs import program as make_program, sandbox_for_builder
@@ -1147,7 +1162,13 @@ def signed_students(bundles, harness, builders, key, *, sources_for_bundle=None)
     def rows(bundle):
         sources = sources_for_bundle(bundle) if sources_for_bundle else nullcontext((harness, builders))
         with sources as (agent, producer):
-            yield from verified_node_runs(bundle, harness=agent, builders=producer, public_key=key)
+            yield from verified_node_runs(
+                bundle,
+                harness=agent,
+                builders=producer,
+                public_key=key,
+                extra_student_revisions=student_revisions,
+            )
 
     seen_repeats = set()
     for bundle in bundles:
@@ -1186,14 +1207,26 @@ def signed_students(bundles, harness, builders, key, *, sources_for_bundle=None)
             yield exact, row["native_sha256"]
 
 
-def signed_restatements(bundles, builders, key, teacher_by_id, *, builders_for_teacher=None):
+def signed_restatements(
+    bundles,
+    builders,
+    key,
+    teacher_by_id,
+    *,
+    builders_for_teacher=None,
+    student_revisions=(),
+):
     from lab_arena.collection_node_runs import verified_restatements
 
     seen = set()
     for bundle in bundles:
         for row in verified_restatements(
-            bundle, builders=builders, public_key=key, teacher_by_id=teacher_by_id,
+            bundle,
+            builders=builders,
+            public_key=key,
+            teacher_by_id=teacher_by_id,
             builders_for_teacher=builders_for_teacher,
+            extra_student_revisions=student_revisions,
         ):
             turn = row["message_index"]
             teacher = teacher_by_id(row["teacher_run_id"])
@@ -1238,6 +1271,12 @@ def main(argv=None):
     snap.add_argument(
         "--student-model",
         help="Approved student model to isolate in student training arms when multiple students exist",
+    )
+    snap.add_argument(
+        "--student-revision",
+        action="append",
+        default=[],
+        help="Additional approved 40-hex bf16 student checkpoint SHA for multi-round post-training (repeatable)",
     )
     snap.add_argument(
         "--node-bundle",
@@ -1295,9 +1334,21 @@ def main(argv=None):
                 with sources(teacher["builder_commit"]) as (_, builders):
                     yield builders
 
-            nodes = signed_students(args.node_bundle, None, None, key, sources_for_bundle=sources_for_bundle)
+            nodes = signed_students(
+                args.node_bundle,
+                None,
+                None,
+                key,
+                sources_for_bundle=sources_for_bundle,
+                student_revisions=args.student_revision,
+            )
             restatements = lambda lookup: signed_restatements(
-                args.restatement_bundle, None, key, lookup, builders_for_teacher=builders_for_teacher
+                args.restatement_bundle,
+                None,
+                key,
+                lookup,
+                builders_for_teacher=builders_for_teacher,
+                student_revisions=args.student_revision,
             )
         m = freeze(
             args.export_root,
@@ -1309,6 +1360,7 @@ def main(argv=None):
             node_rows=nodes,
             restated=restatements,
             student_model=args.student_model,
+            student_revisions=args.student_revision,
         )
         print(
             json.dumps(

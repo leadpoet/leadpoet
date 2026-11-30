@@ -358,6 +358,10 @@ class CollectionBroker:
                 request_id,
             )
             transport = collection_vault.VaultTransport(scoped)
+        elif provider == "deepline" and secret.startswith("lov1."):
+            from lab_arena import collection_vault
+
+            transport = collection_vault.VaultTransport(collection_vault.client())
         admitted, timeout = self._reserve_for_call(
             request_id, provider, max(1, reserve), digest(content), timeout
         )

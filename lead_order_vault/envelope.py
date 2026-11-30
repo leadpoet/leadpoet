@@ -233,4 +233,14 @@ def seal_standing_keys(signed, identity, keys, *, paid):
             identity["encryption"]["public_key"],
         )
         sealed[field] = seal(secret, header)
+    if keys.get("deepline_api_key") is not None:
+        sealed["deepline_envelope"] = seal(
+            keys["deepline_api_key"],
+            Header(
+                "deepline",
+                "runtime",
+                signed["hotkey"],
+                identity["encryption"]["public_key"],
+            ),
+        )
     return sealed

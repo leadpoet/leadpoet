@@ -261,7 +261,16 @@ def student_answer_complete(meta):
     )
 
 
-def _derive(builders, original, model, scratch, provenance=None, model_revision=None):
+def _derive(
+    builders,
+    original,
+    model,
+    scratch,
+    provenance=None,
+    model_revision=None,
+    *,
+    extra_student_revisions=(),
+):
     # The CLI reads the producer's original files. Downstream users rebuild from
     # these same bytes; the stored student checkpoint itself is never trusted.
 
@@ -276,9 +285,14 @@ def _derive(builders, original, model, scratch, provenance=None, model_revision=
         raise ValueError("student record contains credentials")
     meta = json.loads(original["meta.json"])
     if model_revision is not None:
-        from lab_arena.collection_programs import is_approved_student
-        if (not is_approved_student(model, model_revision)
-                or provenance is not None or meta.get("local") is not True):
+        from lab_arena.collection_programs import is_approved_student_checkpoint
+        if (
+            not is_approved_student_checkpoint(
+                model, model_revision, extra_revisions=extra_student_revisions
+            )
+            or provenance is not None
+            or meta.get("local") is not True
+        ):
             raise ValueError("invalid local student weights")
     for name, value in original.items():
         parsed = (
@@ -376,12 +390,29 @@ def _derive(builders, original, model, scratch, provenance=None, model_revision=
     }
 
 
-def prepare_student_source(harness, builders, folder, *, model, provenance=None, model_revision=None):
+def prepare_student_source(
+    harness,
+    builders,
+    folder,
+    *,
+    model,
+    provenance=None,
+    model_revision=None,
+    extra_student_revisions=(),
+):
     with tempfile.TemporaryDirectory(prefix="collection-student-") as temp:
-        return _derive(builders, _native_files(folder), model, Path(temp), provenance, model_revision)
+        return _derive(
+            builders,
+            _native_files(folder),
+            model,
+            Path(temp),
+            provenance,
+            model_revision,
+            extra_student_revisions=extra_student_revisions,
+        )
 
 
-def validate_student_source(harness, builders, source):
+def validate_student_source(harness, builders, source, *, extra_student_revisions=()):
     with tempfile.TemporaryDirectory(prefix="collection-student-") as temp:
         proof = _derive(
             builders,
@@ -390,6 +421,7 @@ def validate_student_source(harness, builders, source):
             Path(temp),
             source.get("provenance"),
             source.get("student_model_revision"),
+            extra_student_revisions=extra_student_revisions,
         )
     if digest(proof) != digest(source):
         raise ValueError("student branch does not match its replay")

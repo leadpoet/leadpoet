@@ -2801,14 +2801,27 @@ class ArenaService:
         if mode == "off":
             raise ServiceError("collection_inactive", 404)
         try:
-            if mode == "live" and offer_id is None and task_scope in (None, collection_intake.POOL_SCOPE):
+            if mode == "live" and offer_id is None and task_scope in (
+                None,
+                collection_intake.POOL_SCOPE,
+                collection_intake.LIVE_RESEARCH_POOL_SCOPE,
+            ):
                 activated = self._store._transport.rpc("collection_pool_active_v1", {})
                 if activated is True:
+                    if task_scope == collection_intake.LIVE_RESEARCH_POOL_SCOPE:
+                        return collection_intake.terms(
+                            mode,
+                            collection_intake.LIVE_RESEARCH_POOL_SCOPE,
+                            reward_rate_bps=15000,
+                        )
                     rate = collection_intake.active_pool_reward_rate(self._store._transport)
                     return collection_intake.terms(mode, collection_intake.POOL_SCOPE, reward_rate_bps=rate)
                 if activated is not False:
                     raise ArenaStoreUnavailable("collection pool readiness unavailable")
-                if task_scope == collection_intake.POOL_SCOPE:
+                if task_scope in (
+                    collection_intake.POOL_SCOPE,
+                    collection_intake.LIVE_RESEARCH_POOL_SCOPE,
+                ):
                     raise ServiceError("collection_inactive", 404)
             task_scope = task_scope or collection_intake.TASK_SCOPE
             if offer_id is not None and (mode != "live" or task_scope != collection_intake.TASK_SCOPE):

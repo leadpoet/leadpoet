@@ -14,8 +14,19 @@ from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 from lab_arena.collection_pool import (
-    POOL_SCOPE, POOL_PAYMENT_RULE, POOL_TERMS, POOL_TERMS_HASH, POOL_TERMS_BY_RATE, POOL_GRANT_HASHES,
+    LIVE_RESEARCH_GRANT_HASHES,
+    LIVE_RESEARCH_POOL_SCOPE,
+    LIVE_RESEARCH_POOL_TERMS_BY_RATE,
+    LIVE_RESEARCH_POOL_TERMS_HASH,
+    POOL_GRANT_HASHES,
+    POOL_PAYMENT_RULE,
+    POOL_SCOPE,
+    POOL_TERMS,
+    POOL_TERMS_BY_RATE,
+    POOL_TERMS_HASH,
+    STANDING_POOL_SCOPES,
     require_reward_rate,
+    standing_terms_for_scope,
 )
 from lab_arena import contracts, store
 from lab_arena.credentials import OPENROUTER_FUNDING_FIELDS
@@ -58,6 +69,8 @@ HOSTED_STUDENT_ROUTES = {
 }
 STANDING_ROUTES = {**GENERATOR_ROUTES, **HOSTED_STUDENT_ROUTES}
 PROVIDERS = ("openrouter",)
+RESEARCH_PROVIDERS = ("openrouter", "deepline")
+RESEARCH_SCENARIO = re.compile(r"research-[A-Za-z0-9_-]{1,96}")
 TASK_SCOPE = "synthetic_workflows"
 SYNTHETIC_SCENARIO = re.compile(
     r"(?:C[0-9]{2}|K[0-9]{2}|B[1-8]|E[1-7]|P[1-7])-s[1-9][0-9]{0,7}"
@@ -216,12 +229,29 @@ def active_pool_reward_rate(transport):
         raise IntakeError("collection_pool_rate_unavailable", 503) from exc
 
 
-def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=12500):
-    if mode == "live" and task_scope == POOL_SCOPE:
-        text, digest = POOL_TERMS_BY_RATE[require_reward_rate(reward_rate_bps)]
-        return {"mode": mode, "task_scope": task_scope, "terms": text, "terms_sha256": digest,
-                "network": "finney", "netuid": 71, "cap_type": "lifetime",
-                "reward_multiplier": f"{reward_rate_bps / 10000:.2f}"}
+def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None):
+    if mode == "live" and task_scope in STANDING_POOL_SCOPES:
+        default_rate = 12500 if task_scope == POOL_SCOPE else 15000
+        rate = default_rate if reward_rate_bps is None else reward_rate_bps
+        try:
+            text, digest = standing_terms_for_scope(task_scope, rate)
+        except ValueError:
+            if task_scope == POOL_SCOPE:
+                raise
+            raise IntakeError("collection_scope_unavailable", 422) from None
+        doc = {
+            "mode": mode,
+            "task_scope": task_scope,
+            "terms": text,
+            "terms_sha256": digest,
+            "network": "finney",
+            "netuid": 71,
+            "cap_type": "lifetime",
+            "reward_multiplier": f"{rate / 10000:.2f}",
+        }
+        if task_scope == LIVE_RESEARCH_POOL_SCOPE:
+            doc["providers"] = list(RESEARCH_PROVIDERS)
+        return doc
     if task_scope not in (TASK_SCOPE, CORRECTION_SCOPE) or mode not in ("pilot", "live"):
         raise IntakeError("collection_scope_unavailable", 422)
     if task_scope == CORRECTION_SCOPE:
@@ -334,9 +364,14 @@ def signed_daily_slots(body):
 
 
 def standing_limit(body):
+    allowed_hashes = (
+        LIVE_RESEARCH_GRANT_HASHES
+        if body.get("task_scope") == LIVE_RESEARCH_POOL_SCOPE
+        else POOL_GRANT_HASHES
+    )
     if (set(body) - {"replaces_registration_id"} != {"credentials_sha256", "terms_sha256", "task_scope", "spend_limit_microusd", "priority"}
-            or body["task_scope"] != POOL_SCOPE or not isinstance(body["terms_sha256"], str)
-            or body["terms_sha256"] not in POOL_GRANT_HASHES
+            or body["task_scope"] not in STANDING_POOL_SCOPES or not isinstance(body["terms_sha256"], str)
+            or body["terms_sha256"] not in allowed_hashes
             or type(body["priority"]) is not int or body["priority"] not in (0, 1)):
         raise IntakeError("collection_consent_invalid")
     if "replaces_registration_id" in body:
@@ -411,7 +446,8 @@ class CollectionIntake:
     def register(self, signed, owner, credentials, *, published=None):
         """Caller authenticates the scoped signed envelope. Only that envelope is retained."""
         body, hk = signed["body"], signed["hotkey"]
-        if body.get("task_scope") == POOL_SCOPE:
+        task_scope = body.get("task_scope")
+        if task_scope in STANDING_POOL_SCOPES:
             if self.mode != "live":
                 raise IntakeError("collection_consent_invalid")
             cap = standing_limit(body)
@@ -421,6 +457,8 @@ class CollectionIntake:
         if published is None:
             if body["task_scope"] == POOL_SCOPE:
                 published = terms(self.mode, POOL_SCOPE, reward_rate_bps=active_pool_reward_rate(self.transport))
+            elif body["task_scope"] == LIVE_RESEARCH_POOL_SCOPE:
+                published = terms(self.mode, LIVE_RESEARCH_POOL_SCOPE, reward_rate_bps=15000)
             else:
                 published = terms(self.mode, body["task_scope"])
             if self.mode == "live" and body["task_scope"] == TASK_SCOPE and "offer_id" in body:
@@ -433,10 +471,26 @@ class CollectionIntake:
             and body["terms_sha256"] in POOL_GRANT_HASHES
             and body["terms_sha256"] != published["terms_sha256"]
         )
+        allowed_sealed_sets = (
+            (
+                {"provider", "envelope", "management_envelope"},
+                {"provider", "envelope", "management_envelope", "deepline_envelope"},
+            )
+            if task_scope == LIVE_RESEARCH_POOL_SCOPE
+            else ({"provider", "envelope", "management_envelope"},)
+        )
+        allowed_plain_sets = (
+            (
+                set(OPENROUTER_FUNDING_FIELDS),
+                set(OPENROUTER_FUNDING_FIELDS) | {"deepline_api_key"},
+            )
+            if task_scope == LIVE_RESEARCH_POOL_SCOPE
+            else (set(OPENROUTER_FUNDING_FIELDS),)
+        )
         sealed = (
-            body.get("task_scope") == POOL_SCOPE
+            task_scope in STANDING_POOL_SCOPES
             and isinstance(credentials, dict)
-            and set(credentials) == {"provider", "envelope", "management_envelope"}
+            and set(credentials) in allowed_sealed_sets
             and credentials.get("provider") == "openrouter"
         )
         if (
@@ -444,7 +498,7 @@ class CollectionIntake:
             or body.get("offer_id") != published.get("offer_id")
             or signed["round_id"] != scope_id(self.mode)
             or not isinstance(credentials, dict)
-            or (not sealed and set(credentials) != set(OPENROUTER_FUNDING_FIELDS))
+            or (not sealed and set(credentials) not in allowed_plain_sets)
             or not all(isinstance(v, str) for v in credentials.values())
             or (not sealed and body["credentials_sha256"] != contracts.document_hash(credentials))
         ):
@@ -461,6 +515,7 @@ class CollectionIntake:
         registration = str(uuid.UUID(hex=signed["request_id"]))
         prefix = "collection:" + registration
         key = None
+        deepline = None
         if not replay_only:
             if sealed:
                 from lab_arena import collection_vault
@@ -488,6 +543,26 @@ class CollectionIntake:
                 ):
                     raise IntakeError("collection_vault_key_unverified", 422)
                 encrypted = credentials["envelope"]
+                if "deepline_envelope" in credentials:
+                    dl_fp = check.get("deepline_fingerprint")
+                    if not isinstance(dl_fp, str) or not contracts.SHA256_RE.fullmatch(dl_fp):
+                        raise IntakeError("collection_vault_key_unverified", 422)
+                    deepline = {
+                        "key_id": str(uuid.uuid5(uuid.UUID(registration), "deepline")),
+                        "fingerprint": dl_fp,
+                        "ciphertext_b64": credentials["deepline_envelope"],
+                    }
+            elif "deepline_api_key" in credentials:
+                encrypted_map = self.credential_manager.validate_and_encrypt(
+                    credentials, submission_id=prefix, miner_hotkey=hk
+                )
+                encrypted = encrypted_map["openrouter"]
+                fingerprint = contracts.hash_bytes(credentials["openrouter_api_key"].encode())
+                deepline = {
+                    "key_id": str(uuid.uuid5(uuid.UUID(registration), "deepline")),
+                    "fingerprint": contracts.hash_bytes(credentials["deepline_api_key"].encode()),
+                    "ciphertext_b64": encrypted_map["deepline"],
+                }
             else:
                 encrypted = self.credential_manager.validate_openrouter_funding(
                     credentials, submission_id=prefix, miner_hotkey=hk
@@ -498,7 +573,7 @@ class CollectionIntake:
                 "fingerprint": fingerprint,
                 "ciphertext_b64": encrypted,
             }
-            if body["task_scope"] == POOL_SCOPE:
+            if body["task_scope"] in STANDING_POOL_SCOPES:
                 proof = (
                     check.get("provider_credit")
                     if sealed
@@ -518,7 +593,7 @@ class CollectionIntake:
             consent=signed,
             cap=cap,
             openrouter=key,
-            deepline=None,
+            deepline=deepline,
         )
 
     def revoke(self, hotkey, registration_id):
@@ -625,7 +700,32 @@ class CollectionIntake:
             raise IntakeError("pilot_quote_must_be_zero")
         return self._claim_slots(experiment, harness_commit, terms_hash, fixed_quote, expected_model)
 
+    def claim_research_pool(self, experiment, harness_commit, *, expected_model="*"):
+        if (
+            self.mode != "live"
+            or experiment.raw.get("mode") != "live"
+            or experiment.raw.get("task_scope") != LIVE_RESEARCH_POOL_SCOPE
+            or experiment.raw.get("terms_sha256") != LIVE_RESEARCH_POOL_TERMS_HASH
+            or experiment.raw.get("payment_rule") != POOL_PAYMENT_RULE
+            or not re.fullmatch(r"pool-[0-9a-f]{64}", experiment.batch_id)
+            or not experiment.slots
+        ):
+            raise IntakeError("collection_consent_invalid")
+        if not all(
+            isinstance(case.get("scenario_id"), str)
+            and RESEARCH_SCENARIO.fullmatch(case["scenario_id"])
+            for case, _, _ in experiment.slots
+        ):
+            raise IntakeError("collection_scenarios_invalid")
+        return self._claim_slots(
+            experiment, harness_commit, LIVE_RESEARCH_POOL_TERMS_HASH, 0, expected_model
+        )
+
     def claim_pool(self, experiment, harness_commit, *, expected_model="*"):
+        if experiment.raw.get("task_scope") == LIVE_RESEARCH_POOL_SCOPE:
+            return self.claim_research_pool(
+                experiment, harness_commit, expected_model=expected_model
+            )
         if (self.mode != "live" or experiment.raw["mode"] != "live"
                 or experiment.raw.get("terms_sha256") != POOL_TERMS_HASH
                 or experiment.raw.get("payment_rule") != POOL_PAYMENT_RULE
@@ -654,7 +754,8 @@ class CollectionIntake:
         )
 
     def credential(self, job_id, lease_token, provider):
-        if provider not in PROVIDERS:
+        allowed_providers = RESEARCH_PROVIDERS if self.mode == "live" else PROVIDERS
+        if provider not in allowed_providers:
             raise IntakeError("collection_provider_invalid")
         row = self._rpc(
             self._credential_reader,
@@ -669,11 +770,15 @@ class CollectionIntake:
             from lead_order_vault import envelope
 
             header, _ = envelope.read_header(sealed)
+            valid_purpose = (
+                header.purpose.startswith("standing-paid:")
+                if provider == "openrouter"
+                else provider == "deepline" and header.purpose == "runtime"
+            )
             if (
-                provider != "openrouter"
-                or header.provider != provider
+                header.provider != provider
                 or header.miner_hotkey != row.get("miner_hotkey")
-                or not header.purpose.startswith("standing-paid:")
+                or not valid_purpose
             ):
                 raise IntakeError("collection_vault_key_mismatch", 403)
             return sealed

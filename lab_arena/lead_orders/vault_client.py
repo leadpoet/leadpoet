@@ -153,12 +153,15 @@ class VaultClient:
         provider: str,
         envelope: str,
         management_envelope: Optional[str],
+        deepline_envelope: Optional[str] = None,
         standing_consent: Optional[Mapping] = None,
         standing_paid: bool = False,
     ) -> Dict[str, Any]:
         document: Dict[str, Any] = {"provider": provider, "envelope": envelope}
         if management_envelope is not None:
             document["management_envelope"] = management_envelope
+        if deepline_envelope is not None:
+            document["deepline_envelope"] = deepline_envelope
         if standing_paid:
             document["standing_paid"] = True
         if standing_consent is not None:

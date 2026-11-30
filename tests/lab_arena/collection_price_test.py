@@ -95,12 +95,14 @@ def test_safety_retention_or_unknown_tier_cannot_admit_a_funding_job(safety):
     assert error.value.code == "strict_retention_unavailable"
 
 
-@pytest.mark.parametrize("quantization,parameters,expected", [
-    ("fp4", ["tools", "reasoning"], True),
-    ("bf16", ["tools", "reasoning"], False),
-    ("fp4", ["reasoning"], False),
+@pytest.mark.parametrize("quantization,parameters,permission,expected", [
+    ("fp4", ["tools", "reasoning"], "approved", True),
+    ("bf16", ["tools", "reasoning"], "approved", False),
+    ("fp4", ["reasoning"], "approved", False),
+    ("fp4", ["tools", "reasoning"], "unlisted", False),
+    ("fp4", ["tools", "reasoning"], "other_revision", False),
 ])
-def test_hosted_inkling_endpoint_matches_training_format_and_supports_tools(quantization, parameters, expected):
+def test_hosted_inkling_endpoint_matches_training_format_and_supports_tools(quantization, parameters, permission, expected):
     from lab_arena.collection_intake import GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
 
@@ -115,10 +117,27 @@ def test_hosted_inkling_endpoint_matches_training_format_and_supports_tools(quan
 
     def catalog(req, timeout):
         data = [row] if req.full_url.endswith("/zdr") else {"id": model, "endpoints": [row]}
+        if req.full_url.endswith("/models?distillable=true"):
+            data = [] if permission == "unlisted" else [
+                {"id": model, "canonical_slug": pin.revision if permission == "approved" else "other-revision"}
+            ]
         return io.BytesIO(json.dumps({"data": data}).encode())
 
+    from lab_arena.collection_prices import claim_at_current_price
+
+    phases = []
+    def claim(*, expected_model):
+        phases.append(expected_model)
+        return {"model": model}
+
+    def price(selected):
+        return endpoint_prices(routes, models=[selected], open_url=catalog)
+
     if expected:
-        assert endpoint_prices(routes, models=[model], open_url=catalog)["endpoint_providers"] == {model: "PrimeIntellect"}
+        _, prices = claim_at_current_price(claim, price)
+        assert prices["endpoint_providers"] == {model: "PrimeIntellect"}
+        assert phases == [None, model]
     else:
         with pytest.raises(CatalogError, match="hosted student"):
-            endpoint_prices(routes, models=[model], open_url=catalog)
+            claim_at_current_price(claim, price)
+        assert phases == [None]

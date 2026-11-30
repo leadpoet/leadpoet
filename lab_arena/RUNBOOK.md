@@ -167,6 +167,31 @@ pass. Read back the definition and permissions, and verify v2/v3 parity on a
 retained submission. To roll back v3, remove only its allowlist route and revoke
 its EXECUTE from `leadpoet_capture_reader`; v1, v2 and the key remain unchanged.
 
+### Collection capture summary
+
+Migration `801-collection-capture-summary.sql` adds
+`collection_capture_summary_v1(p_since DATE)` for the same reader role and key.
+Collection jobs (experiments, standing pools and batches) do not write the
+Arena ledger, so the v1 to v3 functions never see them. The function returns
+one row per collection day and batch from `collection_jobs`, `collection_calls`
+and `collection_call_receipts`, for days on or after `p_since` within the last
+45 days: the lane (`pool`, `experiment` or `batch`, from the batch prefix),
+jobs (one trajectory each), finished and accepted jobs, truncated SHA-256
+digests of the scenario ids, admitted and 2xx-completed OpenRouter and Deepline
+calls, receipt spend in micro-USD, and per-model jobs, completed calls and
+spend. Judge calls are excluded. A spend column is NULL while any of its calls
+lacks a costed receipt. It returns no hotkeys, keys, prompts, bodies, model
+output or scenario text. Reasoning and token counts live only in the saved
+bodies in S3 and are not part of this function.
+
+Apply the exact committed migration through the owner path and deploy the
+renderer's added POST allowlist route, in either order: the site shows the
+collection collector as not ready until both answer. Verify with the reader
+key: `POST /rest/v1/rpc/collection_capture_summary_v1` with
+`{"p_since": "<day>"}`. To roll back, remove only its allowlist route and
+revoke its EXECUTE from `leadpoet_capture_reader`; the Arena readers and the key
+remain unchanged.
+
 To enable the original v1 reader:
 
 1. Apply 593 through the configured repository migration helper. It is

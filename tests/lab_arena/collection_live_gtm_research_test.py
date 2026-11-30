@@ -354,6 +354,7 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
                     "provider": "openrouter",
                     "miner_hotkey": params["p_hotkey"],
                     "submission_id": "collection:" + params["p_id"],
+                    "standing_consent":params["p_consent"],
                 }
                 if params["p_deepline"] is not None:
                     stored_keys["deepline"] = {
@@ -361,6 +362,7 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
                         "provider": "deepline",
                         "miner_hotkey": params["p_hotkey"],
                         "submission_id": "collection:" + params["p_id"],
+                    "standing_consent":params["p_consent"],
                     }
                 return {"status": "enrolled", "registration_id": params["p_id"]}
             if name == "collection_statement_v1":

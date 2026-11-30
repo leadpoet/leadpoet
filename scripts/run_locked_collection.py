@@ -1535,8 +1535,16 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     """Return how many new jobs were executed, for bounded pilot polling."""
     prompt = json.loads(args.prompt.read_text())
     from lab_arena import collection_experiment as experiments
+    from lab_arena import collection_research_pool
+    research_spec = None
     experiment = None
-    if raw.get("schema") == experiments.SCHEMA:
+    if raw.get("schema") == collection_research_pool.SCHEMA:
+        research_spec = collection_research_pool.load_research_pack(raw, prompt)
+        if args.offer_directory or args.pilot_only or args.rejudge_ready or args.claim_pack or args.control_pack or args.next_correction:
+            p.error("licensed research requires its own bounded private worker")
+        policy = research_spec.policy
+        scenarios = [raw["scenario_id"]]
+    elif raw.get("schema") == experiments.SCHEMA:
         if args.research_stdio or args.rejudge_ready or args.claim_pack or args.control_pack or args.research_case_index:
             p.error("correction experiments require synthetic inputs only")
         experiment = experiments.load_experiment(raw, prompt)
@@ -1585,7 +1593,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         or any(s.startswith("research-") for s in scenarios)
     ):
         p.error("the pilot worker requires a synthetic qualification batch")
-    controls = None if experiment else ControlPack(
+    controls = None if experiment or research_spec else ControlPack(
         raw,
         (
             json.loads(args.control_pack.read_text())
@@ -1646,7 +1654,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                         "models": (
                             len({a["model"] for a in raw["arms"]})
                             if experiment
-                            else len(raw["budgets_microusd"])
+                            else 1 if research_spec else len(raw["budgets_microusd"])
                         ),
                         "scenarios": len(scenarios),
                         "champion": agent,
@@ -1697,7 +1705,21 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             transport = stack.enter_context(closing(HttpxProviderTransport()))
             if args.research_stdio:
                 stack.enter_context(redirect_stdout(sys.stderr))
-            if experiment:
+            if research_spec:
+                from lab_arena import collection_vault
+                from lab_arena.collection_governor import GovernedIntake, prepare_epoch
+                from scripts.prepare_collection_experiment import lock_pool_directory
+                if not collection_vault.enabled():
+                    p.error("licensed research requires the active attested vault")
+                epoch = lambda: chain.current_settlement_epoch(client, cutover)
+                lock = partial(lock_pool_directory, args.batch.parent.resolve())
+                epoch_id = prepare_epoch(client, cutover, db, lock)
+                intake = GovernedIntake(db, cm, epoch_id, research_spec.routes, epoch, admission_lock=lock,
+                                        research_registration=raw["registration_id"])
+                completed = collection_research_pool.run_research_pack(
+                    research_spec, research, intake, db, objects, transport, intake.prices,
+                    lambda hk: resolve_finalized_owner(client, hk), epoch)
+            elif experiment:
                 if not standing and not judge_key:
                     raise ValueError("private claim-reader credential unavailable")
                 intake = CollectionIntake(db, cm, mode)

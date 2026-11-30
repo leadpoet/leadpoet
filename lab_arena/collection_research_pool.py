@@ -1,0 +1,279 @@
+"""One licensed train-split research assignment, executed by the existing private relay."""
+
+from __future__ import annotations
+
+from functools import partial
+from pathlib import Path
+import json
+import os
+import re
+import tempfile
+from uuid import UUID
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from lab_arena import collection_judge as judge, contracts
+from lab_arena.collection_broker import CollectionBroker
+from lab_arena.collection_experiment import Experiment, finish_pool_job
+from lab_arena.collection_intake import GENERATOR_ROUTES, RESEARCH_SCENARIO, MAX_MICROUSD
+from lab_arena.collection_pool import (
+    LIVE_RESEARCH_POOL_SCOPE,
+    LIVE_RESEARCH_POOL_TERMS_HASH,
+    POOL_PAYMENT_RULE,
+    pool_target_microusd,
+)
+from lab_arena.collection_prices import claim_at_current_price
+from lab_arena.collection_trajectories import verified_grants
+from lab_arena.collection_workflow import CHAMPION_REV, POET_REV, read_artifact, store_artifact
+
+
+SCHEMA = "collection.licensed-research-pool.v1"
+
+
+def load_research_pack(raw, prompt):
+    fields = {
+        "schema",
+        "mode",
+        "task_scope",
+        "terms_sha256",
+        "payment_rule",
+        "registration_id",
+        "model",
+        "scenario_id",
+        "budget_microusd",
+        "research_index_sha256",
+        "seed",
+    }
+    if (
+        set(raw) != fields
+        or raw["schema"] != SCHEMA
+        or raw["mode"] != "live"
+        or raw["task_scope"] != LIVE_RESEARCH_POOL_SCOPE
+        or raw["terms_sha256"] != LIVE_RESEARCH_POOL_TERMS_HASH
+        or raw["payment_rule"] != POOL_PAYMENT_RULE
+        or raw["model"] not in GENERATOR_ROUTES
+        or not RESEARCH_SCENARIO.fullmatch(raw["scenario_id"])
+        or len(raw["scenario_id"]) > 99
+        or str(UUID(raw["registration_id"])) != raw["registration_id"]
+        or type(raw["budget_microusd"]) is not int
+        or not 1 <= raw["budget_microusd"] <= MAX_MICROUSD
+        or not re.fullmatch(r"[a-f0-9]{64}", raw["research_index_sha256"])
+    ):
+        raise ValueError("invalid standing research pack")
+    # The existing native verifier grades the actual returned companies against the pinned
+    # research case. No independent model panel or judge charge is required for that grade.
+    routes = {model: route.tag for model, route in GENERATOR_ROUTES.items()}
+    routes.update({model: entry.route for model, entry in judge.QUALIFICATION_JUDGES.items()})
+    settings = contracts.document_hash(
+        [raw, CHAMPION_REV, POET_REV, GENERATOR_ROUTES[raw["model"]], judge.digest(prompt)]
+    )
+    batch = "pool-" + settings.removeprefix("sha256:")
+    policy = judge.BatchPolicy(batch, raw["seed"], judge.digest(prompt))
+    slots = (
+        (
+            {"scenario_id": raw["scenario_id"]},
+            {"model": raw["model"], "budget_microusd": raw["budget_microusd"]},
+            0,
+        ),
+    )
+    return Experiment(raw, settings, batch, routes, slots, policy)
+
+
+def training_status(checks):
+    # A retrieval-only fallback can supply useful evidence but cannot prove the
+    # native qualification class. Keep such records private pending a real grade.
+    required = (
+        "answered",
+        "shape",
+        "privacy",
+        "training_split",
+        "complete_authorized_research_capture",
+        "native_coverage",
+    )
+    if not all(checks.get(k) is True for k in required):
+        return None
+    native = ("distinct_companies", "nonempty_output", "native_qualified")
+    if not all(type(checks.get(k)) is bool for k in native):
+        return None
+    return "accepted" if all(checks[k] for k in native) else "code_rejected"
+
+
+def run_research_pack(spec, research, intake, database, objects, transport, prices, owner_lookup, epoch):
+    license_doc = research.grant.document
+    research.grant.active()
+    for field, expected in (
+        ("batch_id", spec.batch_id),
+        ("registration_id", spec.raw["registration_id"]),
+        ("scenario_id", spec.raw["scenario_id"]),
+        ("model", spec.raw["model"]),
+        ("terms_sha256", spec.raw["terms_sha256"]),
+    ):
+        if license_doc[field] != expected:
+            raise ValueError("deployed research license differs from frozen pack")
+    if owner_lookup(license_doc["miner_hotkey"]).coldkey != license_doc["owner_coldkey"]:
+        raise ValueError("research funding owner changed")
+    job, pricing = claim_at_current_price(partial(intake.claim_research_pool, spec, CHAMPION_REV), prices)
+    if job is None:
+        return 0
+    rid, batch = job["job_id"], job["batch_id"]
+    artifact = None
+    try:
+        if (
+            job.get("registration_id") != license_doc["registration_id"]
+            or job.get("miner_hotkey") != license_doc["miner_hotkey"]
+            or job.get("owner_coldkey") != license_doc["owner_coldkey"]
+            or batch != spec.batch_id
+            or job.get("model") != spec.raw["model"]
+            or job.get("scenario_id") != spec.raw["scenario_id"]
+            or job.get("mode") != "live"
+            or job.get("reward_rate_bps") != 15000
+            or not job.get("deepline_key_id")
+        ):
+            raise ValueError("licensed registration differs from governed assignment")
+        verified_grants(
+            database,
+            batch,
+            [job],
+            mode="live",
+            scope=LIVE_RESEARCH_POOL_SCOPE,
+            digest=LIVE_RESEARCH_POOL_TERMS_HASH,
+            subset=True,
+        )
+        row, packet = research(
+            dict(job, task_scope=LIVE_RESEARCH_POOL_SCOPE, terms_sha256=LIVE_RESEARCH_POOL_TERMS_HASH),
+            CollectionBroker(intake, database, transport, job, pricing, routes=spec.routes),
+        )
+        if (
+            row["run"] != rid
+            or packet["run_id"] != rid
+            or row["teacher"] != job["model"]
+            or packet["scenario_id"] != job["scenario_id"]
+            or row["research_evidence"]["grant_sha256"] != research.grant.sha256
+        ):
+            raise ValueError("research evidence differs from governed assignment")
+        save = partial(store_artifact, objects, batch, rid)
+        label = training_status(packet["checks"])
+        manifest = {
+            "training_status": label,
+            "job_id": rid,
+            "batch_id": batch,
+            "settings_sha256": spec.settings_hash,
+            "license": save("license", license_doc),
+            "generator": save("generator", row),
+            "packet": save("judge-input", packet),
+            "grader": "native_frozen_company_labels_v1",
+        }
+        artifact = save("manifest", manifest)["sha256"]
+        status = "accepted" if label is not None else "failed"
+        quality = {"payment_rule": POOL_PAYMENT_RULE, "training_status": label} if label else {}
+    except Exception:
+        finish_pool_job(intake, database, job, "failed", {}, artifact, epoch)
+        raise
+    # Never convert a lost settlement acknowledgement into a different outcome.
+    finish_pool_job(intake, database, job, status, quality, artifact, epoch)
+    return 1
+
+
+def export_research_pack(spec, database, objects, output):
+    batch = spec.batch_id
+    jobs = database.rpc("collection_batch_jobs_v1", {"p_batch": batch})
+    if len(jobs) != 1:
+        raise ValueError("expected one frozen licensed research job")
+    job = jobs[0]
+    rid = job["job_id"]
+    if (
+        job.get("status") != "accepted"
+        or job["batch_id"] != batch
+        or job["mode"] != "live"
+        or job["model"] != spec.raw["model"]
+        or job["scenario_id"] != spec.raw["scenario_id"]
+        or job["harness_commit"] != CHAMPION_REV
+        or job.get("reward_rate_bps") != 15000
+    ):
+        raise ValueError("research job is incomplete or differs from the frozen pack")
+    auth = verified_grants(
+        database,
+        batch,
+        jobs,
+        mode="live",
+        scope=LIVE_RESEARCH_POOL_SCOPE,
+        digest=LIVE_RESEARCH_POOL_TERMS_HASH,
+    )[rid]
+    load = partial(read_artifact, objects, batch, rid)
+    manifest = load("manifest", {"sha256": job["artifact_sha256"]}, 2 << 20)
+    if (
+        manifest["job_id"] != rid
+        or manifest["batch_id"] != batch
+        or manifest["settings_sha256"] != spec.settings_hash
+        or manifest["grader"] != "native_frozen_company_labels_v1"
+        or auth["registration_id"] != spec.raw["registration_id"]
+        or job["price_microusd"] != pool_target_microusd(job, auth["miner_cost_microusd"])
+    ):
+        raise ValueError("research manifest differs from funded outcome")
+    row = load("generator", manifest["generator"], 128 << 20)
+    packet = load("judge-input", manifest["packet"], 16 << 20)
+    license_doc = load("license", manifest["license"], 128 << 10)
+    evidence = row["research_evidence"]
+    label = training_status(packet["checks"])
+    if (
+        row["run"] != rid
+        or packet["run_id"] != rid
+        or row["teacher"] != job["model"]
+        or packet["scenario_id"] != job["scenario_id"]
+        or not label
+        or label != manifest["training_status"]
+        or evidence["complete"] is not True
+        or license_doc["batch_id"] != batch
+        or license_doc["registration_id"] != auth["registration_id"]
+        or license_doc["terms_sha256"] != LIVE_RESEARCH_POOL_TERMS_HASH
+        or contracts.document_hash(license_doc) != evidence["grant_sha256"]
+    ):
+        raise ValueError("research label or original license changed")
+    # Preserve all eligible decisions and their distinct contexts. Native failures
+    # remain explicitly negative; they never appear in the positive training file.
+    segments = row["research_rows"]
+    if not segments or any(
+        seg.get("teacher") != job["model"] or seg.get("run") != rid or seg.get("task") != job["scenario_id"]
+        for seg in segments
+    ):
+        raise ValueError("incomplete research decisions")
+    metadata = {
+        "batch_id": batch,
+        "run_id": rid,
+        "rows": len(segments),
+        "training_status": label,
+        "source_manifest_sha256": job["artifact_sha256"],
+        "settings_sha256": spec.settings_hash,
+        "terms_sha256": LIVE_RESEARCH_POOL_TERMS_HASH,
+        "grant_sha256": evidence["grant_sha256"],
+        "cost_microusd": auth["miner_cost_microusd"],
+        "price_microusd": job["price_microusd"],
+    }
+    if output.exists():
+        raise FileExistsError(output)
+    with tempfile.TemporaryDirectory(dir=output.parent) as td:
+        stage = Path(td) / "research.zip"
+        with ZipFile(stage, "x", compression=ZIP_DEFLATED) as z:
+            z.writestr("metadata.json", contracts.canonical_json(metadata))
+            z.writestr(
+                "positive.jsonl" if label == "accepted" else "negative.jsonl",
+                "".join(contracts.canonical_json(s) + "\n" for s in segments),
+            )
+            for idx, digest in enumerate(evidence["event_hashes"]):
+                key = f"collection/{batch}/{rid}/research-events/{idx:05d}.json"
+                data = objects.get_bounded(key, 128 << 20)
+                if contracts.hash_bytes(data) != digest:
+                    raise ValueError("research event differs from frozen manifest")
+                event = json.loads(data)
+                if (event["batch_id"], event["job_id"], event["index"], event["grant_sha256"]) != (
+                    batch,
+                    rid,
+                    idx,
+                    evidence["grant_sha256"],
+                ):
+                    raise ValueError("research journal order or identity changed")
+                # The complete journal contains private sources. Raw events remain
+                # in their rights-scoped store; only original hashes leave this gate.
+            z.writestr("provenance.json", contracts.canonical_json(evidence))
+        os.chmod(stage, 0o600)
+        os.link(stage, output)
+    return metadata

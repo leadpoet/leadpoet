@@ -8,6 +8,7 @@ from email.utils import parsedate_to_datetime
 
 from lab_arena import chain
 from lab_arena.collection_intake import CollectionIntake
+from lab_arena.collection_pool import LIVE_RESEARCH_POOL_TERMS_HASH
 from lab_arena.collection_prices import CatalogError, endpoint_prices
 from lab_arena.collection_rewards import emission_valuation
 
@@ -63,18 +64,21 @@ def retry_after_seconds(header):
 class GovernedIntake(CollectionIntake):
     _credential_reader = "working_credential"
 
-    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, before_claim=None):
+    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, before_claim=None, research_registration=None):
         super().__init__(database, credentials, "live")
         self.epoch = epoch
         self.routes = routes
         self.current_epoch = current_epoch
         self.admission_lock = admission_lock
         self.before_claim = before_claim
+        self.research_registration = research_registration
 
     def _lease(self, token, expected_model, *, registry_settings=None, route_parent=None, **params):
         if not params["batch"].startswith("pool-"):
             raise ValueError("governor only admits standing collection")
         routes = {m: self.routes[m] for m in set(params["models"])}
+        if params["terms_hash"] == LIVE_RESEARCH_POOL_TERMS_HASH:
+            routes["_research_registration"] = self.research_registration
         if registry_settings is not None:
             routes["_registry_settings_sha256"] = registry_settings
         if route_parent is not None:

@@ -56,7 +56,7 @@ BEGIN
    ALTER TABLE public.collection_batches ADD CONSTRAINT collection_batches_check CHECK (
     jsonb_typeof(models)='array' AND
     CASE WHEN batch_id ~ '^pool-[a-f0-9]{64}$' THEN mode='live'
-         AND experiment_terms_hash IN (
+         AND experiment_terms_hash IS NOT NULL AND experiment_terms_hash IN (
            'sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1',
            'sha256:3b6ed7b701f34933db3e7ff01597761584fe1b89e1fc8ad8496d3ecfbca5783d'
          )
@@ -89,7 +89,7 @@ DECLARE
  bill_fn regprocedure := 'public.collection_verified_generator_bill_v1(uuid)'::regprocedure;
  statement_fn regprocedure := 'public.collection_statement_v1(text,text)'::regprocedure;
  consents_fn regprocedure := 'public.collection_training_consents_v1(text)'::regprocedure;
- vault_consume regprocedure := to_regprocedure('public.collection_consume_vault_call_v1(uuid,text,text,text,text,text,text,text,bigint,uuid)');
+ vault_consume regprocedure := 'public.collection_consume_vault_call_v1(uuid,text,text,text,text,text,text,text,bigint,uuid)'::regprocedure;
  reg_body text;
  claim_body text;
  headroom_block text := $headroom$IF research_pool THEN
@@ -97,10 +97,11 @@ DECLARE
        INTO available,normal_funds
        FROM (
          SELECT (r.consent#>>'{body,priority}')::integer priority,
-           public.collection_pool_available_v1(o.key_id,NULL) room
+           least(public.collection_pool_available_v1(o.key_id,NULL),balance.provider_room) room
          FROM public.collection_registrations r
          JOIN public.collection_keys o ON o.registration_id=r.registration_id AND o.provider='openrouter' AND o.miner_hotkey=r.miner_hotkey AND o.revoked_at IS NULL
          JOIN public.collection_keys d ON d.registration_id=r.registration_id AND d.provider='deepline' AND d.miner_hotkey=r.miner_hotkey AND d.revoked_at IS NULL
+         LEFT JOIN public.collection_provider_rooms_v1() balance ON balance.key_id=o.key_id
          WHERE r.mode='live' AND r.revoked_at IS NULL
            AND r.consent#>>'{body,task_scope}'='live_gtm_research'
            AND r.consent#>>'{body,terms_sha256}'=p_terms_hash
@@ -160,7 +161,8 @@ BEGIN
       AND p_consent#>>'{body,spend_limit_microusd}'=p_cap::text AND p_cap BETWEEN 1 AND 10000000000
       AND jsonb_typeof(p_consent#>'{body,priority}')='number' AND p_consent#>>'{body,priority}' IN ('0','1')
       AND jsonb_typeof(p_openrouter)='object'
-      AND (p_deepline IS NULL OR p_deepline='null'::jsonb OR jsonb_typeof(p_deepline)='object'),false)
+      AND jsonb_typeof(p_deepline)='object'
+      AND p_openrouter->>'ciphertext_b64' LIKE 'lov1.%' AND p_deepline->>'ciphertext_b64' LIKE 'lov1.%',false)
    THEN RETURN jsonb_build_object('error','collection_consent_invalid'); END IF;
  ELSIF NOT coalesce(($new$
    );
@@ -182,7 +184,8 @@ BEGIN
       AND p_consent#>>'{body,spend_limit_microusd}'=p_cap::text AND p_cap BETWEEN 1 AND 10000000000
       AND jsonb_typeof(p_consent#>'{body,priority}')='number' AND p_consent#>>'{body,priority}' IN ('0','1')
       AND jsonb_typeof(p_openrouter)='object'
-      AND (p_deepline IS NULL OR p_deepline='null'::jsonb OR jsonb_typeof(p_deepline)='object'),false)
+      AND jsonb_typeof(p_deepline)='object'
+      AND p_openrouter->>'ciphertext_b64' LIKE 'lov1.%' AND p_deepline->>'ciphertext_b64' LIKE 'lov1.%',false)
    THEN RETURN jsonb_build_object('error','collection_consent_invalid'); END IF;
  ELSIF NOT coalesce(($new$
    );
@@ -208,6 +211,15 @@ BEGIN
    );
  END IF;
 
+ -- Return the original signed purpose only inside the authenticated private lease reader.
+ PERFORM pg_temp.research_pool_patch(
+   'public.collection_credential_v1(uuid,text,text)'::regprocedure,
+   $old$'submission_id',k.submission_id,'ciphertext_b64',k.ciphertext_b64)$old$,
+   $new$'submission_id',k.submission_id,'ciphertext_b64',k.ciphertext_b64)
+     || CASE WHEN j.batch_id LIKE 'pool-%' AND j.deepline_key_id IS NOT NULL THEN
+       jsonb_build_object('standing_consent',(SELECT consent FROM public.collection_registrations WHERE registration_id=j.registration_id))
+       ELSE '{}'::jsonb END$new$
+ );
  -- 2. Shared lifetime pool accounting & billing across OpenRouter + Deepline for live_gtm_research jobs.
  PERFORM pg_temp.research_pool_patch(
    avail,
@@ -215,6 +227,14 @@ BEGIN
    $new$LEFT JOIN public.collection_calls c ON c.job_id=j.job_id AND c.key_id IN (p_key,j.deepline_key_id)$new$
  );
 
+ PERFORM pg_temp.research_pool_patch(
+   avail,
+   $old$JOIN public.collection_keys old ON old.fingerprint=k.fingerprint AND old.provider=k.provider AND old.key_id<>p_key$old$,
+   $new$JOIN public.collection_keys current_key ON current_key.key_id=p_key OR (
+         current_key.registration_id=k.registration_id AND current_key.provider='deepline')
+   JOIN public.collection_keys old ON old.fingerprint=current_key.fingerprint AND old.provider=current_key.provider
+        AND old.key_id<>current_key.key_id$new$
+ );
  PERFORM pg_temp.research_pool_patch(
    reserve_fn,
    $old$IF p_provider<>'openrouter' OR public.collection_pool_available_v1(k.key_id,j.job_id)<p_amount THEN$old$,
@@ -225,6 +245,28 @@ BEGIN
    bill_fn,
    $old$HAVING bool_and(c.provider='openrouter' AND c.key_id=j.openrouter_key_id$old$,
    $new$HAVING bool_and(((c.provider='openrouter' AND c.key_id=j.openrouter_key_id) OR (j.batch_id ~ '^pool-[a-f0-9]{64}$' AND j.deepline_key_id IS NOT NULL AND c.provider='deepline' AND c.key_id=j.deepline_key_id))$new$
+ );
+
+ -- Direct service receipts cannot establish a research entitlement. Only the
+ -- verified vault path binds the lease, native provider identity and wire bytes.
+ PERFORM pg_temp.research_pool_patch(
+   bill_fn,
+   $old$AND count(*)=count(DISTINCT r.provider_id)$old$,
+   $new$AND (j.deepline_key_id IS NULL OR j.batch_id !~ '^pool-[a-f0-9]{64}$' OR bool_and(EXISTS (
+     SELECT FROM public.collection_vault_dispatches d
+     WHERE (d.job_id,d.request_id)=(c.job_id,c.request_id)
+       AND d.receipt->>'signature' ~ '^[a-f0-9]+$' AND d.receipt->>'public_key' ~ '^(02|03)[a-f0-9]{64}$'
+       AND d.receipt#>>'{document,boot_id}'=d.boot::text
+       AND d.receipt#>>'{document,standing_job}'=c.job_id::text
+       AND d.receipt#>>'{document,standing_request}'=c.request_id
+       AND d.receipt#>>'{document,provider}'=c.provider AND d.receipt#>>'{document,outcome}'='response'
+       AND d.receipt#>>'{document,request_sha256}'=c.request_hash
+       AND d.receipt#>>'{document,response_sha256}'=r.response_hash
+       AND d.receipt#>>'{document,response_status}'=r.http_status::text
+       AND (CASE WHEN c.provider='openrouter' THEN d.receipt#>>'{document,generation_id}'
+                 WHEN c.provider='deepline' THEN d.receipt#>>'{document,deepline_request_id}' END)=r.provider_id
+   )))
+   AND count(*)=count(DISTINCT r.provider_id)$new$
  );
 
  PERFORM pg_temp.research_pool_patch(
@@ -312,7 +354,7 @@ BEGIN
    claim,
    $old$IF p_mode IS DISTINCT FROM 'live' OR p_terms_hash IS DISTINCT FROM
        'sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1'$old$,
-   $new$IF p_mode IS DISTINCT FROM 'live' OR p_terms_hash NOT IN (
+   $new$IF p_mode IS DISTINCT FROM 'live' OR p_terms_hash IS NULL OR p_terms_hash NOT IN (
        'sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1',
        'sha256:3b6ed7b701f34933db3e7ff01597761584fe1b89e1fc8ad8496d3ecfbca5783d')$new$
  );
@@ -367,7 +409,8 @@ BEGIN
    FROM public.collection_registrations r
    JOIN public.collection_keys o ON o.registration_id=r.registration_id
    JOIN public.collection_keys d ON d.registration_id=r.registration_id
-   CROSS JOIN LATERAL (SELECT public.collection_pool_available_v1(o.key_id,NULL) AS available OFFSET 0) capacity
+   LEFT JOIN public.collection_provider_rooms_v1() balance ON balance.key_id=o.key_id
+   CROSS JOIN LATERAL (SELECT least(public.collection_pool_available_v1(o.key_id,NULL),balance.provider_room) AS available OFFSET 0) capacity
    WHERE r.mode='live' AND o.provider='openrouter' AND o.miner_hotkey=r.miner_hotkey
      AND d.provider='deepline' AND d.miner_hotkey=r.miner_hotkey
      AND r.revoked_at IS NULL AND o.revoked_at IS NULL AND d.revoked_at IS NULL
@@ -379,7 +422,10 @@ BEGIN
          AND declined.created_at>statement_timestamp()-interval '1 hour')
    ORDER BY (r.consent#>>'{body,priority}')::int DESC,capacity.available DESC,r.created_at,r.registration_id
    LIMIT 1 FOR UPDATE OF r,o,d;
-   IF FOUND THEN chosen_deepline := enrollment.deepline_key_id; END IF;
+   IF NOT FOUND OR enrollment.registration_id::text IS DISTINCT FROM p_routes->>'_research_registration' THEN
+     RETURN NULL; -- Only the highest-priority eligible grant may match the independent research license.
+   END IF;
+   chosen_deepline := enrollment.deepline_key_id;
  ELSIF pooled THEN
    day_utc := (clock_timestamp() AT TIME ZONE 'UTC')::date;
    SELECT r.registration_id,r.miner_hotkey,o.key_id openrouter_key_id INTO enrollment$new$

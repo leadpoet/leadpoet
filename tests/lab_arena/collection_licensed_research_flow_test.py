@@ -1,0 +1,423 @@
+"""Offline provider fixtures with genuine miner signatures, TLS vault, governed SQL and native research grading."""
+
+from contextlib import contextmanager
+from io import BytesIO
+import json
+from types import SimpleNamespace
+from uuid import UUID
+from zipfile import ZipFile
+
+from bittensor_wallet import Keypair
+import pytest
+from fastapi.testclient import TestClient
+
+from lab_arena import (
+    broker,
+    chain,
+    collection_intake as intake,
+    collection_judge as judge,
+    collection_vault,
+    contracts,
+    output,
+    store,
+)
+from lab_arena.api import create_app
+from lab_arena.collection_broker import VERSIONS
+from lab_arena.collection_governor import GovernedIntake
+from lab_arena.collection_pool import (
+    LIVE_RESEARCH_POOL_SCOPE,
+    LIVE_RESEARCH_POOL_TERMS_HASH,
+    POOL_PAYMENT_RULE,
+)
+from lab_arena.collection_research import FrozenResearchCases, RemoteResearch, send
+from lab_arena.collection_research_capture import ResearchGrant, REQUIRED_APPROVALS
+from lab_arena.collection_research_pool import (
+    SCHEMA,
+    export_research_pack,
+    load_research_pack,
+    run_research_pack,
+    training_status,
+)
+from lab_arena.lead_orders.vault_client import VaultClient
+from lab_arena.service import ArenaService, LocalObjectStore
+from lead_order_vault import envelope
+from lead_order_vault.vault import make_handler, UpstreamResponse
+from scripts.run_locked_collection import main as run_main
+from tests.lab_arena.collection_judge_test import PROMPT
+from tests.lab_arena.collection_live_gtm_research_pg_test import (
+    apply,
+    db,
+    pool,
+    migrate,
+    install_governor,
+    capacity,
+    SCRIPTS,
+)
+from tests.lab_arena.collection_research_evidence_test import case as fresh_case
+from tests.lab_arena.collection_research_test import params as response_request
+from tests.lead_order_vault.vault_test import (
+    _base,
+    _openrouter_provider,
+    _serving,
+    _tls_vault,
+    TOKEN,
+    DEPLOYMENT,
+    OPENROUTER_KEY,
+    MANAGEMENT_KEY,
+)
+
+MODEL = "qwen/qwen3.8-27b"
+SID = "research-acme"
+DL = "dl_" + "z" * 40
+
+
+def pack(registration):
+    return {
+        "schema": SCHEMA,
+        "mode": "live",
+        "task_scope": LIVE_RESEARCH_POOL_SCOPE,
+        "payment_rule": POOL_PAYMENT_RULE,
+        "terms_sha256": LIVE_RESEARCH_POOL_TERMS_HASH,
+        "registration_id": registration,
+        "seed": "fixture",
+        "research_index_sha256": judge.digest({SID: {}}),
+        "scenario_id": SID,
+        "model": MODEL,
+        "budget_microusd": 10000,
+    }
+
+
+def test_licensed_manifest_preflight(tmp_path, monkeypatch, capsys):
+    from contextlib import nullcontext
+    from scripts import run_locked_collection as command
+
+    raw = pack("11111111-1111-4111-8111-111111111111")
+    spec = load_research_pack(raw, PROMPT)
+    batch = tmp_path / "batch"
+    batch.write_text(json.dumps(raw))
+    prompt = tmp_path / "prompt"
+    prompt.write_text(json.dumps(PROMPT))
+    index = tmp_path / "index"
+    index.write_text(json.dumps({SID: {}}))
+    monkeypatch.setattr(command, "workflow_sources", lambda *args, **kw: nullcontext((None, None)))
+    assert (
+        run_main(
+            [
+                "--preflight",
+                "--batch",
+                str(batch),
+                "--prompt",
+                str(prompt),
+                "--research-case-index",
+                str(index),
+                "--champion-repo",
+                str(tmp_path),
+                "--poet-repo",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["batch"] == spec.batch_id
+    with pytest.raises(ValueError, match="invalid standing research"):
+        load_research_pack(dict(raw, task_scope="sales_sandbox"), PROMPT)
+
+
+def test_viewer_coverage_and_partial_runs_do_not_become_native_labels():
+    base = dict.fromkeys(
+        (
+            "answered",
+            "shape",
+            "privacy",
+            "training_split",
+            "complete_authorized_research_capture",
+            "native_coverage",
+            "distinct_companies",
+            "nonempty_output",
+            "native_qualified",
+        ),
+        True,
+    )
+    assert training_status(base) == "accepted"
+    assert training_status(dict(base, native_qualified=False)) == "code_rejected"
+    assert training_status(dict(base, native_coverage=False, source_coverage=True)) is None
+    for field in ("answered", "privacy", "training_split", "complete_authorized_research_capture", "shape"):
+        assert training_status(dict(base, **{field: False})) is None
+
+
+def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tmp_path, monkeypatch):
+    p = pool
+    migrate(p)
+    install_governor(p)
+    for n in (
+        774,
+        776,
+        777,
+        778,
+        779,
+        780,
+        782,
+        783,
+        786,
+        787,
+        788,
+        789,
+        790,
+        791,
+        792,
+        793,
+        794,
+        795,
+        797,
+        798,
+    ):
+        apply(p, next(SCRIPTS.glob(f"{n}-*.sql")))
+    p.activate()
+    assert capacity(p)
+
+    def connect():
+        conn = p.driver.connect(**p.dsn)
+        conn.autocommit = True
+        return conn
+
+    database = store.PsycopgTransport(connect, role="lab_arena_service")
+    intake.register_signatures()
+    monkeypatch.setattr(chain, "verify_hotkey_signature", chain.wallet_signature_verifier)
+    miner = Keypair.create_from_uri("//LicensedResearchFixture")
+    keys = {
+        "openrouter_api_key": OPENROUTER_KEY,
+        "openrouter_management_key": MANAGEMENT_KEY,
+        "deepline_api_key": DL,
+    }
+    signed = contracts.build_signed_request(
+        scope=intake.SCOPE["register"],
+        round_id=intake.scope_id("live"),
+        hotkey=miner.ss58_address,
+        timestamp=1,
+        body={
+            "task_scope": LIVE_RESEARCH_POOL_SCOPE,
+            "spend_limit_microusd": 100000,
+            "priority": 1,
+            "terms_sha256": LIVE_RESEARCH_POOL_TERMS_HASH,
+            "credentials_sha256": contracts.document_hash(keys),
+        },
+        sign_message=lambda m: miner.sign(m.encode()).hex(),
+    )
+    rid = str(UUID(signed["request_id"]))
+    service = object.__new__(ArenaService)
+    service._store = SimpleNamespace(_transport=database)
+    gateway = TestClient(create_app(service))
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
+    monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
+    _base(monkeypatch)
+    price = dict.fromkeys(broker.PRICED_COMPONENTS, "0")
+    price.update(prompt="0.000001", completion="0.000001")
+    monkeypatch.setattr(collection_vault, "route_prices", lambda *args: price)
+    upstream_auth = _openrouter_provider(
+        current={
+            "data": {
+                "organization_id": None,
+                "creator_user_id": "local-authority",
+                "is_management_key": False,
+                "limit_remaining": 0.8,
+            }
+        }
+    )
+    upstream_auth.responses["/api/v1/credits"] = UpstreamResponse(
+        200, [], b'{"data":{"total_credits":2.5,"total_usage":1}}'
+    )
+    posts = []
+
+    def upstream(method, host, path, headers, body, timeout, max_bytes):
+        if host == "gateway.subnet71.com":
+            reply = gateway.post(path, content=body, headers=headers)
+            return UpstreamResponse(reply.status_code, [], reply.content)
+        if host == "code.deepline.com" and path == "/api/v2/billing/balance":
+            return UpstreamResponse(200, [], b'{"balance_usd":10}')
+        if host == "openrouter.ai" and path in {"/api/v1/responses", "/api/v1/chat/completions"}:
+            assert headers["authorization"] == "Bearer " + OPENROUTER_KEY
+            request = json.loads(body)
+            assert request["provider"]["zdr"] is True
+            posts.append(path)
+            data = dict(
+                id=f"gen-licensed-{len(posts)}",
+                model=MODEL,
+                provider="DeepInfra",
+                usage={"cost": 0.00001},
+                openrouter_metadata={
+                    "endpoints": {
+                        "available": [{"selected": True, "model": VERSIONS[MODEL], "provider": "DeepInfra"}]
+                    }
+                },
+            )
+            if path.endswith("/responses"):
+                data.update(
+                    status="completed",
+                    output=[
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "Reviewed."}],
+                        }
+                    ],
+                )
+            else:
+                data["choices"] = [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": "Reviewed.",
+                            "reasoning": "Compare the original source.",
+                        },
+                    }
+                ]
+            return UpstreamResponse(200, [], json.dumps(data).encode())
+        return upstream_auth(method, host, path, headers, body, timeout, max_bytes)
+
+    vault, tls = _tls_vault(upstream)
+    with _serving(make_handler(vault), tls) as (_, url):
+        monkeypatch.setattr(collection_vault, "client", lambda: VaultClient(dict(DEPLOYMENT, url=url), TOKEN))
+        creds = envelope.seal_standing_keys(signed, vault.identity(), keys, paid=True)
+        assert (
+            intake.CollectionIntake(database, None, "live").register(signed, miner.ss58_address, creds)[
+                "status"
+            ]
+            == "enrolled"
+        )
+        for count, (expected, native, closed) in enumerate(
+            (("accepted", "qualified", True), ("code_rejected", "rejected", True), (None, "qualified", False))
+        ):
+            raw = dict(pack(rid), seed=str(count))
+            spec = load_research_pack(raw, PROMPT)
+            objects = LocalObjectStore(tmp_path / f"objects-{count}")
+            original = output.validate_companies(
+                [fresh_case()[1]], schema_version="leadpoet.lab_arena.output.v6"
+            )
+            case = {
+                "labels": {
+                    contracts.document_hash(original[0]): {
+                        "class": native,
+                        "company": "Acme",
+                        "source_evidence": ["case source"],
+                    }
+                },
+                "icp": {"output_schema_version": "leadpoet.lab_arena.output.v6"},
+                "split": "train",
+                "evaluation_date": "2026-11-23",
+                "reference": {"scorer_image_digest": "sha256:" + "1" * 64},
+                "deepline_catalog": None,
+            }
+            lic = {
+                "schema": "collection.research-grant.v1",
+                "approvals": dict.fromkeys(REQUIRED_APPROVALS, "sha256:" + "3" * 64),
+                "registration_id": rid,
+                "owner_coldkey": miner.ss58_address,
+                "miner_hotkey": miner.ss58_address,
+                "terms_sha256": LIVE_RESEARCH_POOL_TERMS_HASH,
+                "scenario_id": SID,
+                "model": MODEL,
+                "batch_id": spec.batch_id,
+                "expires_at": 4102444800,
+                "hosts": ["acme.com"],
+                "deepline_requests": [],
+                "icp_sha256": contracts.document_hash(case["icp"]),
+            }
+
+            @contextmanager
+            def channel(job):
+                source, dest = BytesIO(), BytesIO()
+                for seq, (op, parameters) in enumerate(
+                    (
+                        (
+                            "openrouter.chat",
+                            {
+                                "model": MODEL,
+                                "messages": [{"role": "user", "content": "Research."}],
+                                "max_tokens": 64,
+                            },
+                        ),
+                        ("openrouter.responses", response_request(MODEL)),
+                    )
+                ):
+                    send(
+                        source,
+                        {
+                            "type": "provider",
+                            "frame": {
+                                "operation_id": op,
+                                "parameters": parameters,
+                                "action_sequence": seq,
+                                "timeout_ms": 60000,
+                            },
+                        },
+                    )
+                send(
+                    source,
+                    {
+                        "type": "research_result",
+                        "job_id": job["job_id"],
+                        "companies": original,
+                        "execution_completed": closed,
+                        "http_capture": {"recorder_complete": True, "direct_connections": 0},
+                    },
+                )
+                source.seek(0)
+                yield source, dest
+
+            grant = ResearchGrant(lic, contracts.document_hash(lic))
+            from scripts.collection_review import write_new
+
+            license_path = tmp_path / f"license-{count}.json"
+            write_new(license_path, lic)
+            monkeypatch.setenv("LAB_ARENA_COLLECTION_RESEARCH_GRANT_FILE", str(license_path))
+            monkeypatch.setenv("LAB_ARENA_COLLECTION_RESEARCH_GRANT_SHA256", grant.sha256)
+            remote = RemoteResearch(
+                channel,
+                lambda _: case,
+                object.__new__(FrozenResearchCases).grade,
+                grant=grant,
+                objects=objects,
+            )
+            governed = GovernedIntake(
+                database, None, 201, spec.routes, lambda: 201, research_registration=rid
+            )
+            pricing = {"models": {MODEL: price}, "endpoint_providers": {MODEL: "DeepInfra"}}
+            assert (
+                run_research_pack(
+                    spec,
+                    remote,
+                    governed,
+                    database,
+                    objects,
+                    None,
+                    lambda _: pricing,
+                    lambda _: SimpleNamespace(coldkey=miner.ss58_address),
+                    lambda: 201,
+                )
+                == 1
+            )
+            jobs = p.rpc("batch_jobs", spec.batch_id)
+            assert len(jobs) == 1
+            out = tmp_path / f"research-{count}.zip"
+            if expected:
+                assert jobs[0]["status"] == "accepted" and jobs[0]["price_microusd"] == 30
+                meta = export_research_pack(spec, database, objects, out)
+                assert (
+                    meta["rows"] == 2 and meta["training_status"] == expected and meta["cost_microusd"] == 20
+                )
+                with ZipFile(out) as archive:
+                    assert (
+                        "positive.jsonl" if expected == "accepted" else "negative.jsonl"
+                    ) in archive.namelist()
+                    assert (
+                        "Compare the original source."
+                        in archive.read(
+                            "positive.jsonl" if expected == "accepted" else "negative.jsonl"
+                        ).decode()
+                    )
+            else:
+                assert jobs[0]["status"] == "failed" and jobs[0]["price_microusd"] == 0
+                with pytest.raises(ValueError, match="incomplete"):
+                    export_research_pack(spec, database, objects, out)
+    assert len(posts) == 6

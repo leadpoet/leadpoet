@@ -471,34 +471,24 @@ class CollectionIntake:
             and body["terms_sha256"] in POOL_GRANT_HASHES
             and body["terms_sha256"] != published["terms_sha256"]
         )
-        allowed_sealed_sets = (
-            (
-                {"provider", "envelope", "management_envelope"},
-                {"provider", "envelope", "management_envelope", "deepline_envelope"},
-            )
-            if task_scope == LIVE_RESEARCH_POOL_SCOPE
-            else ({"provider", "envelope", "management_envelope"},)
-        )
-        allowed_plain_sets = (
-            (
-                set(OPENROUTER_FUNDING_FIELDS),
-                set(OPENROUTER_FUNDING_FIELDS) | {"deepline_api_key"},
-            )
-            if task_scope == LIVE_RESEARCH_POOL_SCOPE
-            else (set(OPENROUTER_FUNDING_FIELDS),)
-        )
+        research = task_scope == LIVE_RESEARCH_POOL_SCOPE
+        sealed_fields = {"provider", "envelope", "management_envelope"}
+        if research:
+            sealed_fields.add("deepline_envelope")
         sealed = (
             task_scope in STANDING_POOL_SCOPES
             and isinstance(credentials, dict)
-            and set(credentials) in allowed_sealed_sets
+            and set(credentials) == sealed_fields
             and credentials.get("provider") == "openrouter"
         )
+        if research and not sealed:
+            raise IntakeError("collection_attested_research_credentials_required", 422)
         if (
             (body["terms_sha256"] != published["terms_sha256"] and not replay_only)
             or body.get("offer_id") != published.get("offer_id")
             or signed["round_id"] != scope_id(self.mode)
             or not isinstance(credentials, dict)
-            or (not sealed and set(credentials) not in allowed_plain_sets)
+            or (not sealed and set(credentials) != set(OPENROUTER_FUNDING_FIELDS))
             or not all(isinstance(v, str) for v in credentials.values())
             or (not sealed and body["credentials_sha256"] != contracts.document_hash(credentials))
         ):
@@ -512,6 +502,9 @@ class CollectionIntake:
                     raise IntakeError("collection_compensated_corrections_unavailable", 503)
             elif "fixed_quotes" in published and not published["fixed_quotes"]:
                 raise IntakeError("collection_comparison_prices_unavailable", 503)
+        if research:
+            for provider, field in (("openrouter", "envelope"), ("deepline", "deepline_envelope")):
+                self._verify_research_envelope(provider, credentials[field], signed)
         registration = str(uuid.UUID(hex=signed["request_id"]))
         prefix = "collection:" + registration
         key = None
@@ -552,17 +545,6 @@ class CollectionIntake:
                         "fingerprint": dl_fp,
                         "ciphertext_b64": credentials["deepline_envelope"],
                     }
-            elif "deepline_api_key" in credentials:
-                encrypted_map = self.credential_manager.validate_and_encrypt(
-                    credentials, submission_id=prefix, miner_hotkey=hk
-                )
-                encrypted = encrypted_map["openrouter"]
-                fingerprint = contracts.hash_bytes(credentials["openrouter_api_key"].encode())
-                deepline = {
-                    "key_id": str(uuid.uuid5(uuid.UUID(registration), "deepline")),
-                    "fingerprint": contracts.hash_bytes(credentials["deepline_api_key"].encode()),
-                    "ciphertext_b64": encrypted_map["deepline"],
-                }
             else:
                 encrypted = self.credential_manager.validate_openrouter_funding(
                     credentials, submission_id=prefix, miner_hotkey=hk
@@ -753,6 +735,19 @@ class CollectionIntake:
             terms_hash=terms_hash,
         )
 
+    @staticmethod
+    def _verify_research_envelope(provider, sealed, signed):
+        from lead_order_vault import envelope
+
+        expected = envelope.standing_purpose("paid", contracts.hash_bytes(envelope.canonical(signed)))
+        try:
+            header, _ = envelope.read_header(sealed)
+        except (ValueError, TypeError):
+            raise IntakeError("collection_vault_key_mismatch", 403) from None
+        if (header.provider != provider or header.miner_hotkey != signed.get("hotkey")
+                or header.purpose != expected or signed.get("body", {}).get("task_scope") != LIVE_RESEARCH_POOL_SCOPE):
+            raise IntakeError("collection_vault_key_mismatch", 403)
+
     def credential(self, job_id, lease_token, provider):
         allowed_providers = RESEARCH_PROVIDERS if self.mode == "live" else PROVIDERS
         if provider not in allowed_providers:
@@ -766,19 +761,20 @@ class CollectionIntake:
         if not row:
             raise IntakeError("collection_key_unavailable", 403)
         sealed = row.get("ciphertext_b64") or ""
+        original_consent = row.get("standing_consent")
+        if original_consent is not None or provider == "deepline":
+            if not isinstance(original_consent, dict) or original_consent.get("hotkey") != row.get("miner_hotkey"):
+                raise IntakeError("collection_vault_key_mismatch", 403)
+            self._verify_research_envelope(provider, sealed, original_consent)
+            return sealed
         if sealed.startswith("lov1."):
             from lead_order_vault import envelope
 
             header, _ = envelope.read_header(sealed)
-            valid_purpose = (
-                header.purpose.startswith("standing-paid:")
-                if provider == "openrouter"
-                else provider == "deepline" and header.purpose == "runtime"
-            )
             if (
                 header.provider != provider
                 or header.miner_hotkey != row.get("miner_hotkey")
-                or not valid_purpose
+                or provider != "openrouter" or not header.purpose.startswith("standing-paid:")
             ):
                 raise IntakeError("collection_vault_key_mismatch", 403)
             return sealed

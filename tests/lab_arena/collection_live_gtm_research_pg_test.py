@@ -88,6 +88,7 @@ def _claim_research(
     expected="*",
     job=None,
     token=None,
+    licensed_registration=None,
 ):
     models = list(models)
     return p.rpc(
@@ -104,7 +105,7 @@ def _claim_research(
         LIVE_RESEARCH_POOL_TERMS_HASH,
         expected,
         epoch,
-        Json({m: ROUTES[m] for m in set(models)}),
+        Json({**{m: ROUTES[m] for m in set(models)}, "_research_registration": licensed_registration}),
     )
 
 
@@ -114,7 +115,7 @@ def test_797_and_798_apply_idempotently_and_lease_live_gtm_research_with_sales_s
     p = pool
     migrate(p)
     install_governor(p)
-    for num in (774, 776, 777, 778, 779, 780, 783, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795):
+    for num in (774, 776, 777, 778, 779, 780, 782, 783, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795):
         apply(p, next(SCRIPTS.glob(f"{num}-*.sql")))
     p.activate()
     sales_grant = p.register(0, 1, 500_000, alter={"terms_sha256": NEW_TERMS})
@@ -175,9 +176,9 @@ def test_797_and_798_apply_idempotently_and_lease_live_gtm_research_with_sales_s
     assert inkling_job is not None and inkling_job["model"] == INKLING_STUDENT
     assert inkling_job["deepline_key_id"] is None
 
-    # A live_gtm_research grant WITHOUT deepline key can enroll, but cannot lease research-* work:
+    # A live_gtm_research grant WITHOUT a sealed Deepline key cannot enroll or lease research-* work:
     no_dl = _research_enrollment(p, 1, 1, 50_000, with_deepline=False)
-    assert p.rpc("register", *no_dl)["status"] == "enrolled"
+    assert p.rpc("register", *no_dl) == {"error": "collection_consent_invalid"}
     assert _claim_research(p, "needs-deepline") is None
 
     # Enroll live_gtm_research on the SAME hotkey as sales_grant (index 0) WITH openrouter + deepline keys,
@@ -192,10 +193,12 @@ def test_797_and_798_apply_idempotently_and_lease_live_gtm_research_with_sales_s
         "registration_id": topped_res[0],
     }
 
+    assert _claim_research(p, "wrong-license", licensed_registration=sales_grant[0]) is None
+
     # Lease a research-* job and meter BOTH OpenRouter and Deepline charges at 1.50x!
     raw_token = "a" * 64
     token_hash = "sha256:" + digest(raw_token)
-    res_job = _claim_research(p, "live-research-1", cost=5_000, token=token_hash)
+    res_job = _claim_research(p, "live-research-1", cost=5_000, token=token_hash, licensed_registration=topped_res[0])
     assert res_job is not None
     assert res_job["registration_id"] == topped_res[0]
     assert res_job["scenario_id"] == "research-enterprise-saas-01"
@@ -215,12 +218,9 @@ def test_797_and_798_apply_idempotently_and_lease_live_gtm_research_with_sales_s
     assert p.reserve(res_job, token_hash, "dl-exec-1", 2_000, provider="deepline") == "reserved"
     p.record(res_job, token_hash, "or-turn-1", 1_000, "gen-or-1")
     p.record(res_job, token_hash, "dl-exec-1", 600, "dl-job-1")
-    assert p.finish(res_job, token_hash, passed=True, epoch=201)["status"] == "accepted"
-
-    settled_row = p.rpc("batch_jobs", res_job["batch_id"])[0]
-    # 1.50 * (1000 + 600) = 2400 micro-USD
-    assert settled_row["price_microusd"] == 2_400
-    assert settled_row["reward_rate_bps"] == 15_000
+    # Ordinary service receipts alone cannot authorize a research reward.
+    # The dedicated vault integration tests exercise signed end-to-end settlement.
+    assert p.sql("SELECT public.collection_pool_target_v1(%s)", (res_job["job_id"],), owner=True) is None
 
     stmt = p.rpc("statement", topped_res[1], "live")
     active_res_stmt = next(
@@ -228,7 +228,7 @@ def test_797_and_798_apply_idempotently_and_lease_live_gtm_research_with_sales_s
     )
     assert active_res_stmt["task_scope"] == LIVE_RESEARCH_POOL_SCOPE
     assert active_res_stmt["spend_limit_microusd"] == 100_000
-    assert active_res_stmt["available_microusd"] == 100_000 - 1_600
+    assert active_res_stmt["available_microusd"] == 100_000 - 5_000  # full running lease remains held
 
     # Meanwhile sales_sandbox continues leasing P9-s1001 untouched with deepline_key_id = NULL!
     sales_job = claim(p, "sales-untouched", cost=1_000, models=(A,))

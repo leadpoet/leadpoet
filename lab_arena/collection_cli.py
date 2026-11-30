@@ -57,6 +57,7 @@ _ERROR_GUIDANCE = {
     "openrouter_api_key_invalid": "Check the dedicated OpenRouter runtime key.",
     "openrouter_api_key_no_credit": "Check your runtime key's available credit and spending limit.",
     "openrouter_management_key_invalid": "Use a read-only management key from the same OpenRouter workspace as your runtime key.",
+    "collection_attested_research_credentials_required": "Live research requires the configured Phala vault and both sealed provider keys.",
     "deepline_api_key_invalid": "Check the enrolled Deepline API key.",
     "deepline_api_key_no_credit": "Check your Deepline account balance.",
     "deepline_funding_credential_required": "Provide a valid Deepline API key via --deepline-key or DEEPLINE_API_KEY.",
@@ -304,6 +305,8 @@ def run(args, wallet, *, session=requests):
                     ):
                         deployment = candidate
                         private_vault = True
+                if task_scope == LIVE_RESEARCH_POOL_SCOPE and not private_vault:
+                    raise MinerSubmissionError("collection_attested_research_credentials_required")
                 if private_vault:
                     from lead_order_vault import trust
 
@@ -341,17 +344,12 @@ def run(args, wallet, *, session=requests):
                     )
                     if not deepline_key and explicit_deepline is None and sys.stdin.isatty():
                         deepline_key = read_masked_credential("Deepline API key: ")
-                    if deepline_key or explicit_deepline is not None:
-                        if (
-                            not SUBMISSION_CREDENTIAL_MIN_LENGTH
-                            <= len(deepline_key)
-                            <= SUBMISSION_CREDENTIAL_MAX_LENGTH
-                            or deepline_key != deepline_key.strip()
-                        ):
-                            raise MinerSubmissionError(
-                                "deepline_funding_credential_required"
-                            )
-                        creds["deepline_api_key"] = deepline_key
+                    if (
+                        not SUBMISSION_CREDENTIAL_MIN_LENGTH <= len(deepline_key) <= SUBMISSION_CREDENTIAL_MAX_LENGTH
+                        or deepline_key != deepline_key.strip()
+                    ):
+                        raise MinerSubmissionError("deepline_funding_credential_required")
+                    creds["deepline_api_key"] = deepline_key
                 body = {
                     "terms_sha256": expected,
                     "task_scope": task_scope,

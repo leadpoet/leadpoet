@@ -74,7 +74,7 @@ Apply migration `scripts/798-standing-live-gtm-research-pool.sql` (idempotent; p
    ```bash
    leadpoet collection-terms --mode live --task-scope live_gtm_research
    ```
-2. **Enroll `OpenRouter` + `Deepline` keys (auto-sealed to Phala TDX when `deployment.json` is active):**
+2. **Enroll `OpenRouter` + `Deepline` keys (requires the configured and verified Phala TDX deployment):**
    ```bash
    export OPENROUTER_API_KEY="sk-or-v1-..."
    export OPENROUTER_MANAGEMENT_KEY="sk-or-v1-..."
@@ -94,6 +94,28 @@ Apply migration `scripts/798-standing-live-gtm-research-pool.sql` (idempotent; p
      --spend-limit-usd 500 \
      --accept-terms <terms_sha256>
    ```
+
+### Run and export a licensed case
+
+Use a private batch file outside the sales offer directory. The runner accepts one frozen case, one model and one explicitly licensed registration per invocation. The authenticated validator relay is the existing `scripts.collection_research_worker`. The private batch has these fields:
+
+```json
+{
+  "schema": "collection.licensed-research-pool.v1",
+  "mode": "live", "task_scope": "live_gtm_research",
+  "payment_rule": "verified_actual_cost_v1",
+  "terms_sha256": "sha256:3b6ed7b701f34933db3e7ff01597761584fe1b89e1fc8ad8496d3ecfbca5783d",
+  "registration_id": "<licensed enrollment UUID>",
+  "scenario_id": "<research-case ID from the frozen train-only case index>",
+  "model": "<approved generator model ID>", "budget_microusd": 25000,
+  "research_index_sha256": "<64-hex canonical JSON hash of private index>",
+  "seed": "<unique private run name>"
+}
+```
+
+Build the train-only case index with `scripts.prepare_collection_research_index`. Run `scripts.run_locked_collection --preflight` with the private batch, prompt, case index and pinned champion/Poet checkouts. Bind its batch ID to the existing operator-approved `ResearchGrant`, exact ICP, registration, model, licensed hosts and allowed Deepline requests. The four deployment receipts are required for funding delegation, zero retention, source reuse and personal data. Keep the same settings and invoke `scripts.run_locked_collection --research-stdio --research-case-index <index> --max-jobs 1` over the authenticated private relay. Research keys must be sealed under the signed research consent. The governor checks normal/reserve priority, balances, lane availability, epoch capacity and the licensed registration before dispatch.
+
+The native grade compares the full submitted company record with verified evidence from the frozen case. A verified success or failure with a complete capture and fully settled charges earns 1.5× actual miner spend. Uncovered claims stay in private storage pending native verification. Use `python -m scripts.collection_batch export --batch <private-batch> --prompt <private-prompt> --output <new-private-zip>` on a completed batch. The archive keeps the positive or negative label with the original consent and journal hashes. Licensed source material stays in the private evidence store.
 
 ---
 

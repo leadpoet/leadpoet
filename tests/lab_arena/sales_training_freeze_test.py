@@ -334,13 +334,16 @@ def test_correction_recipes_count_distinct_supervised_forks(tmp_path, monkeypatc
             run["experiment"]["role"] = "continuation"
             run["experiment"]["program"].update(collection="C4", source_kind=source_kind)
             run["messages"][-1]["reasoning"] = rationale
-            yield run, dict(
+            pair = dict(
                 run_id=rid, scenario_id=run["scenario_id"], split=run["split"],
                 context=run["messages"][:-1], chosen=run["messages"][-1],
                 rejected={"role": "assistant", "content": rejected}, tools=[],
                 student_model=prior, source_sha256="aa", checkpoint_sha256="bb",
                 step_checks={"same_pre_state": True},
-            ), "archive"
+            )
+            if rid == "beta":
+                del pair["tools"]  # An older source kept the registered tools on its native run.
+            yield run, pair, "archive"
 
     monkeypatch.setattr(f, "packs", stream)
     bundle = tmp_path / "freeze"

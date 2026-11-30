@@ -43,7 +43,7 @@ def released_counts(root, snapshot, exclusion_reasons=None, metrics=None):
             eligible[o.run] = o
             if pair is not None:
                 corrections[o.run] = validate_pair(row, pair)
-                fingerprints[o.run] = correction_fingerprint(pair, 0)
+                fingerprints[o.run] = correction_fingerprint(pair, 0, row["tools"])
         if metrics is not None:
             key = (o.family, o.variant, o.model)
             if outcome in ("pass", "fail") and o.origin == "v3":

@@ -714,17 +714,17 @@ def trainer_row(row, *, short_words=0):
     )
 
 
-def correction_branch(pair, action, short_words, run_id):
+def correction_branch(pair, action, short_words, run_id, native_tools):
     return trainer_row(
-        {"messages": [*pair["context"], pair[action]], "tools": pair["tools"],
+        {"messages": [*pair["context"], pair[action]], "tools": pair.get("tools", native_tools),
          "label_turns": [len(pair["context"])], "run_id": run_id},
         short_words=short_words,
     )
 
 
-def correction_fingerprint(pair, short_words):
+def correction_fingerprint(pair, short_words, native_tools):
     # IDs, receipts and grades remain in the source archive. The learner sees these two branches.
-    return digest([correction_branch(pair, side, short_words, "")
+    return digest([correction_branch(pair, side, short_words, "", native_tools)
                    for side in ("chosen", "rejected")])
 
 
@@ -829,8 +829,8 @@ def freeze(
                         diagnostic_pairs[reason] += 1
                     else:
                         corrections[o.run] = kind
-                        plain_forks[o.run] = correction_fingerprint(pair, 0)
-                        bounded_forks[o.run] = correction_fingerprint(pair, short_words)
+                        plain_forks[o.run] = correction_fingerprint(pair, 0, row["tools"])
+                        bounded_forks[o.run] = correction_fingerprint(pair, short_words, row["tools"])
                         if _stripped_assistant_turn(
                             pair["chosen"]
                         ) != _stripped_assistant_turn(pair["rejected"]):
@@ -1161,8 +1161,8 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                 pair = read_member(z, f"pairs/{item['pair']}.jsonl")
 
                 example = {
-                    "chosen": correction_branch(pair, "chosen", keep_words, pair["run_id"]),
-                    "rejected": correction_branch(pair, "rejected", keep_words, pair["run_id"]),
+                    "chosen": correction_branch(pair, "chosen", keep_words, pair["run_id"], origin["tools"]),
+                    "rejected": correction_branch(pair, "rejected", keep_words, pair["run_id"], origin["tools"]),
                     "checkpoint_sha256": pair["checkpoint_sha256"],
                     "source_sha256": pair["source_sha256"],
                 }

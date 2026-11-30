@@ -93,3 +93,32 @@ def test_safety_retention_or_unknown_tier_cannot_admit_a_funding_job(safety):
     with pytest.raises(CatalogError, match="strict zero-retention") as error:
         endpoint_prices(dict.fromkeys(VERSIONS, "p"), open_url=catalog)
     assert error.value.code == "strict_retention_unavailable"
+
+
+@pytest.mark.parametrize("quantization,parameters,expected", [
+    ("fp4", ["tools", "reasoning"], True),
+    ("bf16", ["tools", "reasoning"], False),
+    ("fp4", ["reasoning"], False),
+])
+def test_hosted_inkling_endpoint_matches_training_format_and_supports_tools(quantization, parameters, expected):
+    from lab_arena.collection_intake import GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES
+    from lab_arena.collection_judge import QUALIFICATION_JUDGES
+
+    model, pin = next(iter(HOSTED_STUDENT_ROUTES.items()))
+    routes = {m: r.tag for m, r in GENERATOR_ROUTES.items()}
+    routes.update({m: r.route for m, r in QUALIFICATION_JUDGES.items()})
+    routes[model] = pin.tag
+    row = dict(model_id=model, tag=pin.tag, name="PrimeIntellect | " + pin.revision,
+               status=0, safety_retention=False, quantization=quantization,
+               supported_parameters=parameters, provider_name="PrimeIntellect",
+               pricing={"prompt": "0.00000006", "completion": "0.00000024"})
+
+    def catalog(req, timeout):
+        data = [row] if req.full_url.endswith("/zdr") else {"id": model, "endpoints": [row]}
+        return io.BytesIO(json.dumps({"data": data}).encode())
+
+    if expected:
+        assert endpoint_prices(routes, models=[model], open_url=catalog)["endpoint_providers"] == {model: "PrimeIntellect"}
+    else:
+        with pytest.raises(CatalogError, match="hosted student"):
+            endpoint_prices(routes, models=[model], open_url=catalog)

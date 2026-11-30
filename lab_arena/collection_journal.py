@@ -15,7 +15,7 @@ PREFETCH_BYTES = 2 * 1024 * 1024
 
 
 class ExportReads:
-    """Bound concurrent source reads to the private exporter. Keep validation in input order."""
+    """Read bounded private source objects concurrently. Keep validation in input order."""
 
     def __init__(self, objects, executor, width):
         self.objects, self.executor, self.width = objects, executor, width

@@ -51,6 +51,12 @@ def test_download_is_atomic_and_resumes_on_new_inputs(tmp_path, monkeypatch):
     assert delivery.refresh(tmp_path, dest)
     original = dest.read_bytes()
     assert not delivery.refresh(tmp_path, dest)
+    # A valid first manifest does not prove the rest of the gzip stream arrived.
+    dest.write_bytes(original[:-17])
+    assert delivery.refresh(tmp_path, dest)
+    with open_tar(dest) as verified:
+        assert verified.extractfile("sources.zip").read() == b"verified"
+    original = dest.read_bytes()
     current.write_text(json.dumps({"snapshot": "2" * 64}))
     def unavailable(*args, **kwargs):
         raise ValueError("incomplete source")

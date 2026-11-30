@@ -18,7 +18,7 @@ def replace_db(gov):
     directory = Path(__file__).resolve().parents[2] / "scripts"
     with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
         cur.execute("SET ROLE rate_test_migrator")
-        for number in (776, 779, 780, 794):
+        for number in (776, 779, 780, 794, 800):
             cur.execute(next(directory.glob(str(number) + "-*.sql")).read_text())
     assert capacity(p)
     return p
@@ -190,3 +190,33 @@ def test_grandfathered_reward_and_existing_function_privileges_unchanged(replace
     assert p.rpc('reward_quotes', 202) == basis
     for role in ('anon', 'authenticated', 'service_role'):
         assert not p.sql("select has_function_privilege(%s,'public.collection_register_v1(uuid,text,text,text,jsonb,bigint,jsonb,jsonb)','EXECUTE')", (role,))
+
+
+def test_uncommitted_replacement_never_falls_through_to_reserve(replace_db):
+    from time import monotonic, sleep
+    from contextlib import closing
+
+    p = replace_db
+    old = enroll(p, limit=100000)
+    assert p.rpc("register", *old)["status"] == "enrolled"
+    new = enroll(p, limit=100000, old=old)
+    with closing(p.driver.connect(**p.dsn)) as replacing, replacing.cursor() as c:
+        c.execute("SET LOCAL ROLE lab_arena_service")
+        c.execute("SELECT public.collection_register_v1(%s,%s,%s,%s,%s,%s,%s,%s)", new)
+        assert c.fetchone()[0]["registration_id"] == new[0]
+        with ThreadPoolExecutor(1) as workers:
+            worker = workers.submit(claim, p, "pending-renewal", cost=5000, models=(A,))
+            deadline = monotonic() + 10
+            try:
+                while not p.sql(
+                    "select exists(select from pg_stat_activity where %s=any(pg_blocking_pids(pid)))",
+                    (replacing.get_backend_pid(),),
+                    owner=True,
+                ):
+                    assert (
+                        monotonic() < deadline
+                    ), "claim did not encounter the uncommitted replacement"
+                    sleep(0.02)
+            finally:
+                replacing.commit()
+            assert worker.result(timeout=10)["registration_id"] == new[0]

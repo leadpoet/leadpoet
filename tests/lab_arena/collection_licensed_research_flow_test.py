@@ -237,6 +237,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         )
     )
     posts = []
+    bill_gets = []
+    exact_bill = []
 
     def upstream(method, host, path, headers, body, timeout, max_bytes):
         if host == "gateway.subnet71.com":
@@ -244,6 +246,13 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             return UpstreamResponse(reply.status_code, [], reply.content)
         if host == "code.deepline.com" and path == "/api/v2/billing/balance":
             return UpstreamResponse(200, [], b'{"balance_usd":10}')
+        if host == "code.deepline.com" and path.startswith("/api/v2/billing/usage?request_id="):
+            assert method == "GET" and headers["authorization"] == "Bearer " + DL
+            ident = path.split("=")[1]
+            bill_gets.append(ident)
+            return UpstreamResponse(
+                200, [], json.dumps({"recent": {"request_id": ident, "entries": exact_bill}}).encode()
+            )
         if host == "code.deepline.com" and path == "/api/v2/integrations/exa_search/execute":
             assert headers["authorization"] == "Bearer " + DL
             posts.append(path)
@@ -254,6 +263,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 "billing": {"cost_usd": 0.000003},
                 "result": {"hits": []},
             }
+            if count == 3:
+                answer["billing"] = {"pricing_status": "pending"}
             return UpstreamResponse(200, [("x-deepline-request-id", ident)], json.dumps(answer).encode())
         if host == "openrouter.ai" and path in {"/api/v1/responses", "/api/v1/chat/completions"}:
             assert headers["authorization"] == "Bearer " + OPENROUTER_KEY
@@ -307,7 +318,12 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             == "enrolled"
         )
         for count, (expected, native, closed) in enumerate(
-            (("accepted", "qualified", True), ("code_rejected", "rejected", True), (None, "qualified", False))
+            (
+                ("accepted", "qualified", True),
+                ("code_rejected", "rejected", True),
+                (None, "qualified", False),
+                (None, "qualified", True),
+            )
         ):
             raw = dict(pack(rid), seed=str(count))
             spec = load_research_pack(raw, PROMPT)
@@ -405,8 +421,9 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 database, None, 201, spec.routes, lambda: 201, research_registration=rid
             )
             pricing = {"models": {MODEL: price}, "endpoint_providers": {MODEL: "DeepInfra"}}
-            assert (
-                run_research_pack(
+
+            def run():
+                return run_research_pack(
                     spec,
                     remote,
                     governed,
@@ -417,8 +434,14 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                     lambda _: SimpleNamespace(coldkey=miner.ss58_address),
                     lambda: 201,
                 )
-                == 1
-            )
+
+            if count == 3:
+                from lab_arena.collection_broker import CollectionCallError
+
+                with pytest.raises(CollectionCallError, match="unavailable or unverified"):
+                    run()
+            else:
+                assert run() == 1
             jobs = p.rpc("batch_jobs", spec.batch_id)
             assert len(jobs) == 1
             out = tmp_path / f"research-{count}.zip"
@@ -442,4 +465,39 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 assert jobs[0]["status"] == "failed" and jobs[0]["price_microusd"] == 0
                 with pytest.raises(ValueError, match="incomplete"):
                     export_research_pack(spec, database, objects, out)
-    assert len(posts) == 9
+            if count == 3:
+                from scripts.reconcile_collection_generation import reconcile
+
+                job = jobs[0]["job_id"]
+                request = "generate-research-1"
+                native_id = f"exec_licensed_{len(posts)}"
+                assert [x["request"] for x in p.rpc("pending_billing", None, None) if x["job"] == job] == [
+                    request
+                ]
+                charge = {
+                    "request_id": native_id,
+                    "id": "charge-fixture",
+                    "provider": "exa",
+                    "operation": "exa_search",
+                    "batch_count": 1,
+                    "credits": 0.00007,
+                    "delta": -0.00007,
+                    "charge_finality": "final",
+                    "charge_state": "posted",
+                }
+                # A different tool's charge cannot settle an original search.
+                exact_bill[:] = [dict(charge, operation="unrelated")]
+                assert reconcile(database, None, None, job, request)["status"] == "unresolved"
+                exact_bill[:] = [charge]
+                assert reconcile(database, None, None, job, request) == {
+                    "status": "settled",
+                    "cost_microusd": 7,
+                }
+                assert reconcile(database, None, None, job, request) == {
+                    "status": "settled",
+                    "cost_microusd": 7,
+                }
+                assert p.rpc("pending_billing", None, None) == []
+                assert p.rpc("batch_jobs", spec.batch_id) == jobs
+                assert bill_gets == [native_id] * 3  # one early read; two later checks, no extra POST
+    assert len(posts) == 11

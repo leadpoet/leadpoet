@@ -438,6 +438,51 @@ BEGIN
  );
 END $functions$;
 
+-- Extend the existing terminal-job billing sweep to sealed research tools. The
+-- original POST receipt and native ID must match, including after the job ends.
+DO $late_bills$
+DECLARE
+ pending_fn regprocedure := 'public.collection_pending_billing_v1(uuid,text)'::regprocedure;
+ subject_fn regprocedure := 'public.collection_billing_subject_v1(uuid,text)'::regprocedure;
+ settle_fn regprocedure := 'public.collection_settle_generation_v1(uuid,text,text,text,text,bigint)'::regprocedure;
+ vault_receipt regprocedure := 'public.collection_vault_billing_receipt_v1(uuid,text)'::regprocedure;
+BEGIN
+ PERFORM pg_temp.research_pool_patch(vault_receipt,
+   $old$r.provider_id=d.receipt#>>'{document,generation_id}'$old$,
+   $new$r.provider_id=CASE WHEN c.provider='deepline' THEN d.receipt#>>'{document,deepline_request_id}'
+                            ELSE d.receipt#>>'{document,generation_id}' END$new$);
+ PERFORM pg_temp.research_pool_patch(pending_fn,
+   $old$OR (c.provider='judge' AND c.key_id IS NULL AND control.provider_id IS NOT NULL$old$,
+   $new$OR (c.provider='deepline' AND c.key_id=j.deepline_key_id AND j.batch_id LIKE 'pool-%'
+             AND public.collection_vault_billing_receipt_v1(c.job_id,c.request_id) IS NOT NULL)
+         OR (c.provider='judge' AND c.key_id IS NULL AND control.provider_id IS NOT NULL$new$);
+ PERFORM pg_temp.research_pool_patch(subject_fn,
+   'k.key_id=c.key_id AND k.key_id=j.openrouter_key_id',
+   $new$k.key_id=c.key_id AND (k.key_id=j.openrouter_key_id OR (c.provider='deepline'
+       AND k.key_id=j.deepline_key_id AND j.batch_id LIKE 'pool-%' AND k.ciphertext_b64 LIKE 'lov1.%'))$new$);
+ PERFORM pg_temp.research_pool_patch(subject_fn,
+   'AND c.provider=''openrouter'' AND k.provider=c.provider',
+   $new$AND (c.provider='openrouter' OR (c.provider='deepline' AND enrollment.consent#>>'{body,task_scope}'='live_gtm_research'
+         AND (r.cost_microusd IS NOT NULL OR public.collection_vault_billing_receipt_v1(p_job,p_request) IS NOT NULL)))
+   AND k.provider=c.provider$new$);
+ PERFORM pg_temp.research_pool_patch(settle_fn,
+   $old$SELECT * INTO STRICT key FROM public.collection_keys WHERE key_id=j.openrouter_key_id AND registration_id=j.registration_id AND provider='openrouter' FOR UPDATE;$old$,
+   $new$SELECT k.* INTO STRICT key FROM public.collection_keys k JOIN public.collection_calls c ON c.key_id=k.key_id
+   WHERE c.job_id=p_job AND c.request_id=p_request AND k.registration_id=j.registration_id AND k.provider=c.provider
+     AND ((c.provider='openrouter' AND k.key_id=j.openrouter_key_id)
+          OR (c.provider='deepline' AND k.key_id=j.deepline_key_id AND j.batch_id LIKE 'pool-%'
+              AND k.ciphertext_b64 LIKE 'lov1.%' AND EXISTS (SELECT FROM public.collection_vault_dispatches d
+                WHERE d.job_id=p_job AND d.request_id=p_request
+                  AND d.receipt#>>'{document,deepline_request_id}'=p_generation
+                  AND d.receipt#>>'{document,provider}'=c.provider AND d.receipt#>>'{document,boot_id}'=d.boot::text
+                  AND d.receipt#>>'{document,request_sha256}'=c.request_hash
+                  AND d.receipt#>>'{document,standing_job}'=p_job::text AND d.receipt#>>'{document,standing_request}'=p_request)))
+   FOR UPDATE OF k;$new$);
+ PERFORM pg_temp.research_pool_patch(settle_fn,
+   $old$c.key_id=key.key_id AND c.provider='openrouter' FOR UPDATE OF rc$old$,
+   $new$c.key_id=key.key_id AND c.provider=key.provider FOR UPDATE OF rc$new$);
+END $late_bills$;
+
 CREATE TEMP TABLE research_vault_schema_acl ON COMMIT DROP AS
  SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE') AS had_create
  FROM pg_namespace WHERE nspname='public';

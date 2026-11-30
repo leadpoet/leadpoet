@@ -562,6 +562,9 @@ def play_workflow(
     if use_wire:
         prior_hook = adapter.record_generation
         adapter.record_generation = capture.wire_response
+        prior_exchange = getattr(adapter, "record_exchange", None)
+        if prior_exchange is not None:
+            adapter.record_exchange = capture.exchange
     try:
         run = harness.run_task(
             {"type": "workflow", "scenario": task},
@@ -611,6 +614,8 @@ def play_workflow(
     finally:
         if use_wire:
             adapter.record_generation = prior_hook
+            if prior_exchange is not None:
+                adapter.record_exchange = prior_exchange
     if not extended and record is not None:
         observe_legacy_tools(run["messages"])
         out = run["out"]

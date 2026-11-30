@@ -571,6 +571,8 @@ class TrajectoryArchive:
 
 def partial_generator(objects, job, expected_events=None):
     """Recover only checked model-visible events. Private world and gold data stay in storage."""
+    from lab_arena.collection_generation import encoded, visible_reply
+    from lab_arena.collection_workflow import read_artifact
     from lab_arena.collection_journal import WorkflowJournal
 
     journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
@@ -640,6 +642,84 @@ def partial_generator(objects, job, expected_events=None):
                 )
             if kind == "finish":
                 finish = event.get("finish")
+    recovered_reply = False
+    if saw_start:
+        for number in range(len(calls) + 1, job.get("generator_calls", len(calls)) + 1):
+            request_id = f"generate-{number}"
+            saved = f"collection/{job['batch_id']}/{job['job_id']}/saved/"
+            pointer = objects.get_optional_bounded(
+                saved + f"provider-{number:04d}.json", 8192
+            )
+            if pointer is None:
+                break
+            packet = read_artifact(
+                objects, job["batch_id"], job["job_id"],
+                f"provider-{number:04d}", json.loads(pointer), 128 * 1024 * 1024,
+            )
+            start = packet.get("messages_from")
+            if (
+                packet.get("run_id") != job["job_id"]
+                or packet.get("request_id") != request_id
+                or type(start) is not int
+                or not 0 <= start <= len(messages)
+                or not isinstance(packet.get("messages"), list)
+                or not isinstance(packet.get("request_options"), dict)
+                or packet["request_options"].get("model") != job["model"]
+                or not isinstance(packet.get("response_ref"), dict)
+            ):
+                raise ValueError("saved provider exchange differs from interrupted journal")
+            request_messages = [*messages[:start], *packet["messages"]]
+            if request_messages != messages:
+                raise ValueError("saved provider request differs from the observed journal")
+            request = {**packet["request_options"], "messages": request_messages}
+            if sha256(encoded(request)).hexdigest() != packet.get("request_sha256"):
+                raise ValueError("saved provider request differs from its original hash")
+            wire = read_artifact(
+                objects, job["batch_id"], job["job_id"], f"wire-{request_id}",
+                packet["response_ref"], 128 * 1024 * 1024,
+            )
+            generation = wire.get("provider_generation_id")
+            if (
+                wire.get("run_id") != job["job_id"]
+                or wire.get("request_id") != request_id
+                or wire.get("request_sha256") != packet["request_sha256"]
+                or wire.get("http_status") != 200
+                or generation is not None and not isinstance(generation, str)
+            ):
+                raise ValueError("saved provider response lacks its original receipt")
+            if wire.get("opaque_fields_withheld") is True:
+                reply = wire.get("permitted_response")
+            else:
+                body = wire.get("body_utf8")
+                if not isinstance(body, str):
+                    raise ValueError("saved provider response has no permitted body")
+                encoded_body = body.encode()
+                if sha256(encoded_body).hexdigest() != wire.get("response_sha256"):
+                    raise ValueError("saved provider response differs from its original hash")
+                reply = json.loads(body)
+            choices = reply.get("choices") if isinstance(reply, dict) else None
+            if (
+                not isinstance(reply, dict)
+                or (generation is not None and reply.get("id") != generation)
+                or reply.get("model") != job["model"]
+                or not isinstance(choices, list)
+                or len(choices) != 1
+                or not isinstance(choices[0].get("message"), dict)
+                or choices[0]["message"].get("role") != "assistant"
+            ):
+                raise ValueError("saved provider response identity differs from its assigned model")
+            messages.append(visible_reply(choices[0]["message"]))
+            calls.append({
+                "turn": len(calls),
+                "usage": reply.get("usage"),
+                "finish_reason": choices[0].get("finish_reason"),
+                "model": reply["model"],
+                "provider_generation_id": generation,
+            })
+            tools = packet["request_options"].get("tools", tools)
+            recovered_reply = True
+        if recovered_reply:
+            finish = finish or "interrupted"
     if not saw_start or not safe:
         return (
             None,

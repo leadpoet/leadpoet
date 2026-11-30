@@ -249,6 +249,7 @@ class CollectionBroker:
         self.pricing_pilot = None
         self.panel_qualification = None
         self.record_generation = None
+        self.record_exchange = None
 
     def _approved_generator_route(self, model, route):
         batch, mode = self.job.get("batch_id"), self.job.get("mode")
@@ -315,11 +316,27 @@ class CollectionBroker:
         return None if cost is None else cost.microusd
 
     def _record_call(self, request_id, scoped, **fields):
-        if scoped is None:
-            return self._rpc("collection_record_call_v1", request_id, **fields)
-        result = self._rpc("collection_record_vault_call_v1", request_id, p_receipt=scoped.receipt, **fields)
-        scoped.record_credit(self.database)
-        return result
+        def record():
+            if scoped is None:
+                return self._rpc("collection_record_call_v1", request_id, **fields)
+            result = self._rpc(
+                "collection_record_vault_call_v1",
+                request_id,
+                p_receipt=scoped.receipt,
+                **fields,
+            )
+            scoped.record_credit(self.database)
+            return result
+
+        try:
+            return record()
+        except store.ArenaStoreUnavailable as exc:
+            # The receipt functions are idempotent. Retry one receipt write only
+            # when PostgreSQL proved the failed transaction rolled back. Never
+            # repeat the paid provider request or an ambiguous database write.
+            if not exc.transaction_rolled_back:
+                raise
+            return record()
 
     def _reserve_for_call(self, request_id, provider, amount, body_hash, timeout):
         # A route hold precedes the INSERT. Only this explicit refusal proves
@@ -447,14 +464,43 @@ class CollectionBroker:
             or secret in upstream_id
         ):
             upstream_id = None
+        contains_credential = broker._response_contains_credential(response, secret)
+        identity_mismatch = False
+        if response.status == 200 and not contains_credential and model:
+            metadata = body.get("openrouter_metadata")
+            endpoints = metadata.get("endpoints") if isinstance(metadata, dict) else None
+            available = endpoints.get("available") if isinstance(endpoints, dict) else None
+            selected = [
+                row for row in (available if isinstance(available, list) else ())
+                if isinstance(row, dict) and row.get("selected") is True
+            ]
+            identity_mismatch = (
+                body.get("model") != model
+                or len(selected) != 1
+                or selected[0].get("model") != self.versions[model]
+                or not selected[0].get("provider")
+                or selected[0]["provider"] != self.pricing["endpoint_providers"][model]
+                or body.get("provider") not in (None, selected[0]["provider"])
+            )
+        exchange_saved = False
+        exchange_error = False
+        if (provider == "openrouter" and response.status == 200
+                and not contains_credential and not identity_mismatch and self.record_exchange):
+            try:
+                self.record_exchange(
+                    request_id, digest(content), digest(response.body), response.status,
+                    cost, upstream_id, content, response.body,
+                )
+                exchange_saved = True
+            except Exception:
+                # Record the charge even if private response storage is unavailable.
+                exchange_error = True
         self._record_call(
-            request_id,
-            scoped,
-            p_hash=digest(response.body),
-            p_cost=cost,
-            p_status=response.status,
-            p_provider_id=upstream_id,
+            request_id, scoped, p_hash=digest(response.body), p_cost=cost,
+            p_status=response.status, p_provider_id=upstream_id,
         )
+        if exchange_error:
+            raise CollectionCallError("provider response capture failed after billing was recorded") from None
         # A vendor usage/generation cost, including a nonzero one, always wins.
         # Only attest an authenticated pre-generation HTTP
         # refusal with a proved zero auxiliary-service ceiling. A failed lookup
@@ -520,22 +566,7 @@ class CollectionBroker:
                 )
             raise CollectionCallError("provider reply unavailable or unverified")
         if model:
-            metadata = body.get("openrouter_metadata")
-            endpoints = metadata.get("endpoints") if isinstance(metadata, dict) else None
-            available = endpoints.get("available") if isinstance(endpoints, dict) else None
-            selected = [
-                row
-                for row in (available if isinstance(available, list) else ())
-                if isinstance(row, dict) and row.get("selected") is True
-            ]
-            if (
-                body.get("model") != model
-                or len(selected) != 1
-                or selected[0].get("model") != self.versions[model]
-                or not selected[0].get("provider")
-                or selected[0]["provider"] != self.pricing["endpoint_providers"][model]
-                or body.get("provider") not in (None, selected[0]["provider"])
-            ):
+            if identity_mismatch:
                 if provider == "judge":
                     raise JudgeUnavailable(model, request_id, "identity_mismatch")
                 if provider == "openrouter" and self.record_generation:
@@ -551,7 +582,7 @@ class CollectionBroker:
                 raise CollectionCallError(
                     "assigned model revision did not serve the response"
                 )
-        if provider == "openrouter" and self.record_generation:
+        if provider == "openrouter" and self.record_generation and not exchange_saved:
             # No headers, secrets, or output from an unverified route leave this method.
             self.record_generation(
                 request_id,

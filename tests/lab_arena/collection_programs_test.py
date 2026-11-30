@@ -611,7 +611,7 @@ def test_followup_service_can_reach_a_later_case_in_its_bounded_tick():
     line = next(line for line in config.splitlines() if line.startswith("ExecStopPost="))
     argv = shlex.split(line.split("=", 1)[1])
     assert argv[0:2] == ["-/usr/bin/timeout", "40s"]
-    assert argv[argv.index("--max-cases") + 1] == "4"
+    assert argv[argv.index("--max-cases") + 1] == "16"
 
 
 @pytest.mark.parametrize("pool_fixture", ["v3-original"], indirect=True)

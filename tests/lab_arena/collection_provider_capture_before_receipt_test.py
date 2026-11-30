@@ -1,0 +1,414 @@
+"""Provider replies survive a transient billing-ledger write failure."""
+
+import json
+
+import pytest
+
+from lab_arena.broker import ProviderResponse
+from lab_arena.collection_broker import CollectionBroker, VERSIONS
+from lab_arena.collection_intake import GENERATOR_ROUTES
+from lab_arena.collection_judge import QUALIFICATION_JUDGES
+from lab_arena.collection_generation import encoded
+from tests.lab_arena.collection_trajectory_export_test import examples
+
+
+MODEL = "moonshotai/kimi-k3.1-pro"
+PROVIDER = "DeepInfra"
+
+
+class Credentials:
+    def credential(self, job_id, lease, provider):
+        assert (job_id, lease, provider) == ("run", "lease", "openrouter")
+        return "test-key"
+
+
+class Database:
+    def __init__(self, *, fail_receipt=False, events=None):
+        self.fail_receipt = fail_receipt
+        self.events = events if events is not None else []
+
+    def rpc(self, name, params):
+        if name == "collection_reserve_call_v1":
+            self.events.append("reserve")
+            return {"status": "reserved"}
+        if name == "collection_record_call_v1":
+            self.events.append("receipt")
+            if self.fail_receipt:
+                raise RuntimeError("simulated receipt database outage")
+            return {"status": "recorded"}
+        if name == "collection_record_call_usage_v1":
+            self.events.append("usage")
+            assert params["p_completion_tokens"] == 15
+            assert params["p_reasoning_tokens"] is None
+            return {"status": "recorded"}
+        raise AssertionError(name)
+
+
+class Transport:
+    def __init__(self, response):
+        self.response = response
+
+    def send(self, **kwargs):
+        assert kwargs["method"] == "POST"
+        assert kwargs["url"] == "https://openrouter.ai/api/v1/chat/completions"
+        return self.response
+
+
+def response():
+    body = {
+        "id": "gen-exact-capture-test",
+        "model": MODEL,
+        "provider": PROVIDER,
+        "openrouter_metadata": {
+            "endpoints": {
+                "available": [
+                    {
+                        "selected": True,
+                        "model": VERSIONS[MODEL],
+                        "provider": PROVIDER,
+                    }
+                ]
+            }
+        },
+        "usage": {"cost": "0.003183", "completion_tokens": 15},
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": "A bounded verifier result.",
+                    "reasoning": "Check the cited evidence before choosing.",
+                },
+            }
+        ],
+    }
+    return ProviderResponse(200, {"content-type": "application/json"}, encoded(body))
+
+
+def make_broker(database, *, events):
+    routes = {model: route.tag for model, route in GENERATOR_ROUTES.items()}
+    routes.update({model: route.route for model, route in QUALIFICATION_JUDGES.items()})
+    return CollectionBroker(
+        Credentials(),
+        database,
+        Transport(response()),
+        {
+            "job_id": "run",
+            "batch_id": "pool-" + "a" * 64,
+            "lease_token": "lease",
+            "mode": "live",
+            "model": MODEL,
+        },
+        {
+            "endpoint_providers": {MODEL: PROVIDER},
+            "data_collection": "deny",
+            "zdr": True,
+        },
+        routes=routes,
+    )
+
+
+def call(broker):
+    return broker._call(
+        "generate-2",
+        "openrouter",
+        "https://openrouter.ai/api/v1/chat/completions",
+        encoded(
+            {
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "Check the evidence."}],
+                "tools": [],
+                "max_tokens": 512,
+            }
+        ),
+        20_000,
+        model=MODEL,
+    )
+
+
+def test_valid_provider_response_is_durable_before_billing_write_fails():
+    events = []
+    db = Database(fail_receipt=True, events=events)
+    saved = []
+
+    def capture(*args, **kwargs):
+        events.append("capture")
+        saved.append((args, kwargs))
+
+    broker = make_broker(db, events=events)
+    broker.record_exchange = capture
+
+    with pytest.raises(RuntimeError, match="simulated receipt database outage"):
+        call(broker)
+
+    assert events == ["reserve", "capture", "receipt"]
+    assert len(saved) == 1
+    assert saved[0][0][0] == "generate-2"
+    assert saved[0][0][3] == 200
+    assert json.loads(saved[0][0][7])["id"] == "gen-exact-capture-test"
+
+
+def test_invalid_provider_identity_is_not_captured_as_training_reply():
+    events = []
+    db = Database(events=events)
+    saved = []
+    exchange = []
+    bad = response()
+    body = json.loads(bad.body)
+    body["openrouter_metadata"]["endpoints"]["available"][0]["model"] = "wrong-revision"
+    broker = make_broker(db, events=events)
+    broker.transport.response = ProviderResponse(200, {}, encoded(body))
+    broker.record_exchange = lambda *args, **kwargs: exchange.append((args, kwargs))
+    broker.record_generation = lambda *args, **kwargs: saved.append((args, kwargs))
+
+    with pytest.raises(Exception, match="assigned model revision"):
+        call(broker)
+
+    assert not exchange
+    assert saved and saved[0][0][6] is None
+    assert events == ["reserve", "receipt"]
+
+
+def test_receipt_failure_exports_the_exact_durable_reply_as_ungraded_partial(tmp_path):
+    from hashlib import sha256
+    import re
+    from types import SimpleNamespace
+
+    from lab_arena.collection_journal import WorkflowJournal
+    from lab_arena.collection_generation import GenerationCapture
+    from lab_arena.collection_trajectories import partial_generator, trajectory_row
+    from lab_arena.collection_workflow import store_artifact
+    from lab_arena.service import LocalObjectStore
+
+    objects = LocalObjectStore(tmp_path / "store")
+    job = examples()["job"]
+    job.update(
+        job_id="durable-run",
+        batch_id="pool-" + "b" * 64,
+        model=MODEL,
+        status="failed",
+        generator_calls=2,
+        unresolved=1,
+    )
+    journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
+
+    def save(kind, data):
+        ref = store_artifact(objects, job["batch_id"], job["job_id"], kind, data)
+        objects.put(
+            f"collection/{job['batch_id']}/{job['job_id']}/saved/{kind}.json",
+            encoded(ref),
+        )
+        return ref
+
+    capture = GenerationCapture(
+        job["job_id"],
+        SimpleNamespace(KEYS=re.compile(r"(?!)")),
+        save,
+    )
+    first_request = {
+        "model": MODEL,
+        "messages": [{"role": "user", "content": "Inspect this account."}],
+        "tools": [],
+        "max_tokens": 512,
+    }
+    start = {
+        "index": 0,
+        "kind": "start",
+        "model": MODEL,
+        "messages": first_request["messages"],
+        "tools": [],
+        "visible_training_safe": True,
+    }
+    journal.append(start)
+    capture.observe(start)
+
+    first_reply = {
+        "id": "generation-one",
+        "model": MODEL,
+        "usage": {"completion_tokens": 7},
+        "choices": [
+            {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning": "Find a source.",
+                    "tool_calls": [],
+                },
+            }
+        ],
+    }
+    first_body = encoded(first_reply)
+    capture.wire_response(
+        "generate-1",
+        sha256(encoded(first_request)).hexdigest(),
+        sha256(first_body).hexdigest(),
+        200,
+        7,
+        "generation-one",
+        first_body,
+    )
+    capture.returned("generate-1", first_request, first_reply, 512)
+    reply_event = {
+        "index": 1,
+        "kind": "reply",
+        "model": MODEL,
+        "message": first_reply["choices"][0]["message"],
+        "usage": first_reply["usage"],
+        "finish_reason": "tool_calls",
+        "turn": 0,
+        "visible_training_safe": True,
+    }
+    journal.append(reply_event)
+    capture.observe(reply_event)
+    tool_event = {
+        "index": 2,
+        "kind": "tool",
+        "call_id": "account-source",
+        "output": "A dated registry source.",
+        "turn": 0,
+        "visible_training_safe": True,
+    }
+    journal.append(tool_event)
+    capture.observe(tool_event)
+
+    second_request = {
+        **first_request,
+        "messages": [
+            *first_request["messages"],
+            first_reply["choices"][0]["message"],
+            {
+                "role": "tool",
+                "tool_call_id": "account-source",
+                "content": tool_event["output"],
+            },
+        ],
+    }
+    second_reply = json.loads(response().body)
+    second_reply.update(
+        id="generation-two", usage={"cost": "0.003183", "completion_tokens": 15}
+    )
+    second_reply["choices"][0]["message"] = {
+        "role": "assistant",
+        "content": "The dated evidence supports the conclusion.",
+        "reasoning_content": "Compare the source date with the requested cutoff.",
+    }
+    second_reply["choices"][0]["finish_reason"] = "stop"
+    body = encoded(second_reply)
+    db = Database(fail_receipt=True)
+    broker = make_broker(db, events=[])
+    broker.transport.response = ProviderResponse(200, {}, body)
+    exchange_errors = []
+    exchange_calls = []
+
+    def exchange(*args):
+        exchange_calls.append(args[0])
+        try:
+            capture.exchange(*args)
+        except Exception as exc:
+            exchange_errors.append(type(exc).__name__ + ": " + str(exc))
+            raise
+
+    broker.record_exchange = exchange
+    with pytest.raises(RuntimeError, match="simulated receipt database outage"):
+        broker._call(
+            "generate-2",
+            "openrouter",
+            "https://openrouter.ai/api/v1/chat/completions",
+            encoded(second_request),
+            20_000,
+            model=MODEL,
+        )
+
+    partial, calls, hold = partial_generator(objects, job, journal.hashes)
+    assert hold is None
+    projected = trajectory_row(
+        **{
+            **examples(),
+            "job": job,
+            "generator": partial,
+            "packet": None,
+            "calls": calls,
+            "partial": True,
+        }
+    )
+    assert projected["partial"] and projected["verified_task_pass"] is None
+    assert not projected["final_turn_present"]
+    assert (
+        projected["messages"][-1].get("reasoning_content")
+        == second_reply["choices"][0]["message"]["reasoning_content"]
+    )
+    assert "The dated evidence" in projected["messages"][-1]["content"]
+    assert calls[-1]["usage"] == second_reply["usage"]
+    assert "tool" in [message["role"] for message in projected["messages"]]
+
+
+def test_proved_receipt_rollback_repeats_only_the_idempotent_database_write():
+    from lab_arena.store import ArenaStoreUnavailable
+
+    class OnceRolledBack(Database):
+        def rpc(self, name, params):
+            if name == "collection_record_call_v1" and self.events.count("receipt") == 0:
+                self.events.append("receipt")
+                raise ArenaStoreUnavailable(
+                    "transient receipt conflict",
+                    transaction_rolled_back=True,
+                    operation="rpc",
+                    resource="collection_record_call_v1",
+                    http_status=500,
+                    code="55P03",
+                )
+            return super().rpc(name, params)
+
+    events = []
+    db = OnceRolledBack(events=events)
+    captures = []
+    broker = make_broker(db, events=events)
+    broker.record_exchange = lambda *args: (events.append("capture"), captures.append(args))
+    result = call(broker)
+
+    assert result["id"] == "gen-exact-capture-test"
+    assert len(captures) == 1
+    assert events == ["reserve", "capture", "receipt", "receipt", "usage"]
+    assert db.events.count("reserve") == 1
+
+
+def test_successful_return_reuses_the_prebilling_request_capture():
+    from hashlib import sha256
+    import re
+    from types import SimpleNamespace
+
+    from lab_arena.collection_generation import GenerationCapture
+
+    saved = []
+
+    def save(kind, body):
+        saved.append(kind)
+        return {"sha256": sha256(encoded(body)).hexdigest()}
+
+    capture = GenerationCapture(
+        "run", SimpleNamespace(KEYS=re.compile(r"(?!)")), save
+    )
+    request = {
+        "model": MODEL,
+        "messages": [{"role": "user", "content": "Check an account."}],
+        "tools": [],
+        "max_tokens": 512,
+        "usage": {"include": True},
+    }
+    reply = json.loads(response().body)
+    capture.exchange(
+        "generate-1",
+        sha256(encoded(request)).hexdigest(),
+        sha256(encoded(reply)).hexdigest(),
+        200,
+        3183,
+        reply["id"],
+        encoded(request),
+        encoded(reply),
+    )
+    capture.returned("generate-1", request, reply, 512)
+
+    assert saved.count("provider-0001") == 1
+    assert not capture.pre_saved_provider_requests
+    assert capture.calls[0][2] == "stop"

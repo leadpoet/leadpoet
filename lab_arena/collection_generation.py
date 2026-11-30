@@ -60,6 +60,7 @@ class GenerationCapture:
         self.raw_tool_bytes = 0
         self.tool_outputs = {}
         self.wire_refs = {}
+        self.pre_saved_provider_requests = {}
         self.opaque_sidecars = 0
         self.visible_training_safe = True
 
@@ -125,6 +126,7 @@ class GenerationCapture:
         body,
         *,
         policy_attestation=None,
+        request_body=None,
     ):
         """Write the broker-verified original bytes before any provider normalization."""
         doc = {
@@ -149,7 +151,52 @@ class GenerationCapture:
             doc.update(opaque_fields_withheld=True, permitted_response=permitted)
         else:
             doc["body_utf8"] = body.decode()
-        self.wire_refs[request_id] = self.save(f"wire-{request_id}", doc)
+        wire_ref = self.save(f"wire-{request_id}", doc)
+        self.wire_refs[request_id] = wire_ref
+        if request_body is not None:
+            try:
+                request = json.loads(request_body)
+            except (TypeError, UnicodeError, ValueError, RecursionError):
+                raise ValueError("invalid durable provider request") from None
+            if (
+                not isinstance(request, dict)
+                or hashlib.sha256(request_body).hexdigest() != request_hash
+                or encoded(request) != request_body
+                or not isinstance(request.get("messages"), list)
+            ):
+                raise ValueError("durable request does not match its original hash")
+            self.check(
+                {"operation_id": "openrouter.chat", "effective_parameters": request},
+                "provider-request",
+            )
+            msgs = request["messages"]
+            start = len(self.sent) if msgs[:len(self.sent)] == self.sent else 0
+            packet = {
+                "run_id": self.run_id,
+                "request_id": request_id,
+                "messages_from": start,
+                "messages": msgs[start:],
+                "request_sha256": request_hash,
+                "request_options": {k:v for k,v in request.items() if k!="messages"},
+                "response_ref": wire_ref,
+            }
+            try:
+                number = int(request_id.removeprefix("generate-"))
+            except ValueError:
+                raise ValueError("invalid durable generator request id") from None
+            if request_id != f"generate-{number}" or number < 1:
+                raise ValueError("invalid durable generator request id")
+            self.save(f"provider-{number:04d}", packet)
+            self.pre_saved_provider_requests[request_id] = list(msgs)
+        return wire_ref
+
+    def exchange(self, request_id, request_hash, response_hash, status, cost,
+                 generation, request_body, response_body):
+        """Persist the provider exchange before the billing receipt transaction."""
+        return self.wire_response(
+            request_id, request_hash, response_hash, status, cost, generation,
+            response_body, request_body=request_body,
+        )
 
     def returned(self, request_id, request, reply, allowance):
         # Only results returned by the origin/route/receipt-verifying broker get here.
@@ -168,6 +215,12 @@ class GenerationCapture:
         self.calls.append(
             (output_charge(usage, allowance), allowance, choice.get("finish_reason"))
         )
+        if request_id in self.pre_saved_provider_requests:
+            saved_messages = self.pre_saved_provider_requests.pop(request_id)
+            if request.get("messages") != saved_messages:
+                raise ValueError("returned provider request differs from durable capture")
+            self.sent = list(request["messages"])
+            return
         if self.save is not None:
             msgs = request["messages"]
             start = len(self.sent) if msgs[: len(self.sent)] == self.sent else 0

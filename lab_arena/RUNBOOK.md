@@ -181,7 +181,7 @@ digests of the scenario ids, admitted and 2xx-completed OpenRouter and Deepline
 calls, receipt spend in micro-USD, and per-model jobs, completed calls and
 spend. Judge calls are excluded. A spend column is NULL while any of its calls
 lacks a costed receipt, so an interrupted job, or a failed call billed without a
-cost, leaves that batch-day's spend unknown for good. It returns no hotkeys, keys, prompts, bodies, model
+cost, leaves that batch-day's spend unknown until all call costs are settled. It returns no hotkeys, keys, prompts, bodies, model
 output or scenario text. The broker also records each completed OpenRouter
 call's reported completion (or Responses output) and reasoning tokens in
 `collection_call_usage`

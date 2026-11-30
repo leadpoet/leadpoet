@@ -142,6 +142,13 @@ AS $summary801$
            CASE WHEN sum(uncosted_model_calls) = 0 THEN COALESCE(sum(cost_microusd), 0) END AS cost_microusd,
            CASE WHEN sum(unknown_reasoning_calls) = 0 THEN COALESCE(sum(reasoning_tokens), 0) END AS reasoning_tokens
     FROM per_job GROUP BY collection_day, batch_id, model
+  ), batch_models AS (
+    SELECT m.collection_day, m.batch_id, jsonb_agg(jsonb_build_object('model', m.model, 'jobs', m.jobs,
+              'completed_model_calls', m.completed_model_calls,
+              'cost_microusd', CASE WHEN m.cost_microusd <= 9223372036854775807 THEN m.cost_microusd::BIGINT END,
+              'reasoning_tokens', CASE WHEN m.reasoning_tokens <= 9223372036854775807 THEN m.reasoning_tokens::BIGINT END)
+            ORDER BY m.completed_model_calls DESC, m.model) AS models
+    FROM per_model m GROUP BY m.collection_day, m.batch_id
   )
   SELECT j.collection_day, j.batch_id,
     CASE WHEN j.batch_id ~ '^pool-' THEN 'pool' WHEN j.batch_id ~ '^xp-' THEN 'experiment' ELSE 'batch' END,
@@ -160,16 +167,11 @@ AS $summary801$
     sum(j.tool_calls)::INTEGER, sum(j.completed_tool_calls)::INTEGER,
     CASE WHEN sum(j.uncosted_tool_calls) = 0 AND COALESCE(sum(j.tool_cost_microusd), 0) <= 9223372036854775807
          THEN COALESCE(sum(j.tool_cost_microusd), 0)::BIGINT END,
-    (SELECT jsonb_agg(jsonb_build_object('model', m.model, 'jobs', m.jobs,
-              'completed_model_calls', m.completed_model_calls,
-              'cost_microusd', CASE WHEN m.cost_microusd <= 9223372036854775807 THEN m.cost_microusd::BIGINT END,
-              'reasoning_tokens', CASE WHEN m.reasoning_tokens <= 9223372036854775807 THEN m.reasoning_tokens::BIGINT END)
-            ORDER BY m.completed_model_calls DESC, m.model)
-     FROM per_model m WHERE m.collection_day = j.collection_day AND m.batch_id = j.batch_id),
+    m.models,
     min(j.created_at),
     GREATEST(max(j.created_at), max(j.finished_at), max(j.last_call_at))
-  FROM per_job j
-  GROUP BY j.collection_day, j.batch_id
+  FROM per_job j JOIN batch_models m USING (collection_day, batch_id)
+  GROUP BY j.collection_day, j.batch_id, m.models
   ORDER BY j.collection_day, j.batch_id;
 $summary801$;
 ALTER FUNCTION public.collection_capture_summary_v1(DATE) OWNER TO lab_arena_owner;

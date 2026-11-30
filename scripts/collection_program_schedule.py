@@ -359,6 +359,9 @@ def compile_program(args):
         followup_kinds = ["C4", "C5"] if args.collection == "C1" else ["C4"]
         for raw in packs:
             raw["followups"] = list(followup_kinds)
+    if args.collection == "C4" and args.student_bundle and not packs:
+        # An already covered student decision has nothing to publish under the paid admission lock.
+        return []
     kept = packs[
         args.start_pack : (
             args.start_pack + args.pack_count if args.pack_count is not None else None

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from functools import lru_cache
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 from zipfile import ZipFile
@@ -104,6 +107,54 @@ def _export_version(raw):
     return 2
 
 
+@lru_cache(maxsize=1)
+def _reader_tree():
+    """Scope row reuse to a single release of the private export reader."""
+    root = Path(__file__).resolve().parents[1]
+    try:
+        subprocess.run(
+            ["git", "diff", "--quiet", "HEAD", "--", "lab_arena", "scripts"],
+            cwd=root, check=True, stderr=subprocess.DEVNULL,
+        )
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD^{tree}"], cwd=root,
+            text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _prior_teachers(stack, directory, previous, members, reader):
+    if not reader or previous.get("reader_tree") != reader or not previous.get("file"):
+        return None
+    reusable = {
+        rid for rid in previous.get("released", ())
+        if rid in members and members[rid] == previous.get("members", {}).get(rid)
+        and members[rid].get("job_status") == "accepted" and members[rid]["state"] == "settled"
+    }
+    if not reusable:
+        return None
+    name = previous["dataset_sha256"].removeprefix("sha256:") + ".zip"
+    if name != previous["file"] or Path(name).name != name:
+        raise ValueError("invalid previous archive path")
+    path = directory / name
+    if not path.is_file():
+        return None
+    stream = stack.enter_context(path.open("rb"))
+    if hashlib.file_digest(stream, "sha256").hexdigest() != previous["archive_sha256"]:
+        # Appending a sibling can still build a fresh archive from original
+        # evidence. A damaged local ZIP supplies no rows to that build.
+        return None
+    archive = stack.enter_context(ZipFile(stream))
+
+    def prior_row(rid):
+        if rid in reusable:
+            return json.loads(archive.read(f"trajectories/{rid}.jsonl"))
+        return None
+
+    return prior_row
+
+
 def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
     """A missing or unsafe attempt must not hide its independently verified siblings."""
     ready = {rid for rid, row in members.items() if row["state"] in EXPORTABLE}
@@ -112,13 +163,18 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
     if not ready:
         return result
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=directory) as td:
+    with tempfile.TemporaryDirectory(dir=directory) as td, ExitStack() as stack:
+        prior_row = None
+        if source.experiment:
+            result["reader_tree"] = _reader_tree()
+            if previous.get("export_version") == result["export_version"]:
+                prior_row = _prior_teachers(stack, directory, previous, members, result["reader_tree"])
         file = Path(td) / "pack.zip"
 
         def build(ids, output):
             if source.experiment:
                 return write_dataset(source.experiment, source, objects, output, full_trajectories=True,
-                                     only_jobs=ids, publish=False, prompt=prompt)
+                                     only_jobs=ids, publish=False, prompt=prompt, _prior_teacher_row=prior_row)
             return write_exports(raw, prompt, source, objects, output, only_jobs=ids, publish=False)
 
         try:

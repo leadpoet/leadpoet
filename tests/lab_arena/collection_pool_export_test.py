@@ -16,6 +16,8 @@ from tests.lab_arena.collection_pool_worker_test import EXPERT, pool_fixture, po
 
 
 def test_pool_siblings_repeats_and_actual_counterfactual_export(pool_fixture, tmp_path, monkeypatch):
+    # Simulate the same deployed reader tree at both snapshot ticks.
+    monkeypatch.setattr("scripts.collection_export_snapshots._reader_tree", lambda: "fixture-reader")
     env = pool_fixture
     raw = pool_raw()
     yes, no = scripts_for(env, "P9")
@@ -41,7 +43,26 @@ def test_pool_siblings_repeats_and_actual_counterfactual_export(pool_fixture, tm
     assert (prior["released"], prior["pending"]) == (3, 1)
     original = first.read_bytes()
     env.grants[student_job["job_id"]]["unresolved"] = 0
+    # A newly settled sibling needs native replay. The three unchanged,
+    # already released rows still participate in the new archive's preferences.
+    from lab_arena import collection_experiment
+    calls = []
+    replay = collection_experiment.pool_verified_result
+
+    def counted(objects, job, spec):
+        calls.append(job["job_id"])
+        return replay(objects, job, spec)
+
+    monkeypatch.setattr(collection_experiment, "pool_verified_result", counted)
     state, corpus = tick(prior)
+    assert calls == [student_job["job_id"]]
+    reference = tmp_path / "cold.zip"
+    write_dataset(spec, env.db, env.objects, reference, full_trajectories=True,
+                  only_jobs={j["job_id"] for j in env.jobs}, publish=False, prompt=PROMPT)
+    with ZipFile(reference) as fresh, ZipFile(corpus) as incremental:
+        assert fresh.namelist() == incremental.namelist()
+        for name in fresh.namelist():
+            assert fresh.read(name) == incremental.read(name)
     assert state["registered"] == state["released"] == 4 and state["pending"] == state["held"] == 0
     assert first != corpus and first.read_bytes() == original
     with ZipFile(corpus) as z:
@@ -62,6 +83,21 @@ def test_pool_siblings_repeats_and_actual_counterfactual_export(pool_fixture, tm
             assert good["model_revision"] == bad["model_revision"] and good["repeat_group_id"] == bad["repeat_group_id"]
             assert good["experiment"]["repeat"] != bad["experiment"]["repeat"]
             assert good["verified_task_pass"] and bad["verified_task_pass"] is False
+
+    from contextlib import ExitStack
+    from scripts.collection_export_snapshots import _prior_teachers
+    packed = json.loads((output / "snapshots" / (state["snapshot"] + ".json")).read_bytes())
+    prior_group = packed["offers"][spec.batch_id][case]
+    members = prior_group["members"]
+    changed_id = env.jobs[0]["job_id"]
+    changed = {**members, changed_id: {**members[changed_id], "evidence_sha256": "0" * 64}}
+    with ExitStack() as stack:
+        assert _prior_teachers(stack, corpus.parent, prior_group, members, "new-reader") is None
+        prior_row = _prior_teachers(stack, corpus.parent, prior_group, changed, "fixture-reader")
+        assert prior_row(changed_id) is None
+        assert prior_row(student_job["job_id"])["run_id"] == student_job["job_id"]
+        corrupt = {**prior_group, "archive_sha256": "0" * 64}
+        assert _prior_teachers(stack, corpus.parent, corrupt, members, "fixture-reader") is None
 
     # Independently replay the signed student run and resume a different expert at its exact mistake.
     source = funded_source(env.db, env.objects, spec.batch_id, student_job["job_id"], PROMPT)

@@ -1767,11 +1767,11 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             if research_spec:
                 from lab_arena import collection_vault
                 from lab_arena.collection_governor import GovernedIntake, prepare_epoch
-                from scripts.prepare_collection_experiment import lock_pool_directory
+                from scripts.prepare_collection_experiment import lock_pool_admission
                 if not collection_vault.enabled():
                     p.error("licensed research requires the active attested vault")
                 epoch = lambda: chain.current_settlement_epoch(client, cutover)
-                lock = partial(lock_pool_directory, args.batch.parent.resolve())
+                lock = partial(lock_pool_admission, (args.offer_directory or args.batch.parent).resolve())
                 epoch_id = prepare_epoch(client, cutover, db, lock)
                 intake = GovernedIntake(db, cm, epoch_id, research_spec.routes, epoch, admission_lock=lock,
                                         research_registration=raw["registration_id"])
@@ -1785,11 +1785,12 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                 price = (lambda model: endpoint_prices(experiment.routes,models=[model])) if standing else prices_for_assignment(experiment.routes,policy)
                 if standing and getattr(args, "governed_workers", False):
                     from lab_arena.collection_governor import GovernedIntake, prepare_epoch
-                    from scripts.prepare_collection_experiment import lock_pool_directory
-                    epoch_id = (epoch_for_tick or prepare_epoch)(client,cutover,db,partial(lock_pool_directory,args.offer_directory))
+                    from scripts.prepare_collection_experiment import lock_pool_admission
+                    lock = partial(lock_pool_admission, args.offer_directory.resolve())
+                    epoch_id = (epoch_for_tick or prepare_epoch)(client, cutover, db, lock)
                     intake = GovernedIntake(db,cm,epoch_id,experiment.routes,
                         lambda: chain.current_settlement_epoch(client,cutover),
-                        admission_lock=partial(lock_pool_directory,args.offer_directory.resolve()),
+                        admission_lock=lock,
                         before_claim=before_claim)
                     before_claim = None  # Rechecked inside admission after any wait.
                     price = intake.prices

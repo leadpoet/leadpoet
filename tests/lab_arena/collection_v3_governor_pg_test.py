@@ -403,3 +403,39 @@ def test_crashed_lease_expires_without_another_grant_or_replaying_its_provider_r
     assert p.rpc("experiment_costs", j["batch_id"])[0]["unresolved"] == 1
     assert p.rpc("epoch_liability", 202) == 83
     assert p.rpc("worker_funding") == 0 and p.rpc("batch_jobs", j["batch_id"]) == [held]
+
+def test_export_page_matches_fresh_native_jobs_and_signed_grants(gov):
+    sql = Path(__file__).resolve().parents[2] / "scripts" / "796-page-training-export-rosters.sql"
+    with gov.driver.connect(**gov.dsn) as db, db.cursor() as cur:
+        cur.execute("SET ROLE rate_test_migrator")
+        cur.execute(sql.read_text())
+    assert capacity(gov)
+    token = "sha256:" + digest("page-export")
+    job = claim(gov, "live-export", token=token)
+    batch = job["batch_id"]
+    empty = "pool-" + digest("no-jobs")
+    def verify():
+        actual = gov.rpc("export_rosters", [batch, empty])
+        for key in [batch, empty]:
+            assert actual[key] == {
+                "jobs": gov.rpc("batch_jobs", key),
+                "consents": gov.rpc("training_consents", key),
+            }
+        return actual[batch]
+    before = verify()
+    assert before["jobs"][0]["status"] == "running"
+    assert gov.reserve(job, token, "generate", 50) == "reserved"
+    assert verify()["consents"] != before["consents"]
+    gov.record(job, token, "generate", 27, "gen-roster")
+    after = verify()
+    assert after["consents"][0]["miner_cost_microusd"] == 27
+    attrs = gov.sql("""SELECT NOT p.prosecdef AND p.provolatile='s'
+        AND has_function_privilege('lab_arena_service',p.oid,'EXECUTE')
+        AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
+        AND NOT has_function_privilege('authenticated',p.oid,'EXECUTE')
+        AND NOT has_function_privilege('service_role',p.oid,'EXECUTE')
+        FROM pg_proc p WHERE p.oid='public.collection_export_rosters_v1(text[])'::regprocedure""",owner=True)
+    assert attrs is True
+    for invalid in ([], [batch, batch], [None], [str(i) for i in range(9)]):
+        with pytest.raises(gov.driver.errors.InvalidParameterValue):
+            gov.rpc("export_rosters", invalid)

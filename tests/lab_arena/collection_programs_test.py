@@ -264,6 +264,11 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
         pack_count=None,
     )
     (one,) = compile_program(args)
+    # A second read of the same signed source has no new pack to register.
+    with monkeypatch.context() as quiet:
+        quiet.setattr("scripts.prepare_collection_experiment.lock_pool_directory",
+                      lambda _: pytest.fail("empty student replay entered the paid admission lock"))
+        assert compile_program(args) == []
     assert one["slots"] == 4 and one["program"]["source_kind"] == "node_student"
     raw = json.loads((target / (one["batch"] + ".json")).read_bytes())
     spec = xp.load_experiment(raw, PROMPT)

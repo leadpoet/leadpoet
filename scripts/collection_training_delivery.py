@@ -2,6 +2,7 @@
 import argparse
 from contextlib import redirect_stdout
 import fcntl
+import gzip
 from hashlib import sha256, file_digest
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 import tarfile
+import zlib
 
 from scripts import freeze_sales_sandbox as training
 from scripts.collection_review import read_file
@@ -26,6 +28,35 @@ def admitted(directory, index):
             raise ValueError("admitted student index differs from its address")
         found.append(item)
     return found
+
+
+def current_download(path, identity):
+    if not path.is_file():
+        return False
+    try:
+        with gzip.open(path, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r|") as archive:
+            member = archive.next()
+            if not member or member.name != "delivery.json" or not member.isfile() or member.size > 4 << 20:
+                return False
+            header = json.load(archive.extractfile(member))
+            if not isinstance(header, dict) or header.get("inputs") != identity:
+                return False
+            expected = header.get("files")
+            if not isinstance(expected, dict) or not expected:
+                return False
+            remaining = dict(expected)
+            while member := archive.next():
+                if not member.isfile() or member.name not in remaining:
+                    return False
+                with archive.extractfile(member) as stream:
+                    if file_digest(stream, "sha256").hexdigest() != remaining.pop(member.name):
+                        return False
+            # Check the gzip footer even when tar ends before the compressed stream.
+            while compressed.read(1 << 20):
+                pass
+            return not remaining
+    except (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
 
 
 def refresh(root, output):
@@ -45,15 +76,8 @@ def refresh(root, output):
                             ["git", "rev-parse", "HEAD"], cwd=Path(training.__file__).parent, text=True
                         ).strip(),
                         model=training.STUDENT, comparisons=[["P9", "P10"], ["P7", "P8"]])
-        if output.is_file():
-            try:
-                with tarfile.open(output, "r|gz") as prior:
-                    header = prior.next()
-                    if header and header.name == "delivery.json" and header.size <= 4 << 20:
-                        if json.load(prior.extractfile(header)).get("inputs") == identity:
-                            return False
-            except (tarfile.ReadError, EOFError, json.JSONDecodeError):
-                pass  # A damaged download can be rebuilt from the immutable originals.
+        if current_download(output, identity):
+            return False
         with TemporaryDirectory(dir=output.parent) as td:
             temp = Path(td)
             base = ["freeze", "--snapshot", snapshot, "--export-root", str(exports),

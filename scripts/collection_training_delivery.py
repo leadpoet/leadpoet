@@ -30,6 +30,28 @@ def admitted(directory, index):
     return found
 
 
+def signed_inkling_inputs(directory, index, key):
+    """Select by signed data from the existing intake, independently of the folder label."""
+    from lab_arena.collection_node_runs import NODES, RESTATEMENTS, authenticated, _read_record
+
+    found = {}
+    for file in sorted(directory.glob("*/" + index)):
+        if file.is_symlink() or file.parent.is_symlink():
+            raise ValueError("invalid admitted node path")
+        contents = read_file(file)
+        document = json.loads(contents)
+        schema = NODES if index == "nodes.json" else RESTATEMENTS
+        body = authenticated(document, key, schema)
+        if index == "nodes.json":
+            rows = body["records"].values()
+        else:
+            rows = (_read_record(file.parent / "restatements", digest) for digest in body["records"])
+        if any(((r.get("student_model") or r.get("model") or "").lower(), r.get("model_revision"))
+               == (training.INKLING_STUDENT, training.INKLING_REV) for r in rows):
+            found.setdefault(sha256(contents).hexdigest(), file.parent)
+    return found
+
+
 def current_download(path, identity):
     if not path.is_file():
         return False
@@ -59,29 +81,41 @@ def current_download(path, identity):
         return False
 
 
-def refresh(root, output):
+def refresh(root, output, *, student_model=training.STUDENT):
     output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (output.parent / ".training-refresh.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        paid = root / "pilot" / "paid"
+        if student_model == training.INKLING_STUDENT:
+            key = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
+            found = signed_inkling_inputs(paid / "node-bundles", "nodes.json", key)
+            if not found:
+                return False
+            restatements = signed_inkling_inputs(paid / "restatement-bundles", "restatements.json", key)
+            nodes, restated = list(found.values()), list(restatements.values())
+            node_ids, restatement_ids = sorted(found), sorted(restatements)
+        elif student_model == training.STUDENT:
+            nodes = admitted(paid / "node-bundles", "nodes.json")
+            restated = admitted(paid / "restatement-bundles", "restatements.json")
+            node_ids, restatement_ids = [n.name for n in nodes], [n.name for n in restated]
+        else:
+            raise ValueError("unapproved student delivery model")
         exports = root / "watch" / "exports"
         snapshot = json.loads(read_file(exports / "current.json"))["snapshot"]
-        paid = root / "pilot" / "paid"
-        nodes = admitted(paid / "node-bundles", "nodes.json")
-        restated = admitted(paid / "restatement-bundles", "restatements.json")
         agent, = (root / "sources").glob("sales-agent-*.git")
         poet, = (root / "sources").glob("poet-workflows-*.git")
-        identity = dict(snapshot=snapshot, nodes=[n.name for n in nodes], restatements=[n.name for n in restated],
+        identity = dict(snapshot=snapshot, nodes=node_ids, restatements=restatement_ids,
                         compiler=sha256(Path(training.__file__).read_bytes()).hexdigest(),
                         release=subprocess.check_output(
                             ["git", "rev-parse", "HEAD"], cwd=Path(training.__file__).parent, text=True
                         ).strip(),
-                        model=training.STUDENT, comparisons=[["P9", "P10"], ["P7", "P8"]])
+                        model=student_model, comparisons=[["P9", "P10"], ["P7", "P8"]])
         if current_download(output, identity):
             return False
         with TemporaryDirectory(dir=output.parent) as td:
             temp = Path(td)
             base = ["freeze", "--snapshot", snapshot, "--export-root", str(exports),
-                    "--champion-repo", str(agent), "--poet-repo", str(poet), "--student-model", training.STUDENT]
+                    "--champion-repo", str(agent), "--poet-repo", str(poet), "--student-model", student_model]
             for flag, paths in (("--node-bundle", nodes), ("--restatement-bundle", restated)):
                 for path in paths:
                     base.extend([flag, str(path)])
@@ -135,7 +169,10 @@ def main():
     key = "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
     os.environ[key] = env[key]
     dest = args.collection_root / "poet-training" / "current" / "qwen-training.tar.gz"
-    print(json.dumps({"refreshed": refresh(args.collection_root, dest), "file": str(dest)}))
+    print(json.dumps({"refreshed": refresh(args.collection_root, dest), "file": str(dest)}), flush=True)
+    inkling = dest.with_name("inkling-training.tar.gz")
+    published = refresh(args.collection_root, inkling, student_model=training.INKLING_STUDENT)
+    print(json.dumps({"refreshed": published, "available": inkling.is_file(), "file": str(inkling)}))
 
 
 if __name__ == "__main__":

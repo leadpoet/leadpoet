@@ -738,6 +738,12 @@ def test_native_freeze_keep_short_reasoning_and_student_model_isolation(tmp_path
         student_model=v3.QWEN_STUDENT,
     )
     assert m_qwen["student_model"] == v3.QWEN_STUDENT
+    from zipfile import ZipFile
+    with ZipFile(qwen_isolated / "sources.zip") as archive:
+        assert "restatements/ink-restate.jsonl" not in archive.namelist()
+        assert all(f"runs/{row['run_id']}.jsonl" not in archive.namelist() for row in inkling_nodes)
+        assert all(f"runs/{row['run_id']}.jsonl" in archive.namelist() for row in qwen_nodes)
+
     for arm in ("A1", "A2", "A3", "A4", "A8", "A10", "A11", "A12", "A13", "A14"):
         text = (qwen_isolated / "arms" / f"{arm}.jsonl").read_text()
         assert "ink-" not in text

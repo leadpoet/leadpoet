@@ -828,7 +828,8 @@ def freeze(
             for row, pair, source in packs(root, snapshot):
                 add(row, pair, source, False)
             for row, source in node_rows:
-                add(row, None, source, True)
+                if selected_student is None or row["model"].lower() == selected_student:
+                    add(row, None, source, True)
 
             def teacher_by_id(run):
                 if run not in seen:
@@ -865,6 +866,8 @@ def freeze(
                     raise ValueError(
                         "student training source differs from the approved untuned weights"
                     )
+                if selected_student is not None and rec_model.lower() != selected_student:
+                    continue
                 teacher_by_id(rec["teacher_run_id"])
                 restatement_models[key] = (rec_model.lower(), rec["model_revision"])
                 archive_entry(z, "restatements/" + key + ".jsonl", encoded(rec))

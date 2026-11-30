@@ -14,10 +14,9 @@ def test_signed_index_must_match_accepted_path(tmp_path):
     index = child / "nodes.json"
     index.write_bytes(data)
     index.chmod(0o600)
-    assert delivery.admitted(tmp_path, "nodes.json") == [child]
     index.write_bytes(b"{}")
     with pytest.raises(ValueError, match="address"):
-        delivery.admitted(tmp_path, "nodes.json")
+        delivery.signed_student_inputs(tmp_path, "nodes.json", None, delivery.training.STUDENT)
 
 
 def test_download_is_atomic_and_resumes_on_new_inputs(tmp_path, monkeypatch):
@@ -91,13 +90,18 @@ def test_signed_inkling_discovery_uses_signatures_and_checkpoint_instead_of_fold
         path.write_text(json.dumps(data)); path.chmod(0o600)
         return path
 
-    write(tmp_path/"arbitrary-qwen-name", QWEN_STUDENT, QWEN_STUDENT_REVISION)
+    qwen_path = write(tmp_path/"arbitrary-qwen-name", QWEN_STUDENT, QWEN_STUDENT_REVISION)
     write(tmp_path/"quantized-hosted-revision", INKLING_STUDENT, "hosted-alias")
     path = write(tmp_path/"arbitrary-inkling-name", INKLING_STUDENT, INKLING_STUDENT_REVISION)
-    result = delivery.signed_inkling_inputs(tmp_path, "nodes.json", key.public_key())
+    path.parent.rename(tmp_path / ("qwen-4b-local-" + sha256(path.read_bytes()).hexdigest()))
+    path, = tmp_path.glob("qwen-4b-local-*/nodes.json")
+    assert delivery.signed_student_inputs(tmp_path, "nodes.json", key.public_key(), QWEN_STUDENT) == {
+        sha256(qwen_path.read_bytes()).hexdigest(): qwen_path.parent,
+    }
+    result = delivery.signed_student_inputs(tmp_path, "nodes.json", key.public_key(), INKLING_STUDENT)
     assert result == {sha256(path.read_bytes()).hexdigest(): path.parent}
     with pytest.raises(ValueError, match="signature"):
-        delivery.signed_inkling_inputs(tmp_path, "nodes.json", Ed25519PrivateKey.generate().public_key())
+        delivery.signed_student_inputs(tmp_path, "nodes.json", Ed25519PrivateKey.generate().public_key(), INKLING_STUDENT)
 
 
 def test_mixed_training_delivery_selects_exact_model_without_touching_qwen(tmp_path, monkeypatch):
@@ -108,7 +112,7 @@ def test_mixed_training_delivery_selects_exact_model_without_touching_qwen(tmp_p
     for name in ("sales-agent-a.git","poet-workflows-b.git"):(sources/name).mkdir()
     nodes=root/"pilot/paid/node-bundles";nodes.mkdir(parents=True)
     checked=nodes/"signed-inkling";checked.mkdir()
-    monkeypatch.setattr(delivery,"signed_inkling_inputs",lambda _,index,key:{"node-digest":checked} if index=="nodes.json" else {})
+    monkeypatch.setattr(delivery,"signed_student_inputs",lambda _,index,key,model:{"node-digest":checked} if index=="nodes.json" else {})
     def freeze(args):
         assert args[args.index("--student-model")+1] == delivery.training.INKLING_STUDENT
         assert args[args.index("--node-bundle")+1] == str(checked)

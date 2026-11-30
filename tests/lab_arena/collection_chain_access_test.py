@@ -61,3 +61,33 @@ def test_chain_outage_stops_program_rotation_before_lease(tmp_path):
     with pytest.raises(chain.ArenaChainError):
         worker.poll_pool_experiments(PROMPT, tmp_path, db, run, lane=0, fundable=100000)
     assert len(seen) == 1
+
+
+def test_throttled_handshake_yields_until_next_normal_refill_but_postclaim_error_stops(tmp_path, monkeypatch):
+    raw = pool_raw(repeats=1)
+    spec = load_experiment(raw, PROMPT)
+    store_private_json(tmp_path / (spec.batch_id + ".json"), raw)
+    db = SimpleNamespace(rpc=lambda *_: "open")
+    calls = []
+    access.close_lane_chain()
+
+    class RateLimit(Exception):
+        response = SimpleNamespace(status_code=429, headers={"Retry-After": "60"})
+
+    def limited(_):
+        calls.append(1)
+        raise chain.ArenaChainError("could not connect") from RateLimit()
+    monkeypatch.setattr(chain, "connect_substrate", limited)
+    def before_lease(raw, *, before_claim):
+        with access.lane_chain(None, tmp_path):
+            pytest.fail("a throttled handshake cannot reach a lease")
+
+    for _ in range(2):
+        assert worker.poll_pool_experiments(PROMPT, tmp_path, db, before_lease, lane=2) == 0
+    assert calls == [1]
+
+    def after_lease(raw, *, before_claim):
+        before_claim()
+        raise chain.ArenaChainError("unknown paid outcome")
+    with pytest.raises(chain.ArenaChainError, match="unknown paid outcome"):
+        worker.poll_pool_experiments(PROMPT, tmp_path, db, after_lease, lane=2)

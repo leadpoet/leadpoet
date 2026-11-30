@@ -265,8 +265,8 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
     c4_raw = json.loads((offers / f"{c4_batch}.json").read_text())
     assert c4_raw["program"]["collection"] == "C4"
     assert c4_raw["program"]["source_kind"] == "funded_failure"
-    # Frontier C4 rescue teachers get >= 35,000 microusd rather than the 15,000 student cap.
-    assert all(a["budget_microusd"] == 35_000 for a in c4_raw["arms"])
+    # The hosted student’s own budget does not set a teacher’s reservation.
+    assert all(a["budget_microusd"] == schedule.RECOMMENDED_CAPS_MICROUSD[a["model"]] for a in c4_raw["arms"])
     assert {a["model"] for a in c4_raw["arms"]} == {programs.CLOSE, programs.FAR}
 
 

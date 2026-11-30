@@ -191,7 +191,8 @@ class VaultClient:
                 or receipt.get("request_sha256") != expected
                 or receipt.get("method") != document["method"]
                 or receipt.get("miner_hotkey") != header.miner_hotkey
-                or receipt.get("provider") != "openrouter"
+                or receipt.get("provider") != header.provider
+                or header.provider != HOSTS.get(target.hostname)
                 or receipt.get("host") != target.hostname
                 or receipt.get("path") != target.path
                 or receipt.get("target_sha256") != hashlib.sha256(path_query.encode()).hexdigest()

@@ -303,11 +303,11 @@ class CollectionBroker:
             return self.judge_key
         return self.intake.credential(self.job["job_id"], self.job["lease_token"], provider)
 
-    def _deepline_readback(self, receipt_id, entry, secret):
+    def _deepline_readback(self, receipt_id, entry, secret, transport):
         if not receipt_id or not entry or secret in receipt_id:
             return None
         _, cost = broker._deepline_exact_readback(
-            transport=self.transport, secret=secret, request_id=receipt_id, execution_key=None,
+            transport=transport, secret=secret, request_id=receipt_id, execution_key=None,
             operation=entry["tool_id"], provider=entry["provider"], operation_aliases=entry["operation_aliases"],
             reconciliation_deadline=time.monotonic() + broker.DEEPLINE_DELAYED_RECONCILIATION_TIMEOUT_SECONDS,
             poll=False,
@@ -348,7 +348,7 @@ class CollectionBroker:
             raise CollectionCallError("invalid provider credential binding")
         transport = self.transport
         scoped = None
-        if provider == "openrouter" and secret.startswith("lov1."):
+        if provider in ("openrouter", "deepline") and secret.startswith("lov1."):
             from lab_arena import collection_vault
 
             scoped = collection_vault.StandingRequest(
@@ -358,10 +358,6 @@ class CollectionBroker:
                 request_id,
             )
             transport = collection_vault.VaultTransport(scoped)
-        elif provider == "deepline" and secret.startswith("lov1."):
-            from lab_arena import collection_vault
-
-            transport = collection_vault.VaultTransport(collection_vault.client())
         admitted, timeout = self._reserve_for_call(
             request_id, provider, max(1, reserve), digest(content), timeout
         )
@@ -392,7 +388,7 @@ class CollectionBroker:
             # A provider can send the generation ID before interrupting the body.
             # Keep it for an exact billing lookup without treating the run as complete.
             receipt_id = exc.deepline_job_id if provider == "deepline" else exc.openrouter_generation_id
-            cost = self._deepline_readback(receipt_id, deepline_entry, secret) if provider == "deepline" else None
+            cost = self._deepline_readback(receipt_id, deepline_entry, secret, transport) if provider == "deepline" else None
             self._record_call(
                 request_id,
                 scoped,
@@ -444,7 +440,7 @@ class CollectionBroker:
             upstream_id = broker.deepline_response_receipt_id(body, response.headers)
             cost = deepline_cost_microusd(response.body, response_status=response.status)
             if cost is None:
-                cost = self._deepline_readback(upstream_id, deepline_entry, secret)
+                cost = self._deepline_readback(upstream_id, deepline_entry, secret, transport)
         if (
             not isinstance(upstream_id, str)
             or len(upstream_id) > 256
@@ -653,6 +649,8 @@ class CollectionBroker:
         if candidate:
             policy["require_parameters"] = True
         body = dict(parameters, provider=policy)
+        if api == "responses" and re.fullmatch(r"pool-[0-9a-f]{64}", str(self.job.get("batch_id"))) and self.job.get("deepline_key_id"):
+            body.update(store=False, stream=False)
         if api == "chat" and judge is None:
             body.setdefault("reasoning", {"effort": "low", "exclude": False})
         if api == "chat":

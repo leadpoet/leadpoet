@@ -392,5 +392,68 @@ BEGIN
  );
 END $functions$;
 
+CREATE TEMP TABLE research_vault_schema_acl ON COMMIT DROP AS
+ SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE') AS had_create
+ FROM pg_namespace WHERE nspname='public';
+GRANT CREATE ON SCHEMA public TO lab_arena_owner;
+-- The research relay prices and reserves the frozen tool request before sending it.
+-- Its authenticated vault callback consumes that exact reservation once.
+CREATE OR REPLACE FUNCTION public.collection_consume_research_request_v1(
+ p_job uuid,p_lease text,p_request text,p_boot uuid,p_envelope_hash text,p_hotkey text,p_hash text,
+ p_registration uuid,p_batch text,p_scenario text,p_model text,p_route text,p_minimum bigint)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+ IF p_boot IS NULL OR p_minimum IS NULL OR p_minimum<1 THEN RETURN NULL; END IF;
+ IF p_route IS NOT NULL THEN
+   PERFORM 1 FROM public.collection_jobs j JOIN public.collection_registrations r USING(registration_id)
+   WHERE j.job_id=p_job AND j.batch_id=p_batch AND j.registration_id=p_registration AND j.model=p_model
+     AND j.scenario_id=p_scenario AND j.deepline_key_id IS NOT NULL
+     AND r.consent#>>'{body,task_scope}'='live_gtm_research';
+   IF NOT FOUND THEN RETURN NULL; END IF;
+   RETURN public.collection_consume_vault_call_v1(p_job,p_lease,p_request,p_hash,p_envelope_hash,
+                                                   p_hotkey,p_model,p_route,p_minimum,p_boot);
+ END IF;
+ PERFORM 1 FROM public.collection_jobs j
+ JOIN public.collection_governed_jobs g USING(job_id)
+ JOIN public.collection_registrations r ON r.registration_id=j.registration_id
+ JOIN public.collection_keys k ON k.key_id=j.deepline_key_id AND k.registration_id=r.registration_id
+ JOIN public.collection_calls c ON c.job_id=j.job_id AND c.key_id=k.key_id
+ WHERE j.job_id=p_job AND j.batch_id=p_batch AND j.scenario_id=p_scenario AND j.model=p_model
+   AND j.registration_id=p_registration AND j.mode='live' AND j.status='running'
+   AND j.lease_token_hash=p_lease AND j.lease_expires_at>clock_timestamp()
+   AND r.consent#>>'{body,task_scope}'='live_gtm_research' AND r.revoked_at IS NULL
+   AND j.miner_hotkey=p_hotkey AND r.miner_hotkey=p_hotkey AND k.miner_hotkey=p_hotkey
+   AND k.provider='deepline' AND k.revoked_at IS NULL AND k.ciphertext_b64 LIKE 'lov1.%'
+   AND encode(extensions.digest(convert_to(k.ciphertext_b64,'UTF8'),'sha256'),'hex')=p_envelope_hash
+   AND c.request_id=p_request AND c.provider='deepline' AND c.request_hash=p_hash AND c.reserved_microusd>=p_minimum
+ FOR UPDATE OF j,r,k,c;
+ IF NOT FOUND OR EXISTS (SELECT FROM public.collection_call_receipts WHERE job_id=p_job AND request_id=p_request)
+ THEN RETURN NULL; END IF;
+ INSERT INTO public.collection_vault_dispatches(job_id,request_id,boot) VALUES(p_job,p_request,p_boot) ON CONFLICT DO NOTHING;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ RETURN jsonb_build_object('authorized',true,'request_hash',p_hash,'boot',p_boot);
+END $$;
+DO $vault$
+DECLARE
+ consume regprocedure := 'public.collection_consume_research_request_v1(uuid,text,text,uuid,text,text,text,uuid,text,text,text,text,bigint)'::regprocedure;
+ record_fn regprocedure := 'public.collection_record_vault_call_v1(uuid,text,text,text,text,bigint,integer,jsonb)'::regprocedure;
+BEGIN
+ EXECUTE format('ALTER FUNCTION %s OWNER TO lab_arena_owner',consume);
+ EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC,anon,authenticated,service_role',consume);
+ EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO lab_arena_service',consume);
+ PERFORM pg_temp.research_pool_patch(record_fn,
+    $old$IF c.provider <> 'openrouter' OR NOT EXISTS ($old$,
+    $new$IF c.provider NOT IN ('openrouter','deepline') OR NOT EXISTS ($new$);
+ PERFORM pg_temp.research_pool_patch(record_fn,
+    $old$p_receipt#>>'{document,provider}' IS DISTINCT FROM 'openrouter'$old$,
+    $new$p_receipt#>>'{document,provider}' IS DISTINCT FROM c.provider
+   OR (c.provider='deepline' AND p_receipt#>>'{document,deepline_request_id}' IS DISTINCT FROM p_provider_id)$new$);
+ IF NOT (SELECT had_create FROM pg_temp.research_vault_schema_acl) THEN
+   REVOKE CREATE ON SCHEMA public FROM lab_arena_owner;
+ END IF;
+ IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM
+    (SELECT nspacl FROM pg_temp.research_vault_schema_acl) THEN RAISE EXCEPTION '798 schema privileges changed'; END IF;
+END $vault$;
+
 NOTIFY pgrst,'reload schema';
 COMMIT;

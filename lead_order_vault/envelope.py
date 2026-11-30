@@ -98,8 +98,9 @@ def _check_header(header: Header) -> None:
     standing = isinstance(header.purpose, str) and re.fullmatch(
         r"standing-(?:runtime|management|paid):[0-9a-f]{64}", header.purpose
     )
+    research_paid = header.provider == "deepline" and standing and header.purpose.startswith("standing-paid:")
     if (header.purpose not in PURPOSES and not standing) or (
-            (header.purpose == "management" or standing) and header.provider != "openrouter"):
+            (header.purpose == "management" or standing) and header.provider != "openrouter" and not research_paid):
         raise EnvelopeError("purpose_invalid")
     if not (40 <= len(header.miner_hotkey) <= 64) or not set(header.miner_hotkey) <= _HOTKEY_CHARS:
         raise EnvelopeError("miner_hotkey_invalid")
@@ -234,11 +235,13 @@ def seal_standing_keys(signed, identity, keys, *, paid):
         )
         sealed[field] = seal(secret, header)
     if keys.get("deepline_api_key") is not None:
+        if not paid or signed["body"].get("task_scope") != "live_gtm_research":
+            raise EnvelopeError("research paid consent required")
         sealed["deepline_envelope"] = seal(
             keys["deepline_api_key"],
             Header(
                 "deepline",
-                "runtime",
+                standing_purpose("paid", consent),
                 signed["hotkey"],
                 identity["encryption"]["public_key"],
             ),

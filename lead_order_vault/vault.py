@@ -613,6 +613,11 @@ class Vault:
                 standing_request=standing["request"],
                 standing_envelope=hashlib.sha256(envelope.encode()).hexdigest(),
             )
+        if standing is not None and provider == "deepline" and method == "POST":
+            # Pin the frozen native billing identity for an exact delayed GET.
+            operation = json.loads(body)
+            receipt["deepline_operation"] = operation["operation"]
+            receipt["deepline_provider"] = operation["provider"]
         if credit_due:
             private["standing_credit"] = self._standing_credit(
                 secret, None, datetime.datetime.now(datetime.timezone.utc).isoformat()

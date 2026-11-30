@@ -40,6 +40,7 @@ def test_research_envelopes_and_paid_fetch_use_one_reserved_request():
     assert claims[0]["request_hash"] == digest(wire)
     assert claims[0]["tool"] == "exa_search"
     assert receipt["deepline_request_id"] == "exec_123"
+    assert (receipt["deepline_operation"], receipt["deepline_provider"]) == ("exa_search", "exa")
     lookup = {**request, "method":"GET", "body_b64":None,
               "url":"https://code.deepline.com/api/v2/billing/usage?request_id=exec_123"}
     vault.standing_call({"request":lookup,"standing":{"job":scope["job"],"request":scope["request"],

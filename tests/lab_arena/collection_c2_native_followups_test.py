@@ -30,8 +30,9 @@ def test_unsupported_collection_cannot_request_null_followups():
 @pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
 @pytest.mark.parametrize("band,variant", [(2, "brief"), (3, "review")])
 @pytest.mark.parametrize("failed_model", [v3.CLOSE, v3.FAR])
+@pytest.mark.parametrize("teachers", [None, "fast"])
 def test_native_variant_failure_to_exact_state_correction(
-    pool_fixture, tmp_path, monkeypatch, band, variant, failed_model,
+    pool_fixture, tmp_path, monkeypatch, band, variant, failed_model, teachers,
 ):
     env = pool_fixture
     folder = tmp_path / "pilot"
@@ -58,7 +59,7 @@ def test_native_variant_failure_to_exact_state_correction(
     simulation(env, raw, scripts)
     observe(folder, exports, env.db, env.objects)
     args = dict(directory=offers, inputs=env.inputs, exports=exports,
-        prompt=PROMPT, database=env.db, objects=env.objects, max_cases=10)
+        prompt=PROMPT, database=env.db, objects=env.objects, max_cases=10, c4_teachers=teachers)
     assert compiler.stage_followups(**args) == []
     reviewed = compiler.stage_followups(**args, include_c2=True)
     staged = [entry for group in reviewed for entry in group["staged"]]
@@ -70,12 +71,13 @@ def test_native_variant_failure_to_exact_state_correction(
     assert correction["max_slots"] == 4 and len(correction["arms"]) == 2
     assert all(arm["repeats"] == 2 and arm["role"] == "continuation"
         for arm in correction["arms"])
-    original_teacher = v3.FAR if failed_model == v3.CLOSE else v3.CLOSE
-    assert {arm["model"] for arm in correction["arms"]} == {
-        original_teacher, "nvidia/nemotron-3.5-super-vl"}
+    if teachers == "fast":
+        expected = {"deepseek/deepseek-v4.1-flash-1017",
+                    "mistralai/mistral-large-4-0" if failed_model == v3.CLOSE else v3.CLOSE}
+    else:
+        expected = {v3.FAR if failed_model == v3.CLOSE else v3.CLOSE, "nvidia/nemotron-3.5-super-vl"}
     assert {arm["model"]: arm["budget_microusd"] for arm in correction["arms"]} == {
-        original_teacher: caps[original_teacher],
-        "nvidia/nemotron-3.5-super-vl": max(caps.values()),
+        model: compiler.RECOMMENDED_CAPS_MICROUSD[model] for model in expected
     }
     child = simulation(env, correction, [good[-2:]] * 4)
     out = tmp_path / "corrected.zip"

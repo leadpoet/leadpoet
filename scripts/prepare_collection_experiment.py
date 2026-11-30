@@ -56,6 +56,11 @@ def lock_pool_directory(directory):
         os.close(fd)
 
 
+def lock_pool_admission(directory):
+    """Queue claim and epoch RPCs from workers on the same host."""
+    return lock_pool_directory(directory / ".claim-admission")
+
+
 def matches_continuation(
     raw, inputs, case_id, source_batch, experts, *, source_job=None
 ):

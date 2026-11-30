@@ -9,7 +9,7 @@ import time
 import pytest
 
 from lab_arena.collection_governor import GovernedIntake
-from scripts.prepare_collection_experiment import lock_pool_directory
+from scripts.prepare_collection_experiment import lock_pool_admission
 from scripts.run_locked_collection import LaneDraining
 
 MODEL = 'qwen/qwen3.8-27b'
@@ -17,7 +17,7 @@ MODEL = 'qwen/qwen3.8-27b'
 
 def intake(tmp_path, rpc, *, epoch=lambda: 201, before=None):
     obj = GovernedIntake(SimpleNamespace(rpc=rpc), None, 201, {MODEL:'reviewed/route'}, epoch,
-        admission_lock=lambda: lock_pool_directory(tmp_path), before_claim=before)
+        admission_lock=lambda: lock_pool_admission(tmp_path), before_claim=before)
     obj._rpc = rpc
     return obj
 
@@ -49,7 +49,7 @@ def test_waiting_actual_claim_rechecks_epoch_and_does_not_mark_dispatch(tmp_path
     obj=intake(tmp_path,lambda *a,**k:calls.append(k),epoch=lambda:current[0],before=lambda:calls.append('dispatch'))
     def queued():started.set();return lease(obj)
     with ThreadPoolExecutor(1)as workers:
-        with lock_pool_directory(tmp_path):
+        with lock_pool_admission(tmp_path):
             future=workers.submit(queued);assert started.wait(1)
             current[0]=202
         assert future.result(timeout=2) is None
@@ -66,7 +66,7 @@ def test_waiting_claim_rechecks_drain_and_preview_does_not_mark_paid_work(tmp_pa
     assert 'dispatch' not in calls
     calls.clear()
     with ThreadPoolExecutor(1)as workers:
-        with lock_pool_directory(tmp_path):
+        with lock_pool_admission(tmp_path):
             future=workers.submit(lease,obj);drain[0]=True
         with pytest.raises(LaneDraining):future.result(timeout=2)
     assert calls==[]
@@ -109,3 +109,42 @@ def test_spawned_workers_queue_admission_but_execute_together(tmp_path):
         for process in workers:
             if process.is_alive():process.terminate();process.join(timeout=5)
         result.close();result.join_thread()
+
+def test_queued_claim_leaves_verified_correction_publication_available(tmp_path, monkeypatch):
+    import json
+    from lab_arena import collection_programs as programs
+    from scripts import collection_program_schedule as schedule
+    from scripts import prepare_collection_experiment as publisher
+    from tests.lab_arena.collection_overnight_throughput_test import _install_fake_p9_sources
+    from tests.lab_arena.collection_judge_test import PROMPT
+
+    entry, split = _install_fake_p9_sources(monkeypatch)
+    source = {"scenario_id": "P9-s20000001", "student_model": MODEL,
+              "checkpoint_sha256": "1" * 64, "rejected": {"role": "assistant", "content": "incorrect"}}
+    case = programs.source_case(source)
+    inputs = {case["source_sha256"]: source, entry["partition"]: split}
+    panel = schedule._pack(programs.program("C4", "P9", "brief", source_kind="funded_failure"),
+                           [case], list(schedule.FAST_C4_TEACHERS[:2]), schedule.RECOMMENDED_CAPS_MICROUSD)
+    offers, source_dir = tmp_path / "offers", tmp_path / "inputs"
+    queued = Event()
+    calls = []
+    original_store = publisher.store_private_json
+    def observe_store(path, value):
+        if path.parent == offers:
+            for digest, document in inputs.items():
+                assert json.loads((source_dir / (digest[7:] + ".json")).read_bytes()) == document
+        return original_store(path, value)
+    monkeypatch.setattr(publisher, "store_private_json", observe_store)
+    def claim():
+        queued.set()
+        return lease(intake(offers, lambda *a, **kw: calls.append("claim") or {"job_id":"claimed"}))
+    with ThreadPoolExecutor(2) as pool:
+        with lock_pool_admission(offers):
+            waiting = pool.submit(claim)
+            assert queued.wait(1)
+            published = pool.submit(schedule.publish, [panel], PROMPT, offers, (source_dir, inputs))
+            result = published.result(timeout=3)
+            assert result[0]["slots"] == 4 and len(list(offers.glob("pool-*.json"))) == 1
+            assert not waiting.done() and not calls
+        assert waiting.result(timeout=2)["job_id"] == "claimed"
+    assert calls == ["claim"]

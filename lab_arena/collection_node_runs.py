@@ -28,6 +28,7 @@ from lab_arena.collection_programs import (
     identity,
     is_approved_student,
     is_approved_student_checkpoint,
+    is_eligible_training_ordinal,
     sandbox,
     sandbox_for_builder,
     initial_sandbox,
@@ -147,6 +148,8 @@ def node_trajectory(
     spec = json.loads(original["trace.json"])
     scenario = f"{spec['task']}-s{spec['seed']}"
     family, variant, ordinal = identity(scenario)
+    if not is_eligible_training_ordinal(ordinal):
+        raise ValueError("node scenario overlaps reserved dev ordinals")
     entry = sandbox_for_builder(family, builders.source_revision)
     if entry["kind"] != "train":
         raise ValueError("wrong node producer or held-out sandbox")

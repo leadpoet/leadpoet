@@ -512,3 +512,151 @@ def test_node_student_c4_import_retains_odd_and_wave2_ordinals(monkeypatch, tmp_
     # 2 base cases (51 and 401 -> 8 slots) + 1 brief case (51 -> 4 slots) = 12 slots (100% retained!).
     assert sum(b["slots"] for b in compiled) == 12
     assert {b["program"]["variant"] for b in compiled} == {"base", "brief"}
+
+
+def test_stage_followups_prioritizes_c3_and_c2_over_c1_and_rightsizes_fast_c4_caps(
+    tmp_path, monkeypatch
+):
+    patched, fake_split = _install_fake_p9_sources(monkeypatch)
+    offers = tmp_path / "offers"
+    offers.mkdir()
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    store_private_json(inputs / f"{patched['partition'][7:]}.json", fake_split)
+    exports = tmp_path / "exports"
+    (exports / "snapshots").mkdir(parents=True)
+
+    c1_sid = f"P9-s{v3.BAND + 1}"
+    c1_raw = schedule._pack(
+        v3.program("C1", "P9", "base"),
+        [{"scenario_id": c1_sid}],
+        v3.TEACHERS,
+        {**dict.fromkeys(v3.TEACHERS, 45_000), "moonshotai/kimi-k3.1-pro": 180_000},
+        repeats=4,
+    )
+    c1_raw["followups"] = ["C4", "C5"]
+
+    c2_sid = f"P9-s{3 * v3.BAND + 2}"
+    c2_raw = schedule._pack(
+        v3.program("C2", "P9", "review"),
+        [{"scenario_id": c2_sid}],
+        v3.REMAINING_TEACHERS,
+        {**dict.fromkeys(v3.REMAINING_TEACHERS, 45_000), "moonshotai/kimi-k3.1-pro": 180_000},
+        repeats=4,
+    )
+
+    c3_sid = f"P9-s{2 * v3.BAND + 3}"
+    c3_raw = schedule._pack(
+        v3.program("C3", "P9", "brief"),
+        [{"scenario_id": c3_sid}],
+        (v3.INKLING_STUDENT,),
+        {v3.INKLING_STUDENT: 15_000},
+    )
+
+    roster_offers = {}
+    fake_sources = {}
+    for sid, variant, role, fail_model, raw in (
+        (c1_sid, "base", "expert", "moonshotai/kimi-k3.1-pro", c1_raw),
+        (c2_sid, "review", "expert", "moonshotai/kimi-k3.1-pro", c2_raw),
+        (c3_sid, "brief", "student", v3.INKLING_STUDENT, c3_raw),
+    ):
+        spec = xp.load_experiment(raw, PROMPT)
+        write_new(offers / f"{spec.batch_id}.json", raw)
+        ordinal = v3.identity(sid)[2]
+        ds_sha = sha256(f"ds-{sid}".encode()).hexdigest()
+        zip_path = exports / spec.batch_id / f"{ds_sha}.zip"
+        zip_path.parent.mkdir(parents=True, exist_ok=True)
+        rid = f"fail-{spec.batch_id}-{ordinal}"
+        with ZipFile(zip_path, "w", compression=ZIP_DEFLATED) as zf:
+            zf.writestr("metadata.json", json.dumps({"dataset_sha256": f"sha256:{ds_sha}"}))
+            traj = freeze_row(rid, fail_model, 1, False, family="P9", variant=variant, ordinal=ordinal)
+            traj["batch_id"] = spec.batch_id
+            traj["experiment"]["program"] = deepcopy(raw["program"])
+            traj["experiment"]["role"] = role
+            zf.writestr(f"trajectories/{rid}.jsonl", json.dumps(traj))
+        zip_path.chmod(0o600)
+        roster_offers[spec.batch_id] = {
+            sid: {
+                "file": f"{ds_sha}.zip",
+                "dataset_sha256": f"sha256:{ds_sha}",
+                "archive_sha256": sha256(zip_path.read_bytes()).hexdigest(),
+                "released": [rid],
+            }
+        }
+        fake_sources[(spec.batch_id, rid)] = {
+            "schema": "collection.funded-student.v1",
+            "scenario_id": sid,
+            "student_model": fail_model,
+            "checkpoint_sha256": sha256(f"cp-{rid}".encode()).hexdigest(),
+            "rejected": {"role": "assistant", "content": f"bad-{rid}"},
+            "rejected_fatal": True,
+            "failure": {},
+        }
+
+    snap_bytes = freeze.encoded({"schema": "collection.private-export-index.v1", "offers": roster_offers})
+    snap_sha = sha256(snap_bytes).hexdigest()
+    snap_file = exports / "snapshots" / f"{snap_sha}.json"
+    snap_file.write_bytes(snap_bytes)
+    snap_file.chmod(0o600)
+    write_new(exports / "current.json", {"snapshot": snap_sha})
+    monkeypatch.setattr(
+        "lab_arena.collection_pool_source.funded_source",
+        lambda db, objs, batch, rid, p, **kw: fake_sources[(batch, rid)],
+    )
+
+    # Bounded tick 1 (max_cases=1): C3 (student) MUST be reconciled before C2 and C1!
+    step1 = schedule.stage_followups(
+        directory=offers,
+        inputs=inputs,
+        exports=exports,
+        prompt=PROMPT,
+        database=None,
+        objects=None,
+        max_cases=1,
+        include_c2=True,
+        include_c3=True,
+        recommended_c4_caps=True,
+        c4_teachers="fast",
+    )
+    assert [r["scenario"] for r in step1] == [c3_sid]
+
+    # Bounded tick 2 (max_cases=1): C2 (review) MUST be reconciled before C1 (base),
+    # and fast C4 teachers get right-sized 25k/45k caps instead of inheriting Kimi's 180k!
+    step2 = schedule.stage_followups(
+        directory=offers,
+        inputs=inputs,
+        exports=exports,
+        prompt=PROMPT,
+        database=None,
+        objects=None,
+        max_cases=1,
+        include_c2=True,
+        include_c3=True,
+        recommended_c4_caps=True,
+        c4_teachers="fast",
+    )
+    assert [r["scenario"] for r in step2] == [c2_sid]
+    [c2_rescue] = step2[0]["staged"]
+    c4_doc = json.loads((offers / (c2_rescue["batch"] + ".json")).read_bytes())
+    arm_caps = {a["model"]: a["budget_microusd"] for a in c4_doc["arms"]}
+    assert arm_caps == {
+        "deepseek/deepseek-v4.1-flash-1017": 25_000,
+        v3.CLOSE: 45_000,
+    }
+
+    # With `--collections C3,C2`, the remaining C1 base pack is skipped cleanly.
+    assert (
+        schedule.stage_followups(
+            directory=offers,
+            inputs=inputs,
+            exports=exports,
+            prompt=PROMPT,
+            database=None,
+            objects=None,
+            max_cases=10,
+            include_c2=True,
+            include_c3=True,
+            collections="C3,C2",
+        )
+        == []
+    )

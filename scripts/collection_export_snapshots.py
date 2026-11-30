@@ -142,7 +142,9 @@ def _prior_teachers(stack, directory, previous, members, reader):
         return None
     stream = stack.enter_context(path.open("rb"))
     if hashlib.file_digest(stream, "sha256").hexdigest() != previous["archive_sha256"]:
-        raise ValueError("previous private archive hash changed")
+        # Appending a sibling can still build a fresh archive from original
+        # evidence. A damaged local ZIP supplies no rows to that build.
+        return None
     archive = stack.enter_context(ZipFile(stream))
 
     def prior_row(rid):

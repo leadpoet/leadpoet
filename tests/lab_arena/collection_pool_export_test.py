@@ -96,9 +96,8 @@ def test_pool_siblings_repeats_and_actual_counterfactual_export(pool_fixture, tm
         prior_row = _prior_teachers(stack, corpus.parent, prior_group, changed, "fixture-reader")
         assert prior_row(changed_id) is None
         assert prior_row(student_job["job_id"])["run_id"] == student_job["job_id"]
-        with pytest.raises(ValueError, match="archive hash"):
-            _prior_teachers(stack, corpus.parent, {**prior_group, "archive_sha256": "0" * 64},
-                            members, "fixture-reader")
+        corrupt = {**prior_group, "archive_sha256": "0" * 64}
+        assert _prior_teachers(stack, corpus.parent, corrupt, members, "fixture-reader") is None
 
     # Independently replay the signed student run and resume a different expert at its exact mistake.
     source = funded_source(env.db, env.objects, spec.batch_id, student_job["job_id"], PROMPT)

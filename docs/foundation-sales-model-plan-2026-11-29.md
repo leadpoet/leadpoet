@@ -130,18 +130,27 @@ $$A_i = r_i - \frac{1}{K - 1}\sum_{j \neq i} r_j, \qquad \mathcal{L}_{\text{RLOO
 
 ---
 
-### Phase C: Clean, High-Power Evaluation Protocol (No 14-Arm Noise)
+### Phase C: Explicit Dec 1 Execution Order & High-Power Paired Evaluation Protocol
 
-Replace the 14-arm Qwen screen with a **4-arm controlled test on `Inkling-2-Mini`**, with `train == eval` decoding (`vLLM` nightly, identical `reasoning_effort`, identical system prompt and tool schemas):
+**Plan Consolidation Decision (Nov 30):** On **Dec 1**, node hours run **only this `Inkling-2-Mini` screen** (`Poet-26B/node/run_dec1_inkling_screen.py`), superseding the 14-arm `Qwen3.5-4B` training sweep in `sandbox-plan-v3-2026-11-28.md` while directly putting the subnet's `1.50x` `C1`/`C2`/`C4` open-teacher data (`S1.jsonl`, `S2.jsonl`) to work on `Inkling-2-Mini`.
 
+#### Stage 0 — Mandatory Untuned + `A15` Probe Gate (*Before* Any Gradient Step)
+1. **Score untuned `bf16` `Inkling-2-Mini` (`INK-Base`, `3` repeats, matched decoding)** across held-out sandboxes (`V3-H1`, `V3-H2`, `contact-P9`, `contact-P10`, `P11`), **`back-chains`** (`0.774` vs `0.948`), **`research-v2`** (`0.715` vs `0.998`), and **`V4-HELDOUT` vs `V4-HELDOUT-NOCOMPACT`** (paired compaction A/B).
+2. **Score `INK-Rules` (`A15`, no training)** via `Poet-26B/harness/gtm-tasks/learned_rules.py` (`fit` -> `draft` -> `pick` -> `test` on `P9` and `P10`).
+3. **Headroom Gate:** Any sandbox where untuned `INK-Base` passes `>= 85%` is marked **saturated** — no GPU `C3` rollout hours are spent pairing non-existent failures on saturated sandboxes.
+
+#### Stage 1 — Matched-Budget `Inkling-2-Mini` Screen (`train == eval` decoding)
 1. **`INK-Base`:** Untuned `Inkling-2-Mini` (`3` seeded repeats on the exact same `vLLM` server).
-2. **`INK-ANC-EI`:** KL-anchored SFT (`BETA = 4`, `lr = 2e-5`, short CoT kept) on Inkling's own passing runs from mid-difficulty (`1–6/8`) tasks — verifies `EI1`'s regression is cured by KL-anchoring + gentle LR.
-3. **`INK-StepDPO`:** KL-anchored exact-state Step-DPO on Inkling failure forks (on-policy pass vs fail + subnet `C4` teacher continuations).
-4. **`INK-RLOO`:** Centered-advantage RLOO/GRPO + KL anchor on `8x` on-policy Inkling rollout groups.
+2. **`INK-Rules` (`A15`, no training):** Dev-picked prompt working rules drafted from Inkling's own `P9`/`P10` fit failures. If `INK-Rules` beats `INK-Base`, every trained arm must also beat `INK-Rules`.
+3. **`INK-Teacher-KL` (`S1.jsonl`, `BETA = 4`, `lr = 2e-5`, `--reasoning-cap 200`):** KL-anchored SFT on the subnet's verified `C1`/`C2`/`C4` open-teacher passes (`freeze_sales_sandbox.py materialize --arm S1 --keep-short-reasoning`).
+4. **`INK-ANC-EI`:** KL-anchored SFT (`BETA = 4`, `lr = 2e-5`, short CoT kept) on Inkling's own `bf16` passing runs from mid-difficulty (`2–6/8`) non-saturated tasks.
+5. **`INK-StepDPO`:** KL-anchored exact-state Step-DPO combining subnet `S2.jsonl` (`C4` teacher continuations) with on-policy `bf16` pass-vs-fail forks.
+6. **`INK-RLOO`:** Centered-advantage RLOO + KL anchor on `8x` on-policy `bf16` Inkling rollout groups.
 
-**Promotion Rule (Paired 95% CI, Zero-Regression Guard):**
-- Must beat `INK-Base` with `95%` paired lower bound `> 0` on **Back-Half Chains** (`0.774` baseline) and/or **Research Success v2** (`0.715` baseline).
-- Must not regress by `> 0.015` on **Front Chains** (`0.948`) or **Stage Tasks** (`1.000`).
+**Noise-Aware Paired Promotion Rule (`stats.paired` + Holm Step-Down):**
+- Paired per-item differences and standard errors across identical `(panel, unit)` IDs (raw unpaired `pass_rate` comparisons are rejected).
+- Zero Holm-significant regression across held-out sandboxes, **`back-chains`**, and **`research-v2`** (`>= 0.65` floor).
+- Pooled `95%` paired lower bound `> 0` over both `INK-Base` and `INK-Rules` (`A15`). Multi-round iterative RL (`run_iterative_inkling_rl.py` Round 2+) and paid subnet `V4` (`P12`–`P15`) enrollment remain locked until Round 1 clears this gate.
 
 ---
 

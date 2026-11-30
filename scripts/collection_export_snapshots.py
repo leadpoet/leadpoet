@@ -404,12 +404,20 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
 
         cursor = (previous or {}).get("last_group", "")
         pass_number = (previous or {}).get("pass", 0) + 1
-        # Retry missing uploads even while new scenarios keep arriving.
-        if pass_number % 4 == 0:
-            work = [(int(priority <= 0), batch, case) for priority, batch, case in work]
-        work.sort(key=lambda item: (item[0], "/".join(item[1:]) <= cursor, item[1:]))
+        # Retries and new releases each resume where their own scan stopped.
+        # An unrelated retry or an urgent student pack must not rewind the paid backlog.
+        positions = {name: (previous or {}).get("group_positions", {}).get(name, cursor)
+                     for name in ("new", "retry")}
+
+        def order(item):
+            priority, batch, case = item
+            bucket = "retry" if priority == 1 else "new"
+            rank = int(priority <= 0) if pass_number % 4 == 0 else priority
+            return rank, batch + "/" + case <= positions[bucket], batch, case
+
+        work.sort(key=order)
         last_pack_seconds = None
-        for _, batch, case in work[:max_groups]:
+        for priority, batch, case in work[:max_groups]:
             started = time.monotonic()
             # Leave room to write the atomic index before the watch deadline.
             if deadline is not None and last_pack_seconds is not None and deadline - started <= last_pack_seconds + 1:
@@ -430,6 +438,8 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             offers[batch][case] = packed
             last_pack_seconds = time.monotonic() - started
             cursor = batch + "/" + case
+            if priority >= 0:
+                positions["retry" if priority == 1 else "new"] = cursor
 
         # Apply a retrospective quality finding to the new index immediately.
         # Existing content-addressed archives remain valid original evidence.
@@ -459,4 +469,4 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         if awaiting_reader:
             counts["awaiting_registry_reader"] = awaiting_reader
             counts["awaiting_registry_jobs"] = awaiting_jobs
-        return {"snapshot": digest, "last_group": cursor, "pass": pass_number, **counts}
+        return {"snapshot": digest, "last_group": cursor, "group_positions": positions, "pass": pass_number, **counts}

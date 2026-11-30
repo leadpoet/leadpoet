@@ -45,7 +45,7 @@ def test_legacy_reward_group_cannot_supply_bf16_training(tmp_path, monkeypatch):
         record["native_sha256"] = "sha256:" + f"{i+1:064x}"
     bundle = tmp_path / "legacy"
     with monkeypatch.context() as before:
-        before.setattr(freeze, "original_native_inkling", lambda _: False)
+        before.setattr(freeze, "original_native_inkling", lambda *_: False)
         manifest = freeze.freeze(tmp_path, bundle, snapshot="1"*64,
                                  node_rows=[(record, "signed-node") for record in rows])
     assert manifest["arm_counts"]["A14"]["examples"] == 1
@@ -53,3 +53,14 @@ def test_legacy_reward_group_cannot_supply_bf16_training(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="mixed-weight"):
         freeze.materialize(bundle, "A14", output)
     assert not output.exists()
+
+
+
+def test_native_content_revision_resolves_to_its_same_measured_checkpoint():
+    from hashlib import sha256
+    shards = {"model-00001-of-00001.safetensors": freeze.INKLING_NATIVE_WEIGHT_SHA256,
+              "mtp.safetensors": "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2"}
+    material = "".join(f"{name}:{shards[name]}\n" for name in sorted(shards))
+    rev = sha256(material.encode()).hexdigest()[:40]
+    assert freeze.original_native_inkling(programs.INKLING_STUDENT, rev)
+    assert not freeze.original_native_inkling(programs.QWEN_STUDENT, rev)

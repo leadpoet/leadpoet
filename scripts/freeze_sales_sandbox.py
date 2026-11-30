@@ -70,12 +70,15 @@ SHORT_REASONING_ARMS = frozenset(ALL_ARM_ORDER) - {"A5", "A7"}
 # The original local Inkling release has BF16 dense weights and packed NVFP4/MXFP8
 # experts. This identifies the checkpoint bytes, not a server's activation dtype.
 INKLING_NATIVE_WEIGHT_SHA256 = "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1"
+# Poet's compute_checkpoint_revision hashes the ordered shard names and SHA-256 values.
+# This is the same release expressed as a local content revision.
+INKLING_NATIVE_REVISIONS = {INKLING_STUDENT_REVISION, "ca20bbbcf1c91fe9939871f53b7852f8e840f47b"}
 QUANTIZED_STUDENT_ORIGINS = {"hosted_quantized_student", "verified_node_mixed_checkpoint"}
 BF16_ONLY_STUDENT_ARMS = {"A1", "A2", "A3", "A10", "A11", "A12", "A13", "A14"}
 
 
-def original_native_inkling(row):
-    return (row["model"].lower(), row["model_revision"]) == (INKLING_STUDENT, INKLING_STUDENT_REVISION)
+def original_native_inkling(model, revision):
+    return model.lower() == INKLING_STUDENT and revision in INKLING_NATIVE_REVISIONS
 
 def encoded(value):
     return (
@@ -309,7 +312,7 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
     if score is not None and (type(score) not in (int, float) or not 0 <= score <= 1):
         raise ValueError("invalid native score")
     if node:
-        origin = "verified_node_mixed_checkpoint" if original_native_inkling(row) else "verified_node"
+        origin = "verified_node_mixed_checkpoint" if original_native_inkling(row["model"], row["model_revision"]) else "verified_node"
     elif is_hosted_student:
         origin = "hosted_quantized_student"
     else:
@@ -886,7 +889,7 @@ def freeze(
         current = [o for o in eligible if o.origin not in {"verified_node", "verified_node_mixed_checkpoint"} or o.revision == active_revision]
         current_restatements = {
             run: model for run, (model, revision) in restatement_models.items()
-            if revision == active_revision and (model, revision) != (INKLING_STUDENT, INKLING_STUDENT_REVISION)
+            if revision == active_revision and not original_native_inkling(model, revision)
         }
         selected_controls = {}
         arms = make_arms(
@@ -1074,7 +1077,7 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
             row = read_member(z, f"runs/{run}.jsonl")
             if row_training_exclusion(row):
                 raise ValueError("historical recipe includes a diagnostic source; refreeze the verified snapshot")
-            if (arm in BF16_ONLY_STUDENT_ARMS and original_native_inkling(row)
+            if (arm in BF16_ONLY_STUDENT_ARMS and original_native_inkling(row["model"], row["model_revision"])
                     and (row.get("experiment") or {}).get("role") == "student"):
                 raise ValueError("bf16 recipe includes the native mixed-weight checkpoint; refreeze the verified snapshot")
             return row
@@ -1189,7 +1192,7 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
             else:
                 record = read_member(z, f"restatements/{item['restatement']}.jsonl")
                 rec_model = record.get("student_model") or record.get("model") or ""
-                if (rec_model.lower(), record.get("model_revision")) == (INKLING_STUDENT, INKLING_STUDENT_REVISION):
+                if original_native_inkling(rec_model, record.get("model_revision")):
                     raise ValueError("bf16 restatement uses the native mixed-weight checkpoint; refreeze the verified snapshot")
                 get(record["teacher_run_id"])
                 example = shape(record)

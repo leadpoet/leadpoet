@@ -40,6 +40,17 @@ def visible_reply(reply):
     for field in ("tool_calls", "reasoning", "reasoning_content"):
         if reply.get(field):
             out[field] = reply[field]
+    if not out.get("reasoning") and not out.get("reasoning_content"):
+        exposed = "\n".join(
+            part["text"]
+            for part in reply.get("reasoning_details") or []
+            if isinstance(part, dict)
+            and part.get("type") == "reasoning.text"
+            and isinstance(part.get("text"), str)
+            and part["text"].strip()
+        )
+        if exposed:
+            out["reasoning"] = exposed
     return out
 
 

@@ -169,7 +169,23 @@ def test_invalid_provider_identity_is_not_captured_as_training_reply():
     assert events == ["reserve", "receipt"]
 
 
-def test_receipt_failure_exports_the_exact_durable_reply_as_ungraded_partial(tmp_path):
+@pytest.mark.parametrize("reasoning_fields, expected_field, expected_text", [
+    ({"reasoning_content": "Compare the source date with the requested cutoff."},
+     "reasoning_content", "Compare the source date with the requested cutoff."),
+    ({"reasoning_details": [
+        {"type": "reasoning.text", "text": "Read the source date."},
+        {"type": "reasoning.encrypted", "data": "synthetic-opaque-sidecar"},
+        {"type": "reasoning.text", "text": "Compare it with the cutoff."},
+    ]}, "reasoning", "Read the source date.\nCompare it with the cutoff."),
+    ({"reasoning_details": [{"type": "reasoning.encrypted", "data": "synthetic-opaque-sidecar"}]},
+     "reasoning", None),
+    ({"reasoning": "Complete plaintext", "reasoning_details": [
+        {"type": "reasoning.text", "text": "Duplicate sidecar"},
+    ]}, "reasoning", "Complete plaintext"),
+])
+def test_receipt_failure_exports_the_exact_durable_reply_as_ungraded_partial(
+    tmp_path, reasoning_fields, expected_field, expected_text,
+):
     from hashlib import sha256
     import re
     from types import SimpleNamespace
@@ -291,7 +307,7 @@ def test_receipt_failure_exports_the_exact_durable_reply_as_ungraded_partial(tmp
     second_reply["choices"][0]["message"] = {
         "role": "assistant",
         "content": "The dated evidence supports the conclusion.",
-        "reasoning_content": "Compare the source date with the requested cutoff.",
+        **reasoning_fields,
     }
     second_reply["choices"][0]["finish_reason"] = "stop"
     body = encoded(second_reply)
@@ -334,10 +350,11 @@ def test_receipt_failure_exports_the_exact_durable_reply_as_ungraded_partial(tmp
     )
     assert projected["partial"] and projected["verified_task_pass"] is None
     assert not projected["final_turn_present"]
-    assert (
-        projected["messages"][-1].get("reasoning_content")
-        == second_reply["choices"][0]["message"]["reasoning_content"]
-    )
+    assert projected["messages"][-1].get(expected_field) == expected_text
+    assert "reasoning_details" not in projected["messages"][-1]
+    assert "synthetic-opaque-sidecar" not in json.dumps(projected)
+    assert calls[-1]["provider_generation_id"] == "generation-two"
+    assert not exchange_errors and exchange_calls == ["generate-2"]
     assert "The dated evidence" in projected["messages"][-1]["content"]
     assert calls[-1]["usage"] == second_reply["usage"]
     assert "tool" in [message["role"] for message in projected["messages"]]

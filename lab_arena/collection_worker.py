@@ -362,17 +362,6 @@ def _paid_reply(objects, job, index, event, message):
         reply = json.loads(body)
     (choice,) = reply["choices"]
     visible = visible_reply(choice["message"])
-    if not visible.get("reasoning") and not visible.get("reasoning_content"):
-        exposed = "\n".join(
-            part["text"]
-            for part in choice["message"].get("reasoning_details") or []
-            if isinstance(part, dict)
-            and part.get("type") == "reasoning.text"
-            and isinstance(part.get("text"), str)
-            and part["text"].strip()
-        )
-        if exposed:
-            visible["reasoning"] = exposed
     generation = wire.get("provider_generation_id")
     if (
         not isinstance(generation, str)

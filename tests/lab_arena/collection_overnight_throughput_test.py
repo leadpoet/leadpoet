@@ -664,3 +664,103 @@ def test_stage_followups_prioritizes_c3_and_c2_over_c1_and_rightsizes_fast_c4_ca
         )
         == []
     )
+
+
+def test_scale_overnight_layers_inkling_c3_and_wave2_c2_alongside_expand_overnight(
+    monkeypatch, tmp_path, capsys
+):
+    _install_fake_p9_sources(monkeypatch)
+    prompt_file = tmp_path / "prompt.json"
+    write_new(prompt_file, PROMPT)
+    offers = tmp_path / "offers"
+    inputs = tmp_path / "inputs"
+    common = [
+        "--family",
+        "P9",
+        "--prompt",
+        str(prompt_file),
+        "--directory",
+        str(offers),
+        "--inputs",
+        str(inputs),
+        "--champion-repo",
+        str(tmp_path),
+        "--poet-repo",
+        str(tmp_path),
+    ]
+
+    # Seed baseline C1 + C2 + expand-overnight + one partial legacy C3 canary into `offers`:
+    assert schedule.cli(["C1", "--cap-microusd", "95000", "--followups", *common]) == 0
+    capsys.readouterr()
+    assert schedule.cli(["C2", "--cap-microusd", "95000", "--followups", *common]) == 0
+    capsys.readouterr()
+    assert schedule.cli(["expand-overnight", "--recommended-caps", "--followups", *common]) == 0
+    capsys.readouterr()
+    assert (
+        schedule.cli(
+            [
+                "C3",
+                "--student-model",
+                v3.INKLING_STUDENT,
+                "--cap-microusd",
+                "12000",
+                "--ordinal-start",
+                "0",
+                "--ordinal-count",
+                "1",
+                *common,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    # Now compile scale-overnight into the SAME offers directory (default recommended caps & follow-ups):
+    assert schedule.cli(["scale-overnight", "--ordinal-count", "4", *common]) == 0
+    out_scale = json.loads(capsys.readouterr().out)
+    # Wave-1 Inkling C3 (0..199 across 3 bands = 4,800, minus the 1-case base canary = -8 -> 4,792)
+    # + Wave-2 Inkling C3 (400..403 across 3 bands = 12 * 8 = 96)
+    # + Wave-2 C2 (400..403 across 2 bands * 6 teachers * 8 repeats = 384) = 5,272 new/non-conflicting slots!
+    assert out_scale["slots"] == 5_272
+
+    for b in out_scale["batches"]:
+        raw = json.loads((offers / f"{b['batch']}.json").read_text())
+        assert raw["followups"] == ["C4"]
+        ordinals = [v3.identity(c["scenario_id"])[2] for c in raw["cases"]]
+        assert all(n not in v3.A15_RESERVED_ORDINALS for n in ordinals)
+        if raw["program"]["collection"] == "C3":
+            assert [a["model"] for a in raw["arms"]] == [v3.INKLING_STUDENT]
+            assert [a["budget_microusd"] for a in raw["arms"]] == [15_000]
+            assert [a["repeats"] for a in raw["arms"]] == [8]
+        else:
+            assert raw["program"]["collection"] == "C2"
+            assert all(n >= 400 for n in ordinals)
+            assert all(a["repeats"] == 8 for a in raw["arms"])
+
+    conf = (Path(__file__).resolve().parents[2] / "deploy" / "leadpoet-collection-v3-followups.conf").read_text()
+    assert "--max-cases 16" in conf and "timeout 40s" in conf
+
+
+def test_scale_extension_keeps_unowned_cases_in_a_partly_owned_chunk(monkeypatch, tmp_path, capsys):
+    _install_fake_p9_sources(monkeypatch)
+    prompt = tmp_path / "prompt.json"
+    offers = tmp_path / "offers"
+    write_new(prompt, PROMPT)
+    common = [
+        "--family", "P9", "--prompt", str(prompt), "--directory", str(offers),
+        "--inputs", str(tmp_path / "inputs"), "--champion-repo", str(tmp_path),
+        "--poet-repo", str(tmp_path), "--ordinal-start", "400",
+    ]
+
+    def stage(count):
+        assert schedule.cli(["scale-overnight", "--ordinal-count", str(count), *common]) == 0
+        capsys.readouterr()
+        return {p.name: p.read_bytes() for p in offers.glob("pool-*.json")}
+
+    start = stage(4)
+    extended = stage(6)
+    assert start.items() <= extended.items()
+    manifests = [json.loads(data) for data in extended.values()]
+    slots = [k for raw in manifests for k in schedule.slot_keys(raw)]
+    assert len(slots) == len(set(slots)) == 6 * (3 * 8 + 2 * len(v3.TEACHERS) * 8)
+    assert stage(6) == extended

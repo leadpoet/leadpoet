@@ -243,7 +243,7 @@ def _append_chunked_packs(
         packs.append(make_pack(doc, cases[i : i + size], models, cap, repeats=repeats))
 
 
-def publish(packs, prompt, directory, inputs):
+def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
     """Fail before publishing a changed purchase of a slot. Retries reuse the original immutable ID."""
     from scripts.prepare_collection_experiment import (
         lock_pool_directory,
@@ -273,7 +273,13 @@ def publish(packs, prompt, directory, inputs):
             if programs.is_retired_program(raw["program"]):
                 raise ValueError("retired sandbox versions cannot be purchased")
             bid = spec.batch_id
-            if raw["program"]["collection"] == "C4":
+            available = raw["cases"]
+            if skip_owned_cases:
+                # An extension can grow a previously staged, short final chunk.
+                available = [case for case in available
+                             if all(occupied.get(key, bid) == bid
+                                    for key in slot_keys(dict(raw, cases=[case])))]
+            elif raw["program"]["collection"] == "C4":
                 # The discovery pass runs outside this lock. A concurrent publisher
                 # may already have bought this exact decision using different teachers.
                 available = []
@@ -285,15 +291,16 @@ def publish(packs, prompt, directory, inputs):
                         if load_experiment(owner[1], prompt).batch_id != owner[0]:
                             raise ValueError("prior correction differs from its frozen manifest")
                         verified_owners.add(owner[0])
-                if not available:
-                    continue
-                if len(available) != len(raw["cases"]):
-                    repeats = sum(a["repeats"] for a in raw["arms"])
-                    case_cap = sum(a["repeats"] * a["budget_microusd"] for a in raw["arms"])
-                    raw = dict(raw, cases=available, max_slots=len(available) * repeats,
-                               budget_microusd=len(available) * case_cap)
-                    spec = load_experiment(raw, prompt)
-                    bid = spec.batch_id
+            if not available:
+                continue
+            if len(available) != len(raw["cases"]):
+                repeats = sum(a["repeats"] for a in raw["arms"])
+                case_cap = sum(a["repeats"] * a["budget_microusd"] for a in raw["arms"])
+                raw = dict(raw, cases=available, max_slots=len(available) * repeats,
+                           budget_microusd=len(available) * case_cap)
+                spec = load_experiment(raw, prompt)
+                bid = spec.batch_id
+            if raw["program"]["collection"] == "C4":
                 for case in available:
                     correction_owners[_correction_key(raw, case)] = (bid, raw)
             purchase = raw.get("route_parent", bid)
@@ -368,8 +375,11 @@ def compile_program(args):
     requested_teachers = getattr(args, "c4_teachers", None)
     if requested_teachers is not None and args.collection != "C4":
         raise ValueError("C4 teachers can only be selected for a correction")
-    if getattr(args, "student_model", None) is not None and args.collection != "C3":
-        raise ValueError("student model selection applies only to C3")
+    if getattr(args, "student_model", None) is not None and args.collection not in (
+        "C3",
+        "scale-overnight",
+    ):
+        raise ValueError("student model selection applies only to C3 or scale-overnight")
     teacher_cohort = getattr(args, "teacher_cohort", "default") or "default"
     if teacher_cohort != "default" and args.collection != "C2":
         raise ValueError("teacher cohort selection applies only to C2")
@@ -378,7 +388,8 @@ def compile_program(args):
         raise ValueError("ordinal parity selection applies only to C1, C2 and C3")
     custom_repeats = getattr(args, "repeats", None)
     if custom_repeats is not None and (
-        args.collection not in ("C1", "C2", "expand-c2", "expand-overnight")
+        args.collection
+        not in ("C1", "C2", "expand-c2", "expand-overnight", "scale-overnight")
         or custom_repeats not in (4, 8)
     ):
         raise ValueError("custom repeat count must be 4 or 8 on C1 or C2 programs")
@@ -393,7 +404,7 @@ def compile_program(args):
         load_scoped_environment(args.environment_file)
     use_recommended = bool(getattr(args, "recommended_caps", False))
     cap_microusd = getattr(args, "cap_microusd", None)
-    if args.collection == "C4" and cap_microusd is None:
+    if args.collection in ("C4", "scale-overnight") and cap_microusd is None:
         use_recommended = True
     if use_recommended:
         if cap_microusd is not None:
@@ -573,6 +584,64 @@ def compile_program(args):
                     repeats=8 if custom_repeats is None else custom_repeats,
                 )
                 continue
+            if args.collection == "scale-overnight":
+                if args.student_bundle or args.exports:
+                    raise ValueError("fresh programs do not take source evidence")
+                if ordinal_start == 0:
+                    wave2_start = 400
+                elif type(ordinal_start) is int and ordinal_start >= 400:
+                    wave2_start = ordinal_start
+                else:
+                    raise ValueError(
+                        "scale-overnight wave-2 ordinal start must be >= 400"
+                    )
+                student_model = (
+                    getattr(args, "student_model", None) or programs.INKLING_STUDENT
+                ).lower()
+                programs.hosted_student_route(student_model)
+                cap.setdefault(
+                    student_model,
+                    RECOMMENDED_CAPS_MICROUSD.get(student_model, 15_000)
+                    if use_recommended
+                    else cap_microusd,
+                )
+                wave1_ordinals = (
+                    calibration_ordinals(family, start=0, count=200)
+                    if ordinal_start == 0
+                    else []
+                )
+                wave2_ordinals = calibration_ordinals(
+                    family, start=wave2_start, count=ordinal_count
+                )
+                for c3_ordinals in (wave1_ordinals, wave2_ordinals):
+                    if not c3_ordinals:
+                        continue
+                    for band in (1, 2, 3):
+                        _append_chunked_packs(
+                            packs,
+                            make_pack,
+                            programs.program("C3", family, programs.VARIANTS[band]),
+                            family,
+                            band,
+                            c3_ordinals,
+                            (student_model,),
+                            cap,
+                            size=size,
+                        )
+                for band in (2, 3):
+                    _append_chunked_packs(
+                        packs,
+                        make_pack,
+                        programs.program("C2", family, programs.VARIANTS[band]),
+                        family,
+                        band,
+                        wave2_ordinals,
+                        programs.TEACHERS,
+                        cap,
+                        size=size,
+                        repeats=8 if custom_repeats is None else custom_repeats,
+                    )
+                continue
             if args.collection == "C4" and args.student_bundle:
                 receipt = json.loads(
                     read_file(args.student_bundle / "attestation.json")
@@ -639,13 +708,14 @@ def compile_program(args):
             raise ValueError(
                 "funded C4 and C5 are compiled by reconcile-v3 from an opted-in C1 pack"
             )
-    if getattr(args, "followups", False):
+    if getattr(args, "followups", False) or args.collection == "scale-overnight":
         if args.collection not in (
             "C1",
             "C2",
             "C3",
             "expand-c2",
             "expand-overnight",
+            "scale-overnight",
         ):
             raise ValueError("only C1, C2 and C3 programs can opt into follow-ups")
         for raw in packs:
@@ -660,7 +730,8 @@ def compile_program(args):
             args.start_pack + args.pack_count if args.pack_count is not None else None
         )
     ]
-    return publish(kept, prompt, args.directory, (args.inputs, objects))
+    return publish(kept, prompt, args.directory, (args.inputs, objects),
+                   skip_owned_cases=args.collection == "scale-overnight")
 
 
 def generator_options(parser):
@@ -675,7 +746,15 @@ def cli(argv):
     generator_options(parser)
     parser.add_argument(
         "collection",
-        choices=("C1", "C2", "C3", "C4", "expand-c2", "expand-overnight"),
+        choices=(
+            "C1",
+            "C2",
+            "C3",
+            "C4",
+            "expand-c2",
+            "expand-overnight",
+            "scale-overnight",
+        ),
     )
     parser.add_argument("--family", action="append", required=True)
     for field in ("prompt", "directory", "inputs", "champion-repo", "poet-repo"):
@@ -724,7 +803,11 @@ def cli(argv):
                         help="Exact approved hosted C3 student; the route must also pin its revision")
     parser.add_argument("--environment-file", type=Path)
     args = parser.parse_args(argv)
-    if args.collection != "C4" and args.cap_microusd is None and not args.recommended_caps:
+    if (
+        args.collection not in ("C4", "scale-overnight")
+        and args.cap_microusd is None
+        and not args.recommended_caps
+    ):
         parser.error("choose --cap-microusd or --recommended-caps")
     if len(set(args.family)) != len(args.family):
         raise ValueError("duplicate sandbox")

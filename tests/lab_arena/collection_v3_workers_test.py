@@ -498,3 +498,54 @@ def test_durable_read_errors_still_stop_lane_and_diagnostics_do_not_expose_paylo
     message=json.loads(capsys.readouterr().err)
     assert message["status"]=="preclaim_store_unavailable" and message["http_status"]==504
     assert "private text" not in str(message)
+
+
+def test_registered_selection_reads_and_validates_only_its_named_immutable_manifests(tmp_path, monkeypatch):
+    from lab_arena import collection_programs as programs
+    from scripts import collection_review
+    from scripts.collection_program_schedule import _pack
+
+    files = []
+    for n in range(4):
+        raw = _pack(programs.program("C1", "P7", "base"),
+                    [{"scenario_id": f"P7-s{10_000_000 + n}"}], programs.TEACHERS,
+                    dict.fromkeys(programs.TEACHERS, 100000))
+        batch = load_experiment(raw, PROMPT).batch_id
+        dest = tmp_path / (batch + ".json")
+        store_private_json(dest, raw)
+        files.append((batch, dest, raw))
+    chosen, path, original = files[2]
+    opens = []
+    native = collection_review.read_file
+    def read(p, *args, **kwargs):
+        opens.append(p)
+        return native(p, *args, **kwargs)
+    monkeypatch.setattr(collection_review, "read_file", read)
+    calls = []
+    def run(raw, *, before_claim):
+        calls.append(raw)
+        return 1
+    db = SimpleNamespace(rpc=lambda name, params: "open")
+    assert worker.poll_pool_experiments(PROMPT, tmp_path, db, run, lane=2, selected={chosen}) == 1
+    assert calls == [original] and opens == [path]
+    path.write_bytes(files[0][1].read_bytes())
+    with pytest.raises(ValueError):
+        worker.poll_pool_experiments(PROMPT, tmp_path, db, run, lane=2, selected={chosen})
+    assert calls == [original]
+
+
+def test_old_selected_series_member_cannot_skip_an_unselected_newer_peer(tmp_path):
+    from copy import deepcopy
+    older = pool_raw(family="P7", repeats=1)
+    newer = deepcopy(older)
+    seed = int(older["cases"][0]["scenario_id"].split("-s")[1])
+    for i, case in enumerate(newer["cases"]):
+        case["scenario_id"] = f"P7-s{seed + len(older['cases']) + i}"
+    old_id = load_experiment(older, PROMPT).batch_id
+    for raw in (older, newer):
+        spec = load_experiment(raw, PROMPT)
+        store_private_json(tmp_path / (spec.batch_id + ".json"), raw)
+    def unexpected(*args, **kwargs):
+        pytest.fail("superseded selection reached the allocator")
+    assert worker.poll_pool_experiments(PROMPT, tmp_path, SimpleNamespace(rpc=unexpected),
+                                       unexpected, lane=0, selected={old_id}) == 0

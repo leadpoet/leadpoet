@@ -12,7 +12,8 @@ DECLARE
  body text;
  prior jsonb;
  before_text text := $old$'qwen/qwen3.8-27b','nvidia/nemotron-3.5-super-vl','deepseek/deepseek-v4.1-flash-1017')$old$;
- after_text text := $new$'qwen/qwen3.8-27b','nvidia/nemotron-3.5-super-vl','deepseek/deepseek-v4.1-flash-1017','thinkingmachines/inkling-2-mini')$new$;
+ after_text text := $new$'qwen/qwen3.8-27b','nvidia/nemotron-3.5-super-vl','deepseek/deepseek-v4.1-flash-1017','thinkingmachines/inkling-2-mini')
+        OR (m.id='thinkingmachines/inkling-2-mini' AND p_routes->>m.id IS DISTINCT FROM 'primeintellect/fp4')$new$;
 BEGIN
  SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,prior
  FROM pg_proc p WHERE p.oid=claim AND p.prosecdef AND p.proowner='lab_arena_owner'::regrole;

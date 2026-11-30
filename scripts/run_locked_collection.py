@@ -885,12 +885,27 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         print(json.dumps({"batch": name, "status": "pool_unavailable", "reason": reason}),
               file=sys.stderr, flush=True)
 
+    paths = sorted(directory.glob("pool-*.json"))
+    loaded = {}
+    if selected:
+        named = [path for path in paths if path.stem in selected]
+        if len(named) == len(selected) and len(named) < len(paths):
+            try:
+                loaded = {path: json.loads(read_file(path)) for path in named}
+            except (OSError, ValueError):
+                pass  # The ordinary scan below isolates and reports malformed files.
+            # Each standalone registered pack is its own group. Series and auto-corrections
+            # still require their peers to check for superseded or conflicting seed ranges.
+            if loaded and all(isinstance(raw, dict) and raw.get("program")
+                              and not raw.get("successor_seeds") and not raw.get("auto_from_program")
+                              for raw in loaded.values()):
+                paths = named
     active = {}
     retired = False
     failures = False
-    for path in sorted(directory.glob("pool-*.json")):
+    for path in paths:
         try:
-            raw = json.loads(read_file(path))
+            raw = loaded[path] if path in loaded else json.loads(read_file(path))
             spec = load_experiment(raw, prompt)
             if spec.batch_id != path.stem:
                 raise ValueError("pool manifest differs from its frozen identity")

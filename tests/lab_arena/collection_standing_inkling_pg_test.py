@@ -53,6 +53,10 @@ def test_standing_governed_claim_admits_inkling_student_after_797(pool):
 
     # After 797, governed_claim leases thinkingmachines/inkling-2-mini cleanly,
     # while unapproved models remain rejected.
+    assert claim(
+        p, "inkling-wrong-route", cost=500, models=(INKLING_STUDENT,),
+        routes={INKLING_STUDENT: "unapproved/host"},
+    ) == {"error": "invalid_pool_experiment"}
     leased = claim(
         p,
         "inkling-c3-after",

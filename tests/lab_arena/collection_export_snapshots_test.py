@@ -676,3 +676,51 @@ def test_prior_pool_rosters_share_fresh_pages_and_a_failed_read_preserves_the_in
     with pytest.raises(ValueError, match="incomplete export roster"):
         snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=unavailable), None, result)
     assert lab.index() == expected
+
+
+def test_only_signed_p8_corrections_refresh_their_archived_pair_policy(lab, monkeypatch):
+    target = "pool-" + "b" * 64
+    teacher = "pool-" + "c" * 64
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _: SimpleNamespace(batch_id=raw["id"]))
+    for batch, kind in [(target, "node_student"), (teacher, "funded_failure")]:
+        private(
+            lab.root / "paid/offers" / (batch + ".json"),
+            {
+                "id": batch,
+                "payment_rule": snapshots.POOL_PAYMENT_RULE,
+                "program": {"sandbox": "P8", "source_kind": kind},
+            },
+        )
+        lab.jobs[batch] = []
+        lab.add(batch, batch + "-run", case="P8-s10000052", status="running")
+    with monkeypatch.context() as old_reader:
+        old_reader.setattr(snapshots, "_export_version", lambda raw: 2)
+        prior = lab.tick()
+    before = lab.index()
+    assert all(before[b]["P8-s10000052"]["export_version"] == 2 for b in (teacher, target))
+    current = lab.tick(prior)
+    after = lab.index()
+    assert after[target]["P8-s10000052"]["export_version"] == 3
+    assert after[teacher] == before[teacher]
+    assert lab.tick(current)["snapshot"] == current["snapshot"]
+
+
+def test_retry_of_a_held_pack_does_not_rewind_the_regular_export_queue(lab):
+    db = SimpleNamespace(rpc=lab.rpc)
+    lab.add(FIRST, "missing", case="P7-s05")
+    lab.missing.add("missing")
+    lab.add(FIRST, "published", case="P7-s50")
+    state = lab.tick()
+    assert state["last_group"].endswith("/P7-s50")
+    lab.add(FIRST, "older-pending", case="P7-s60")
+
+    maintenance = snapshots.observe(lab.root, lab.out, db, None, {**state, "pass": 3}, max_groups=1)
+    assert maintenance["last_group"].endswith("/P7-s05")
+    assert lab.index()[FIRST]["P7-s05"]["held"]["missing"] == "missing_artifact"
+    lab.add(FIRST, "just-arrived", case="P7-s20")
+    resumed = snapshots.observe(lab.root, lab.out, db, None, maintenance, max_groups=1)
+    assert resumed["last_group"].endswith("/P7-s60")
+    assert lab.index()[FIRST]["P7-s60"]["released"] == ["older-pending"]
+    final = snapshots.observe(lab.root, lab.out, db, None, resumed, max_groups=1)
+    assert final["last_group"].endswith("/P7-s20")
+    assert lab.index()[FIRST]["P7-s20"]["released"] == ["just-arrived"]

@@ -8,6 +8,7 @@ from urllib.error import HTTPError, URLError
 
 from lab_arena import broker
 from lab_arena.collection_broker import batch_versions
+from lab_arena.collection_intake import HOSTED_STUDENT_ROUTES
 
 
 class CatalogError(ValueError):
@@ -92,7 +93,13 @@ def endpoint_prices(routes, *, open_url=None, models=None):
                 "strict_retention_unavailable",
                 "strict zero-retention endpoint unavailable for " + model,
             )
-        provider = candidates[0].get("provider_name")
+        endpoint = candidates[0]
+        if model in HOSTED_STUDENT_ROUTES and (
+            endpoint.get("quantization") != "fp4"
+            or "tools" not in (endpoint.get("supported_parameters") or [])
+        ):
+            raise CatalogError("configured_endpoint_unavailable", "hosted student precision or tool support changed")
+        provider = endpoint.get("provider_name")
         if not isinstance(provider, str) or not provider.strip():
             raise CatalogError(
                 "provider_identity_missing", "missing provider identity for " + model

@@ -17,6 +17,7 @@ from lab_arena.collection_experiment import SCHEMA, NAME, _hash, load_experiment
 from lab_arena.collection_generation import CAPTURE_V2
 from lab_arena.collection_intake import GENERATOR_ROUTES, STANDING_ROUTES
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
+from lab_arena.collection_training_eligibility import row_training_exclusion
 from lab_arena.collection_workflow import workflow_sources
 from scripts.collection_review import read_file
 
@@ -547,6 +548,7 @@ def stage_followups(
                     )
                     if (
                         row["verified_task_pass"]
+                        or row_training_exclusion(row)
                         or ordn not in eligible_ordinals
                         or len(prior_corrections[(family, var, ordn, "funded_failure")])
                         >= programs.SOURCES_PER_ORDINAL["funded_failure"]

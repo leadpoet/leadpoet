@@ -9,7 +9,7 @@ import pytest
 
 from lab_arena import collection_experiment as xp, collection_judge as judge, contracts
 from lab_arena.collection_generation import CAPTURE_V2
-from lab_arena.collection_intake import GENERATOR_ROUTES, SCOPE, scope_id
+from lab_arena.collection_intake import GENERATOR_ROUTES, STANDING_ROUTES, SCOPE, scope_id
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_SCOPE, POOL_TERMS_HASH
 from lab_arena.collection_workflow import (
     CORRECTION_CHAMPION_REV,
@@ -217,7 +217,7 @@ def pool_fixture(tmp_path, monkeypatch, request):
     def broker(_, db, transport, job, pricing, *, routes, judge_key):
         rid = job["job_id"]
         ad = OriginalReply(env.scripts.pop(0), rid)
-        ad.versions = {m: r.revision for m, r in GENERATOR_ROUTES.items()}
+        ad.versions = {m: r.revision for m, r in STANDING_ROUTES.items()}
 
         def usage():
             used = len(ad.prefixes)

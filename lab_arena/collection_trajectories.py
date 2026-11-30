@@ -504,6 +504,8 @@ class TrajectoryArchive:
         return {"path": path, "sha256": h}
 
     def write(self, row, pair=None):
+        from lab_arena.collection_programs import is_hosted_quantized_student
+
         run = row["run_id"]
         if not isinstance(run, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run):
             raise ValueError("invalid run path")
@@ -522,6 +524,7 @@ class TrajectoryArchive:
         self.stats["model_transcripts"] += bool(row["messages"])
         if (
             not row.get("training_exclusion")
+            and not is_hosted_quantized_student(row["model"], row["model_revision"], row.get("provider_route"))
             and row["verified_task_pass"] is not None
             and row.get("experiment", {}).get("program", {}).get("use") != "pass_rate_only"
             and row["final_turn_present"] and not row["partial"] and not row.get("capture_hold")

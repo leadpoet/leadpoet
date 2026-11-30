@@ -90,7 +90,33 @@ def consume(database, document, caller):
         if ok is not True:
             raise ValueError("standing_vault_readback_unavailable")
         return {"authorized": True}
-    if set(document) != {
+    research_responses = document.get("research_responses") is True
+    if "tool" in document or research_responses:
+        from lab_arena.collection_research_capture import ResearchGrant
+
+        grant = ResearchGrant.deployed()
+        grant.active()
+        approved = grant.document
+        grant_binding = dict(p_registration=approved["registration_id"], p_batch=approved["batch_id"],
+                             p_scenario=approved["scenario_id"], p_model=approved["model"])
+        if document["hotkey"] != approved["miner_hotkey"]:
+            raise ValueError("research funding holder differs")
+    if "tool" in document:
+        from lab_arena.collection_research_capture import PASSIVE
+
+        if set(document) != {"job", "lease", "request", "boot", "envelope_hash", "hotkey",
+                             "request_hash", "tool", "parameters_hash"}:
+            raise ValueError("standing_vault_invalid_research")
+        if (document["tool"] not in PASSIVE
+                or document["parameters_hash"] not in approved["deepline_requests"]):
+            raise ValueError("research request outside approved grant")
+        args = {"p_" + k: document[k] for k in ("job", "lease", "request", "boot", "envelope_hash", "hotkey")}
+        result = database.rpc("collection_consume_research_request_v1", dict(args, **grant_binding,
+            p_hash=document["request_hash"], p_route=None, p_minimum=1))
+        if not result or result.get("authorized") is not True:
+            raise ValueError("standing_vault_reservation_unavailable")
+        return result
+    if set(document) - ({"research_responses"} if research_responses else set()) != {
         "job",
         "lease",
         "request",
@@ -110,7 +136,7 @@ def consume(database, document, caller):
         model not in STANDING_ROUTES
         or not isinstance(route, str)
         or type(document["tokens"]) is not int
-        or not 1 <= document["tokens"] <= 16384
+        or not 1 <= document["tokens"] <= (32768 if research_responses else 16384)
         or type(document["wire_bytes"]) is not int
         or not 0 < document["wire_bytes"] <= 1048576
     ):
@@ -151,9 +177,12 @@ def consume(database, document, caller):
     )
     if minimum > MAX_MICROUSD:
         raise ValueError("standing_vault_charge_exceeds_maximum")
+    if research_responses and model != approved["model"]:
+        raise ValueError("research model differs")
     result = database.rpc(
-        "collection_consume_vault_call_v1",
+        "collection_consume_research_request_v1" if research_responses else "collection_consume_vault_call_v1",
         {
+            **(grant_binding if research_responses else {}),
             "p_job": document["job"],
             "p_lease": document["lease"],
             "p_request": document["request"],
@@ -174,6 +203,11 @@ def consume(database, document, caller):
 store.FUNCTION_SIGNATURES.update(
     {
         "collection_vault_protocol_v1": (),
+        "collection_consume_research_request_v1": (
+            ("p_job","uuid"), ("p_lease","text"), ("p_request","text"), ("p_boot","uuid"),
+            ("p_envelope_hash","text"), ("p_hotkey","text"), ("p_hash","text"),
+            ("p_registration","uuid"), ("p_batch","text"), ("p_scenario","text"), ("p_model","text"), ("p_route","text"), ("p_minimum","bigint"),
+        ),
         "collection_vault_billing_receipt_v1": (
             ("p_job", "uuid"),
             ("p_request", "text"),

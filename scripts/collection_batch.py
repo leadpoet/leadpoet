@@ -551,6 +551,14 @@ def main(argv=None):
     from lab_arena.collection_experiment import SCHEMA, load_experiment
     from lab_arena.collection_experiment_export import record_feedback, write_dataset
 
+    from lab_arena import collection_research_pool
+    if raw.get("schema") == collection_research_pool.SCHEMA:
+        if args.action != "export":
+            p.error("licensed research supports export of independently verified completed jobs")
+        result = collection_research_pool.export_research_pack(
+            collection_research_pool.load_research_pack(raw, prompt), db, objects, args.output)
+        print(json.dumps({"batch": result["batch_id"], "rows": result["rows"]}))
+        return 0
     experiment = raw.get("schema") == SCHEMA
     if args.action == "training-feedback":
         if not args.dataset_metadata or not args.evaluation:

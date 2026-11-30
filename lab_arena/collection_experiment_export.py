@@ -43,16 +43,18 @@ FEEDBACK = "collection.poet-evaluation.v1"
 LIMIT = 128 * 1024 * 1024
 
 
-def _rejected_with_node_reasoning(student):
+def _rejected_with_node_reasoning(student, *, extra_revisions=()):
     """Enrich only the exported target; never change the executed checkpoint."""
     from lab_arena.collection_checkpoint import SCHEMA as NODE_SOURCE, require_node_transcript
-    from lab_arena.collection_programs import is_approved_student
+    from lab_arena.collection_programs import is_approved_student_checkpoint
 
     rejected = student["rejected"]
     revision = student.get("student_model_revision")
     if student.get("schema") != NODE_SOURCE or revision is None:
         return rejected
-    if not is_approved_student(student["student_model"], revision):
+    if not is_approved_student_checkpoint(
+        student["student_model"], revision, extra_revisions=extra_revisions
+    ):
         raise ValueError("correction reasoning has an unapproved student identity")
     original = student["original"]
     meta = json.loads(original["meta.json"])
@@ -123,7 +125,7 @@ def verified_panel(
     return signed
 
 
-def _pair(row, packet, student, *, native=None):
+def _pair(row, packet, student, *, native=None, extra_revisions=()):
     """Only the separately verified expert's action is a positive target."""
     link = row.get("correction")
     required_code = {
@@ -209,7 +211,9 @@ def _pair(row, packet, student, *, native=None):
     return {
         "context": msgs[:at],
         "tools": row["tools"],
-        "rejected": _rejected_with_node_reasoning(student),
+        "rejected": _rejected_with_node_reasoning(
+            student, extra_revisions=extra_revisions
+        ),
         "chosen": msgs[at],
         "step_checks": checks,
         **({"failure_kind": "unrepaired_grounding"} if grounding_error or retrieval else {}),
@@ -217,6 +221,8 @@ def _pair(row, packet, student, *, native=None):
         "branch_turn": link["branch_turn"],
         "checkpoint_sha256": link["checkpoint_sha256"],
         "student_model": link["student_model"],
+        **({"student_model_revision": student["student_model_revision"]}
+           if student.get("student_model_revision") in extra_revisions else {}),
         "expert_model": row["teacher"],
         "target_is_final_turn": at == len(msgs) - 1,
         "final_turn_retained": packet["checks"]["answered"] is True
@@ -604,10 +610,11 @@ def write_dataset(
                     or settings != spec.raw
                 ):
                     raise ValueError("experiment evidence differs from assignment")
+                producer_proof = None
                 if trained and student is not None:
                     ref = manifest.get("producer_attestation")
-                    proof = read("producer-attestation", ref) if ref else None
-                    exclusion = _verify_student(spec, database, objects, prompt, student, proof, checked_parent) or exclusion
+                    producer_proof = read("producer-attestation", ref) if ref else None
+                    exclusion = _verify_student(spec, database, objects, prompt, student, producer_proof, checked_parent) or exclusion
                 observed = {}
                 protocol = spec.raw.get("claim_protocol", "collection.fresh-claims.v1")
                 proofs = packet.get("fresh_claim_proof", {})
@@ -710,7 +717,17 @@ def write_dataset(
                     and arm["role"] == "continuation"
                     and student is not None
                 ):
-                    pair = _pair(row, packet, student, native=native)
+                    pair = _pair(
+                        row,
+                        packet,
+                        student,
+                        native=native,
+                        extra_revisions=(
+                            producer_proof.get("student_revisions") or ()
+                            if isinstance(producer_proof, dict)
+                            else ()
+                        ),
+                    )
                     if pair and pair["final_turn_retained"]:
                         pair.update(
                             run_id=rid,

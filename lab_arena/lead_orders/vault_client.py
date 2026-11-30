@@ -153,12 +153,15 @@ class VaultClient:
         provider: str,
         envelope: str,
         management_envelope: Optional[str],
+        deepline_envelope: Optional[str] = None,
         standing_consent: Optional[Mapping] = None,
         standing_paid: bool = False,
     ) -> Dict[str, Any]:
         document: Dict[str, Any] = {"provider": provider, "envelope": envelope}
         if management_envelope is not None:
             document["management_envelope"] = management_envelope
+        if deepline_envelope is not None:
+            document["deepline_envelope"] = deepline_envelope
         if standing_paid:
             document["standing_paid"] = True
         if standing_consent is not None:
@@ -188,7 +191,8 @@ class VaultClient:
                 or receipt.get("request_sha256") != expected
                 or receipt.get("method") != document["method"]
                 or receipt.get("miner_hotkey") != header.miner_hotkey
-                or receipt.get("provider") != "openrouter"
+                or receipt.get("provider") != header.provider
+                or header.provider != HOSTS.get(target.hostname)
                 or receipt.get("host") != target.hostname
                 or receipt.get("path") != target.path
                 or receipt.get("target_sha256") != hashlib.sha256(path_query.encode()).hexdigest()

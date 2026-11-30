@@ -21,11 +21,16 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
     from lab_arena import collection_intake as intake
     from lab_arena.chain import verify_hotkey_signature
 
-    from lab_arena.collection_pool import POOL_SCOPE, POOL_TERMS_HASH, POOL_TERMS_BY_RATE, job_reward_rate
-    pool = mode == "live" and scope == POOL_SCOPE and re.fullmatch(r"pool-[0-9a-f]{64}", batch)
-    if scope == POOL_SCOPE and not pool:
+    from lab_arena.collection_pool import (
+        LIVE_RESEARCH_POOL_SCOPE, LIVE_RESEARCH_POOL_TERMS_HASH, LIVE_RESEARCH_POOL_TERMS_BY_RATE,
+        POOL_TERMS_HASH, POOL_TERMS_BY_RATE, STANDING_POOL_SCOPES, job_reward_rate,
+    )
+    pool = mode == "live" and scope in STANDING_POOL_SCOPES and re.fullmatch(r"pool-[0-9a-f]{64}", batch)
+    if scope in STANDING_POOL_SCOPES and not pool:
         raise ValueError("standing release requires a live pool experiment")
     permitted = {POOL_TERMS_HASH} if pool else {intake.SYNTHETIC_TRAINING_TERMS_HASH}
+    if scope == LIVE_RESEARCH_POOL_SCOPE and pool:
+        permitted = {LIVE_RESEARCH_POOL_TERMS_HASH}
     if mode == "live" and scope == intake.TASK_SCOPE and intake.PAID_OFFER_ID.fullmatch(batch):
         permitted = {intake.PAID_WORKFLOW_TERMS_HASH}
     if scope == intake.CORRECTION_SCOPE:
@@ -67,7 +72,8 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
             # A pre-existing grant can receive a prospective increase. A job
             # must never be assigned below the miner's signed standing terms.
             rate = job_reward_rate(j)
-            signed_rate = next((value for value, (_, signed_hash) in POOL_TERMS_BY_RATE.items()
+            rates = LIVE_RESEARCH_POOL_TERMS_BY_RATE if scope == LIVE_RESEARCH_POOL_SCOPE else POOL_TERMS_BY_RATE
+            signed_rate = next((value for value, (_, signed_hash) in rates.items()
                                 if terms_hash == signed_hash), None)
             if signed_rate is None or rate < signed_rate:
                 raise ValueError("job rate is below its signed standing terms")

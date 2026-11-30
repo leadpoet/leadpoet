@@ -133,8 +133,14 @@ class ResearchGrant:
 
     def bind(self, job, case, objects):
         self.active()
+        from lab_arena.collection_pool import LIVE_RESEARCH_POOL_SCOPE, LIVE_RESEARCH_POOL_TERMS_HASH
+
+        standing = job.get("task_scope") == LIVE_RESEARCH_POOL_SCOPE and (
+            job.get("terms_sha256") == LIVE_RESEARCH_POOL_TERMS_HASH
+            and job.get("mode") == "live" and re.fullmatch(r"pool-[a-f0-9]{64}", job["batch_id"])
+        )
         if (
-            job.get("task_scope") != SCOPE
+            (job.get("task_scope") != SCOPE and not standing)
             or not job.get("deepline_key_id")
             or any(
                 job.get(k) != self.document[k]

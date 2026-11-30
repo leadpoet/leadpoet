@@ -199,6 +199,9 @@ def build_scenario(builders, scenario_id):
     if task_id.startswith("P") and (int(task_id[1:]) > 10 or seed >= 10_000_000):
         from lab_arena.collection_programs import sandbox_for_builder
         sandbox_for_builder(task_id, builders.source_revision)
+    if task_id in ("P12", "P13", "P14", "P15"):
+        from lab_arena.collection_v4 import enable_chains
+        enable_chains(builders, task_id)
     task = builders.build(task_id, seed)
     if not builders.guard.stamped(builders.plain(task)):
         raise ValueError("unverified scenario build")
@@ -653,7 +656,7 @@ def play_workflow(
         "task": task["prompt"],
         "reference_answer": reference,
         "claim_reader": {"units": units, "results": []},
-        "grading_notes": _encode(task["rubric"]),
+        "grading_notes": _encode(task["files"]["v4-gtm-charter.md"] if task.get("built_by") == "gtm_chains.v4" else task["rubric"]),
         "final_output": deliverable,
         "checks": checks,
     }

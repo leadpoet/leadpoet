@@ -24,7 +24,9 @@ from lab_arena.collection_programs import (
     QWEN_STUDENT_REVISION,
     TEACHERS,
     is_approved_student,
+    is_approved_student_checkpoint,
     is_hosted_quantized_student,
+    normalize_student_revisions,
 )
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from scripts.collection_review import read_file
@@ -189,7 +191,7 @@ class Observation:
         return self.case, self.builder, self.split, self.variant, self.context
 
 
-def observation(row, short_words, *, node=False):
+def observation(row, short_words, *, node=False, student_revisions=()):
     run = row["run_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run) or row.get("capture_hold"):
         raise ValueError("invalid or quarantined training source")
@@ -259,7 +261,7 @@ def observation(row, short_words, *, node=False):
                 and experiment.get("role") == "student"):
             raise ValueError("student training source differs from the approved untuned weights or hosted C3 route")
     elif (node or collection in ("C3", "C6") or experiment.get("role") == "student") and not (
-        is_approved_student(model, revision)
+        is_approved_student_checkpoint(model, revision, extra_revisions=student_revisions)
     ):
         raise ValueError("student training source differs from the approved untuned weights")
     passed = (
@@ -725,6 +727,7 @@ def freeze(
     node_rows=(),
     restated=(),
     student_model=None,
+    student_revisions=(),
 ):
     if dest.exists() or not 1 <= short_words <= 4096 or variant_family == second_family:
         raise ValueError("invalid or existing training output")
@@ -733,18 +736,21 @@ def freeze(
         or student_model.lower() not in APPROVED_STUDENTS
     ):
         raise ValueError("unknown or unapproved student model")
+    allowed_revisions = normalize_student_revisions(student_revisions)
+    if allowed_revisions and (len(allowed_revisions) != 1 or not student_model):
+        raise ValueError("select one student model and one active checkpoint per training freeze")
     selected_student = student_model.lower() if student_model is not None else None
     if snapshot is None:
         snapshot = json.loads(read_file(root / "current.json"))["snapshot"]
     observations = []
     corrections = {}
     pair_student_models = {}
+    pair_revisions = {}
     distinct_pair_runs = set()
     seen = set()
     provenance = {}
     diagnostic = {}
     diagnostic_pairs = Counter()
-    restatements = set()
     restatement_models = {}
     lineage = sha256()
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -754,7 +760,9 @@ def freeze(
         with ZipFile(bundle / "sources.zip", "x", compression=ZIP_DEFLATED) as z:
 
             def add(row, pair, source, node):
-                o = observation(row, short_words, node=node)
+                o = observation(
+                    row, short_words, node=node, student_revisions=allowed_revisions
+                )
                 if o.run in seen:
                     raise ValueError("duplicate source ID")
                 seen.add(o.run)
@@ -779,6 +787,7 @@ def freeze(
                             distinct_pair_runs.add(o.run)
                         if kind == "student":
                             pair_student_models[o.run] = pair["student_model"].lower()
+                            pair_revisions[o.run] = pair.get("student_model_revision")
                     archive_entry(z, prefix + "pairs/" + o.run + ".jsonl", encoded(pair))
                 lineage.update(encoded([o.run, source, row_hash]))
                 provenance[o.run] = {"archive": source, "trajectory": row_hash}
@@ -812,18 +821,21 @@ def freeze(
                 key = rec["run_id"]
                 if (
                     key in seen
-                    or key in restatements
+                    or key in restatement_models
                     or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
                 ):
                     raise ValueError("duplicate or invalid restatement ID")
                 rec_model = rec.get("student_model") or rec.get("model")
-                if not is_approved_student(rec_model, rec.get("model_revision")):
+                if not is_approved_student_checkpoint(
+                    rec_model,
+                    rec.get("model_revision"),
+                    extra_revisions=allowed_revisions,
+                ):
                     raise ValueError(
                         "student training source differs from the approved untuned weights"
                     )
                 teacher_by_id(rec["teacher_run_id"])
-                restatements.add(key)
-                restatement_models[key] = rec_model.lower()
+                restatement_models[key] = (rec_model.lower(), rec["model_revision"])
                 archive_entry(z, "restatements/" + key + ".jsonl", encoded(rec))
                 lineage.update(encoded([key, digest(rec)]))
         eligible = [o for o in observations if o.run not in diagnostic]
@@ -834,7 +846,7 @@ def freeze(
                 if o.role == "student" and o.passed is not None and o.collection != "C5"
             }
             | set(pair_student_models.values())
-            | set(restatement_models.values())
+            | {model for model, _ in restatement_models.values()}
         )
         if selected_student is None:
             if len(present_students) > 1:
@@ -842,15 +854,20 @@ def freeze(
                     "multiple student models present; pass --student-model to isolate student training arms"
                 )
             selected_student = next(iter(present_students), None)
+        active_revision = allowed_revisions[0] if allowed_revisions else APPROVED_STUDENTS.get(selected_student)
+        current = [o for o in eligible if o.origin != "verified_node" or o.revision == active_revision]
+        current_restatements = {run: model for run, (model, revision) in restatement_models.items()
+                                if revision == active_revision}
         arms = make_arms(
-            eligible,
+            current,
             corrections,
-            restatements,
+            current_restatements.keys(),
             variant_family,
             second_family,
             student_model=selected_student,
-            pair_student_models=pair_student_models,
-            restatement_models=restatement_models,
+            pair_student_models={run: model for run, model in pair_student_models.items()
+                                 if not pair_revisions[run] or pair_revisions[run] == active_revision},
+            restatement_models=current_restatements,
         )
         subnet_arms = make_subnet_arms(
             eligible,
@@ -953,6 +970,7 @@ def freeze(
             ).hexdigest(),
             "short_reasoning_words": short_words,
             "student_model": selected_student,
+            **({"student_revisions": list(allowed_revisions)} if allowed_revisions else {}),
             "runs": len(observations),
             "training_eligible_runs": sum(o.passed is not None for o in eligible),
             "retained_incomplete_runs": sum(o.passed is None for o in eligible),
@@ -977,7 +995,7 @@ def freeze(
                 "incomplete": sum(o.passed is None for o in observations),
             },
             "positive_corrections": dict(Counter(corrections.values())),
-            "verified_restatements": len(restatements),
+            "verified_restatements": len(restatement_models),
             "sandbox_counts": dict(Counter(o.family for o in observations)),
             "collection_counts": dict(Counter(o.collection for o in observations)),
             "source_counts": dict(Counter(o.origin for o in observations)),
@@ -1130,6 +1148,13 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                 }
                 if arm == "S3":
                     example["behavior"] = item["behavior"]
+                if arm == "A14" and manifest.get("student_revisions"):
+                    revision, = manifest["student_revisions"]
+                    rows = [get(rid) for rid, _ in item["group"]]
+                    if any(row["model_revision"] != revision
+                           or row["model"].lower() != manifest["student_model"] for row in rows):
+                        raise ValueError("reward group belongs to another student checkpoint")
+                    example.update(model_revision=revision, scenario_id=rows[0]["scenario_id"])
             else:
                 record = read_member(z, f"restatements/{item['restatement']}.jsonl")
                 get(record["teacher_run_id"])
@@ -1141,7 +1166,9 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
     return expected["examples"]
 
 
-def signed_students(bundles, harness, builders, key, *, sources_for_bundle=None):
+def signed_students(
+    bundles, harness, builders, key, *, sources_for_bundle=None, student_revisions=()
+):
     from contextlib import nullcontext
     from lab_arena.collection_node_runs import verified_node_runs
     from lab_arena.collection_programs import program as make_program, sandbox_for_builder
@@ -1149,7 +1176,13 @@ def signed_students(bundles, harness, builders, key, *, sources_for_bundle=None)
     def rows(bundle):
         sources = sources_for_bundle(bundle) if sources_for_bundle else nullcontext((harness, builders))
         with sources as (agent, producer):
-            yield from verified_node_runs(bundle, harness=agent, builders=producer, public_key=key)
+            yield from verified_node_runs(
+                bundle,
+                harness=agent,
+                builders=producer,
+                public_key=key,
+                extra_student_revisions=student_revisions,
+            )
 
     seen_repeats = set()
     for bundle in bundles:
@@ -1188,14 +1221,26 @@ def signed_students(bundles, harness, builders, key, *, sources_for_bundle=None)
             yield exact, row["native_sha256"]
 
 
-def signed_restatements(bundles, builders, key, teacher_by_id, *, builders_for_teacher=None):
+def signed_restatements(
+    bundles,
+    builders,
+    key,
+    teacher_by_id,
+    *,
+    builders_for_teacher=None,
+    student_revisions=(),
+):
     from lab_arena.collection_node_runs import verified_restatements
 
     seen = set()
     for bundle in bundles:
         for row in verified_restatements(
-            bundle, builders=builders, public_key=key, teacher_by_id=teacher_by_id,
+            bundle,
+            builders=builders,
+            public_key=key,
+            teacher_by_id=teacher_by_id,
             builders_for_teacher=builders_for_teacher,
+            extra_student_revisions=student_revisions,
         ):
             turn = row["message_index"]
             teacher = teacher_by_id(row["teacher_run_id"])
@@ -1240,6 +1285,12 @@ def main(argv=None):
     snap.add_argument(
         "--student-model",
         help="Approved student model to isolate in student training arms when multiple students exist",
+    )
+    snap.add_argument(
+        "--student-revision",
+        action="append",
+        default=[],
+        help="Additional approved 40-hex bf16 student checkpoint SHA for multi-round post-training (repeatable)",
     )
     snap.add_argument(
         "--node-bundle",
@@ -1297,9 +1348,21 @@ def main(argv=None):
                 with sources(teacher["builder_commit"]) as (_, builders):
                     yield builders
 
-            nodes = signed_students(args.node_bundle, None, None, key, sources_for_bundle=sources_for_bundle)
+            nodes = signed_students(
+                args.node_bundle,
+                None,
+                None,
+                key,
+                sources_for_bundle=sources_for_bundle,
+                student_revisions=args.student_revision,
+            )
             restatements = lambda lookup: signed_restatements(
-                args.restatement_bundle, None, key, lookup, builders_for_teacher=builders_for_teacher
+                args.restatement_bundle,
+                None,
+                key,
+                lookup,
+                builders_for_teacher=builders_for_teacher,
+                student_revisions=args.student_revision,
             )
         m = freeze(
             args.export_root,
@@ -1311,6 +1374,7 @@ def main(argv=None):
             node_rows=nodes,
             restated=restatements,
             student_model=args.student_model,
+            student_revisions=args.student_revision,
         )
         print(
             json.dumps(

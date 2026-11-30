@@ -24,6 +24,12 @@ def main(argv=None):
         help="Pinned local student weight revision when importing a local student run",
     )
     parser.add_argument(
+        "--student-revision",
+        action="append",
+        default=[],
+        help="Additional approved 40-hex bf16 student checkpoint SHA for multi-round post-training (repeatable)",
+    )
+    parser.add_argument(
         "--provenance",
         type=Path,
         help="Private receipt pack for an approved owner-funded student",
@@ -47,6 +53,7 @@ def main(argv=None):
             model=args.model,
             provenance=provenance,
             model_revision=args.model_revision,
+            extra_student_revisions=args.student_revision,
         )
         write_new(args.output, source)
     print(

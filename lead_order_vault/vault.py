@@ -135,17 +135,20 @@ REQUEST_ID_HEADERS = frozenset({"x-generation-id", "x-deepline-request-id", "x-v
 def _record_standing_generation(receipt, headers, data=None):
     if "standing_job" not in receipt or receipt["method"] != "POST":
         return
-    identities = [value for name, value in headers if name == "x-generation-id"]
+    deepline = receipt.get("provider") == "deepline"
+    field = "x-deepline-request-id" if deepline else "x-generation-id"
+    identities = [value for name, value in headers if name == field]
     if data is not None:
         try:
             document = json.loads(data)
         except (ValueError,UnicodeError,RecursionError):
             document = None
-        if isinstance(document,dict) and "id" in document:
-            identities.append(document["id"])
+        if isinstance(document, dict):
+            keys = ("job_id", "request_id", "requestId") if deepline else ("id",)
+            identities.extend(document[key] for key in keys if key in document)
     if (identities and all(isinstance(i,str) and i==identities[0] for i in identities)
             and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}",identities[0])):
-        receipt["generation_id"]=identities[0]
+        receipt["deepline_request_id" if deepline else "generation_id"] = identities[0]
 
 
 def _kept_headers(headers) -> List[List[str]]:
@@ -254,7 +257,7 @@ class Vault:
 
     def __init__(self, *, encryption_key: ec.EllipticCurvePrivateKey, receipts_key: ec.EllipticCurvePrivateKey,
                  identity: Mapping, caller_token: str, tls_spki_sha256: str, upstream: Upstream = https_upstream,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, attest: Optional[Callable[[str], Mapping]] = None) -> None:
         if not isinstance(caller_token, str) or len(caller_token) < MIN_CALLER_TOKEN:
             raise ValueError("caller token too short")
         self._encryption_key = encryption_key
@@ -269,6 +272,8 @@ class Vault:
         # Binds this boot's TLS key to the KMS-issued receipts key.
         self._identity["tls"] = self._signed({"schema": TLS_SCHEMA, "boot_id": self.boot_id,
                                               "spki_sha256": tls_spki_sha256})
+        # Produce the hardware report once, before this boot begins serving.
+        self._attestation = attest(env.boot_report_data(self._identity)) if attest else None
         self._lock = threading.Lock()
         self._calls: Dict[str, int] = {}
 
@@ -276,6 +281,11 @@ class Vault:
 
     def identity(self) -> Mapping:
         return self._identity
+
+    def attestation(self) -> Mapping:
+        if self._attestation is None:
+            raise VaultError("attestation_unavailable", 503)
+        return self._attestation
 
     # -- Leadpoet's broker only ---------------------------------------------------
 
@@ -290,6 +300,7 @@ class Vault:
             "provider",
             "envelope",
             "management_envelope",
+            "deepline_envelope",
             "standing_consent",
             "standing_paid",
         }:
@@ -301,11 +312,18 @@ class Vault:
             raise VaultError("request_invalid")
         runtime_purpose, management_purpose = "runtime", "management"
         consent = request.get("standing_consent")
+        if "deepline_envelope" in request and (
+            request["deepline_envelope"] is None
+            or not isinstance(consent, dict)
+            or not isinstance(consent.get("body"), dict)
+            or consent["body"].get("task_scope") != "live_gtm_research"
+        ):
+            raise VaultError("request_invalid")
         if "standing_consent" in request:
             if (provider != "openrouter" or not isinstance(consent, dict) or not isinstance(consent.get("body"), dict)
                     or consent.get("scope") != "lab_arena.collection.register.v1"
                     or consent.get("round_id") != "finney:71:locked-collection:live"
-                    or consent["body"].get("task_scope") != "sales_sandbox"):
+                    or consent["body"].get("task_scope") not in ("sales_sandbox", "live_gtm_research")):
                 raise VaultError("request_invalid")
             consent_sha256 = "sha256:" + hashlib.sha256(env.canonical(consent)).hexdigest()
             runtime_purpose = env.standing_purpose(
@@ -322,18 +340,34 @@ class Vault:
                 management, management_header = self._open(request.get("management_envelope"), provider, management_purpose)
                 if management_header.miner_hotkey != header.miner_hotkey:
                     raise VaultError("envelope_mismatch")
+                deepline_runtime = None
+                if request.get("deepline_envelope") is not None:
+                    deepline_runtime, deepline_header = self._open(
+                        request.get("deepline_envelope"), "deepline", env.standing_purpose("paid", consent_sha256)
+                    )
+                    if deepline_header.miner_hotkey != header.miner_hotkey:
+                        raise VaultError("envelope_mismatch")
                 if consent is not None:
                     keys = {"openrouter_api_key": runtime, "openrouter_management_key": management}
+                    if deepline_runtime is not None:
+                        keys["deepline_api_key"] = deepline_runtime
                     if "sha256:" + hashlib.sha256(env.canonical(keys)).hexdigest() != consent["body"].get("credentials_sha256"):
                         raise VaultError("standing_credentials_mismatch")
                 checked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 current = self._check_openrouter(runtime, management)
+                if deepline_runtime is not None:
+                    dl_tool = TOOLS["deepline"]
+                    self._probe(dl_tool, dl_tool.balance_url, deepline_runtime, "deepline_api_key")
                 if request.get("standing_paid"):
                     result["standing_fingerprint"] = "sha256:" + hashlib.sha256(runtime.encode()).hexdigest()
                     result["standing_protocol"] = "native-reservation-v1"
                     result["provider_credit"] = self._standing_credit(
                         runtime, current, checked_at, management=management
                     )
+                    if deepline_runtime is not None:
+                        result["deepline_fingerprint"] = "sha256:" + hashlib.sha256(
+                            deepline_runtime.encode()
+                        ).hexdigest()
             else:
                 if request.get("management_envelope") is not None:
                     raise VaultError("request_invalid")
@@ -375,11 +409,11 @@ class Vault:
         return {**result, **private}
 
     def _authorize_standing(self, scope, method, parts, body, sealed, header):
-        if parts.hostname != "openrouter.ai" or not isinstance(scope, dict):
+        if not isinstance(scope, dict):
             raise VaultError("standing_request_invalid")
         fields = {"job", "lease", "request"}
         if method == "GET":
-            if parts.path != "/api/v1/generation" or set(scope) != {"job", "request", "original_receipt"}:
+            if set(scope) != {"job", "request", "original_receipt"}:
                 raise VaultError("standing_readback_invalid")
             try:
                 proof = scope["original_receipt"]
@@ -387,11 +421,15 @@ class Vault:
                 self._receipts_key.public_key().verify(
                     bytes.fromhex(proof["signature"]), canonical(receipt), ec.ECDSA(hashes.SHA256())
                 )
-                generation = receipt["generation_id"]
+                deepline = header.provider == "deepline"
+                generation = receipt["deepline_request_id" if deepline else "generation_id"]
+                path = "/api/v2/billing/usage" if deepline else "/api/v1/generation"
+                parameter = "request_id=" if deepline else "id="
                 if (
                     not isinstance(generation, str)
                     or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}", generation)
-                    or parts.query != "id=" + quote(generation, safe="")
+                    or receipt["provider"] != header.provider
+                    or parts.path != path or parts.query != parameter + quote(generation, safe="")
                     or receipt["method"] != "POST"
                     or receipt["standing_job"] != scope["job"]
                     or receipt["standing_request"] != scope["request"]
@@ -413,7 +451,7 @@ class Vault:
             return
         if (
             method != "POST"
-            or parts.path != "/api/v1/chat/completions"
+            or (header.provider == "openrouter" and parts.path not in ("/api/v1/chat/completions", "/api/v1/responses"))
             or parts.query
             or set(scope) != fields
             or not all(isinstance(scope[k], str) and 0 < len(scope[k]) <= 160 for k in fields)
@@ -422,23 +460,42 @@ class Vault:
         try:
             parsed = json.loads(body)
             digest = hashlib.sha256(body).hexdigest()
+            common = dict(scope, boot=self.boot_id, hotkey=header.miner_hotkey, request_hash=digest,
+                          envelope_hash=hashlib.sha256(sealed.encode()).hexdigest())
+            if header.provider == "deepline":
+                tool = parsed["operation"]
+                if (set(parsed) != {"provider", "operation", "payload"} or not isinstance(tool, str)
+                        or parts.path != f"/api/v2/integrations/{tool}/execute" or not isinstance(parsed["payload"], dict)):
+                    raise ValueError
+                params = {"tool": tool, "payload": parsed["payload"]}
+                normalized = json.dumps(params, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+                answer = self._standing_decision(dict(common, tool=tool,
+                    parameters_hash="sha256:" + hashlib.sha256(normalized.encode()).hexdigest()))
+                if answer.get("authorized") is not True or answer.get("request_hash") != digest or answer.get("boot") != self.boot_id:
+                    raise ValueError
+                return False
             policy = parsed["provider"]
             tools = parsed.get("tools", [])
+            responses = parts.path == "/api/v1/responses"
+            common_fields = {"model", "tools", "reasoning", "provider", "tool_choice", "parallel_tool_calls"}
+            if responses:
+                allowed = common_fields | {"max_output_tokens", "input", "instructions", "text", "include",
+                                           "prompt_cache_key", "max_tool_calls", "store", "stream"}
+                if (parsed.get("store") is not False or parsed.get("stream") is not False
+                        or not isinstance(parsed.get("input"), (list, str)) or not parsed["input"]
+                        or not isinstance(tools, list) or any(not isinstance(t, dict)
+                            or t.get("type") != "function" or not isinstance(t.get("name"), str) for t in tools)):
+                    raise ValueError
+            else:
+                allowed = common_fields | {"messages", "max_tokens", "usage", "response_format"}
+                if (parsed.get("usage") != {"include": True} or not isinstance(tools, list)
+                        or any(not isinstance(t,dict) or set(t) != {"type","function"} or t.get("type") != "function" for t in tools)
+                        or not isinstance(parsed.get("messages"),list) or not parsed["messages"]
+                        or any(not isinstance(m,dict) or not isinstance(m.get("content"),str)
+                               or m.get("role") not in ("system","user","assistant","tool") for m in parsed["messages"])):
+                    raise ValueError
             if (
-                not isinstance(parsed, dict)
-                or set(parsed)
-                - {
-                    "model",
-                    "messages",
-                    "tools",
-                    "max_tokens",
-                    "reasoning",
-                    "provider",
-                    "usage",
-                    "tool_choice",
-                    "parallel_tool_calls",
-                    "response_format",
-                }
+                set(parsed) - allowed
                 or not isinstance(policy, dict)
                 or set(policy)
                 - {
@@ -454,23 +511,9 @@ class Vault:
                 or policy.get("allow_fallbacks") is not False
                 or policy.get("enforce_distillable_text") is not True
                 or policy.get("data_collection") != "deny"
-                or parsed.get("usage") != {"include": True}
                 or not isinstance(policy["only"], list)
                 or len(policy["only"]) != 1
                 or not isinstance(policy["only"][0], str)
-                or not isinstance(tools, list)
-                or any(
-                    not isinstance(t, dict) or set(t) != {"type", "function"} or t.get("type") != "function"
-                    for t in tools
-                )
-                or not isinstance(parsed.get("messages"), list)
-                or not parsed["messages"]
-                or any(
-                    not isinstance(m, dict)
-                    or not isinstance(m.get("content"), str)
-                    or m.get("role") not in ("system", "user", "assistant", "tool")
-                    for m in parsed["messages"]
-                )
             ):
                 raise ValueError
             choice = parsed.get("tool_choice", "auto")
@@ -481,17 +524,15 @@ class Vault:
             ):
                 raise ValueError
             claim = dict(
-                scope,
-                boot=self.boot_id,
-                hotkey=header.miner_hotkey,
+                common,
                 model=parsed["model"],
                 route=policy["only"][0],
                 limits=policy["max_price"],
-                tokens=parsed["max_tokens"],
+                tokens=parsed["max_output_tokens" if responses else "max_tokens"],
                 wire_bytes=len(body),
-                request_hash=digest,
-                envelope_hash=hashlib.sha256(sealed.encode()).hexdigest(),
             )
+            if responses:
+                claim["research_responses"] = True
             answer = self._standing_decision(claim)
             if (
                 answer.get("authorized") is not True
@@ -528,7 +569,7 @@ class Vault:
     def call(self, request: Mapping, *, standing=None, private=None) -> Mapping:
         """Forward one provider request with the miner's key in place of its envelope."""
 
-        method, parts, headers, body, timeout, max_bytes = _parse_call(request)
+        method, parts, headers, body, timeout, max_bytes = _parse_call(request, standing=standing is not None)
         provider = HOSTS[parts.hostname]
         sealed = headers.pop("authorization", "")
         if not sealed.startswith("Bearer " + env.PREFIX):
@@ -541,7 +582,7 @@ class Vault:
             else:
                 header, _ = env.read_header(envelope)
                 if (
-                    provider != "openrouter"
+                    provider not in ("openrouter", "deepline")
                     or not header.purpose.startswith("standing-paid:")
                     or header.provider != provider
                 ):
@@ -559,7 +600,7 @@ class Vault:
         key_fingerprint = env.fingerprint(provider, secret)
         target = parts.path + ("?" + parts.query if parts.query else "")
         # The receipt hashes the target before the key is placed in it.
-        if standing is not None and method == "POST":
+        if standing is not None and provider == "openrouter" and method == "POST":
             headers["x-openrouter-metadata"] = "enabled"
         outbound, keyed_target = TOOLS[provider].place(secret, headers, target)
         key_sequence, at = self._count(key_fingerprint)
@@ -579,6 +620,11 @@ class Vault:
                 standing_request=standing["request"],
                 standing_envelope=hashlib.sha256(envelope.encode()).hexdigest(),
             )
+        if standing is not None and provider == "deepline" and method == "POST":
+            # Pin the frozen native billing identity for an exact delayed GET.
+            operation = json.loads(body)
+            receipt["deepline_operation"] = operation["operation"]
+            receipt["deepline_provider"] = operation["provider"]
         if credit_due:
             private["standing_credit"] = self._standing_credit(
                 secret, None, datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -746,7 +792,7 @@ def _refusal(status: int, code: str, receipt: Optional[Mapping], headers=()) -> 
             "receipt": receipt}
 
 
-def _parse_call(request: Mapping):
+def _parse_call(request: Mapping, *, standing=False):
     allowed = {"method", "url", "headers", "body_b64", "timeout_seconds", "max_response_bytes"}
     if not isinstance(request, Mapping) or not set(request) <= allowed or not {"method", "url", "headers"} <= set(request):
         raise VaultError("request_invalid")
@@ -766,7 +812,10 @@ def _parse_call(request: Mapping):
             or parts.netloc.lower() not in (parts.hostname, parts.hostname + ":443")):
         raise VaultError("host_not_allowed")
     provider = HOSTS[parts.hostname]
-    if not TOOLS[provider].route(method, parts.path, parts.query) or TOOLS[provider].caller_sets_key(parts.query):
+    exact_lookup = (standing and provider == "deepline" and method == "GET"
+                    and parts.path == "/api/v2/billing/usage" and re.fullmatch(r"request_id=[A-Za-z0-9._~%:-]{1,600}", parts.query))
+    research_model = standing and provider == "openrouter" and method == "POST" and parts.path == "/api/v1/responses" and not parts.query
+    if (not (exact_lookup or research_model) and not TOOLS[provider].route(method, parts.path, parts.query)) or TOOLS[provider].caller_sets_key(parts.query):
         raise VaultError("path_not_allowed")
     raw_headers = request["headers"]
     if not isinstance(raw_headers, Mapping) or len(raw_headers) > 64:
@@ -845,7 +894,8 @@ def make_handler(vault: Vault):
         def do_GET(self) -> None:
             self.server.request_read()
             parts = urlsplit(self.path)
-            routes = {"/v1/identity": vault.identity, "/healthz": lambda: {"ok": True}}
+            routes = {"/v1/identity": vault.identity, "/v1/attestation": vault.attestation,
+                      "/healthz": lambda: {"ok": True}}
             route = routes.get(parts.path)
             self._handle(route if route else _not_found)
 
@@ -1065,7 +1115,8 @@ def main() -> None:
     identity.update(encryption=encryption, receipts=receipts)
     tls_context, tls_spki = tls_server_context()
     vault = Vault(encryption_key=encryption_key, receipts_key=receipts_key, identity=identity,
-                  caller_token=caller_token, tls_spki_sha256=tls_spki)
+                  caller_token=caller_token, tls_spki_sha256=tls_spki,
+                  attest=lambda report: dstack.post("Attest", {"report_data": report}))
     server = BoundedServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), make_handler(vault), tls_context)
     # On stop, refuse new connections and let calls in flight finish; each
     # ends within MAX_TIMEOUT_SECONDS plus REQUEST_READ_SECONDS.

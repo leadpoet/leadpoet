@@ -165,11 +165,15 @@ def verify_key(
 # -- Base ----------------------------------------------------------------------
 
 CHAIN_IDS = {"base": 8453}
+BASE_KMS = "0x2f83172a49584c017f2b256f0fb2dca14126ba9c"
+# Phala's reviewed Base KmsAuth predates app epochs. Unknown upgrades must answer the epoch RPC.
+_LEGACY_BASE_KMS_IMPLEMENTATION = "0x" + "00" * 12 + "9dfe8c7e60196f03d08d9f18704f744f1477b80a"
+_IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
 _TRUE = (1).to_bytes(32, "big")
 
 
 def _rpc(url: str, method: str, params: list):
-    request = urllib.request.Request(url, headers={"content-type": "application/json"}, data=json.dumps(
+    request = urllib.request.Request(url, headers={"content-type": "application/json", "User-Agent": "leadpoet-lead-order-vault/1"}, data=json.dumps(
         {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode("ascii"))
     with urllib.request.urlopen(request, timeout=30) as response:
         reply = json.loads(response.read(1 << 20))
@@ -184,8 +188,21 @@ def _call(url: str, contract: bytes, signature: str, argument: bytes = b"") -> b
                                                 "latest"]).removeprefix("0x"))
 
 
+def kms_public_keys(rpc_url: str, kms: bytes) -> tuple[str, str]:
+    """Read the root signing key and the CA identity measured in dstack's key-provider event."""
+    data = _call(rpc_url, kms, "kmsInfo()")
+    keys = []
+    for index in (0, 1):
+        offset = int.from_bytes(data[32 * index:32 * (index + 1)], "big")
+        size = int.from_bytes(data[offset:offset + 32], "big")
+        if offset < 128 or offset % 32 or not 0 < size <= 1024 or offset + 32 + size > len(data):
+            raise ChainError("kms_info_invalid")
+        keys.append(data[offset + 32:offset + 32 + size])
+    return _compressed(keys[0]).hex(), keys[1].hex()
+
+
 def on_chain(*, rpc_url: str, chain: str, kms_contract_hex: str, app_id_hex: str,
-             kms_root_public_key_hex: str, compose_hash_hex: str) -> str:
+             kms_root_public_key_hex: str, compose_hash_hex: str, kms_ca_public_key_hex=None) -> str:
     """Read the chain itself, never ``deployment.json``, and return the app's owner.
 
     Raise ``ChainError`` unless the KMS contract holds this root key and has
@@ -199,13 +216,11 @@ def on_chain(*, rpc_url: str, chain: str, kms_contract_hex: str, app_id_hex: str
         compose_hash = bytes.fromhex(compose_hash_hex.removeprefix("0x"))
         if len(kms) != 20 or len(app) != 20 or len(compose_hash) != 32:
             raise ChainError("address_invalid")
-        # kmsInfo() returns (bytes k256Pubkey, bytes caPubkey, bytes quote, bytes eventlog).
-        info = _call(rpc_url, kms, "kmsInfo()")
-        start = int.from_bytes(info[:32], "big")
-        length = int.from_bytes(info[start:start + 32], "big")
-        if _compressed(info[start + 32:start + 32 + length]) != _compressed(
-                bytes.fromhex(kms_root_public_key_hex.removeprefix("0x"))):
+        root, ca = kms_public_keys(rpc_url, kms)
+        if root != _compressed(bytes.fromhex(kms_root_public_key_hex.removeprefix("0x"))).hex():
             raise ChainError("kms_root_mismatch")
+        if kms_ca_public_key_hex is not None and ca != kms_ca_public_key_hex:
+            raise ChainError("kms_ca_mismatch")
         if _call(rpc_url, kms, "registeredApps(address)", app.rjust(32, b"\0")) != _TRUE:
             raise ChainError("app_not_registered")
         # allowedComposeHashes holds epoch 0 only. Once an owner advances the
@@ -215,6 +230,9 @@ def on_chain(*, rpc_url: str, chain: str, kms_contract_hex: str, app_id_hex: str
         try:
             epoch = _call(rpc_url, kms, "currentAppEpoch(address)", app.rjust(32, b"\0"))
         except ChainError:
+            implementation = _rpc(rpc_url, "eth_getStorageAt", [kms_contract_hex, _IMPLEMENTATION_SLOT, "latest"])
+            if kms_contract_hex.lower() != BASE_KMS or implementation.lower() != _LEGACY_BASE_KMS_IMPLEMENTATION:
+                raise ChainError("app_epoch_unverified") from None
             epoch = bytes(32)
         if epoch != bytes(32):
             raise ChainError("app_epoch_unsupported")

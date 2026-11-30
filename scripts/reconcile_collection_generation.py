@@ -1,4 +1,4 @@
-"""Look up an unsettled synthetic call on the exact original OpenRouter account."""
+"""Look up an unsettled provider charge on the original funding account."""
 
 import argparse
 import hashlib
@@ -6,8 +6,9 @@ import json
 import os
 import time
 import tempfile
+from decimal import Decimal
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from uuid import UUID
 
 from lab_arena import broker, provider_costs, store
@@ -53,6 +54,31 @@ def exact_generation(http, secret, generation):
     return cost, hashlib.sha256(response.body).hexdigest()
 
 
+def exact_research_bill(http, sealed, native_id, receipt):
+    """One receipt-bound, read-only lookup. Only a final bill for this tool is eligible."""
+    original = receipt["document"]
+    tool, provider = original.get("deepline_operation"), original.get("deepline_provider")
+    if (original.get("provider") != "deepline" or original.get("deepline_request_id") != native_id
+            or not isinstance(tool, str) or not tool or not isinstance(provider, str) or not provider):
+        return None, {"status": "unresolved", "reason": "no_attested_original_tool"}
+    response = http.send(
+        method="GET", url=broker.DEEPLINE_EXACT_BILLING_URL + quote(native_id, safe=""),
+        headers={"authorization": "Bearer " + sealed}, body=b"", timeout_seconds=12,
+    )
+    if response.status != 200:
+        return None, {"status": "unresolved", "generation_lookup_http": response.status}
+    try:
+        body = json.loads(response.body, parse_float=Decimal)
+    except (ValueError, UnicodeError):
+        return None, {"status": "unresolved", "reason": "invalid_billing_response"}
+    state, cost = provider_costs.deepline_exact_request_cost(
+        body, request_id=native_id, operation=tool, provider=provider,
+    )
+    if state != "matched" or cost is None:
+        return None, {"status": "unresolved", "reason": "no_exact_cost"}
+    return cost, hashlib.sha256(response.body).hexdigest()
+
+
 def reconcile(db, vault, http, job, request):
     original = {"p_job": str(UUID(job)), "p_request": request}
     subject = db.rpc("collection_billing_subject_v1", original)
@@ -64,6 +90,9 @@ def reconcile(db, vault, http, job, request):
         return {"status": "unresolved", "reason": "funding_revoked"}
     generation = subject["generation"]
     stored = subject["credential"].get("ciphertext_b64") or ""
+    research = subject["credential"].get("provider") == "deepline"
+    if research and not stored.startswith("lov1."):
+        return {"status": "unresolved", "reason": "no_attested_original_tool"}
     if stored.startswith("lov1."):
         from lab_arena import collection_vault
 
@@ -75,7 +104,10 @@ def reconcile(db, vault, http, job, request):
         secret, http = stored, collection_vault.VaultTransport(scoped)
     else:
         secret = vault.runtime_key(subject["credential"], "openrouter")
-    cost, evidence = exact_generation(http, secret, generation)
+    if research:
+        cost, evidence = exact_research_bill(http, secret, generation, receipt)
+    else:
+        cost, evidence = exact_generation(http, secret, generation)
     if cost is None:
         return evidence
     return db.rpc(

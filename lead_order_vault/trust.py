@@ -14,6 +14,10 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
+import shutil
+import subprocess
+import tempfile
 import ssl
 from pathlib import Path
 from typing import Any, Mapping, Optional, Tuple
@@ -24,12 +28,19 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from . import chain
-from .envelope import (ENCRYPTION_DOMAIN, IDENTITY_SCHEMA, KEY_ALGORITHM, RECEIPTS_DOMAIN, TLS_SCHEMA, canonical,
+from .envelope import (ENCRYPTION_DOMAIN, IDENTITY_SCHEMA, KEY_ALGORITHM, RECEIPTS_DOMAIN, TLS_SCHEMA, boot_report_data, canonical,
                        spki_sha256)
 
 BASE_RPC = "https://mainnet.base.org"
 DEPLOYMENT_FILE = Path(__file__).with_name("deployment.json")
 _DEPLOYMENT_FIELDS = ("url", "app_id", "kms_root_public_key", "kms_contract", "chain")
+
+
+_PIN_FIELDS = ("compose_hash", "os_image_hash", "verified_tls_spki_sha256")
+# Phala Cloud's non-dev Intel TDX dstack 0.6.5 OS reference manifest.
+VERIFIER_IMAGE = ("ghcr.io/dstack-tee/dstack-verifier:0.6.5"
+                  "@sha256:a8f4d606ec53bbbf05bb128d618de1de8fbe2f0b8679d326b34710260a290ca4")
+PRODUCTION_OS = "4771a29e03e93f0e2d5e37174cd8bb1112942c9689deb36b16c5df9e183d8623"
 
 
 class TrustError(Exception):
@@ -50,8 +61,15 @@ def load_deployment(path: Path = DEPLOYMENT_FILE) -> Mapping:
     if missing:
         raise TrustError("The vault is not deployed yet (deployment.json is missing %s)." % ", ".join(missing))
     parts = urlsplit(str(deployment["url"]))
-    if parts.scheme != "https" or not parts.hostname or parts.path not in ("", "/") or parts.query:
+    if (parts.scheme != "https" or not parts.hostname or parts.path not in ("", "/") or parts.query
+            or parts.fragment or parts.username is not None or parts.password is not None):
         raise TrustError("deployment.json url must be https with no path")
+    if (deployment.get("chain") != "base" or deployment.get("kms_contract") != chain.BASE_KMS
+            or not re.fullmatch(r"[0-9a-f]{40}", str(deployment.get("app_id", "")))
+            or not all(re.fullmatch(r"[0-9a-f]{64}", str(deployment.get(k, ""))) for k in _PIN_FIELDS)
+            or deployment["os_image_hash"] != PRODUCTION_OS
+            or not re.fullmatch(r"(?:[0-9a-f]{2})+", str(deployment.get("kms_ca_public_key", "")))):
+        raise TrustError("deployment.json lacks reviewed TDX, Base KMS and boot pins; activate it first")
     return deployment
 
 
@@ -72,7 +90,7 @@ def tls_context(certificate_pem: Optional[str]) -> ssl.SSLContext:
     return context
 
 
-def connect(deployment: Mapping) -> Tuple[Mapping, str]:
+def connect_identity(deployment: Mapping) -> Tuple[Mapping, str]:
     """The verified identity and the vault's certificate, from one TLS session.
 
     The identity is read over the same session whose certificate it must
@@ -104,6 +122,74 @@ def connect(deployment: Mapping) -> Tuple[Mapping, str]:
     return identity, ssl.DER_cert_to_PEM_cert(certificate)
 
 
+def verify_boot(deployment: Mapping, identity: Mapping, pem: str) -> None:
+    """Use the official full dstack verifier with current Intel collateral and measured OS/app."""
+    parts = urlsplit(deployment["url"])
+    conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=30, context=tls_context(pem))
+    try:
+        conn.request("GET", "/v1/attestation")
+        response = conn.getresponse()
+        body = response.read(2 * 1024 * 1024 + 1)
+        if response.status != 200 or len(body) > 2 * 1024 * 1024:
+            raise TrustError("vault boot attestation unavailable")
+        evidence = json.loads(body)
+        if not isinstance(evidence, dict) or not re.fullmatch(r"(?:[0-9a-f]{2})+", str(evidence.get("attestation", ""))):
+            raise TrustError("invalid dstack attestation")
+    finally:
+        conn.close()
+    # The official CLI checks the quote, Intel collateral, RTMR log and OS measurements.
+    # Use a fresh private directory for the request, result and working directory.
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "evidence.json"
+        path.write_text(json.dumps({"quote": None, "attestation": evidence["attestation"]}))
+        verifier = shutil.which("dstack-verifier")
+        command = ([verifier, "--verify", str(path)] if verifier else [
+            "docker", "run", "--rm", "--pull=never", "--platform", "linux/amd64", "-i",
+            "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--tmpfs", "/tmp",
+            "--entrypoint", "sh", VERIFIER_IMAGE, "-c",
+            "cat >/tmp/proof.json && exec dstack-verifier --verify /tmp/proof.json",
+        ])
+        try:
+            proc = subprocess.run(command, cwd=td, input=None if verifier else path.read_bytes(),
+                                  capture_output=True, timeout=330)
+            if proc.returncode != 0:
+                raise TrustError("dstack-verifier could not validate the boot evidence")
+            result = json.loads(proc.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            raise TrustError("full dstack-verifier is required for a new vault boot") from exc
+    require_boot_report(deployment, identity, result)
+
+
+def require_boot_report(deployment: Mapping, identity: Mapping, result: Mapping) -> None:
+    details = result.get("details") if isinstance(result, Mapping) else None
+    app = details.get("app_info") if isinstance(details, Mapping) else None
+    if not isinstance(app, Mapping):
+        raise TrustError("missing TDX measurement report")
+    if (result.get("is_valid") is not True
+            or not all(details.get(k) is True for k in ("quote_verified", "event_log_verified", "os_image_hash_verified"))
+            or details.get("tee_variant") != "dstack-tdx" or details.get("tcb_status") != "UpToDate"
+            or details.get("os_image_is_dev") is True
+            or details.get("report_data") != boot_report_data(identity)
+            or app.get("app_id") != deployment["app_id"]
+            or app.get("compose_hash") != deployment["compose_hash"]
+            or app.get("os_image_hash") != PRODUCTION_OS
+            or details.get("key_provider") != {"name": "kms", "id": deployment["kms_ca_public_key"]}):
+        raise TrustError("TDX verification differs from the reviewed boot, build, app or Base KMS")
+
+
+def connect(deployment: Mapping) -> Tuple[Mapping, str]:
+    identity, pem = connect_identity(deployment)
+    spki = identity["tls"]["document"]["spki_sha256"]
+    if (not deployment.get("compose_hash") or identity.get("compose_hash", "").lower().removeprefix("0x") != deployment["compose_hash"]
+            or deployment.get("os_image_hash") != PRODUCTION_OS or not deployment.get("kms_ca_public_key")):
+        raise TrustError("vault build differs from its reviewed TDX deployment")
+    if spki != deployment.get("verified_tls_spki_sha256"):
+        # A new boot needs its own proof. The live TLS handshake proves possession of
+        # an already verified key without a hardware-verifier install on each miner.
+        verify_boot(deployment, identity, pem)
+    return identity, pem
+
+
 def verified_identity(deployment: Mapping, identity: Any) -> Mapping:
     """Return the identity only if both vault keys chain to the KMS root for our app."""
 
@@ -132,7 +218,8 @@ def on_chain(deployment: Mapping, identity: Mapping, rpc_url: str) -> str:
         return chain.on_chain(rpc_url=rpc_url, chain=str(deployment["chain"]),
                               kms_contract_hex=str(deployment["kms_contract"]), app_id_hex=str(deployment["app_id"]),
                               kms_root_public_key_hex=str(deployment["kms_root_public_key"]),
-                              compose_hash_hex=str(identity.get("compose_hash") or ""))
+                              compose_hash_hex=str(identity.get("compose_hash") or ""),
+                              kms_ca_public_key_hex=deployment.get("kms_ca_public_key"))
     except chain.ChainError as error:
         raise TrustError("Base does not confirm the vault (%s)." % error) from None
 

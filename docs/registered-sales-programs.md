@@ -28,6 +28,9 @@ On the producing node, use `sign-students --runs INDEX.json --family P9 --produc
 
 Copy the signed bundle to the authorized training location. The gateway only needs the trusted public key configured in `LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE`. Use `prepare-v3 C4 --student-bundle BUNDLE` with the same paths and spending caps to continue signed student failures. The full signed C3 dataset includes passing and failing runs. Hosted `prepare-v3 C3 --student-model thinkingmachines/inkling-2-mini --followups` dispatches `primeintellect/fp4` (`thinkingmachines/inkling-2-mini-20261120`) on strict zero-retention miner OpenRouter keys and reconciles failures into `C4` frontier rescues (`reconcile-v3 --include-c3`); because hosted OpenRouter routes serve quantized `fp4` weights, dataset freezing quarantines hosted `C3` draws out of positive `bf16` SFT and RLOO arms (`A1`, `A2`, `A3`, `A10`, `A12`–`A14`, `S1`, `S3`) and uses them exclusively for preference and exact-state correction pairs (`A4`, `A8`, `S2`).
 
+The hosted C3 funding preview also checks OpenRouter’s distillable-model catalog for the exact student revision. A strict ZDR endpoint can be available while this separate requirement is unavailable. In that case the worker holds the route before leasing a miner job. The original request retains its distillation and privacy controls when the route becomes eligible.
+
+
 Use `sign-restatements --runs INDEX.json --producer NAME --private-key PEM --output BUNDLE` for the original C6 node records. The training reader requires eight distinct, signed attempts at the same authenticated teacher checkpoint, replays that checkpoint and checks the model's actual action before selecting equivalent restatements. All private data stays out of the repositories.
 
 ## Registering additional sandboxes

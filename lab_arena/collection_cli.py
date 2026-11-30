@@ -15,7 +15,13 @@ from lab_arena.collection_intake import (
     CORRECTION_SCOPE, MAX_DAILY_SLOTS, MAX_MICROUSD, MODELS, PAID_OFFER_ID, PAID_WORKFLOW_TERMS,
     PAID_WORKFLOW_TERMS_HASH, SCOPE, TASK_SCOPE, TERMS, TERMS_HASH, scope_id,
 )
-from lab_arena.collection_pool import POOL_SCOPE, POOL_TERMS_BY_RATE
+from lab_arena.collection_pool import (
+    LIVE_RESEARCH_POOL_SCOPE,
+    LIVE_RESEARCH_POOL_TERMS_BY_RATE,
+    POOL_SCOPE,
+    POOL_TERMS_BY_RATE,
+    STANDING_POOL_SCOPES,
+)
 from lab_arena.credentials import OPENROUTER_FUNDING_FIELDS
 from lab_arena.miner_submit import (
     MinerSubmissionError,
@@ -51,6 +57,10 @@ _ERROR_GUIDANCE = {
     "openrouter_api_key_invalid": "Check the dedicated OpenRouter runtime key.",
     "openrouter_api_key_no_credit": "Check your runtime key's available credit and spending limit.",
     "openrouter_management_key_invalid": "Use a read-only management key from the same OpenRouter workspace as your runtime key.",
+    "collection_attested_research_credentials_required": "Live research requires the configured Phala vault and both sealed provider keys.",
+    "deepline_api_key_invalid": "Check the enrolled Deepline API key.",
+    "deepline_api_key_no_credit": "Check your Deepline account balance.",
+    "deepline_funding_credential_required": "Provide a valid Deepline API key via --deepline-key or DEEPLINE_API_KEY.",
     "registration_unknown": "Check the registration ID, wallet, hotkey and mode with collection-statement.",
     "submission_rate_limited": "Wait before retrying enrollment.",
     "credential_validation_unavailable": "Provider key verification is temporarily unavailable. Try again later.",
@@ -74,10 +84,17 @@ def add_commands(commands, common_options):
             required=action in ("statement", "revoke"),
         )
         if action in ("terms", "register", "topup"):
-            parser.add_argument("--task-scope", choices=(TASK_SCOPE, CORRECTION_SCOPE, POOL_SCOPE))
+            parser.add_argument(
+                "--task-scope",
+                choices=(TASK_SCOPE, CORRECTION_SCOPE, *STANDING_POOL_SCOPES),
+            )
         if action == "terms":
             parser.add_argument("--offer", help="Read prices for a specific published offer")
         if action in ("register", "topup"):
+            parser.add_argument(
+                "--deepline-key",
+                help="Deepline runtime API key for live_gtm_research enrollment (defaults to DEEPLINE_API_KEY)",
+            )
             parser.add_argument(
                 "--replace-registration-id",
                 help="replace only this active standing grant; required when several are active",
@@ -200,8 +217,11 @@ def run(args, wallet, *, session=requests):
         if (private_vault or legacy_kms or replace_active) and not standing:
             raise MinerSubmissionError("collection_pool_options_invalid")
         task_scope = requested_scope or (POOL_SCOPE if standing else TASK_SCOPE)
+        explicit_deepline = getattr(args, "deepline_key", None)
+        if explicit_deepline is not None and task_scope != LIVE_RESEARCH_POOL_SCOPE:
+            raise MinerSubmissionError("collection_pool_options_invalid")
         if action == "register" and (
-            standing != (task_scope == POOL_SCOPE)
+            standing != (task_scope in STANDING_POOL_SCOPES)
             or (not standing and priority is not None)
             or (standing and (args.mode != "live" or getattr(args, "accept_offer", None)
                               or getattr(args, "max_slots_per_day", None) is not None))
@@ -211,7 +231,7 @@ def run(args, wallet, *, session=requests):
         text = TERMS
         offer_id = None
         if action in ("terms", "register"):
-            url = base + "terms" + ("?task_scope=" + task_scope if task_scope in (CORRECTION_SCOPE, POOL_SCOPE) else "")
+            url = base + "terms" + ("?task_scope=" + task_scope if task_scope in (CORRECTION_SCOPE, *STANDING_POOL_SCOPES) else "")
             selected = getattr(args, "offer", None) if action == "terms" else getattr(args, "accept_offer", None)
             if selected:
                 if task_scope != TASK_SCOPE or not PAID_OFFER_ID.fullmatch(selected):
@@ -227,12 +247,17 @@ def run(args, wallet, *, session=requests):
                 ) != MAX_DAILY_SLOTS:
                     raise MinerSubmissionError("collection_slot_opt_in_unavailable")
                 if standing:
-                    for rate, (text, expected) in POOL_TERMS_BY_RATE.items():
+                    terms_table = (
+                        LIVE_RESEARCH_POOL_TERMS_BY_RATE
+                        if task_scope == LIVE_RESEARCH_POOL_SCOPE
+                        else POOL_TERMS_BY_RATE
+                    )
+                    for rate, (text, expected) in terms_table.items():
                         if published.get("reward_multiplier") == f"{rate / 10000:.2f}":
                             break
                     else:
                         raise MinerSubmissionError("collection_terms_changed")
-                elif published.get("task_scope") == POOL_SCOPE:
+                elif published.get("task_scope") in STANDING_POOL_SCOPES:
                     raise MinerSubmissionError("collection_standing_consent_required")
                 elif args.mode == "live" and task_scope == TASK_SCOPE and "offer_id" in published:
                     expected, text = PAID_WORKFLOW_TERMS_HASH, PAID_WORKFLOW_TERMS
@@ -280,6 +305,8 @@ def run(args, wallet, *, session=requests):
                     ):
                         deployment = candidate
                         private_vault = True
+                if task_scope == LIVE_RESEARCH_POOL_SCOPE and not private_vault:
+                    raise MinerSubmissionError("collection_attested_research_credentials_required")
                 if private_vault:
                     from lead_order_vault import trust
 
@@ -307,6 +334,22 @@ def run(args, wallet, *, session=requests):
                     raise MinerSubmissionError(
                         "openrouter_funding_credentials_required"
                     )
+                if task_scope == LIVE_RESEARCH_POOL_SCOPE:
+                    deepline_key = (
+                        explicit_deepline
+                        if explicit_deepline is not None
+                        else os.environ.get(
+                            REQUIRED_SUBMISSION_CREDENTIAL_ENV_VARS["deepline_api_key"], ""
+                        )
+                    )
+                    if not deepline_key and explicit_deepline is None and sys.stdin.isatty():
+                        deepline_key = read_masked_credential("Deepline API key: ")
+                    if (
+                        not SUBMISSION_CREDENTIAL_MIN_LENGTH <= len(deepline_key) <= SUBMISSION_CREDENTIAL_MAX_LENGTH
+                        or deepline_key != deepline_key.strip()
+                    ):
+                        raise MinerSubmissionError("deepline_funding_credential_required")
+                    creds["deepline_api_key"] = deepline_key
                 body = {
                     "terms_sha256": expected,
                     "task_scope": task_scope,
@@ -354,7 +397,7 @@ def run(args, wallet, *, session=requests):
                 for entry in enrollments:
                     if not isinstance(entry, dict):
                         raise ValueError("invalid statement enrollment")
-                    if entry.get("revoked_at") is None and entry.get("task_scope") == POOL_SCOPE:
+                    if entry.get("revoked_at") is None and entry.get("task_scope") == task_scope:
                         rid = str(uuid.UUID(str(entry["registration_id"])))
                         if rid != entry["registration_id"]:
                             raise ValueError("invalid statement registration ID")

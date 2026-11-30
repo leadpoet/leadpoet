@@ -62,11 +62,11 @@ def admit_built_split(builders, task, shape, split):
         raise ValueError("scenario uses a frozen evaluation template")
     from lab_arena.collection_workflow import NATIVE_PARTITIONS
 
-    if identity["template_id"] in NATIVE_PARTITIONS or task.get("built_by") == "sandbox.v3":
+    if identity["template_id"] in NATIVE_PARTITIONS or task.get("built_by") in {"sandbox.v3", "gtm_chains.v4"}:
         from lab_arena.collection_programs import producer_partition
         if not hasattr(builders, "training_partition") or split != (
             producer_partition(builders, identity["template_id"], int(task["seed"]))
-            if task.get("built_by") == "sandbox.v3" else builders.training_partition(identity["template_id"])
+            if task.get("built_by") in {"sandbox.v3", "gtm_chains.v4"} else builders.training_partition(identity["template_id"])
         ):
             raise ValueError(
                 f"split differs from the producer-approved {identity['template_id']} partition"

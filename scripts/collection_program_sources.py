@@ -10,7 +10,7 @@ import re
 
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from lab_arena import collection_programs as programs
-from lab_arena.collection_checkpoint import _native_files, prepare_student_source
+from lab_arena.collection_checkpoint import _native_files, prepare_student_source, verify_checkpoint_dossier
 from lab_arena.collection_node_runs import NODES, RESTATEMENTS, node_trajectory, require_restatement_evidence
 from lab_arena.collection_experiment import NAME, _hash
 from lab_arena.collection_workflow import workflow_sources
@@ -21,6 +21,9 @@ from scripts.prepare_collection_experiment import sign, store_private_json
 def sign_nodes(args):
     items = json.loads(read_file(args.runs))
     entry = programs.sandbox(args.family)
+    extra_revisions = programs.normalize_student_revisions(
+        getattr(args, "student_revision", ())
+    )
     if not isinstance(items, list) or not 1 <= len(items) <= 10000:
         raise ValueError("invalid node volume")
     if not NAME.fullmatch(args.producer):
@@ -53,6 +56,9 @@ def sign_nodes(args):
                 raise ValueError("duplicate or invalid producer run id")
             seen.add(rid)
             original = _native_files(folder)
+            tuned = not programs.is_approved_student(item["student_model"], item["model_revision"])
+            if tuned and verify_checkpoint_dossier(folder, original, item["student_model"], item["model_revision"]) != rid:
+                raise ValueError("signed index differs from the original checkpoint run ID")
             digest = _hash(original)
             if digest in runs:
                 raise ValueError("a duplicate native dossier cannot count as a new run")
@@ -60,6 +66,7 @@ def sign_nodes(args):
                 original,
                 harness=h,
                 builders=b,
+                extra_student_revisions=extra_revisions,
                 **{k: v for k, v in item.items() if k != "folder"},
             )
             draw = (row["scenario_id"], row["model_revision"], row["repeat"])
@@ -75,12 +82,17 @@ def sign_nodes(args):
                 and (row["first_failed_check"] or {}).get("kind") == "observed_branch"
             ):
                 source = prepare_student_source(
-                    h, b, folder, model=item["student_model"], model_revision=item["model_revision"]
+                    h,
+                    b,
+                    folder,
+                    model=item["student_model"],
+                    model_revision=item["model_revision"],
+                    extra_student_revisions=extra_revisions,
                 )
                 source_hash = _hash(source)
                 store_private_json(out / "inputs" / (source_hash[7:] + ".json"), source)
                 sources[source_hash] = dict(
-                    role="untuned_student",
+                    role="checkpoint_student" if tuned else "untuned_student",
                     model=item["student_model"],
                     model_revision=item["model_revision"],
                     source_run_id=rid,
@@ -94,6 +106,9 @@ def sign_nodes(args):
             }
     # Legacy indexes implicitly refer to the original producer for their family.
     registry = {"registry_sha256": _hash(entry)} if entry != programs.initial_sandbox(args.family) else {}
+    nondefault_revs = [
+        rev for rev in extra_revisions if rev not in set(programs.APPROVED_STUDENTS.values())
+    ]
     node = sign(
         {
             "schema": NODES,
@@ -108,6 +123,7 @@ def sign_nodes(args):
         {
             "schema": "collection.poet-student-sources.v2",
             **registry,
+            **({"student_revisions": nondefault_revs} if nondefault_revs else {}),
             "producer": args.producer,
             "split_sha256": entry["partition"],
             "sources": sources,
@@ -126,6 +142,9 @@ def sign_nodes(args):
 
 def sign_restatements(args):
     items = json.loads(read_file(args.runs))
+    extra_revisions = programs.normalize_student_revisions(
+        getattr(args, "student_revision", ())
+    )
     seen = set()
     records = {}
     if (
@@ -144,8 +163,10 @@ def sign_restatements(args):
             row["schema"] != "poet.student-restatement.v1"
             or not NAME.fullmatch(rid)
             or rid in seen
-            or not programs.is_approved_student(
-                row.get("student_model"), row.get("model_revision")
+            or not programs.is_approved_student_checkpoint(
+                row.get("student_model"),
+                row.get("model_revision"),
+                extra_revisions=extra_revisions,
             )
         ):
             raise ValueError("unexpected or duplicate restatement")
@@ -221,6 +242,12 @@ def cli(argv):
         for k in ("runs", "private-key", "output"):
             parser.add_argument("--" + k, type=Path, required=True)
         parser.add_argument("--producer", required=True)
+        parser.add_argument(
+            "--student-revision",
+            action="append",
+            default=[],
+            help="Additional approved 40-hex bf16 student checkpoint SHA for multi-round post-training (repeatable)",
+        )
     s.add_argument("--family", required=True)
     for k in ("champion-repo", "poet-repo"):
         s.add_argument("--" + k, type=Path, required=True)

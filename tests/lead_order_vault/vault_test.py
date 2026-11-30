@@ -178,7 +178,7 @@ def _issued(key, domain, app_root=APP_ROOT, kms_root=KMS_ROOT, app_id=APP_ID):
 
 
 DEPLOYMENT = {"url": "https://vault.example", "app_id": APP_ID.hex(), "kms_root_public_key": _compressed(KMS_ROOT).hex(),
-              "kms_contract": "0x" + "11" * 20, "chain": "base"}
+              "kms_contract": chain.BASE_KMS, "chain": "base"}
 
 
 def _identity(**changes):
@@ -225,25 +225,39 @@ def test_trust_refuses_until_deployed(tmp_path):
 COMPOSE_HASH = "cc" * 32
 
 
-def _base(monkeypatch, *, root=None, registered=True, approved=True, chain_id=8453, epoch=None):
+def _boot_deployment(url, spki):
+    return dict(DEPLOYMENT, url=url, compose_hash=COMPOSE_HASH, os_image_hash=trust.PRODUCTION_OS,
+                kms_ca_public_key="04" * 65, verified_tls_spki_sha256=spki)
+
+
+def _base(monkeypatch, *, root=None, registered=True, approved=True, chain_id=8453, epoch=None,
+          kms=None, compose_hash=None, implementation=chain._LEGACY_BASE_KMS_IMPLEMENTATION):
     """A fake Base RPC that answers what the KMS and app contracts would."""
 
     root = root if root is not None else bytes.fromhex(DEPLOYMENT["kms_root_public_key"])
     word = lambda flag: "0x" + (int(flag)).to_bytes(32, "big").hex()
-    padded = root + b"\0" * (-len(root) % 32)
-    kms_info = ((128).to_bytes(32, "big") + b"\0" * 96 + len(root).to_bytes(32, "big") + padded).hex()
+    kms = kms or DEPLOYMENT["kms_contract"]
+    # kmsInfo() returns four ABI-encoded dynamic byte strings.
+    values = [root, bytes.fromhex("04" * 65), b"", b""]
+    offsets, body = b"", b""
+    for v in values:
+        offsets += (128 + len(body)).to_bytes(32, "big")
+        body += len(v).to_bytes(32, "big") + v + b"\0" * (-len(v) % 32)
+    kms_info = (offsets + body).hex()
     selector = lambda signature: "0x" + chain.keccak256(signature.encode())[:4].hex()
-    answers = {(DEPLOYMENT["kms_contract"], selector("kmsInfo()")): "0x" + kms_info,
-               (DEPLOYMENT["kms_contract"], selector("registeredApps(address)") + "00" * 12 + APP_ID.hex()): word(registered),
-               ("0x" + APP_ID.hex(), selector("allowedComposeHashes(bytes32)") + COMPOSE_HASH): word(approved),
+    answers = {(kms, selector("kmsInfo()")): "0x" + kms_info,
+               (kms, selector("registeredApps(address)") + "00" * 12 + APP_ID.hex()): word(registered),
+               ("0x" + APP_ID.hex(), selector("allowedComposeHashes(bytes32)") + (compose_hash or COMPOSE_HASH)): word(approved),
                ("0x" + APP_ID.hex(), selector("owner()")): "0x" + "00" * 12 + "99" * 20}
     if epoch is not None:  # a KMS from before app epochs has no currentAppEpoch
-        answers[(DEPLOYMENT["kms_contract"], selector("currentAppEpoch(address)") + "00" * 12 + APP_ID.hex())] = \
+        answers[(kms, selector("currentAppEpoch(address)") + "00" * 12 + APP_ID.hex())] = \
             "0x" + epoch.to_bytes(32, "big").hex()
 
     def rpc(url, method, params):
         if method == "eth_chainId":
             return hex(chain_id)
+        if method == "eth_getStorageAt" and params == [kms, chain._IMPLEMENTATION_SLOT, "latest"]:
+            return implementation
         answer = answers.get((params[0]["to"], params[0]["data"]))
         if answer is None:
             raise chain.ChainError("rpc_error")  # what _rpc raises when a call reverts
@@ -263,7 +277,8 @@ def test_trust_reads_base_itself(monkeypatch, epoch):
     ({"registered": False}, "app_not_registered"),
     ({"approved": False}, "compose_hash_not_approved"),  # a build the owner never approved on Base
     ({"chain_id": 1}, "wrong_chain"),
-    ({"epoch": 1}, "app_epoch_unsupported"),  # approvals no longer live in the epoch-0 list
+    ({"epoch": 1}, "app_epoch_unsupported"),
+    ({"implementation": "0x" + "99" * 32}, "app_epoch_unverified"),
 ])
 def test_trust_refuses_what_base_does_not_confirm(monkeypatch, changes, reason):
     _base(monkeypatch, **changes)
@@ -470,7 +485,7 @@ def test_standing_preflight_binds_miner_consent_and_allows_only_free_ownership_r
     _base(monkeypatch)
     for vault, context in ((first, tls), _tls_vault(upstream)):
         with _serving(make_handler(vault), context) as (_, url):
-            client = VaultClient(dict(DEPLOYMENT, url=url), TOKEN)
+            client = VaultClient(_boot_deployment(url, context[1]), TOKEN)
             start = len(upstream.requests)
             for other in (consent(miner, 300001), consent(Keypair.create_from_uri("//OtherStanding"), 300000)):
                 with pytest.raises(VaultUnavailable):
@@ -1004,7 +1019,7 @@ def served_vault(monkeypatch):
     provider = FakeProvider({"/api/v2/integrations/boom/execute": UpstreamError("reset", observed_status=None)})
     vault, tls = _tls_vault(provider)
     with _serving(make_handler(vault), tls) as (_, url):
-        yield dict(DEPLOYMENT, url=url), provider
+        yield _boot_deployment(url, tls[1]), provider
 
 
 def _send(transport, url="https://openrouter.ai/api/v1/chat/completions", sealed=None):
@@ -1086,12 +1101,19 @@ def test_vault_client_follows_a_restarted_vault_to_its_new_tls_key(monkeypatch):
     first, tls = _tls_vault()
     with _serving(make_handler(first), tls) as (server, url):
         port = server.server_address[1]
-        transport = VaultTransport(VaultClient(dict(DEPLOYMENT, url=url), TOKEN))
+        transport = VaultTransport(VaultClient(_boot_deployment(url, tls[1]), TOKEN))
         assert _check_receipt(_send(transport).vault_receipt)["key_sequence"] == 1
     # Same address, new boot: a new TLS key and a new boot id.
     restarted, tls = _tls_vault()
     with _serving(make_handler(restarted), tls, port=port):
+        verified = []
+        def verify_restarted_boot(deployment, identity, pem):
+            assert deployment["compose_hash"] == identity["compose_hash"] == COMPOSE_HASH
+            assert env.spki_sha256(ssl.PEM_cert_to_DER_cert(pem)) == tls[1]
+            verified.append(identity["boot_id"])
+        monkeypatch.setattr(trust, "verify_boot", verify_restarted_boot)
         assert _check_receipt(_send(transport).vault_receipt)["boot_id"] == restarted.boot_id
+        assert verified == [restarted.boot_id]
 
 
 # -- the miner's receipts check ---------------------------------------------------
@@ -1196,7 +1218,7 @@ def _tls_server(identity_source, tls=None):
 
     tls = tls or tls_server_context()
     with _serving(Handler, tls) as (_, url):
-        yield dict(DEPLOYMENT, url=url), tls[1]
+        yield _boot_deployment(url, tls[1]), tls[1]
 
 def test_the_cli_trusts_only_a_tls_session_the_vault_ends_itself():
     vault, tls = _tls_vault()

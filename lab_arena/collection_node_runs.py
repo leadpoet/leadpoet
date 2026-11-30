@@ -27,6 +27,7 @@ from lab_arena.collection_programs import (
     _hash,
     identity,
     is_approved_student,
+    is_approved_student_checkpoint,
     sandbox,
     sandbox_for_builder,
     initial_sandbox,
@@ -115,13 +116,16 @@ def node_trajectory(
     student_model,
     model_revision,
     repeat,
+    extra_student_revisions=(),
 ):
     """Return a checked run, including an unfinished/rejected one. A node's grade is never authoritative."""
     from lab_arena.collection_checkpoint import _student_history, student_system_prompt
 
     if type(repeat) is not int or not 0 <= repeat < 8:
         raise ValueError("unexpected student repeat")
-    if not is_approved_student(student_model, model_revision):
+    if not is_approved_student_checkpoint(
+        student_model, model_revision, extra_revisions=extra_student_revisions
+    ):
         raise ValueError("unexpected student weights")
     if (
         set(original) != set(FILES)
@@ -282,7 +286,9 @@ def node_registry(bundle, public_key):
     return _node_registry(body)
 
 
-def verified_node_runs(bundle, *, harness, builders, public_key):
+def verified_node_runs(
+    bundle, *, harness, builders, public_key, extra_student_revisions=()
+):
     bundle = Path(bundle)
     body = authenticated(
         json.loads(read_file(bundle / "nodes.json")), public_key, NODES
@@ -317,6 +323,7 @@ def verified_node_runs(bundle, *, harness, builders, public_key):
             student_model=info["student_model"],
             model_revision=info["model_revision"],
             repeat=info["repeat"],
+            extra_student_revisions=extra_student_revisions,
         )
         if row["scenario_id"] != info["scenario_id"]:
             raise ValueError("node scenario differs from signed identity")
@@ -329,8 +336,15 @@ def verified_node_runs(bundle, *, harness, builders, public_key):
             src = _read_record(bundle / "inputs", row["source_sha256"])
             from lab_arena.collection_checkpoint import validate_student_source
 
-            validate_student_source(harness, builders, src)
-            if _hash(src["original"]) != digest:
+            validate_student_source(
+                harness,
+                builders,
+                src,
+                extra_student_revisions=extra_student_revisions,
+            )
+            if (_hash(src["original"]) != digest
+                    or src.get("student_model_revision") != row["model_revision"]
+                    or src.get("student_model", "").lower() != row["model"]):
                 raise ValueError("student branch belongs to another native run")
         yield row
 
@@ -373,7 +387,15 @@ def require_restatement_evidence(row):
     }))
 
 
-def verified_restatements(bundle, *, builders=None, public_key, teacher_by_id, builders_for_teacher=None):
+def verified_restatements(
+    bundle,
+    *,
+    builders=None,
+    public_key,
+    teacher_by_id,
+    builders_for_teacher=None,
+    extra_student_revisions=(),
+):
     bundle = Path(bundle)
     body = authenticated(
         json.loads(read_file(bundle / "restatements.json")), public_key, RESTATEMENTS
@@ -384,7 +406,11 @@ def verified_restatements(bundle, *, builders=None, public_key, teacher_by_id, b
         record = _read_record(bundle / "restatements", digest)
         if (
             record["producer_run_id"] != run_id
-            or not is_approved_student(record.get("student_model"), record.get("model_revision"))
+            or not is_approved_student_checkpoint(
+                record.get("student_model"),
+                record.get("model_revision"),
+                extra_revisions=extra_student_revisions,
+            )
             or run_id in seen
         ):
             raise ValueError("restatement student identity or run ID differs")

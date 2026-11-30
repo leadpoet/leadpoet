@@ -400,20 +400,31 @@ def verify_provenance(spec, receipt, sources, *, objects=None):
         raise ValueError("trusted Poet producer key is required")
     key = load_pem_public_key(read_file(Path(path), maximum=8192, private=False))
     body = {k: v for k, v in receipt.items() if k != "signature"}
-    from lab_arena.collection_programs import revision_scoped_program
+    from lab_arena.collection_programs import (
+        is_approved_student,
+        is_approved_student_checkpoint,
+        normalize_student_revisions,
+        revision_scoped_program,
+    )
 
     program = spec.raw.get("program")
     registry_fields = {"registry_sha256"} if revision_scoped_program(program) else set()
     if registry_fields and body.get("registry_sha256") != program["registry_sha256"]:
         raise ValueError("Poet source registry differs from the correction")
-    if not isinstance(key, Ed25519PublicKey) or set(body) - registry_fields != {
+    bulk = body.get("schema") == "collection.poet-student-sources.v2"
+    optional_fields = {"student_revisions"} if bulk and "student_revisions" in body else set()
+    if not isinstance(key, Ed25519PublicKey) or set(body) - registry_fields - optional_fields != {
         "schema",
         "producer",
         "split_sha256",
         "sources",
     }:
         raise ValueError("invalid Poet source attestation")
-    bulk = body["schema"] == "collection.poet-student-sources.v2"
+    signed_revisions = ()
+    if "student_revisions" in body:
+        if not isinstance(body["student_revisions"], list) or not 1 <= len(body["student_revisions"]) <= 16:
+            raise ValueError("invalid Poet source attestation")
+        signed_revisions = normalize_student_revisions(body["student_revisions"])
     requested = {c["source_sha256"] for c in spec.raw["cases"] if "source_sha256" in c}
     if (
         (body["schema"] != "collection.poet-student-sources.v1" and not bulk)
@@ -435,14 +446,19 @@ def verify_provenance(spec, receipt, sources, *, objects=None):
         raise ValueError("invalid Poet source signature") from exc
     for digest, source in sources.items():
         info = body["sources"][digest]
+        role = "untuned_student"
         if bulk:
-            from lab_arena.collection_programs import is_approved_student
-            if not is_approved_student(info.get("model"), info.get("model_revision")):
-                raise ValueError("source is not the pinned untuned student")
+            if (source.get("student_model_revision") != info.get("model_revision")
+                    or not is_approved_student_checkpoint(
+                        info.get("model"), info.get("model_revision"), extra_revisions=signed_revisions
+                    )):
+                raise ValueError("source differs from the signed student checkpoint")
+            if not is_approved_student(info["model"], info["model_revision"]):
+                role = "checkpoint_student"
         if (
             set(info)
             != {"role", "model", "model_revision", "source_run_id", "rights", "split"}
-            or info["role"] != "untuned_student"
+            or info["role"] != role
             or info["model"] != source["student_model"]
             or not NAME.fullmatch(info["source_run_id"])
             or not isinstance(info["model_revision"], str)
@@ -495,6 +511,16 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
             verify_selection(read(doc["selection_sha256"]),spec.raw)
         if _hash(split)!=entry["partition"]:
             raise ValueError("operator input differs from registered task partition")
+    provenance = (
+        read(spec.raw["provenance_sha256"])
+        if "provenance_sha256" in spec.raw
+        else None
+    )
+    provenance_revisions = (
+        provenance.get("student_revisions") or ()
+        if isinstance(provenance, dict)
+        else ()
+    )
     resolved = {}
     for case in spec.raw["cases"]:
         if "source_sha256" not in case:
@@ -529,11 +555,13 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
             if any(a["role"] != "continuation" for a in spec.raw["arms"]):
                 raise ValueError("use a fresh native case for a fresh expert arm")
         else:
-            validate_student_source(*sources, source)
-            if "provenance_sha256" not in spec.raw:
+            if provenance is None:
                 raise ValueError(
                     "external student source requires its original provenance"
                 )
+            validate_student_source(
+                *sources, source, extra_student_revisions=provenance_revisions
+            )
         if "program" in spec.raw:
             from lab_arena.collection_programs import source_case
             if case != source_case(source):
@@ -563,9 +591,7 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
             split,
         )
         resolved[case["source_sha256"]] = (source, stamp)
-    provenance = None
-    if "provenance_sha256" in spec.raw:
-        provenance = read(spec.raw["provenance_sha256"])
+    if provenance is not None:
         verify_provenance(
             spec,
             provenance,

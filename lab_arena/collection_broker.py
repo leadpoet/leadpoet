@@ -12,6 +12,7 @@ from decimal import Decimal
 from lab_arena import broker, contracts, operations, provider_costs, store
 from lab_arena.collection_judge import QUALIFICATION_JUDGES, JudgeUnavailable, model_family
 from lab_arena.collection_intake import (
+    DIRECT_LICENSE_HOSTED_STUDENTS,
     GENERATOR_ROUTES,
     HOSTED_STUDENT_ROUTES,
     STANDING_ROUTES,
@@ -136,6 +137,12 @@ def model_only_rejection(request, response, *, batch=None, mode=None):
     if route is None:
         return None
     policy = request.get("provider")
+    direct_student = (
+        is_pool
+        and model in DIRECT_LICENSE_HOSTED_STUDENTS
+        and isinstance(policy, dict)
+        and policy.get("only") == [route.tag]
+    )
     if (
         not isinstance(policy, dict)
         or set(policy)
@@ -156,7 +163,11 @@ def model_only_rejection(request, response, *, batch=None, mode=None):
         )
         or policy.get("allow_fallbacks") is not False
         or policy.get("zdr") is not True
-        or policy.get("enforce_distillable_text") is not True
+        or (
+            policy.get("enforce_distillable_text") is not True
+            if not direct_student
+            else policy.get("enforce_distillable_text", True) is not True
+        )
         or policy.get("data_collection") != "deny"
     ):
         return None
@@ -712,7 +723,16 @@ class CollectionBroker:
             },
         }
         # Both generated actions and private judgments select training examples.
-        policy["enforce_distillable_text"] = True
+        # Directly licensed Apache-2.0 hosted students omit OpenRouter's optional
+        # catalog filter so routing succeeds when OpenRouter's catalog tag lags.
+        if not (
+            judge is None
+            and self.job.get("mode") == "live"
+            and re.fullmatch(r"pool-[0-9a-f]{64}", str(self.job.get("batch_id")))
+            and model in DIRECT_LICENSE_HOSTED_STUDENTS
+            and route == HOSTED_STUDENT_ROUTES[model].tag
+        ):
+            policy["enforce_distillable_text"] = True
         if candidate:
             policy["require_parameters"] = True
         body = dict(parameters, provider=policy)

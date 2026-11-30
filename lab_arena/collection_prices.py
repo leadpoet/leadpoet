@@ -8,7 +8,10 @@ from urllib.error import HTTPError, URLError
 
 from lab_arena import broker
 from lab_arena.collection_broker import batch_versions
-from lab_arena.collection_intake import HOSTED_STUDENT_ROUTES
+from lab_arena.collection_intake import (
+    DIRECT_LICENSE_HOSTED_STUDENTS,
+    HOSTED_STUDENT_ROUTES,
+)
 
 
 class CatalogError(ValueError):
@@ -100,12 +103,27 @@ def endpoint_prices(routes, *, open_url=None, models=None):
         ):
             raise CatalogError("configured_endpoint_unavailable", "hosted student precision or tool support changed")
         if model in HOSTED_STUDENT_ROUTES:
-            permitted = _catalog("https://openrouter.ai/api/v1/models?distillable=true", open_url)
-            if not isinstance(permitted, list) or not any(
-                isinstance(row, dict) and row.get("id") == model and row.get("canonical_slug") == revisions[model]
-                for row in permitted
-            ):
-                raise CatalogError("training_permission_unavailable", "hosted student revision unavailable for distillation")
+            if model in DIRECT_LICENSE_HOSTED_STUDENTS:
+                models_catalog = _catalog(
+                    "https://openrouter.ai/api/v1/models", open_url
+                )
+                if not isinstance(models_catalog, list) or not any(
+                    isinstance(row, dict)
+                    and row.get("id") == model
+                    and row.get("canonical_slug") == revisions[model]
+                    for row in models_catalog
+                ):
+                    raise CatalogError(
+                        "configured_endpoint_unavailable",
+                        "hosted student canonical revision changed",
+                    )
+            else:
+                permitted = _catalog("https://openrouter.ai/api/v1/models?distillable=true", open_url)
+                if not isinstance(permitted, list) or not any(
+                    isinstance(row, dict) and row.get("id") == model and row.get("canonical_slug") == revisions[model]
+                    for row in permitted
+                ):
+                    raise CatalogError("training_permission_unavailable", "hosted student revision unavailable for distillation")
         provider = endpoint.get("provider_name")
         if not isinstance(provider, str) or not provider.strip():
             raise CatalogError(

@@ -133,3 +133,80 @@ def test_mixed_training_delivery_selects_exact_model_without_touching_qwen(tmp_p
         assert header["inputs"]["nodes"]==["node-digest"]
     assert old.read_bytes()==b"existing qwen"
     assert not delivery.refresh(root,out,student_model=delivery.training.INKLING_STUDENT)
+
+
+def test_inkling_delivery_publishes_on_released_hosted_c3_without_node_bundles(tmp_path, monkeypatch):
+    root = tmp_path
+    exports = root / "watch" / "exports"
+    (exports / "snapshots").mkdir(parents=True)
+    offers = root / "pilot" / "paid" / "offers"
+    offers.mkdir(parents=True)
+    sources = root / "sources"
+    sources.mkdir()
+    for name in ("sales-agent-a.git", "poet-workflows-b.git"):
+        (sources / name).mkdir()
+
+    batch = "pool-" + "c" * 64
+    offer_file = offers / (batch + ".json")
+    offer_file.write_text(
+        json.dumps(
+            {
+                "program": {"collection": "C3", "sandbox": "P9", "variant": "review"},
+                "arms": [{"model": delivery.training.INKLING_STUDENT, "budget_microusd": 15_000}],
+            }
+        )
+    )
+    offer_file.chmod(0o600)
+    snap_doc = {
+        "schema": "collection.private-export-index.v1",
+        "offers": {batch: {"P9-s30000001": {"released": ["run-1"]}}},
+    }
+    snap_bytes = json.dumps(snap_doc, sort_keys=True).encode()
+    snap_sha = sha256(snap_bytes).hexdigest()
+    snap_file = exports / "snapshots" / (snap_sha + ".json")
+    snap_file.write_bytes(snap_bytes)
+    snap_file.chmod(0o600)
+    current = exports / "current.json"
+    current.write_text(json.dumps({"snapshot": snap_sha}))
+    current.chmod(0o600)
+
+    def freeze(args):
+        assert args[args.index("--student-model") + 1] == delivery.training.INKLING_STUDENT
+        assert "--node-bundle" not in args
+        path = Path(args[args.index("--output") + 1])
+        path.mkdir()
+        (path / "manifest.json").write_text(
+            json.dumps({"snapshot": snap_sha, "source_sha256": "hosted-only", "controls": {}, "arm_counts": {}})
+        )
+        (path / "manifest.json").chmod(0o600)
+        for part in ("sources.zip", "case-map.jsonl"):
+            (path / part).write_bytes(b"verified")
+
+    monkeypatch.setattr(delivery.training, "main", freeze)
+    monkeypatch.setattr(delivery.training, "materialize", lambda b, a, p, control: p.write_text(a))
+    out = root / "inkling-training.tar.gz"
+    assert delivery.refresh(root, out, student_model=delivery.training.INKLING_STUDENT)
+    with open_tar(out) as z:
+        header = json.load(z.extractfile("delivery.json"))
+        assert header["inputs"]["model"] == delivery.training.INKLING_STUDENT
+        assert header["inputs"]["nodes"] == []
+
+
+def test_hosted_delivery_requires_a_valid_published_snapshot(tmp_path):
+    offers = tmp_path / "offers"
+    offers.mkdir()
+    snapshot = "a" * 64
+    with pytest.raises(FileNotFoundError):
+        delivery.hosted_student_released(offers, tmp_path, snapshot, delivery.training.INKLING_STUDENT)
+
+    index = {"schema": "collection.private-export-index.v1",
+             "offers": {"../unexpected": {"case": {"released": ["run"]}}}}
+    data = json.dumps(index).encode()
+    snapshot = sha256(data).hexdigest()
+    snapshots = tmp_path / "snapshots"
+    snapshots.mkdir()
+    file = snapshots / (snapshot + ".json")
+    file.write_bytes(data)
+    file.chmod(0o600)
+    with pytest.raises(ValueError, match="batch identity"):
+        delivery.hosted_student_released(offers, tmp_path, snapshot, delivery.training.INKLING_STUDENT)

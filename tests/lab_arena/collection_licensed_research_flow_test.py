@@ -61,7 +61,7 @@ from tests.lead_order_vault.vault_test import (
     _serving,
     _tls_vault,
     TOKEN,
-    DEPLOYMENT,
+    _boot_deployment,
     OPENROUTER_KEY,
     MANAGEMENT_KEY,
 )
@@ -309,7 +309,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
 
     vault, tls = _tls_vault(upstream)
     with _serving(make_handler(vault), tls) as (_, url):
-        monkeypatch.setattr(collection_vault, "client", lambda: VaultClient(dict(DEPLOYMENT, url=url), TOKEN))
+        monkeypatch.setattr(collection_vault, "client", lambda: VaultClient(_boot_deployment(url, tls[1]), TOKEN))
         creds = envelope.seal_standing_keys(signed, vault.identity(), keys, paid=True)
         assert (
             intake.CollectionIntake(database, None, "live").register(signed, miner.ss58_address, creds)[

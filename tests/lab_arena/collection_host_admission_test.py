@@ -23,7 +23,8 @@ def intake(tmp_path, rpc, *, epoch=lambda: 201, before=None):
 
 
 def lease(obj, name='one', expected=MODEL):
-    return obj._lease('original-token', expected, batch='pool-'+'a'*64, models=[MODEL], job=name)
+    from lab_arena.collection_pool import POOL_TERMS_HASH
+    return obj._lease('original-token', expected, terms_hash=POOL_TERMS_HASH, batch='pool-'+'a'*64, models=[MODEL], job=name)
 
 
 def test_claims_use_one_connection_while_model_work_remains_parallel(tmp_path):

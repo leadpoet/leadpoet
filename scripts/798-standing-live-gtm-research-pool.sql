@@ -121,6 +121,19 @@ BEGIN
 
  SELECT pg_get_functiondef(reg) INTO STRICT reg_body;
  IF strpos(reg_body, 'replaces_registration_id') > 0 THEN
+   -- Take the allocator lock before the per-hotkey lock or old registration
+   -- row. Migration 800 uses the same order for sales replacements.
+   PERFORM pg_temp.research_pool_patch(
+     reg,
+     $old$replacement_id uuid;
+BEGIN$old$,
+     $new$replacement_id uuid;
+BEGIN
+ IF p_mode='live' AND p_consent#>>'{body,task_scope}'='live_gtm_research'
+    AND p_consent->'body' ? 'replaces_registration_id' THEN
+  PERFORM pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
+ END IF;$new$
+   );
    PERFORM pg_temp.research_pool_patch(
      reg,
      $old$IF p_mode IS DISTINCT FROM 'live' OR p_consent#>>'{body,task_scope}' IS DISTINCT FROM 'sales_sandbox'$old$,
@@ -229,11 +242,28 @@ BEGIN
 
  PERFORM pg_temp.research_pool_patch(
    avail,
-   $old$JOIN public.collection_keys old ON old.fingerprint=k.fingerprint AND old.provider=k.provider AND old.key_id<>p_key$old$,
-   $new$JOIN public.collection_keys current_key ON current_key.key_id=p_key OR (
-         current_key.registration_id=k.registration_id AND current_key.provider='deepline')
-   JOIN public.collection_keys old ON old.fingerprint=current_key.fingerprint AND old.provider=current_key.provider
-        AND old.key_id<>current_key.key_id$new$
+   -- Existing OpenRouter holds are independent. Match unresolved tool reservations
+   -- by the Deepline key's fingerprint even if the replacement changes model keys.
+   $old$k.daily_cap_microusd-historic.held-$old$,
+   $new$k.daily_cap_microusd-historic.held-coalesce((
+     WITH prior_tools AS MATERIALIZED (
+       SELECT prior.key_id FROM public.collection_keys tool
+       JOIN public.collection_keys prior ON prior.provider='deepline' AND prior.fingerprint=tool.fingerprint
+            AND prior.key_id<>tool.key_id
+       WHERE tool.registration_id=k.registration_id AND tool.provider='deepline'
+     ), unknown_bills AS (
+       SELECT c.reserved_microusd FROM prior_tools prior
+       JOIN public.collection_calls c ON c.key_id=prior.key_id
+       JOIN public.collection_unsettled_standing_calls u USING(job_id,request_id)
+       UNION ALL
+       SELECT c.reserved_microusd FROM prior_tools prior
+       JOIN public.collection_calls c ON c.key_id=prior.key_id
+       JOIN public.collection_jobs j USING(job_id)
+       LEFT JOIN public.collection_call_receipts r USING(job_id,request_id)
+       WHERE (j.mode<>'live' OR j.batch_id NOT LIKE 'pool-%') AND r.cost_microusd IS NULL
+     )
+     SELECT sum(reserved_microusd) FROM unknown_bills
+   ),0)-$new$
  );
  PERFORM pg_temp.research_pool_patch(
    reserve_fn,

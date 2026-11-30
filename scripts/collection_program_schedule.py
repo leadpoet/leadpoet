@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import defaultdict, deque
 from functools import partial
+from itertools import groupby, islice
 import json
 from pathlib import Path
 import re
@@ -161,6 +162,12 @@ def slot_keys(raw):
                 )
 
 
+def _correction_key(raw, case):
+    program = raw["program"]
+    return (program["registry_sha256"], program["source_kind"],
+            case["scenario_id"], case["decision_sha256"])
+
+
 def source_coverage(raws):
     coverage = defaultdict(set)
     for raw in raws:
@@ -246,6 +253,8 @@ def publish(packs, prompt, directory, inputs):
     staged = {}
     with lock_pool_directory(directory):
         occupied = {}
+        correction_owners = {}
+        verified_owners = set()
         existing = []
         originals = {}
         for path in sorted(directory.glob("pool-*.json")):
@@ -253,6 +262,10 @@ def publish(packs, prompt, directory, inputs):
             existing.append(old)
             if "route_parent" not in old:
                 originals[path.stem] = old
+            program = old.get("program") or {}
+            if program.get("collection") == "C4" and not programs.is_retired_program(program):
+                for case in old["cases"]:
+                    correction_owners.setdefault(_correction_key(old, case), (path.stem, old))
             for slot in slot_keys(old):
                 occupied.setdefault(slot, old.get("route_parent", path.stem))
         for raw in packs:
@@ -260,6 +273,29 @@ def publish(packs, prompt, directory, inputs):
             if programs.is_retired_program(raw["program"]):
                 raise ValueError("retired sandbox versions cannot be purchased")
             bid = spec.batch_id
+            if raw["program"]["collection"] == "C4":
+                # The discovery pass runs outside this lock. A concurrent publisher
+                # may already have bought this exact decision using different teachers.
+                available = []
+                for case in raw["cases"]:
+                    owner = correction_owners.get(_correction_key(raw, case))
+                    if owner is None or owner[0] == bid:
+                        available.append(case)
+                    elif owner[0] not in verified_owners:
+                        if load_experiment(owner[1], prompt).batch_id != owner[0]:
+                            raise ValueError("prior correction differs from its frozen manifest")
+                        verified_owners.add(owner[0])
+                if not available:
+                    continue
+                if len(available) != len(raw["cases"]):
+                    repeats = sum(a["repeats"] for a in raw["arms"])
+                    case_cap = sum(a["repeats"] * a["budget_microusd"] for a in raw["arms"])
+                    raw = dict(raw, cases=available, max_slots=len(available) * repeats,
+                               budget_microusd=len(available) * case_cap)
+                    spec = load_experiment(raw, prompt)
+                    bid = spec.batch_id
+                for case in available:
+                    correction_owners[_correction_key(raw, case)] = (bid, raw)
             purchase = raw.get("route_parent", bid)
             if purchase != bid:
                 original = originals.get(purchase)
@@ -697,6 +733,69 @@ def cli(argv):
     return 0
 
 
+def _unreviewed_cases(parents, roster, inputs, prompt):
+    for batch, raw in parents:
+        collection = raw["program"]["collection"]
+        spec = load_experiment(raw, prompt)
+        if spec.batch_id != batch:
+            raise ValueError("baseline source identity changed")
+        for sid, g in sorted(roster.get(batch, {}).items()):
+            if not g.get("file"):
+                continue
+            family, var, ordn = programs.identity(sid)
+            # The older marker did not cover C4 outside its calibration subset.
+            # Keep its receipt and review these cases once under the expanded scope.
+            old_ordinals = calibration_ordinals(family)
+            if collection != "C3" or var != "base":
+                old_ordinals = old_ordinals[::2]
+            suffix = ".json" if ordn in old_ordinals else ".all-ordinals.json"
+            mark = (
+                inputs
+                / "program-followups"
+                / batch
+                / (g["dataset_sha256"].removeprefix("sha256:") + suffix)
+            )
+            if mark.exists():
+                continue
+            yield batch, sid, g, mark, family, var, ordn
+
+
+def _followup_cases(manifests, roster, inputs, prompt, allowed_collections, include_c2, include_c3):
+    queues = defaultdict(lambda: defaultdict(list))
+    for batch, raw in sorted(manifests.items(), key=_followup_manifest_sort_key):
+        collection = raw["program"]["collection"]
+        if allowed_collections is not None and collection not in allowed_collections:
+            continue
+        if collection == "C1":
+            if raw.get("followups") != ["C4", "C5"]:
+                continue
+        elif collection == "C2":
+            if not include_c2 and raw.get("followups") != ["C4"]:
+                continue
+        elif collection == "C3":
+            if not include_c3 and raw.get("followups") != ["C4"]:
+                continue
+        else:
+            continue
+        program = raw["program"]
+        matched = collection == "C2" and program["sandbox"] in ("P8", "P9")
+        tier = (FOLLOWUP_COLLECTION_ORDER[collection], 0 if matched else 1)
+        cell = (program["sandbox"], program["variant"]) if matched else None
+        queues[tier][cell].append((batch, raw))
+
+    for tier in sorted(queues):
+        # The four-case watcher can examine both presentations from both priority
+        # sandboxes in one tick, even if a single manifest has 25 fresh archives.
+        streams = deque(_unreviewed_cases(parents, roster, inputs, prompt)
+                        for parents in queues[tier].values())
+        while streams:
+            stream = streams.popleft()
+            item = next(stream, None)
+            if item is not None:
+                yield item
+                streams.append(stream)
+
+
 def stage_followups(
     *, directory, inputs, exports, prompt, database, objects, max_cases=1,
     reference_route=REFERENCE_ROUTE, long_turn_models=(),
@@ -739,24 +838,11 @@ def stage_followups(
         if p["collection"] == "C5":
             prior_maps[p["sandbox"]].update(c["scenario_id"] for c in value["cases"])
     result = []
-    for batch, raw in sorted(manifests.items(), key=_followup_manifest_sort_key):
+    candidates = _followup_cases(manifests, roster, inputs, prompt, allowed_collections, include_c2, include_c3)
+    # Adjacent cases of the same pack share its teacher policy.
+    for batch, cases in groupby(islice(candidates, max_cases), key=lambda item: item[0]):
+        raw = manifests[batch]
         collection = raw["program"]["collection"]
-        if allowed_collections is not None and collection not in allowed_collections:
-            continue
-        if collection == "C1":
-            if raw.get("followups") != ["C4", "C5"]:
-                continue
-        elif collection == "C2":
-            if not include_c2 and raw.get("followups") != ["C4"]:
-                continue
-        elif collection == "C3":
-            if not include_c3 and raw.get("followups") != ["C4"]:
-                continue
-        else:
-            continue
-        spec = load_experiment(raw, prompt)
-        if spec.batch_id != batch:
-            raise ValueError("baseline source identity changed")
         baseline_caps = {a["model"]: a["budget_microusd"] for a in raw["arms"]}
         if c4_teacher_cap_microusd is not None:
             c4_caps = dict.fromkeys(GENERATOR_ROUTES, c4_teacher_cap_microusd)
@@ -768,26 +854,7 @@ def stage_followups(
             if collection == "C3":
                 inherited_cap = max(inherited_cap, 35_000)
             c4_caps = {m: baseline_caps.get(m, inherited_cap) for m in GENERATOR_ROUTES}
-        for sid, g in sorted(roster.get(batch, {}).items()):
-            if not g.get("file"):
-                continue
-            family, var, ordn = programs.identity(sid)
-            # The older marker did not cover C4 outside its calibration subset.
-            # Keep its receipt and review these cases once under the expanded scope.
-            old_ordinals = calibration_ordinals(family)
-            if collection != "C3" or var != "base":
-                old_ordinals = old_ordinals[::2]
-            suffix = ".json" if ordn in old_ordinals else ".all-ordinals.json"
-            mark = (
-                inputs
-                / "program-followups"
-                / batch
-                / (g["dataset_sha256"].removeprefix("sha256:") + suffix)
-            )
-            if mark.exists():
-                continue
-            if len(result) >= max_cases:
-                return result
+        for _, sid, g, mark, family, var, ordn in cases:
             expected_variants = (
                 {"base"}
                 if collection == "C1"

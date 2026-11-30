@@ -114,6 +114,8 @@ def test_hosted_inkling_endpoint_matches_training_format_and_supports_tools(quan
                pricing={"prompt": "0.00000006", "completion": "0.00000024"})
 
     def catalog(req, timeout):
+        if "/models?" in req.full_url:
+            return io.BytesIO(json.dumps({"data": [{"id": model, "canonical_slug": pin.revision}]}).encode())
         data = [row] if req.full_url.endswith("/zdr") else {"id": model, "endpoints": [row]}
         return io.BytesIO(json.dumps({"data": data}).encode())
 
@@ -122,3 +124,26 @@ def test_hosted_inkling_endpoint_matches_training_format_and_supports_tools(quan
     else:
         with pytest.raises(CatalogError, match="hosted student"):
             endpoint_prices(routes, models=[model], open_url=catalog)
+
+
+def test_hosted_student_missing_distillation_permission_holds_before_funding():
+    from lab_arena.collection_intake import GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES
+    from lab_arena.collection_judge import QUALIFICATION_JUDGES
+
+    model, pin = next(iter(HOSTED_STUDENT_ROUTES.items()))
+    routes = {**{m:r.tag for m,r in GENERATOR_ROUTES.items()},
+              **{m:j.route for m,j in QUALIFICATION_JUDGES.items()},model:pin.tag}
+    def no_permission(request, timeout):
+        from urllib.parse import urlsplit, parse_qs
+        parts = urlsplit(request.full_url)
+        if parts.path == "/api/v1/models":
+            assert parse_qs(parts.query) == {"q":[model], "distillable":["true"]}
+            return io.BytesIO(b'{"data":[]}')
+        row = dict(model_id=model, tag=pin.tag, name="PrimeIntellect | " + pin.revision,
+                   status=0,safety_retention=False,quantization="fp4",supported_parameters=["tools"],
+                   provider_name="PrimeIntellect",pricing={"prompt":"0.00000006","completion":"0.00000024"})
+        data = [row] if parts.path.endswith("/zdr") else {"id":model,"endpoints":[row]}
+        return io.BytesIO(json.dumps({"data":data}).encode())
+    with pytest.raises(CatalogError, match="distillable") as error:
+        endpoint_prices(routes,models=[model],open_url=no_permission)
+    assert error.value.code == "distillation_unavailable"

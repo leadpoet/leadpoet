@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
+from urllib.parse import urlencode
 from urllib.request import Request
 from urllib.error import HTTPError, URLError
 
@@ -69,6 +70,15 @@ def endpoint_prices(routes, *, open_url=None, models=None):
         raise ValueError("no collection endpoint selected")
     strict = _true_zdr_routes(open_url)
     for model, route in selected.items():
+        if model in HOSTED_STUDENT_ROUTES:
+            # The endpoint catalog proves ZDR and precision separately from permission to train.
+            query = urlencode({"q": model, "distillable": "true"})
+            allowed = _catalog("https://openrouter.ai/api/v1/models?" + query, open_url)
+            if not isinstance(allowed, list) or not any(
+                isinstance(item, dict) and item.get("id") == model
+                and item.get("canonical_slug") == revisions[model] for item in allowed
+            ):
+                raise CatalogError("distillation_unavailable", "hosted student is unavailable for distillable text")
         url = "https://openrouter.ai/api/v1/models/" + model + "/endpoints"
         data = _catalog(url, open_url)
         if data["id"] != model:

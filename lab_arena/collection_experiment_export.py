@@ -265,7 +265,7 @@ def _verify_student(spec, database, objects, prompt, student, proof, checked_par
 
 def write_dataset(
     spec, database, objects, dest, *, qualification=None, full_trajectories=False,
-    corrections_only=False, only_jobs=None, publish=True, prompt=None,
+    corrections_only=False, only_jobs=None, publish=True, prompt=None, _prior_teacher_row=None,
 ):
     from scripts.collection_batch import read_artifact
     from lab_arena.collection_intake import (
@@ -283,6 +283,8 @@ def write_dataset(
     trained = qualification is not None or (pooled and (full_trajectories or corrections_only))
     if only_jobs is not None and not (pooled and full_trajectories):
         raise ValueError("incremental experiment export requires a native paid batch")
+    if _prior_teacher_row is not None and (not pooled or not full_trajectories or only_jobs is None or publish):
+        raise ValueError("prior teacher rows are restricted to a private incremental export")
     if full_trajectories and not trained:
         raise ValueError("trajectory release requires independent qualification")
     export = (
@@ -384,6 +386,27 @@ def write_dataset(
                 exclusion = training_exclusion(program, case["scenario_id"])
                 if arm["role"] == "continuation" and citation_desk(program):
                     exclusion = CITATION_RULE
+                # The snapshot reader verified the old archive and its exact ledger
+                # member. Only ordinary completed teacher draws have no parent state
+                # or correction pair that could change independently.
+                if (_prior_teacher_row is not None and job["status"] == "accepted"
+                        and arm["role"] == "expert" and not case.get("source_sha256")):
+                    prior = _prior_teacher_row(rid)
+                    if prior is not None:
+                        if (prior["run_id"] != rid or prior["scenario_id"] != job["scenario_id"]
+                                or prior["manifest_sha256"] != job["artifact_sha256"]
+                                or prior["settings_sha256"] != spec.settings_hash
+                                or prior["experiment"] != meta or prior.get("capture_hold")
+                                or prior["partial"] or not prior["verified_complete"]):
+                            raise ValueError("prior native trajectory differs from its verified assignment")
+                        if split is None:
+                            split = read_artifact(objects, batch, rid, "split", {"sha256": spec.raw["split_sha256"]}, LIMIT)
+                        verify_split(prior["split"], split)
+                        stats["finished_runs"] += 1
+                        stats["code_passed"] += all(prior["checks"].values())
+                        full.write(prior)
+                        continue
+
                 native = None
                 def project(generator, packet, calls, stamp, student, **kwargs):
                     agent, builder = source_revisions(spec.raw)

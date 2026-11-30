@@ -336,7 +336,7 @@ def test_watcher_exports_standing_experiments_without_legacy_offer_approval(lab,
     spec = SimpleNamespace(raw=raw, batch_id=batch)
     monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt: spec if doc == raw else None)
     built = []
-    def dataset(experiment, db, objs, output, *, only_jobs, full_trajectories, publish, prompt):
+    def dataset(experiment, db, objs, output, *, only_jobs, full_trajectories, publish, prompt, _prior_teacher_row=None):
         assert experiment == spec and full_trajectories and not publish
         built.append(sorted(only_jobs))
         result = dict(rows=len(only_jobs), preference_pairs=0,

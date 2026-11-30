@@ -142,6 +142,11 @@ def refresh(root, output, *, student_model=training.STUDENT):
                         path = temp / (label + "-" + fname)
                         training.materialize(bundle, arm, path, control=ctrl)
                         files[label + "/" + fname] = path
+                    if "with_short_reasoning" in m["arm_counts"].get(arm, {}):
+                        fname = arm + "-short.jsonl"
+                        path = temp / (label + "-" + fname)
+                        training.materialize(bundle, arm, path, keep_short_reasoning=True)
+                        files[label + "/" + fname] = path
             sums = {}
             for name, path in files.items():
                 with path.open("rb") as f:

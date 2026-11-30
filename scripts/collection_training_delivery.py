@@ -52,11 +52,11 @@ def hosted_student_released(offers_dir, exports_dir, snapshot, student_model):
     """True when the frozen export snapshot contains released hosted C3 runs for student_model."""
     if not offers_dir.is_dir():
         return False
-    if not (exports_dir / "snapshots" / (snapshot + ".json")).is_file():
-        return False
-    roster = training.read_export_index(exports_dir, snapshot).get("offers", {})
+    roster = training.read_export_index(exports_dir, snapshot)["offers"]
     canonical = student_model.lower()
     for batch, cases in sorted(roster.items()):
+        if not training.POOL_ID.fullmatch(batch):
+            raise ValueError("unexpected batch identity")
         if not any(group.get("released") for group in cases.values()):
             continue
         offer_path = offers_dir / (batch + ".json")

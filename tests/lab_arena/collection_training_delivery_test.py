@@ -190,3 +190,23 @@ def test_inkling_delivery_publishes_on_released_hosted_c3_without_node_bundles(t
         header = json.load(z.extractfile("delivery.json"))
         assert header["inputs"]["model"] == delivery.training.INKLING_STUDENT
         assert header["inputs"]["nodes"] == []
+
+
+def test_hosted_delivery_requires_a_valid_published_snapshot(tmp_path):
+    offers = tmp_path / "offers"
+    offers.mkdir()
+    snapshot = "a" * 64
+    with pytest.raises(FileNotFoundError):
+        delivery.hosted_student_released(offers, tmp_path, snapshot, delivery.training.INKLING_STUDENT)
+
+    index = {"schema": "collection.private-export-index.v1",
+             "offers": {"../unexpected": {"case": {"released": ["run"]}}}}
+    data = json.dumps(index).encode()
+    snapshot = sha256(data).hexdigest()
+    snapshots = tmp_path / "snapshots"
+    snapshots.mkdir()
+    file = snapshots / (snapshot + ".json")
+    file.write_bytes(data)
+    file.chmod(0o600)
+    with pytest.raises(ValueError, match="batch identity"):
+        delivery.hosted_student_released(offers, tmp_path, snapshot, delivery.training.INKLING_STUDENT)

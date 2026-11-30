@@ -551,7 +551,7 @@ def test_old_selected_series_member_cannot_skip_an_unselected_newer_peer(tmp_pat
                                        unexpected, lane=0, selected={old_id}) == 0
 
 
-def test_paid_burst_shares_only_first_finite_routing_hint(tmp_path, monkeypatch):
+def test_paid_burst_refreshes_finite_routing_hint_once_for_refilled_lanes(tmp_path, monkeypatch):
     prompt = tmp_path / "prompt.json"
     prompt.write_text(json.dumps(PROMPT))
     raw = pool_raw(repeats=1)
@@ -615,5 +615,31 @@ def test_paid_burst_shares_only_first_finite_routing_hint(tmp_path, monkeypatch)
             (1_000_000, {later}),
         ]
     assert calls.count("collection_worker_funding_v1") == 1
-    assert calls.count("collection_pool_fundable_v1") == 4
-    assert calls.count("collection_selected_packs_v1") == 5
+    assert calls.count("collection_pool_fundable_v1") == 1
+    assert calls.count("collection_selected_packs_v1") == 2
+
+
+def test_refill_hint_expires_and_does_not_reuse_authority_after_a_failed_read(monkeypatch):
+    from lab_arena.store import ArenaStoreUnavailable
+
+    timestamp = [0.]
+    responses = iter([(10, {"a"}), ArenaStoreUnavailable(
+        "unavailable", operation="rpc", resource="collection_selected_packs_v1",
+        transport_error="ReadTimeout"), (9, None), (5, {"b"})])
+    def read(_):
+        response = next(responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
+    monkeypatch.setattr(worker, "_pool_poll", read)
+    poll = worker._finite_refill_poll(None, clock=lambda: timestamp[0])
+    assert poll() == (10, {"a"})
+    timestamp[0] = 4.9
+    assert poll() == (10, {"a"})
+    timestamp[0] = 5.
+    assert poll() == (0, set())
+    assert poll() == (0, set())
+    timestamp[0] = 10.
+    assert poll() == (0, set())
+    timestamp[0] = 15.
+    assert poll() == (5, {"b"})

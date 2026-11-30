@@ -559,12 +559,13 @@ def play_workflow(
     world = builders.world(task)
     adapter = getattr(broker, "broker", broker)
     use_wire = save is not None and hasattr(adapter, "record_generation")
+    use_exchange = use_wire and hasattr(adapter, "record_exchange")
     if use_wire:
         prior_hook = adapter.record_generation
         adapter.record_generation = capture.wire_response
-        prior_exchange = getattr(adapter, "record_exchange", None)
-        if prior_exchange is not None:
-            adapter.record_exchange = capture.exchange
+    if use_exchange:
+        prior_exchange = adapter.record_exchange
+        adapter.record_exchange = capture.exchange
     try:
         run = harness.run_task(
             {"type": "workflow", "scenario": task},
@@ -614,8 +615,8 @@ def play_workflow(
     finally:
         if use_wire:
             adapter.record_generation = prior_hook
-            if prior_exchange is not None:
-                adapter.record_exchange = prior_exchange
+        if use_exchange:
+            adapter.record_exchange = prior_exchange
     if not extended and record is not None:
         observe_legacy_tools(run["messages"])
         out = run["out"]

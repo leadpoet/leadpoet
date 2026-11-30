@@ -146,6 +146,13 @@ def test_shared_rows_materialize_genuine_training_objectives(tmp_path, monkeypat
         assert entry["examples"] > 0, arm
         out = tmp_path / f"{arm}.jsonl"
         assert f.materialize(dest, arm, out) == entry["examples"]
+    for arm in ("S1", "S2"):
+        f.materialize(dest, arm, tmp_path / f"{arm}.jsonl")
+    s1 = [json.loads(line) for line in (tmp_path / "S1.jsonl").read_text().splitlines()]
+    s2 = [json.loads(line) for line in (tmp_path / "S2.jsonl").read_text().splitlines()]
+    assert {record["scenario_id"] for record in s1 + s2} == {teachers[0]["scenario_id"]}
+    assert {(pair["rejected"]["run_id"], pair["student_failure"], pair["rejected_model"])
+            for pair in s2} == {("student-correction", True, f.STUDENT), ("correction", False, f.CLOSE)}
     group = json.loads((tmp_path / "A14.jsonl").read_text().splitlines()[0])
     assert group["model_revision"] == f.STUDENT_REV
     assert group["scenario_id"].startswith("P")

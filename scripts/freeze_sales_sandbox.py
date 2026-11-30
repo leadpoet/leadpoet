@@ -1133,6 +1133,8 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
             if "run" in item:
                 orig = get(item["run"])
                 example = shape(orig)
+                if arm == "S1":
+                    example["scenario_id"] = orig["scenario_id"]
                 if item.get("task") == "diagnose_failure":
                     first = orig["first_failed_check"]
                     answer = {
@@ -1155,7 +1157,7 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                     example["label_turns"] = [len(example["messages"]) - 1]
                     example["no_loss_turns"] = []
             elif "pair" in item:
-                get(item["pair"])
+                origin = get(item["pair"])
                 pair = read_member(z, f"pairs/{item['pair']}.jsonl")
 
                 example = {
@@ -1164,6 +1166,12 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                     "checkpoint_sha256": pair["checkpoint_sha256"],
                     "source_sha256": pair["source_sha256"],
                 }
+                if arm == "S2":
+                    example.update(
+                        scenario_id=origin["scenario_id"],
+                        student_failure=validate_pair(origin, pair) == "student",
+                        rejected_model=pair["student_model"],
+                    )
             elif "chosen" in item:
                 better, worse = get(item["chosen"]), get(item["rejected"])
                 if initial_context(better) != initial_context(worse):
@@ -1184,6 +1192,14 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                         "subnet preference pair has identical visible actions"
                     )
                 example = {"chosen": chosen_row, "rejected": rejected_row}
+                if arm == "S2":
+                    if better["scenario_id"] != worse["scenario_id"]:
+                        raise ValueError("subnet preference pair crosses scenarios")
+                    example.update(
+                        scenario_id=worse["scenario_id"],
+                        student_failure=(worse.get("experiment") or {}).get("role") == "student",
+                        rejected_model=worse["model"],
+                    )
             elif "group" in item:
                 if arm == "S3":
                     facts = [observation(get(rid), manifest["short_reasoning_words"])
@@ -1206,7 +1222,7 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                     ]
                 }
                 if arm == "S3":
-                    example["behavior"] = item["behavior"]
+                    example.update(behavior=item["behavior"], scenario_id=facts[0].case)
                 if arm == "A14":
                     rows = [get(rid) for rid, _ in item["group"]]
                     models = {(r["model"].lower(), r["model_revision"]) for r in rows}

@@ -63,6 +63,7 @@ def test_s3_complete_same_policy_group_preserves_origin_when_materialized(tmp_pa
     assert manifest["subnet_arm_counts"]["S3"]["examples"] == 1
     freeze.materialize(bundle, "S3", output)
     group = json.loads(output.read_text())
+    assert group["scenario_id"] == rows[0]["scenario_id"]
     assert len(group["members"]) == 8
     assert group["behavior"] == {
         "model": freeze.CLOSE, "model_revision": rows[0]["model_revision"],

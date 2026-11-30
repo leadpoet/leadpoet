@@ -5,6 +5,9 @@ normal `leadpoet-lab` profile. It does not read the RDS master secret and has no
 master-login fallback. It requires an existing localhost tunnel to the fixed
 Arena RDS endpoint and the verified regional RDS CA file. Tunnel setup is a
 separate authorized operation. The helper does not start or stop shared tunnels.
+An operator explicitly authorized to use Admin may pass `--aws-profile leadpoet-admin`.
+This uses the existing verified, non-refreshable Admin cache to read the same migration
+secret. Database, TLS, role and protected-commit checks are identical.
 
 The runner also accepts a gp3 writer in `storage-optimization` when RDS reports an empty
 `PendingModifiedValues` object and PostgreSQL confirms a writable primary session.

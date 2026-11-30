@@ -198,7 +198,9 @@ Apply the exact committed migration through the owner path and deploy the
 renderer's added POST allowlist route, in either order: the site shows the
 collection collector as not ready until both answer. Verify with the reader
 key: `POST /rest/v1/rpc/collection_capture_summary_v1` with
-`{"p_since": "<day>"}`. To roll back, remove only its allowlist route and
+`{"p_since": "<day>"}`. The page size is 1,000 batch-days. For a full page,
+repeat with the same start date and the last returned `run_day` and `batch_id`
+as `p_after_day` and `p_after_batch` until the returned page is shorter. To roll back, remove only its allowlist route and
 revoke its EXECUTE from `leadpoet_capture_reader`; the Arena readers and the key
 remain unchanged.
 

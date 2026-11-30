@@ -77,8 +77,28 @@ BEGIN
  RETURN jsonb_build_object('status','recorded');
 END $usage801$;
 ALTER FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,integer) OWNER TO lab_arena_owner;
-REVOKE ALL ON FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,integer)
- FROM PUBLIC,anon,authenticated,service_role;
+-- Supabase and RDS can have different default table/function grants. Restrict
+-- these two new objects before granting the service its one intended RPC.
+DO $usage_defaults801$
+DECLARE grantee text;
+BEGIN
+  FOR grantee IN
+    SELECT DISTINCT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
+    FROM pg_catalog.pg_class c, aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a
+    WHERE c.oid='public.collection_call_usage'::regclass AND a.grantee<>c.relowner
+  LOOP
+    EXECUTE format('REVOKE ALL ON TABLE public.collection_call_usage FROM %s', grantee);
+  END LOOP;
+  FOR grantee IN
+    SELECT DISTINCT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
+    FROM pg_catalog.pg_proc p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    WHERE p.oid='public.collection_record_call_usage_v1(uuid,text,text,integer,integer)'::regprocedure
+      AND a.grantee<>p.proowner
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,integer) FROM %s', grantee);
+  END LOOP;
+END;
+$usage_defaults801$;
 GRANT EXECUTE ON FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,integer) TO lab_arena_service;
 DO $usage_acl801$
 BEGIN
@@ -92,7 +112,8 @@ BEGIN
 END;
 $usage_acl801$;
 
-CREATE OR REPLACE FUNCTION public.collection_capture_summary_v1(p_since DATE)
+CREATE OR REPLACE FUNCTION public.collection_capture_summary_v1(
+  p_since DATE, p_after_day DATE DEFAULT NULL, p_after_batch TEXT DEFAULT NULL)
 RETURNS TABLE (
   run_day DATE, batch_id TEXT, lane TEXT, mode TEXT,
   jobs INTEGER, finished_jobs INTEGER, accepted_jobs INTEGER,
@@ -104,11 +125,17 @@ RETURNS TABLE (
 LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $summary801$
-  WITH window_jobs AS (
+  WITH page AS (
+    SELECT DISTINCT j.collection_day, j.batch_id FROM public.collection_jobs j
+    WHERE j.collection_day >= GREATEST(p_since, (pg_catalog.now() AT TIME ZONE 'UTC')::date - 45)
+      AND ((p_after_day IS NULL AND p_after_batch IS NULL)
+           OR (j.collection_day,j.batch_id) > (p_after_day,p_after_batch))
+    ORDER BY j.collection_day, j.batch_id
+    LIMIT 1000
+  ), window_jobs AS (
     SELECT j.job_id, j.batch_id, j.mode, j.collection_day, j.model, j.status,
            j.scenario_id, j.created_at, j.finished_at
-    FROM public.collection_jobs j
-    WHERE j.collection_day >= GREATEST(p_since, (pg_catalog.now() AT TIME ZONE 'UTC')::date - 45)
+    FROM page JOIN public.collection_jobs j USING(collection_day,batch_id)
   ), calls AS (
     SELECT c.job_id, c.provider, c.created_at,
            r.http_status BETWEEN 200 AND 299 AS completed,
@@ -174,11 +201,11 @@ AS $summary801$
   GROUP BY j.collection_day, j.batch_id, m.models
   ORDER BY j.collection_day, j.batch_id;
 $summary801$;
-ALTER FUNCTION public.collection_capture_summary_v1(DATE) OWNER TO lab_arena_owner;
+ALTER FUNCTION public.collection_capture_summary_v1(DATE,DATE,TEXT) OWNER TO lab_arena_owner;
 
 DO $capture_reader_acl801$
 DECLARE
-  target CONSTANT REGPROCEDURE := 'public.collection_capture_summary_v1(date)'::regprocedure;
+  target CONSTANT REGPROCEDURE := 'public.collection_capture_summary_v1(date,date,text)'::regprocedure;
   grantee TEXT;
 BEGIN
   -- Default privileges may name other roles; revoke every non-owner grant.
@@ -189,9 +216,9 @@ BEGIN
   LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s', target, grantee);
   END LOOP;
-  REVOKE ALL ON FUNCTION public.collection_capture_summary_v1(DATE)
+  REVOKE ALL ON FUNCTION public.collection_capture_summary_v1(DATE,DATE,TEXT)
     FROM PUBLIC, anon, authenticated, service_role;
-  GRANT EXECUTE ON FUNCTION public.collection_capture_summary_v1(DATE) TO leadpoet_capture_reader;
+  GRANT EXECUTE ON FUNCTION public.collection_capture_summary_v1(DATE,DATE,TEXT) TO leadpoet_capture_reader;
   IF (SELECT jsonb_build_array(pg_get_userbyid(p.proowner), p.proacl::TEXT, p.prosecdef,
         p.provolatile, p.proconfig, l.lanname)
       FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid = p.prolang
@@ -207,7 +234,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc p, aclexplode(p.proacl) AS a
                 WHERE a.grantee = 'leadpoet_capture_reader'::regrole
                   AND p.oid::regprocedure::TEXT NOT IN (
-                    'collection_capture_summary_v1(date)',
+                    'collection_capture_summary_v1(date,date,text)',
                     'lab_arena_capture_summary_v1(text,text)',
                     'lab_arena_capture_summary_v2(text,text)',
                     'lab_arena_capture_summary_v3(text,text)')) THEN

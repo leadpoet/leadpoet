@@ -132,7 +132,7 @@ def test_reader_holds_only_aggregate_functions(database, seeded):
             cur.execute("SET ROLE " + READER)
     for role in ("anon", "authenticated", "service_role"):
         with psycopg2.connect(**dsn) as connection, connection.cursor() as cur:
-            cur.execute("SELECT has_function_privilege(%s, 'public.collection_capture_summary_v1(date)', 'EXECUTE')",
+            cur.execute("SELECT has_function_privilege(%s, 'public.collection_capture_summary_v1(date,date,text)', 'EXECUTE')",
                         (role,))
             assert cur.fetchone()[0] is False
 
@@ -172,10 +172,41 @@ def test_reapplying_is_idempotent(database, seeded):
     connection.autocommit = True
     with connection, connection.cursor() as cur:
         cur.execute("SELECT to_jsonb(p) - 'oid', p.proacl::text FROM pg_proc p "
-                    "WHERE p.oid = 'public.collection_capture_summary_v1(date)'::regprocedure")
+                    "WHERE p.oid = 'public.collection_capture_summary_v1(date,date,text)'::regprocedure")
         before = cur.fetchone()
+        # Managed images can grant additional roles by default on newly created objects.
+        cur.execute("GRANT SELECT ON public.collection_call_usage TO leadpoet_capture_reader")
+        cur.execute("GRANT EXECUTE ON FUNCTION public.collection_record_call_usage_v1(uuid,text,text,integer,integer) TO anon")
         cur.execute(script.read_text(encoding="utf-8"))
         cur.execute("SELECT to_jsonb(p) - 'oid', p.proacl::text FROM pg_proc p "
-                    "WHERE p.oid = 'public.collection_capture_summary_v1(date)'::regprocedure")
+                    "WHERE p.oid = 'public.collection_capture_summary_v1(date,date,text)'::regprocedure")
         assert cur.fetchone() == before
     connection.close()
+
+
+def test_reader_pages_past_rest_row_limit_without_duplicates(database):
+    """POST calls cannot use Range headers. A page ends at its last (day, batch)."""
+    psycopg2, dsn = database
+    day = TODAY - timedelta(days=7)
+    with psycopg2.connect(**dsn) as conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL session_replication_role = replica")
+        sample = _job(cur, "page-0000", day, "m/page", "running", "scenario-page", [])
+        cur.execute(
+            """INSERT INTO public.collection_jobs
+            SELECT (jsonb_populate_record(j, jsonb_build_object(
+                'job_id', gen_random_uuid(), 'miner_hotkey','5-page-' || i, 'slot',10000+i, 'batch_id','page-' || lpad(i::text,4,'0')
+            ))).* FROM public.collection_jobs j, generate_series(1,1003) i WHERE j.job_id=%s""",
+            (sample,),
+        )
+        cur.execute("SET LOCAL session_replication_role = origin")
+        cur.execute("SET LOCAL ROLE leadpoet_capture_reader")
+        cur.execute("SELECT run_day,batch_id FROM public.collection_capture_summary_v1(%s)", (day,))
+        first = cur.fetchall()
+        assert len(first) == 1000
+        assert first[0] == (day, "page-0000") and first[-1] == (day, "page-0999")
+        cur.execute("SELECT run_day,batch_id FROM public.collection_capture_summary_v1(%s,%s,%s)",
+                    (day, *first[-1]))
+        second = cur.fetchall()
+        combined = [b for d,b in first + second if d == day]
+        assert combined == [f"page-{i:04d}" for i in range(1004)]
+        conn.rollback()

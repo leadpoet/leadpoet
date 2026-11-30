@@ -97,11 +97,18 @@ def _reason(exc):
     raise exc
 
 
+def _export_version(raw):
+    program = raw.get("program") or {}
+    if program.get("sandbox") == "P8" and program.get("source_kind") == "node_student":
+        return 3  # Reassess genuine nonfatal evidence retrievals on signed P8 corrections.
+    return 2
+
+
 def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
     """A missing or unsafe attempt must not hide its independently verified siblings."""
     ready = {rid for rid, row in members.items() if row["state"] in EXPORTABLE}
     held = {}
-    result = {"members": members, "held": held, "export_version": 2}
+    result = {"members": members, "held": held, "export_version": _export_version(raw)}
     if not ready:
         return result
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -345,12 +352,13 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 by_case[j["scenario_id"]][rid] = member
             groups = offers[batch] = {}
             prior = old.get(batch, {})
+            version = _export_version(raw)
             if not set(prior) <= set(by_case):
                 raise ValueError("previously registered work disappeared")
             for case, members in sorted(by_case.items()):
                 prior_group = prior.get(case, {})
                 same_members = members == prior_group.get("members")
-                same = same_members and prior_group.get("export_version") == 2
+                same = same_members and prior_group.get("export_version") == version
                 exists = (
                     not prior_group.get("file") or (directory / batch / prior_group["file"]).is_file()
                 )
@@ -365,7 +373,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     # cannot prove it is still safe. Rebuild before linking that ZIP.
                     kept = exists and all(i in before and members.get(i) == before[i] for i in published)
                     eligible = {rid for rid, member in members.items() if member["state"] in EXPORTABLE}
-                    if kept and prior_group.get("export_version") == 2 and eligible == published:
+                    if kept and prior_group.get("export_version") == version and eligible == published:
                         # Every exportable row has already been checked. A running sibling
                         # may change its receipts every tick without adding a training row.
                         groups[case] = {**prior_group, "members": members}
@@ -385,7 +393,10 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     # A verified archive is already available during a format upgrade.
                     # New funded work comes first; the regular retry pass backfills old packs.
                     upgrade_only = same_members and exists and prior_group.get("file") and not same
-                    work.append((1 if upgrade_only else 0, batch, case))
+                    priority = 1 if upgrade_only else 0
+                    if version == 3 and prior_group.get("export_version") != version:
+                        priority = -1  # Newly usable signed student corrections precede ordinary backfill.
+                    work.append((priority, batch, case))
                 elif retry_hold or unsealed:
                     work.append((1, batch, case))
         if not set(old) <= set(offers):
@@ -395,7 +406,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         pass_number = (previous or {}).get("pass", 0) + 1
         # Retry missing uploads even while new scenarios keep arriving.
         if pass_number % 4 == 0:
-            work = [(1 - priority, batch, case) for priority, batch, case in work]
+            work = [(int(priority <= 0), batch, case) for priority, batch, case in work]
         work.sort(key=lambda item: (item[0], "/".join(item[1:]) <= cursor, item[1:]))
         last_pack_seconds = None
         for _, batch, case in work[:max_groups]:

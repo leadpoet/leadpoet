@@ -108,6 +108,128 @@ def _check_memo(memo, reference, state, visible):
     }
 
 
+def signed_memo_retrieval(source, row):
+    """Prove that the first expert action obtained evidence for a persistent, observed memo error."""
+    from lab_arena.collection_checkpoint import SCHEMA as NODE_SOURCE
+    from lab_arena.collection_programs import is_approved_student
+
+    if (
+        source.get("schema") != NODE_SOURCE
+        or source.get("rejected_fatal") is not False
+        or not source.get("scenario_id", "").startswith("P8-s")
+        or not is_approved_student(source.get("student_model"), source.get("student_model_revision"))
+    ):
+        return None
+    branch = source["branch_turn"]
+    failure = source["failure"]
+    if (
+        failure.get("branch") != branch
+        or failure.get("credit_turn") != branch
+        or failure.get("stepped_back") != 0
+    ):
+        return None
+
+    def arguments(call):
+        value = call["function"]["arguments"]
+        return value if isinstance(value, dict) else _memo(value)
+
+    def memo_writes(messages):
+        for message in messages:
+            for call in message.get("tool_calls") or []:
+                if call["function"]["name"] == "write_file":
+                    args = arguments(call)
+                    if args.get("path") == "qualification.json":
+                        yield args.get("content")
+
+    bad_calls = source["rejected"].get("tool_calls") or []
+    if len(bad_calls) != 1 or bad_calls[0]["function"]["name"] != "write_file":
+        return None
+    write = arguments(bad_calls[0])
+    original = source["original"]
+    # The same bad memo must remain the student's last write through its native failure.
+    transcript = (_memo(line) for line in original["transcript.jsonl"].splitlines() if line.strip())
+    assistants = [message for message in transcript if message.get("role") == "assistant"]
+    if list(memo_writes(assistants[branch + 1 :])):
+        return None
+    student_file = _memo(original["out.json"]).get("files", {}).get("qualification.json")
+    if (
+        write.get("path") != "qualification.json"
+        or not _findings(_memo(student_file))
+        or write.get("content") != student_file
+    ):
+        return None
+    step = source["student_history"]["turns"][branch]
+    final_check = _memo(original["check.json"])
+    before, after = step["pre_checks"], step["post_checks"]
+    error = "unsupported_account_memo"
+    if (
+        before.get("hard_fail") is not None
+        or after.get("hard_fail") != error
+        or final_check.get("hard_fail") != error
+    ):
+        return None
+    failed_fields = {
+        field
+        for key in ("claim_checks", "citation_checks")
+        for field, passed in after.get(key, {}).items()
+        if passed is False and final_check.get(key, {}).get(field) is False
+    }
+    checkpoint = source["checkpoint"]
+    at = len(checkpoint["messages"])
+    messages = row["messages"]
+    if not failed_fields or at >= len(messages) or messages[:at] != checkpoint["messages"]:
+        return None
+
+    final_file = row.get("evidence", {}).get("out", {}).get("files", {}).get("qualification.json")
+    findings = _findings(_memo(final_file))
+    if not findings:
+        return None
+    cited = {}
+    for field in failed_fields:
+        citations = findings.get(field, {}).get("citations")
+        if not isinstance(citations, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("source_id"), str) for item in citations
+        ):
+            return None
+        cited[field] = {item["source_id"] for item in citations}
+    allowed = set().union(*cited.values()) - set(checkpoint["state"].get("opened", []))
+    calls = messages[at].get("tool_calls") or []
+    opened = set()
+    for offset, call in enumerate(calls, start=1):
+        if call["function"]["name"] != "archive_open" or at + offset >= len(messages):
+            return None
+        key = arguments(call).get("source_id")
+        reply = messages[at + offset]
+        doc = checkpoint["state"].get("documents", {}).get(key)
+        body = _memo(reply.get("content"))
+        if (
+            key not in allowed
+            or key in opened
+            or not doc
+            or not doc.get("body")
+            or doc.get("field") not in failed_fields
+            or not isinstance(call.get("id"), str)
+            or not call["id"]
+            or reply.get("role") != "tool"
+            or reply.get("tool_call_id") != call["id"]
+            or body.get("source_id") != key
+            or body.get("body") != doc["body"]
+            or body.get("entity") != doc.get("entity")
+            or doc.get("entity") != checkpoint["state"]["entity"]
+            or body.get("published_on") != doc.get("published_on")
+            or not isinstance(doc.get("published_on"), str)
+            or doc["published_on"] > checkpoint["state"]["as_of"]
+        ):
+            return None
+        opened.add(key)
+    repaired = sorted(field for field in failed_fields if opened & cited[field])
+    if not repaired:
+        return None
+    if final_file not in memo_writes(messages[at + 1 :]):
+        return None
+    return {"fields": repaired, "newly_opened": sorted(opened)}
+
+
 def _history(objects, job, manifest, row, packet, *, classify_grounding=False):
     from lab_arena.collection_workflow import read_artifact
 

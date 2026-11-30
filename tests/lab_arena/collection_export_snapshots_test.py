@@ -676,3 +676,30 @@ def test_prior_pool_rosters_share_fresh_pages_and_a_failed_read_preserves_the_in
     with pytest.raises(ValueError, match="incomplete export roster"):
         snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=unavailable), None, result)
     assert lab.index() == expected
+
+
+def test_only_signed_p8_corrections_refresh_their_archived_pair_policy(lab, monkeypatch):
+    target = "pool-" + "b" * 64
+    teacher = "pool-" + "c" * 64
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _: SimpleNamespace(batch_id=raw["id"]))
+    for batch, kind in [(target, "node_student"), (teacher, "funded_failure")]:
+        private(
+            lab.root / "paid/offers" / (batch + ".json"),
+            {
+                "id": batch,
+                "payment_rule": snapshots.POOL_PAYMENT_RULE,
+                "program": {"sandbox": "P8", "source_kind": kind},
+            },
+        )
+        lab.jobs[batch] = []
+        lab.add(batch, batch + "-run", case="P8-s10000052", status="running")
+    with monkeypatch.context() as old_reader:
+        old_reader.setattr(snapshots, "_export_version", lambda raw: 2)
+        prior = lab.tick()
+    before = lab.index()
+    assert all(before[b]["P8-s10000052"]["export_version"] == 2 for b in (teacher, target))
+    current = lab.tick(prior)
+    after = lab.index()
+    assert after[target]["P8-s10000052"]["export_version"] == 3
+    assert after[teacher] == before[teacher]
+    assert lab.tick(current)["snapshot"] == current["snapshot"]

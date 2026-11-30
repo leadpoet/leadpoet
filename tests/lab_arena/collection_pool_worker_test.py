@@ -1037,3 +1037,50 @@ def test_long_turn_uses_the_pinned_harness_and_verifies_the_export(pool_fixture)
             assert row["harness_commit"] == manifest["harness_commit"] == LONG_TURN_CHAMPION_REV
             assert row["verified_task_pass"] is passed and row["payment_eligible"]
             assert row["earned_target_microusd"] == (3 * proof["cost_microusd"] + 1) // 2
+
+
+def test_c4_admission_reads_original_objects_in_bounded_parallel_before_leasing(pool_fixture):
+    from threading import current_thread
+    from lab_arena.collection_pool_source import funded_source
+    from scripts.collection_review import write_new
+
+    env = pool_fixture
+    correct, mistaken = scripts_for(env, "P9")
+    parent = simulation(env, pool_raw("P9", repeats=2), [correct, mistaken])
+    origin = env.jobs[-1]["job_id"]
+    source = funded_source(env.db, env.objects, parent.batch_id, origin, PROMPT)
+    ref = xp._hash(source)
+    write_new(env.inputs / (ref[7:] + ".json"), source)
+    raw = pool_raw("P9", EXPERT, 1)
+    raw.pop("successor_seeds")
+    raw["arms"][0]["role"] = "continuation"
+    raw["cases"][0]["source_sha256"] = ref
+    spec = xp.load_experiment(raw, PROMPT)
+
+    class ReadOnly:
+        def __init__(self):
+            self.threads = set()
+            self.corrupt = False
+
+        def get_bounded(self, key, limit):
+            self.threads.add(current_thread())
+            if self.corrupt and f"/{origin}/generator-" in key:
+                return b"{}"
+            return env.objects.get_bounded(key, limit)
+
+        def get_optional_bounded(self, key, limit):
+            return env.objects.get_optional_bounded(key, limit)
+
+    original_jobs = [job["job_id"] for job in env.jobs]
+    objects = ReadOnly()
+    def admit():
+        return xp.read_inputs(spec, env.inputs, env.sources, database=env.db,
+                              objects=objects, prompt=PROMPT)
+
+    verified, split, provenance = admit()
+    assert verified[ref][0] == source and split and provenance is None
+    assert 1 <= len(objects.threads - {current_thread()}) <= 4
+    objects.corrupt = True
+    with pytest.raises(ValueError, match="stored evidence did not match"):
+        admit()
+    assert [job["job_id"] for job in env.jobs] == original_jobs

@@ -548,10 +548,15 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
 
                 database, objects = evidence_stores()
             destination = spec.raw.get("program", {})
-            verify_funded_source(
-                database, objects, source, prompt,
-                expected_registry=destination.get("registry_sha256"),
-            )
+            # Only private object reads overlap. Native replay and claim authorization remain ordered.
+            from concurrent.futures import ThreadPoolExecutor
+            from lab_arena.collection_journal import ExportReads
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                reader = objects if isinstance(objects, ExportReads) else ExportReads(objects, pool, 4)
+                verify_funded_source(
+                    database, reader, source, prompt,
+                    expected_registry=destination.get("registry_sha256"),
+                )
             if any(a["role"] != "continuation" for a in spec.raw["arms"]):
                 raise ValueError("use a fresh native case for a fresh expert arm")
         else:

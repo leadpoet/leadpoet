@@ -271,6 +271,7 @@ def stack(tmp_path_factory):
                     "783-standing-route-slot-successors.sql",
                     "786-standing-throttled-route-admission.sql",
                     "787-standing-worker-start.sql",
+                    "796-page-training-export-rosters.sql",
                 ):
                     cursor.execute((Path(__file__).resolve().parents[2] / "scripts" / migration).read_text())
             # Install additive current readers before PostgREST takes its

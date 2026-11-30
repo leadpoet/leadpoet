@@ -516,25 +516,25 @@ def _student_row(run, model, revision, rep, passed, *, family="P9", variant="bas
     return r
 
 
-def test_inkling_freeze_keep_short_reasoning_and_student_model_isolation(tmp_path, monkeypatch):
+def test_native_freeze_keep_short_reasoning_and_student_model_isolation(tmp_path, monkeypatch):
     teachers = [
         freeze_row("close-pass", freeze.CLOSE, 1, True),
         freeze_row("far-pass", freeze.FAR, 1, True),
     ]
     for cid, student_model in (
         ("expert-c4", freeze.CLOSE),
-        ("ink-c4", v3.INKLING_STUDENT),
+        ("qwen-c4", v3.QWEN_STUDENT),
     ):
         c4 = freeze_row(cid, freeze.FAR, 1, True)
         c4["experiment"]["role"] = "continuation"
         c4["experiment"]["program"].update(
             collection="C4",
-            source_kind="node_student" if cid == "ink-c4" else "funded_failure",
+            source_kind="node_student" if cid == "qwen-c4" else "funded_failure",
         )
         c4["student_model_for_test"] = student_model
         teachers.append(c4)
 
-    def single_inkling_stream(*_):
+    def single_qwen_stream(*_):
         for t in teachers:
             if t["experiment"]["role"] == "continuation":
                 prior = t.pop("student_model_for_test")
@@ -559,10 +559,10 @@ def test_inkling_freeze_keep_short_reasoning_and_student_model_isolation(tmp_pat
             else:
                 yield t, None, "arc"
 
-    monkeypatch.setattr(freeze, "packs", single_inkling_stream)
+    monkeypatch.setattr(freeze, "packs", single_qwen_stream)
 
     # Use 3/8 passes on P9 base to verify A2 (2..6 passes), A12 (>=3 base passes), AND A3 pairing all 5 failures!
-    inkling_nodes = []
+    qwen_nodes = []
     for family, variant in (("P9", "base"), ("P9", "brief"), ("P9", "review"), ("P10", "base")):
         for i in range(8):
             passed = i < 3 if (family, variant) == ("P9", "base") else i < 4
@@ -572,11 +572,11 @@ def test_inkling_freeze_keep_short_reasoning_and_student_model_isolation(tmp_pat
                 if (family, variant, i) == ("P9", "base", 1)
                 else "Short step rationale."
             )
-            inkling_nodes.append(
+            qwen_nodes.append(
                 _student_row(
-                    f"ink-{family}-{variant}-{i}",
-                    v3.INKLING_STUDENT,
-                    v3.INKLING_STUDENT_REVISION,
+                    f"qwen-{family}-{variant}-{i}",
+                    v3.QWEN_STUDENT,
+                    v3.QWEN_STUDENT_REVISION,
                     i,
                     passed,
                     family=family,
@@ -584,21 +584,21 @@ def test_inkling_freeze_keep_short_reasoning_and_student_model_isolation(tmp_pat
                     reasoning_text=thought,
                 )
             )
-    ink_restate = dict(
-        _student_row("ink-restate", v3.INKLING_STUDENT, v3.INKLING_STUDENT_REVISION, 0, True),
+    qwen_restate = dict(
+        _student_row("qwen-restate", v3.QWEN_STUDENT, v3.QWEN_STUDENT_REVISION, 0, True),
         teacher_run_id="close-pass",
     )
 
-    dest = tmp_path / "ink-freeze"
+    dest = tmp_path / "qwen-freeze"
     manifest = freeze.freeze(
         tmp_path,
         dest,
         snapshot="2" * 64,
         short_words=10,
-        node_rows=[(r, "ink-bundle") for r in inkling_nodes],
-        restated=[ink_restate],
+        node_rows=[(r, "qwen-bundle") for r in qwen_nodes],
+        restated=[qwen_restate],
     )
-    assert manifest["student_model"] == v3.INKLING_STUDENT
+    assert manifest["student_model"] == v3.QWEN_STUDENT
     assert manifest["positive_corrections"] == {"student": 1, "expert": 1}
     # P9 base has 3 passes and 5 failures, P10 base has 4 passes and 4 failures -> A3 has 5 + 4 = 9 pairs!
     assert manifest["arm_counts"]["A3"]["examples"] == 9
@@ -622,8 +622,8 @@ def test_inkling_freeze_keep_short_reasoning_and_student_model_isolation(tmp_pat
         r["run_id"]: r["messages"][-1]["reasoning_content"]
         for r in map(json.loads, (tmp_path / "short-A1.jsonl").read_text().splitlines())
     }
-    assert short_a1["ink-P9-base-0"] == "Short step rationale."
-    assert short_a1["ink-P9-base-1"] == ""  # >10 words stripped!
+    assert short_a1["qwen-P9-base-0"] == "Short step rationale."
+    assert short_a1["qwen-P9-base-1"] == ""  # >10 words stripped!
 
     short_a3 = json.loads((tmp_path / "short-A3.jsonl").read_text().splitlines()[0])
     assert short_a3["chosen"]["messages"][-1]["reasoning_content"] == "Short step rationale."
@@ -647,8 +647,8 @@ def test_inkling_freeze_keep_short_reasoning_and_student_model_isolation(tmp_pat
         for g in short_a14_groups
         for m in g["members"]
     }
-    assert by_id["ink-P9-base-0"] == "Short step rationale."
-    assert by_id["ink-P9-base-1"] == ""
+    assert by_id["qwen-P9-base-0"] == "Short step rationale."
+    assert by_id["qwen-P9-base-1"] == ""
 
     # A5 and A7 remain reasoning-stripped controls even when keep_short_reasoning=True.
     short_a5 = json.loads((tmp_path / "short-A5.jsonl").read_text())
@@ -676,16 +676,16 @@ def test_inkling_freeze_keep_short_reasoning_and_student_model_isolation(tmp_pat
 
     # Now test mixed Qwen + Inkling snapshot: omitting --student-model must fail closed,
     # while passing --student-model cleanly isolates each student architecture!
-    qwen_c4 = freeze_row("qwen-c4", freeze.FAR, 1, True)
+    qwen_c4 = freeze_row("ink-c4", freeze.FAR, 1, True)
     qwen_c4["experiment"]["role"] = "continuation"
     qwen_c4["experiment"]["program"].update(collection="C4", source_kind="node_student")
-    ink_c4 = freeze_row("ink-c4-2", freeze.FAR, 1, True)
+    ink_c4 = freeze_row("qwen-c4-2", freeze.FAR, 1, True)
     ink_c4["experiment"]["role"] = "continuation"
     ink_c4["experiment"]["program"].update(collection="C4", source_kind="node_student")
 
     def mixed_stream(*_):
         yield freeze_row("close-pass", freeze.CLOSE, 1, True), None, "arc"
-        for item, smodel in ((qwen_c4, v3.QWEN_STUDENT), (ink_c4, v3.INKLING_STUDENT)):
+        for item, smodel in ((qwen_c4, v3.INKLING_STUDENT), (ink_c4, v3.QWEN_STUDENT)):
             yield item, {
                 "run_id": item["run_id"],
                 "scenario_id": item["scenario_id"],
@@ -701,18 +701,21 @@ def test_inkling_freeze_keep_short_reasoning_and_student_model_isolation(tmp_pat
             }, "arc"
 
     monkeypatch.setattr(freeze, "packs", mixed_stream)
-    qwen_nodes = [
+    inkling_nodes = [
         _student_row(
-            f"qwen-P9-base-{i}",
-            v3.QWEN_STUDENT,
-            v3.QWEN_STUDENT_REVISION,
+            f"ink-P9-base-{i}",
+            v3.INKLING_STUDENT,
+            v3.INKLING_STUDENT_REVISION,
             i,
             i < 4,
         )
         for i in range(8)
     ]
-    qwen_restate = dict(
-        _student_row("qwen-restate", v3.QWEN_STUDENT, v3.QWEN_STUDENT_REVISION, 0, True),
+    for r in inkling_nodes:
+        if r["verified_task_pass"] is False:
+            r["messages"][-1]["content"] = "unverified student action"
+    ink_restate = dict(
+        _student_row("ink-restate", v3.INKLING_STUDENT, v3.INKLING_STUDENT_REVISION, 0, True),
         teacher_run_id="close-pass",
     )
 
@@ -721,39 +724,40 @@ def test_inkling_freeze_keep_short_reasoning_and_student_model_isolation(tmp_pat
             tmp_path,
             tmp_path / "mixed-fail",
             snapshot="3" * 64,
-            node_rows=[(r, "n") for r in inkling_nodes + qwen_nodes],
-            restated=[ink_restate, qwen_restate],
+            node_rows=[(r, "n") for r in qwen_nodes + inkling_nodes],
+            restated=[qwen_restate, ink_restate],
         )
-
-    ink_isolated = tmp_path / "ink-isolated"
-    m_ink = freeze.freeze(
-        tmp_path,
-        ink_isolated,
-        snapshot="3" * 64,
-        node_rows=[(r, "n") for r in inkling_nodes + qwen_nodes],
-        restated=[ink_restate, qwen_restate],
-        student_model="ThinkingMachines/Inkling-2-Mini",
-    )
-    assert m_ink["student_model"] == v3.INKLING_STUDENT
-    for arm in ("A1", "A2", "A3", "A4", "A8", "A10", "A11", "A12", "A13", "A14"):
-        text = (ink_isolated / "arms" / f"{arm}.jsonl").read_text()
-        assert "qwen-" not in text
-        assert m_ink["arm_counts"][arm]["examples"] > 0
 
     qwen_isolated = tmp_path / "qwen-isolated"
     m_qwen = freeze.freeze(
         tmp_path,
         qwen_isolated,
         snapshot="3" * 64,
-        node_rows=[(r, "n") for r in inkling_nodes + qwen_nodes],
-        restated=[ink_restate, qwen_restate],
+        node_rows=[(r, "n") for r in qwen_nodes + inkling_nodes],
+        restated=[qwen_restate, ink_restate],
         student_model=v3.QWEN_STUDENT,
     )
     assert m_qwen["student_model"] == v3.QWEN_STUDENT
-    for arm in ("A1", "A2", "A3", "A4", "A8", "A10", "A11", "A14"):
+    for arm in ("A1", "A2", "A3", "A4", "A8", "A10", "A11", "A12", "A13", "A14"):
         text = (qwen_isolated / "arms" / f"{arm}.jsonl").read_text()
         assert "ink-" not in text
         assert m_qwen["arm_counts"][arm]["examples"] > 0
+
+    ink_isolated = tmp_path / "ink-isolated"
+    m_ink = freeze.freeze(
+        tmp_path,
+        ink_isolated,
+        snapshot="3" * 64,
+        node_rows=[(r, "n") for r in qwen_nodes + inkling_nodes],
+        restated=[qwen_restate, ink_restate],
+        student_model=v3.INKLING_STUDENT,
+    )
+    assert m_ink["student_model"] == v3.INKLING_STUDENT
+    for arm in ("A4", "A8"):
+        text = (ink_isolated / "arms" / f"{arm}.jsonl").read_text()
+        assert "qwen-" not in text
+        assert m_ink["arm_counts"][arm]["examples"] > 0
+    assert all(m_ink["arm_counts"][arm]["examples"] == 0 for arm in freeze.BF16_ONLY_STUDENT_ARMS)
 
 
 def test_explicit_model_caps_and_override_in_schedule(tmp_path, monkeypatch, capsys):

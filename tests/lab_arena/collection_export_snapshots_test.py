@@ -703,3 +703,24 @@ def test_only_signed_p8_corrections_refresh_their_archived_pair_policy(lab, monk
     assert after[target]["P8-s10000052"]["export_version"] == 3
     assert after[teacher] == before[teacher]
     assert lab.tick(current)["snapshot"] == current["snapshot"]
+
+
+def test_retry_of_a_held_pack_does_not_rewind_the_regular_export_queue(lab):
+    db = SimpleNamespace(rpc=lab.rpc)
+    lab.add(FIRST, "missing", case="P7-s05")
+    lab.missing.add("missing")
+    lab.add(FIRST, "published", case="P7-s50")
+    state = lab.tick()
+    assert state["last_group"].endswith("/P7-s50")
+    lab.add(FIRST, "older-pending", case="P7-s60")
+
+    maintenance = snapshots.observe(lab.root, lab.out, db, None, {**state, "pass": 3}, max_groups=1)
+    assert maintenance["last_group"].endswith("/P7-s05")
+    assert lab.index()[FIRST]["P7-s05"]["held"]["missing"] == "missing_artifact"
+    lab.add(FIRST, "just-arrived", case="P7-s20")
+    resumed = snapshots.observe(lab.root, lab.out, db, None, maintenance, max_groups=1)
+    assert resumed["last_group"].endswith("/P7-s60")
+    assert lab.index()[FIRST]["P7-s60"]["released"] == ["older-pending"]
+    final = snapshots.observe(lab.root, lab.out, db, None, resumed, max_groups=1)
+    assert final["last_group"].endswith("/P7-s20")
+    assert lab.index()[FIRST]["P7-s20"]["released"] == ["just-arrived"]

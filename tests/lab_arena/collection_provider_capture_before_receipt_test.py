@@ -412,3 +412,66 @@ def test_successful_return_reuses_the_prebilling_request_capture():
     assert saved.count("provider-0001") == 1
     assert not capture.pre_saved_provider_requests
     assert capture.calls[0][2] == "stop"
+
+
+@pytest.mark.parametrize("receipt_outage", [True, False])
+def test_normal_workflow_binds_broker_exchange_before_receipt_and_restores_hooks(monkeypatch, receipt_outage):
+    """Exercise the normal None-initialized adapter, the real broker and the workflow binder."""
+    import re
+    from hashlib import sha256
+    from types import SimpleNamespace
+    from lab_arena.collection_workflow import play_workflow
+
+    events = []
+    db = Database(fail_receipt=receipt_outage, events=events)
+    broker = make_broker(db, events=events)
+    original_generation = broker.record_generation
+    assert broker.record_exchange is None
+    broker.job["scenario_id"] = "P7-s42"
+    broker.pricing["models"] = {MODEL: {
+        "prompt": "0.000001", "completion": "0.000001", "internal_reasoning": "0",
+        "request": "0", "web_search": "0",
+    }}
+    posts, saved = [], {}
+
+    def send(**kwargs):
+        posts.append(kwargs["body"])
+        return response()
+
+    broker.transport.send = send
+    task = {"files": {}, "state": {}, "tools": [], "prompt": "Check the evidence."}
+    monkeypatch.setattr("lab_arena.collection_workflow.build_scenario", lambda *_: task)
+    builders = SimpleNamespace(KEYS=re.compile(r"(?!)"), world=lambda _: SimpleNamespace(s={}, log=[]))
+
+    def task_call(task_args, *, model, complete, world):
+        outer_hooks = (broker.record_generation, broker.record_exchange)
+        def nested(*args, **kwargs):
+            assert broker.record_exchange is not outer_hooks[1]
+            raise RuntimeError("nested interruption")
+        with pytest.raises(RuntimeError, match="nested interruption"):
+            play_workflow(SimpleNamespace(run_task=nested), builders, broker.job, broker, save=save)
+        assert (broker.record_generation, broker.record_exchange) == outer_hooks
+        complete({"model": model, "messages": [{"role": "user", "content": task["prompt"]}],
+                  "tools": [], "max_tokens": 512})
+        raise RuntimeError("stop after the verified reply")
+
+    def save(kind, value):
+        events.append(kind)
+        saved[kind] = value
+        return {"sha256": "sha256:" + sha256(encoded(value)).hexdigest()}
+
+    with pytest.raises(RuntimeError, match="simulated receipt database outage" if receipt_outage else "stop after the verified reply"):
+        play_workflow(SimpleNamespace(run_task=task_call), builders, broker.job, broker, save=save)
+    assert broker.record_generation is original_generation
+    assert broker.record_exchange is None
+    assert len(posts) == 1
+    assert events.count("provider-0001") == 1
+    assert events.index("wire-generate-1") < events.index("provider-0001") < events.index("receipt")
+    packet = saved["provider-0001"]
+    wire = saved["wire-generate-1"]
+    posted = posts[0]
+    assert encoded(dict(packet["request_options"], messages=packet["messages"])) == posted
+    assert packet["request_sha256"] == wire["request_sha256"] == sha256(posted).hexdigest()
+    assert wire["response_sha256"] == sha256(response().body).hexdigest()
+    assert wire["body_utf8"].encode() == response().body
+    assert events.count("usage") == int(not receipt_outage)

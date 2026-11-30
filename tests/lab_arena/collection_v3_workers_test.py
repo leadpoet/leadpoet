@@ -549,3 +549,71 @@ def test_old_selected_series_member_cannot_skip_an_unselected_newer_peer(tmp_pat
         pytest.fail("superseded selection reached the allocator")
     assert worker.poll_pool_experiments(PROMPT, tmp_path, SimpleNamespace(rpc=unexpected),
                                        unexpected, lane=0, selected={old_id}) == 0
+
+
+def test_paid_burst_shares_only_first_finite_routing_hint(tmp_path, monkeypatch):
+    prompt = tmp_path / "prompt.json"
+    prompt.write_text(json.dumps(PROMPT))
+    raw = pool_raw(repeats=1)
+    batch = load_experiment(raw, PROMPT).batch_id
+    store_private_json(tmp_path / (batch + ".json"), raw)
+    later = "pool-" + "f" * 64
+    calls = []
+    routed = []
+    already_selected = False
+
+    def rpc(name, params):
+        nonlocal already_selected
+        calls.append(name)
+        if name == "collection_selected_packs_v1":
+            result = [later] if already_selected else [batch]
+            already_selected = True
+            return result
+        return {
+            "collection_pool_active_v1": True,
+            "collection_worker_funding_v1": 10_000_000,
+            "collection_pool_fundable_v1": 1_000_000,
+            "collection_pool_pack_state_v1": "open",
+            "collection_worker_lanes_v1": 4,
+        }[name]
+
+    def record_poll(prompt, directory, db, run, *, lane, fundable, selected, **kwargs):
+        routed.append((lane, fundable, selected))
+        return 1
+
+    run_lanes = worker.run_governed_lanes
+
+    def local_lanes(*args, **kwargs):
+        return run_lanes(
+            *args, **kwargs, executor=ThreadPoolExecutor(4), timer_active=lambda: True
+        )
+
+    db = SimpleNamespace(rpc=rpc, close=lambda: None)
+    monkeypatch.setattr(worker, "evidence_stores", lambda: (db, None))
+    monkeypatch.setattr(worker, "poll_pool_experiments", record_poll)
+    monkeypatch.setattr(worker, "run_governed_lanes", local_lanes)
+    assert (
+        worker.main(
+            [
+                "--batch",
+                str(prompt),
+                "--prompt",
+                str(prompt),
+                "--offer-directory",
+                str(tmp_path),
+                "--productive-burst",
+                "--max-jobs",
+                "2",
+                "--governed-workers",
+            ]
+        )
+        == 0
+    )
+    for lane in range(4):
+        assert [(room, packs) for i, room, packs in routed if i == lane] == [
+            (10_000_000, {batch}),
+            (1_000_000, {later}),
+        ]
+    assert calls.count("collection_worker_funding_v1") == 1
+    assert calls.count("collection_pool_fundable_v1") == 4
+    assert calls.count("collection_selected_packs_v1") == 5

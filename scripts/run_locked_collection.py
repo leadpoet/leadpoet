@@ -1157,7 +1157,7 @@ def _selected_packs(database):
     return set(result)
 
 
-def governed_tick(args, lane, deadline):
+def governed_tick(args, lane, deadline, *, first_poll=None):
     """One authenticated experiment in this process; no shared harness module globals."""
     from lab_arena.collection_intake import register_signatures
 
@@ -1194,12 +1194,15 @@ def governed_tick(args, lane, deadline):
 
     try:
         try:
-            funds = db.rpc("collection_pool_fundable_v1", {})
-            if type(funds) is not int or funds < 0:
-                raise ValueError("invalid signed pool capacity")
-            if not funds:
-                return 0
-            selected = _selected_packs(db)
+            if first_poll is None:
+                funds = db.rpc("collection_pool_fundable_v1", {})
+                if type(funds) is not int or funds < 0:
+                    raise ValueError("invalid signed pool capacity")
+                if not funds:
+                    return 0
+                selected = _selected_packs(db)
+            else:
+                funds, selected = first_poll
         except ArenaStoreError as exc:
             if _defer_unavailable_preclaim(exc, lane):
                 return 0
@@ -1286,6 +1289,7 @@ def run_governed_lanes(
     *,
     executor=None,
     tick=governed_tick,
+    first_poll=None,
     clock=time.monotonic,
     timer_active=_worker_timer_active,
 ):
@@ -1308,9 +1312,12 @@ def run_governed_lanes(
         )
     # The parent sanitizes exceptions from spawned workers against the same RPC names.
     register_signatures()
+    # Share only the parent's finite selection on the opening wave. The native
+    # preview and atomic claim still select and authorize every actual payer.
+    opening_tick = partial(tick, first_poll=first_poll) if first_poll is not None else tick
     with executor as workers:
         running = {
-            workers.submit(tick, args, lane, deadline): lane for lane in range(lanes)
+            workers.submit(opening_tick, args, lane, deadline): lane for lane in range(lanes)
         }
         while running:
             done, _ = wait(running, return_when=FIRST_COMPLETED)
@@ -1440,8 +1447,11 @@ def main(argv=None):
                 from lab_arena.collection_chain_access import chain_cooling
                 if (not chain_cooling(args.offer_directory)
                     and _fundable_program(args.offer_directory, database, funds)
-                    and _selected_packs(database) != set()):
-                    run_governed_lanes(args,database.rpc("collection_worker_lanes_v1",{}))
+                    and (selected := _selected_packs(database)) != set()):
+                    run_governed_lanes(
+                        args, database.rpc("collection_worker_lanes_v1", {}),
+                        first_poll=(funds, selected) if selected else None,
+                    )
                 return 0
             def scan():
                 settled = []

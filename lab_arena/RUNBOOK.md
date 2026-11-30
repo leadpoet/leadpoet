@@ -180,7 +180,8 @@ jobs (one trajectory each), finished and accepted jobs, truncated SHA-256
 digests of the scenario ids, admitted and 2xx-completed OpenRouter and Deepline
 calls, receipt spend in micro-USD, and per-model jobs, completed calls and
 spend. Judge calls are excluded. A spend column is NULL while any of its calls
-lacks a costed receipt. It returns no hotkeys, keys, prompts, bodies, model
+lacks a costed receipt, so an interrupted job, or a failed call billed without a
+cost, leaves that batch-day's spend unknown for good. It returns no hotkeys, keys, prompts, bodies, model
 output or scenario text. Reasoning and token counts live only in the saved
 bodies in S3 and are not part of this function.
 

@@ -32,6 +32,62 @@ RECOMMENDED_CAPS_MICROUSD = {
     "thinkingmachines/inkling-2-mini": 15_000,
 }
 
+FOLLOWUP_COLLECTION_ORDER = {"C3": 0, "C2": 1, "C1": 2}
+FOLLOWUP_SANDBOX_ORDER = {"P8": 0, "P9": 1, "P10": 2, "P7": 3}
+FOLLOWUP_VARIANT_ORDER = {"review": 0, "brief": 1, "base": 2}
+DEFAULT_C4_TEACHERS = (
+    programs.CLOSE,
+    programs.FAR,
+    "nvidia/nemotron-3.5-super-vl",
+)
+FAST_C4_TEACHERS = (
+    "deepseek/deepseek-v4.1-flash-1017",
+    programs.CLOSE,
+    "mistralai/mistral-large-4-0",
+    "nvidia/nemotron-3.5-super-vl",
+)
+
+
+def _normalize_followup_collections(collections) -> set[str] | None:
+    if collections is None:
+        return None
+    raw = (
+        [c.strip().upper() for c in collections.split(",") if c.strip()]
+        if isinstance(collections, str)
+        else [str(c).strip().upper() for c in collections if str(c).strip()]
+    )
+    if not raw or any(c not in FOLLOWUP_COLLECTION_ORDER for c in raw):
+        raise ValueError("follow-up collections filter must be a non-empty subset of C1, C2, C3")
+    return set(raw)
+
+
+def _normalize_c4_teachers(c4_teachers) -> tuple[str, ...]:
+    if c4_teachers is None:
+        return DEFAULT_C4_TEACHERS
+    if isinstance(c4_teachers, str) and c4_teachers.strip().lower() == "fast":
+        return FAST_C4_TEACHERS
+    items = (
+        [m.strip() for m in c4_teachers.split(",") if m.strip()]
+        if isinstance(c4_teachers, str)
+        else [str(m).strip() for m in c4_teachers if str(m).strip()]
+    )
+    deduped = tuple(dict.fromkeys(items))
+    allowed = set(STANDING_ROUTES) | {REFERENCE_MODEL}
+    if len(deduped) < 2 or any(m not in GENERATOR_ROUTES or m not in allowed for m in deduped):
+        raise ValueError("c4_teachers requires at least two approved standing teacher models")
+    return deduped
+
+
+def _followup_manifest_sort_key(item: tuple[str, dict]) -> tuple[int, int, int, str]:
+    batch_id, doc = item
+    prog = doc.get("program") or {}
+    return (
+        FOLLOWUP_COLLECTION_ORDER.get(prog.get("collection"), 9),
+        FOLLOWUP_SANDBOX_ORDER.get(prog.get("sandbox"), 9),
+        FOLLOWUP_VARIANT_ORDER.get(prog.get("variant"), 9),
+        batch_id,
+    )
+
 
 def _pack(
     doc,
@@ -639,8 +695,11 @@ def stage_followups(
     include_c2=False,
     include_c3=False,
     c4_teacher_cap_microusd=None,
+    collections=None,
+    recommended_c4_caps=False,
+    c4_teachers=None,
 ):
-    """Reconcile a bounded number of newly released C1/C2/C3 groups. This never executes a model."""
+    """Reconcile a bounded number of newly released C1/C2/C3 groups (prioritizing C3 -> C2 -> C1)."""
     from lab_arena.collection_pool_source import funded_source, NoCorrectionState
     from scripts.prepare_collection_experiment import store_private_json
 
@@ -651,6 +710,8 @@ def stage_followups(
         or not 1 <= c4_teacher_cap_microusd <= 10_000_000_000
     ):
         raise ValueError("invalid C4 teacher cap")
+    allowed_collections = _normalize_followup_collections(collections)
+    teacher_pool = _normalize_c4_teachers(c4_teachers)
     digest = json.loads(read_file(exports / "current.json"))["snapshot"]
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("invalid release index")
@@ -670,8 +731,10 @@ def stage_followups(
         if p["collection"] == "C5":
             prior_maps[p["sandbox"]].update(c["scenario_id"] for c in value["cases"])
     result = []
-    for batch, raw in sorted(manifests.items()):
+    for batch, raw in sorted(manifests.items(), key=_followup_manifest_sort_key):
         collection = raw["program"]["collection"]
+        if allowed_collections is not None and collection not in allowed_collections:
+            continue
         if collection == "C1":
             if raw.get("followups") != ["C4", "C5"]:
                 continue
@@ -687,10 +750,9 @@ def stage_followups(
         if spec.batch_id != batch:
             raise ValueError("baseline source identity changed")
         baseline_caps = {a["model"]: a["budget_microusd"] for a in raw["arms"]}
-        # Preserve each parent's explicit ceiling. A C2 correction can use a
-        # third approved teacher, whose ceiling stays within the parent's maximum.
-        # For cheap C3 hosted student runs, allow a frontier teacher ceiling so C4 rescues
-        # do not inherit the smaller student cap.
+        # Preserve each parent's explicit ceiling by default. When `--recommended-c4-caps`
+        # is enabled, right-size each C4 teacher to `RECOMMENDED_CAPS_MICROUSD[m]` so
+        # high-reservation parent arms (e.g. Kimi $0.18) do not inflate fast rescue lanes.
         teacher_cap = (
             (
                 c4_teacher_cap_microusd
@@ -698,12 +760,26 @@ def stage_followups(
                 else max(max(baseline_caps.values()), 35_000)
             )
             if collection == "C3"
-            else max(baseline_caps.values())
+            else (
+                c4_teacher_cap_microusd
+                if c4_teacher_cap_microusd is not None
+                else max(baseline_caps.values())
+            )
         )
-        c4_caps = {m: teacher_cap for m in GENERATOR_ROUTES}
-        for m, v in baseline_caps.items():
-            if m in c4_caps:
-                c4_caps[m] = v
+        if recommended_c4_caps:
+            c4_caps = {
+                m: (
+                    c4_teacher_cap_microusd
+                    if c4_teacher_cap_microusd is not None
+                    else RECOMMENDED_CAPS_MICROUSD.get(m, teacher_cap)
+                )
+                for m in GENERATOR_ROUTES
+            }
+        else:
+            c4_caps = {m: teacher_cap for m in GENERATOR_ROUTES}
+            for m, v in baseline_caps.items():
+                if m in c4_caps and not (collection == "C3" and c4_teacher_cap_microusd is not None):
+                    c4_caps[m] = v
         for sid, g in sorted(roster.get(batch, {}).items()):
             if not g.get("file"):
                 continue
@@ -805,14 +881,10 @@ def stage_followups(
                     ):
                         continue
                     teachers = tuple(
-                        m
-                        for m in (
-                            programs.CLOSE,
-                            programs.FAR,
-                            "nvidia/nemotron-3.5-super-vl",
-                        )
-                        if m != source["student_model"]
+                        m for m in teacher_pool if m != source["student_model"]
                     )[:2]
+                    if len(teachers) < 2:
+                        raise ValueError("at least two distinct C4 rescue teachers required")
                     packs.append(
                         _pack(
                             programs.program(
@@ -911,7 +983,22 @@ def reconcile_cli(argv):
         "--c4-teacher-cap-microusd",
         type=int,
         default=None,
-        help="Explicit teacher cap for C3->C4 exact-state rescues",
+        help="Explicit teacher cap for C4 exact-state rescues",
+    )
+    parser.add_argument(
+        "--collections",
+        default=None,
+        help="Optional comma-separated subset of collections to scan (e.g. C3,C2)",
+    )
+    parser.add_argument(
+        "--recommended-c4-caps",
+        action="store_true",
+        help="Right-size C4 per-teacher caps to RECOMMENDED_CAPS_MICROUSD instead of max parent cap",
+    )
+    parser.add_argument(
+        "--c4-teachers",
+        default=None,
+        help="Comma-separated approved C4 teacher pool or 'fast' (Flash, Qwen 27B, Mistral 4, Nemotron)",
     )
     a = parser.parse_args(argv)
     load_scoped_environment(a.environment_file)
@@ -930,6 +1017,9 @@ def reconcile_cli(argv):
         include_c2=a.include_c2,
         include_c3=a.include_c3,
         c4_teacher_cap_microusd=a.c4_teacher_cap_microusd,
+        collections=a.collections,
+        recommended_c4_caps=a.recommended_c4_caps,
+        c4_teachers=a.c4_teachers,
     )
     print(json.dumps({"reviewed": result}))
     return 0

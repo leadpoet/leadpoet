@@ -21,10 +21,33 @@ from lab_arena.collection_training_eligibility import row_training_exclusion
 from lab_arena.collection_workflow import workflow_sources
 from scripts.collection_review import read_file
 
-def _pack(doc, cases, models, cap, *, receipts=None, reference_route=REFERENCE_ROUTE, long_turn_models=()):
+# Per-run ceilings include the next call reservation while earlier charges remain spent.
+RECOMMENDED_CAPS_MICROUSD = {
+    "qwen/qwen3.8-27b": 45_000,
+    "deepseek/deepseek-v4.1-flash-1017": 25_000,
+    "nvidia/nemotron-3.5-super-vl": 25_000,
+    "deepseek/deepseek-v4-pro-0813": 100_000,
+    "moonshotai/kimi-k3.1-pro": 180_000,
+    "mistralai/mistral-large-4-0": 65_000,
+    "thinkingmachines/inkling-2-mini": 15_000,
+}
+
+
+def _pack(
+    doc,
+    cases,
+    models,
+    cap,
+    *,
+    repeats=None,
+    receipts=None,
+    reference_route=REFERENCE_ROUTE,
+    long_turn_models=(),
+):
     collection = doc["collection"]
     role = {"C3": "student", "C4": "continuation"}.get(collection, "expert")
-    repeat = {"C3": 8, "C4": 2}.get(collection, 4)
+    default_repeat = {"C3": 8, "C4": 2}.get(collection, 4)
+    repeat = default_repeat if repeats is None else repeats
     arms = [
         dict(
             id=f"{role}-{i}",
@@ -96,10 +119,65 @@ def source_coverage(raws):
     return coverage
 
 
-def calibration_ordinals(family):
-    # Spread across pattern strata even when a future registry has more than 200.
-    count = max(programs.sandbox(family)["patterns"], 200)
-    return [i * count // 200 for i in range(200)]
+def calibration_ordinals(family, *, start=0, count=200):
+    if (
+        type(start) is not int
+        or type(count) is not int
+        or start < 0
+        or count < 1
+    ):
+        raise ValueError("invalid ordinal window")
+    if start == 0 and count == 200:
+        # Spread across pattern strata even when a future registry has more than 200.
+        span = max(programs.sandbox(family)["patterns"], 200)
+        ordinals = [i * span // 200 for i in range(200)]
+    else:
+        ordinals = [start + i for i in range(count)]
+    if any(not programs.is_eligible_training_ordinal(n) for n in ordinals):
+        raise ValueError(
+            "training ordinals cannot overlap A15 reserved dev ordinals (200..399) or exceed band width"
+        )
+    return ordinals
+
+
+def _select_ordinals(base_ordinals, *, band, parity):
+    if parity == "default":
+        selected = base_ordinals[:: 2 if band in (2, 3) else 1]
+    elif parity == "even":
+        selected = [n for n in base_ordinals if n % 2 == 0]
+    elif parity == "odd":
+        selected = [n for n in base_ordinals if n % 2 == 1]
+    elif parity == "all":
+        selected = list(base_ordinals)
+    else:
+        raise ValueError("unknown ordinal parity")
+    if not selected:
+        raise ValueError("selected ordinal parity produced no cases")
+    return selected
+
+
+def _c2_models(cohort):
+    if cohort in ("default", "paired"):
+        return (programs.CLOSE, programs.FAR)
+    if cohort == "remaining":
+        return programs.REMAINING_TEACHERS
+    if cohort == "all":
+        return programs.TEACHERS
+    raise ValueError("unknown C2 teacher cohort")
+
+
+def _append_chunked_packs(
+    packs, make_pack, doc, family, band, ordinals, models, cap, *, size, repeats=None
+):
+    cases = [
+        {"scenario_id": f"{family}-s{band * programs.BAND + n}"}
+        for n in ordinals
+    ]
+    # The first case is always a separate canary. Expanding the
+    # series keeps that exact manifest and never buys its slots twice.
+    packs.append(make_pack(doc, cases[:1], models, cap, repeats=repeats))
+    for i in range(1, len(cases), size):
+        packs.append(make_pack(doc, cases[i : i + size], models, cap, repeats=repeats))
 
 
 def publish(packs, prompt, directory, inputs):
@@ -191,23 +269,51 @@ def publish(packs, prompt, directory, inputs):
 
 
 def compile_program(args):
+    import importlib
     from scripts.run_lab_arena_service import load_scoped_environment
     from lab_arena.collection_experiment import verify_provenance
 
     if getattr(args, "student_model", None) is not None and args.collection != "C3":
         raise ValueError("student model selection applies only to C3")
-    make_pack = partial(_pack, reference_route=getattr(args, "reference_route", REFERENCE_ROUTE),
-                        long_turn_models=getattr(args, "long_turn_model", ()))
+    teacher_cohort = getattr(args, "teacher_cohort", "default") or "default"
+    if teacher_cohort != "default" and args.collection != "C2":
+        raise ValueError("teacher cohort selection applies only to C2")
+    ordinal_parity = getattr(args, "ordinal_parity", "default") or "default"
+    if ordinal_parity != "default" and args.collection not in ("C1", "C2", "C3"):
+        raise ValueError("ordinal parity selection applies only to C1, C2 and C3")
+    custom_repeats = getattr(args, "repeats", None)
+    if custom_repeats is not None and (
+        args.collection not in ("C1", "C2", "expand-c2", "expand-overnight")
+        or custom_repeats not in (4, 8)
+    ):
+        raise ValueError("custom repeat count must be 4 or 8 on C1 or C2 programs")
+    ordinal_start = getattr(args, "ordinal_start", 0)
+    ordinal_count = getattr(args, "ordinal_count", 200)
+    make_pack = partial(
+        _pack,
+        reference_route=getattr(args, "reference_route", REFERENCE_ROUTE),
+        long_turn_models=getattr(args, "long_turn_model", ()),
+    )
     if args.environment_file:
         load_scoped_environment(args.environment_file)
+    use_recommended = bool(getattr(args, "recommended_caps", False))
     cap_microusd = getattr(args, "cap_microusd", None)
-    if (
-        (type(cap_microusd) is not int or not 1 <= cap_microusd <= 10_000_000_000)
-        or args.start_pack < 0
-        or (args.pack_count is not None and args.pack_count < 1)
-    ):
-        raise ValueError("invalid spending ceiling or pack range")
-    cap = dict.fromkeys(STANDING_ROUTES, cap_microusd)
+    if use_recommended:
+        if cap_microusd is not None:
+            raise ValueError("choose either --cap-microusd or --recommended-caps")
+        if args.start_pack < 0 or (args.pack_count is not None and args.pack_count < 1):
+            raise ValueError("invalid spending ceiling or pack range")
+        cap = {
+            m: RECOMMENDED_CAPS_MICROUSD[m] for m in STANDING_ROUTES
+        }
+    else:
+        if (
+            (type(cap_microusd) is not int or not 1 <= cap_microusd <= 10_000_000_000)
+            or args.start_pack < 0
+            or (args.pack_count is not None and args.pack_count < 1)
+        ):
+            raise ValueError("invalid spending ceiling or pack range")
+        cap = dict.fromkeys(STANDING_ROUTES, cap_microusd)
     overrides = set()
     for override in args.cap_for:
         model, sep, value = override.partition("=")
@@ -236,7 +342,11 @@ def compile_program(args):
             split = programs.producer_partition(sources[1], family, programs.BAND)
             if _hash(split) != entry["partition"]:
                 raise ValueError("registry differs from producer split")
-            native = getattr(sources[1], "sandbox_v3", None)
+            native = (
+                importlib.import_module("gtm_chains_v4")
+                if entry.get("grader") == "chain"
+                else getattr(sources[1], "sandbox_v3", None)
+            )
             if native is None or any(
                 native.tool_aliases(family, b) != entry["aliases"][v]
                 for b, v in programs.VARIANTS.items()
@@ -248,6 +358,9 @@ def compile_program(args):
             if args.collection in ("C1", "C2", "C3"):
                 if args.student_bundle or args.exports:
                     raise ValueError("fresh programs do not take source evidence")
+                base_ordinals = calibration_ordinals(
+                    family, start=ordinal_start, count=ordinal_count
+                )
                 bands = (
                     (2, 3)
                     if args.collection == "C2"
@@ -258,16 +371,16 @@ def compile_program(args):
                     )
                 )
                 for band in bands:
-                    ordinals = calibration_ordinals(family)[
-                        :: 2 if band in (2, 3) else 1
-                    ]
+                    ordinals = _select_ordinals(
+                        base_ordinals, band=band, parity=ordinal_parity
+                    )
                     doc = programs.program(
                         args.collection, family, programs.VARIANTS[band]
                     )
                     models = (
                         programs.TEACHERS
                         if args.collection == "C1"
-                        else (programs.CLOSE, programs.FAR)
+                        else _c2_models(teacher_cohort)
                     )
                     if args.collection == "C3":
                         student_model = getattr(args, "student_model", None) or programs.STUDENT
@@ -275,17 +388,93 @@ def compile_program(args):
                         models = (student_model.lower(),)
                         cap.setdefault(
                             models[0],
-                            cap_microusd,
+                            RECOMMENDED_CAPS_MICROUSD.get(models[0], 15_000)
+                            if use_recommended
+                            else cap_microusd,
                         )
-                    cases = [
-                        {"scenario_id": f"{family}-s{band*programs.BAND+n}"}
-                        for n in ordinals
-                    ]
-                    # The first case is always a separate canary. Expanding the
-                    # series keeps that exact manifest and never buys its slots twice.
-                    packs.append(make_pack(doc, cases[:1], models, cap))
-                    for i in range(1, len(cases), size):
-                        packs.append(make_pack(doc, cases[i : i + size], models, cap))
+                    _append_chunked_packs(
+                        packs,
+                        make_pack,
+                        doc,
+                        family,
+                        band,
+                        ordinals,
+                        models,
+                        cap,
+                        size=size,
+                        repeats=custom_repeats,
+                    )
+                continue
+            if args.collection == "expand-c2":
+                if args.student_bundle or args.exports:
+                    raise ValueError("fresh programs do not take source evidence")
+                base_ordinals = calibration_ordinals(
+                    family, start=ordinal_start, count=ordinal_count
+                )
+                for band in (2, 3):
+                    doc = programs.program("C2", family, programs.VARIANTS[band])
+                    for parity, models in (
+                        ("even", programs.REMAINING_TEACHERS),
+                        ("odd", programs.TEACHERS),
+                    ):
+                        _append_chunked_packs(
+                            packs,
+                            make_pack,
+                            doc,
+                            family,
+                            band,
+                            _select_ordinals(base_ordinals, band=band, parity=parity),
+                            models,
+                            cap,
+                            size=size,
+                            repeats=custom_repeats,
+                        )
+                continue
+            if args.collection == "expand-overnight":
+                if args.student_bundle or args.exports:
+                    raise ValueError("fresh programs do not take source evidence")
+                if ordinal_start == 0:
+                    wave2_start = 400
+                elif type(ordinal_start) is int and ordinal_start >= 400:
+                    wave2_start = ordinal_start
+                else:
+                    raise ValueError(
+                        "expand-overnight wave-2 ordinal start must be >= 400"
+                    )
+                c2_ordinals = calibration_ordinals(family, start=0, count=200)
+                for band in (2, 3):
+                    doc = programs.program("C2", family, programs.VARIANTS[band])
+                    for parity, models in (
+                        ("even", programs.REMAINING_TEACHERS),
+                        ("odd", programs.TEACHERS),
+                    ):
+                        _append_chunked_packs(
+                            packs,
+                            make_pack,
+                            doc,
+                            family,
+                            band,
+                            _select_ordinals(c2_ordinals, band=band, parity=parity),
+                            models,
+                            cap,
+                            size=size,
+                            repeats=custom_repeats,
+                        )
+                wave2_ordinals = calibration_ordinals(
+                    family, start=wave2_start, count=ordinal_count
+                )
+                _append_chunked_packs(
+                    packs,
+                    make_pack,
+                    programs.program("C1", family, "base"),
+                    family,
+                    1,
+                    wave2_ordinals,
+                    programs.TEACHERS,
+                    cap,
+                    size=size,
+                    repeats=8 if custom_repeats is None else custom_repeats,
+                )
                 continue
             if args.collection == "C4" and args.student_bundle:
                 receipt = json.loads(
@@ -308,7 +497,7 @@ def compile_program(args):
                     src_family, src_variant, ordinal = programs.identity(val["scenario_id"])
                     if src_family != family:
                         continue
-                    if ordinal not in calibration_ordinals(family)[::2]:
+                    if not programs.is_eligible_training_ordinal(ordinal):
                         continue
                     decision = programs.source_case(val)["decision_sha256"]
                     prior = previous[(family, src_variant, ordinal, "node_student")]
@@ -354,11 +543,18 @@ def compile_program(args):
                 "funded C4 and C5 are compiled by reconcile-v3 from an opted-in C1 pack"
             )
     if getattr(args, "followups", False):
-        if args.collection not in ("C1", "C2", "C3"):
+        if args.collection not in (
+            "C1",
+            "C2",
+            "C3",
+            "expand-c2",
+            "expand-overnight",
+        ):
             raise ValueError("only C1, C2 and C3 programs can opt into follow-ups")
-        followup_kinds = ["C4", "C5"] if args.collection == "C1" else ["C4"]
         for raw in packs:
-            raw["followups"] = list(followup_kinds)
+            raw["followups"] = (
+                ["C4", "C5"] if raw["program"]["collection"] == "C1" else ["C4"]
+            )
     if args.collection == "C4" and args.student_bundle and not packs:
         # An already covered student decision has nothing to publish under the paid admission lock.
         return []
@@ -380,13 +576,41 @@ def generator_options(parser):
 def cli(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     generator_options(parser)
-    parser.add_argument("collection", choices=("C1", "C2", "C3", "C4"))
+    parser.add_argument(
+        "collection",
+        choices=("C1", "C2", "C3", "C4", "expand-c2", "expand-overnight"),
+    )
     parser.add_argument("--family", action="append", required=True)
     for field in ("prompt", "directory", "inputs", "champion-repo", "poet-repo"):
         parser.add_argument("--" + field, type=Path, required=True)
-    parser.add_argument("--cap-microusd", type=int, required=True)
+    cap_group = parser.add_mutually_exclusive_group(required=True)
+    cap_group.add_argument("--cap-microusd", type=int)
+    cap_group.add_argument(
+        "--recommended-caps",
+        action="store_true",
+        help="Use per-model ceilings that cover approved route reservations",
+    )
     parser.add_argument(
         "--cap-for", action="append", default=[], metavar="MODEL=MICROUSD"
+    )
+    parser.add_argument("--ordinal-start", type=int, default=0)
+    parser.add_argument("--ordinal-count", type=int, default=200)
+    parser.add_argument(
+        "--ordinal-parity",
+        choices=("default", "even", "odd", "all"),
+        default="default",
+    )
+    parser.add_argument(
+        "--teacher-cohort",
+        choices=("default", "paired", "remaining", "all"),
+        default="default",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        choices=(4, 8),
+        default=None,
+        help="Override C1/C2 repeat count (use 8 on fresh waves to populate S3 reward groups)",
     )
     parser.add_argument("--start-pack", type=int, default=0)
     parser.add_argument("--pack-count", type=int)
@@ -483,17 +707,23 @@ def stage_followups(
         for sid, g in sorted(roster.get(batch, {}).items()):
             if not g.get("file"):
                 continue
+            family, var, ordn = programs.identity(sid)
+            # The older marker did not cover C4 outside its calibration subset.
+            # Keep its receipt and review these cases once under the expanded scope.
+            old_ordinals = calibration_ordinals(family)
+            if collection != "C3" or var != "base":
+                old_ordinals = old_ordinals[::2]
+            suffix = ".json" if ordn in old_ordinals else ".all-ordinals.json"
             mark = (
                 inputs
                 / "program-followups"
                 / batch
-                / (g["dataset_sha256"].removeprefix("sha256:") + ".json")
+                / (g["dataset_sha256"].removeprefix("sha256:") + suffix)
             )
             if mark.exists():
                 continue
             if len(result) >= max_cases:
                 return result
-            family, var, ordn = programs.identity(sid)
             expected_variants = (
                 {"base"}
                 if collection == "C1"
@@ -517,11 +747,6 @@ def stage_followups(
             packs = []
             source_objects = {}
             expected_role = "student" if collection == "C3" else "expert"
-            eligible_ordinals = (
-                calibration_ordinals(family)
-                if collection == "C3" and var == "base"
-                else calibration_ordinals(family)[::2]
-            )
             with ZipFile(path) as archive:
                 for rid in sorted(g["released"]):
                     data = archive.read("trajectories/" + rid + ".jsonl")
@@ -552,7 +777,7 @@ def stage_followups(
                     if (
                         row["verified_task_pass"]
                         or row_training_exclusion(row)
-                        or ordn not in eligible_ordinals
+                        or not programs.is_eligible_training_ordinal(ordn)
                         or len(prior_corrections[(family, var, ordn, "funded_failure")])
                         >= programs.SOURCES_PER_ORDINAL["funded_failure"]
                     ):
@@ -604,7 +829,11 @@ def stage_followups(
                     prior_corrections[(family, var, ordn, "funded_failure")].add(
                         case["decision_sha256"]
                     )
-            if collection == "C1":
+            if (
+                collection == "C1"
+                and ordn in calibration_ordinals(family)
+                and all(a["repeats"] == 4 for a in raw["arms"])
+            ):
                 draws = {(r["model"], r["repeat"]) for r in observations}
                 expected = {(m, i) for m in programs.TEACHERS for i in range(1, 5)}
                 if (
@@ -634,7 +863,11 @@ def stage_followups(
                             arm[field] = baseline[arm["model"]][field]
                     packs.append(sweep)
                     prior_maps[family].add(sid)
-            published = publish(packs, prompt, directory, (inputs, source_objects))
+            published = (
+                publish(packs, prompt, directory, (inputs, source_objects))
+                if packs
+                else []
+            )
             store_private_json(
                 mark,
                 {

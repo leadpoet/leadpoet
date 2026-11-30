@@ -1157,6 +1157,35 @@ def _selected_packs(database):
     return set(result)
 
 
+
+def _pool_poll(database):
+    funds = database.rpc("collection_pool_fundable_v1", {})
+    if type(funds) is not int or funds < 0:
+        raise ValueError("invalid signed pool capacity")
+    return funds, _selected_packs(database) if funds else set()
+
+
+def _finite_refill_poll(database, *, clock=time.monotonic):
+    """Read advisory routing once per five seconds across the parent's finite worker pool."""
+    expires = 0
+    hint = None
+
+    def poll():
+        nonlocal expires, hint
+        if hint is None or clock() >= expires:
+            try:
+                funds, packs = _pool_poll(database)
+            except ArenaStoreError as exc:
+                if not _defer_unavailable_preclaim(exc, "coordinator"):
+                    raise
+                funds, packs = 0, set()
+            # Ending the finite selection returns control to normal discovery on the next tick.
+            hint = (funds, packs) if packs else (0, set())
+            expires = clock() + 5
+        return hint
+
+    return poll
+
 def governed_tick(args, lane, deadline, *, first_poll=None):
     """One authenticated experiment in this process; no shared harness module globals."""
     from lab_arena.collection_intake import register_signatures
@@ -1194,15 +1223,7 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
 
     try:
         try:
-            if first_poll is None:
-                funds = db.rpc("collection_pool_fundable_v1", {})
-                if type(funds) is not int or funds < 0:
-                    raise ValueError("invalid signed pool capacity")
-                if not funds:
-                    return 0
-                selected = _selected_packs(db)
-            else:
-                funds, selected = first_poll
+            funds, selected = _pool_poll(db) if first_poll is None else first_poll
         except ArenaStoreError as exc:
             if _defer_unavailable_preclaim(exc, lane):
                 return 0
@@ -1290,6 +1311,7 @@ def run_governed_lanes(
     executor=None,
     tick=governed_tick,
     first_poll=None,
+    refill_poll=None,
     clock=time.monotonic,
     timer_active=_worker_timer_active,
 ):
@@ -1347,13 +1369,17 @@ def run_governed_lanes(
                 progress |= bool(count)
             if progress and clock() < deadline and timer_active():
                 busy = set(running.values())
-                for lane in range(lanes):
-                    if (
-                        lane not in busy
-                        and lane not in stopped
-                        and counts[lane] < limit
-                    ):
-                        running[workers.submit(tick, args, lane, deadline)] = lane
+                ready = [lane for lane in range(lanes)
+                         if lane not in busy and lane not in stopped and counts[lane] < limit]
+                if ready:
+                    refill_tick = tick
+                    if refill_poll is not None:
+                        hint = refill_poll()
+                        if not hint[0] or not hint[1]:
+                            continue
+                        refill_tick = partial(tick, first_poll=hint)
+                    for lane in ready:
+                        running[workers.submit(refill_tick, args, lane, deadline)] = lane
     if stopped:
         raise RuntimeError(
             "governed worker cycle had an unconfirmed operation; inspect its journal"
@@ -1451,6 +1477,7 @@ def main(argv=None):
                     run_governed_lanes(
                         args, database.rpc("collection_worker_lanes_v1", {}),
                         first_poll=(funds, selected) if selected else None,
+                        refill_poll=_finite_refill_poll(database) if selected else None,
                     )
                 return 0
             def scan():

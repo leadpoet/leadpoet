@@ -34,12 +34,23 @@ TEACHERS = (
     CLOSE,
     "nvidia/nemotron-3.5-super-vl",
 )
+REMAINING_TEACHERS = tuple(m for m in TEACHERS if m not in {CLOSE, FAR})
 VARIANTS = {1: "base", 2: "brief", 3: "review"}
 BAND = 10_000_000
+A15_RESERVED_ORDINALS = range(200, 400)
 SOURCES_PER_ORDINAL = {"funded_failure": 3, "node_student": 4}
 SHA = re.compile(r"sha256:[a-f0-9]{64}")
 FAMILY = re.compile(r"P[1-9][0-9]{0,3}")
 SCENARIO = re.compile(r"(P[1-9][0-9]{0,3})-s([1-9][0-9]{0,7})")
+
+
+def is_eligible_training_ordinal(ordinal) -> bool:
+    """Training ordinals exclude 200..399, which are sealed for A15 fit/pick dev selection."""
+    return (
+        type(ordinal) is int
+        and 0 <= ordinal < BAND
+        and ordinal not in A15_RESERVED_ORDINALS
+    )
 
 # None of the six approved teacher endpoints serves these exact student weights.
 # S9 becomes available only after a real route/rights review pins the exact
@@ -398,7 +409,9 @@ def validate_program(raw):
     cases, arms = raw["cases"], raw["arms"]
     models = [arm["model"] for arm in arms]
     if len(models) != len(set(models)) or any(
-        identity(c["scenario_id"])[:2] != (family, variant) for c in cases
+        identity(c["scenario_id"])[:2] != (family, variant)
+        or not is_eligible_training_ordinal(identity(c["scenario_id"])[2])
+        for c in cases
     ):
         raise ValueError("registered case or model roster differs")
     if collection == "C4":
@@ -433,10 +446,11 @@ def validate_program(raw):
     ):
         raise ValueError("the pass-rate map requires all six base teacher arms")
     if collection == "C2" and (
-        variant not in {"brief", "review"} or set(models) != {CLOSE, FAR}
+        variant not in {"brief", "review"}
+        or set(models) not in ({CLOSE, FAR}, set(REMAINING_TEACHERS), set(TEACHERS))
     ):
         raise ValueError(
-            "the variant comparison requires the paired close and far teachers"
+            "the variant comparison requires an approved teacher cohort on brief or review"
         )
     expected_followups = {"C1": ["C4", "C5"], "C2": ["C4"], "C3": ["C4"]}.get(collection)
     if "followups" in raw and (
@@ -444,11 +458,23 @@ def validate_program(raw):
     ):
         raise ValueError("only C1, C2 and C3 programs may request their approved follow-ups")
     role = {"C3": "student", "C4": "continuation"}.get(collection, "expert")
-    repeat = {"C3": 8, "C4": 2}.get(collection, 4)
+    allowed_repeats = {
+        "C1": (4, 8),
+        "C2": (4, 8),
+        "C3": (8,),
+        "C4": (2,),
+        "C5": (4,),
+    }[collection]
     effort = "high" if collection == "C5" else "low"
-    if any(
-        a["role"] != role or a["repeats"] != repeat or a["reasoning_effort"] != effort
-        for a in arms
+    observed_repeats = {a["repeats"] for a in arms}
+    if (
+        len(observed_repeats) != 1
+        or any(
+            a["role"] != role
+            or a["repeats"] not in allowed_repeats
+            or a["reasoning_effort"] != effort
+            for a in arms
+        )
     ):
         raise ValueError(
             "registered arm effort, role or repeats differ from the research design"

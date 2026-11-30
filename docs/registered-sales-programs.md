@@ -2,6 +2,12 @@
 
 V3 runs through the existing standing miner pool. The operator selects the tasks, model routes and limits. The original enrollment and verified actual-cost reward rules apply. Frozen historical manifests retain their original producer and grader.
 
+## Expanding an existing overnight collection
+
+Use `prepare-v3 expand-overnight --recommended-caps --followups` with the same four families, paths, and approved teacher routes as the original packs. The expansion stages the remaining C2 comparisons on training ordinals 0–199 and eight C1 draws per model on ordinals 400–599. Ordinals 200–399 are reserved for development. The operator must include the staged slots in the funded selection before the worker can claim them.
+
+The recommended ceilings, in USD per run, are 0.025 for DeepSeek Flash and Nemotron, 0.045 for Qwen, 0.065 for Mistral, 0.10 for DeepSeek Pro and 0.18 for Kimi. The broker reserves the maximum cost of the next call while prior charges remain spent. For example, recent accepted Kimi runs needed up to 0.176181 USD of combined headroom. Miners earn from verified actual costs under their signed terms. The existing per-grant and per-run spending checks apply to each claim.
+
 ## Starting a program
 
 Use the approved champion repository, the private Poet repository and the production rubric. Stage a finite one-case C1 pack with the following command. Set an explicit approved per-run ceiling with `--cap-microusd`, and use `--cap-for MODEL=MICROUSD` for individual models. The ceiling must cover the broker's worst-case request reservation and the full run, not only average observed cost. The proposed automatic $0.015–$0.035 caps were not retained: the current Kimi route reserves more than $0.078 for even a minimal 8,192-token request. Each assignment reserves only its own model's ceiling; existing packs keep their signed limits.

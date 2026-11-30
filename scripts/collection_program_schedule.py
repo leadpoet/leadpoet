@@ -161,6 +161,12 @@ def slot_keys(raw):
                 )
 
 
+def _correction_key(raw, case):
+    program = raw["program"]
+    return (program["registry_sha256"], program["source_kind"],
+            case["scenario_id"], case["decision_sha256"])
+
+
 def source_coverage(raws):
     coverage = defaultdict(set)
     for raw in raws:
@@ -246,6 +252,8 @@ def publish(packs, prompt, directory, inputs):
     staged = {}
     with lock_pool_directory(directory):
         occupied = {}
+        correction_owners = {}
+        verified_owners = set()
         existing = []
         originals = {}
         for path in sorted(directory.glob("pool-*.json")):
@@ -253,6 +261,10 @@ def publish(packs, prompt, directory, inputs):
             existing.append(old)
             if "route_parent" not in old:
                 originals[path.stem] = old
+            program = old.get("program") or {}
+            if program.get("collection") == "C4" and not programs.is_retired_program(program):
+                for case in old["cases"]:
+                    correction_owners.setdefault(_correction_key(old, case), (path.stem, old))
             for slot in slot_keys(old):
                 occupied.setdefault(slot, old.get("route_parent", path.stem))
         for raw in packs:
@@ -260,6 +272,29 @@ def publish(packs, prompt, directory, inputs):
             if programs.is_retired_program(raw["program"]):
                 raise ValueError("retired sandbox versions cannot be purchased")
             bid = spec.batch_id
+            if raw["program"]["collection"] == "C4":
+                # The discovery pass runs outside this lock. A concurrent publisher
+                # may already have bought this exact decision using different teachers.
+                available = []
+                for case in raw["cases"]:
+                    owner = correction_owners.get(_correction_key(raw, case))
+                    if owner is None or owner[0] == bid:
+                        available.append(case)
+                    elif owner[0] not in verified_owners:
+                        if load_experiment(owner[1], prompt).batch_id != owner[0]:
+                            raise ValueError("prior correction differs from its frozen manifest")
+                        verified_owners.add(owner[0])
+                if not available:
+                    continue
+                if len(available) != len(raw["cases"]):
+                    repeats = sum(a["repeats"] for a in raw["arms"])
+                    case_cap = sum(a["repeats"] * a["budget_microusd"] for a in raw["arms"])
+                    raw = dict(raw, cases=available, max_slots=len(available) * repeats,
+                               budget_microusd=len(available) * case_cap)
+                    spec = load_experiment(raw, prompt)
+                    bid = spec.batch_id
+                for case in available:
+                    correction_owners[_correction_key(raw, case)] = (bid, raw)
             purchase = raw.get("route_parent", bid)
             if purchase != bid:
                 original = originals.get(purchase)

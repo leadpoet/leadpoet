@@ -609,6 +609,24 @@ def test_multi_round_bf16_student_checkpoint_signing_and_freeze_while_quarantini
             model_revision=round1_rev,
         )
 
+    # The producer binds the model's verified checkpoint revision to the original dossier.
+    import hashlib
+    import json
+    summary = dict(schema="poet.student-trajectory.v1", producer_run_id=run_folder.name,
+                   student_model=v3.INKLING_STUDENT, model_revision=round1_rev,
+                   scenario_id="P9-s10000000", repeat=0,
+                   original_sha256={k: hashlib.sha256(v.encode()).hexdigest() for k, v in dossier.items()})
+    (run_folder / "student.json").write_text(json.dumps(summary))
+    settings = dict(mode="C3", model=v3.INKLING_STUDENT, revision=round1_rev,
+                    checkpoint_revision=round1_rev, family="P9", seeds=[10000000])
+    (run_folder.parent / "settings.json").write_text(json.dumps(settings))
+    (run_folder / "student.json").chmod(0o600)
+    (run_folder.parent / "settings.json").chmod(0o600)
+    assert not v3.is_approved_student_checkpoint(v3.INKLING_STUDENT, v3.QWEN_STUDENT_REVISION,
+                                                 extra_revisions=[v3.QWEN_STUDENT_REVISION])
+    with pytest.raises(ValueError, match="original node evidence"):
+        prepare_student_source(harness, builders, run_folder, model=v3.INKLING_STUDENT,
+                               model_revision="b" * 40, extra_student_revisions=["b" * 40])
     # With extra_student_revisions=(round1_rev,), node rollout + C4 student source + provenance succeed!
     traj = node_trajectory(
         dossier,
@@ -667,7 +685,7 @@ def test_multi_round_bf16_student_checkpoint_signing_and_freeze_while_quarantini
             "split_sha256": entry["partition"],
             "sources": {
                 src_hash: {
-                    "role": "untuned_student",
+                    "role": "checkpoint_student",
                     "model": v3.INKLING_STUDENT,
                     "model_revision": round1_rev,
                     "source_run_id": "r1-fail-0",
@@ -749,12 +767,18 @@ def test_multi_round_bf16_student_checkpoint_signing_and_freeze_while_quarantini
         )
 
     # Supplying student_revisions=(round1_rev,) freezes A1/A2/A3/A4/A8/A10/A14 from bf16 while excluding fp4 from positive SFT/RLOO!
+    base_nodes = []
+    for rep in range(8):
+        passed = rep < 4
+        base = _student_row(f"base-bf16-{rep}", v3.INKLING_STUDENT, v3.INKLING_STUDENT_REVISION, rep, passed)
+        base["repeat_group_id"] = "base-group"
+        base_nodes.append(base)
     out_bundle = tmp_path / "round2-bundle"
     manifest = freeze.freeze(
         tmp_path,
         out_bundle,
         snapshot="9" * 64,
-        node_rows=[(r, "node-r1") for r in r1_nodes],
+        node_rows=[(r, "node-r1") for r in r1_nodes + base_nodes],
         student_model=v3.INKLING_STUDENT,
         student_revisions=[round1_rev],
     )
@@ -764,6 +788,11 @@ def test_multi_round_bf16_student_checkpoint_signing_and_freeze_while_quarantini
         text = (out_bundle / "arms" / f"{arm}.jsonl").read_text()
         assert manifest["arm_counts"][arm]["examples"] > 0
         assert "r1-bf16-" in text
-        assert "subnet-fp4-c3-" not in text
+        assert "subnet-fp4-c3-" not in text and "base-bf16-" not in text
+    group_file = tmp_path / "round2-groups.jsonl"
+    assert freeze.materialize(out_bundle, "A14", group_file) == 1
+    group = json.loads(group_file.read_text())
+    assert group["model_revision"] == round1_rev and group["scenario_id"]
+    assert len(group["members"]) == 8
     for arm in ("A4", "A8"):
         assert manifest["arm_counts"][arm]["examples"] > 0

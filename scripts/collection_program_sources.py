@@ -10,7 +10,7 @@ import re
 
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from lab_arena import collection_programs as programs
-from lab_arena.collection_checkpoint import _native_files, prepare_student_source
+from lab_arena.collection_checkpoint import _native_files, prepare_student_source, verify_checkpoint_dossier
 from lab_arena.collection_node_runs import NODES, RESTATEMENTS, node_trajectory, require_restatement_evidence
 from lab_arena.collection_experiment import NAME, _hash
 from lab_arena.collection_workflow import workflow_sources
@@ -56,6 +56,9 @@ def sign_nodes(args):
                 raise ValueError("duplicate or invalid producer run id")
             seen.add(rid)
             original = _native_files(folder)
+            tuned = not programs.is_approved_student(item["student_model"], item["model_revision"])
+            if tuned and verify_checkpoint_dossier(folder, original, item["student_model"], item["model_revision"]) != rid:
+                raise ValueError("signed index differs from the original checkpoint run ID")
             digest = _hash(original)
             if digest in runs:
                 raise ValueError("a duplicate native dossier cannot count as a new run")
@@ -89,7 +92,7 @@ def sign_nodes(args):
                 source_hash = _hash(source)
                 store_private_json(out / "inputs" / (source_hash[7:] + ".json"), source)
                 sources[source_hash] = dict(
-                    role="untuned_student",
+                    role="checkpoint_student" if tuned else "untuned_student",
                     model=item["student_model"],
                     model_revision=item["model_revision"],
                     source_run_id=rid,

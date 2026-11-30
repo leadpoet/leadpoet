@@ -342,7 +342,9 @@ def verified_node_runs(
                 src,
                 extra_student_revisions=extra_student_revisions,
             )
-            if _hash(src["original"]) != digest:
+            if (_hash(src["original"]) != digest
+                    or src.get("student_model_revision") != row["model_revision"]
+                    or src.get("student_model", "").lower() != row["model"]):
                 raise ValueError("student branch belongs to another native run")
         yield row
 

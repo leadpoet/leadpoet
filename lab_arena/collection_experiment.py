@@ -401,6 +401,7 @@ def verify_provenance(spec, receipt, sources, *, objects=None):
     key = load_pem_public_key(read_file(Path(path), maximum=8192, private=False))
     body = {k: v for k, v in receipt.items() if k != "signature"}
     from lab_arena.collection_programs import (
+        is_approved_student,
         is_approved_student_checkpoint,
         normalize_student_revisions,
         revision_scoped_program,
@@ -445,17 +446,19 @@ def verify_provenance(spec, receipt, sources, *, objects=None):
         raise ValueError("invalid Poet source signature") from exc
     for digest, source in sources.items():
         info = body["sources"][digest]
+        role = "untuned_student"
         if bulk:
-            if not is_approved_student_checkpoint(
-                info.get("model"),
-                info.get("model_revision"),
-                extra_revisions=signed_revisions,
-            ):
-                raise ValueError("source is not the pinned untuned student")
+            if (source.get("student_model_revision") != info.get("model_revision")
+                    or not is_approved_student_checkpoint(
+                        info.get("model"), info.get("model_revision"), extra_revisions=signed_revisions
+                    )):
+                raise ValueError("source differs from the signed student checkpoint")
+            if not is_approved_student(info["model"], info["model_revision"]):
+                role = "checkpoint_student"
         if (
             set(info)
             != {"role", "model", "model_revision", "source_run_id", "rights", "split"}
-            or info["role"] != "untuned_student"
+            or info["role"] != role
             or info["model"] != source["student_model"]
             or not NAME.fullmatch(info["source_run_id"])
             or not isinstance(info["model_revision"], str)

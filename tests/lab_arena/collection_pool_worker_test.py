@@ -238,6 +238,9 @@ def pool_fixture(tmp_path, monkeypatch, request):
     from lab_arena.collection_workflow import SALES_EVIDENCE_POET_REV, LONG_TURN_CHAMPION_REV
     from lab_arena.collection_programs import initial_sandbox, sandbox
     kind = getattr(request, "param", None)
+    if kind == "external-builder":
+        yield env
+        return
     v3 = kind in ("v3", "v3-original")
     research = kind == "P8"
     revision = SALES_EVIDENCE_POET_REV if research else OUTREACH_POET_REV

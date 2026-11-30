@@ -221,6 +221,8 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
         "branch_turn": link["branch_turn"],
         "checkpoint_sha256": link["checkpoint_sha256"],
         "student_model": link["student_model"],
+        **({"student_model_revision": student["student_model_revision"]}
+           if student.get("student_model_revision") in extra_revisions else {}),
         "expert_model": row["teacher"],
         "target_is_final_turn": at == len(msgs) - 1,
         "final_turn_retained": packet["checks"]["answered"] is True

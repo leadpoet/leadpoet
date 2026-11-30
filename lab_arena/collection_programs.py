@@ -85,6 +85,7 @@ def is_approved_student_checkpoint(model, revision, *, extra_revisions=()):
     return (
         canonical in APPROVED_STUDENTS
         and STUDENT_CHECKPOINT_SHA.fullmatch(revision) is not None
+        and revision not in APPROVED_STUDENTS.values()
         and revision in allowed
     )
 
@@ -504,6 +505,9 @@ def registered_builder(revision):
 
 
 def producer_partition(builders, family, seed):
+    if family in ("P12", "P13", "P14", "P15"):
+        from lab_arena.collection_v4 import enable_chains
+        enable_chains(builders, family)
     return (
         builders.training_partition(family, seed=seed)
         if seed >= BAND

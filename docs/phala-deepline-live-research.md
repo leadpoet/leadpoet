@@ -128,6 +128,8 @@ The native grade compares the full submitted company record with verified eviden
 
 ---
 
+The frozen builder must include the V4 task subtree and its exact `docs/v4-gtm-chains-charter.md` Git object. The native reference solver and the negative controls can run offline. Enabling a production family also requires original qualifying teacher/student records and an independently signed registry entry for its exact training partition. A registry entry for another family cannot establish those facts.
+
 ## 4. Multi-Round Iterative `bf16` Student Checkpoints (`--student-revision`)
 
 By default (when `--student-revision` is omitted), `import_collection_student.py`, `collection_program_sources.py`, and `freeze_sales_sandbox.py` strictly enforce the untuned foundation pin in `APPROVED_STUDENTS` (`thinkingmachines/inkling-2-mini` @ `ed40e7da625f594fc9c4990f5f66be24873c22d7` or `qwen/qwen3.5-4b` @ `851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a`).
@@ -140,12 +142,14 @@ For Round `N >= 1` post-training loops, pass `--student-revision <40-char-lowerc
      --family P12 \
      --producer poet-round1 \
      --student-revision <round1_bf16_sha40> \
-     --runs /path/to/runs.json \
+     --runs /path/to/poet-rollouts/index.json \
      --private-key /path/to/trainer.key \
      --champion-repo /path/to/champion \
      --poet-repo /path/to/Poet-9B \
      --output /path/to/signed-round1-nodes
    ```
+The signer reads Poet’s original `settings.json` and each run’s `student.json` alongside the native files to verify the checkpoint identity. Select one active model and revision per training freeze. Prior signed runs remain in the archive.
+
 2. **Freeze Round `N+1` training arms (`A1`/`A2`/`A3`/`A4`/`A8`/`A14` + `S1`–`S3`):**
    ```bash
    python scripts/freeze_sales_sandbox.py freeze \
@@ -158,4 +162,4 @@ For Round `N >= 1` post-training loops, pass `--student-revision <40-char-lowerc
      --poet-repo /path/to/Poet-9B
    ```
 
-Hosted `fp4` subnet `C3` failure-mining runs (`primeintellect/fp4`) continue to carry `training_exclusion = "hosted_quantized_student"` and remain quarantined out of positive `bf16` SFT and RLOO arms (`A1`, `A2`, `A3`, `A10`, `A12`, `A13`, `A14`).
+Hosted `fp4` subnet `C3` failure-mining runs (`primeintellect/fp4`) carry `origin="hosted_quantized_student"` in the frozen case map and remain quarantined out of positive `bf16` SFT and RLOO arms (`A1`, `A2`, `A3`, `A10`, `A12`, `A13`, `A14`).

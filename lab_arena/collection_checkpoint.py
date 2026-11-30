@@ -53,6 +53,9 @@ def correction_scenario(builders, source):
     ):
         from lab_arena.collection_programs import sandbox_for_builder
         sandbox_for_builder(spec["task"], builders.source_revision)
+    if spec["task"] in ("P12", "P13", "P14", "P15"):
+        from lab_arena.collection_v4 import enable_chains
+        enable_chains(builders, spec["task"])
     task = builders.build(
         spec["task"], spec["seed"], spec.get("shape"), spec.get("product")
     )
@@ -390,6 +393,29 @@ def _derive(
     }
 
 
+def verify_checkpoint_dossier(folder, original, model, revision):
+    """Bind an operator-approved merged checkpoint to Poet's original rollout and settings."""
+    from scripts.collection_review import read_file
+
+    folder = Path(folder)
+    settings = json.loads(read_file(folder.parent / "settings.json", maximum=1 << 20))
+    result = json.loads(read_file(folder / "student.json", maximum=MAX_SOURCE_BYTES * 2))
+    trace = json.loads(original["trace.json"])
+    meta = json.loads(original["meta.json"])
+    if (settings.get("mode") != "C3" or settings.get("model") != model
+            or settings.get("checkpoint_revision") != revision or settings.get("revision") != revision
+            or settings.get("family") != trace["task"] or trace["seed"] not in settings.get("seeds", [])
+            or result.get("schema") != "poet.student-trajectory.v1" or result.get("student_model") != model
+            or result.get("model_revision") != revision or result.get("producer_run_id") != folder.name
+            or result.get("scenario_id") != f"{trace['task']}-s{trace['seed']}"
+            or result.get("repeat") != meta.get("run", meta.get("repeat"))
+            or result.get("original_sha256") != {
+                name: hashlib.sha256(data.encode()).hexdigest() for name, data in original.items()
+            }):
+        raise ValueError("original node evidence differs from the selected checkpoint")
+    return result["producer_run_id"]
+
+
 def prepare_student_source(
     harness,
     builders,
@@ -400,10 +426,16 @@ def prepare_student_source(
     model_revision=None,
     extra_student_revisions=(),
 ):
+    from lab_arena.collection_programs import is_approved_student, is_approved_student_checkpoint
+
+    original = _native_files(folder)
+    if (not is_approved_student(model, model_revision)
+            and is_approved_student_checkpoint(model, model_revision, extra_revisions=extra_student_revisions)):
+        verify_checkpoint_dossier(folder, original, model, model_revision)
     with tempfile.TemporaryDirectory(prefix="collection-student-") as temp:
         return _derive(
             builders,
-            _native_files(folder),
+            original,
             model,
             Path(temp),
             provenance,

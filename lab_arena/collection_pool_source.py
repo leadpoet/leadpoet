@@ -166,8 +166,8 @@ def _locked_mistake(objects, job, manifest, row, kind):
         manifest["events"]
     ):
         event = json.loads(data)
-        kind = event["kind"]
-        if kind not in ("before", "finish"):
+        event_kind = event["kind"]
+        if event_kind not in ("before", "finish"):
             continue
         if before is not None:
             wrong_write = bool(
@@ -175,7 +175,15 @@ def _locked_mistake(objects, job, manifest, row, kind):
                 and before["state"].get(state_key) is None
                 and event["state"].get(state_key) is not None
             )
-            if wrong_write or kind == "finish":
+            if kind == "chain":
+                prior, current = before["state"], event["state"]
+                wrong_write = any(
+                    stage not in prior["checkpoints"] and stage in current["checkpoints"]
+                    and grade["credits"][f"stage{stage}_checkpoint"] != 1
+                    for stage in ("1", "2", "3")
+                ) or (prior["submitted"] is None and current["submitted"] is not None
+                      and grade["credits"]["final_plan"] != 1)
+            if wrong_write or event_kind == "finish":
                 turn = before["turn"]
                 cut = assistant[turn]
                 cp = {

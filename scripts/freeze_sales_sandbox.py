@@ -179,6 +179,12 @@ def student_protocol(row):
     if names:
         system = [text.replace("Your tools are: " + names + ".", "Your tools are: {names}.")
                   if isinstance(text, str) else text for text in system]
+    if "native_decoding" in row:
+        settings = row["native_decoding"]
+        if (settings["temperature"] is None or settings["max_tokens"] is None
+                or settings["max_tokens_lowered"]):
+            return None
+        return digest([row.get("harness_commit"), system, row.get("producer"), settings])
     return digest([row.get("harness_commit"), system])
 
 
@@ -208,7 +214,7 @@ class Observation:
     checkpoint: str | None
     has_targets: bool = True
     action_digest: str = ""
-    protocol: str = ""
+    protocol: str | None = ""
 
     @property
     def matched_case(self):
@@ -274,7 +280,8 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
             or experiment.get("case_pattern") != ordinal % entry["patterns"]
         ):
             raise ValueError("scenario differs from its training-only program identity")
-    if collection != "C5" and experiment.get("reasoning_effort", "low") == "high":
+    if (experiment.get("reasoning_effort") == "high"
+            and collection != "C5" and not (node and collection == "C3")):
         raise ValueError(
             "unclassified high-effort record cannot become a training target"
         )
@@ -536,6 +543,7 @@ def make_arms(
     comparisons = defaultdict(lambda: defaultdict(list))
     for o in obs:
         if (o.role == "student" and o.collection == "C3" and o.passed and o.has_targets
+                and o.protocol is not None
                 and o.origin not in QUANTIZED_STUDENT_ORIGINS
                 and (target_student is None or o.model.lower() == target_student)):
             ordinal = int(o.case.rpartition("-s")[2]) % 10_000_000
@@ -1255,6 +1263,8 @@ def signed_students(
             ):
                 raise ValueError("invalid or duplicate node repetition")
             seen_repeats.add((tuple(group), rep))
+            # Identity checking above stays independent of the sampling settings.
+            group.extend([row["producer"], row["native_decoding"]])
             entry = sandbox_for_builder(family, row["builder_commit"])
             program = make_program("C3", family, row["variant"], registry_sha256="sha256:" + digest(entry))
             exact = {
@@ -1267,7 +1277,7 @@ def signed_students(
                     "ordinal": row["ordinal"],
                     "case_pattern": row["case_pattern"],
                     "role": "student",
-                    "reasoning_effort": "low",
+                    "reasoning_effort": row["native_decoding"]["reasoning_effort"],
                     "repeat": rep,
                 },
             }

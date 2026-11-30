@@ -338,7 +338,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         for path, roster in _manifest_rosters(manifests, old, db, reads):
             raw = json.loads(read_file(path))
             try:
-                experiment = load_experiment(raw, prompt) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
+                experiment = load_experiment(raw, prompt, for_archive=True) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
             except UnknownSandboxRevision:
                 # A rolling release may stage the next catalog before this reader updates.
                 # Its ledger stays authoritative until a compatible reader verifies the pack.

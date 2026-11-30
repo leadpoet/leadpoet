@@ -191,7 +191,7 @@ class Observation:
         return self.case, self.builder, self.split, self.variant, self.context
 
 
-def observation(row, short_words, *, node=False, student_revisions=()):
+def observation(row, short_words, *, node=False, student_revisions=(), for_archive=False):
     run = row["run_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run) or row.get("capture_hold"):
         raise ValueError("invalid or quarantined training source")
@@ -241,7 +241,9 @@ def observation(row, short_words, *, node=False, student_revisions=()):
             or row["builder_commit"] != entry["builder"]
             or "sha256:" + split["manifest_sha256"] != entry["partition"]
             or (identified_family, identified_variant) != (family, variant)
-            or not programs.is_eligible_training_ordinal(ordinal)
+            # A verified archive can retain a diagnostic from before the dev range was sealed.
+            or (not programs.is_eligible_training_ordinal(ordinal)
+                and not (for_archive and not node and row_training_exclusion(row)))
             or type(experiment.get("ordinal")) is not int
             or experiment["ordinal"] != ordinal
             or experiment.get("case_pattern") != ordinal % entry["patterns"]
@@ -762,7 +764,7 @@ def freeze(
 
             def add(row, pair, source, node):
                 o = observation(
-                    row, short_words, node=node, student_revisions=allowed_revisions
+                    row, short_words, node=node, student_revisions=allowed_revisions, for_archive=not node
                 )
                 if o.run in seen:
                     raise ValueError("duplicate source ID")

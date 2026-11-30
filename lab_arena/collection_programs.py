@@ -377,7 +377,7 @@ def program(collection, family, variant, *, source_kind=None, selection=None, re
     return doc
 
 
-def validate_program(raw):
+def validate_program(raw, *, for_archive=False):
     doc = raw["program"]
     if not isinstance(doc, dict):
         raise ValueError("invalid registered program")
@@ -410,7 +410,7 @@ def validate_program(raw):
     models = [arm["model"] for arm in arms]
     if len(models) != len(set(models)) or any(
         identity(c["scenario_id"])[:2] != (family, variant)
-        or not is_eligible_training_ordinal(identity(c["scenario_id"])[2])
+        or (not for_archive and not is_eligible_training_ordinal(identity(c["scenario_id"])[2]))
         for c in cases
     ):
         raise ValueError("registered case or model roster differs")

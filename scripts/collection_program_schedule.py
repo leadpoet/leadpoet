@@ -329,6 +329,9 @@ def compile_program(args):
     from scripts.run_lab_arena_service import load_scoped_environment
     from lab_arena.collection_experiment import verify_provenance
 
+    requested_teachers = getattr(args, "c4_teachers", None)
+    if requested_teachers is not None and args.collection != "C4":
+        raise ValueError("C4 teachers can only be selected for a correction")
     if getattr(args, "student_model", None) is not None and args.collection != "C3":
         raise ValueError("student model selection applies only to C3")
     teacher_cohort = getattr(args, "teacher_cohort", "default") or "default"
@@ -354,6 +357,8 @@ def compile_program(args):
         load_scoped_environment(args.environment_file)
     use_recommended = bool(getattr(args, "recommended_caps", False))
     cap_microusd = getattr(args, "cap_microusd", None)
+    if args.collection == "C4" and cap_microusd is None:
+        use_recommended = True
     if use_recommended:
         if cap_microusd is not None:
             raise ValueError("choose either --cap-microusd or --recommended-caps")
@@ -579,7 +584,7 @@ def compile_program(args):
                                 "C4", family, variant, source_kind="node_student"
                             ),
                             cases,
-                            (programs.CLOSE, programs.FAR),
+                            _normalize_c4_teachers(requested_teachers)[:2],
                             cap,
                             receipts=receipt,
                         )
@@ -639,7 +644,7 @@ def cli(argv):
     parser.add_argument("--family", action="append", required=True)
     for field in ("prompt", "directory", "inputs", "champion-repo", "poet-repo"):
         parser.add_argument("--" + field, type=Path, required=True)
-    cap_group = parser.add_mutually_exclusive_group(required=True)
+    cap_group = parser.add_mutually_exclusive_group()
     cap_group.add_argument("--cap-microusd", type=int)
     cap_group.add_argument(
         "--recommended-caps",
@@ -678,10 +683,13 @@ def cli(argv):
     )
     parser.add_argument("--exports", type=Path)
     parser.add_argument("--student-bundle", type=Path)
+    parser.add_argument("--c4-teachers", help="Approved teacher list or fast for signed student corrections")
     parser.add_argument("--student-model", type=str.lower, choices=tuple(programs.APPROVED_STUDENTS),
                         help="Exact approved hosted C3 student; the route must also pin its revision")
     parser.add_argument("--environment-file", type=Path)
     args = parser.parse_args(argv)
+    if args.collection != "C4" and args.cap_microusd is None and not args.recommended_caps:
+        parser.error("choose --cap-microusd or --recommended-caps")
     if len(set(args.family)) != len(args.family):
         raise ValueError("duplicate sandbox")
     result = compile_program(args)
@@ -696,7 +704,7 @@ def stage_followups(
     include_c3=False,
     c4_teacher_cap_microusd=None,
     collections=None,
-    recommended_c4_caps=False,
+    recommended_c4_caps=True,
     c4_teachers=None,
 ):
     """Reconcile a bounded number of newly released C1/C2/C3 groups (prioritizing C3 -> C2 -> C1)."""
@@ -750,36 +758,16 @@ def stage_followups(
         if spec.batch_id != batch:
             raise ValueError("baseline source identity changed")
         baseline_caps = {a["model"]: a["budget_microusd"] for a in raw["arms"]}
-        # Preserve each parent's explicit ceiling by default. When `--recommended-c4-caps`
-        # is enabled, right-size each C4 teacher to `RECOMMENDED_CAPS_MICROUSD[m]` so
-        # high-reservation parent arms (e.g. Kimi $0.18) do not inflate fast rescue lanes.
-        teacher_cap = (
-            (
-                c4_teacher_cap_microusd
-                if c4_teacher_cap_microusd is not None
-                else max(max(baseline_caps.values()), 35_000)
-            )
-            if collection == "C3"
-            else (
-                c4_teacher_cap_microusd
-                if c4_teacher_cap_microusd is not None
-                else max(baseline_caps.values())
-            )
-        )
-        if recommended_c4_caps:
-            c4_caps = {
-                m: (
-                    c4_teacher_cap_microusd
-                    if c4_teacher_cap_microusd is not None
-                    else RECOMMENDED_CAPS_MICROUSD.get(m, teacher_cap)
-                )
-                for m in GENERATOR_ROUTES
-            }
+        if c4_teacher_cap_microusd is not None:
+            c4_caps = dict.fromkeys(GENERATOR_ROUTES, c4_teacher_cap_microusd)
+        elif recommended_c4_caps:
+            c4_caps = {m: RECOMMENDED_CAPS_MICROUSD[m] for m in GENERATOR_ROUTES}
         else:
-            c4_caps = {m: teacher_cap for m in GENERATOR_ROUTES}
-            for m, v in baseline_caps.items():
-                if m in c4_caps and not (collection == "C3" and c4_teacher_cap_microusd is not None):
-                    c4_caps[m] = v
+            # Preserve the explicit legacy option for callers replaying an older configuration.
+            inherited_cap = max(baseline_caps.values())
+            if collection == "C3":
+                inherited_cap = max(inherited_cap, 35_000)
+            c4_caps = {m: baseline_caps.get(m, inherited_cap) for m in GENERATOR_ROUTES}
         for sid, g in sorted(roster.get(batch, {}).items()):
             if not g.get("file"):
                 continue
@@ -993,7 +981,8 @@ def reconcile_cli(argv):
     parser.add_argument(
         "--recommended-c4-caps",
         action="store_true",
-        help="Right-size C4 per-teacher caps to RECOMMENDED_CAPS_MICROUSD instead of max parent cap",
+        default=True,
+        help="Use the default per-teacher C4 reservation ceilings",
     )
     parser.add_argument(
         "--c4-teachers",

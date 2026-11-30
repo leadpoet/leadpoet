@@ -494,7 +494,8 @@ def test_node_student_c4_import_retains_odd_and_wave2_ordinals(monkeypatch, tmp_
         SimpleNamespace(
             collection="C4",
             family=["P9"],
-            recommended_caps=True,
+            c4_teachers="fast",
+            recommended_caps=False,
             cap_microusd=None,
             cap_for=[],
             directory=offers,
@@ -511,6 +512,11 @@ def test_node_student_c4_import_retains_odd_and_wave2_ordinals(monkeypatch, tmp_
     )
     # 2 base cases (51 and 401 -> 8 slots) + 1 brief case (51 -> 4 slots) = 12 slots (100% retained!).
     assert sum(b["slots"] for b in compiled) == 12
+    for batch in compiled:
+        manifest = json.loads((offers / (batch["batch"] + ".json")).read_bytes())
+        assert {arm["model"]: arm["budget_microusd"] for arm in manifest["arms"]} == {
+            "deepseek/deepseek-v4.1-flash-1017": 25_000, v3.CLOSE: 45_000,
+        }
     assert {b["program"]["variant"] for b in compiled} == {"base", "brief"}
 
 
@@ -615,7 +621,6 @@ def test_stage_followups_prioritizes_c3_and_c2_over_c1_and_rightsizes_fast_c4_ca
         max_cases=1,
         include_c2=True,
         include_c3=True,
-        recommended_c4_caps=True,
         c4_teachers="fast",
     )
     assert [r["scenario"] for r in step1] == [c3_sid]
@@ -632,7 +637,6 @@ def test_stage_followups_prioritizes_c3_and_c2_over_c1_and_rightsizes_fast_c4_ca
         max_cases=1,
         include_c2=True,
         include_c3=True,
-        recommended_c4_caps=True,
         c4_teachers="fast",
     )
     assert [r["scenario"] for r in step2] == [c2_sid]

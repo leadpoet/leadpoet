@@ -262,3 +262,56 @@ def test_revisable_or_unproved_retrieval_remains_unpaired(damage):
     if damage == "future_date":
         source["checkpoint"]["state"]["as_of"] = "2026-09-01"
     assert _pair(row, packet, source, native=native) is None
+
+
+def direct_write_sample():
+    row, packet, source, native = sample()
+    # The student had already opened the decisive document before the fork.
+    state = source["checkpoint"]["state"]
+    state["opened"].append("filing")
+    state["documents"]["filing"]["fact"] = "Three verified sites."
+    row["correction"]["checkpoint_sha256"] = judge.digest(source["checkpoint"])
+    del row["messages"][2:4]
+    packet["reference_answer"] = json.dumps(row["evidence"]["out"])
+    return row, packet, source, native
+
+
+def test_signed_student_bad_memo_is_repaired_by_the_first_verified_write():
+    row, packet, source, native = direct_write_sample()
+    pair = _pair(row, packet, source, native=native)
+    assert pair and pair["grounding_evidence"] == {"fields": ["sites"], "newly_opened": []}
+    assert pair["chosen"] == row["messages"][2]
+    assert pair["rejected"] == source["rejected"]
+    assert not pair["step_checks"]["student_action_fatal"]
+
+
+@pytest.mark.parametrize("damage", (
+    "unseen_citation", "wrong_receipt", "missing_reference", "later_write", "no_change",
+    "failed_write", "wrong_file", "wrong_value", "reference_has_wrong_fields", "not_a_pass",
+))
+def test_direct_write_needs_a_grounded_first_edit(damage):
+    row, packet, source, native = direct_write_sample()
+    state = source["checkpoint"]["state"]
+    if damage == "unseen_citation":
+        state["opened"].remove("filing")
+    elif damage == "wrong_receipt":
+        row["messages"][3]["tool_call_id"] = "other-write"
+    elif damage == "missing_reference":
+        packet.pop("reference_answer")
+    elif damage == "later_write":
+        row["messages"][4:4] = deepcopy(row["messages"][2:4])
+    elif damage == "no_change":
+        source["checkpoint"]["files"]["qualification.json"] = row["evidence"]["out"]["files"]["qualification.json"]
+    elif damage == "failed_write":
+        row["messages"][3]["content"] = "write failed"
+    elif damage == "wrong_file":
+        row["messages"][2]["tool_calls"][0]["function"]["arguments"] = json.dumps({"path": "draft.json", "content": memo(3, "filing")})
+    elif damage == "wrong_value":
+        row["evidence"]["out"]["files"]["qualification.json"] = memo(7, "filing")
+        row["messages"][2]["tool_calls"][0]["function"]["arguments"] = json.dumps({"path": "qualification.json", "content": memo(7, "filing")})
+    elif damage == "reference_has_wrong_fields":
+        packet["reference_answer"] = json.dumps({"files": []})
+    else:
+        native["task_pass"] = False
+    row["correction"]["checkpoint_sha256"] = judge.digest(source["checkpoint"])
+    assert _pair(row, packet, source, native=native) is None

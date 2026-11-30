@@ -159,15 +159,15 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
     funded_mistake = native is not None and student.get("schema") == FUNDED_STUDENT
     # A wrong, revisable memo is still a genuine negative when its exact failed
     # paid source was independently reconstructed and its expert branch passed.
-    from lab_arena.collection_sales_evidence import signed_memo_retrieval
-    retrieval = None
+    from lab_arena.collection_sales_evidence import signed_memo_repair
+    repair = None
     if (native is not None and not funded_mistake and checks.get("same_pre_state") is True
             and checks.get("different_action") is True):
-        retrieval = signed_memo_retrieval(student, row)
+        repair = signed_memo_repair(student, row, packet)
     needed = required - {"student_action_fatal"} if funded_mistake else required
-    if retrieval:
+    if repair:
         # The historical reference-completion test applies to irreversible actions.
-        # Here the observed incorrect write persisted, and the passing expert opened its missing evidence.
+        # Here the observed incorrect write persisted, and the first expert action has verifiable evidence of repair.
         needed = {"same_pre_state", "different_action"}
     if set(checks) != required or not all(checks[k] is True for k in needed):
         return None
@@ -175,7 +175,7 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
         link["student_model"] != student["student_model"]
         or link["source_sha256"] != student["source_sha256"]
         or link["rejected_fatal"] != student["rejected_fatal"]
-        or (not funded_mistake and not retrieval and link["rejected_fatal"] is not True)
+        or (not funded_mistake and not repair and link["rejected_fatal"] is not True)
         or link["rejected"] != student["rejected"]
         or link["checkpoint_sha256"] != judge.digest(student["checkpoint"])
     ):
@@ -188,7 +188,7 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
         or msgs[at]["role"] != "assistant"
     ):
         raise ValueError("correction target has no matching prefix")
-    if (funded_mistake or retrieval) and (
+    if (funded_mistake or repair) and (
         msgs[:at] != student["checkpoint"]["messages"]
         or row["teacher"] == student["student_model"]
         or checks["student_action_fatal"] is not student["rejected_fatal"]
@@ -198,7 +198,7 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
         "unrepaired_grounding"
     )
     if (
-        (grounding_error or retrieval)
+        (grounding_error or repair)
         and (native.get("first_failed_decision") or {}).get("turn")
         == link["branch_turn"]
     ):
@@ -216,8 +216,8 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
         ),
         "chosen": msgs[at],
         "step_checks": checks,
-        **({"failure_kind": "unrepaired_grounding"} if grounding_error or retrieval else {}),
-        **({"grounding_evidence": retrieval} if retrieval else {}),
+        **({"failure_kind": "unrepaired_grounding"} if grounding_error or repair else {}),
+        **({"grounding_evidence": repair} if repair else {}),
         "branch_turn": link["branch_turn"],
         "checkpoint_sha256": link["checkpoint_sha256"],
         "student_model": link["student_model"],

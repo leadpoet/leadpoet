@@ -103,7 +103,7 @@ def _reason(exc):
 def _export_version(raw):
     program = raw.get("program") or {}
     if program.get("sandbox") == "P8" and program.get("source_kind") == "node_student":
-        return 3  # Reassess genuine nonfatal evidence retrievals on signed P8 corrections.
+        return 4  # Reassess signed P8 memo corrections, including direct grounded writes.
     return 2
 
 
@@ -454,7 +454,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     # New funded work comes first; the regular retry pass backfills old packs.
                     upgrade_only = same_members and exists and prior_group.get("file") and not same
                     priority = 1 if upgrade_only else 0
-                    if version == 3 and prior_group.get("export_version") != version:
+                    if version == 4 and prior_group.get("export_version") != version:
                         priority = -1  # Newly usable signed student corrections precede ordinary backfill.
                     work.append((priority, batch, case))
                 elif any(

@@ -694,13 +694,14 @@ def test_only_signed_p8_corrections_refresh_their_archived_pair_policy(lab, monk
         lab.jobs[batch] = []
         lab.add(batch, batch + "-run", case="P8-s10000052", status="running")
     with monkeypatch.context() as old_reader:
-        old_reader.setattr(snapshots, "_export_version", lambda raw: 2)
+        old_reader.setattr(snapshots, "_export_version", lambda raw: 3 if (raw.get("program") or {}).get("source_kind") == "node_student" else 2)
         prior = lab.tick()
     before = lab.index()
-    assert all(before[b]["P8-s10000052"]["export_version"] == 2 for b in (teacher, target))
+    assert before[teacher]["P8-s10000052"]["export_version"] == 2
+    assert before[target]["P8-s10000052"]["export_version"] == 3
     current = lab.tick(prior)
     after = lab.index()
-    assert after[target]["P8-s10000052"]["export_version"] == 3
+    assert after[target]["P8-s10000052"]["export_version"] == 4
     assert after[teacher] == before[teacher]
     assert lab.tick(current)["snapshot"] == current["snapshot"]
 

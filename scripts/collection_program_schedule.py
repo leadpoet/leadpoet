@@ -948,6 +948,8 @@ def stage_followups(
 
 
 def reconcile_cli(argv):
+    from concurrent.futures import ThreadPoolExecutor
+    from lab_arena.collection_journal import ExportReads
     from scripts.run_lab_arena_service import load_scoped_environment
     from scripts.run_locked_collection import evidence_stores
     from lab_arena.collection_intake import register_signatures
@@ -993,22 +995,23 @@ def reconcile_cli(argv):
     load_scoped_environment(a.environment_file)
     register_signatures()
     db, objects = evidence_stores()
-    result = stage_followups(
-        directory=a.directory,
-        inputs=a.inputs,
-        exports=a.exports,
-        prompt=json.loads(read_file(a.prompt)),
-        database=db,
-        objects=objects,
-        max_cases=a.max_cases,
-        reference_route=a.reference_route,
-        long_turn_models=a.long_turn_model,
-        include_c2=a.include_c2,
-        include_c3=a.include_c3,
-        c4_teacher_cap_microusd=a.c4_teacher_cap_microusd,
-        collections=a.collections,
-        recommended_c4_caps=a.recommended_c4_caps,
-        c4_teachers=a.c4_teachers,
-    )
+    with ThreadPoolExecutor(max_workers=4) as readers:
+        result = stage_followups(
+            directory=a.directory,
+            inputs=a.inputs,
+            exports=a.exports,
+            prompt=json.loads(read_file(a.prompt)),
+            database=db,
+            objects=ExportReads(objects, readers, 4),
+            max_cases=a.max_cases,
+            reference_route=a.reference_route,
+            long_turn_models=a.long_turn_model,
+            include_c2=a.include_c2,
+            include_c3=a.include_c3,
+            c4_teacher_cap_microusd=a.c4_teacher_cap_microusd,
+            collections=a.collections,
+            recommended_c4_caps=a.recommended_c4_caps,
+            c4_teachers=a.c4_teachers,
+        )
     print(json.dumps({"reviewed": result}))
     return 0

@@ -226,6 +226,16 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     upstream_auth.responses["/api/v1/credits"] = UpstreamResponse(
         200, [], b'{"data":{"total_credits":2.5,"total_usage":1}}'
     )
+    from tests.lab_arena.test_deepline_catalog import frozen, row
+
+    tool_call = {"tool": "exa_search", "payload": {"query": "fictional account"}}
+    catalog = frozen(
+        row(
+            "exa_search",
+            provider="exa",
+            pricing={"unit": "call", "usdPerUnit": 0.001, "creditsPerUnit": 0.01, "currency": "USD"},
+        )
+    )
     posts = []
 
     def upstream(method, host, path, headers, body, timeout, max_bytes):
@@ -234,6 +244,17 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             return UpstreamResponse(reply.status_code, [], reply.content)
         if host == "code.deepline.com" and path == "/api/v2/billing/balance":
             return UpstreamResponse(200, [], b'{"balance_usd":10}')
+        if host == "code.deepline.com" and path == "/api/v2/integrations/exa_search/execute":
+            assert headers["authorization"] == "Bearer " + DL
+            posts.append(path)
+            ident = f"exec_licensed_{len(posts)}"
+            answer = {
+                "status": "completed",
+                "request_id": ident,
+                "billing": {"cost_usd": 0.000003},
+                "result": {"hits": []},
+            }
+            return UpstreamResponse(200, [("x-deepline-request-id", ident)], json.dumps(answer).encode())
         if host == "openrouter.ai" and path in {"/api/v1/responses", "/api/v1/chat/completions"}:
             assert headers["authorization"] == "Bearer " + OPENROUTER_KEY
             request = json.loads(body)
@@ -306,7 +327,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 "split": "train",
                 "evaluation_date": "2026-11-23",
                 "reference": {"scorer_image_digest": "sha256:" + "1" * 64},
-                "deepline_catalog": None,
+                "deepline_catalog": catalog,
             }
             lic = {
                 "schema": "collection.research-grant.v1",
@@ -320,7 +341,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 "batch_id": spec.batch_id,
                 "expires_at": 4102444800,
                 "hosts": ["acme.com"],
-                "deepline_requests": [],
+                "deepline_requests": [contracts.document_hash(tool_call)],
                 "icp_sha256": contracts.document_hash(case["icp"]),
             }
 
@@ -337,6 +358,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                                 "max_tokens": 64,
                             },
                         ),
+                        ("deepline.execute", tool_call),
                         ("openrouter.responses", response_request(MODEL)),
                     )
                 ):
@@ -401,10 +423,10 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             assert len(jobs) == 1
             out = tmp_path / f"research-{count}.zip"
             if expected:
-                assert jobs[0]["status"] == "accepted" and jobs[0]["price_microusd"] == 30
+                assert jobs[0]["status"] == "accepted" and jobs[0]["price_microusd"] == 35
                 meta = export_research_pack(spec, database, objects, out)
                 assert (
-                    meta["rows"] == 2 and meta["training_status"] == expected and meta["cost_microusd"] == 20
+                    meta["rows"] == 2 and meta["training_status"] == expected and meta["cost_microusd"] == 23
                 )
                 with ZipFile(out) as archive:
                     assert (
@@ -420,4 +442,4 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 assert jobs[0]["status"] == "failed" and jobs[0]["price_microusd"] == 0
                 with pytest.raises(ValueError, match="incomplete"):
                     export_research_pack(spec, database, objects, out)
-    assert len(posts) == 6
+    assert len(posts) == 9

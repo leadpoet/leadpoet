@@ -94,3 +94,35 @@ def test_native_variant_failure_to_exact_state_correction(
             assert pair["source_sha256"] == correction["cases"][0]["source_sha256"]
     assert (offers / (spec.batch_id + ".json")).read_bytes() == original_bytes
     assert compiler.stage_followups(**args, include_c2=True) == []
+
+
+def test_reconcile_entrypoint_bounds_only_object_reads_and_closes_its_pool(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from lab_arena.collection_journal import ExportReads
+    from scripts.collection_review import write_new
+
+    prompt = tmp_path / "prompt.json"
+    write_new(prompt, PROMPT)
+    source = SimpleNamespace(get_bounded=lambda key, limit: b"same original")
+    db = object()
+    observed = []
+    monkeypatch.setattr("scripts.run_lab_arena_service.load_scoped_environment", lambda _: None)
+    monkeypatch.setattr("scripts.run_locked_collection.evidence_stores", lambda: (db, source))
+
+    def stage(**args):
+        assert args["database"] is db
+        reader = args["objects"]
+        assert isinstance(reader, ExportReads) and reader.objects is source and reader.width == 4
+        assert reader.executor.submit(reader.get_bounded, "immutable", 64).result() == b"same original"
+        assert args["collections"] == "C3,C2" and args["c4_teachers"] == "fast"
+        observed.append(reader.executor)
+        raise ValueError("source evidence did not verify")
+
+    monkeypatch.setattr(compiler, "stage_followups", stage)
+    paths = [arg for name in ("directory", "inputs", "exports", "environment-file")
+             for arg in ("--" + name, str(tmp_path / name))]
+    with pytest.raises(ValueError, match="source evidence did not verify"):
+        compiler.reconcile_cli(["--prompt", str(prompt), "--collections", "C3,C2",
+                                "--c4-teachers", "fast", *paths])
+    with pytest.raises(RuntimeError, match="shutdown"):
+        observed[0].submit(lambda: None)

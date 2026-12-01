@@ -1,0 +1,10 @@
+[Unit]
+Description=Aggregate limits for miner-funded sales sandbox workers
+
+[Slice]
+CPUWeight=20
+CPUQuota=900%
+IOWeight=20
+MemoryHigh=55%
+MemoryMax=65%
+TasksMax=9000

@@ -700,6 +700,34 @@ def finish_pool_job(intake, database, job, status, quality, artifact, epoch):
         return intake.complete(*args, epoch())
 
 
+def candidate_workflow(spec, database, load):
+    """Defer replay only if this exact immutable pack has already paid for a native run."""
+    from lab_arena.store import ArenaStoreError
+
+    agent, _ = source_revisions(spec.raw)
+    try:
+        history = database.rpc("collection_batch_jobs_v1", {"p_batch": spec.batch_id})
+    except ArenaStoreError:
+        history = []  # Optional evidence. Keep the original validation order.
+    if not isinstance(history, list):
+        history = []
+    for job in history:
+        if not isinstance(job, dict):
+            continue
+        slot = job.get("slot")
+        if (job.get("batch_id") != spec.batch_id or job.get("harness_commit") != agent
+                or job.get("mode") != "live" or job.get("status") != "accepted"
+                or type(job.get("price_microusd")) is not int or job["price_microusd"] <= 0
+                or not SHA.fullmatch(str(job.get("artifact_sha256")))
+                or type(slot) is not int or not 0 <= slot < len(spec.slots)):
+            continue
+        case, arm, _ = spec.slots[slot]
+        if job.get("model") == arm["model"] and job.get("scenario_id") == case["scenario_id"]:
+            return None, None, load
+    sources, inputs = load()
+    return sources, inputs, None
+
+
 def run_experiment(
     *,
     spec,
@@ -715,6 +743,7 @@ def run_experiment(
     max_jobs,
     epoch,
     before_claim=None,
+    prepare_workflow=None,
     prompt=None,
     on_pool_failure=None,
     on_pool_settled=None,
@@ -727,9 +756,26 @@ def run_experiment(
     from lab_arena.collection_claims import read_fresh
 
     agent, builder = source_revisions(spec.raw)
-    stored, split, provenance = inputs
     live = spec.raw["mode"] == "live"
     pool = spec.raw.get("payment_rule") == POOL_PAYMENT_RULE
+    if prepare_workflow is None:
+        stored, split, provenance = inputs
+    else:
+        if not (live and pool and max_jobs == 1 and callable(pricing) and sources is None and inputs is None):
+            raise ValueError("deferred native validation requires one governed standing slot")
+        route_price = pricing
+        stored = split = provenance = None
+
+        def verified_price(model):
+            nonlocal sources, stored, split, provenance
+            # The existing preview found a candidate. Validate its full pinned workflow
+            # before any catalog lookup, model-bound lease or funded operation.
+            sources, checked_inputs = prepare_workflow()
+            stored, split, provenance = checked_inputs
+            return route_price(model)
+
+        pricing = verified_price
+
     if "program" in spec.raw:
         from lab_arena.collection_programs import require_registered
         require_registered(database,spec.raw["program"])

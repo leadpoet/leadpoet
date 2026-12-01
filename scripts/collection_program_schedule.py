@@ -41,6 +41,7 @@ DEFAULT_C4_TEACHERS = (
     programs.FAR,
     "nvidia/nemotron-3.5-super-vl",
 )
+FRONTIER_C4_TEACHERS = ("moonshotai/kimi-k3.1-pro", programs.FAR, "mistralai/mistral-large-4-0")
 FAST_C4_TEACHERS = (
     "deepseek/deepseek-v4.1-flash-1017",
     programs.CLOSE,
@@ -67,6 +68,8 @@ def _normalize_c4_teachers(c4_teachers) -> tuple[str, ...]:
         return DEFAULT_C4_TEACHERS
     if isinstance(c4_teachers, str) and c4_teachers.strip().lower() == "fast":
         return FAST_C4_TEACHERS
+    if isinstance(c4_teachers, str) and c4_teachers.strip().lower() == "frontier":
+        return FRONTIER_C4_TEACHERS
     items = (
         [m.strip() for m in c4_teachers.split(",") if m.strip()]
         if isinstance(c4_teachers, str)
@@ -77,6 +80,16 @@ def _normalize_c4_teachers(c4_teachers) -> tuple[str, ...]:
     if len(deduped) < 2 or any(m not in GENERATOR_ROUTES or m not in allowed for m in deduped):
         raise ValueError("c4_teachers requires at least two approved standing teacher models")
     return deduped
+
+
+def funded_rescue_teachers(teacher_pool, source_model, decision, *, rotate=False):
+    choices = tuple(model for model in teacher_pool if model != source_model)
+    if len(choices) < 2:
+        raise ValueError("at least two distinct C4 rescue teachers required")
+    if rotate:
+        offset = int(decision.removeprefix("sha256:"), 16) % len(choices)
+        choices = choices[offset:] + choices[:offset]
+    return choices[:2]
 
 
 def _followup_manifest_sort_key(item: tuple[str, dict]) -> tuple[int, int, int, str]:
@@ -832,6 +845,8 @@ def _unreviewed_cases(parents, roster, inputs, prompt):
             if collection != "C3" or var != "base":
                 old_ordinals = old_ordinals[::2]
             suffix = ".json" if ordn in old_ordinals else ".all-ordinals.json"
+            if collection == "C1" and all(arm["repeats"] == 8 for arm in raw["arms"]):
+                suffix = ".eight-draw.json"
             mark = (
                 inputs
                 / "program-followups"
@@ -888,6 +903,7 @@ def stage_followups(
     collections=None,
     recommended_c4_caps=True,
     c4_teachers=None,
+    families=None,
 ):
     """Reconcile a bounded number of newly released C1/C2/C3 groups (prioritizing C3 -> C2 -> C1)."""
     from lab_arena.collection_pool_source import funded_source, NoCorrectionState
@@ -902,6 +918,7 @@ def stage_followups(
         raise ValueError("invalid C4 teacher cap")
     allowed_collections = _normalize_followup_collections(collections)
     teacher_pool = _normalize_c4_teachers(c4_teachers)
+    rotate_teachers = isinstance(c4_teachers, str) and c4_teachers.strip().lower() == "frontier"
     digest = json.loads(read_file(exports / "current.json"))["snapshot"]
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("invalid release index")
@@ -921,7 +938,13 @@ def stage_followups(
         if p["collection"] == "C5":
             prior_maps[p["sandbox"]].update(c["scenario_id"] for c in value["cases"])
     result = []
-    candidates = _followup_cases(manifests, roster, inputs, prompt, allowed_collections, include_c2, include_c3)
+    parents = manifests
+    if families:
+        selected = set(families)
+        if any(programs.sandbox(family)["kind"] != "train" for family in selected):
+            raise ValueError("follow-up selection requires training families")
+        parents = {b: raw for b, raw in manifests.items() if raw["program"]["sandbox"] in selected}
+    candidates = _followup_cases(parents, roster, inputs, prompt, allowed_collections, include_c2, include_c3)
     # Adjacent cases of the same pack share its teacher policy.
     for batch, cases in groupby(islice(candidates, max_cases), key=lambda item: item[0]):
         raw = manifests[batch]
@@ -1018,11 +1041,10 @@ def stage_followups(
                         in prior_corrections[(family, var, ordn, "funded_failure")]
                     ):
                         continue
-                    teachers = tuple(
-                        m for m in teacher_pool if m != source["student_model"]
-                    )[:2]
-                    if len(teachers) < 2:
-                        raise ValueError("at least two distinct C4 rescue teachers required")
+                    teachers = funded_rescue_teachers(
+                        teacher_pool, source["student_model"], case["decision_sha256"],
+                        rotate=rotate_teachers,
+                    )
                     packs.append(
                         _pack(
                             programs.program(
@@ -1039,13 +1061,10 @@ def stage_followups(
                     prior_corrections[(family, var, ordn, "funded_failure")].add(
                         case["decision_sha256"]
                     )
-            if (
-                collection == "C1"
-                and ordn in calibration_ordinals(family)
-                and all(a["repeats"] == 4 for a in raw["arms"])
-            ):
+            repeats = raw["arms"][0]["repeats"]
+            if collection == "C1" and (ordn in calibration_ordinals(family) or repeats == 8):
                 draws = {(r["model"], r["repeat"]) for r in observations}
-                expected = {(m, i) for m in programs.TEACHERS for i in range(1, 5)}
+                expected = {(m, i) for m in programs.TEACHERS for i in range(1, repeats + 1)}
                 if (
                     sid not in prior_maps[family]
                     and len(prior_maps[family]) < 50
@@ -1064,7 +1083,7 @@ def stage_followups(
                     sweep = _pack(
                         programs.program("C5", family, var, selection=ref),
                         [{"scenario_id": sid}], programs.TEACHERS, baseline_caps,
-                        reference_route=raw["routes"][REFERENCE_MODEL],
+                        reference_route=raw["routes"][REFERENCE_MODEL], repeats=repeats,
                     )
                     # Reproduce the baseline limits and routes; effort is the variable in C5.
                     baseline = {a["model"]: a for a in raw["arms"]}
@@ -1130,6 +1149,7 @@ def reconcile_cli(argv):
         default=None,
         help="Optional comma-separated subset of collections to scan (e.g. C3,C2)",
     )
+    parser.add_argument("--family", dest="families", action="append", help="Only scan sources from this registered training family")
     parser.add_argument(
         "--recommended-c4-caps",
         action="store_true",
@@ -1139,7 +1159,7 @@ def reconcile_cli(argv):
     parser.add_argument(
         "--c4-teachers",
         default=None,
-        help="Comma-separated approved C4 teacher pool or 'fast' (Flash, Qwen 27B, Mistral 4, Nemotron)",
+        help="Comma-separated approved C4 teachers, fast, or frontier (Kimi BF16, DeepSeek Pro, Mistral Large)",
     )
     a = parser.parse_args(argv)
     load_scoped_environment(a.environment_file)
@@ -1162,6 +1182,7 @@ def reconcile_cli(argv):
             collections=a.collections,
             recommended_c4_caps=a.recommended_c4_caps,
             c4_teachers=a.c4_teachers,
+            families=a.families,
         )
     print(json.dumps({"reviewed": result}))
     return 0

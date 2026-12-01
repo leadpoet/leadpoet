@@ -1150,7 +1150,14 @@ class LaneDraining(Exception):
 
 
 def _selected_packs(database):
-    result = database.rpc("collection_selected_packs_v1", {})
+    from lab_arena.collection_broker import REFERENCE_MODEL
+    from lab_arena.collection_intake import STANDING_ROUTES
+
+    # The reference model can legitimately use an alternate approved provider.
+    # The scheduling hint may suppress only unambiguous model/route pairs.
+    single_routes = {model: route.tag for model, route in STANDING_ROUTES.items()
+                     if model != REFERENCE_MODEL}
+    result = database.rpc("collection_routable_packs_v1", {"p_single_routes": single_routes})
     if result is None:
         return None
     if not isinstance(result, list) or not all(

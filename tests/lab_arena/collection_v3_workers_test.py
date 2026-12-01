@@ -113,7 +113,7 @@ def test_tick_uses_only_a_confirmed_terminal_failure_for_further_work(
             on_pool_settled("failed")
         raise RuntimeError("experiment interrupted")
 
-    db = SimpleNamespace(rpc=lambda name, _: None if name == "collection_selected_packs_v1" else 100, close=lambda: None)
+    db = SimpleNamespace(rpc=lambda name, _: None if name == "collection_routable_packs_v1" else 100, close=lambda: None)
     monkeypatch.setattr(worker, "evidence_stores", lambda: (db, None))
     monkeypatch.setattr(worker, "_worker_timer_active", lambda: True)
     monkeypatch.setattr(worker, "_run_options", run_options)
@@ -148,7 +148,7 @@ def test_governed_lane_drains_without_scanning_or_recording_a_claim(
     states = []
 
     def rpc(name, params):
-        if name == "collection_selected_packs_v1":
+        if name == "collection_routable_packs_v1":
             return None
         if name == "collection_pool_fundable_v1":
             return 100000
@@ -410,7 +410,7 @@ def test_store_outage_only_defers_before_a_paid_claim(monkeypatch, tmp_path, whe
             if when == "funding":
                 raise ArenaStoreUnavailable("unavailable read")
             return 1_000_000
-        if name == "collection_selected_packs_v1":
+        if name == "collection_routable_packs_v1":
             return [pack.batch_id]
         assert name == "collection_pool_pack_state_v1"
         if when == "pack_state":
@@ -565,7 +565,7 @@ def test_paid_burst_refreshes_finite_routing_hint_once_for_refilled_lanes(tmp_pa
     def rpc(name, params):
         nonlocal already_selected
         calls.append(name)
-        if name == "collection_selected_packs_v1":
+        if name == "collection_routable_packs_v1":
             result = [later] if already_selected else [batch]
             already_selected = True
             return result
@@ -616,7 +616,7 @@ def test_paid_burst_refreshes_finite_routing_hint_once_for_refilled_lanes(tmp_pa
         ]
     assert calls.count("collection_worker_funding_v1") == 1
     assert calls.count("collection_pool_fundable_v1") == 1
-    assert calls.count("collection_selected_packs_v1") == 2
+    assert calls.count("collection_routable_packs_v1") == 2
 
 
 def test_refill_hint_expires_and_does_not_reuse_authority_after_a_failed_read(monkeypatch):
@@ -624,7 +624,7 @@ def test_refill_hint_expires_and_does_not_reuse_authority_after_a_failed_read(mo
 
     timestamp = [0.]
     responses = iter([(10, {"a"}), ArenaStoreUnavailable(
-        "unavailable", operation="rpc", resource="collection_selected_packs_v1",
+        "unavailable", operation="rpc", resource="collection_routable_packs_v1",
         transport_error="ReadTimeout"), (9, None), (5, {"b"})])
     def read(_):
         response = next(responses)

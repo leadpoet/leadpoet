@@ -386,6 +386,7 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "collection_registered_sandbox_v1": (("p_family", "text"),),
     "collection_worker_lanes_v1": (),
     "collection_selected_packs_v1": (),
+    "collection_routable_packs_v1": (("p_single_routes", "jsonb"),),
     "collection_working_credential_v1": (("p_job", "uuid"), ("p_token_hash", "text"), ("p_provider", "text")),
     "collection_observe_job_credit_v1": (("p_job", "uuid"), ("p_token_hash", "text"), ("p_proof", "jsonb")),
     "collection_worker_funding_v1": (),

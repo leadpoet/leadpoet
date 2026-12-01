@@ -11,7 +11,9 @@ CREATE TEMP TABLE funding_ceiling_authority ON COMMIT DROP AS
  SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE') had_create
  FROM pg_namespace WHERE nspname='public';
 CREATE TEMP TABLE funding_ceiling_functions ON COMMIT DROP AS
- SELECT oid,to_jsonb(p)-'prosrc' attributes
+ -- A default's internal parse tree can include its byte offset in the DDL.
+ SELECT oid,to_jsonb(p)-ARRAY['prosrc','proargdefaults'] attributes,
+        pg_get_expr(proargdefaults,0) defaults
  FROM pg_proc p WHERE oid IN ('public.collection_funding_grants_v1(integer)'::regprocedure,
                               'public.collection_funding_limits_v1(integer)'::regprocedure);
 DO $guard$
@@ -78,7 +80,8 @@ $limits$;
 DO $verify$
 BEGIN
  IF EXISTS (SELECT FROM pg_temp.funding_ceiling_functions a JOIN pg_proc p ON p.oid=a.oid
-    WHERE a.attributes IS DISTINCT FROM to_jsonb(p)-'prosrc') THEN RAISE EXCEPTION 'funding function authority changed'; END IF;
+    WHERE a.attributes IS DISTINCT FROM to_jsonb(p)-ARRAY['prosrc','proargdefaults']
+       OR a.defaults IS DISTINCT FROM pg_get_expr(p.proargdefaults,0)) THEN RAISE EXCEPTION 'funding function authority changed'; END IF;
  IF EXISTS (SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
      WHERE p.oid='public.collection_funding_candidates_v1(integer)'::regprocedure AND a.grantee<>p.proowner)
  THEN RAISE EXCEPTION 'funding candidates must remain private to the owner'; END IF;

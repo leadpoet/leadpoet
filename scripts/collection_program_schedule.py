@@ -904,6 +904,7 @@ def stage_followups(
     recommended_c4_caps=True,
     c4_teachers=None,
     families=None,
+    frontier_families=(),
 ):
     """Reconcile a bounded number of newly released C1/C2/C3 groups (prioritizing C3 -> C2 -> C1)."""
     from lab_arena.collection_pool_source import funded_source, NoCorrectionState
@@ -938,11 +939,12 @@ def stage_followups(
         if p["collection"] == "C5":
             prior_maps[p["sandbox"]].update(c["scenario_id"] for c in value["cases"])
     result = []
+    frontier_families = set(frontier_families)
+    selected = set(families or ())
+    if any(programs.sandbox(family)["kind"] != "train" for family in selected | frontier_families):
+        raise ValueError("follow-up selection requires training families")
     parents = manifests
-    if families:
-        selected = set(families)
-        if any(programs.sandbox(family)["kind"] != "train" for family in selected):
-            raise ValueError("follow-up selection requires training families")
+    if selected:
         parents = {b: raw for b, raw in manifests.items() if raw["program"]["sandbox"] in selected}
     candidates = _followup_cases(parents, roster, inputs, prompt, allowed_collections, include_c2, include_c3)
     # Adjacent cases of the same pack share its teacher policy.
@@ -1042,8 +1044,10 @@ def stage_followups(
                     ):
                         continue
                     teachers = funded_rescue_teachers(
-                        teacher_pool, source["student_model"], case["decision_sha256"],
-                        rotate=rotate_teachers,
+                        FRONTIER_C4_TEACHERS if family in frontier_families else teacher_pool,
+                        source["student_model"],
+                        case["decision_sha256"],
+                        rotate=rotate_teachers or family in frontier_families,
                     )
                     packs.append(
                         _pack(
@@ -1150,6 +1154,8 @@ def reconcile_cli(argv):
         help="Optional comma-separated subset of collections to scan (e.g. C3,C2)",
     )
     parser.add_argument("--family", dest="families", action="append", help="Only scan sources from this registered training family")
+    parser.add_argument("--frontier-family", dest="frontier_families", action="append", default=[],
+                        help="Use the rotating frontier C4 pool for new rescues in this training family")
     parser.add_argument(
         "--recommended-c4-caps",
         action="store_true",
@@ -1183,6 +1189,7 @@ def reconcile_cli(argv):
             recommended_c4_caps=a.recommended_c4_caps,
             c4_teachers=a.c4_teachers,
             families=a.families,
+            frontier_families=a.frontier_families,
         )
     print(json.dumps({"reviewed": result}))
     return 0

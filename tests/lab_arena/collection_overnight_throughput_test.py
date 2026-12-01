@@ -622,8 +622,15 @@ def test_stage_followups_prioritizes_c3_and_c2_over_c1_and_rightsizes_fast_c4_ca
         include_c2=True,
         include_c3=True,
         c4_teachers="fast",
+        frontier_families=["P9"],
     )
     assert [r["scenario"] for r in step1] == [c3_sid]
+    [frontier] = step1[0]["staged"]
+    rescue = json.loads((offers / (frontier["batch"] + ".json")).read_bytes())
+    assert len(rescue["arms"]) == 2
+    assert all(a["model"] in schedule.FRONTIER_C4_TEACHERS for a in rescue["arms"])
+    assert all(a["budget_microusd"] == schedule.RECOMMENDED_CAPS_MICROUSD[a["model"]] for a in rescue["arms"])
+
 
     # Bounded tick 2 (max_cases=1): C2 (review) MUST be reconciled before C1 (base),
     # and fast C4 teachers get right-sized 25k/45k caps instead of inheriting Kimi's 180k!

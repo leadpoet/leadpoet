@@ -1203,12 +1203,17 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
     prompt = json.loads(args.prompt.read_bytes())
 
     tick_epoch = None
+    check_capacity_at = 0.0
 
     def epoch_for_tick(client, cutover, database, lock):
-        nonlocal tick_epoch
-        if tick_epoch is None:
+        nonlocal tick_epoch, check_capacity_at
+        now = time.monotonic()
+        # A scan can last the entire burst. The database requires a recent
+        # valuation even when the finalized epoch number has not changed.
+        if tick_epoch is None or now >= check_capacity_at:
             from lab_arena.collection_governor import prepare_epoch
             tick_epoch = prepare_epoch(client, cutover, database, lock)
+            check_capacity_at = now + 30
         return tick_epoch
 
     def run(raw, *, before_claim):

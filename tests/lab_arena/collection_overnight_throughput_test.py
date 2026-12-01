@@ -764,3 +764,14 @@ def test_scale_extension_keeps_unowned_cases_in_a_partly_owned_chunk(monkeypatch
     slots = [k for raw in manifests for k in schedule.slot_keys(raw)]
     assert len(slots) == len(set(slots)) == 6 * (3 * 8 + 2 * len(v3.TEACHERS) * 8)
     assert stage(6) == extended
+
+
+def test_frontier_rescues_rotate_and_exclude_the_failed_generator():
+    pool = schedule._normalize_c4_teachers("frontier")
+    assert pool == ("moonshotai/kimi-k3.1-pro", v3.FAR, "mistralai/mistral-large-4-0")
+    picks = [schedule.funded_rescue_teachers(pool, v3.INKLING_STUDENT, f"sha256:{n:064x}", rotate=True)
+             for n in range(3)]
+    assert picks == [(pool[0], pool[1]), (pool[1], pool[2]), (pool[2], pool[0])]
+    for model in pool:
+        pair = schedule.funded_rescue_teachers(pool, model, "sha256:" + "a" * 64, rotate=True)
+        assert set(pair) == set(pool) - {model}

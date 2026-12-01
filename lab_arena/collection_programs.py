@@ -463,7 +463,7 @@ def validate_program(raw, *, for_archive=False):
         "C2": (4, 8),
         "C3": (8,),
         "C4": (2,),
-        "C5": (4,),
+        "C5": (4, 8),
     }[collection]
     effort = "high" if collection == "C5" else "low"
     observed_repeats = {a["repeats"] for a in arms}
@@ -557,17 +557,21 @@ def verify_selection(proof, raw):
     ):
         raise ValueError("invalid pass-rate selection")
     observations = proof["observations"]
+    repeat_counts = {a["repeats"] for a in raw["arms"]}
+    if len(repeat_counts) != 1 or not repeat_counts <= {4, 8}:
+        raise ValueError("invalid high-effort repeat count")
+    repeats = repeat_counts.pop()
     if (
         not isinstance(observations, list)
-        or len(observations) != 4 * len(TEACHERS)
+        or len(observations) != repeats * len(TEACHERS)
         or len({r["run_id"] for r in observations}) != len(observations)
         or {(r["model"], r["repeat"]) for r in observations}
-        != {(m, i) for m in TEACHERS for i in range(1, 5)}
+        != {(m, i) for m in TEACHERS for i in range(1, repeats + 1)}
         or any(type(r["pass"]) is not bool for r in observations)
         or not 0.25 <= sum(r["pass"] for r in observations) / len(observations) <= 0.75
     ):
         raise ValueError(
-            "high-effort selection requires four verified low-effort runs for every teacher"
+            "high-effort selection requires the same number of verified low-effort runs for every teacher"
         )
     root = Path(
         os.environ.get(
@@ -605,6 +609,8 @@ def verify_selection(proof, raw):
                 or r["run_id"] != rid
                 or r["scenario_id"] != sid
                 or r["experiment"]["repeat"] != obs["repeat"]
+                or r["experiment"]["reasoning_effort"] != "low"
+                or r["provider_route"] != raw["routes"][obs["model"]]
                 or r["experiment"]["program"]
                 != program("C1", raw["program"]["sandbox"], "base", registry_sha256=raw["program"]["registry_sha256"])
                 or not r["verified_complete"]

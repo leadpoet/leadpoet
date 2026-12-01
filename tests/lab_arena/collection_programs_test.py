@@ -329,8 +329,9 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
 
 
 @pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
+@pytest.mark.parametrize("repeats", [4, 8])
 def test_verified_followups_recover_after_interruption_and_map_only_exports(
-    pool_fixture, tmp_path, monkeypatch
+    pool_fixture, tmp_path, monkeypatch, repeats
 ):
     from scripts import collection_program_schedule as compiler
     from scripts import prepare_collection_experiment as prep
@@ -355,6 +356,7 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
         [{"scenario_id": case}],
         v3.TEACHERS,
         dict.fromkeys(v3.TEACHERS, 100000),
+        repeats=repeats,
     )
     raw["followups"] = ["C4", "C5"]
     spec = xp.load_experiment(raw, PROMPT)
@@ -366,7 +368,7 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
     bad = deepcopy(yes)
     for r in bad[-2][1]["plan"]:
         r["disposition"] = "release"
-    simulation(env, raw, [bad] * 6 + [yes] * 6 + [bad] * 6)
+    simulation(env, raw, ([bad] * 6 + [yes] * 6) * (repeats // 2 - 1) + [bad] * 6)
     observe(folder, exports, env.db, env.objects)
     args = dict(
         directory=offers,
@@ -407,6 +409,7 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
     assert all(r["routes"].get(v3.FAR, "deepinfra/fp8") == "deepinfra/fp8" for r in c4)
     (c5,) = [r for r in staged.values() if r["program"]["collection"] == "C5"]
     assert c5["routes"][v3.FAR] == "coreweave/fp8"
+    assert {arm["repeats"] for arm in c5["arms"]} == {repeats}
     spec5 = simulation(env, c5, [yes, bad])
     out = tmp_path / "map.zip"
     m = write_dataset(

@@ -1323,6 +1323,20 @@ def _fundable_program(directory, database, funds):
     return False
 
 
+def governed_lane_ids(tier, shard):
+    """Partition the database's global limit; unsharded workers retain the original bounds."""
+    if type(tier) is not int or tier not in (4, 16, 40, 66, 128, 256, 512):
+        raise ValueError("unapproved worker tier")
+    if shard is None:
+        if tier > 66:
+            raise ValueError("higher worker tiers require separate shards")
+        return range(tier)
+    if type(shard) is not int or not 0 <= shard < 16:
+        raise ValueError("invalid worker shard")
+    first = 32 * shard
+    return range(first, min(tier, first + 32))
+
+
 def run_governed_lanes(
     args,
     lanes,
@@ -1338,18 +1352,19 @@ def run_governed_lanes(
     from multiprocessing import get_context
     from lab_arena.collection_intake import register_signatures
 
-    if type(lanes) is not int or lanes not in (4, 16, 40, 66):
-        raise ValueError("unapproved worker tier")
+    lane_ids = governed_lane_ids(lanes, getattr(args, "worker_shard", None))
+    if not lane_ids:
+        return 0
     limit = args.max_jobs
     args = argparse.Namespace(**{**vars(args), "max_jobs": 1})
     deadline = clock() + 1800
-    counts = [0] * lanes
+    counts = dict.fromkeys(lane_ids, 0)
     stopped = set()
     if not timer_active():
         return 0
     if executor is None:
         executor = ProcessPoolExecutor(
-            max_workers=lanes, mp_context=get_context("spawn"), initializer=_init_collection_process
+            max_workers=len(lane_ids), mp_context=get_context("spawn"), initializer=_init_collection_process
         )
     # The parent sanitizes exceptions from spawned workers against the same RPC names.
     register_signatures()
@@ -1358,7 +1373,7 @@ def run_governed_lanes(
     opening_tick = partial(tick, first_poll=first_poll) if first_poll is not None else tick
     with executor as workers:
         running = {
-            workers.submit(opening_tick, args, lane, deadline): lane for lane in range(lanes)
+            workers.submit(opening_tick, args, lane, deadline): lane for lane in lane_ids
         }
         while running:
             done, _ = wait(running, return_when=FIRST_COMPLETED)
@@ -1388,7 +1403,7 @@ def run_governed_lanes(
                 progress |= bool(count)
             if progress and clock() < deadline and timer_active():
                 busy = set(running.values())
-                ready = [lane for lane in range(lanes)
+                ready = [lane for lane in lane_ids
                          if lane not in busy and lane not in stopped and counts[lane] < limit]
                 if ready:
                     refill_tick = tick
@@ -1403,7 +1418,7 @@ def run_governed_lanes(
         raise RuntimeError(
             "governed worker cycle had an unconfirmed operation; inspect its journal"
         )
-    return sum(counts)
+    return sum(counts.values())
 
 
 def main(argv=None):
@@ -1420,8 +1435,11 @@ def main(argv=None):
     p.add_argument("--max-jobs", type=int, default=1)
     p.add_argument("--governed-workers", action="store_true",
                    help="Use the approved database worker tier, epoch budget and route backoff on paid work")
+    p.add_argument("--worker-shard", type=int, choices=range(16),
+                   default=os.environ.get("LEADPOET_COLLECTION_SHARD"),
+                   help="Run this 32-lane slice of the global database tier")
     p.add_argument("--productive-burst", action="store_true",
-                   help="Paid service only: admit up to 64 jobs or 30 minutes of new work, and drain on timer stop")
+                   help="Paid service only: admit up to 64 jobs per lane or 30 minutes of new work, and drain on timer stop")
     p.add_argument("--successor-first-model", nargs=2, metavar=("PROGRAM", "MODEL"),
                    help="Lead only future renewable packs of this program with an existing assigned model")
     p.add_argument("--research-case-index", type=Path)
@@ -1462,6 +1480,8 @@ def main(argv=None):
         from scripts.run_lab_arena_service import load_scoped_environment
 
         load_scoped_environment(args.environment_file)
+    if args.worker_shard is not None and not args.governed_workers:
+        p.error("worker-shard requires governed-workers")
     if args.governed_workers and (not args.offer_directory or not args.productive_burst):
         p.error("governed-workers requires the existing paid service burst")
     if args.productive_burst and not args.offer_directory:
@@ -1484,6 +1504,11 @@ def main(argv=None):
                 or args.offer_directory.parent / "experiment-inputs"
             )
             if args.governed_workers:
+                tier = None
+                if args.worker_shard is not None:
+                    tier = database.rpc("collection_worker_lanes_v1", {})
+                    if not governed_lane_ids(tier, args.worker_shard):
+                        return 0
                 args.max_jobs = limit
                 # No provider or chain traffic when every authorized limit is empty.
                 funds = database.rpc("collection_worker_funding_v1", {})
@@ -1494,7 +1519,7 @@ def main(argv=None):
                     and _fundable_program(args.offer_directory, database, funds)
                     and (selected := _selected_packs(database)) != set()):
                     run_governed_lanes(
-                        args, database.rpc("collection_worker_lanes_v1", {}),
+                        args, tier if tier is not None else database.rpc("collection_worker_lanes_v1", {}),
                         first_poll=(funds, selected) if selected else None,
                         refill_poll=_finite_refill_poll(database) if selected else None,
                     )
@@ -1511,7 +1536,7 @@ def main(argv=None):
                 return handled and (not args.productive_burst or settled == ["accepted"])
 
             poll_funded_burst(limit, scan, productive=args.productive_burst)
-        else:
+        elif args.worker_shard in (None, 0):
             poll_paid_offers(
                 baseline, prompt, args.offer_directory, partial(_run_options, args, p)
             )

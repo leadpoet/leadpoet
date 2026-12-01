@@ -296,6 +296,7 @@ def test_current_commit_on_prior_vector_is_pending_without_claiming_payment():
 def test_worker_reports_real_standing_claims_and_idle_polls(monkeypatch):
     def read(command, **kwargs):
         if command[0] == "journalctl":
+            assert "leadpoet-collection-shard@*.service" in command
             rows = [{"batch": "pool-"+"a"*64, "job": "ordinary", "status": "accepted"},
                     {"batch": "pool-"+"b"*64, "status": "idle"}]
             return "\n".join(json.dumps({"MESSAGE":json.dumps(row)}) for row in rows)

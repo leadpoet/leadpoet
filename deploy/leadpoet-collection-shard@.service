@@ -1,0 +1,19 @@
+[Unit]
+Description=Run funded sales sandbox worker shard %i
+After=network-online.target
+ConditionPathExists=/home/ec2-user/.local/share/leadpoet/collection/pilot/paid/batch.json
+
+[Service]
+Type=oneshot
+User=ec2-user
+Group=ec2-user
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+Slice=leadpoet-collection.slice
+WorkingDirectory=/home/ec2-user/.local/share/leadpoet/collection/pilot/runner
+Environment=PYTHONDONTWRITEBYTECODE=1 AWS_DEFAULT_REGION=us-east-1 AWS_REGION=us-east-1
+Environment=LEADPOET_COLLECTION_SHARD=%i OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+# Install the same leadpoet-collection-paid.conf drop-in as the paid worker.
+ExecStart=/usr/bin/false
+TimeoutStartSec=2h

@@ -160,7 +160,8 @@ def worker_snapshot():
     for unit, fields in [(timer, ("ActiveState", "UnitFileState")), (service, ("ActiveState", "Result"))]:
         output = subprocess.check_output(["systemctl", "show", unit, *["-p" + k for k in fields]], text=True, timeout=10)
         states[unit] = dict(line.split("=", 1) for line in output.splitlines())
-    logs = subprocess.check_output(["journalctl", "-u", service, "--since", "20 min ago",
+    logs = subprocess.check_output(["journalctl", "-u", service, "-u", "leadpoet-collection-shard@*.service",
+                                    "--since", "20 min ago",
                                     "--no-pager", "-n", "300", "-o", "json"], text=True, timeout=10)
     arms = {}
     recent_failure = False

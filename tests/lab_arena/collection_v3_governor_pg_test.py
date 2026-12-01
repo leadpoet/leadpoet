@@ -156,22 +156,31 @@ def test_route_backoff_skips_only_that_route_and_later_fills_holes(gov):
 
 def test_lanes_require_real_settled_overlap_at_each_prior_tier(gov):
     p = gov
+    migration = Path(__file__).resolve().parents[2] / "scripts/805-standing-worker-shards.sql"
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as c:
+        c.execute("SET ROLE rate_test_migrator")
+        c.execute(migration.read_text())
+        c.execute(migration.read_text())
     capacity(p)
     tk = "sha256:" + digest("t")
     assert p.rpc("worker_lanes") == 4
-    for old, new in ((4, 16), (16, 40), (40, 66)):
+    for old, new in ((4, 16), (16, 40), (40, 66), (66, 128), (128, 256), (256, 512)):
         with pytest.raises(p.driver.Error):
             p.sql(
                 "select public.collection_set_worker_lanes_v1(%s)", (new,), owner=True
             )
-        gate = Barrier(old)
+        # Leases overlap until completion even when the clients reuse a smaller
+        # pool of database connections, as the production PostgREST pool does.
+        clients = min(old, 16)
+        gate = Barrier(clients)
+        models = (A, B) * (old // 2 + 2)
 
         def synchronized_claim(index):
-            if index < old:
+            if index < clients:
                 gate.wait(timeout=15)
-            return claim(p, str(old), token=tk)
+            return claim(p, str(old), models=models, token=tk)
 
-        with ThreadPoolExecutor(max_workers=old) as threads:
+        with ThreadPoolExecutor(max_workers=clients) as threads:
             jobs = list(threads.map(synchronized_claim, range(old + 3)))
         picked = [j for j in jobs if j]
         assert len(picked) == old and len({j["slot"] for j in picked}) == old

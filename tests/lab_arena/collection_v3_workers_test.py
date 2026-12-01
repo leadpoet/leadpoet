@@ -643,3 +643,50 @@ def test_refill_hint_expires_and_does_not_reuse_authority_after_a_failed_read(mo
     assert poll() == (0, set())
     timestamp[0] = 15.
     assert poll() == (5, {"b"})
+
+
+def test_gateway_shards_partition_the_approved_global_tier():
+    for tier in (4, 16, 40, 66, 128, 256, 512):
+        partitions = [worker.governed_lane_ids(tier, shard) for shard in range(16)]
+        assert all(len(part) <= 32 for part in partitions)
+        assert [lane for part in partitions for lane in part] == list(range(tier))
+    assert list(worker.governed_lane_ids(40, None)) == list(range(40))
+    with pytest.raises(ValueError, match="shard"):
+        worker.governed_lane_ids(128, None)
+    for invalid in (-1, 16, True):
+        with pytest.raises(ValueError, match="shard"):
+            worker.governed_lane_ids(40, invalid)
+
+
+def test_refill_and_drain_use_global_lane_ids_in_each_shard():
+    seen = []
+
+    def tick(args, lane, deadline):
+        seen.append(lane)
+        return 1
+
+    args = argparse.Namespace(max_jobs=4, worker_shard=2)
+    with ThreadPoolExecutor(2) as executor:
+        assert worker.run_governed_lanes(args, 66, executor=executor, tick=tick,
+                                         timer_active=lambda: True) == 8
+    assert sorted(seen) == [64] * 4 + [65] * 4
+    seen.clear()
+    with ThreadPoolExecutor(2) as executor:
+        assert worker.run_governed_lanes(args, 66, executor=executor, tick=tick,
+                                         timer_active=lambda: False) == 0
+    assert not seen
+
+
+def test_unassigned_shard_does_not_poll_funding_or_launch_children(tmp_path, monkeypatch):
+    cfg = tmp_path / "batch.json"
+    cfg.write_text("{}")
+    seen = []
+
+    def rpc(name, values):
+        seen.append(name)
+        return {"collection_pool_active_v1": True, "collection_worker_lanes_v1": 40}[name]
+
+    monkeypatch.setattr(worker, "evidence_stores", lambda: (SimpleNamespace(rpc=rpc), None))
+    assert worker.main(["--batch", str(cfg), "--prompt", str(cfg), "--offer-directory", str(tmp_path),
+                        "--productive-burst", "--governed-workers", "--worker-shard", "2"]) == 0
+    assert seen == ["collection_pool_active_v1", "collection_worker_lanes_v1"]

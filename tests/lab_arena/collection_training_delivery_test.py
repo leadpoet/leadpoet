@@ -210,3 +210,56 @@ def test_hosted_delivery_requires_a_valid_published_snapshot(tmp_path):
     file.chmod(0o600)
     with pytest.raises(ValueError, match="batch identity"):
         delivery.hosted_student_released(offers, tmp_path, snapshot, delivery.training.INKLING_STUDENT)
+
+
+def test_hourly_downloads_share_the_paid_snapshot_when_exports_advance(tmp_path, monkeypatch):
+    import sys
+
+    exports = tmp_path / "watch" / "exports"
+    exports.mkdir(parents=True)
+    current = exports / "current.json"
+    first, later = "1" * 64, "2" * 64
+    current.write_text(json.dumps({"snapshot": first}))
+    current.chmod(0o600)
+    for name in ("sales-agent-a.git", "poet-workflows-b.git"):
+        (tmp_path / "sources" / name).mkdir(parents=True)
+    key = "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
+    monkeypatch.setattr(delivery, "_read_scoped_environment", lambda _: {key: "test-key"})
+    monkeypatch.setenv(key, "test-key")
+    monkeypatch.setattr(sys, "argv", ["delivery", "--collection-root", str(tmp_path),
+                                     "--environment-file", str(tmp_path / "unused")])
+    seen = []
+    monkeypatch.setattr(delivery, "hosted_student_released", lambda _o, _e, snap, _m: seen.append(snap) or True)
+
+    def freeze(args):
+        snapshot = args[args.index("--snapshot") + 1]
+        dst = Path(args[args.index("--output") + 1])
+        dst.mkdir()
+        manifest = dst / "manifest.json"
+        manifest.write_text(json.dumps({"snapshot": snapshot, "source_sha256": snapshot,
+                                       "controls": {}, "arm_counts": {}}))
+        manifest.chmod(0o600)
+        (dst / "sources.zip").write_bytes(snapshot.encode())
+        (dst / "case-map.jsonl").write_bytes(b"")
+        current.write_text(json.dumps({"snapshot": later}))
+
+    monkeypatch.setattr(delivery.training, "main", freeze)
+    monkeypatch.setattr(delivery.training, "materialize", lambda _b, arm, p, control: p.write_text(arm))
+    delivery.main()
+    outputs = tmp_path / "poet-training" / "current"
+    for filename in ("qwen-training.tar.gz", "inkling-training.tar.gz"):
+        with open_tar(outputs / filename) as archive:
+            assert json.load(archive.extractfile("delivery.json"))["inputs"]["snapshot"] == first
+    assert seen == [first]
+    delivery.main()
+    for filename in ("qwen-training.tar.gz", "inkling-training.tar.gz"):
+        with open_tar(outputs / filename) as archive:
+            assert json.load(archive.extractfile("delivery.json"))["inputs"]["snapshot"] == later
+
+    pinned = tmp_path / "private-cut"
+    outputs = list(delivery.refresh_models(tmp_path, pinned, snapshot=first))
+    assert all(changed for _, changed in outputs) and len(outputs) == 2
+    for output, _ in outputs:
+        with open_tar(output) as archive:
+            assert json.load(archive.extractfile("delivery.json"))["inputs"]["snapshot"] == first
+    assert json.loads(current.read_text())["snapshot"] == later

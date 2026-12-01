@@ -1,6 +1,6 @@
 """Refresh the private trainer download from one export snapshot and the admitted node bundles."""
 import argparse
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import fcntl
 import gzip
 from hashlib import sha256, file_digest
@@ -102,87 +102,107 @@ def current_download(path, identity):
         return False
 
 
-def refresh(root, output, *, student_model=training.STUDENT):
-    output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (output.parent / ".training-refresh.lock").open("a") as lock:
+@contextmanager
+def _publication_lock(directory):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / ".training-refresh.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        paid = root / "pilot" / "paid"
-        if student_model not in (training.STUDENT, training.INKLING_STUDENT):
-            raise ValueError("unapproved student delivery model")
-        exports = root / "watch" / "exports"
-        key = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
-        found = signed_student_inputs(paid / "node-bundles", "nodes.json", key, student_model)
-        if student_model == training.INKLING_STUDENT and not found:
-            if not (exports / "current.json").is_file():
-                return False
-            snapshot = json.loads(read_file(exports / "current.json"))["snapshot"]
-            if not hosted_student_released(paid / "offers", exports, snapshot, student_model):
-                return False
-        else:
-            snapshot = json.loads(read_file(exports / "current.json"))["snapshot"]
-        restatements = signed_student_inputs(paid / "restatement-bundles", "restatements.json", key, student_model)
-        nodes, restated = list(found.values()), list(restatements.values())
-        node_ids, restatement_ids = sorted(found), sorted(restatements)
-        agent, = (root / "sources").glob("sales-agent-*.git")
-        poet, = (root / "sources").glob("poet-workflows-*.git")
-        identity = dict(snapshot=snapshot, nodes=node_ids, restatements=restatement_ids,
-                        compiler=sha256(Path(training.__file__).read_bytes()).hexdigest(),
-                        release=subprocess.check_output(
-                            ["git", "rev-parse", "HEAD"], cwd=Path(training.__file__).parent, text=True
-                        ).strip(),
-                        model=student_model, comparisons=[["P9", "P10"], ["P7", "P8"]])
-        if current_download(output, identity):
+        yield
+
+
+def refresh(root, output, *, student_model=training.STUDENT):
+    with _publication_lock(output.parent):
+        return _write_download(root, output, student_model, None)
+
+
+def refresh_models(root, directory, *, snapshot=None):
+    """Render both student comparisons from the same immutable paid export."""
+    with _publication_lock(directory):
+        if snapshot is None:
+            snapshot = json.loads(read_file(root / "watch" / "exports" / "current.json"))["snapshot"]
+        for model, filename in ((training.STUDENT, "qwen-training.tar.gz"),
+                                (training.INKLING_STUDENT, "inkling-training.tar.gz")):
+            output = directory / filename
+            yield output, _write_download(root, output, model, snapshot)
+
+
+def _write_download(root, output, student_model, snapshot):
+    paid = root / "pilot" / "paid"
+    if student_model not in (training.STUDENT, training.INKLING_STUDENT):
+        raise ValueError("unapproved student delivery model")
+    exports = root / "watch" / "exports"
+    key = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
+    found = signed_student_inputs(paid / "node-bundles", "nodes.json", key, student_model)
+    optional_hosted = student_model == training.INKLING_STUDENT and not found
+    if snapshot is None:
+        if optional_hosted and not (exports / "current.json").is_file():
             return False
-        with TemporaryDirectory(dir=output.parent) as td:
-            temp = Path(td)
-            base = ["freeze", "--snapshot", snapshot, "--export-root", str(exports),
-                    "--champion-repo", str(agent), "--poet-repo", str(poet), "--student-model", student_model]
-            for flag, paths in (("--node-bundle", nodes), ("--restatement-bundle", restated)):
-                for path in paths:
-                    base.extend([flag, str(path)])
-            files = {}
-            metadata = {}
-            for i, (family, second) in enumerate(identity["comparisons"]):
-                bundle = temp / ("freeze-" + family)
-                with open(os.devnull, "w") as sink, redirect_stdout(sink):
-                    training.main([*base, "--output", str(bundle), "--variant-family", family, "--second-family", second])
-                m = json.loads(read_file(bundle / "manifest.json"))
-                if m["snapshot"] != snapshot or (i and m["source_sha256"] != source_hash):
-                    raise ValueError("comparison inputs differ")
-                source_hash = m["source_sha256"]
-                label = family + "-" + second
-                metadata[label] = {"counts": m["arm_counts"], "controls": m["controls"]}
-                files[label + "/manifest.json"] = bundle / "manifest.json"
-                if not i:
-                    files["sources.zip"] = bundle / "sources.zip"
-                    files["case-map.jsonl"] = bundle / "case-map.jsonl"
-                arms = ("A12", "A13") if i else training.ALL_ARM_ORDER
-                for arm in arms:
-                    for ctrl in ((False, True) if arm in ("A12", "A13") else (False,)):
-                        fname = arm + ("-control" if ctrl else "") + ".jsonl"
-                        path = temp / (label + "-" + fname)
-                        training.materialize(bundle, arm, path, control=ctrl)
-                        files[label + "/" + fname] = path
-                    if "with_short_reasoning" in m["arm_counts"].get(arm, {}):
-                        fname = arm + "-short.jsonl"
-                        path = temp / (label + "-" + fname)
-                        training.materialize(bundle, arm, path, keep_short_reasoning=True)
-                        files[label + "/" + fname] = path
-            sums = {}
+        snapshot = json.loads(read_file(exports / "current.json"))["snapshot"]
+    if optional_hosted and not hosted_student_released(paid / "offers", exports, snapshot, student_model):
+        return False
+    restatements = signed_student_inputs(paid / "restatement-bundles", "restatements.json", key, student_model)
+    nodes, restated = list(found.values()), list(restatements.values())
+    node_ids, restatement_ids = sorted(found), sorted(restatements)
+    agent, = (root / "sources").glob("sales-agent-*.git")
+    poet, = (root / "sources").glob("poet-workflows-*.git")
+    identity = dict(snapshot=snapshot, nodes=node_ids, restatements=restatement_ids,
+                    compiler=sha256(Path(training.__file__).read_bytes()).hexdigest(),
+                    release=subprocess.check_output(
+                        ["git", "rev-parse", "HEAD"], cwd=Path(training.__file__).parent, text=True
+                    ).strip(),
+                    model=student_model, comparisons=[["P9", "P10"], ["P7", "P8"]])
+    if current_download(output, identity):
+        return False
+    with TemporaryDirectory(dir=output.parent) as td:
+        temp = Path(td)
+        base = ["freeze", "--snapshot", snapshot, "--export-root", str(exports),
+                "--champion-repo", str(agent), "--poet-repo", str(poet), "--student-model", student_model]
+        for flag, paths in (("--node-bundle", nodes), ("--restatement-bundle", restated)):
+            for path in paths:
+                base.extend([flag, str(path)])
+        files = {}
+        metadata = {}
+        for i, (family, second) in enumerate(identity["comparisons"]):
+            bundle = temp / ("freeze-" + family)
+            with open(os.devnull, "w") as sink, redirect_stdout(sink):
+                training.main([*base, "--output", str(bundle), "--variant-family", family, "--second-family", second])
+            m = json.loads(read_file(bundle / "manifest.json"))
+            if m["snapshot"] != snapshot or (i and m["source_sha256"] != source_hash):
+                raise ValueError("comparison inputs differ")
+            source_hash = m["source_sha256"]
+            label = family + "-" + second
+            metadata[label] = {"counts": m["arm_counts"], "controls": m["controls"]}
+            files[label + "/manifest.json"] = bundle / "manifest.json"
+            if not i:
+                files["sources.zip"] = bundle / "sources.zip"
+                files["case-map.jsonl"] = bundle / "case-map.jsonl"
+            arms = ("A12", "A13") if i else training.ALL_ARM_ORDER
+            for arm in arms:
+                for ctrl in ((False, True) if arm in ("A12", "A13") else (False,)):
+                    fname = arm + ("-control" if ctrl else "") + ".jsonl"
+                    path = temp / (label + "-" + fname)
+                    training.materialize(bundle, arm, path, control=ctrl)
+                    files[label + "/" + fname] = path
+                if "with_short_reasoning" in m["arm_counts"].get(arm, {}):
+                    fname = arm + "-short.jsonl"
+                    path = temp / (label + "-" + fname)
+                    training.materialize(bundle, arm, path, keep_short_reasoning=True)
+                    files[label + "/" + fname] = path
+        sums = {}
+        for name, path in files.items():
+            with path.open("rb") as f:
+                sums[name] = file_digest(f, "sha256").hexdigest()
+        delivery = dict(inputs=identity, source_sha256=source_hash, comparisons=metadata, files=sums)
+        header = temp / "delivery.json"
+        header.write_bytes(training.encoded(delivery))
+        staged = temp / "ready.tar.gz"
+        with tarfile.open(staged, "w:gz", compresslevel=1) as archive:
+            archive.add(header, arcname="delivery.json")
             for name, path in files.items():
-                with path.open("rb") as f:
-                    sums[name] = file_digest(f, "sha256").hexdigest()
-            delivery = dict(inputs=identity, source_sha256=source_hash, comparisons=metadata, files=sums)
-            header = temp / "delivery.json"
-            header.write_bytes(training.encoded(delivery))
-            staged = temp / "ready.tar.gz"
-            with tarfile.open(staged, "w:gz", compresslevel=1) as archive:
-                archive.add(header, arcname="delivery.json")
-                for name, path in files.items():
-                    archive.add(path, arcname=name, recursive=False)
-            # Keep the previous download available until the new one is complete.
-            os.replace(staged, output)
-            return True
+                archive.add(path, arcname=name, recursive=False)
+        # Keep the previous download available until the new one is complete.
+        os.replace(staged, output)
+        return True
 
 
 def main():
@@ -194,11 +214,12 @@ def main():
     env = _read_scoped_environment(args.environment_file)
     key = "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
     os.environ[key] = env[key]
-    dest = args.collection_root / "poet-training" / "current" / "qwen-training.tar.gz"
-    print(json.dumps({"refreshed": refresh(args.collection_root, dest), "file": str(dest)}), flush=True)
-    inkling = dest.with_name("inkling-training.tar.gz")
-    published = refresh(args.collection_root, inkling, student_model=training.INKLING_STUDENT)
-    print(json.dumps({"refreshed": published, "available": inkling.is_file(), "file": str(inkling)}))
+    directory = args.collection_root / "poet-training" / "current"
+    for output, refreshed in refresh_models(args.collection_root, directory):
+        result = {"refreshed": refreshed, "file": str(output)}
+        if output.name == "inkling-training.tar.gz":
+            result["available"] = output.is_file()
+        print(json.dumps(result), flush=True)
 
 
 if __name__ == "__main__":

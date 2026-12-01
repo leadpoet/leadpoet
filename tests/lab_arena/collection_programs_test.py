@@ -609,12 +609,16 @@ def test_fresh_correction_can_pin_existing_approved_route_and_turn_limit():
 
 def test_followup_service_can_reach_a_later_case_in_its_bounded_tick():
     import shlex
+    from scripts.collection_program_schedule import FAST_C4_TEACHERS
 
     config = Path("deploy/leadpoet-collection-v3-followups.conf").read_text()
     line = next(line for line in config.splitlines() if line.startswith("ExecStopPost="))
     argv = shlex.split(line.split("=", 1)[1])
     assert argv[0:2] == ["-/usr/bin/timeout", "40s"]
     assert argv[argv.index("--max-cases") + 1] == "16"
+    assert [argv[i + 1] for i, flag in enumerate(argv) if flag == "--long-turn-model"] == [v3.FAR]
+    assert v3.FAR not in FAST_C4_TEACHERS
+    assert argv[argv.index("--frontier-family") + 1] == "P10"
 
 
 @pytest.mark.parametrize("pool_fixture", ["v3-original"], indirect=True)

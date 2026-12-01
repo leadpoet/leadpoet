@@ -1230,7 +1230,7 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
             argparse.ArgumentParser(),
             raw,
             before_claim=mark_claim,
-            on_pool_settled=settled.append, epoch_for_tick=epoch_for_tick,
+            on_pool_settled=settled.append, epoch_for_tick=epoch_for_tick, history_database=db,
         )
 
     try:
@@ -1620,7 +1620,7 @@ def main(argv=None):
     return 0
 
 
-def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch_for_tick=None):
+def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch_for_tick=None, history_database=None):
     """Return how many new jobs were executed, for bounded pilot polling."""
     prompt = json.loads(args.prompt.read_text())
     from lab_arena import collection_experiment as experiments
@@ -1725,8 +1725,17 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     )
     if experiment:
         source_args["agent_revision"] = agent
-    with workflow_sources(args.champion_repo, args.poet_repo, **source_args) as sources:
-        experiment_inputs = experiments.read_inputs(experiment, args.experiment_inputs, sources, prompt=prompt) if experiment else None
+    with ExitStack() as workflow:
+        def load_workflow():
+            pinned = workflow.enter_context(workflow_sources(args.champion_repo, args.poet_repo, **source_args))
+            inputs = experiments.read_inputs(experiment, args.experiment_inputs, pinned, prompt=prompt) if experiment else None
+            return pinned, inputs
+
+        prepare_workflow = None
+        if history_database is not None and standing and args.governed_workers and args.max_jobs == 1 and not args.preflight:
+            sources, experiment_inputs, prepare_workflow = experiments.candidate_workflow(experiment, history_database, load_workflow)
+        else:
+            sources, experiment_inputs = load_workflow()
         try:
             for sid in ([] if experiment else scenarios):
                 if not sid.startswith("research-"):
@@ -1829,7 +1838,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                     intake=intake, database=db, objects=objects, transport=transport, pricing=price,
                     owner_lookup=lambda hk: resolve_finalized_owner(client, hk), judge_key=judge_key,
                     max_jobs=args.max_jobs, epoch=lambda: chain.current_settlement_epoch(client, cutover),
-                    before_claim=before_claim, prompt=prompt, on_pool_settled=on_pool_settled,
+                    before_claim=before_claim, prepare_workflow=prepare_workflow, prompt=prompt, on_pool_settled=on_pool_settled,
                     on_pool_failure=(partial(stage_failed_pool_continuation, database=db, objects=objects,
                                              directory=args.offer_directory, inputs=args.experiment_inputs, prompt=prompt)
                                      if standing and args.offer_directory else None),

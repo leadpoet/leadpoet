@@ -212,9 +212,12 @@ def test_hosted_delivery_requires_a_valid_published_snapshot(tmp_path):
         delivery.hosted_student_released(offers, tmp_path, snapshot, delivery.training.INKLING_STUDENT)
 
 
-def test_hourly_downloads_share_the_paid_snapshot_when_exports_advance(tmp_path, monkeypatch):
+def test_hourly_downloads_share_the_paid_snapshot_when_exports_advance(tmp_path, monkeypatch, request):
+    import os
     import sys
 
+    previous_mask = os.umask(0o077)
+    request.addfinalizer(lambda: os.umask(previous_mask))
     exports = tmp_path / "watch" / "exports"
     exports.mkdir(parents=True)
     current = exports / "current.json"

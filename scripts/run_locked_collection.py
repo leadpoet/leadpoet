@@ -947,8 +947,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
     # number of distinct packs attempted on one copy and resume from the cursor.
     finite_window = 8 if lane is not None and selected is not None else None
     if lane and groups:
-        stride = finite_window if finite_window and len(groups) > finite_window else 1
-        offset = (lane * stride) % len(groups)
+        offset = lane % len(groups)
         groups = groups[offset:] + groups[:offset]
     if cursor.exists():
         previous = read_file(cursor, maximum=128).decode()

@@ -90,6 +90,31 @@ LIVE_RESEARCH_POOL_TERMS_150 = (
     "beyond my funding statements. The read-only OpenRouter management key verifies "
     "ownership and settings of my OpenRouter runtime key."
 )
+LIVE_RESEARCH_PROVIDER_TERMS = (
+    "I authorize Leadpoet to use only the OpenRouter or Deepline provider named in my "
+    "signed funding grant for operator-run grounded B2B sales and GTM research workflows "
+    "on Finney subnet 71. The subnet can seal and dispatch my key through its attested "
+    "Phala vault for licensed model calls, tool use, live research and continuations. "
+    "Another miner may fund the other provider for the same work. My lifetime spending "
+    "limit includes my own settled charges and unresolved reservations. Revocation stops "
+    "new charges, but already dispatched calls may still incur costs. Within each provider "
+    "normal grants precede reserves, then available budget and earliest enrollment decide. "
+    "For a verified complete run, whether it passes or fails, my hotkey earns a USD "
+    "target of 1.50 times actual verified costs attributable to my provider. Targets share "
+    "the original job's integer microdollar rounding. "
+    "Incomplete or unverifiable work can consume credits without earning a target. "
+    "Leadpoet funds private verification. Existing epoch limits, payout rounding, "
+    "validator voting, token prices and the published privacy-forfeiture policy apply. "
+    "I authorize recording, training, publishing and licensing of eligible prompts, "
+    "provider-exposed reasoning, model replies, source evidence, tool actions, results, "
+    "corrections and trajectories, including partial and failed work. I assign my rights "
+    "in these outputs to Leadpoet or grant a perpetual worldwide royalty-free transferable "
+    "and sublicensable license where assignment is unavailable. Third-party source rights "
+    "and privacy protections still apply. I will disable input/output logging, sharing "
+    "and external trace broadcast and retain no private data beyond funding statements. "
+    "For OpenRouter, the read-only management key verifies ownership and workspace settings."
+)
+LIVE_RESEARCH_PROVIDER_TERMS_HASH = contracts.hash_bytes(LIVE_RESEARCH_PROVIDER_TERMS.encode())
 LIVE_RESEARCH_POOL_TERMS_HASH = contracts.hash_bytes(LIVE_RESEARCH_POOL_TERMS_150.encode())
 LIVE_RESEARCH_POOL_TERMS_BY_RATE = {
     15000: (LIVE_RESEARCH_POOL_TERMS_150, LIVE_RESEARCH_POOL_TERMS_HASH),

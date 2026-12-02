@@ -55,3 +55,22 @@ def test_each_relay_can_only_run_cases_for_its_configured_rootfs(tmp_path):
     with pytest.raises(ValueError, match="multiple frozen scorer images"):
         compile_live_research_packs(**args, **relay)
     assert not args["output_dir"].exists()
+
+
+def test_independent_case_pins_tools_and_license_but_selects_signed_provider_grants(tmp_path):
+    import json
+    from lab_arena.collection_research_capture import INDEPENDENT_PAYERS, ResearchGrant
+    from lab_arena import contracts
+
+    args = options(tmp_path)
+    with pytest.raises(ValueError, match="cannot pin"):
+        compile_live_research_packs(**args, independent_payers=True)
+    args.update(registration_id=None, miner_hotkey=None, owner_coldkey=None)
+    results = compile_live_research_packs(**args, independent_payers=True)
+    assert results
+    for result in results:
+        doc = json.loads(Path(result["grant_file"]).read_bytes())
+        grant = ResearchGrant(doc, contracts.document_hash(doc))
+        assert grant.independent and doc["payer_selection"] == INDEPENDENT_PAYERS
+        assert doc["hosts"] and doc["approvals"] == args["approvals"]
+        assert all(doc[field] is None for field in ("registration_id", "miner_hotkey", "owner_coldkey"))

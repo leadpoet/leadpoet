@@ -52,12 +52,15 @@ class ResearchWebEgress(WebEgressServer):
         return super()._resolved_ip(host, port)
 
 
+INDEPENDENT_PAYERS = "signed-provider-grants-v1"
+
+
 class ResearchGrant:
     def __init__(self, document, pinned_sha256):
         self.sha256 = contracts.document_hash(document)
         if (
             self.sha256 != pinned_sha256
-            or set(document)
+            or set(document) - {"payer_selection"}
             != {
                 "schema",
                 "approvals",
@@ -76,11 +79,18 @@ class ResearchGrant:
             or document["schema"] != "collection.research-grant.v1"
         ):
             raise ValueError("research approval differs from deployment pin")
-        for field in ("owner_coldkey", "miner_hotkey"):
-            contracts.require_hotkey(document[field], field)
+        self.independent = "payer_selection" in document
+        if self.independent:
+            if (document["payer_selection"] != INDEPENDENT_PAYERS or
+                    any(document[k] is not None for k in ("registration_id", "miner_hotkey", "owner_coldkey"))):
+                raise ValueError("independent case funding cannot pin individual payers")
+        else:
+            for field in ("owner_coldkey", "miner_hotkey"):
+                contracts.require_hotkey(document[field], field)
+            if str(UUID(document["registration_id"])) != document["registration_id"]:
+                raise ValueError("invalid licensed research registration")
         if (
-            str(UUID(document["registration_id"])) != document["registration_id"]
-            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", document["batch_id"])
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", document["batch_id"])
             or not re.fullmatch(
                 r"research-[A-Za-z0-9_-]{1,90}", document["scenario_id"]
             )
@@ -142,13 +152,13 @@ class ResearchGrant:
         if (
             (job.get("task_scope") != SCOPE and not standing)
             or not job.get("deepline_key_id")
+            or (self.independent and (not standing or not job.get("deepline_funder")))
+            or (not self.independent and any(job.get(k) != self.document[k]
+                for k in ("registration_id", "miner_hotkey", "owner_coldkey")))
             or any(
                 job.get(k) != self.document[k]
                 for k in (
                     "batch_id",
-                    "registration_id",
-                    "miner_hotkey",
-                    "owner_coldkey",
                     "terms_sha256",
                     "scenario_id",
                     "model",

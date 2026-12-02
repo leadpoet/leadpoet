@@ -18,6 +18,7 @@ from lab_arena.collection_intake import (
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
     LIVE_RESEARCH_POOL_TERMS_BY_RATE,
+    LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH,
     POOL_SCOPE,
     POOL_TERMS_BY_RATE,
     STANDING_POOL_SCOPES,
@@ -95,6 +96,9 @@ def add_commands(commands, common_options):
                 "--task-scope",
                 choices=(TASK_SCOPE, CORRECTION_SCOPE, *STANDING_POOL_SCOPES),
             )
+        if action in ("terms", "register", "topup"):
+            parser.add_argument("--fund-provider", choices=("openrouter", "deepline"),
+                                help="Fund only this provider in attested live GTM research")
         if action == "terms":
             parser.add_argument("--offer", help="Read prices for a specific published offer")
         if action in ("register", "topup"):
@@ -320,6 +324,10 @@ def run(args, wallet, *, session=requests):
         if (private_vault or legacy_kms or replace_active) and not standing:
             raise MinerSubmissionError("collection_pool_options_invalid")
         task_scope = requested_scope or (POOL_SCOPE if standing else TASK_SCOPE)
+        funded = getattr(args, "fund_provider", None)
+        if funded is not None and (task_scope != LIVE_RESEARCH_POOL_SCOPE
+                                   or funded == "openrouter" and getattr(args, "deepline_key", None)):
+            raise MinerSubmissionError("collection_pool_options_invalid")
         explicit_deepline = getattr(args, "deepline_key", None)
         if explicit_deepline is not None and task_scope != LIVE_RESEARCH_POOL_SCOPE:
             raise MinerSubmissionError("collection_pool_options_invalid")
@@ -360,6 +368,12 @@ def run(args, wallet, *, session=requests):
                             break
                     else:
                         raise MinerSubmissionError("collection_terms_changed")
+                    if funded:
+                        specific = published.get("single_provider_terms") or {}
+                        text, expected = LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH
+                        if (specific.get("terms"), specific.get("terms_sha256")) != (text, expected):
+                            raise MinerSubmissionError("collection_terms_changed")
+                        published = {**published, **specific}
                 elif published.get("task_scope") in STANDING_POOL_SCOPES:
                     raise MinerSubmissionError("collection_standing_consent_required")
                 elif args.mode == "live" and task_scope == TASK_SCOPE and "offer_id" in published:
@@ -425,7 +439,7 @@ def run(args, wallet, *, session=requests):
                     except (trust.TrustError, OSError, ValueError):
                         raise MinerSubmissionError("collection_vault_unavailable") from None
                 creds = {}
-                for field in OPENROUTER_FUNDING_FIELDS:
+                for field in (() if funded == "deepline" else OPENROUTER_FUNDING_FIELDS):
                     value = os.environ.get(REQUIRED_SUBMISSION_CREDENTIAL_ENV_VARS[field], "")
                     if not value and sys.stdin.isatty():
                         prompt = "OpenRouter runtime key: " if field == "openrouter_api_key" else "Read-only OpenRouter management key: "
@@ -441,7 +455,7 @@ def run(args, wallet, *, session=requests):
                     raise MinerSubmissionError(
                         "openrouter_funding_credentials_required"
                     )
-                if task_scope == LIVE_RESEARCH_POOL_SCOPE:
+                if task_scope == LIVE_RESEARCH_POOL_SCOPE and funded != "openrouter":
                     deepline_key = (
                         explicit_deepline
                         if explicit_deepline is not None
@@ -462,6 +476,8 @@ def run(args, wallet, *, session=requests):
                     "task_scope": task_scope,
                     "credentials_sha256": contracts.document_hash(creds),
                 }
+                if funded:
+                    body["funded_provider"] = funded
                 if standing:
                     body.update(spend_limit_microusd=cap, priority=1 if priority is None else priority)
                 else:
@@ -504,7 +520,8 @@ def run(args, wallet, *, session=requests):
                 for entry in enrollments:
                     if not isinstance(entry, dict):
                         raise ValueError("invalid statement enrollment")
-                    if entry.get("revoked_at") is None and entry.get("task_scope") == task_scope:
+                    if (entry.get("revoked_at") is None and entry.get("task_scope") == task_scope
+                            and entry.get("funded_provider") == funded):
                         rid = str(uuid.UUID(str(entry["registration_id"])))
                         if rid != entry["registration_id"]:
                             raise ValueError("invalid statement registration ID")
@@ -548,6 +565,12 @@ def run(args, wallet, *, session=requests):
         if not 200 <= response.status_code < 300:
             return _report_http_failure(response)
         result = response.json()
+        if action == "terms" and funded:
+            specific = result.get("single_provider_terms") or {}
+            if (specific.get("terms"), specific.get("terms_sha256")) != (LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH):
+                raise MinerSubmissionError("collection_terms_changed")
+            result = {**result, **specific, "providers": [funded], "funded_provider": funded}
+            result.pop("single_provider_terms", None)
         # Never log an arbitrary response from a remote credential intake endpoint.
         if action == "register" or action == "revoke":
             import uuid

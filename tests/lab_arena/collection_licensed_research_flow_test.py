@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from io import BytesIO
+import hashlib
 import json
 from types import SimpleNamespace
 from uuid import UUID
@@ -147,7 +148,8 @@ def test_viewer_coverage_and_partial_runs_do_not_become_native_labels():
 
 
 @pytest.mark.parametrize("enforcing", [False, True], ids=["notice", "enforcing"])
-def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tmp_path, monkeypatch, enforcing):
+@pytest.mark.parametrize("independent", [False, True])
+def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tmp_path, monkeypatch, enforcing, independent):
     p = pool
     migrate(p)
     install_governor(p)
@@ -172,11 +174,11 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         795,
         797,
         798,
-        814,
-        815,
-        817,
+        799, 800, *range(803, 819),
+        822,
     ):
         apply(p, next(SCRIPTS.glob(f"{n}-*.sql")))
+    apply(p, next(SCRIPTS.glob("822-*.sql")))  # An idempotent release may be retried.
     p.activate()
     assert capacity(p)
 
@@ -202,6 +204,21 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         "openrouter_management_key": MANAGEMENT_KEY,
         "deepline_api_key": DL,
     }
+    from lab_arena.collection_pool import LIVE_RESEARCH_PROVIDER_TERMS_HASH
+    tool_miner = Keypair.create_from_uri("//LicensedDeeplineFixture")
+    tool_keys = {"deepline_api_key": DL}
+    reserve_model = Keypair.create_from_uri("//ReserveModelFixture")
+    normal_tool = Keypair.create_from_uri("//NormalToolFixture")
+    extra_model_key = "sk-or-v1-" + "7"*64
+    extra_tool_key = "dl_" + "7"*40
+    shared_tool_key = "dl_" + "6"*40
+    # Only these test upstreams change. The entire admission, credit refresh,
+    # funding governor, authenticated requests, SQL, grade and export are real.
+    model_key_funds = {OPENROUTER_KEY: 0.8, extra_model_key: 0.9}
+    tool_wallet_funds = {DL: 4641.651, extra_tool_key: 0.15}
+    selected_model_key, selected_tool_key = OPENROUTER_KEY, DL
+    if independent:
+        keys.pop("deepline_api_key")
     signed = contracts.build_signed_request(
         scope=intake.SCOPE["register"],
         round_id=intake.scope_id("live"),
@@ -211,7 +228,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             "task_scope": LIVE_RESEARCH_POOL_SCOPE,
             "spend_limit_microusd": 100000,
             "priority": 1,
-            "terms_sha256": LIVE_RESEARCH_POOL_TERMS_HASH,
+            "terms_sha256": LIVE_RESEARCH_PROVIDER_TERMS_HASH if independent else LIVE_RESEARCH_POOL_TERMS_HASH,
+            **({"funded_provider": "openrouter"} if independent else {}),
             "credentials_sha256": contracts.document_hash(keys),
         },
         sign_message=lambda m: miner.sign(m.encode()).hex(),
@@ -260,9 +278,20 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     monkeypatch.setattr(collection_logging, "RECORD_SECONDS", 0)
 
     def upstream(method, host, path, headers, body, timeout, max_bytes):
+        bearer = headers.get("authorization", "").removeprefix("Bearer ")
+        if independent and host == "openrouter.ai" and path == "/api/v1/key":
+            assert bearer in model_key_funds
+            data = {"creator_user_id": "funded-" + hashlib.sha256(bearer.encode()).hexdigest()[:6],
+                    "organization_id": None, "is_management_key": False, "workspace_id": WORKSPACE,
+                    "limit_remaining": model_key_funds[bearer]}
+            return UpstreamResponse(200, [], json.dumps({"data":data}).encode())
+        if independent and host == "openrouter.ai" and path.startswith("/api/v1/keys/"):
+            owner_hash = path.rsplit("/", 1)[1]
+            assert bearer == MANAGEMENT_KEY and owner_hash in [hashlib.sha256(k.encode()).hexdigest() for k in model_key_funds]
+            return UpstreamResponse(200, [], json.dumps({"data":{"hash":owner_hash,"workspace_id":WORKSPACE,"disabled":False}}).encode())
         if host == "openrouter.ai" and path.startswith("/api/v1/generation/content?id="):
             # The stored-prompt read reaches OpenRouter through the vault with the miner's own key.
-            assert method == "GET" and headers["authorization"] == "Bearer " + OPENROUTER_KEY
+            assert method == "GET" and headers["authorization"] == "Bearer " + selected_model_key
             content_reads.append(path.split("=")[1])
             if count == 4:
                 data = {"input": {"messages": [{"role": "user", "content": "Research."}]}}
@@ -273,16 +302,22 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             reply = gateway.post(path, content=body, headers=headers)
             return UpstreamResponse(reply.status_code, [], reply.content)
         if host == "code.deepline.com" and path == "/api/v2/billing/balance":
-            return UpstreamResponse(200, [], b'{"balance_usd":10}')
+            if independent and bearer == shared_tool_key:
+                bearer = extra_tool_key  # The actual provider reports one organization for both keys.
+            assert bearer in tool_wallet_funds
+            balance = {"org_id":"research-org-"+hashlib.sha256(bearer.encode()).hexdigest()[:12],
+                       "posted_balance_credits":4641.891, "spendable_balance_credits":tool_wallet_funds[bearer],
+                       "rough_usd_balance":464.1891, "temporary_hold_credits":0.24}
+            return UpstreamResponse(200, [], json.dumps(balance).encode())
         if host == "code.deepline.com" and path.startswith("/api/v2/billing/usage?request_id="):
-            assert method == "GET" and headers["authorization"] == "Bearer " + DL
+            assert method == "GET" and headers["authorization"] == "Bearer " + selected_tool_key
             ident = path.split("=")[1]
             bill_gets.append(ident)
             return UpstreamResponse(
                 200, [], json.dumps({"recent": {"request_id": ident, "entries": exact_bill}}).encode()
             )
         if host == "code.deepline.com" and path == "/api/v2/integrations/exa_search/execute":
-            assert headers["authorization"] == "Bearer " + DL
+            assert headers["authorization"] == "Bearer " + selected_tool_key
             posts.append(path)
             ident = f"exec_licensed_{len(posts)}"
             answer = {
@@ -295,7 +330,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 answer["billing"] = {"pricing_status": "pending"}
             return UpstreamResponse(200, [("x-deepline-request-id", ident)], json.dumps(answer).encode())
         if host == "openrouter.ai" and path in {"/api/v1/responses", "/api/v1/chat/completions"}:
-            assert headers["authorization"] == "Bearer " + OPENROUTER_KEY
+            assert headers["authorization"] == "Bearer " + selected_model_key
             request = json.loads(body)
             assert request["provider"]["zdr"] is True
             posts.append(path)
@@ -346,6 +381,41 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             ]
             == "enrolled"
         )
+        tool_funder = None
+        if independent:
+            dl_signed = contracts.build_signed_request(
+                scope=intake.SCOPE["register"], round_id=intake.scope_id("live"),
+                hotkey=tool_miner.ss58_address, timestamp=1,
+                body={"task_scope": LIVE_RESEARCH_POOL_SCOPE, "spend_limit_microusd": 100000,
+                      "priority": 0, "terms_sha256": LIVE_RESEARCH_PROVIDER_TERMS_HASH,
+                      "funded_provider": "deepline", "credentials_sha256": contracts.document_hash(tool_keys)},
+                sign_message=lambda m: tool_miner.sign(m.encode()).hex(),
+            )
+            dl_sealed = envelope.seal_standing_keys(dl_signed, vault.identity(), tool_keys, paid=True)
+            dl = intake.CollectionIntake(database, None, "live").register(dl_signed, tool_miner.ss58_address, dl_sealed)
+            assert dl["status"] == "enrolled"
+            tool_funder = dict(registration_id=dl["registration_id"], miner_hotkey=tool_miner.ss58_address,
+                               owner_coldkey=tool_miner.ss58_address)
+        def enroll_single(actor, provider, material, priority, limit=100000):
+            original = contracts.build_signed_request(
+                scope=intake.SCOPE["register"], round_id=intake.scope_id("live"),
+                hotkey=actor.ss58_address, timestamp=1,
+                body={"task_scope":LIVE_RESEARCH_POOL_SCOPE, "spend_limit_microusd":limit,
+                      "priority":priority, "terms_sha256":LIVE_RESEARCH_PROVIDER_TERMS_HASH,
+                      "funded_provider":provider, "credentials_sha256":contracts.document_hash(material)},
+                sign_message=lambda message: actor.sign(message.encode()).hex(),
+            )
+            payload = envelope.seal_standing_keys(original, vault.identity(), material, paid=True)
+            admit = intake.CollectionIntake(database, None, "live").register(original, actor.ss58_address, payload)
+            assert admit["status"] == "enrolled"
+            return admit["registration_id"]
+
+        if independent:
+            backup_registration = enroll_single(reserve_model,"openrouter",{"openrouter_api_key":extra_model_key,
+                "openrouter_management_key":MANAGEMENT_KEY},0)
+            normal_tool_registration = enroll_single(normal_tool,"deepline",{"deepline_api_key":extra_tool_key},1)
+            shared_reg = enroll_single(Keypair.create_from_uri("//SharedToolWallet"),"deepline",{"deepline_api_key":shared_tool_key},0,11000)
+
         for count, (expected, native, closed) in enumerate(
             (
                 ("accepted", "qualified", True),
@@ -355,7 +425,24 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 (None if enforcing else "accepted", "qualified", True),  # Workspace retains a call.
             )
         ):
+            model_payer = reserve_model if independent and count == 1 else miner
+            tool_payer = normal_tool if independent and count in (0,1,4) else tool_miner
+            selected_model_key = extra_model_key if model_payer is reserve_model else OPENROUTER_KEY
+            selected_tool_key = extra_tool_key if tool_payer is normal_tool else DL
+            if independent:
+                # Older real observations are intentionally expired in this disposable DB.
+                model_key_funds[OPENROUTER_KEY] = 0 if count==1 else 0.8
+                tool_wallet_funds[extra_tool_key] = 0.001 if count==2 else 0.15
+                if count==3:
+                    assert intake.CollectionIntake(database,None,"live").revoke(normal_tool.ss58_address,normal_tool_registration)["status"]=="revoked"
+                if count==4:
+                    normal_tool_registration=enroll_single(normal_tool,"deepline",{"deepline_api_key":extra_tool_key},1)
+                age = "6 minutes" if count == 1 else "16 minutes"
+                p.sql("UPDATE public.collection_provider_credit SET checked_at=checked_at-%s::interval, observed_at=observed_at-%s::interval",
+                      (age,age), owner=True)
             raw = dict(pack(rid), seed=str(count))
+            if tool_funder:
+                raw.update(payer_selection="signed-provider-grants-v1", registration_id=None)
             spec = load_research_pack(raw, PROMPT)
             objects = LocalObjectStore(tmp_path / f"objects-{count}")
             original = output.validate_companies(
@@ -393,6 +480,16 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
 
             @contextmanager
             def channel(job):
+                if independent and count == 0:
+                    remaining = p.sql("SELECT public.collection_research_deepline_credit_v1(key_id,NULL) FROM collection_keys WHERE registration_id=%s",
+                                      (shared_reg,), owner=True)
+                    assert remaining == 5000  # 0.15 credits = 15,000 micro-USD; this job already holds 10,000.
+                    selected = p.sql("SELECT count(*) FROM public.collection_ranked_research_keys_v1('deepline',10000) WHERE registration_id=%s",
+                                     (shared_reg,), owner=True)
+                    assert selected == 0
+                    verified = p.sql("SELECT public.collection_research_key_room_v1(deepline_key_id,NULL) FROM collection_jobs WHERE job_id=%s",
+                                     (job["job_id"],), owner=True)
+                    assert verified == 90000  # Same grant cannot spend the budget a second time through another lane.
                 source, dest = BytesIO(), BytesIO()
                 for seq, (op, parameters) in enumerate(
                     (
@@ -433,6 +530,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 source.seek(0)
                 yield source, dest
 
+            if tool_funder:
+                lic.update(payer_selection="signed-provider-grants-v1", registration_id=None, miner_hotkey=None, owner_coldkey=None)
             grant = ResearchGrant(lic, contracts.document_hash(lic))
             from scripts.collection_review import write_new
 
@@ -448,7 +547,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 objects=objects,
             )
             governed = GovernedIntake(
-                database, None, 201, spec.routes, lambda: 201, research_registration=rid
+                database, None, 201, spec.routes, lambda: 201, research_registration=None if independent else rid,
+                independent_research=independent
             )
             pricing = {"models": {MODEL: price}, "endpoint_providers": {MODEL: "DeepInfra"}}
 
@@ -461,7 +561,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                     objects,
                     None,
                     lambda _: pricing,
-                    lambda _: SimpleNamespace(coldkey=miner.ss58_address),
+                    lambda hk: SimpleNamespace(coldkey=hk),
                     lambda: 201,
                 )
 
@@ -480,10 +580,24 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             out = tmp_path / f"research-{count}.zip"
             if expected:
                 assert jobs[0]["status"] == "accepted" and jobs[0]["price_microusd"] == 35
+                if independent:
+                    allocations = p.sql("SELECT jsonb_object_agg(s.miner_hotkey,s.price_microusd) FROM public.collection_jobs j CROSS JOIN LATERAL public.collection_job_payees_v1(j) s WHERE job_id=%s",
+                                        (jobs[0]["job_id"],), owner=True)
+                    assert allocations == {model_payer.ss58_address: 30, tool_payer.ss58_address: 5}
+                    for payer,own_cost,own_target in ((model_payer,20,30),(tool_payer,3,5)):
+                        statement = intake.CollectionIntake(database,None,"live").statement(payer.ss58_address)
+                        personal, = [row for row in statement["jobs"] if row["job_id"]==jobs[0]["job_id"]]
+                        assert personal["confirmed_miner_cost_microusd"]==own_cost and personal["price_microusd"]==own_target
+                        own_receipts = intake.CollectionIntake(database,None,"live").vault_receipts(payer.ss58_address,{"since":0})["receipts"]
+                        own = [row for row in own_receipts if row["job_id"]==jobs[0]["job_id"]]
+                        assert {row["provider"]for row in own}==({"openrouter"} if payer is model_payer else {"deepline"})
                 meta = export_research_pack(spec, database, objects, out)
                 assert (
                     meta["rows"] == 2 and meta["training_status"] == expected and meta["cost_microusd"] == 23
                 )
+                if independent:
+                    assert {k:v["settled_microusd"]for k,v in meta["funding"].items()}=={"openrouter":20,"deepline":3}
+                    assert len({f["registration_id"] for f in meta["funding"].values()})==2
                 with ZipFile(out) as archive:
                     member = "positive.jsonl" if expected == "accepted" else "negative.jsonl"
                     assert set(archive.namelist()) == {member, "metadata.json", "provenance.json"}

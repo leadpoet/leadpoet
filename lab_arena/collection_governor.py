@@ -64,7 +64,7 @@ def retry_after_seconds(header):
 class GovernedIntake(CollectionIntake):
     _credential_reader = "working_credential"
 
-    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, preview_lock=None, before_claim=None, research_registration=None):
+    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, preview_lock=None, before_claim=None, research_registration=None, independent_research=False):
         super().__init__(database, credentials, "live")
         self.epoch = epoch
         self.routes = routes
@@ -73,6 +73,35 @@ class GovernedIntake(CollectionIntake):
         self.preview_lock = preview_lock if preview_lock is not None else admission_lock
         self.before_claim = before_claim
         self.research_registration = research_registration
+        self.independent_research = independent_research
+
+    def _refresh_research_provider_room(self):
+        """Refresh an expired provider observation without a paid lease or provider call."""
+        from lab_arena import collection_vault
+        from lab_arena.lead_orders.vault_client import VaultUnavailable
+        from lead_order_vault import trust
+
+        for registration in self._rpc("research_credit_due"):
+            try:
+                checked = collection_vault.client().check(
+                    **registration["sealed"], standing_consent=registration["consent"], standing_paid=True,
+                )
+            except (VaultUnavailable, trust.TrustError, ValueError):
+                continue
+            if (checked.get("miner_hotkey") != registration["consent"]["hotkey"]
+                    or checked.get("provider") != registration["sealed"]["provider"]):
+                continue
+            if checked.get("status") == "invalid":
+                # A verified provider denial supersedes a recent positive grant balance.
+                proof = {"provider_denied": True}
+            elif (checked.get("status") == "valid" and checked.get("standing_fingerprint") == registration["fingerprint"]
+                  and checked.get("standing_protocol") == "native-reservation-v1"):
+                proof = checked.get("provider_credit")
+            else:
+                continue
+            if proof:
+                self._rpc("research_credit_observed", key=registration["key_id"],
+                          checked=registration["checked"], proof=proof)
 
     def _lease(self, token, expected_model, *, registry_settings=None, route_parent=None, **params):
         if not params["batch"].startswith("pool-"):
@@ -80,6 +109,9 @@ class GovernedIntake(CollectionIntake):
         routes = {m: self.routes[m] for m in set(params["models"])}
         if params["terms_hash"] == LIVE_RESEARCH_POOL_TERMS_HASH:
             routes["_research_registration"] = self.research_registration
+            if self.independent_research:
+                self._refresh_research_provider_room()
+                routes["_research_payer_selection"] = "signed-provider-grants-v1"
         if registry_settings is not None:
             routes["_registry_settings_sha256"] = registry_settings
         if route_parent is not None:

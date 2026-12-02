@@ -1844,7 +1844,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                 lock = partial(lock_pool_admission, (args.offer_directory or args.batch.parent).resolve())
                 epoch_id = prepare_epoch(client, cutover, db, lock)
                 intake = GovernedIntake(db, cm, epoch_id, research_spec.routes, epoch, admission_lock=lock,
-                                        research_registration=raw["registration_id"])
+                                        research_registration=raw["registration_id"],
+                                        independent_research="payer_selection" in raw)
                 completed = collection_research_pool.run_research_pack(
                     research_spec, research, intake, db, objects, transport, intake.prices,
                     lambda hk: resolve_finalized_owner(client, hk), epoch)

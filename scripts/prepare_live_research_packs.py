@@ -17,7 +17,7 @@ from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_TERMS_HASH,
     POOL_PAYMENT_RULE,
 )
-from lab_arena.collection_research_capture import REQUIRED_APPROVALS, ResearchGrant
+from lab_arena.collection_research_capture import INDEPENDENT_PAYERS, REQUIRED_APPROVALS, ResearchGrant
 from lab_arena.collection_research_pool import SCHEMA, load_research_pack
 from scripts.collection_relay import validate_command
 from scripts.collection_review import read_file
@@ -48,6 +48,7 @@ def compile_live_research_packs(
     miner_hotkey: str,
     owner_coldkey: str,
     models: tuple[str, ...],
+    independent_payers: bool = False,
     approvals: dict,
     license_specs: dict,
     expires_at: int,
@@ -74,10 +75,14 @@ def compile_live_research_packs(
     """Compile verified `collection.licensed-research-pool.v1` packs + `ResearchGrant`s + private relay commands."""
     # The worker validates the entire frozen index, including unselected cases.
     FrozenResearchCases(None, None, research_index)
-    if str(UUID(registration_id)) != registration_id:
-        raise ValueError("invalid registration_id UUID")
-    contracts.require_hotkey(miner_hotkey, "miner_hotkey")
-    contracts.require_hotkey(owner_coldkey, "owner_coldkey")
+    if independent_payers:
+        if any(v is not None for v in (registration_id, miner_hotkey, owner_coldkey)):
+            raise ValueError("independent research cannot pin individual payers")
+    else:
+        if not registration_id or str(UUID(registration_id)) != registration_id:
+            raise ValueError("invalid registration_id UUID")
+        contracts.require_hotkey(miner_hotkey, "miner_hotkey")
+        contracts.require_hotkey(owner_coldkey, "owner_coldkey")
     if type(expires_at) is not int or expires_at <= int(time.time()):
         raise ValueError("expires_at must be a future integer Unix timestamp")
     if not models or len(set(models)) != len(models):
@@ -145,6 +150,8 @@ def compile_live_research_packs(
                 "research_index_sha256": index_sha256,
                 "seed": f"{seed_prefix}:{scenario_id}:{model}",
             }
+            if independent_payers:
+                raw_pack["payer_selection"] = INDEPENDENT_PAYERS
             spec = load_research_pack(raw_pack, prompt)
 
             grant_doc = {
@@ -162,6 +169,8 @@ def compile_live_research_packs(
                 "hosts": lic["hosts"],
                 "deepline_requests": lic.get("deepline_requests") or [],
             }
+            if independent_payers:
+                grant_doc["payer_selection"] = INDEPENDENT_PAYERS
             grant_hash = contracts.document_hash(grant_doc)
             grant = ResearchGrant(grant_doc, grant_hash)
             grant.active()
@@ -247,9 +256,10 @@ def cli(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--research-index", type=Path, required=True)
     p.add_argument("--prompt", type=Path, required=True)
-    p.add_argument("--registration-id", required=True)
-    p.add_argument("--miner-hotkey", required=True)
-    p.add_argument("--owner-coldkey", required=True)
+    p.add_argument("--registration-id")
+    p.add_argument("--independent-payers", action="store_true", help="Select each provider from its own signed standing grants")
+    p.add_argument("--miner-hotkey")
+    p.add_argument("--owner-coldkey")
     p.add_argument("--approvals-file", type=Path, required=True)
     p.add_argument("--license-spec", type=Path, required=True)
     p.add_argument("--expires-at", type=int, required=True)
@@ -294,6 +304,7 @@ def cli(argv: list[str] | None = None) -> int:
         research_index=json.loads(read_file(args.research_index, maximum=32 << 20)),
         prompt=json.loads(read_file(args.prompt)),
         registration_id=args.registration_id,
+        independent_payers=args.independent_payers,
         miner_hotkey=args.miner_hotkey,
         owner_coldkey=args.owner_coldkey,
         models=models,

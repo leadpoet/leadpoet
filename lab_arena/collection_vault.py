@@ -99,7 +99,7 @@ def consume(database, document, caller):
         approved = grant.document
         grant_binding = dict(p_registration=approved["registration_id"], p_batch=approved["batch_id"],
                              p_scenario=approved["scenario_id"], p_model=approved["model"])
-        if document["hotkey"] != approved["miner_hotkey"]:
+        if not grant.independent and document["hotkey"] != approved["miner_hotkey"]:
             raise ValueError("research funding holder differs")
     if "tool" in document:
         from lab_arena.collection_research_capture import PASSIVE

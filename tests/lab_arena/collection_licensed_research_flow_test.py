@@ -675,6 +675,25 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 with pytest.raises(intake.IntakeError) as denied:
                     intake.CollectionIntake(database, None, "live").register(signed, miner.ss58_address, creds)
                 assert denied.value.code == "collection_logging_barred" and denied.value.status == 403
+    if independent:
+        # Use the real native economic cutover on this disposable chain fixture. One
+        # miner's open logging finding must not erase the other key's settled costs.
+        from tests.lab_arena.collection_logging_forfeit817_postgres_test import _sign
+        epoch = 202
+        before = p.rpc("reward_quotes", epoch)
+        assert before["quotes_microusd"][normal_tool.ss58_address] == (10 if enforcing else 15)
+        assert before["quotes_microusd"][reserve_model.ss58_address] == 30
+        if enforcing:
+            assert miner.ss58_address not in before["quotes_microusd"]
+        else:
+            assert before["quotes_microusd"][miner.ss58_address] == 60
+        signed_state = _sign((p.driver, p.dsn), epoch, 410)
+        assert before == p.rpc("reward_quotes", epoch)
+        assert _sign((p.driver, p.dsn), epoch, 410) == signed_state
+        if enforcing:
+            recorded = p.sql("SELECT coalesce(sum(price_microusd),0) FROM public.collection_forfeited_jobs WHERE miner_hotkey=%s AND epoch=%s", (miner.ss58_address,epoch),owner=True)
+            assert recorded == 30
+            assert p.sql("SELECT count(*) FROM public.collection_forfeited_jobs WHERE miner_hotkey=%s",(normal_tool.ss58_address,),owner=True)==0
     assert len(posts) == (12 if enforcing else 14)
     assert sorted(content_reads) == (sorted(generated) if enforcing else [])
     assert len(generated) == (8 if enforcing else 9)

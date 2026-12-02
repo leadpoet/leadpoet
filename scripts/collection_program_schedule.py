@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict, deque
 from functools import partial
-from itertools import groupby, islice
+from itertools import chain, groupby, islice
 import json
 from pathlib import Path
 import re
@@ -127,7 +127,7 @@ def _pack(
             max_steps=32,
             max_tokens=16384 if m in long_turn_models else 8192,
             max_run_tokens=65536,
-            reasoning_effort="high" if collection == "C5" else "low",
+            reasoning_effort="high" if collection in programs.EFFORT_MEASUREMENTS else "low",
             capture_reasoning=True,
             budget_microusd=cap[m],
         )
@@ -286,6 +286,11 @@ def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
             if programs.is_retired_program(raw["program"]):
                 raise ValueError("retired sandbox versions cannot be purchased")
             bid = spec.batch_id
+            if raw["program"]["collection"] == programs.FRONTIER_EFFORT:
+                from lab_arena.collection_frontier_effort import reject_prior_purchase
+                other_batches = (json.loads(read_file(path)) for path in directory.glob("*.json")
+                                 if not path.name.startswith("pool-"))
+                reject_prior_purchase(raw, chain(existing, other_batches, (s.raw for s in staged.values())))
             available = raw["cases"]
             if skip_owned_cases:
                 # An extension can grow a previously staged, short final chunk.

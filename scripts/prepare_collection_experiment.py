@@ -167,6 +167,9 @@ def prepare_pool(args):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "frontier-effort":
+        from lab_arena.collection_frontier_effort import cli
+        return cli(argv[1:])
     if argv and argv[0] == "reconcile-v3":
         from scripts.collection_program_schedule import reconcile_cli
         return reconcile_cli(argv[1:])

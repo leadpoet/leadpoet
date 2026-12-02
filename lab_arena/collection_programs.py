@@ -34,6 +34,9 @@ TEACHERS = (
     CLOSE,
     "nvidia/nemotron-3.5-super-vl",
 )
+FRONTIER_EFFORT = "frontier_effort"
+EFFORT_MEASUREMENTS = frozenset({"C5", FRONTIER_EFFORT})
+FRONTIER_EFFORT_MODELS = (FAR, "mistralai/mistral-large-4-0")
 REMAINING_TEACHERS = tuple(m for m in TEACHERS if m not in {CLOSE, FAR})
 VARIANTS = {1: "base", 2: "brief", 3: "review"}
 BAND = 10_000_000
@@ -367,7 +370,7 @@ def program(collection, family, variant, *, source_kind=None, selection=None, re
         "collection": collection,
         "sandbox": family,
         "variant": variant,
-        "use": "pass_rate_only" if collection == "C5" else "training",
+        "use": "pass_rate_only" if collection in EFFORT_MEASUREMENTS else "training",
         "registry_sha256": _hash(entry),
     }
     if source_kind is not None:
@@ -386,11 +389,11 @@ def validate_program(raw, *, for_archive=False):
     )
     source_kind = doc.get("source_kind")
     selection = doc.get("selection_sha256")
-    if (selection is not None) != (collection == "C5") or (
+    if (selection is not None) != (collection in EFFORT_MEASUREMENTS) or (
         selection and not SHA.fullmatch(str(selection))
     ):
         raise ValueError("effort comparisons require the frozen pass-rate selection")
-    if collection not in {"C1", "C2", "C3", "C4", "C5"} or doc != program(
+    if collection not in {"C1", "C2", "C3", "C4", *EFFORT_MEASUREMENTS} or doc != program(
         collection, family, variant, source_kind=source_kind, selection=selection, registry_sha256=doc.get("registry_sha256")
     ):
         raise ValueError("registered program or provenance changed")
@@ -445,6 +448,11 @@ def validate_program(raw, *, for_archive=False):
         set(models) != set(TEACHERS) or variant != "base"
     ):
         raise ValueError("the pass-rate map requires all six base teacher arms")
+    if collection == FRONTIER_EFFORT and (
+        family != "P10" or variant != "base" or len(cases) != 1
+        or set(models) != set(FRONTIER_EFFORT_MODELS) or "route_parent" in raw
+    ):
+        raise ValueError("frontier effort requires one P10 base case and the prespecified two teachers")
     if collection == "C2" and (
         variant not in {"brief", "review"}
         or set(models) not in ({CLOSE, FAR}, set(REMAINING_TEACHERS), set(TEACHERS))
@@ -464,8 +472,9 @@ def validate_program(raw, *, for_archive=False):
         "C3": (8,),
         "C4": (2,),
         "C5": (4, 8),
+        FRONTIER_EFFORT: (8,),
     }[collection]
-    effort = "high" if collection == "C5" else "low"
+    effort = "high" if collection in EFFORT_MEASUREMENTS else "low"
     observed_repeats = {a["repeats"] for a in arms}
     if (
         len(observed_repeats) != 1

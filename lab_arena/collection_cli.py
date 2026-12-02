@@ -37,6 +37,7 @@ from lab_arena.miner_submit import (
 # Only display local guidance. Intake failures may contain echoed credentials.
 _ERROR_GUIDANCE = {
     "collection_vault_unavailable": "The attested standing vault could not be verified. No plaintext fallback was sent.",
+    "collection_receipts_unverified": "The attested vault could not be verified, so no receipt was checked. Try again later.",
     "collection_vault_unverified": "The gateway has no verified metered standing vault. No funding changes were made.",
     "collection_replacement_ambiguous": "Several standing grants are active. Select exactly one with --replace-registration-id.",
     "collection_replacement_conflict": "The selected active standing grant changed or is unavailable. Read collection-statement and retry. No funding changes were made.",
@@ -74,6 +75,7 @@ def add_commands(commands, common_options):
         ("topup", "replace an active standing enrollment with a new spending cap"),
         ("revoke", "stop new charges on an enrollment"),
         ("statement", "check your enrollments, jobs and charges"),
+        ("receipts", "verify the vault's signed receipt for each lab call on your key"),
     ):
         parser = commands.add_parser("collection-" + action, help=help_text)
         common_options(parser)
@@ -81,8 +83,13 @@ def add_commands(commands, common_options):
             "--mode",
             choices=("pilot", "live"),
             default="live" if action in ("register", "topup") else None,
-            required=action in ("statement", "revoke"),
+            required=action in ("statement", "revoke", "receipts"),
         )
+        if action == "receipts":
+            parser.add_argument(
+                "--hours", type=int, choices=range(1, 721), default=24, metavar="1-720",
+                help="read calls of jobs started in the last N hours (default 24)",
+            )
         if action in ("terms", "register", "topup"):
             parser.add_argument(
                 "--task-scope",
@@ -189,6 +196,94 @@ def _review_paid_offer(published, args, cap):
     return offer_id
 
 
+RECEIPT_PAGE_LIMIT = 50
+
+
+def audit_vault_receipts(rows, identity, hotkey):
+    """Check each lab call's receipt against the verified vault.
+
+    A receipt counts only when the vault's attested receipts key signed it and
+    it names this hotkey and the job and request it is reported under. Never
+    trust the ``public_key`` a receipt carries. Receipt numbers are not checked
+    for gaps: free cost look-ups take a number and are not stored.
+    """
+    from lead_order_vault import trust
+    from lead_order_vault.envelope import RECEIPT_SCHEMA
+
+    calls, bad, waiting = [], [], []
+    for row in rows:
+        name = {"job_id": row["job_id"], "request_id": row["request_id"]}
+        if row["receipt"] is None:
+            waiting.append(dict(name, reserved_at=row["reserved_at"]))
+            continue
+        try:
+            document = trust.verify_signed(identity, row["receipt"])
+            if (
+                document.get("schema") != RECEIPT_SCHEMA
+                or document.get("miner_hotkey") != hotkey
+                or document.get("standing_job") != row["job_id"]
+                or document.get("standing_request") != row["request_id"]
+            ):
+                raise trust.TrustError("receipt does not match its call")
+        except trust.TrustError:
+            bad.append(name)
+            continue
+        calls.append({
+            **name,
+            "scenario_id": row["scenario_id"],
+            "model": row["model"],
+            "at": document["at"],
+            "provider": document["provider"],
+            "key_fingerprint": document["key_fingerprint"],
+            # The ID the provider's own usage log shows for this call.
+            "provider_request_id": document.get("deepline_request_id") or document.get("generation_id"),
+            "outcome": document["outcome"],
+            "response_status": document["response_status"],
+            "request_sha256": document["request_sha256"],
+        })
+    return {"ok": not bad, "bad_receipts": bad, "awaiting_receipt": waiting, "calls": calls}
+
+
+def _receipts(args, wallet, base, session):
+    from bittensor_wallet.errors import KeyFileError, PasswordError, WalletError
+
+    try:
+        keypair = wallet(args)
+    except (KeyFileError, PasswordError, WalletError, OSError):
+        print("Cannot open the signing hotkey. Check --wallet-name, --hotkey-name and --wallet-path.", file=sys.stderr)
+        return 2
+    body = {"since": int(time.time()) - args.hours * 3600}
+    rows, more = [], True
+    for _ in range(RECEIPT_PAGE_LIMIT):
+        signed = _signed_request(
+            scope=SCOPE["receipts"], round_id=scope_id(args.mode), body=body, keypair=keypair, now=time.time
+        )
+        response = session.post(base + "receipts", json=signed, timeout=65, allow_redirects=False)
+        if not 200 <= response.status_code < 300:
+            return _report_http_failure(response)
+        page = response.json()
+        rows.extend(page["receipts"])
+        more = page["more"] is True
+        if not more:
+            break
+        body = dict(body, after_job=rows[-1]["job_id"], after_request=rows[-1]["request_id"])
+    identity = None
+    if any(row["receipt"] is not None for row in rows):
+        from lead_order_vault import trust
+
+        try:
+            deployment = trust.load_deployment()
+            identity, _ = trust.connect(deployment)
+            trust.on_chain(deployment, identity, trust.BASE_RPC)
+        except (trust.TrustError, OSError, ValueError):
+            raise MinerSubmissionError("collection_receipts_unverified") from None
+    result = audit_vault_receipts(rows, identity, keypair.ss58_address)
+    # More pages than this run reads: narrow --hours to see the rest.
+    result["truncated"] = more
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["ok"] else 2
+
+
 def _report_http_failure(response):
     try:
         denial = response.json()
@@ -208,6 +303,8 @@ def run(args, wallet, *, session=requests):
     replacement_sent = False
     try:
         base = _api_base_url(args.api_base_url) + "/arena/v1/collection/"
+        if action == "receipts":
+            return _receipts(args, wallet, base, session)
         requested_scope = getattr(args, "task_scope", None)
         standing = getattr(args, "spend_limit_usd", None) is not None
         priority = getattr(args, "priority", None)

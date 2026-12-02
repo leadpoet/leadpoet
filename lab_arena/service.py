@@ -2881,6 +2881,8 @@ class ArenaService:
                 return intake.revoke(hk, signed["body"]["registration_id"])
             if operation == "statement" and not signed["body"]:
                 return intake.statement(hk)
+            if operation == "receipts":
+                return intake.vault_receipts(hk, signed["body"])
             raise ServiceError("collection_request_invalid", 400)
         except collection.IntakeError as exc:
             raise ServiceError(exc.code, exc.status) from None

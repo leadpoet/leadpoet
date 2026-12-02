@@ -271,6 +271,7 @@ REQUEST_SCOPES = frozenset(
         "lab_arena.collection.register.v1",
         "lab_arena.collection.revoke.v1",
         "lab_arena.collection.statement.v1",
+        "lab_arena.collection.receipts.v1",
         SCOPE_SUBMISSION_CREDIT_RETRY,
         SCOPE_SUBMISSION_REVIEW,
         SCOPE_WEIGHT_STATE,

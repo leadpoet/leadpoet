@@ -29,6 +29,14 @@ leadpoet collection-statement --mode live --wallet-name miner
 leadpoet collection-revoke --mode live --wallet-name miner --registration-id REGISTRATION_ID
 ```
 
+**Check how your key was used.** For a key sealed to the attested vault:
+
+```bash
+leadpoet collection-receipts --mode live --wallet-name miner
+```
+
+It lists each call the vault made with your key for jobs started in the last 24 hours; `--hours` reads up to 30 days. It first verifies the vault, then checks that the vault's receipts key signed each receipt and that the receipt names your hotkey, the job and the request. Each call shows its time, job, scenario, model and the provider's own request ID, so you can match it to your OpenRouter activity log. A charge there that matches no call here and no `awaiting_receipt` entry is a call Leadpoet did not report. `awaiting_receipt` lists calls the vault was allowed to make whose receipt is not stored yet. A receipt holds hashes, never a prompt or a reply. The command exits with status 2 when a receipt fails a check. A key enrolled without the vault has no receipts.
+
 For unattended registration, read `leadpoet collection-terms` and pass the displayed `--accept-terms DIGEST` with your limit. The CLI reads `OPENROUTER_API_KEY` and `OPENROUTER_MANAGEMENT_KEY` from the process environment or prompts privately. A previous offer signature covers only its original work. To switch an existing active registration, revoke it and sign the new sandbox terms. Historical charges and finalized payments stay on the miner’s statement. The pool covers synthetic OpenRouter experiments; live web and Deepline have separate permission requirements.
 
 The existing watcher processes up to 50 scenario groups after checking chain state. It stops taking new export work before the settlement and billing deadline. Billing reconciliation resumes from its saved cursor and checks up to 200 original provider requests per cycle within its time budget. An unknown charge remains reserved.

@@ -36,13 +36,7 @@ done
 python3 "$SCRIPT_DIR/topology.py" --verify "$SCRIPT_DIR/topology.json"
 
 if [ "$TOPOLOGY_MODE" = "full" ]; then
-  TOTAL_CPUS="$(getconf _NPROCESSORS_CONF)"
-  TOTAL_MEMORY_MIB="$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)"
-  if [ "$TOTAL_CPUS" -lt 16 ] || [ "$TOTAL_MEMORY_MIB" -lt 125000 ]; then
-    echo "ERROR: full V2 topology requires an r7i.4xlarge parent" >&2
-    echo "Observed CPUs=${TOTAL_CPUS} memory_mib=${TOTAL_MEMORY_MIB}" >&2
-    exit 1
-  fi
+  python3 "$SCRIPT_DIR/topology.py" --check-host
   ROLES=("${ALL_ROLES[@]}")
 elif [ "$TOPOLOGY_MODE" = "component" ]; then
   COMPONENT_ROLE="${GATEWAY_TEE_COMPONENT_ROLE:-gateway_coordinator}"

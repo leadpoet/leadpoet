@@ -482,6 +482,21 @@ def validate_release_manifest(value: Mapping[str, Any]) -> Dict[str, Any]:
     )
 
 
+# Only archive inventory may read the preceding single-parent coordinator release.
+_R7I_TOPOLOGY_HASH = "sha256:a1967ce0dbbef1d84bf8efd82238ddb4b4c82653b5181ec2f8ba803327f462c2"
+
+
+def validate_archived_release_manifest(value: Mapping[str, Any]) -> Dict[str, Any]:
+    if isinstance(value, Mapping) and value.get("topology_hash") == _R7I_TOPOLOGY_HASH:
+        validator = (
+            _validate_local_release_identity_for_topology
+            if value.get("schema_version") == LOCAL_RELEASE_SCHEMA_VERSION
+            else _validate_independent_release_manifest
+        )
+        return validator(value, role_specs=ROLE_SPECS, expected_topology_hash=_R7I_TOPOLOGY_HASH)
+    return validate_release_manifest(value)
+
+
 def _role_expectation(
     release: Mapping[str, Any], role: str
 ) -> Dict[str, str]:

@@ -1,5 +1,5 @@
 {
-  "baseline_commit": "a911201c0d34dcad9a0f25d09b06b7dd912f46bb",
+  "baseline_commit": "bba818bff7775b730c56246e5611bf2297edfe48",
   "entries": [
     {
       "ast_sha256": "sha256:0322239466f9d95f17c77713b5ddd188d15318676bb4e0cbd6d2cacbd19c74ad",
@@ -167,7 +167,7 @@
       "symbol": "stage_external_protected_sources"
     },
     {
-      "ast_sha256": "sha256:97770470bc9f561338bbb5447de4b465a6d490f240110a4e7a188d9a223d8ad1",
+      "ast_sha256": "sha256:0f7f44528c9fb643f7deb762660b20696ec5cf23d85d42b804f38987496b8b55",
       "path": "gateway/tee/release_archive_v2.py",
       "symbol": "_archived_role_pcr0s"
     },
@@ -287,7 +287,7 @@
       "symbol": "select_release_manifest"
     },
     {
-      "ast_sha256": "sha256:a05794092f35f4d88b6cfb3f9f0a97363a5af854a66b37fa2e54bf6a99ab0099",
+      "ast_sha256": "sha256:026ffe610e8807495da141c1bc9871f98cc478bb1320812751886939a84fd325",
       "path": "gateway/tee/release_archive_v2.py",
       "symbol": "verify_archive_directory"
     },
@@ -317,14 +317,19 @@
       "symbol": "validate_release_channel_v2"
     },
     {
+      "ast_sha256": "sha256:4cfab53547ed98515910d97de4d1264e95e2147e790a4f65e5122ad6afce3727",
+      "path": "gateway/tee/release_manifest_v2.py",
+      "symbol": "_R7I_TOPOLOGY_HASH"
+    },
+    {
+      "ast_sha256": "sha256:6a0fb8371300046d7efd200d7df1cdc469bd8426ab9fb9439920bec6a2d4e957",
+      "path": "gateway/tee/release_manifest_v2.py",
+      "symbol": "validate_archived_release_manifest"
+    },
+    {
       "ast_sha256": "sha256:0531466d51e4236f9bc789d0142cb68bab528c09919d7edac1aa9020cb51d821",
       "path": "gateway/tee/release_manifest_v2.py",
       "symbol": "validate_release_manifest"
-    },
-    {
-      "ast_sha256": "sha256:31cdf82648d1720e5f7d56034d224fa66170ac4054a43655013ce04b8fc9edbe",
-      "path": "gateway/tee/restart_preflight_v2.py",
-      "symbol": "FULL_TOPOLOGY_INSTANCE_TYPE"
     },
     {
       "ast_sha256": "sha256:a691114d6d397ad5e970568b927c316134596a5d4d6459b69861ccd310fce148",
@@ -337,19 +342,9 @@
       "symbol": "_COMMIT_RE"
     },
     {
-      "ast_sha256": "sha256:76f1ba46543391d49a77387994854ff395099f358b1c2fb6e871e6ddde3ffe65",
+      "ast_sha256": "sha256:bb136f5d797358a6be045d0fe6afa0a439742904f9cb74ec3fc667b37fbcb947",
       "path": "gateway/tee/restart_preflight_v2.py",
       "symbol": "__module__"
-    },
-    {
-      "ast_sha256": "sha256:b448481a5cc80e109f1995437169a82f09b89105dcad2e9facc7bf34287974cc",
-      "path": "gateway/tee/restart_preflight_v2.py",
-      "symbol": "_configured_processor_count"
-    },
-    {
-      "ast_sha256": "sha256:32e07fccfe546b5c8fbda8c23d4b46fc6a3eb47724e5d40c2ba2ffa9ae0a166e",
-      "path": "gateway/tee/restart_preflight_v2.py",
-      "symbol": "_imds_instance_type"
     },
     {
       "ast_sha256": "sha256:a86f4193c668a8b1c9a2b5cb88e59c382cf7f34db80b1660b7a4067f57d21d2c",
@@ -357,17 +352,12 @@
       "symbol": "_json"
     },
     {
-      "ast_sha256": "sha256:0730189896dbb855979fe882fe89eac8f489bd5823cb49fca5e693eff3fe9e15",
-      "path": "gateway/tee/restart_preflight_v2.py",
-      "symbol": "_observed_capacity"
-    },
-    {
       "ast_sha256": "sha256:c75abb129b255b0a917e753f4cd67077f239218638bfc82a17e3a27cb4d11cc1",
       "path": "gateway/tee/restart_preflight_v2.py",
       "symbol": "main"
     },
     {
-      "ast_sha256": "sha256:c38189c6470abed0855d6118decce8ae11c9d219fb1e5c91a1340c8e8d90c72e",
+      "ast_sha256": "sha256:2c6fa61f519842e317cb6bde18f89e5988ddb8139999dba60689416f8431dda1",
       "path": "gateway/tee/restart_preflight_v2.py",
       "symbol": "verify_gateway_restart_preflight_v2"
     },
@@ -505,6 +495,11 @@
       "ast_sha256": "sha256:545de6d879db6dd45ecb8d88a30ea44e8795a9a3de0452094b9557e39ef2c71f",
       "path": "gateway/tee/tee_service.py",
       "symbol": "vsock_rpc_transport_health_lock"
+    },
+    {
+      "ast_sha256": "sha256:00d334d3f9968964bf0413cb52e330e8b5dd26e0be88cb04ceac9a4bb845b67d",
+      "path": "gateway/tee/topology.py",
+      "symbol": "__module__"
     },
     {
       "ast_sha256": "sha256:d298ebfa2123b503bdb1371a9b8533113f03457b668ca1411b7ca9d03eeff35b",
@@ -1037,7 +1032,7 @@
       "symbol": "inspect_exact_host_gateway_runtime"
     }
   ],
-  "manifest_hash": "sha256:e0fd44a0f34d36c7ca62da862176dcbe72107cfa23b722ba4a0df79ba6294b8f",
-  "protected_source_commit": "a911201c0d34dcad9a0f25d09b06b7dd912f46bb",
+  "manifest_hash": "sha256:982328f560f7eee078b09c6203d9e53ac3430a7d9eb2af4643cb8d57eb51763f",
+  "protected_source_commit": "bba818bff7775b730c56246e5611bf2297edfe48",
   "schema_version": "leadpoet.protected_workflows.v2"
 }

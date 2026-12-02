@@ -8,13 +8,14 @@ import os
 from pathlib import Path
 import re
 from typing import Any, Dict, Mapping, Optional, Sequence
-from urllib.request import Request, urlopen
 
 from gateway.tee.release_manifest_v2 import validate_release_manifest
-from gateway.tee.topology import ROLE_SPECS, validate_manifest
+from gateway.tee.topology import (
+    ROLE_SPECS, TopologyError, _imds_instance_type, _observed_capacity,
+    validate_manifest, validate_production_capacity,
+)
 
 
-FULL_TOPOLOGY_INSTANCE_TYPE = "r7i.4xlarge"
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -32,59 +33,6 @@ def _json(path: Path, field: str) -> Dict[str, Any]:
     if not isinstance(value, Mapping):
         raise GatewayRestartPreflightV2Error("%s must be an object" % field)
     return dict(value)
-
-
-def _imds_instance_type(timeout_seconds: float = 2.0) -> str:
-    try:
-        token_request = Request(
-            "http://169.254.169.254/latest/api/token",
-            method="PUT",
-            headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
-        )
-        with urlopen(token_request, timeout=timeout_seconds) as response:
-            token = response.read().decode("ascii").strip()
-        if not token:
-            raise ValueError("empty IMDS token")
-        type_request = Request(
-            "http://169.254.169.254/latest/meta-data/instance-type",
-            headers={"X-aws-ec2-metadata-token": token},
-        )
-        with urlopen(type_request, timeout=timeout_seconds) as response:
-            return response.read().decode("ascii").strip()
-    except Exception as exc:
-        raise GatewayRestartPreflightV2Error(
-            "gateway EC2 instance type is unavailable from IMDSv2"
-        ) from exc
-
-
-def _configured_processor_count() -> int:
-    try:
-        cpus = int(os.sysconf("SC_NPROCESSORS_CONF"))
-    except (AttributeError, OSError, TypeError, ValueError):
-        cpus = 0
-    if cpus > 0:
-        return cpus
-    cpus = sum(
-        1
-        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines()
-        if line.partition(":")[0].strip() == "processor"
-    )
-    return cpus if cpus > 0 else int(os.cpu_count() or 0)
-
-
-def _observed_capacity() -> tuple[int, int]:
-    try:
-        cpus = _configured_processor_count()
-        memory_kib = next(
-            int(line.split()[1])
-            for line in Path("/proc/meminfo").read_text().splitlines()
-            if line.startswith("MemTotal:")
-        )
-    except Exception as exc:
-        raise GatewayRestartPreflightV2Error(
-            "gateway parent capacity is unavailable"
-        ) from exc
-    return cpus, memory_kib // 1024
 
 
 def verify_gateway_restart_preflight_v2(
@@ -112,14 +60,12 @@ def verify_gateway_restart_preflight_v2(
             "GATEWAY_TEE_TOPOLOGY_MODE must be full or component"
         )
     if mode == "full":
-        if instance_type != FULL_TOPOLOGY_INSTANCE_TYPE:
-            raise GatewayRestartPreflightV2Error(
-                "full deployment requires r7i.4xlarge"
+        try:
+            validate_production_capacity(
+                instance_type=instance_type, parent_vcpus=parent_vcpus, parent_memory_mib=parent_memory_mib
             )
-        if int(parent_vcpus) < 16 or int(parent_memory_mib) < 125000:
-            raise GatewayRestartPreflightV2Error(
-                "full deployment has insufficient parent capacity"
-            )
+        except TopologyError as exc:
+            raise GatewayRestartPreflightV2Error(str(exc)) from exc
     return {
         "schema_version": "leadpoet.gateway_restart_preflight.v3",
         "status": "ready",

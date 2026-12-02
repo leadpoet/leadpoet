@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from psycopg2 import Error as DatabaseError
 from psycopg2.extras import Json
 
 from lab_arena.collection_programs import (
@@ -120,7 +121,9 @@ def refill_room(lanes, room, rate, pending):
     return max(0, min(lanes * 6, room // target_per_draw) - pending)
 
 
-def visit(connection, path, digest, *, apply=False, refresh_epoch=None):
+def visit(connection, path, digest, *, apply=False, refresh_epoch=None, frontier_catalogue=None, frontier_digest=None):
+    if (frontier_catalogue is None) != (frontier_digest is None):
+        raise ValueError("frontier catalogue and digest must be supplied together")
     result = _visit(connection, path, digest, apply=apply)
     if apply and result.get("needs_epoch_refresh") and refresh_epoch is not None:
         # prepare_epoch acquires the same native claim lock. Finish the prior
@@ -128,6 +131,17 @@ def visit(connection, path, digest, *, apply=False, refresh_epoch=None):
         refresh_epoch()
         result = _visit(connection, path, digest, apply=True)
         result["epoch_refresh_attempted"] = True
+    if frontier_catalogue is not None:
+        from scripts.collection_frontier_priority import visit as refill_frontier
+
+        try:
+            result["frontier"] = refill_frontier(connection, frontier_catalogue, frontier_digest, apply=apply)
+        except (OSError, ValueError, DatabaseError) as exc:
+            # Student ranks have committed. Return their exact rows so the correction
+            # selector still sees each source. No frontier transaction is retried here.
+            result["frontier"] = {"status": "refused", "error": type(exc).__name__}
+            if isinstance(exc, DatabaseError) and exc.pgcode:
+                result["frontier"]["sqlstate"] = exc.pgcode
     return result
 
 
@@ -222,6 +236,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--portfolio", required=True, type=Path)
     parser.add_argument("--portfolio-sha256", required=True)
+    parser.add_argument("--frontier-catalogue", type=Path)
+    parser.add_argument("--frontier-sha256")
     parser.add_argument("--local-port", required=True, type=int)
     parser.add_argument("--ca-file", required=True, type=Path)
     parser.add_argument("--apply", action="store_true")
@@ -230,7 +246,8 @@ def main():
         db.autocommit = False
         print(
             json.dumps(
-                visit(db, args.portfolio, args.portfolio_sha256, apply=args.apply),
+                visit(db, args.portfolio, args.portfolio_sha256, apply=args.apply,
+                      frontier_catalogue=args.frontier_catalogue, frontier_digest=args.frontier_sha256),
                 sort_keys=True,
             )
         )

@@ -35,27 +35,13 @@ print(
 PY
 )
 
-TOTAL_CPUS="$(getconf _NPROCESSORS_CONF)"
-TOTAL_MEMORY_MIB="$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)"
-if [ "$TOTAL_CPUS" -lt 16 ] || [ "$TOTAL_MEMORY_MIB" -lt 125000 ]; then
-  echo "ERROR: full V2 allocator requires an r7i.4xlarge parent" >&2
-  echo "Observed CPUs=${TOTAL_CPUS} memory_mib=${TOTAL_MEMORY_MIB}" >&2
-  exit 1
-fi
+python3 "$SCRIPT_DIR/topology.py" --check-host
+
 if [ "$REQUIRED_CPUS" -ne 2 ] || [ "$REQUIRED_MEMORY_MIB" -ne 8192 ]; then
   echo "ERROR: measured V2 allocator totals changed without restart review" >&2
   echo "Observed enclave CPUs=${REQUIRED_CPUS} memory_mib=${REQUIRED_MEMORY_MIB}" >&2
   exit 1
 fi
-if [ $((TOTAL_CPUS - REQUIRED_CPUS)) -lt 4 ]; then
-  echo "ERROR: V2 allocator would leave fewer than four host vCPUs" >&2
-  exit 1
-fi
-if [ $((TOTAL_MEMORY_MIB - REQUIRED_MEMORY_MIB)) -lt 32000 ]; then
-  echo "ERROR: V2 allocator would leave insufficient gateway parent memory" >&2
-  exit 1
-fi
-
 TEMP_CONFIG="$(mktemp)"
 trap 'rm -f "$TEMP_CONFIG"' EXIT
 cat > "$TEMP_CONFIG" <<EOF

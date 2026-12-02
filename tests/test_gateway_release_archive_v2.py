@@ -4,10 +4,12 @@ import copy
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
+from gateway.tee import release_manifest_v2 as manifest
 from gateway.tee import release_archive_v2 as release_archive
 from gateway.tee import verify_release_artifacts_v2 as artifact_verifier
 from gateway.tee.release_archive_v2 import (
@@ -225,6 +227,35 @@ def test_gateway_archive_reads_retained_local_release_topology(tmp_path):
 
     assert verified["release_hash"] == release["release_hash"]
     assert verified["commit_sha"] == release["commit_sha"]
+
+
+def test_current_archive_retains_previous_r7i_release_but_rejects_it_for_activation(tmp_path, monkeypatch):
+    archive_root = tmp_path / "archive"
+    with monkeypatch.context() as original:
+        old_hash = "sha256:a1967ce0dbbef1d84bf8efd82238ddb4b4c82653b5181ec2f8ba803327f462c2"
+        original.setattr(manifest, "topology_hash", lambda: old_hash)
+        original.setattr(sys.modules[__name__], "topology_hash", lambda: old_hash)
+        old_local = _local_archive_fixture(tmp_path / "old-local")
+        gateway, eifs, path, old = _release_fixture(tmp_path / "old-build", "a")
+        archive_verified_release(
+            release_manifest_path=path, gateway_root=gateway, eif_root=eifs, archive_root=archive_root,
+            archived_at="2026-11-30T00:00:00Z",
+        )
+    assert verify_archive_directory(tmp_path / "old-local")["release_hash"] == old_local["release_hash"]
+    for document in (old, old_local):
+        with pytest.raises(manifest.ReleaseManifestV2Error, match="topology"):
+            manifest.validate_release_manifest(document)
+        altered = copy.deepcopy(document)
+        altered["roles"]["gateway_coordinator"]["pcr0"] = "f" * 96
+        with pytest.raises(manifest.ReleaseManifestV2Error, match="hash"):
+            manifest.validate_archived_release_manifest(altered)
+    gateway, eifs, path, new = _release_fixture(tmp_path / "current-build", "b")
+    archived = archive_verified_release(
+        release_manifest_path=path, gateway_root=gateway, eif_root=eifs, archive_root=archive_root,
+        archived_at="2026-12-01T00:00:00Z",
+    )
+    assert archived["retained_release_count"] == 2
+    assert verify_archive_directory(Path(archived["archive_path"]))["release_hash"] == new["release_hash"]
 
 
 def test_verified_gateway_release_is_archived_as_complete_immutable_set(tmp_path):

@@ -36,7 +36,7 @@ def attempt(p, name, model):
 def test_model_only_preview_shares_controls_but_issuance_and_expiry_still_serialize(current):
     p = current
     prepare(p)
-    for n in (820, 823, 827, 827):
+    for n in (820, 823, 828, 828):
         install(p, n)
     existing_jobs = p.sql("select count(*) from collection_jobs", owner=True)
     select(p, "active", 0, 0, 100)
@@ -66,7 +66,7 @@ def test_previous_model_only_result_does_not_authorize_revoked_spending(current)
 
     p = current
     normal = register(p, 1, 1, 1_000, proof("original-account", 1_000))
-    for n in (799, 811, 812, 813, 820, 823, 827):
+    for n in (799, 811, 812, 813, 820, 823, 828):
         install(p, n)
     select(p, "withdrawn", 0, 0, 100)
     assert attempt(p, "withdrawn", None) == {"model": INKLING}

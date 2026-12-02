@@ -184,7 +184,7 @@ def test_sharded_preview_progresses_while_another_claim_checks_its_epoch(tmp_pat
     assert dispatched == ["paid"]
 
 
-def test_sharded_workers_share_one_preview_and_one_real_claim_across_the_host(tmp_path):
+def test_workers_on_the_same_admission_queue_serialize_their_claims(tmp_path):
     from scripts.prepare_collection_experiment import lock_pool_directory
 
     held = Lock()
@@ -218,3 +218,39 @@ def test_sharded_workers_share_one_preview_and_one_real_claim_across_the_host(tm
     with ThreadPoolExecutor(8) as workers:
         results = list(workers.map(run, range(8)))
     assert len(results) == 8 and peaks == {False: 1, True: 1}
+
+
+def test_shards_overlap_two_funded_preflights_and_serialize_each_queue(tmp_path):
+    from functools import partial
+
+    active = 0
+    peak = 0
+    active_shards = set()
+    lock = Lock()
+    two = Event()
+
+    def price_bound_claim(shard):
+        nonlocal active, peak
+        def current_epoch():
+            nonlocal active, peak
+            with lock:
+                assert shard % 2 not in active_shards
+                active_shards.add(shard % 2)
+                active += 1
+                peak = max(active, peak)
+                if active == 2:
+                    two.set()
+            try:
+                assert two.wait(4)
+                return 201
+            finally:
+                with lock:
+                    active -= 1
+                    active_shards.remove(shard % 2)
+        obj = GovernedIntake(SimpleNamespace(), None, 201, {MODEL: "reviewed/route"}, current_epoch,
+                             admission_lock=partial(lock_pool_admission, tmp_path, shard=shard))
+        obj._rpc = lambda name, **params: {"job_id": params["job"]}
+        return lease(obj, str(shard), MODEL)
+    with ThreadPoolExecutor(8) as workers:
+        results = list(workers.map(price_bound_claim, range(8)))
+    assert len(results) == 8 and peak == 2

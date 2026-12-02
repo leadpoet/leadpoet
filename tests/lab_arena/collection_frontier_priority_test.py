@@ -42,3 +42,19 @@ def test_frozen_train_split_and_provider_route():
     p = {"a": pack(QWEN)}
     p["a"]["pattern"][0][2] = "unapproved/fallback"
     assert not choose(p, [("a",0,1,CAPS[QWEN])], set(), 2)[0]
+
+
+def test_frontier_refusal_preserves_the_already_committed_student_wave(monkeypatch, tmp_path):
+    from scripts import collection_frontier_priority, collection_student_priority
+
+    rows = [{"b": "already-published", "i": 3}]
+    monkeypatch.setattr(collection_student_priority, "_visit", lambda *a, **kw: {"rows": rows, "promoted": 1})
+
+    def bad_pin(*args, **kwargs):
+        raise ValueError("catalogue digest differs")
+
+    monkeypatch.setattr(collection_frontier_priority, "visit", bad_pin)
+    out = collection_student_priority.visit(None, tmp_path, "", apply=True,
+        frontier_catalogue=tmp_path, frontier_digest="invalid")
+    assert out["rows"] == rows and out["promoted"] == 1
+    assert out["frontier"] == {"status": "refused", "error": "ValueError"}

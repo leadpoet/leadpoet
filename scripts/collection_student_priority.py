@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from psycopg2 import Error as DatabaseError
 from psycopg2.extras import Json
 
 from lab_arena.collection_programs import (
@@ -133,7 +134,14 @@ def visit(connection, path, digest, *, apply=False, refresh_epoch=None, frontier
     if frontier_catalogue is not None:
         from scripts.collection_frontier_priority import visit as refill_frontier
 
-        result["frontier"] = refill_frontier(connection, frontier_catalogue, frontier_digest, apply=apply)
+        try:
+            result["frontier"] = refill_frontier(connection, frontier_catalogue, frontier_digest, apply=apply)
+        except (OSError, ValueError, DatabaseError) as exc:
+            # Student ranks have committed. Return their exact rows so the correction
+            # selector still sees each source. No frontier transaction is retried here.
+            result["frontier"] = {"status": "refused", "error": type(exc).__name__}
+            if isinstance(exc, DatabaseError) and exc.pgcode:
+                result["frontier"]["sqlstate"] = exc.pgcode
     return result
 
 

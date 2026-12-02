@@ -17,7 +17,7 @@ sales workflows:
 * P9 outreach;
 * P10 outreach.
 
-For each selected family and new training ordinal, the native compiler stages:
+For each selected family and campaign ordinal, the native compiler stages:
 
 | Work | Native program | Registered dimensions |
 | --- | --- | --- |
@@ -25,10 +25,18 @@ For each selected family and new training ordinal, the native compiler stages:
 | Teacher comparisons | C2 | six approved teacher routes, brief/review variants, eight repeats |
 | Exact-state rescue | C4 follow-up | only after a verified native failure; existing reconcile path selects two independent teachers |
 
-The planner reports these slots per family, variant, model, and shard. It uses
-new ordinals 400 onward by default. Ordinals 200–399 remain reserved for
-development and are refused. Shards are disjoint contiguous ordinal windows;
-their union covers the requested range without silent empty shards.
+The planner reports these slots per family and shard, and the spend ceiling per
+model. It starts at ordinal 400 by default. Ordinals 0–199 belong to the first
+wave and 200–399 remain reserved for development; both are refused. Shards are
+disjoint contiguous ordinal windows; their union covers the requested range
+without silent empty shards.
+
+Ordinals 400 onward are fresh surface draws, not new tasks. Each of P7–P10 has
+200 registered patterns and `case_pattern = ordinal % 200`. Ordinals 400–599
+redraw exactly the patterns used by training ordinals 0–199, reserved
+development ordinals 200–399 and the held-out panels; only the random surface
+details differ. The campaign adds no new patterns, so its results are not
+independent of those panels.
 
 ## Plan without touching the queue
 
@@ -41,10 +49,17 @@ python -m scripts.prepare_prospecting_campaign plan \
 ```
 
 The output is a hash-bound matrix with the materialized range, expected C3/C2
-slots, model and variant dimensions, the conditional C4 policy, and the native
-slot key. It is a dry-run only. Re-running it with the same inputs produces the
+slots, model and variant dimensions, pattern coverage, the conditional C4 policy,
+and the native slot key. It is a dry-run only. Re-running it with the same inputs produces the
 same `plan_sha256`. This digest identifies the estimate. The scheduler identifies
 actual offers with their native content hashes. Adjacent shards cover disjoint ordinals.
+
+`spend_ceiling` multiplies the planned draws by the native per-run caps
+(`RECOMMENDED_CAPS_MICROUSD`). It reports the miner spend ceiling in total and
+per model, Kimi's draws and share of the teacher ceiling, and the reward-target
+ceiling at each registered pool rate. These are upper bounds, not forecasts;
+settled charges are usually lower. Conditional C4 rescue follow-ups and their
+reward targets come on top.
 
 This is the capacity policy: keep enough disjoint ready ordinal windows to
 cover the currently available workers, and refill the next window when one is
@@ -66,6 +81,7 @@ python -m scripts.prepare_prospecting_campaign materialize \
   --ordinal-start 400 --ordinal-count 200 \
   --shard-index 0 --shard-count 4 \
   --recommended-caps \
+  --kimi include \
   --prompt /private/prompt.json \
   --directory /private/pool \
   --inputs /private/inputs \
@@ -73,8 +89,14 @@ python -m scripts.prepare_prospecting_campaign materialize \
   --poet-repo /private/poet
 ```
 
+`--kimi` has no default. The registered teacher set includes Kimi K3.1 Pro,
+whose output-use terms for training are an open owner decision, so the operator
+must pass `--kimi include` or `--kimi exclude`. The registered pilot-wedge
+program pins all six teachers and cannot drop one, so `--kimi exclude` refuses
+and publishes nothing. A Kimi-free campaign needs its own registered program.
+
 The wrapper accepts only those private paths (plus an optional scoped
-environment file) and constructs the canonical invocation of
+environment file and the Kimi decision) and constructs the canonical invocation of
 `python -m scripts.prepare_collection_experiment prepare-v3 pilot-wedge`.
 It pins the campaign's registered variants, eight repeats, student route,
 recommended caps, and ordinal shard; dimension-changing native overrides are
@@ -102,7 +124,11 @@ verified native smoke gives concrete capacity checks, not quality claims:
   family/ordinal pairs, 400 variant scenarios, 48 materialized offers, and
   22,400 distinct draw slots. All four shards, compiled concurrently into one
   empty local pool, produced 192 offers, 1,600 scenario variants and 89,600
-  distinct native slot keys. These are offline capacity checks.
+  distinct native slot keys. These are offline capacity checks. At the
+  recommended per-run caps that full run has a miner spend ceiling of
+  $5,824 (Kimi $2,304 over 12,800 draws) and a reward-target ceiling of
+  $7,280 at the 1.25x pool rate, before C4 follow-ups; the 1,792-draw smoke
+  window has a $116.48 spend ceiling. The plan output recomputes these.
 
 Use the resulting receipts for these analyses:
 
@@ -127,7 +153,10 @@ account data, weights, and provider logs stay in approved private storage.
 Git records only the planner, tests, and this operating contract.
 
 Use the registered held-out panel for component regression and the separate
-sealed campaigns for the end-to-end claim. Report workflow
+sealed campaigns for the end-to-end claim. Because the held-out panels draw from
+the same 200 patterns per family as this campaign, a component gain after
+training on these rows may reflect pattern familiarity; it is not independent
+generalization evidence. Report workflow
 quality, verified handoff rate, latency, failures, and total cost per accepted
 job. A materialized offer or passing dry-run is not a measured model lift and
 does not authorize training by itself; curation still checks quality, rights,

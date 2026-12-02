@@ -4,10 +4,20 @@ import json
 
 import pytest
 
-from scripts.prepare_prospecting_campaign import CampaignError, _native_argv, plan_campaign
+from lab_arena import collection_programs as programs
+from lab_arena.collection_pool import POOL_TERMS_BY_RATE, pool_target_microusd
+from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
+from scripts.prepare_prospecting_campaign import KIMI, CampaignError, _native_argv, plan_campaign
 
 
 FAMILIES = ("P7", "P8", "P9", "P10")
+PRIVATE_PATHS = [
+    "--prompt", "/private/prompt.json",
+    "--directory", "/private/pool",
+    "--inputs", "/private/inputs",
+    "--champion-repo", "/private/champion",
+    "--poet-repo", "/private/poet",
+]
 
 
 def test_plan_is_deterministic_and_covers_registered_workflows():
@@ -94,6 +104,9 @@ def test_only_native_supported_families_and_dimensions_are_allowed():
                 "400",
                 "--ordinal-count",
                 "1",
+                "--kimi",
+                "include",
+                *PRIVATE_PATHS,
                 "--repea=4",
             ]
         )
@@ -113,16 +126,9 @@ def test_native_argv_is_a_disjoint_shard_and_pins_pilot_wedge():
             "--shard-count",
             "4",
             "--recommended-caps",
-            "--prompt",
-            "/private/prompt.json",
-            "--directory",
-            "/private/pool",
-            "--inputs",
-            "/private/inputs",
-            "--champion-repo",
-            "/private/champion",
-            "--poet-repo",
-            "/private/poet",
+            "--kimi",
+            "include",
+            *PRIVATE_PATHS,
         ]
     )
     assert native[-6:] == [
@@ -135,3 +141,38 @@ def test_native_argv_is_a_disjoint_shard_and_pins_pilot_wedge():
     ]
     assert "pilot-wedge" in native
     assert "--recommended-caps" in native
+    assert "--kimi" not in native
+
+
+def test_materialize_requires_an_explicit_kimi_decision():
+    with pytest.raises(SystemExit):
+        _native_argv(["--family", "P8", *PRIVATE_PATHS])
+    with pytest.raises(CampaignError, match="cannot drop Kimi"):
+        _native_argv(["--family", "P8", "--kimi", "exclude", *PRIVATE_PATHS])
+    assert KIMI in programs.TEACHERS
+
+
+def test_ordinals_reuse_the_registered_patterns():
+    plan = plan_campaign(families=FAMILIES, ordinal_start=400, ordinal_count=200)
+    assert "adds no new patterns" in plan["ordinal_range"]["pattern_note"]
+    for row in plan["matrix"]:
+        registered = programs.sandbox(row["family"])["patterns"]
+        assert row["case_patterns"] == {"registered": registered, "covered": registered, "new": 0}
+
+
+def test_plan_reports_spend_ceilings_from_native_caps():
+    plan = plan_campaign(families=("P9",), ordinal_start=400, ordinal_count=1)
+    ceiling = plan["spend_ceiling"]
+    draws = 1 * 2 * 8  # one ordinal, brief/review, eight repeats per model
+    expected = draws * RECOMMENDED_CAPS_MICROUSD[programs.INKLING_STUDENT] + draws * sum(
+        RECOMMENDED_CAPS_MICROUSD[model] for model in programs.TEACHERS
+    )
+    assert ceiling["miner_spend_ceiling_microusd"] == expected
+    assert ceiling["kimi"]["draws"] == draws
+    assert ceiling["kimi"]["ceiling_microusd"] == draws * RECOMMENDED_CAPS_MICROUSD[KIMI]
+    assert set(ceiling["by_model"]) == {programs.INKLING_STUDENT, *programs.TEACHERS}
+    assert ceiling["reward_target_ceiling_microusd_by_rate_bps"] == {
+        str(rate): pool_target_microusd({"reward_rate_bps": rate}, expected)
+        for rate in POOL_TERMS_BY_RATE
+    }
+    assert "C4" in ceiling["excludes"]

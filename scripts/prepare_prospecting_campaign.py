@@ -5,11 +5,18 @@
 ``materialize`` command delegates to the existing ``collection_program_schedule``
 publisher, which owns signed terms, private inputs, duplicate checks, slot
 ownership, and scheduler-compatible ``pool-*.json`` offers.
+
+Ordinals select surface draws, not new tasks: each registered family has a fixed
+pattern bank and ``case_pattern = ordinal % patterns``. Ordinals 400+ redraw the
+same patterns used by training (0..199), reserved development (200..399) and the
+held-out panels. ``materialize`` also requires an explicit Kimi decision because
+the registered pilot-wedge teacher set includes Kimi.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 import sys
@@ -18,11 +25,22 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from lab_arena import collection_programs as programs
+from lab_arena.collection_pool import POOL_TERMS_BY_RATE, pool_target_microusd
+from scripts import collection_program_schedule as schedule
 
 
 SCHEMA = "leadpoet.prospecting-campaign-plan.v1"
 DEFAULT_FAMILIES = ("P7", "P8", "P9", "P10")
-MIN_NEW_ORDINAL = 400
+# First ordinal not already used by an earlier wave or reserved for development.
+# It is not a new pattern: ordinals map onto the same registered pattern bank.
+MIN_CAMPAIGN_ORDINAL = 400
+KIMI = next(model for model in programs.TEACHERS if model.startswith("moonshotai/"))
+PATTERN_NOTE = (
+    "Ordinals are fresh surface draws of each family's registered patterns "
+    "(case_pattern = ordinal % patterns). Training ordinals 0-199, reserved "
+    "development ordinals 200-399 and the held-out panels use the same patterns, "
+    "so this campaign adds no new patterns."
+)
 
 
 class CampaignError(ValueError):
@@ -38,10 +56,11 @@ def _digest(value: Any) -> str:
 
 
 def _validate_range(start: int, count: int, shard_index: int, shard_count: int) -> None:
-    if type(start) is not int or start < MIN_NEW_ORDINAL:
+    if type(start) is not int or start < MIN_CAMPAIGN_ORDINAL:
         raise CampaignError(
-            f"ordinal-start must be an integer >= {MIN_NEW_ORDINAL}; "
-            "ordinals 200..399 are reserved development"
+            f"ordinal-start must be an integer >= {MIN_CAMPAIGN_ORDINAL}; "
+            "ordinals 0..199 belong to the first wave and 200..399 are reserved development "
+            "(all ordinals share the same registered patterns)"
         )
     if type(count) is not int or count < 1:
         raise CampaignError("ordinal-count must be a positive integer")
@@ -66,18 +85,24 @@ def _shard(start: int, count: int, shard_index: int, shard_count: int) -> tuple[
     return start + first, last - first
 
 
-def _matrix_for_family(family: str, ordinal_count: int) -> dict[str, Any]:
+def _matrix_for_family(family: str, ordinal_start: int, ordinal_count: int) -> dict[str, Any]:
     entry = programs.sandbox(family)
     # pilot-wedge intentionally excludes the base student/teacher presentation
     # for non-chain sandboxes; brief/review are the registered comparison pair.
     variants = ("base", "brief", "review") if entry.get("grader") == "chain" else ("brief", "review")
     student_slots = ordinal_count * len(variants) * 8
     teacher_slots = ordinal_count * len(variants) * len(programs.TEACHERS) * 8
+    patterns = entry["patterns"]
     return {
         "family": family,
         "grader": entry["grader"],
         "variants": list(variants),
         "ordinals": ordinal_count,
+        "case_patterns": {
+            "registered": patterns,
+            "covered": len({n % patterns for n in range(ordinal_start, ordinal_start + ordinal_count)}),
+            "new": 0,
+        },
         "student": {
             "collection": "C3",
             "model": programs.INKLING_STUDENT,
@@ -104,10 +129,45 @@ def _validate_families(families: Sequence[str]) -> tuple[str, ...]:
     return normalized
 
 
+def _spend_ceiling(matrix: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Upper bound from the native per-run caps; actual settled charges are usually lower."""
+
+    caps = schedule.RECOMMENDED_CAPS_MICROUSD
+    draws: Counter[str] = Counter()
+    for row in matrix:
+        draws[row["student"]["model"]] += row["student"]["slots"]
+        teachers = row["teachers"]["models"]
+        for model in teachers:
+            draws[model] += row["teachers"]["slots"] // len(teachers)
+    by_model = {
+        model: {"draws": count, "ceiling_microusd": count * caps[model]}
+        for model, count in sorted(draws.items())
+    }
+    total = sum(item["ceiling_microusd"] for item in by_model.values())
+    teacher_total = sum(by_model[model]["ceiling_microusd"] for model in programs.TEACHERS if model in by_model)
+    kimi = by_model.get(KIMI, {"draws": 0, "ceiling_microusd": 0})
+    return {
+        "basis": "planned draws x collection_program_schedule.RECOMMENDED_CAPS_MICROUSD per run",
+        "miner_spend_ceiling_microusd": total,
+        "by_model": by_model,
+        "kimi": {
+            "model": KIMI,
+            **kimi,
+            "share_of_teacher_ceiling_bps": kimi["ceiling_microusd"] * 10_000 // teacher_total if teacher_total else 0,
+            "licensing": "open owner decision; materialize requires --kimi include or --kimi exclude",
+        },
+        "reward_target_ceiling_microusd_by_rate_bps": {
+            str(rate): pool_target_microusd({"reward_rate_bps": rate}, total)
+            for rate in sorted(POOL_TERMS_BY_RATE)
+        },
+        "excludes": "conditional C4 rescue follow-ups and their reward targets come on top",
+    }
+
+
 def plan_campaign(
     *,
     families: Sequence[str] = DEFAULT_FAMILIES,
-    ordinal_start: int = MIN_NEW_ORDINAL,
+    ordinal_start: int = MIN_CAMPAIGN_ORDINAL,
     ordinal_count: int = 200,
     shard_index: int = 0,
     shard_count: int = 1,
@@ -118,7 +178,7 @@ def plan_campaign(
     families = _validate_families(families)
     _validate_range(ordinal_start, ordinal_count, shard_index, shard_count)
     shard_start, shard_size = _shard(ordinal_start, ordinal_count, shard_index, shard_count)
-    matrix = [_matrix_for_family(family, shard_size) for family in families]
+    matrix = [_matrix_for_family(family, shard_start, shard_size) for family in families]
     body = {
         "schema": SCHEMA,
         "campaign_id": campaign_id,
@@ -131,6 +191,7 @@ def plan_campaign(
             "shard_count": shard_count,
             "materialized_start": shard_start,
             "materialized_count": shard_size,
+            "pattern_note": PATTERN_NOTE,
         },
         "matrix": matrix,
         "totals": {
@@ -140,6 +201,7 @@ def plan_campaign(
             "student_slots": sum(item["student"]["slots"] for item in matrix),
             "teacher_slots": sum(item["teachers"]["slots"] for item in matrix),
         },
+        "spend_ceiling": _spend_ceiling(matrix),
         "deduplication": {
             "native_slot_key": "registry_sha256,scenario_id,decision_sha256,model,role,reasoning_effort,repeat",
             "existing_offer_policy": "collection_program_schedule.publish refuses equivalent funded slots and pilot-wedge skips slots already owned by the same route",
@@ -181,7 +243,7 @@ def _write_new(path: str | Path, value: Any) -> None:
 
 def _common_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--family", action="append", required=True)
-    parser.add_argument("--ordinal-start", type=int, default=MIN_NEW_ORDINAL)
+    parser.add_argument("--ordinal-start", type=int, default=MIN_CAMPAIGN_ORDINAL)
     parser.add_argument("--ordinal-count", type=int, default=200)
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
@@ -204,6 +266,12 @@ def _materialize_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Explicitly confirm the native recommended caps (the default)",
     )
+    parser.add_argument(
+        "--kimi",
+        choices=("include", "exclude"),
+        required=True,
+        help="Required decision: the registered teacher set includes " + KIMI,
+    )
     return parser
 
 
@@ -218,7 +286,12 @@ def _plan_cli(args: argparse.Namespace) -> int:
     )
     if args.output:
         _write_new(args.output, plan)
-    print(json.dumps({"plan_sha256": plan["plan_sha256"], **plan["totals"]}, sort_keys=True))
+    print(json.dumps({
+        "plan_sha256": plan["plan_sha256"],
+        **plan["totals"],
+        "spend_ceiling": plan["spend_ceiling"],
+        "pattern_note": PATTERN_NOTE,
+    }, sort_keys=True))
     return 0
 
 
@@ -226,6 +299,11 @@ def _native_argv(argv: Sequence[str]) -> list[str]:
     """Translate wrapper controls into one native pilot-wedge invocation."""
 
     args = _materialize_parser().parse_args(argv)
+    if args.kimi == "exclude":
+        raise CampaignError(
+            f"the registered pilot-wedge program pins all six teachers, including {KIMI}; "
+            "it cannot drop Kimi without a new registered program, so nothing was published"
+        )
     families = _validate_families(args.family)
     if len(families) != len(args.family):
         raise CampaignError("duplicate family")
@@ -251,9 +329,7 @@ def _native_argv(argv: Sequence[str]) -> list[str]:
 
 
 def _materialize_cli(argv: Sequence[str]) -> int:
-    from scripts.collection_program_schedule import cli as native_cli
-
-    return native_cli(_native_argv(argv))
+    return schedule.cli(_native_argv(argv))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

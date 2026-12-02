@@ -248,6 +248,7 @@ def test_release_template_enables_only_governed_service_and_30_second_backoff():
     timer = (repo / "leadpoet-collection-paid-timer.conf").read_text()
     assert (
         "OnUnitInactiveSec=\nOnUnitInactiveSec=30s" in timer
+        and "OnActiveSec=30s" in timer.split("OnUnitInactiveSec=\n", 1)[1]
         and "AccuracySec=1s" in timer
     )
     assert (

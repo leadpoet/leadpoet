@@ -62,8 +62,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def load_scoped_environment(path: Path) -> None:
-    """Load Arena and explicit Sentry ingest values, never provider aliases."""
+def load_scoped_environment(path: Path, *, vault_caller: bool = False) -> None:
+    """Load the scoped gateway settings, including the broker token only for an enabled vault consumer."""
+    allowed = set(INGEST_ENVIRONMENT_KEYS)
+    caller_key = "LEAD_ORDER_VAULT_CALLER_TOKEN"
+    if vault_caller:
+        allowed.add(caller_key)
 
     try:
         raw = Path(path).read_text(encoding="utf-8")
@@ -83,7 +87,7 @@ def load_scoped_environment(path: Path) -> None:
         scoped = {
             str(name): str(value)
             for name, value in parsed.items()
-            if str(name).startswith("LAB_ARENA_") or str(name) in INGEST_ENVIRONMENT_KEYS
+            if str(name).startswith("LAB_ARENA_") or str(name) in allowed
         }
     else:
         scoped = {}
@@ -96,7 +100,7 @@ def load_scoped_environment(path: Path) -> None:
             name, separator, raw_value = line.partition("=")
             name = name.strip()
             if not separator or not (
-                name.startswith("LAB_ARENA_") or name in INGEST_ENVIRONMENT_KEYS
+                name.startswith("LAB_ARENA_") or name in allowed
             ):
                 continue
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
@@ -119,6 +123,8 @@ def load_scoped_environment(path: Path) -> None:
                     "gateway Arena environment key is duplicated"
                 )
             scoped[name] = value
+    if os.environ.get("LAB_ARENA_STANDING_VAULT", scoped.get("LAB_ARENA_STANDING_VAULT")) != "1":
+        scoped.pop(caller_key, None)
     for name, value in scoped.items():
         os.environ.setdefault(name, value)
 
@@ -204,7 +210,10 @@ def main(argv=None) -> int:
         "arena-api" if args.no_driver else "arena-combined"
     )
     if args.environment_file is not None:
-        load_scoped_environment(args.environment_file)
+        if args.driver_only:
+            load_scoped_environment(args.environment_file)
+        else:
+            load_scoped_environment(args.environment_file, vault_caller=True)
         load_otel_environment(args.environment_file)
     mode = os.environ.get("LAB_ARENA_MODE", "off").strip().lower()
     if mode == "off":

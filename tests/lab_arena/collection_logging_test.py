@@ -23,6 +23,7 @@ NOT_STORED = (404, {"error": {"message": "Content not available for this generat
 NOT_WRITTEN = (404, {"error": {"message": "Generation gen-exact-capture-test not found", "code": 404}})
 JOB = "0b5f0f0e-1111-4222-8333-444444444444"
 SHA = "sha256:" + "a" * 64
+BANNED = "collection_logging_banned_hotkeys_v1"
 
 
 class Clock:
@@ -308,6 +309,7 @@ class Ledger:
 
 
 def service(ledger, monkeypatch, check=None):
+    monkeypatch.setattr(logging_check, "call_checks_active", lambda: True)
     if check is None:
         monkeypatch.delenv(logging_check.SETTING, raising=False)
     else:
@@ -370,6 +372,36 @@ def test_the_check_can_be_switched_off(monkeypatch):
     assert made.logging_watch({"job_id": JOB, "lease_token": "lease"}) is None
 
 
+def test_pre_activation_dispatch_and_completion_get_no_logging_penalty(monkeypatch):
+    from datetime import datetime
+
+    worker = intake.CollectionIntake(Ledger(), SimpleNamespace(), "live")
+    job = {"job_id": JOB, "lease_token": "lease"}
+    boundary = datetime.fromisoformat(logging_check.ENFORCE_FROM).timestamp()
+    monkeypatch.setenv(logging_check.SETTING, "strict")
+    monkeypatch.setattr(logging_check.time, "time", lambda: boundary - 0.001)
+    # A long-lived worker in strict mode must not penalize unknown responses during notice.
+    assert worker.logging_watch(job) is None
+    assert worker.complete(JOB, "lease", "accepted", {}, SHA, 7)["status"] == "ok"
+    monkeypatch.setattr(logging_check.time, "time", lambda: boundary)
+    assert worker.logging_watch(job) is not None
+
+
+def test_db_grace_answer_for_a_late_receipt_does_not_hide_a_later_violation():
+    reports = []
+
+    def report(request, generation):
+        reports.append((request, generation))
+        return "cleared" if request == "old" else "revoked"
+
+    made, _, _ = watch(strict=True, report=report)
+    made.add("old", "gen-old", answers(privacy.STORED))
+    made.add("new", "gen-new", answers(privacy.STORED))
+    with pytest.raises(logging_check.PromptStored):
+        made.settle()
+    assert reports == [("old", "gen-old"), ("new", "gen-new")]
+
+
 def test_signup_maps_atomic_ledger_bar_to_forbidden(monkeypatch):
     from tests.lab_arena.collection_intake_test import manager, registration
     ledger = Ledger(barred=True)
@@ -420,6 +452,51 @@ def broker(content, events):
     held = paid.make_broker(paid.Database(events=events), events=events)
     held.intake, held.transport = Funded(made), Upstream(content)
     return held, clock, reported
+
+
+@pytest.mark.parametrize("eligible", [False, True])
+def test_reservation_cutover_binds_strict_watch_after_route_wait(monkeypatch, eligible):
+    events = []
+    monitor, _, _ = watch(strict=True)
+    held, _, _ = broker(STORED, events)
+    after_grace = False
+
+    def current_watch(job, *, reservation_active=None):
+        return monitor if (after_grace if reservation_active is None else reservation_active) else None
+
+    original_rpc = held._rpc
+    reservations = []
+    def rpc(name, request, **kwargs):
+        if name != "collection_reserve_call_v1":
+            return original_rpc(name, request, **kwargs)
+        reservations.append((request, kwargs))
+        if eligible and len(reservations) == 1:
+            return {"status": "route_backoff", "retry_after_seconds": 1}
+        # DB time can still be before cutoff even if this reply arrives later.
+        nonlocal after_grace
+        after_grace = True
+        return {"status": "reserved", "logging_enforced": eligible}
+
+    def advance(seconds):
+        nonlocal after_grace
+        assert seconds == 1
+        after_grace = True
+
+    from lab_arena import collection_broker
+    monkeypatch.setattr(collection_broker.time, "sleep", advance)
+    held._rpc = rpc
+    held.intake.logging_watch = current_watch
+    raw = json.loads(paid.response().body)
+    raw.pop("id")  # A 200 response without an attributable generation is unchecked.
+    held.transport = paid.Transport(ProviderResponse(200, {}, json.dumps(raw).encode()))
+    paid.call(held)
+    if eligible:
+        with pytest.raises(logging_check.PromptCheckUnavailable):
+            monitor.settle()
+    else:
+        monitor.settle()
+    assert monitor.unchecked == int(eligible)
+    assert len(reservations) == (2 if eligible else 1) and reservations[0] == reservations[-1]
 
 
 def test_every_miner_key_call_is_read_and_a_stored_one_stops_the_next_before_it_is_paid_for():
@@ -513,3 +590,39 @@ def test_non_success_provider_receipt_does_not_blame_miner(has_id, cost, uncheck
     monitor.settle()
     assert monitor.unchecked == unchecked and not reported
     assert events == ["reserve", "receipt"]
+
+
+def test_ban_list_is_inactive_during_notice_and_refreshes_after_cutoff(monkeypatch):
+    from datetime import datetime
+
+    boundary = datetime.fromisoformat(logging_check.ENFORCE_FROM).timestamp()
+    answers = [[MINER_HOTKEY], ["5other"]]
+
+    def rpc(function, params):
+        assert (function, params) == (BANNED, {})
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    arena = store.ArenaStore(SimpleNamespace(rpc=rpc))
+    clock = Clock()
+    banned = logging_check.BannedHotkeys(arena.collection_logging_banned_hotkeys, clock=lambda: clock.now)
+    monkeypatch.setattr(logging_check.time, "time", lambda: boundary - 0.001)
+    assert banned() == frozenset() and len(answers) == 2
+    monkeypatch.setattr(logging_check.time, "time", lambda: boundary)
+    assert banned() == {MINER_HOTKEY} and banned() == {MINER_HOTKEY}
+    clock.now = 31.0
+    assert banned() == {"5other"}
+
+
+@pytest.mark.parametrize("answer", [store.ArenaStoreError("down", operation="rpc", resource=BANNED, code="57014"),
+    store.ArenaStoreError("missing", operation="rpc", resource=BANNED, code="PGRST202"), {"hotkeys": []}, [""], None])
+def test_a_ban_list_that_cannot_be_read_is_an_error_not_an_empty_list(answer):
+    def rpc(function, params):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    with pytest.raises(store.ArenaStoreError):
+        store.ArenaStore(SimpleNamespace(rpc=rpc)).collection_logging_banned_hotkeys()

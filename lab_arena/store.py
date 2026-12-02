@@ -379,6 +379,8 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "lab_arena_record_run_scores": (("p_round_id", "text"), ("p_stage", "smallint"), ("p_scores", "jsonb")),
     "collection_participation_v1": (),
     "collection_reward_start_v1": (),
+    "collection_logging_banned_hotkeys_v1": (),
+    "collection_logging_enforcement_status_v1": (),
     "collection_reward_schedule_v1": (),
     "collection_batch_jobs_v1": (("p_batch", "text"),),
     "collection_public_miners_v1": (("p_after", "text"),),
@@ -1727,6 +1729,13 @@ class ArenaStore:
     def collection_reward_quotes(self, epoch: int) -> Dict[str, Any]:
         return dict(_require_mapping(self._transport.rpc("collection_reward_quotes_v1", {"p_epoch": epoch}),
                                      "collection_reward_quotes"))
+
+    def collection_logging_banned_hotkeys(self) -> List[str]:
+        """Hotkeys with an open stored-prompt finding (migration 817)."""
+        hotkeys = self._transport.rpc("collection_logging_banned_hotkeys_v1", {})
+        if type(hotkeys) is not list or any(type(item) is not str or not item for item in hotkeys):
+            raise ArenaStoreError("invalid collection logging ban list")
+        return hotkeys
 
     def get_weight_state(self, network: str, netuid: int, epoch: int) -> Optional[Dict[str, Any]]:
         rows = self._transport.select(

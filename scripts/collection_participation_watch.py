@@ -226,6 +226,16 @@ def edge_snapshot(directory, prior):
     return {"http": counts, "cursors": cursors, "windows_with_gap": gaps}
 
 
+def logging_policy_snapshot(db):
+    policy = db.rpc("collection_logging_enforcement_status_v1", {})
+    counts = ("open_hotkeys", "forfeited_jobs", "forfeited_microusd", "early_forfeits")
+    if (not isinstance(policy, dict) or type(policy.get("enforcing")) is not bool
+            or not isinstance(policy.get("enforce_from"), str)
+            or any(type(policy.get(k)) is not int or policy[k] < 0 for k in counts)):
+        raise ValueError("invalid logging enforcement readback")
+    return policy
+
+
 def notices(data):
     """Milestones are monotone where possible. Keep idle polls and ordinary blocks quiet."""
     signals = {}
@@ -252,6 +262,12 @@ def notices(data):
     signals["completed candidate packs; verify ordinary runs and controls for blind review"] = collection.get("completed_review_candidate_packs")
     for name in ("staged", "first_epoch", "correction_quotes"):
         signals["collection " + name] = collection.get(name)
+    policy = data.get("logging_enforcement", {})
+    if policy:
+        signals["stored-prompt policy active"] = policy["enforcing"]
+        signals["hotkeys with a confirmed stored prompt"] = policy["open_hotkeys"]
+        signals["collection jobs forfeited"] = policy["forfeited_jobs"]
+        signals["inspect early collection forfeitures"] = policy["early_forfeits"]
     edge = data.get("edge", {})
     for name, count in edge.get("http", {}).items():
         if name.startswith("POST register ") and int(name[-3:]) >= 400:
@@ -317,8 +333,9 @@ def save(directory, data):
     # An unread source means unknown. Keep its last signals until it can be read again.
     previous_observations = previous.get("last_read", {})
     last_read = {name: data.get(name, previous_observations.get(name)) for name in ("collection", "worker", "weights", "edge", "distribution", "settlement")}
-    if "exports" in data or "exports" in previous_observations:
-        last_read["exports"] = data.get("exports", previous_observations.get("exports"))
+    for name in ("exports", "logging_enforcement"):
+        if name in data or name in previous_observations or name in data.get("read_errors", {}):
+            last_read[name] = data.get(name, previous_observations.get(name))
     current = notices({name: value for name, value in last_read.items() if value is not None})
     for name in last_read:
         if name not in data:
@@ -361,6 +378,13 @@ def main():
         data["collection"] = db.rpc("collection_participation_v1", {})
     except Exception as exc:
         data["read_errors"]["collection"] = type(exc).__name__
+    try:
+        if db is None:
+            data["read_errors"]["logging_enforcement"] = "StoreUnavailable"
+        else:
+            data["logging_enforcement"] = logging_policy_snapshot(db)
+    except Exception as exc:
+        data["read_errors"]["logging_enforcement"] = type(exc).__name__
     prior = {}
     try:
         status = args.state_directory / "status.json"
@@ -430,7 +454,7 @@ def main():
                 print(json.dumps({"collection_export_read_error": detail}), flush=True)
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
-    return bool(data["read_errors"].keys() - {"settlement", "exports"})
+    return bool(data["read_errors"].keys() - {"settlement", "exports", "logging_enforcement"})
 
 
 if __name__ == "__main__":

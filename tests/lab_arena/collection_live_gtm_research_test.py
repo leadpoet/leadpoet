@@ -95,6 +95,7 @@ def test_sales_sandbox_constants_byte_identical_and_live_research_terms():
         "netuid": 71,
         "cap_type": "lifetime",
         "reward_multiplier": "1.50",
+        "logging_policy_notice": intake.logging_policy_notice(),
         "providers": ["openrouter", "deepline"],
     }
     with pytest.raises(intake.IntakeError, match="collection_scope_unavailable"):

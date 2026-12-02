@@ -1,9 +1,9 @@
 """Catch a miner key whose OpenRouter workspace stores the prompts sent through it.
 
 A miner's signed consent says input and output logging is off on the key they
-fund. OpenRouter proves otherwise one call at a time: once it has written a
-generation's record, its stored-content read answers 200 with the prompt and
-reply when the workspace kept them, and an exact 404 when it did not. A miner
+fund. Runtime enforcement starts on December 3, 2026 at 20:00 UTC. Once
+OpenRouter writes a generation's record, its stored-content read answers 200
+with the prompt or reply if the workspace kept it, or an exact 404 if it did not. A miner
 can switch logging on later, so the worker checks each eligible funded model
 generation. A charged non-success response with a generation ID counts as
 unchecked. Ordinary refusals without a generation do not produce findings.
@@ -12,6 +12,11 @@ One stored call ends the run, revokes every funding grant of that miner hotkey
 and bars them from enrolling again
 (``scripts/815-collection-logging-findings.sql``). None of the miner's runs is
 accepted after that, and a run that is not accepted earns nothing.
+
+The hotkey also loses every collection target not yet signed into an epoch's
+weights and stays out of the subnet's other lanes until an operator clears the
+finding (``scripts/817-collection-logging-forfeit.sql``). ``BannedHotkeys``
+is the gateway's view of that list.
 
 ``LAB_ARENA_LOGGING_CHECK`` picks how far the check goes:
 
@@ -30,12 +35,15 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from urllib.parse import urlencode
 
 from lead_order_vault import privacy
 
 OFF, PROOF, STRICT = "off", "proof", "strict"
 SETTING = "LAB_ARENA_LOGGING_CHECK"
+ENFORCE_FROM = "2026-12-03T20:00:00+00:00"
+_ENFORCE_FROM_TIMESTAMP = datetime.fromisoformat(ENFORCE_FROM).timestamp()
 # OpenRouter wrote every tested generation's record within 8 seconds.
 RECORD_SECONDS = 10.0
 RETRY_SECONDS = 4.0
@@ -50,6 +58,35 @@ UNKNOWN_READS = 3
 PENDING_READS = 6
 
 _LOG = logging.getLogger(__name__)
+
+
+def call_checks_active() -> bool:
+    """The database also checks the reservation timestamp before recording a finding."""
+    return time.time() >= _ENFORCE_FROM_TIMESTAMP
+
+
+class BannedHotkeys:
+    """Hotkeys with an open finding, read from the database at most every ``seconds``.
+
+    Admission paths ask on every request, so the answer is kept briefly. A read
+    that fails raises: a ban list that cannot be read admits no one.
+    """
+
+    def __init__(self, read: Callable[[], list[str]], *, seconds: float = 30.0,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._read, self._seconds, self._clock = read, seconds, clock
+        self._lock = threading.Lock()
+        self._hotkeys: frozenset[str] = frozenset()
+        self._expires = float("-inf")
+
+    def __call__(self) -> frozenset[str]:
+        if not call_checks_active():
+            return frozenset()
+        with self._lock:
+            if self._clock() >= self._expires:
+                self._hotkeys = frozenset(self._read())
+                self._expires = self._clock() + self._seconds
+            return self._hotkeys
 
 
 class PromptStored(RuntimeError):
@@ -133,7 +170,7 @@ class Watch:
         if not self._reported:
             try:
                 if self._report(*self._stored) == "cleared":
-                    # A delayed acknowledgement can arrive after operator clearance.
+                    # A pre-cutoff call or a delayed acknowledgement after clearance.
                     self._stored = None
                     return
                 self._reported = True

@@ -417,3 +417,32 @@ def test_watcher_loads_the_configured_public_student_pin_without_importing_other
     with pytest.raises(Inspected):
         watch.main()
     assert observed == {pin: "/private/example-public.pem", "LAB_ARENA_SERVICE_KEY": None, "OPENROUTER_API_KEY": None}
+
+
+def test_logging_grace_transition_and_forfeit_counts_are_visible_without_miner_data(tmp_path):
+    from scripts.collection_participation_watch import save
+    key = "logging_enforcement"
+    before = {"enforcing": False, "enforce_from": "2026-12-03T20:00:00+00:00",
+              "open_hotkeys": 0, "forfeited_jobs": 0, "forfeited_microusd": 0, "early_forfeits": 0}
+    save(tmp_path, {key: before})
+    def status():
+        return json.loads((tmp_path / "status.json").read_text())
+    assert status()["last_read"][key] == before
+    after = {**before, "enforcing": True, "open_hotkeys": 1, "forfeited_jobs": 2, "forfeited_microusd": 123}
+    save(tmp_path, {key: after})
+    assert status()["signals"]["stored-prompt policy active"] is True
+    assert status()["signals"]["collection jobs forfeited"] == 2
+    save(tmp_path, {"read_errors": {key: "ArenaStoreError"}})
+    assert status()["last_read"][key] == after
+    assert status()["signals"]["logging_enforcement read unavailable"] == 1
+    save(tmp_path, {key: {**before, "early_forfeits": 1}})
+    assert status()["signals"]["inspect early collection forfeitures"] == 1
+
+
+
+def test_incomplete_logging_status_cannot_report_an_empty_grace_period():
+    from types import SimpleNamespace
+    import pytest
+    from scripts.collection_participation_watch import logging_policy_snapshot
+    with pytest.raises(ValueError, match="invalid logging enforcement readback"):
+        logging_policy_snapshot(SimpleNamespace(rpc=lambda *_: {"enforcing": False}))

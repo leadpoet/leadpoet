@@ -478,6 +478,12 @@ class CollectionBroker:
             if admitted["status"] == "route_backoff":
                 raise CollectionRouteBackoff(admitted["status"])
             raise CollectionCallError(admitted["status"])
+        if provider == "openrouter" and "logging_enforced" in admitted:
+            if admitted["logging_enforced"] is False:
+                watch = None
+            elif admitted["logging_enforced"] is True and watch is None and hasattr(self.intake, "logging_watch"):
+                # A route wait or an in-progress reservation can span the cutoff.
+                watch = self.intake.logging_watch(self.job, reservation_active=True)
         try:
             response = transport.send(
                 method="POST",

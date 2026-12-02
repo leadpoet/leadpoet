@@ -34,6 +34,9 @@ def test_dashboard_reads_only_live_aggregates():
         assert reply.status_code == 200
         data = reply.json()
         assert datetime.fromisoformat(data.pop("as_of")).utcoffset().total_seconds() == 0
+        notice = data.pop("logging_policy_notice")
+        assert notice["effective_at"] == "2026-12-03T20:00:00+00:00"
+        assert "unsigned collection reward targets" in notice["message"]
         assert data == {"paid_enrollment_open": True, "champion_rewards_off": True,
                         "running_runs": 2, "verified_runs": 6}
         client.get("/arena/v1/collection/status").raise_for_status()
@@ -45,6 +48,7 @@ def test_empty_closed_and_malformed_data_are_distinct():
         svc = make_service([], mode, quotes=False)
         with TestClient(create_app(svc)) as client:
             status = client.get("/arena/v1/collection/status").json()
+            assert ("logging_policy_notice" in status) == (mode == "live")
             assert status["paid_enrollment_open"] is False
             assert status["running_runs"] == status["verified_runs"] == 0
     for broken in (None, [{"mode": "live"}], [{"mode": "live", "assigned": 0, "accepted": 1,

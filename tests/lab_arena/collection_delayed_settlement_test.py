@@ -273,10 +273,16 @@ def test_optional_archive_failure_keeps_existing_billing_post_step_enabled(
         "_read_scoped_environment",
         lambda _: {"LAB_ARENA_SUPABASE_URL": "unused", "LAB_ARENA_SERVICE_KEY": "test"},
     )
+    responses = {
+        "collection_participation_v1": {"first_epoch": 11},
+        "collection_logging_enforcement_status_v1": {
+            "enforcing": False, "enforce_from": "2026-12-03T20:00:00+00:00",
+            "open_hotkeys": 0, "forfeited_jobs": 0, "forfeited_microusd": 0, "early_forfeits": 0,
+        },
+    }
     monkeypatch.setattr(
-        store,
-        "PostgrestTransport",
-        lambda *a, **kw: SimpleNamespace(rpc=lambda *a: {"first_epoch": 11}),
+        store, "PostgrestTransport",
+        lambda *a, **kw: SimpleNamespace(rpc=lambda name, params: responses[name]),
     )
     monkeypatch.setattr(watch, "edge_snapshot", lambda *a: {})
     monkeypatch.setattr(watch, "worker_snapshot", lambda: {})
@@ -298,3 +304,6 @@ def test_optional_archive_failure_keeps_existing_billing_post_step_enabled(
     assert not watch.main()
     assert observed["read_errors"] == {"settlement": "ConnectionError"}
     assert observed["distribution"] == {"epoch": 12}
+    del responses["collection_logging_enforcement_status_v1"]
+    assert not watch.main()
+    assert "logging_enforcement" in observed["read_errors"]

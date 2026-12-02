@@ -64,12 +64,13 @@ def retry_after_seconds(header):
 class GovernedIntake(CollectionIntake):
     _credential_reader = "working_credential"
 
-    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, before_claim=None, research_registration=None):
+    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, preview_lock=None, before_claim=None, research_registration=None):
         super().__init__(database, credentials, "live")
         self.epoch = epoch
         self.routes = routes
         self.current_epoch = current_epoch
         self.admission_lock = admission_lock
+        self.preview_lock = preview_lock if preview_lock is not None else admission_lock
         self.before_claim = before_claim
         self.research_registration = research_registration
 
@@ -85,7 +86,8 @@ class GovernedIntake(CollectionIntake):
             routes = {**routes, "_standing_route_parent": route_parent}
         # Admission is already serialized by the database. Queue same-host
         # claimants outside its connection pool so paid replies can still settle.
-        with self.admission_lock():
+        lock = self.preview_lock if expected_model is None else self.admission_lock
+        with lock():
             if expected_model is not None:
                 if self.current_epoch() != self.epoch:
                     return None

@@ -12,5 +12,7 @@ PrivateTmp=yes
 WorkingDirectory=/home/ec2-user/.local/share/leadpoet/collection/watch-runner
 Environment=PYTHONDONTWRITEBYTECODE=1 AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
 Nice=5
-ExecStart=/home/ec2-user/venv311/bin/python3 -B -m scripts.collection_participation_watch --environment-file /home/ec2-user/.config/leadpoet/gateway.env --state-directory /home/ec2-user/.local/share/leadpoet/collection/watch --export-only
+# A checkout release holds this same lock exclusively. Retry on the next tick.
+SuccessExitStatus=75
+ExecStart=/usr/bin/flock --shared --nonblock --conflict-exit-code 75 --no-fork /home/ec2-user/.config/leadpoet/gateway-restart.lock /home/ec2-user/venv311/bin/python3 -B -m scripts.collection_participation_watch --environment-file /home/ec2-user/.config/leadpoet/gateway.env --state-directory /home/ec2-user/.local/share/leadpoet/collection/watch --export-only
 TimeoutStartSec=5min

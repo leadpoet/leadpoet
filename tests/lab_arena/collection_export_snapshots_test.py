@@ -831,7 +831,9 @@ def test_dedicated_export_health_expires_and_uses_a_separate_timer(tmp_path):
         watch.published_exports(tmp_path)
     units = Path(__file__).resolve().parents[2] / "deploy"
     assert "--published-exports" in (units / "leadpoet-collection-watch.service").read_text()
-    assert "--export-only" in (units / "leadpoet-collection-export.service").read_text()
+    service = (units / "leadpoet-collection-export.service").read_text()
+    assert "--export-only" in service and "--shared" in service and "gateway-restart.lock" in service
+    assert "SuccessExitStatus=75" in service
     assert "OnUnitInactiveSec=" in (units / "leadpoet-collection-export.timer").read_text()
 
 

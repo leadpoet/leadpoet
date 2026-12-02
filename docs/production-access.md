@@ -72,7 +72,7 @@ connections passed on all three hosts. The AWS SSH session document has no
 maximum duration, no account session-preferences document exists, and the
 tested SSO role credentials last 12 hours. Recheck expiry before a long release.
 
-| SSH alias and existing IP | SSM target | AWS scope |
+| SSH alias and pinned host-key label | SSM target | AWS scope |
 | --- | --- | --- |
 | `leadpoet-gateway-ssm`, `52.91.135.79` | `i-07e945bb2653c2e8f` | `493765492819`, `us-east-1` |
 | `leadpoet-validator-ssm`, `100.59.201.156` | `i-07ab2b90c537d0f28` | `493765492819`, `us-east-1` |
@@ -210,8 +210,11 @@ ssh -F /dev/null -o StrictHostKeyChecking=yes -o HostKeyAlias=52.91.135.79 \
   -i "$HOME/.ssh/leadpoet-2026-07-28.pem" ec2-user@52.91.135.79
 ```
 
-For the validator, use `100.59.201.156` for both host and `HostKeyAlias`; for the
-dashboard, use `13.218.210.185`. Confirm
+For emergency direct access to the validator, read the current public IPv4 from
+EC2 for instance `i-07ab2b90c537d0f28`. Keep `100.59.201.156` as its
+existing `HostKeyAlias` when verifying the host key. The normal
+`leadpoet-validator-ssm` connection targets the instance ID across address changes.
+For the dashboard, use `13.218.210.185`. Confirm
 host identity and repair SSM through the approved path. Prove fresh SSM sessions
 and preserved application behavior, then remove only the temporary rule by its
 recorded ID. Compare the final rules with the exact backup and intended cutover.

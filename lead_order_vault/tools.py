@@ -22,6 +22,9 @@ OPENROUTER_ROUTES = frozenset({
     ("POST", "/api/v1/chat/completions"),
     ("POST", "/api/alpha/decisions"),
     ("GET", "/api/v1/generation"),  # free cost read-back by generation id
+    # Free read of whether the miner's workspace stored that generation's
+    # prompt and reply (lead_order_vault/privacy.py), by the same id.
+    ("GET", "/api/v1/generation/content"),
 })
 # The broker URL-encodes the id, which may hold "." and ":" (as %3A).
 _GENERATION_QUERY = re.compile(r"id=[A-Za-z0-9._~%-]{1,600}")

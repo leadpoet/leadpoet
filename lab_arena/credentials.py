@@ -186,7 +186,7 @@ class CredentialManager:
         except Exception:
             raise CredentialError("credential_validation_unavailable", retryable=True) from None
 
-    def _validate_openrouter(self, runtime_key: str, management_key: str) -> None:
+    def _validate_openrouter(self, runtime_key: str, management_key: str, *, keeps_nothing: bool = False) -> None:
         current = self._probe(
             OPENROUTER_CURRENT_KEY_URL,
             runtime_key,
@@ -214,6 +214,36 @@ class CredentialManager:
             or managed_data.get("disabled") is True
         ):
             raise CredentialError("openrouter_management_key_invalid")
+        if keeps_nothing:
+            self._require_private_workspace(current_data, managed_data, management_key)
+
+    def _require_private_workspace(
+        self, current: Mapping[str, Any], managed: Mapping[str, Any], management_key: str
+    ) -> None:
+        """Refuse a funding key whose workspace stores or forwards the prompts sent through it.
+
+        The signed collection terms require this. An answer that is not the
+        recorded shape proves nothing, so the miner is asked to try again.
+        """
+        from lead_order_vault import privacy
+
+        try:
+            workspace = privacy.workspace_id(current)
+            if managed.get("workspace_id") != workspace:
+                raise privacy.Unreadable("workspace_id")
+            reason = privacy.refusal(
+                workspace,
+                self._probe(privacy.WORKSPACE_URL.format(workspace_id=workspace), management_key,
+                            "openrouter_management_key_invalid"),
+                self._probe(privacy.DESTINATIONS_URL.format(workspace_id=workspace), management_key,
+                            "openrouter_management_key_invalid"),
+            )
+        except (privacy.Unreadable, CredentialError):
+            # Ownership already passed. A privacy endpoint refusal cannot
+            # invalidate the credential or establish a logging violation.
+            raise CredentialError("credential_validation_unavailable", retryable=True) from None
+        if reason:
+            raise CredentialError(reason)
 
     def _validate_deepline(self, deepline_key: str) -> None:
         self._probe(DEEPLINE_BALANCE_URL, deepline_key, "deepline_api_key_invalid")
@@ -268,7 +298,9 @@ class CredentialManager:
             raise CredentialError("submission_credentials_invalid")
         runtime = _openrouter_key(credentials["openrouter_api_key"], "openrouter_api_key_invalid")
         management = _openrouter_key(credentials["openrouter_management_key"], "openrouter_management_key_invalid")
-        self._validate_openrouter(runtime, management)
+        from lab_arena import collection_logging
+
+        self._validate_openrouter(runtime, management, keeps_nothing=collection_logging.mode() != collection_logging.OFF)
         return self._encrypt(runtime, submission_id=submission_id, miner_hotkey=miner_hotkey, provider="openrouter")
 
     def standing_credit(self, runtime_key, *, management_key=None):

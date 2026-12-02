@@ -24,14 +24,15 @@ import httpx
 
 from lab_arena import broker as arena_broker
 from lab_arena.broker import ProviderResponse, ProviderTransportError
-from lead_order_vault import envelope, trust
+from lead_order_vault import envelope, privacy, trust
 from lead_order_vault.envelope import CALLER_HEADER, CHECK_TIMEOUT_SECONDS as _VAULT_PROBE_SECONDS
 from lead_order_vault.tools import HOSTS
 
 # Time for the vault itself on top of the provider's own timeout.
 VAULT_OVERHEAD_SECONDS = 15.0
-# A check probes the runtime key and then the management key.
-CHECK_REQUEST_SECONDS = 2 * _VAULT_PROBE_SECONDS + VAULT_OVERHEAD_SECONDS
+# A check probes the runtime key, the management key, then the workspace's
+# logging switches and its trace destinations.
+CHECK_REQUEST_SECONDS = 4 * _VAULT_PROBE_SECONDS + VAULT_OVERHEAD_SECONDS
 CONNECT_SECONDS = 10.0
 # A failed connection, or none free in the pool, sent nothing.
 _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
@@ -169,11 +170,12 @@ class VaultClient:
         return self._post("/v1/check", document, CHECK_REQUEST_SECONDS)
 
     def standing_call(self, document, scope, timeout):
-        result = self._post(
-            "/v1/standing/call",
-            {"request": document, "standing": scope},
-            timeout + VAULT_OVERHEAD_SECONDS + envelope.STANDING_CONSUME_TIMEOUT_SECONDS + 2 * _VAULT_PROBE_SECONDS,
+        privacy_read = document["method"] == "GET" and urlsplit(document["url"]).path == privacy.CONTENT_PATH
+        request_timeout = (
+            min(timeout, privacy.CONTENT_TIMEOUT_SECONDS) if privacy_read else
+            timeout + VAULT_OVERHEAD_SECONDS + envelope.STANDING_CONSUME_TIMEOUT_SECONDS + 2 * _VAULT_PROBE_SECONDS
         )
+        result = self._post("/v1/standing/call", {"request": document, "standing": scope}, request_timeout)
         signed = result.get("receipt")
         if signed is None:
             raise VaultUnavailable("standing_vault_receipt_missing", forwarded=None)
@@ -204,6 +206,8 @@ class VaultClient:
                 or receipt.get("standing_credit_sha256")
                 != hashlib.sha256(envelope.canonical(result["standing_credit"])).hexdigest()
             ):
+                raise ValueError
+            if privacy_read and receipt.get("outcome") != "response":
                 raise ValueError
             if receipt.get("outcome") == "response" and (
                 result.get("status") != receipt.get("response_status")

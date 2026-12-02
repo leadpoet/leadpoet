@@ -6,6 +6,7 @@ from zipfile import ZipFile
 import pytest
 
 from lab_arena import collection_experiment as xp, collection_programs as programs
+from lab_arena.collection_experiment_export import write_dataset
 from scripts import collection_program_schedule as schedule, freeze_sales_sandbox as freeze
 from scripts.collection_export_snapshots import observe
 from scripts.collection_review import write_new
@@ -48,8 +49,32 @@ def test_funded_hosted_failure_rescue_and_freeze(pool_fixture, tmp_path, monkeyp
     for item in bad[-2][1]["plan"]:
         item["disposition"] = "release"
     simulation(env, raw, [bad, *([good] * 7)])
-    status = observe(pilot, exports, env.db, env.objects)
+    monkeypatch.setattr("scripts.collection_export_snapshots._reader_tree", lambda: "same-reader")
+    last = env.jobs[-1]["job_id"]
+    env.grants[last]["unresolved"] = 1
+    first = observe(pilot, exports, env.db, env.objects)
+    assert first["released"] == 7 and first["pending"] == 1
+    env.grants[last]["unresolved"] = 0
+    native_replays = []
+    replay = xp.pool_verified_result
+
+    def count_replay(objects, job, spec):
+        native_replays.append(job["job_id"])
+        return replay(objects, job, spec)
+
+    with monkeypatch.context() as counted:
+        counted.setattr(xp, "pool_verified_result", count_replay)
+        status = observe(pilot, exports, env.db, env.objects, first)
+    assert native_replays == [last]
     assert status["released"] == 8 and not status["held"]
+    index = json.loads((exports / "snapshots" / (status["snapshot"] + ".json")).read_bytes())
+    archive = exports / spec.batch_id / index["offers"][spec.batch_id][sid]["file"]
+    fresh = tmp_path / "fresh-student.zip"
+    write_dataset(spec, env.db, env.objects, fresh, full_trajectories=True, publish=False,
+                  only_jobs={j["job_id"] for j in env.jobs}, prompt=PROMPT)
+    with ZipFile(archive) as reused, ZipFile(fresh) as original:
+        assert reused.namelist() == original.namelist()
+        assert all(reused.read(n) == original.read(n) for n in original.namelist())
     kw = dict(directory=offers, inputs=env.inputs, exports=exports, prompt=PROMPT,
               database=env.db, objects=env.objects, max_cases=10)
     assert schedule.stage_followups(**kw) == []

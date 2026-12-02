@@ -154,3 +154,14 @@ def test_documented_account_preflight_gates_ssh(tmp_path, aws_exit, account):
     allowed = aws_exit == 0 and account == "493765492819"
     assert marker.exists() is allowed
     assert (result.returncode == 0) is allowed
+
+
+def test_validator_operator_clients_keep_connecting_after_public_address_changes(operator):
+    from scripts.configure_lab_arena_production import VALIDATOR_HOST
+    from scripts.query_sentry_api import SECRET_SOURCES
+
+    for target in (VALIDATOR_HOST, SECRET_SOURCES["validator"].host):
+        assert target == "ec2-user@leadpoet-validator-ssm"
+        settings = resolved(operator, target.split("@", 1)[1])
+        assert settings["hostname"] == "i-07ab2b90c537d0f28"
+        assert settings["hostkeyalias"] == "100.59.201.156"

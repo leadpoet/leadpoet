@@ -85,19 +85,19 @@ def test_pool_siblings_repeats_and_actual_counterfactual_export(pool_fixture, tm
             assert good["verified_task_pass"] and bad["verified_task_pass"] is False
 
     from contextlib import ExitStack
-    from scripts.collection_export_snapshots import _prior_teachers
+    from scripts.collection_export_snapshots import _prior_source_free_rows
     packed = json.loads((output / "snapshots" / (state["snapshot"] + ".json")).read_bytes())
     prior_group = packed["offers"][spec.batch_id][case]
     members = prior_group["members"]
     changed_id = env.jobs[0]["job_id"]
     changed = {**members, changed_id: {**members[changed_id], "evidence_sha256": "0" * 64}}
     with ExitStack() as stack:
-        assert _prior_teachers(stack, corpus.parent, prior_group, members, "new-reader") is None
-        prior_row = _prior_teachers(stack, corpus.parent, prior_group, changed, "fixture-reader")
+        assert _prior_source_free_rows(stack, corpus.parent, prior_group, members, "new-reader") is None
+        prior_row = _prior_source_free_rows(stack, corpus.parent, prior_group, changed, "fixture-reader")
         assert prior_row(changed_id) is None
         assert prior_row(student_job["job_id"])["run_id"] == student_job["job_id"]
         corrupt = {**prior_group, "archive_sha256": "0" * 64}
-        assert _prior_teachers(stack, corpus.parent, corrupt, members, "fixture-reader") is None
+        assert _prior_source_free_rows(stack, corpus.parent, corrupt, members, "fixture-reader") is None
 
     # Independently replay the signed student run and resume a different expert at its exact mistake.
     source = funded_source(env.db, env.objects, spec.batch_id, student_job["job_id"], PROMPT)

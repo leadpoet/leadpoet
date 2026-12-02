@@ -94,6 +94,26 @@ def test_component_preflight_keeps_exact_release_without_full_host_floor():
 
 
 def test_capacity_detection_counts_cpus_reserved_by_nitro(monkeypatch):
-    monkeypatch.setattr(preflight.os, "sysconf", lambda name: 16)
-    monkeypatch.setattr(preflight.os, "cpu_count", lambda: 14)
-    assert preflight._configured_processor_count() == 16
+    from gateway.tee import topology
+    monkeypatch.setattr(topology.os, "sysconf", lambda name: 16)
+    monkeypatch.setattr(topology.os, "cpu_count", lambda: 14)
+    assert topology._configured_processor_count() == 16
+
+
+@pytest.mark.parametrize(
+    ("instance_type", "memory_mib"),
+    (("m7i.4xlarge", 62500), ("r7i.4xlarge", 125000)),
+)
+def test_measured_allowed_parent_with_old_and_new_capacity(instance_type, memory_mib):
+    result = _verify(instance_type=instance_type, parent_memory_mib=memory_mib)
+    assert result["role_count"] == 1
+    assert result["instance_type"] == instance_type
+
+
+@pytest.mark.parametrize(("instance_type", "cpus", "memory_mib"), (
+    ("m7i.4xlarge", 15, 65536), ("m7i.4xlarge", 16, 62499),
+    ("r7i.4xlarge", 16, 124999), ("m7a.4xlarge", 16, 131072),
+))
+def test_parent_specific_floor_fails_closed(instance_type, cpus, memory_mib):
+    with pytest.raises(preflight.GatewayRestartPreflightV2Error):
+        _verify(instance_type=instance_type, parent_vcpus=cpus, parent_memory_mib=memory_mib)

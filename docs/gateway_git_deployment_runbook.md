@@ -213,3 +213,20 @@ hash matches the recorded applied state. Recheck local and external access.
 Traffic savings can be measured immediately; dollar savings require later AWS
 billing evidence and depend on workload. Do not treat an estimate as a verified
 bill reduction.
+
+### Gateway parent capacity
+
+The full coordinator release supports `m7i.4xlarge` (64 GiB) and
+`r7i.4xlarge` (128 GiB). Both require 16 configured vCPUs. Preflight,
+allocator setup, and enclave launch obtain the instance type through IMDSv2
+and check Linux `MemTotal` against the profile in `gateway/tee/topology.json`.
+The coordinator on both parents uses CID 16, two vCPUs, and 8 GiB.
+
+For a resize, first deploy the dual-parent release and verify its measured
+coordinator on the R7i. Keep that verified release and the normal recovery
+snapshot. Then change the parent during the approved maintenance window.
+A hardware rollback returns to R7i with the same dual-parent release. The
+old R7i-only release and archive stay valid on their original R7i host and
+source revision. Restore the pre-change snapshot if the old release and its
+archive index must both be reinstated. The M7i requires a measured release
+whose topology explicitly includes it.

@@ -64,7 +64,7 @@ SECRET_SOURCES: Mapping[str, SecretSource] = {
         secret_id="leadpoet/prod/gateway/env",
     ),
     "validator": SecretSource(
-        host="ec2-user@100.59.201.156",
+        host="ec2-user@leadpoet-validator-ssm",
         secret_id="leadpoet/prod/validator/env",
     ),
 }

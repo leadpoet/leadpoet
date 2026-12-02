@@ -91,7 +91,7 @@ def registration(key, mode=MODE):
 def manager():
     # Exercise the real KMS binding and key format validation; replace only network probes.
     m = CredentialManager(kms_key_id="test-key", kms_client=TestKms())
-    m._validate_openrouter = lambda runtime, mgmt: None
+    m._validate_openrouter = lambda runtime, mgmt, **_: None
     m._validate_deepline = lambda key: None
     return m
 

@@ -1,0 +1,237 @@
+"""Give already-selected, frozen Inkling training draws access to the existing paid worker."""
+
+import argparse
+from collections import Counter, defaultdict, deque
+from contextlib import closing
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+
+from psycopg2.extras import Json
+
+from lab_arena.collection_programs import (
+    INKLING_STUDENT,
+    identity,
+    is_eligible_training_ordinal,
+)
+from lab_arena.collection_intake import STANDING_ROUTES
+from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
+
+MODEL = INKLING_STUDENT
+ROUTE = STANDING_ROUTES[MODEL].tag
+CAP = RECOMMENDED_CAPS_MICROUSD[MODEL]
+# Complete eight-draw groups, then move to a different original case. Bias both variants equally.
+FAMILIES = ("P10", "P9", "P10", "P8", "P9", "P10")
+CELLS = [(f, v) for f in FAMILIES for v in ("brief", "review")]
+
+
+def scope(path, digest):
+    raw = path.read_bytes()
+    if sha256(raw).hexdigest() != digest:
+        raise ValueError("original approved portfolio changed")
+    src = json.loads(raw)
+    batches = {}
+    witnesses = {}
+    for batch, (kind, family, variant, arms, ordinals) in src["packs"].items():
+        if kind != "C3" or (family, variant) not in CELLS:
+            continue
+        if arms != [[MODEL, ROUTE, CAP]]:
+            raise ValueError("unexpected funded C3 arm")
+        witness = src["gates"]["|".join([kind, family, variant, MODEL, ROUTE])]
+        witnesses[family, variant] = witness
+        if len(ordinals) != len(set(ordinals)) or not all(
+            is_eligible_training_ordinal(n) for n in ordinals
+        ):
+            raise ValueError("expected distinct training ordinals")
+        batches[batch] = (family, variant, ordinals)
+    return batches, witnesses
+
+
+def make_groups(rows, batches):
+    groups = defaultdict(list)
+    outstanding = Counter()
+    for batch, slot, rank, draw_cap, model, scenario, issued, successor in rows:
+        family, variant, ordinals = batches[batch]
+        if not 0 <= slot < len(ordinals) * 8 or draw_cap != CAP:
+            raise ValueError("changed selected cap or slot")
+        ordinal = ordinals[slot // 8]
+        if model is None:
+            continue
+        if model != MODEL or identity(scenario) != (family, variant, ordinal):
+            raise ValueError("changed frozen draw")
+        if issued or successor:
+            continue
+        if rank == 0:
+            outstanding[family, variant] += 1
+        elif rank in (1, 2):
+            groups[family, variant, batch, ordinal].append(
+                dict(b=batch, i=slot, cap=CAP, prior=rank)
+            )
+    return groups, outstanding
+
+
+def choose(groups, limit, cycle=0, outstanding=None):
+    by_cell = defaultdict(list)
+    for (family, variant, batch, ordinal), ops in groups.items():
+        # A stable permutation gives coverage across packs and case patterns.
+        key = sha256(f"{family}/{variant}/{ordinal}".encode()).digest()
+        by_cell[family, variant].append((key, batch, sorted(ops, key=lambda r: r["i"])))
+    cells = {k: deque(x[2] for x in sorted(v)) for k, v in by_cell.items()}
+    picks = []
+    offset = cycle % len(CELLS)
+    order = CELLS[offset:] + CELLS[:offset]
+    counts = Counter(outstanding or {})
+    weights = Counter(order)
+    while len(picks) < limit:
+        available = [
+            cell
+            for cell in weights
+            if cells.get(cell) and len(cells[cell][0]) <= limit - len(picks)
+        ]
+        if not available:
+            break
+        cell = min(available, key=lambda k: (counts[k] + len(cells[k][0])) / weights[k])
+        group = cells[cell].popleft()
+        picks.extend(group)
+        counts[cell] += len(group)
+    return picks
+
+
+def promote_original_slots(c, ops):
+    """Under the native claim lock, advance only the exact original, still-unissued draws."""
+    c.execute(
+        """with x as(select * from jsonb_to_recordset(%s::jsonb) as t(b text,i int,prior int,cap bigint))
+        update collection_selected_slots s set work_rank=0 from x
+        where (s.batch_id,s.slot,s.work_rank,s.draw_cap)=(x.b,x.i,x.prior,x.cap)
+        and not exists(select from collection_jobs j where(j.batch_id,j.slot)=(x.b,x.i))
+        and not exists(select from collection_standing_route_slots t where(t.source_batch,t.slot)=(x.b,x.i)
+            or(t.successor_batch,t.slot)=(x.b,x.i))
+        returning s.batch_id,s.slot""",
+        (Json(ops),),
+    )
+    if set(c.fetchall()) != {(x["b"], x["i"]) for x in ops}:
+        raise ValueError("selected slot changed during promotion")
+
+
+def refill_room(lanes, room, rate, pending):
+    target_per_draw = (CAP * rate + 9999) // 10000
+    # At the measured peak a five-minute operator visit consumes three draws per lane.
+    return max(0, min(lanes * 6, room // target_per_draw) - pending)
+
+
+def visit(connection, path, digest, *, apply=False, refresh_epoch=None):
+    result = _visit(connection, path, digest, apply=apply)
+    if apply and result.get("needs_epoch_refresh") and refresh_epoch is not None:
+        # prepare_epoch acquires the same native claim lock. Finish the prior
+        # transaction first; check all funding and source evidence again afterward.
+        refresh_epoch()
+        result = _visit(connection, path, digest, apply=True)
+        result["epoch_refresh_attempted"] = True
+    return result
+
+
+def _visit(connection, path, digest, *, apply):
+    batches, witness = scope(path, digest)
+    with connection, connection.cursor() as c:
+        if not apply:
+            c.execute("set transaction read only")
+        c.execute("set local role lab_arena_owner")
+        c.execute("set local lock_timeout='4s'")
+        c.execute("set local statement_timeout='20s'")
+        if apply:
+            c.execute(
+                "select pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0))"
+            )
+        c.execute(
+            """select epoch,target_limit_microusd-collection_epoch_liability_v1(epoch),validated_at>now()-interval '5 minutes',
+            collection_pool_fundable_v1(),collection_worker_lanes_v1(),collection_pool_reward_rate_bps_v1(),
+            exists(select from collection_route_backoff where model=%s and route=%s and unavailable_until>now())
+            from collection_epoch_capacity order by epoch desc limit 1""",
+            (MODEL, ROUTE),
+        )
+        epoch, room, fresh, signed, lanes, rate, hold = c.fetchone()
+        if rate != 15000:
+            raise ValueError("unexpected standing reward rate")
+        out = dict(
+            at=datetime.now(timezone.utc).isoformat(),
+            epoch=epoch,
+            room=room,
+            lanes=lanes,
+            apply=apply,
+            promoted=0,
+        )
+        if signed < CAP or hold or (fresh and room < (CAP * rate + 9999) // 10000):
+            return out | dict(
+                gate="epoch funding or original Inkling route unavailable"
+            )
+        c.execute(
+            """select j.job_id::text,j.scenario_id from collection_jobs j join collection_governed_jobs g using(job_id)
+            join collection_calls k on k.job_id=j.job_id and k.key_id=j.openrouter_key_id left join collection_call_receipts r on (r.job_id,r.request_id)=(k.job_id,k.request_id)
+            where j.job_id=any(%s::uuid[]) and j.status='accepted' and j.artifact_sha256 is not null and j.model=%s and g.route=%s
+            group by j.job_id having count(k.request_id)=count(r.cost_microusd) and (sum(r.cost_microusd)::bigint*j.reward_rate_bps+9999)/10000=j.price_microusd""",
+            (list(witness.values()), MODEL, ROUTE),
+        )
+        if {identity(sid)[:2]: run for run, sid in c} != witness:
+            raise ValueError("original funded canary differs")
+        c.execute(
+            """select s.batch_id,s.slot,s.work_rank,s.draw_cap,b.models->>s.slot,b.scenario_ids->>s.slot,
+          exists(select from collection_jobs j where(j.batch_id,j.slot)=(s.batch_id,s.slot)),
+          exists(select from collection_standing_route_slots t where(t.source_batch,t.slot)=(s.batch_id,s.slot) or(t.successor_batch,t.slot)=(s.batch_id,s.slot))
+          from collection_selected_slots s left join collection_batches b using(batch_id) where s.batch_id=any(%s)""",
+            (list(batches),),
+        )
+        groups, outstanding = make_groups(c, batches)
+        if not fresh:
+            # An empty finite selection returns before workers can refresh their
+            # valuation. Request recovery only for verified, still-unissued work.
+            c.execute(
+                """select collection_pool_active_v1() is true
+                     and collection_selected_packs_v1()='[]'::jsonb
+                     and exists(select from lab_arena_restart_claim_control
+                                where singleton and not operator_paused and guard_commitment='')"""
+            )
+            return out | dict(
+                gate="epoch valuation expired",
+                needs_epoch_refresh=bool(groups) and bool(c.fetchone()[0]),
+            )
+        # Reordering an existing draw does not create a lease. The actual claim checks the original
+        # key and 90% epoch limit again. Leave room for C4 in the rolling, highest-priority mix.
+        limit = refill_room(lanes, room, rate, sum(outstanding.values()))
+        ops = choose(groups, limit, epoch, outstanding)
+        if apply and ops:
+            promote_original_slots(c, ops)
+        by = Counter((batches[x["b"]][0] + "/" + batches[x["b"]][1]) for x in ops)
+        return out | dict(
+            pending_before=sum(outstanding.values()),
+            eligible_groups=len(groups),
+            promoted=len(ops) if apply else 0,
+            proposed=len(ops),
+            by_cell=by,
+            max_provider_cost=len(ops) * CAP,
+            rows=ops,
+        )
+
+
+def main():
+    from scripts.arena_rds_migration import connect
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--portfolio", required=True, type=Path)
+    parser.add_argument("--portfolio-sha256", required=True)
+    parser.add_argument("--local-port", required=True, type=int)
+    parser.add_argument("--ca-file", required=True, type=Path)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    with closing(connect(args.local_port, args.ca_file)) as db:
+        db.autocommit = False
+        print(
+            json.dumps(
+                visit(db, args.portfolio, args.portfolio_sha256, apply=args.apply),
+                sort_keys=True,
+            )
+        )
+
+
+if __name__ == "__main__":
+    main()

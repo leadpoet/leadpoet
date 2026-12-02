@@ -33,6 +33,7 @@ def test_correction_registration_requires_exact_published_pilot_text(monkeypatch
     assert not calls
     signed["body"]["terms_sha256"] = digest
     client.register(signed, "5" + "Y" * 47, creds)
+    calls = [call for call in calls if call[0] == "collection_register_v1"]
     assert len(calls) == 1
     assert calls[0][1]["p_consent"]["body"]["terms_sha256"] == digest
     monkeypatch.setenv("LAB_ARENA_CORRECTION_TERMS_SHA256", intake.LEGACY_COMPARISON_TERMS_HASH)

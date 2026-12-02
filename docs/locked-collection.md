@@ -18,9 +18,11 @@ The gateway checks provider metadata during enrollment and when a live worker al
 
 One registered hotkey and one funded key can support several runs at the same time, including runs in different experiments. Each running job holds its spending ceiling against that grant. If you have additional OpenRouter keys, run the same registration command with the same wallet and each distinct key. Each signed grant has its own limit and registration ID. The subnet pays verified targets to the same hotkey. Use the registration ID on your statement to revoke a specific grant. To change the budget for an existing key, revoke that grant and sign a new one.
 
-Workers on one host queue their database admission calls through the `.claim-admission` subdirectory of the offer directory. Workers release this lock before funded execution, so model runs can proceed in parallel and waiting claims leave database connections available for billing and exports. Manifest publishers use the parent directory lock to deduplicate decisions and write immutable inputs before exposing their new manifests. The current epoch and shutdown check run again after the wait; database funding, pause and lease checks remain authoritative.
+Workers on one host share one queue for paid claims. Sharded sales sandbox workers can also check the next model while a claim is in progress. One preview at a time uses the separate `.claim-preview` lock. Funding decisions still serialize in the database. Both locks are released before model execution to leave connections available for billing and exports. Manifest publishers use the parent directory lock to deduplicate decisions and write immutable inputs before exposing their new manifests. The current epoch and shutdown check run again after the wait; database funding, pause and lease checks remain authoritative.
 
 **Rewards.** New agreements and future assignments on existing grants offer a dollar target of 1.5× the settled, authorized OpenRouter charges for complete, verifiable work. Each previously assigned run keeps its recorded rate, including running jobs and delayed settlement. Correct answers and mistakes both qualify. The worker checks the original provider receipts, task execution and trace. Interrupted runs and unverifiable or unauthorized charges earn no target. Leadpoet pays for private verification. If the epoch pool is insufficient, all targets scale proportionally. Network votes and token prices affect actual payouts.
+
+**Prompt privacy.** Funding statements and usage receipts may be kept. The signed terms prohibit miners from keeping private prompts, model responses, reasoning or research traces. Use a dedicated workspace with input/output logging, discount data sharing and external trace destinations disabled. Enrollment refuses a workspace with a configured destination, including a disabled destination. An unreadable setting requires another enrollment check. Enrollment refusal alone creates no violation finding. See the [stored-prompt check](#stored-prompt-check) for evidence and penalties.
 
 **Check or withdraw funding.**
 
@@ -28,6 +30,14 @@ Workers on one host queue their database admission calls through the `.claim-adm
 leadpoet collection-statement --mode live --wallet-name miner
 leadpoet collection-revoke --mode live --wallet-name miner --registration-id REGISTRATION_ID
 ```
+
+**Check how your key was used.** For a key sealed to the attested vault:
+
+```bash
+leadpoet collection-receipts --mode live --wallet-name miner
+```
+
+It lists each call the vault made with your key for jobs started in the last 24 hours; `--hours` reads up to 30 days. Before it checks a receipt it verifies the vault. A receipt counts only when the vault's receipts key signed it as the paid call for your hotkey, that job and that request. Each call shows its time, the provider's own request ID, and the job, scenario and model Leadpoet records for it, so you can match it to your OpenRouter activity log. This read covers vault-dispatched calls only. It does not check for gaps in receipt sequence numbers because free cost look-ups use numbers that are not stored. An activity-log charge without a matching call or `awaiting_receipt` entry is a discrepancy to investigate for a job confirmed to have used the vault, not proof by itself that Leadpoet failed to report a call. Calls made while the command runs can be missed, so run it again before comparing a recent charge. `awaiting_receipt` lists calls the vault was allowed to make that have no stored receipt: the call is still running, or it ended without one. This status does not confirm that a charge occurred or that none occurred. If `vault_verified` is false, no signed receipt was checked. Group receipt calls by `job_id`, match their provider request IDs to your OpenRouter log, then use `collection-statement` to compare each job's settled cost, unresolved reservations and reward target. The target for an eligible completed job is 1.5× its settled cost; actual token payment follows the finalized epoch weights and token price. A receipt holds hashes, never a prompt or a reply. The command exits with status 2 when a receipt fails a check or the read cannot finish. A key enrolled without the vault has no receipts.
 
 For unattended registration, read `leadpoet collection-terms` and pass the displayed `--accept-terms DIGEST` with your limit. The CLI reads `OPENROUTER_API_KEY` and `OPENROUTER_MANAGEMENT_KEY` from the process environment or prompts privately. A previous offer signature covers only its original work. To switch an existing active registration, revoke it and sign the new sandbox terms. Historical charges and finalized payments stay on the miner’s statement. The pool covers synthetic OpenRouter experiments; live web and Deepline have separate permission requirements.
 
@@ -48,6 +58,10 @@ Drain the existing worker, apply migration 773, and install `deploy/leadpoet-col
 **Parallel gateway shards.** Migration 805 keeps the current limit and allows tiers of 4, 16, 40, 66, 128, 256 and 512. On the 14-vCPU gateway, eight independent systemd services each handle up to 32 lanes. At tier 40 they handle 32 and 8 lanes. The remaining instances exit before polling funding. All shards use the same claims, signed spending limits, route checks and epoch budget.
 
 Under the normal release lock, stop the pilot timer, drain active jobs and install `deploy/leadpoet-collection.slice` and `deploy/leadpoet-collection-shard@.service` in `/etc/systemd/system/`. Install the same `leadpoet-collection-paid.conf` as `90-paid-collection.conf` in the shard template’s `.service.d/` directory. Install `leadpoet-collection-shards.conf` as `95-shards.conf` on the pilot service. Reload systemd and start the existing pilot timer. The parent waits for the child services. For subsequent releases, stop that timer and confirm the parent and all shard units have drained before changing either runner.
+
+Migration 810 parks future standing DeepSeek Flash draws on `particle-ai/us/flex`. The original slots retain their rank, model, budget and history. An unissued draw on this unavailable route no longer protects funding from healthy lower ranks. Unregistered higher packs still require a native preview. Existing leases can finish, and provider cooldowns expire normally.
+
+To reopen this exact route, check the pinned revision, training permission, strict zero-retention listing and price, then verify a successful operator-funded probe with the expected tool response, exposed reasoning and original provider receipt. The database owner can then update `collection_worker_limit.park_flash_flex` to `false` in a transaction holding the existing `collection_claim:finney:71` advisory lock. Use `true` to park it again. A later provider cooldown also removes unissued Flash draws from the rank floor for its duration. Keep real cooldowns and all signed limits in force.
 
 Before raising a tier, check settled overlap, complete exports, provider errors, database capacity, CPU, disk and available memory under load. The shared slice caps the eight shards at nine CPUs and 65% of host memory. This host configuration tops out at 256 lanes. Run 512 only with measured capacity for sixteen shards and adequate funding. To revert to the original worker, lower the global tier to at most 66, drain, remove the pilot’s shard drop-in, reload and restart its timer.
 
@@ -211,6 +225,29 @@ Install migration 742 before enabling the gateway watch. Use a reviewed detached
 
 To preserve the first funded evidence automatically, install the reviewed private `first-funded-evidence` reader at the path in `deploy/leadpoet-collection-watch-first-funded.conf`. Install that file as `/etc/systemd/system/leadpoet-collection-watch.service.d/first-funded.conf` and reload systemd. Each watch pass can then retain one verified private receipt per arm in the gateway's `watch/first-funded/` directory. The reader uses the miner's settled billing and that same job's immutable objects. It can run again after an incomplete receipt or restart. Remove the drop-in and reload systemd to disable this readback.
 
+### Stored-prompt check
+
+The trusted collection worker checks OpenRouter model calls made with the funding key across hosted students, expert continuations, licensed research and parallel workers. It uses the generation ID from the original paid response. The same check can run after an interrupted response with a verified generation ID. A confirmed pre-generation refusal creates no generation to check. Owner-funded judges have separate keys. Deepline research tools use signed scopes, approved operations and separate retention approvals. There is no equivalent Deepline proof of stored content.
+
+A finding requires recognizable protected content from the exact OpenRouter generation. Metadata, blank or redacted fields, and provider errors are insufficient. On the attested path the vault signs and returns the verdict alone for a lookup bound to the original paid receipt. The trusted worker reports the generation, job, request and lease to PostgreSQL. Migration 815 verifies the unique recorded receipt and its funding identity. The database keeps the finding and its link to the original receipt without copying model content.
+
+One confirmed finding revokes active grants for the paying hotkey. The database serializes findings against registration and acceptance. It prevents new acceptance for that hotkey, including operator recovery, and bars new registrations using the hotkey, owner coldkey or key fingerprint until clearance. Other already-enrolled hotkeys of the owner keep their existing grants. Only accepted jobs earn a target. Previously accepted targets and actual provider bills stay on the ledger. Miners retain access to their own funding statements and, for attested dispatches, the signed paid receipts provided by the receipt reader. A privacy lookup is a separate free GET and cannot substitute for a signed paid POST.
+
+Set `LAB_ARENA_LOGGING_CHECK` consistently on the gateway and workers. The default, `proof`, acts on confirmed storage and counts unchecked calls. Provider outages, absent generation IDs and unreadable responses alone cannot ban a miner. `strict` additionally holds acceptance when the worker cannot complete a check. `off` skips KMS enrollment and worker privacy reads. The vault still checks settings at enrollment, and database findings still apply.
+
+To lift a mistaken finding, insert one `collection_logging_clearances (job_id, request_id, reason)` row per finding through a reviewed, numbered migration. Both tables are append-only. The bar and the acceptance guard lift when every finding on the miner is cleared. The old grant stays revoked, so the miner enrolls again. Read open findings as the owner:
+
+```sql
+SELECT f.found_at, f.miner_hotkey, f.registration_id, f.job_id, f.request_id
+FROM public.collection_logging_findings f
+LEFT JOIN public.collection_logging_clearances c USING (job_id, request_id)
+WHERE c.job_id IS NULL ORDER BY f.found_at;
+```
+
+The management key is used only at enrollment. Existing grants can predate the check. Later external forwarding, off-platform copies and changes to workspace export settings cannot be ruled out by a clean per-generation lookup. Workers can also lose an unfinished check on process exit. Zero-retention routing protects the upstream model-provider path. A provider's accessible private I/O log is a separate surface. A finding establishes that content was accessible from the funding workspace, not who personally read it. [OpenRouter logging](https://openrouter.ai/blog/announcements/activity-dashboard/) and [Broadcast](https://openrouter.ai/docs/guides/features/broadcast/overview).
+
+Apply migration 815 before upgrading workers and intake. A sealed deployment also needs the approved vault image that returns the verdict. Historical KMS dispatches have no attested-vault signature. Generation costs can be compared with the provider's billing records. The 1.5× rate is a target for eligible, verified work at that assignment's rate. The epoch budget and finalized weights determine the payout. Arena agent submissions and the separate Gamma lead-order broker do not use this collection worker.
+
 ### Daily training counts
 
 The existing case-map timer writes one private report each day. The training team can read it in the Arena artifact bucket under `collection/case-maps/YYYY-MM-DD/`. The object name is the SHA-256 of its contents. Each report includes its source export snapshot, native pass/fail and incomplete outcomes, excluded and waiting rows, verified case patterns, and counts for each training recipe. Capture counts refer to released trajectories. Node-only data enters training through its own verified import and freeze.
@@ -289,3 +326,5 @@ models can use their original grants. Positive charges and verified zero charges
 both settled outcomes. Exact-generation reconciliation can clear the condition early.
 Otherwise eligibility returns automatically as those failures leave the five-minute
 window. Existing jobs, earned rewards, and unknown cost reservations keep their identity.
+
+The database owner can preview a bounded refill of the existing Inkling C3 queue with `python -m scripts.collection_student_priority --portfolio FILE --portfolio-sha256 DIGEST --local-port PORT --ca-file CA`. Use the frozen operator portfolio with verified original model/route canaries. Add `--apply` to promote the selected original draws. The refill favors P10 and P9 brief/review cases, includes P8, and retains each signed draw cap. The existing claim and epoch governor authorize each execution. If the ready queue is empty and its valuation has expired, the operator can refresh the finalized epoch and recheck the original funding and work before refilling.

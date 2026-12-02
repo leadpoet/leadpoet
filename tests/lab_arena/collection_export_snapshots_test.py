@@ -336,7 +336,7 @@ def test_watcher_exports_standing_experiments_without_legacy_offer_approval(lab,
     spec = SimpleNamespace(raw=raw, batch_id=batch)
     monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt, *, for_archive: spec if doc == raw else None)
     built = []
-    def dataset(experiment, db, objs, output, *, only_jobs, full_trajectories, publish, prompt, _prior_teacher_row=None):
+    def dataset(experiment, db, objs, output, *, only_jobs, full_trajectories, publish, prompt, _prior_source_free_row=None):
         assert experiment == spec and full_trajectories and not publish
         built.append(sorted(only_jobs))
         result = dict(rows=len(only_jobs), preference_pairs=0,
@@ -725,3 +725,41 @@ def test_retry_of_a_held_pack_does_not_rewind_the_regular_export_queue(lab):
     final = snapshots.observe(lab.root, lab.out, db, None, resumed, max_groups=1)
     assert final["last_group"].endswith("/P7-s20")
     assert lab.index()[FIRST]["P7-s20"]["released"] == ["just-arrived"]
+
+
+def test_single_failed_run_checks_both_fresh_pointers_together(lab, monkeypatch):
+    from threading import Barrier
+    batch = "pool-" + "c" * 64
+    raw = {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE}
+    private(lab.root / "paid/offers" / (batch + ".json"), raw)
+    lab.jobs[batch] = []
+    lab.add(batch, "failed", status="failed")
+    lab.add(batch, "running", status="running")
+    monkeypatch.setattr(snapshots, "load_experiment", lambda *args, **kwargs: SimpleNamespace(batch_id=batch))
+    prefix = f"collection/{batch}/failed/"
+    interruption, quarantine = prefix + "interruption.json", prefix + "saved/quarantine.json"
+    values = {interruption: b"original interruption pointer", quarantine: None}
+    checks = []
+    both = Barrier(2)
+
+    def get(key, maximum):
+        assert key in values and maximum == 8192
+        checks.append(key)
+        both.wait(timeout=3)
+        return values[key]
+
+    source = SimpleNamespace(get_optional_bounded=get)
+    def observe(previous=None):
+        return snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=lab.rpc), source,
+                                 previous, max_groups=0)
+
+    state = observe()
+    members = lab.index()[batch]["P7-s1"]["members"]
+    assert members["failed"]["interruption"] == sha256(values[interruption]).hexdigest()
+    assert members["failed"]["quarantine"] is None and "quarantine" not in members["running"]
+    values[quarantine] = b"later quarantine pointer"
+    observe(state)
+    again = lab.index()[batch]["P7-s1"]["members"]["failed"]
+    assert again["quarantine"] == sha256(values[quarantine]).hexdigest()
+    assert again["interruption"] == members["failed"]["interruption"]
+    assert checks.count(quarantine) == checks.count(interruption) == 2

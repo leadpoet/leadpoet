@@ -1871,15 +1871,14 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                 price = (lambda model: endpoint_prices(experiment.routes,models=[model])) if standing else prices_for_assignment(experiment.routes,policy)
                 if standing and getattr(args, "governed_workers", False):
                     from lab_arena.collection_governor import GovernedIntake, prepare_epoch
-                    from scripts.prepare_collection_experiment import lock_pool_admission, lock_pool_directory
+                    from scripts.prepare_collection_experiment import lock_pool_admission, lock_pool_preview
                     offers = args.offer_directory.resolve()
                     lock = partial(lock_pool_admission, offers)
                     shard = getattr(args, "worker_shard", None)
                     # A second finalized-chain read can overlap the other shard's
                     # claim. PostgreSQL still serializes every funded admission.
                     lease_lock = partial(lock_pool_admission, offers, shard=shard)
-                    preview = (partial(lock_pool_directory, offers / ".claim-preview")
-                               if shard is not None else None)
+                    preview = partial(lock_pool_preview, offers, shard) if shard is not None else None
                     epoch_id = (epoch_for_tick or prepare_epoch)(client, cutover, db, lock)
                     intake = GovernedIntake(db,cm,epoch_id,experiment.routes,
                         lambda: chain.current_settlement_epoch(client, cutover, batch_storage=True),

@@ -9,7 +9,7 @@ from tests.lab_arena.collection_ordered_fallback_pg_test import install
 def test_prepared_callers_cannot_oversubscribe_or_duplicate_funded_draws(current):
     p = current
     prepare(p)
-    for n in (818, 820, 823):
+    for n in (818, 820, 823, 827):
         install(p, n)
     p.sql("update collection_worker_limit set lanes=66 where singleton", owner=True)
     slots = [lane for shard in range(3) for lane in governed_lane_ids(66, shard, preparing=True)]
@@ -17,6 +17,10 @@ def test_prepared_callers_cannot_oversubscribe_or_duplicate_funded_draws(current
     models = (INKLING,) * len(slots)
 
     def funded(_):
+        observed = acquire(p, "bounded-host-workers", models, expected=None)
+        if not observed:
+            return None
+        assert observed == {"model": INKLING}
         return acquire(p, "bounded-host-workers", models, expected=INKLING)
 
     with ThreadPoolExecutor(8) as workers:

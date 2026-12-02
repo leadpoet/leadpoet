@@ -254,3 +254,29 @@ def test_shards_overlap_two_funded_preflights_and_serialize_each_queue(tmp_path)
     with ThreadPoolExecutor(8) as workers:
         results = list(workers.map(price_bound_claim, range(8)))
     assert len(results) == 8 and peak == 2
+
+
+def test_model_only_previews_share_two_queues_across_all_shards(tmp_path):
+    from scripts.prepare_collection_experiment import lock_pool_preview
+
+    active = set()
+    lock = Lock()
+    both = Event()
+
+    def read(shard):
+        with lock_pool_preview(tmp_path, shard):
+            with lock:
+                queue = shard % 2
+                assert queue not in active
+                active.add(queue)
+                if len(active) == 2:
+                    both.set()
+            try:
+                assert both.wait(4)
+            finally:
+                with lock:
+                    active.remove(queue)
+        return shard
+
+    with ThreadPoolExecutor(8) as workers:
+        assert list(workers.map(read, range(8))) == list(range(8))

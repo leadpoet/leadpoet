@@ -36,3 +36,44 @@ def test_exact_update_rolls_back_a_partly_stale_wave(ordered):
         )
         == 2
     )
+
+
+def test_transient_claim_queue_does_not_cost_an_entire_refill_cycle(ordered, tmp_path):
+    from contextlib import closing
+    from concurrent.futures import ThreadPoolExecutor
+    from hashlib import sha256
+    from threading import Event
+    from psycopg2.extensions import cursor as NativeCursor
+    from scripts.collection_student_priority import visit
+
+    p = ordered
+    path = tmp_path / "portfolio.json"
+    scope = b'{"packs":{},"gates":{}}'
+    path.write_bytes(scope)
+    locked = Event()
+    checks = []
+
+    class RefillCursor(NativeCursor):
+        def execute(self, sql, args=None):
+            if sql.lstrip().startswith("select epoch,"):
+                super().execute("select current_setting('lock_timeout')")
+                checks.append(self.fetchone()[0])
+            return super().execute(sql, args)
+
+    def busy_claim():
+        with closing(p.driver.connect(**p.dsn)) as other, other, other.cursor() as c:
+            c.execute(
+                "select pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0))"
+            )
+            locked.set()
+            c.execute("select pg_sleep(5.5)")
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        ongoing = executor.submit(busy_claim)
+        assert locked.wait(timeout=5)
+        with closing(p.driver.connect(**p.dsn, cursor_factory=RefillCursor)) as conn:
+            result = visit(conn, path, sha256(scope).hexdigest(), apply=True)
+        ongoing.result()
+    assert result["promoted"] == 0
+    assert result["eligible_groups"] == 0 and result["rows"] == []
+    assert checks == ["4s"]

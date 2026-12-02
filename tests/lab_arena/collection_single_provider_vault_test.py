@@ -24,12 +24,16 @@ def test_standing_deepline_only_checks_its_own_key_and_exact_purpose():
     urls = []
     def provider(method, host, path, headers, body, timeout, max_bytes):
         urls.append((method, host, path))
-        return UpstreamResponse(200, {"content-type": "application/json"}, json.dumps({"balance": 2}).encode())
+        return UpstreamResponse(200, {"content-type": "application/json"}, json.dumps({"org_id": "fixture-org", "posted_balance_credits": 4641.891,
+            "spendable_balance_credits": 4641.651, "temporary_hold_credits": 0.24,
+            "rough_usd_balance": 464.1891}).encode())
     vault = _vault(provider)
     result = vault.check({**sealed, "standing_consent": doc, "standing_paid": True})
     assert result["status"] == "valid" and result["miner_hotkey"] == HOTKEY
     assert result["standing_fingerprint"] == "sha256:" + hashlib.sha256(keys["deepline_api_key"].encode()).hexdigest()
     assert result["standing_protocol"] == "native-reservation-v1"
+    assert result["provider_credit"]["account_room"] == 464165100
+    assert result["provider_credit"]["account"] == hashlib.sha256(b"deepline:fixture-org").hexdigest()
     assert urls == [("GET", "code.deepline.com", "/api/v2/billing/balance")]
     for bad in (
         {**sealed, "standing_consent": consent(keys, "openrouter"), "standing_paid": True},
@@ -54,3 +58,10 @@ def test_single_provider_scope_rejects_unfunded_keys_before_sealing():
         doc["body"]["task_scope"] = bad
         with pytest.raises(ValueError):
             envelope.seal_standing_keys(doc, identity, {"deepline_api_key": "test-dl"}, paid=True)
+
+
+@pytest.mark.parametrize("change", [{"spendable_balance_credits": None}, {"spendable_balance_credits": 6}, {"org_id": ""}, {"spendable_balance_credits": False}])
+def test_deepline_credit_does_not_fall_back_to_posted_or_estimated_dollars(change):
+    from lead_order_vault import standing_credit
+    assert standing_credit.deepline({"org_id": "fixture", "posted_balance_credits": 5,
+                                     "rough_usd_balance": 10, **change}, "2026-12-02T18:00:00Z") is None

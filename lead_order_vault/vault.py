@@ -396,7 +396,13 @@ class Vault:
                 if tool.balance_url is None:
                     # No free check: opened and named only. Its calls prove it.
                     return dict(result, status="unchecked")
+                checked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 account = self._probe(tool, tool.balance_url, runtime, provider + "_api_key")
+                if consent is not None:
+                    proof = standing_credit.deepline(account, checked_at)
+                    if proof is None:
+                        raise VaultError("check_unavailable", 503)
+                    result["provider_credit"] = proof
                 if provider == "findymail" and account.get("has_capacity") is not None:
                     # Usage plans expose remaining capacity as a boolean. Their
                     # numeric credits may be zero even when requests can run.

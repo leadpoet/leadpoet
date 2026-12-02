@@ -120,7 +120,18 @@ def refill_room(lanes, room, rate, pending):
     return max(0, min(lanes * 6, room // target_per_draw) - pending)
 
 
-def visit(connection, path, digest, *, apply=False):
+def visit(connection, path, digest, *, apply=False, refresh_epoch=None):
+    result = _visit(connection, path, digest, apply=apply)
+    if apply and result.get("needs_epoch_refresh") and refresh_epoch is not None:
+        # prepare_epoch acquires the same native claim lock. Finish the prior
+        # transaction first; check all funding and source evidence again afterward.
+        refresh_epoch()
+        result = _visit(connection, path, digest, apply=True)
+        result["epoch_refresh_attempted"] = True
+    return result
+
+
+def _visit(connection, path, digest, *, apply):
     batches, witness = scope(path, digest)
     with connection, connection.cursor() as c:
         if not apply:
@@ -150,7 +161,7 @@ def visit(connection, path, digest, *, apply=False):
             apply=apply,
             promoted=0,
         )
-        if not fresh or signed < CAP or hold or room < (CAP * rate + 9999) // 10000:
+        if signed < CAP or hold or (fresh and room < (CAP * rate + 9999) // 10000):
             return out | dict(
                 gate="epoch funding or original Inkling route unavailable"
             )
@@ -171,6 +182,19 @@ def visit(connection, path, digest, *, apply=False):
             (list(batches),),
         )
         groups, outstanding = make_groups(c, batches)
+        if not fresh:
+            # An empty finite selection returns before workers can refresh their
+            # valuation. Request recovery only for verified, still-unissued work.
+            c.execute(
+                """select collection_pool_active_v1() is true
+                     and collection_selected_packs_v1()='[]'::jsonb
+                     and exists(select from lab_arena_restart_claim_control
+                                where singleton and not operator_paused and guard_commitment='')"""
+            )
+            return out | dict(
+                gate="epoch valuation expired",
+                needs_epoch_refresh=bool(groups) and bool(c.fetchone()[0]),
+            )
         # Reordering an existing draw does not create a lease. The actual claim checks the original
         # key and 90% epoch limit again. Leave room for C4 in the rolling, highest-priority mix.
         limit = refill_room(lanes, room, rate, sum(outstanding.values()))

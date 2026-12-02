@@ -93,3 +93,45 @@ def test_faster_funded_draws_leave_work_ready_across_two_operator_visits():
     assert refill_room(40, 125_000, 15000, 3) == 2
     assert refill_room(40, 125_000, 15000, 6) == 0
     assert refill_room(40, 19_500, 13000, 0) == 1
+
+
+def test_stale_empty_queue_uses_one_native_refresh_before_a_fresh_transaction(
+    monkeypatch,
+):
+    from scripts import collection_student_priority as priority
+
+    events = []
+    stale = {
+        "gate": "epoch valuation expired",
+        "needs_epoch_refresh": True,
+        "promoted": 0,
+    }
+    fresh = {"promoted": 8}
+
+    def attempt(*args, **kwargs):
+        events.append("read")
+        return fresh.copy() if "refresh" in events else stale.copy()
+
+    monkeypatch.setattr(priority, "_visit", attempt)
+    result = priority.visit(
+        None, None, None, apply=True, refresh_epoch=lambda: events.append("refresh")
+    )
+    assert events == ["read", "refresh", "read"]
+    assert result["promoted"] == 8
+
+
+def test_no_refresh_for_preview_or_a_funding_refusal(monkeypatch):
+    from scripts import collection_student_priority as priority
+
+    def unexpected():
+        pytest.fail("unrequested chain valuation")
+
+    for apply, result in (
+        (False, {"needs_epoch_refresh": True}),
+        (True, {"promoted": 0}),
+    ):
+        monkeypatch.setattr(priority, "_visit", lambda *args, **kwargs: result)
+        assert (
+            priority.visit(None, None, None, apply=apply, refresh_epoch=unexpected)
+            == result
+        )

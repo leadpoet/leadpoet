@@ -919,3 +919,36 @@ def test_proof_that_finishes_at_the_build_deadline_publishes_one_atomic_index(la
         watch.export_window(state, db, {"LAB_ARENA_BUCKET": "fixture"}, result, 225, 1)
     assert lab.index()[FIRST]["P7-s1"]["released"] == ["already-published", "next"]
     assert links == [result["snapshot"]]
+
+
+def test_sparse_failed_batches_use_the_same_bounded_read_pool(lab, monkeypatch):
+    from collections import Counter
+    from threading import Barrier
+
+    batches = ["pool-" + letter * 64 for letter in ("a", "c")]
+    sources = {}
+    for batch in batches:
+        private(lab.root / "paid/offers" / (batch + ".json"), {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE})
+        lab.jobs[batch] = []
+        lab.add(batch, "failed", status="failed")
+        for path in ("interruption.json", "saved/quarantine.json"):
+            key = f"collection/{batch}/failed/{path}"
+            sources[key] = key.encode()
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, *args, **kw: SimpleNamespace(batch_id=raw["id"]))
+    rendezvous = Barrier(4)
+    reads = []
+
+    def get(key, limit):
+        assert limit == 8192
+        reads.append(key)
+        rendezvous.wait(3)
+        return sources[key]
+
+    snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=lab.rpc),
+                      SimpleNamespace(get_optional_bounded=get), max_groups=0)
+    assert Counter(reads) == Counter(sources.keys())
+    groups = lab.index()
+    for batch in batches:
+        row = groups[batch]["P7-s1"]["members"]["failed"]
+        assert row["interruption"] == sha256(sources[f"collection/{batch}/failed/interruption.json"]).hexdigest()
+        assert row["quarantine"] == sha256(sources[f"collection/{batch}/failed/saved/quarantine.json"]).hexdigest()

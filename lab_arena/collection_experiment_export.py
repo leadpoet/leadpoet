@@ -263,6 +263,28 @@ def _verify_student(spec, database, objects, prompt, student, proof, checked_par
         verify_provenance(spec, proof, {_hash(student): student}, objects=objects)
 
 
+def _refusal_after_prefix(marker, rid, interruption, last_event, delivered):
+    """A withheld HTTP error is outside the model-visible, verified journal prefix."""
+    return (
+        delivered > 0
+        and isinstance(marker, dict)
+        and set(marker) == {"stage", "run_id", "request_id", "http_status", "request_sha256",
+                            "response_sha256", "provider_generation_id", "miner_cost_microusd"}
+        and marker["stage"] == "unverified-provider-response"
+        and marker["run_id"] == rid
+        and marker["request_id"] == f"generate-{delivered + 1}"
+        and type(marker["http_status"]) is int and 400 <= marker["http_status"] < 600
+        and all(isinstance(marker[k], str) and re.fullmatch("[0-9a-f]{64}", marker[k])
+                for k in ("request_sha256", "response_sha256"))
+        and isinstance(interruption, dict) and interruption.get("job_id") == rid
+        and interruption.get("generator_finished") is False
+        and interruption.get("cause") == last_event.get("error_type")
+        and last_event.get("kind") == "interrupted"
+        and last_event.get("error_type") in (
+            "CollectionCallError", "OpenRouterBudgetRefusal", "OpenRouterPolicyRefusal")
+    )
+
+
 def write_dataset(
     spec, database, objects, dest, *, qualification=None, full_trajectories=False,
     corrections_only=False, only_jobs=None, publish=True, prompt=None, _prior_teacher_row=None,
@@ -451,6 +473,8 @@ def write_dataset(
                         )
                     return projected
 
+                failure = None
+                last_event = {}
                 event_hashes = []
                 if job.get("artifact_sha256") and job["status"] != "failed":
                     if pooled and trained:
@@ -487,6 +511,7 @@ def write_dataset(
                 incomplete = not job.get("artifact_sha256") and not event_hashes
                 journal = WorkflowJournal(objects, batch, rid)
                 replies = []
+                paid_prefix_calls = 0
                 # Native replay already checked the full journal and bound each generator
                 # event to its original wire reply. Do not re-download the entire event stream.
                 if native is None:
@@ -494,14 +519,15 @@ def write_dataset(
                         journal.read(None if incomplete else event_hashes)
                     ):
                         if full_trajectories:
-                            observed_event = json.loads(event)
+                            observed_event = last_event = json.loads(event)
                             if observed_event["kind"] == "reply":
                                 if pooled and job["status"] == "failed":
                                     from lab_arena.collection_generation import visible_reply
                                     from lab_arena.collection_worker import _paid_reply
 
                                     message = visible_reply(observed_event["message"])
-                                    _paid_reply(objects, job, len(replies) + 1, observed_event, message)
+                                    _, cost, _ = _paid_reply(objects, job, len(replies) + 1, observed_event, message)
+                                    paid_prefix_calls += int(cost > 0)
                                 replies.append({k: observed_event.get(k) for k in ("kind", "receipt", "model", "usage")})
                         if not trained:
                             z.writestr(f"{rid}/events/{idx:05d}.json", event)
@@ -560,19 +586,30 @@ def write_dataset(
                             hold = "missing_verified_split"
                         else:
                             verify_split(stamp, split_doc)
-                        if saved("quarantine") is not None:
-                            hold = "quarantine"
-                        full.write(
-                            project(
-                                None if hold else generator,
-                                None,
-                                calls,
-                                stamp,
-                                student,
-                                partial=True,
-                                hold=hold,
-                            )
-                        )
+                        marker = saved("quarantine")
+                        withheld = None
+                        if marker is not None:
+                            # Each delivered reply above has already passed _paid_reply. A recovered
+                            # but undelivered response cannot establish this boundary.
+                            if (pooled and trained and job["status"] == "failed" and not hold
+                                    and generator is not None and event_hashes
+                                    and len(calls) == len(replies) and paid_prefix_calls == job["generator_calls"]
+                                    and failure.get("experiment") == meta
+                                    and _refusal_after_prefix(marker, rid, failure, last_event, len(replies))
+                                    and objects.get_optional_bounded(
+                                        f"collection/{batch}/{rid}/saved/provider-{len(calls) + 1:04d}.json", 8192
+                                    ) is None
+                                    and objects.get_optional_bounded(
+                                        f"collection/{batch}/{rid}/saved/wire-{marker['request_id']}.json", 8192
+                                    ) is None):
+                                withheld = {k: marker[k] for k in ("request_id", "http_status")}
+                            else:
+                                hold = "quarantine"
+                        projected = project(None if hold else generator, None, calls, stamp, student,
+                                            partial=True, hold=hold)
+                        if withheld is not None:
+                            projected["withheld_provider_response"] = withheld
+                        full.write(projected)
                     if not trained:
                         for kind in (
                             "student-source",

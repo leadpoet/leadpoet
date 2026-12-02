@@ -107,6 +107,13 @@ def _export_version(raw):
     return 2
 
 
+def _group_export_version(raw, members):
+    # Only marked failed pool groups need the one-time refusal-prefix reassessment.
+    if raw.get("payment_rule") == POOL_PAYMENT_RULE and any(m.get("quarantine") for m in members.values()):
+        return 5
+    return _export_version(raw)
+
+
 @lru_cache(maxsize=1)
 def _reader_tree():
     """Scope row reuse to a single release of the private export reader."""
@@ -159,7 +166,7 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
     """A missing or unsafe attempt must not hide its independently verified siblings."""
     ready = {rid for rid, row in members.items() if row["state"] in EXPORTABLE}
     held = {}
-    result = {"members": members, "held": held, "export_version": _export_version(raw)}
+    result = {"members": members, "held": held, "export_version": _group_export_version(raw, members)}
     if not ready:
         return result
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -421,10 +428,10 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 by_case[j["scenario_id"]][rid] = member
             groups = offers[batch] = {}
             prior = old.get(batch, {})
-            version = _export_version(raw)
             if not set(prior) <= set(by_case):
                 raise ValueError("previously registered work disappeared")
             for case, members in sorted(by_case.items()):
+                version = _group_export_version(raw, members)
                 prior_group = prior.get(case, {})
                 same_members = members == prior_group.get("members")
                 same = same_members and prior_group.get("export_version") == version
@@ -452,7 +459,8 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 if groups[case].get("queued"):
                     # A verified archive is already available during a format upgrade.
                     # New funded work comes first; the regular retry pass backfills old packs.
-                    upgrade_only = same_members and exists and prior_group.get("file") and not same
+                    was_checked = prior_group.get("file") or (version == 5 and prior_group.get("held"))
+                    upgrade_only = same_members and exists and was_checked and not same
                     priority = 1 if upgrade_only else 0
                     if version == 4 and prior_group.get("export_version") != version:
                         priority = -1  # Newly usable signed student corrections precede ordinary backfill.

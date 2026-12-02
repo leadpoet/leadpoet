@@ -370,6 +370,10 @@ def test_service_role_authorization_reaches_whoami_and_functions_through_postgre
     assert transport.rpc("collection_observe_job_credit_v1", {
         "p_job": "00000000-0000-0000-0000-000000000000", "p_token_hash": "sha256:" + "0"*64, "p_proof": None,
     }) is False
+    assert transport.rpc("collection_vault_receipts_v1", {
+        "p_hotkey": "receipt-read-empty-" + uuid4().hex, "p_mode": "live",
+        "p_since": 0, "p_job": None, "p_request": None, "p_limit": 200,
+    }) == []
     assert transport.rpc("collection_worker_lanes_v1", {}) == 4
     assert transport.rpc("collection_pool_pack_state_v1", {"p_batch":"pool-"+"0"*64,"p_slots":1}) == "open"
     assert identity["current_user"] == "lab_arena_service" and identity["jwt_role"] == "lab_arena_service"

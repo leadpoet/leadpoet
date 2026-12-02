@@ -56,9 +56,10 @@ def lock_pool_directory(directory):
         os.close(fd)
 
 
-def lock_pool_admission(directory):
-    """Queue claim and epoch RPCs from workers on the same host."""
-    return lock_pool_directory(directory / ".claim-admission")
+def lock_pool_admission(directory, *, shard=None):
+    """Keep epoch refresh on its original lock and bound funded preflights to two."""
+    name = ".claim-admission-1" if shard is not None and shard % 2 else ".claim-admission"
+    return lock_pool_directory(directory / name)
 
 
 def matches_continuation(

@@ -1858,14 +1858,16 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                     from scripts.prepare_collection_experiment import lock_pool_admission, lock_pool_directory
                     offers = args.offer_directory.resolve()
                     lock = partial(lock_pool_admission, offers)
-                    # A sharded host can have one no-spend preview and one actual admission
-                    # in progress. All grant decisions still serialize inside PostgreSQL.
+                    shard = getattr(args, "worker_shard", None)
+                    # A second finalized-chain read can overlap the other shard's
+                    # claim. PostgreSQL still serializes every funded admission.
+                    lease_lock = partial(lock_pool_admission, offers, shard=shard)
                     preview = (partial(lock_pool_directory, offers / ".claim-preview")
-                               if getattr(args, "worker_shard", None) is not None else None)
+                               if shard is not None else None)
                     epoch_id = (epoch_for_tick or prepare_epoch)(client, cutover, db, lock)
                     intake = GovernedIntake(db,cm,epoch_id,experiment.routes,
                         lambda: chain.current_settlement_epoch(client, cutover, batch_storage=True),
-                        admission_lock=lock, preview_lock=preview,
+                        admission_lock=lease_lock, preview_lock=preview,
                         before_claim=before_claim)
                     before_claim = None  # Rechecked inside admission after any wait.
                     price = intake.prices

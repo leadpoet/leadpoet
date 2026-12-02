@@ -137,12 +137,15 @@ def _visit(connection, path, digest, *, apply):
         if not apply:
             c.execute("set transaction read only")
         c.execute("set local role lab_arena_owner")
-        c.execute("set local lock_timeout='4s'")
         c.execute("set local statement_timeout='20s'")
         if apply:
+            # Keep our place behind active leases. Missing one refill leaves
+            # eligible student work waiting for the next five-minute visit.
+            c.execute("set local lock_timeout='10s'")
             c.execute(
                 "select pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0))"
             )
+        c.execute("set local lock_timeout='4s'")
         c.execute(
             """select epoch,target_limit_microusd-collection_epoch_liability_v1(epoch),validated_at>now()-interval '5 minutes',
             collection_pool_fundable_v1(),collection_worker_lanes_v1(),collection_pool_reward_rate_bps_v1(),

@@ -1,0 +1,192 @@
+"""Compare prespecified retry/correction slots from the immutable private trajectory export.
+
+Run with python -m scripts.paired_recovery_report PLAN.json EXPORT_ROOT SNAPSHOT_SHA256.
+The plan is a private, preregistered analysis manifest. No jobs are submitted.
+"""
+import argparse
+from collections import Counter
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+
+from lab_arena.collection_programs import source_case
+from scripts.collection_review import read_file
+from scripts.freeze_sales_sandbox import packs, validate_pair
+
+
+ARMS = ("retry", "correction")
+FAILURES = {"unsupported_claim", "wrong_decision", "identity", "duplicate", "suppression",
+            "early_stop", "tool_error", "other"}
+
+
+def report(plan, trajectories, specs):
+    design = plan["intervention"]
+    if design not in {"same_solver_hint", "expert_continuation", "repeat_control"}:
+        raise ValueError("unknown intervention")
+    sources = {}
+    assignments = {}
+    observations = {}
+    decisions = set()
+    for case in plan["cases"]:
+        record = case["source"]
+        source = record["source_sha256"]
+        native_case = source_case(record)
+        decision = native_case["decision_sha256"]
+        if decision in decisions:
+            raise ValueError("duplicate native failed decision")
+        decisions.add(decision)
+        hint = case.get("corrective_hint")
+        if design == "same_solver_hint" and (not isinstance(hint, str) or not hint.strip()):
+            raise ValueError("missing preregistered learner-visible correction hint")
+        if not re.fullmatch("[0-9a-f]{64}", source) or source in sources:
+            raise ValueError("expected one pair per distinct student source")
+        if case["failure_type"] not in FAILURES or not record["scenario_id"]:
+            raise ValueError("missing source failure classification")
+        sources[source] = case
+        for arm in ARMS:
+            slot = case[arm]
+            key = (slot["batch_id"], slot["slot"])
+            if type(key[1]) is not int or key[1] < 0 or not key[0] or key in assignments:
+                raise ValueError("expected unique native batch/slot assignments")
+            assignments[key] = source, arm
+    if not sources:
+        raise ValueError("no prespecified student failures")
+    for (batch, index), (source, arm) in assignments.items():
+        spec = specs[batch]
+        case = sources[source]
+        if index >= len(spec.slots):
+            raise ValueError("registered slot outside the native experiment")
+        native_case, native_arm, _ = spec.slots[index]
+        bound = source_case(case["source"])
+        if "decision_sha256" not in native_case:
+            # Earlier experiment manifests bind the full source file without a separate decision hash.
+            del bound["decision_sha256"]
+        if native_case != bound or native_arm["id"] != case[arm]["arm_id"]:
+            raise ValueError("assigned slot differs from the frozen native experiment")
+    for row, pair, _ in trajectories:
+        key = row["batch_id"], row["slot"]
+        if key not in assignments:
+            continue
+        source, arm = assignments[key]
+        case = sources[source]
+        expected = case[arm]
+        spec = specs[row["batch_id"]]
+        _, budget, _ = spec.slots[row["slot"]]
+        complete = row.get("verified_complete") is True
+        observed_source = row.get("student_source_sha256")
+        if ((complete or observed_source is not None) and observed_source != source
+                or row["scenario_id"] != case["source"]["scenario_id"]
+                or row["settings_sha256"] != spec.settings_hash
+                or row["experiment"]["arm"] != expected["arm_id"]):
+            raise ValueError("trajectory differs from its assigned source or arm")
+        if row.get("verified_complete") is True:
+            prefix = case["source"]["checkpoint"]["messages"]
+            wanted = prefix
+            if arm == "correction" and design == "same_solver_hint":
+                wanted = [*prefix, {"role": "user", "content": case["corrective_hint"]}]
+            messages = row["messages"]
+            if messages[:len(wanted)] != wanted or len(messages) <= len(wanted) or messages[len(wanted)].get("role") != "assistant":
+                raise ValueError("visible retry/correction context differs from preregistration")
+        if not budget or any(type(budget.get(k)) is not int or budget[k] <= 0
+                             for k in ("max_tokens", "max_steps", "budget_microusd")):
+            raise ValueError("missing original arm allowances")
+        signature = (row["model"], row.get("model_revision"), row.get("provider_route"),
+                     row["experiment"]["reasoning_effort"], row["builder_commit"],
+                     row["harness_commit"], row["split"]["manifest_sha256"],
+                     budget["max_steps"], budget["max_tokens"], budget.get("max_run_tokens", budget["max_tokens"]), budget["budget_microusd"])
+        if design == "expert_continuation" and arm == "retry" and complete:
+            student_rev = case["source"].get("student_model_revision")
+            if student_rev and row["model_revision"] != student_rev:
+                raise ValueError("retry revision differs from original student")
+        if row["model"] != budget["model"]:
+            raise ValueError("model differs from assigned arm")
+        if row.get("verified_complete") is True and not all(signature):
+            raise ValueError("missing paired execution identity")
+        if (source, arm) in observations:
+            raise ValueError("ambiguous multiple trajectories for a registered slot")
+        passed = row.get("verified_task_pass") if row.get("verified_complete") is True else None
+        if passed is not None and type(passed) is not bool:
+            raise ValueError("invalid native verdict")
+        cost = row.get("miner_cost_microusd")
+        if row.get("billing_status") == "pending":
+            cost = None
+        if cost is not None and (type(cost) is not int or cost < 0):
+            raise ValueError("invalid settled generator cost")
+        usable = False
+        if passed is True and arm == "correction" and pair is not None and not row.get("training_exclusion"):
+            usable = validate_pair(row, pair) == "student"
+        observations[source, arm] = signature, passed, cost, usable
+
+    by_failure = {}
+    net = 0
+    paired = 0
+    total_cost = dict.fromkeys(ARMS, 0)
+    outcomes = {arm: Counter() for arm in ARMS}
+    for source, case in sources.items():
+        counts = by_failure.setdefault(case["failure_type"], Counter())
+        counts["assigned_sources"] += 1
+        matched = []
+        signatures = []
+        for arm in ARMS:
+            sample = observations.get((source, arm))
+            if sample is None:
+                outcomes[arm]["missing"] += 1
+                total_cost[arm] = None
+                continue
+            signature, passed, cost, usable = sample
+            signatures.append(signature)
+            outcomes[arm][{True: "passed", False: "failed", None: "incomplete"}[passed]] += 1
+            if usable:
+                counts["verified_student_pairs"] += 1
+            if total_cost[arm] is not None:
+                total_cost[arm] = None if cost is None else total_cost[arm] + cost
+            if passed is not None:
+                matched.append(passed)
+        if len(matched) == 2:
+            left, right = signatures
+            if left[3:] != right[3:] or (design != "expert_continuation" and left[:3] != right[:3]):
+                raise ValueError("paired solver, environment or allowances differ")
+            if design == "expert_continuation" and (left[0] != case["source"]["student_model"] or left[0] == right[0]):
+                raise ValueError("expert comparison needs the original student on retry and a distinct expert")
+            delta = int(matched[1]) - int(matched[0])
+            counts[{1: "correction_only", -1: "retry_only", 0: "ties"}[delta]] += 1
+            paired += 1
+            net += delta
+    full = paired == len(sources)
+    spend = total_cost["correction"]
+    return {"intervention": design, "assigned_sources": len(sources), "verified_pairs_of_runs": paired,
+            "outcomes": outcomes, "by_failure_type": by_failure,
+            "settled_generator_microusd": total_cost, "net_rescues_on_verified_pairs": net,
+            "net_rescues_per_correction_generator_dollar":
+                net * 1_000_000 / spend if design != "repeat_control" and full and spend and total_cost["retry"] is not None else None}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("plan", type=Path)
+    parser.add_argument("export_root", type=Path)
+    parser.add_argument("snapshot_sha256")
+    args = parser.parse_args()
+    raw = read_file(args.plan)
+    from lab_arena.collection_experiment import load_experiment
+
+    plan = json.loads(raw)
+    specs = {}
+    for inputs in plan["experiments"]:
+        directory = args.plan.parent
+        manifest = json.loads(read_file(directory / inputs["manifest"]))
+        prompt = json.loads(read_file(directory / inputs["prompt"]))
+        spec = load_experiment(manifest, prompt, for_archive=True)
+        if spec.batch_id in specs:
+            raise ValueError("duplicate frozen experiment")
+        specs[spec.batch_id] = spec
+    for case in plan["cases"]:
+        case["source"] = json.loads(read_file(args.plan.parent / case["source_file"]))
+    result = report(plan, packs(args.export_root, args.snapshot_sha256), specs)
+    print(json.dumps(dict(result, plan_sha256=sha256(raw).hexdigest(),
+                          snapshot_sha256=args.snapshot_sha256), indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

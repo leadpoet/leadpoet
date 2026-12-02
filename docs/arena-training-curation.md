@@ -69,3 +69,42 @@ corpus. The existing exporters produce candidates, not legal clearance or an
 automatic training job. Earlier `unconfirmed` manifests and review decisions
 remain historical evidence. Regenerate a new dataset and curation from retained
 sources under the current policy; do not edit old manifests to claim approval.
+
+## Compare exact-state recoveries against unaided retries
+
+Freeze a private analysis plan **before** observing either outcome. Choose distinct
+native student failures, classify each by failure type, and register one specific
+batch/slot for each arm. Use the immutable native source record (student checkpoint,
+original rejected action, pre-action messages and tools) plus the original manifests
+and prompts. Split by source campaign before assigning cases. Reserve variants of a
+case for the same split. For each arm keep its model, version, route, tool/evaluator
+revision, actual visible inputs and settled charges in the private export.
+
+Example of the private plan shape (replace the batch IDs and file references with
+their actual values):
+
+    {"intervention":"expert_continuation","experiments":[{"manifest":"retry.json","prompt":"rubric.json"},{"manifest":"expert.json","prompt":"rubric.json"}],"cases":[{"source_file":"source.json","failure_type":"unsupported_claim","retry":{"batch_id":"RETRY_BATCH","slot":0,"arm_id":"retry"},"correction":{"batch_id":"EXPERT_BATCH","slot":0,"arm_id":"repair"}}]}
+
+In the normal private-export environment run:
+
+    python -m scripts.paired_recovery_report PLAN.json EXPORT_ROOT SNAPSHOT_SHA256
+
+The report joins the original native slot and source to hash-verified exported runs.
+It checks the visible prefix, environment and original arm allowances. For an
+`expert_continuation` contrast, retry must use the student and correction a different
+expert. The result includes the model switch. For `same_solver_hint`, freeze
+`corrective_hint` on each case; the verified correction trajectory must show exactly
+one extra user hint after the original checkpoint, with an identical solver and route.
+Use that design only when the approved runner actually records this intervention.
+Existing registered C4 packs provide two expert repeats per source and expert, not a
+student retry or visible-hint intervention. For those, register the two repeat slots in
+advance under `repeat_control` (first in the retry slot, second in the correction slot)
+to measure ordinary recovery variability; its incremental-repairs-per-dollar field is null.
+An ordinary whole-scenario retry cannot substitute for either exact-state branch.
+
+Report assigned states, completed paired outcomes, missing/incomplete work, verified
+correction examples and settled generator spend separately. The matched difference
+counts correction-only rescues minus retry-only rescues. Its rate divides by total
+correction-arm generator spend; both arms' totals are reported. Missing verdicts
+or unsettled costs suppress the rate. Use separate studies for different allowances.
+This retrospective reader does not dispatch jobs or change funding or training eligibility.

@@ -1,5 +1,6 @@
 """Exercise the collection commands miners use without submitting real keys."""
 
+import json
 import uuid
 from types import SimpleNamespace
 
@@ -261,3 +262,85 @@ def test_standing_vault_cli_never_posts_raw_keys(monkeypatch):
     raw,header=envelope.open_envelope(sent[0]["credentials"]["envelope"],ENCRYPTION)
     assert raw==OPENROUTER_KEY and header.miner_hotkey==key.ss58_address
     assert header.purpose==envelope.standing_purpose("paid",contracts.document_hash(sent[0]["authorization"]))
+
+
+def test_miner_reads_every_page_and_accepts_only_receipts_the_verified_vault_signed(monkeypatch, capsys):
+    from datetime import datetime, timezone
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from fastapi.testclient import TestClient
+
+    from lab_arena.api import create_app
+    from lab_arena.service import ArenaService
+    from lead_order_vault import trust
+    from lead_order_vault.envelope import RECEIPT_SCHEMA, canonical
+
+    miner = Keypair.create_from_uri('//VaultReceiptsReader')
+    vault_key, other_key = (ec.generate_private_key(ec.SECP256K1()) for _ in range(2))
+    identity = {'receipts': {'public_key': vault_key.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint).hex()}}
+
+    def call(request, signer=vault_key, method='POST'):
+        job = str(uuid.uuid4())
+        document = {
+            'schema': RECEIPT_SCHEMA, 'miner_hotkey': miner.ss58_address, 'standing_job': job,
+            'standing_request': request, 'method': method, 'at': 1, 'provider': 'openrouter', 'key_fingerprint': 'f' * 64,
+            'generation_id': 'gen-' + request, 'outcome': 'response', 'response_status': 200,
+            'request_sha256': 'a' * 64,
+        }
+        receipt = {'document': document, 'signature': signer.sign(canonical(document), ec.ECDSA(hashes.SHA256())).hex()}
+        return {'job_id': job, 'request_id': request, 'scenario_id': 'C01-s1', 'model': intake.MODELS[0],
+                'provider': 'openrouter', 'reserved_at': '2026-12-01T00:00:00+00:00', 'receipt': receipt}
+
+    stored, reads, stuck = [call('turn-1'), call('turn-2')], [], []
+
+    def rpc(name, args):
+        reads.append((name, args))
+        start = next((i + 1 for i, row in enumerate(stored) if row['job_id'] == args['p_job'] and not stuck), 0)
+        return stored[start:start + args['p_limit']]
+
+    service = object.__new__(ArenaService)
+    service._config = SimpleNamespace(verify_signature=wallet_signature_verifier, credential_manager=None)
+    service._clock = lambda: datetime.now(timezone.utc)
+    service.collection_mode = lambda: 'live'
+    service._store = SimpleNamespace(_transport=SimpleNamespace(rpc=rpc))
+    gateway = TestClient(create_app(service))
+    session = SimpleNamespace(post=lambda url, json, **_: gateway.post(url.removeprefix('https://arena.test'), json=json))
+    monkeypatch.setattr(intake, 'RECEIPT_PAGE_SIZE', 1)
+    monkeypatch.setattr(trust, 'load_deployment', lambda: {})
+    monkeypatch.setattr(trust, 'connect', lambda deployment: (identity, ''))
+    monkeypatch.setattr(trust, 'on_chain', lambda *a: '')
+    args = miner_cli.build_parser().parse_args([
+        'collection-receipts', '--mode', 'live', '--wallet-name', 'miner', '--api-base-url', 'https://arena.test'])
+
+    assert collection_cli.run(args, lambda _: miner, session=session) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown['ok'] and shown['vault_verified'] and not shown['bad_receipts']
+    assert [c['provider_request_id'] for c in shown['calls']] == ['gen-turn-1', 'gen-turn-2']
+    assert all(name == 'collection_vault_receipts_v1' and a['p_hotkey'] == miner.ss58_address and a['p_mode'] == 'live'
+               for name, a in reads)
+    assert [(a['p_job'], a['p_request']) for _, a in reads] == [
+        (None, None), (stored[0]['job_id'], 'turn-1'), (stored[1]['job_id'], 'turn-2')]
+
+    # Another key's signature, or the vault's own receipt for a free cost look-up, is not the call's receipt.
+    for wrong in (call('turn-2', other_key), call('turn-2', method='GET')):
+        stored[1] = wrong
+        assert collection_cli.run(args, lambda _: miner, session=session) == 2
+        assert json.loads(capsys.readouterr().out)['bad_receipts'] == [{'job_id': wrong['job_id'], 'request_id': 'turn-2'}]
+    stored[1] = dict(call('turn-2'), provider='deepline')
+    assert collection_cli.run(args, lambda _: miner, session=session) == 2
+    assert json.loads(capsys.readouterr().out)['bad_receipts'] == [
+        {'job_id': stored[1]['job_id'], 'request_id': 'turn-2'}
+    ]
+    # A read that cannot reach its last page reports nothing as checked.
+    stored[1] = call('turn-2')
+    stuck.append(True)
+    assert collection_cli.run(args, lambda _: miner, session=session) == 2
+    assert capsys.readouterr().out == ''
+    stuck.clear()
+    # Without a verified vault nothing is reported as checked.
+    monkeypatch.setattr(trust, 'connect', lambda deployment: (_ for _ in ()).throw(trust.TrustError('unverified')))
+    assert collection_cli.run(args, lambda _: miner, session=session) == 2
+    printed = capsys.readouterr()
+    assert printed.out == '' and 'no receipt was checked' in printed.err

@@ -417,7 +417,7 @@ def create_app(service: ArenaService) -> FastAPI:
 
     @app.post("/arena/v1/collection/{operation}")
     async def collection_request(operation: str, request: Request) -> Any:
-        if operation not in ("register", "statement", "revoke"):
+        if operation not in ("register", "statement", "revoke", "receipts"):
             raise HTTPException(status_code=404, detail="Not Found")
         document = await _read_json(request, limits=contracts.StrictLimits(
             max_depth=5, max_list_items=0, max_object_keys=12, max_string_bytes=4096, max_total_bytes=22528))

@@ -394,20 +394,28 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             if not experiment:
                 verify_live_panel(raw, load_batch(raw, prompt), data.approval["pilot_evidence"])
             inputs[batch] = (raw, data)
+
+        # Interrupted jobs are spread across many sparse batches. Feed all of
+        # their mutable pointers through the same ten readers once per tick.
+        def failed_pointer(item):
+            batch, rid, name, path = item
+            return batch, rid, name, _partial_pointer(objects, f"collection/{batch}/{rid}/{path}")
+
+        paths = (
+            (batch, row["job_id"], name, path)
+            for batch, (_, data) in inputs.items() if data.experiment
+            for row in data.rows if row["status"] == "failed"
+            for name, path in (("interruption", "interruption.json"), ("quarantine", "saved/quarantine.json"))
+        )
+        pointers = defaultdict(dict)
+        for batch, rid, name, digest in ordered_reads(objects, failed_pointer, paths):
+            pointers[batch, rid][name] = digest
+
+        for batch, (raw, data) in inputs.items():
+            experiment = data.experiment
             grants = {r["job_id"]: r for r in data.funding}
             if len(grants) != len(data.funding):
                 raise ValueError("duplicate original funding grant")
-
-            def failed_pointer(item):
-                rid, name, path = item
-                return rid, name, _partial_pointer(objects, f"collection/{batch}/{rid}/{path}")
-
-            # Both small mutable pointers must be read afresh, even for a single failed job.
-            paths = ((row["job_id"], name, path) for row in data.rows if experiment and row["status"] == "failed"
-                     for name, path in (("interruption", "interruption.json"), ("quarantine", "saved/quarantine.json")))
-            pointers = {}
-            for rid, name, digest in ordered_reads(objects, failed_pointer, paths):
-                pointers.setdefault(rid, {})[name] = digest
             by_case = defaultdict(dict)
             for j in data.rows:
                 rid = j["job_id"]
@@ -426,8 +434,8 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     "job_status": j["status"],
                     "evidence_sha256": judge.digest([j, auth]),
                 }
-                if rid in pointers:
-                    member.update(pointers[rid])
+                if (batch, rid) in pointers:
+                    member.update(pointers[batch, rid])
                 by_case[j["scenario_id"]][rid] = member
             groups = offers[batch] = {}
             prior = old.get(batch, {})

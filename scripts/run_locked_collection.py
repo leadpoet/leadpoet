@@ -1355,6 +1355,7 @@ def run_governed_lanes(
     first_poll=None,
     refill_poll=None,
     clock=time.monotonic,
+    sleep=time.sleep,
     timer_active=_worker_timer_active,
 ):
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
@@ -1384,9 +1385,20 @@ def run_governed_lanes(
         running = {
             workers.submit(opening_tick, args, lane, deadline): lane for lane in lane_ids
         }
-        while running:
-            done, _ = wait(running, return_when=FIRST_COMPLETED)
-            progress = False
+        watch_for_work = getattr(args, "worker_shard", None) is not None and refill_poll is not None
+        while running or watch_for_work:
+            if running:
+                done, _ = wait(running, return_when=FIRST_COMPLETED)
+                progress = False
+            else:
+                # The parent timer waits for *all* shards. An early-finishing
+                # shard must be able to pick up new work during its sibling's burst.
+                remaining = deadline - clock()
+                if stopped or remaining <= 0 or not timer_active() or all(n >= limit for n in counts.values()):
+                    break
+                sleep(min(30, remaining))
+                done = ()
+                progress = True
             for future in done:
                 lane = running.pop(future)
                 try:
@@ -1421,6 +1433,9 @@ def run_governed_lanes(
                         if not hint[0] or not hint[1]:
                             continue
                         refill_tick = partial(tick, first_poll=hint)
+                    if not done:
+                        print(json.dumps({"status": "idle_shard_refill", "shard": args.worker_shard,
+                                          "lanes": len(ready)}), flush=True)
                     for lane in ready:
                         running[workers.submit(refill_tick, args, lane, deadline)] = lane
     if stopped:

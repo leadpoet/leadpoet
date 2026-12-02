@@ -742,3 +742,45 @@ def test_even_sized_finite_selection_spreads_the_first_preview_across_lanes(tmp_
             run, lane=lane, selected=batches,
         ) == 1
     assert set(first) == batches
+
+
+def test_assigned_shard_rechecks_funding_after_its_own_lanes_go_idle(capsys):
+    now = [0]
+    waits = []
+    queued = iter([(0, set()), (20, {"approved"})])
+    spent = []
+
+    def wait_for_next_poll(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    def tick(args, lane, deadline, *, first_poll):
+        if first_poll[1] == {"approved"}:
+            spent.append(lane)
+            return 1
+        return 0
+
+    with ThreadPoolExecutor(8) as executor:
+        result = worker.run_governed_lanes(
+            argparse.Namespace(max_jobs=1, worker_shard=1), 40, executor=executor, tick=tick,
+            first_poll=(20, {"stale"}), refill_poll=lambda: next(queued),
+            clock=lambda: now[0], timer_active=lambda: True, sleep=wait_for_next_poll,
+        )
+    assert result == 8 and sorted(spent) == list(range(32, 40))
+    assert waits == [30, 30]
+    assert json.loads(capsys.readouterr().out) == {"status": "idle_shard_refill", "shard": 1, "lanes": 8}
+
+
+def test_idle_shard_obeys_timer_drain_without_resubmitting_work():
+    import threading
+
+    active = threading.Event()
+    active.set()
+    with ThreadPoolExecutor(4) as executor:
+        result = worker.run_governed_lanes(
+            argparse.Namespace(max_jobs=1, worker_shard=0), 4, executor=executor,
+            tick=lambda *args, **kwargs: 0, first_poll=(20, {"stale"}),
+            refill_poll=lambda: pytest.fail("polled after drain"),
+            timer_active=active.is_set, sleep=lambda _: active.clear(),
+        )
+    assert result == 0

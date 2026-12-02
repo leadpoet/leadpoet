@@ -752,7 +752,7 @@ def run_experiment(
     on_pool_settled=None,
 ):
     from lab_arena.collection_prices import claim_at_current_price
-    from lab_arena.collection_broker import CollectionBroker
+    from lab_arena.collection_broker import CollectionBroker, OpenRouterBudgetRefusal
     from lab_arena.collection_workflow import (
         play_workflow,
     )
@@ -1030,7 +1030,8 @@ def run_experiment(
             )
             failure_ref = interruption["sha256"] if generator_finished else None
             if pool:
-                saved_failure = finish_pool_job(intake, database, job, "failed", {}, failure_ref, epoch)
+                quality = {"funding_refusal": exc.funding_refusal} if isinstance(exc, OpenRouterBudgetRefusal) else {}
+                saved_failure = finish_pool_job(intake, database, job, "failed", quality, failure_ref, epoch)
             else:
                 saved_failure = intake.complete(run_id, job["lease_token"], "failed", {}, failure_ref, epoch())
             if pool and on_pool_settled and saved_failure == {"status": "failed", "job_id": run_id}:

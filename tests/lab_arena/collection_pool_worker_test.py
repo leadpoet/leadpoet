@@ -1084,3 +1084,19 @@ def test_c4_admission_reads_original_objects_in_bounded_parallel_before_leasing(
     with pytest.raises(ValueError, match="stored evidence did not match"):
         admit()
     assert [job["job_id"] for job in env.jobs] == original_jobs
+
+
+def test_standing_worker_persists_only_the_original_budget_receipt_reference(pool_fixture, monkeypatch):
+    from lab_arena import collection_workflow
+    from lab_arena.collection_broker import OpenRouterBudgetRefusal
+
+    env = pool_fixture
+    refusal = OpenRouterBudgetRefusal("generate-1", "b" * 64, "openrouter_workspace_budget")
+    def interrupt(*args, **kwargs):
+        raise refusal
+
+    monkeypatch.setattr(collection_workflow, "play_workflow", interrupt)
+    with pytest.raises(RuntimeError, match="experiment interrupted: OpenRouterBudgetRefusal"):
+        simulation(env, pool_raw(), [[]])
+    assert env.jobs[0]["status"] == "failed" and env.jobs[0]["price_microusd"] == 0
+    assert env.jobs[0]["quality"] == {"funding_refusal": refusal.funding_refusal}

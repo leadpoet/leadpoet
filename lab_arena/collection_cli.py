@@ -343,6 +343,8 @@ def run(args, wallet, *, session=requests):
         offer_id = None
         if action in ("terms", "register"):
             url = base + "terms" + ("?task_scope=" + task_scope if task_scope in (CORRECTION_SCOPE, *STANDING_POOL_SCOPES) else "")
+            if funded:
+                url += "&funded_provider=" + funded
             selected = getattr(args, "offer", None) if action == "terms" else getattr(args, "accept_offer", None)
             if selected:
                 if task_scope != TASK_SCOPE or not PAID_OFFER_ID.fullmatch(selected):
@@ -369,11 +371,9 @@ def run(args, wallet, *, session=requests):
                     else:
                         raise MinerSubmissionError("collection_terms_changed")
                     if funded:
-                        specific = published.get("single_provider_terms") or {}
                         text, expected = LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH
-                        if (specific.get("terms"), specific.get("terms_sha256")) != (text, expected):
+                        if published.get("funded_provider") != funded or published.get("providers") != [funded]:
                             raise MinerSubmissionError("collection_terms_changed")
-                        published = {**published, **specific}
                 elif published.get("task_scope") in STANDING_POOL_SCOPES:
                     raise MinerSubmissionError("collection_standing_consent_required")
                 elif args.mode == "live" and task_scope == TASK_SCOPE and "offer_id" in published:
@@ -565,13 +565,9 @@ def run(args, wallet, *, session=requests):
         if not 200 <= response.status_code < 300:
             return _report_http_failure(response)
         result = response.json()
-        if action == "terms" and funded:
-            specific = result.get("single_provider_terms") or {}
-            if (specific.get("terms"), specific.get("terms_sha256")) != (LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH):
-                raise MinerSubmissionError("collection_terms_changed")
-            result = {**result, **specific, "providers": [funded], "funded_provider": funded}
-            result.pop("single_provider_terms", None)
-        # Never log an arbitrary response from a remote credential intake endpoint.
+        if action == "terms" and funded and (result.get("terms_sha256") != LIVE_RESEARCH_PROVIDER_TERMS_HASH
+                or result.get("terms") != LIVE_RESEARCH_PROVIDER_TERMS or result.get("funded_provider") != funded):
+            raise MinerSubmissionError("collection_terms_changed")
         if action == "register" or action == "revoke":
             import uuid
 

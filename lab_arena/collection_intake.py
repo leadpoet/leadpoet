@@ -273,7 +273,9 @@ def logging_policy_notice():
     }
 
 
-def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None):
+def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None, funded_provider=None):
+    if funded_provider is not None and (mode != "live" or task_scope != LIVE_RESEARCH_POOL_SCOPE or funded_provider not in RESEARCH_PROVIDERS):
+        raise IntakeError("collection_scope_unavailable", 422)
     if mode == "live" and task_scope in STANDING_POOL_SCOPES:
         default_rate = 12500 if task_scope == POOL_SCOPE else 15000
         rate = default_rate if reward_rate_bps is None else reward_rate_bps
@@ -296,8 +298,9 @@ def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None):
         }
         if task_scope == LIVE_RESEARCH_POOL_SCOPE:
             doc["providers"] = list(RESEARCH_PROVIDERS)
-            doc["single_provider_terms"] = {"terms": LIVE_RESEARCH_PROVIDER_TERMS,
-                                            "terms_sha256": LIVE_RESEARCH_PROVIDER_TERMS_HASH}
+            if funded_provider is not None:
+                doc.update(funded_provider=funded_provider, providers=[funded_provider], terms=LIVE_RESEARCH_PROVIDER_TERMS,
+                           terms_sha256=LIVE_RESEARCH_PROVIDER_TERMS_HASH)
         return doc
     if task_scope not in (TASK_SCOPE, CORRECTION_SCOPE) or mode not in ("pilot", "live"):
         raise IntakeError("collection_scope_unavailable", 422)
@@ -515,7 +518,7 @@ class CollectionIntake:
             if body["task_scope"] == POOL_SCOPE:
                 published = terms(self.mode, POOL_SCOPE, reward_rate_bps=active_pool_reward_rate(self.transport))
             elif body["task_scope"] == LIVE_RESEARCH_POOL_SCOPE:
-                published = terms(self.mode, LIVE_RESEARCH_POOL_SCOPE, reward_rate_bps=15000)
+                published = terms(self.mode, LIVE_RESEARCH_POOL_SCOPE, reward_rate_bps=15000, funded_provider=body.get("funded_provider"))
             else:
                 published = terms(self.mode, body["task_scope"])
             if self.mode == "live" and body["task_scope"] == TASK_SCOPE and "offer_id" in body:
@@ -531,10 +534,9 @@ class CollectionIntake:
         research = task_scope == LIVE_RESEARCH_POOL_SCOPE
         funded = body.get("funded_provider") if research else None
         if funded:
-            provider_terms = published.get("single_provider_terms") or {}
-            if provider_terms.get("terms_sha256") != LIVE_RESEARCH_PROVIDER_TERMS_HASH:
+            if (published.get("terms_sha256") != LIVE_RESEARCH_PROVIDER_TERMS_HASH
+                    or published.get("funded_provider") != funded or published.get("providers") != [funded]):
                 raise IntakeError("collection_consent_invalid")
-            published = {**published, **provider_terms}
         sealed_fields = {"provider", "envelope", "management_envelope"}
         if research and not funded:
             sealed_fields.add("deepline_envelope")

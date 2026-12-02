@@ -174,10 +174,17 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         795,
         797,
         798,
-        799, 800, *range(803, 819),
-        820, 822,
+        799, 800, *range(803, 823),
     ):
-        apply(p, next(SCRIPTS.glob(f"{n}-*.sql")))
+        migration = next(SCRIPTS.glob(f"{n}-*.sql"))
+        if n == 821:  # The online index uses PostgreSQL autocommit in production.
+            from contextlib import closing
+            with closing(p.driver.connect(**p.dsn)) as connection, connection.cursor() as cursor:
+                connection.autocommit = True
+                cursor.execute("SET ROLE rate_test_migrator")
+                cursor.execute(migration.read_text())
+        else:
+            apply(p, migration)
     apply(p, next(SCRIPTS.glob("822-*.sql")))  # An idempotent release may be retried.
     p.activate()
     assert capacity(p)

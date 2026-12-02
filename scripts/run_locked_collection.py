@@ -1332,8 +1332,8 @@ def _fundable_program(directory, database, funds):
     return False
 
 
-def governed_lane_ids(tier, shard):
-    """Partition the database's global limit; unsharded workers retain the original bounds."""
+def governed_lane_ids(tier, shard, *, preparing=False):
+    """Partition local callers. PostgreSQL owns the limit on funded leases."""
     if type(tier) is not int or tier not in (4, 16, 40, 66, 128, 256, 512):
         raise ValueError("unapproved worker tier")
     if shard is None:
@@ -1343,7 +1343,12 @@ def governed_lane_ids(tier, shard):
     if type(shard) is not int or not 0 <= shard < 16:
         raise ValueError("invalid worker shard")
     first = 32 * shard
-    return range(first, min(tier, first + 32))
+    stop = min(tier, first + 32)
+    if preparing and tier >= 66 and first < stop:
+        # The tail of a 66-wide tier has only two funded places. Leave room for
+        # chain checks and completed-job capture while the allocator fills them.
+        stop = max(stop, first + 8)
+    return range(first, stop)
 
 
 def run_governed_lanes(
@@ -1362,7 +1367,7 @@ def run_governed_lanes(
     from multiprocessing import get_context
     from lab_arena.collection_intake import register_signatures
 
-    lane_ids = governed_lane_ids(lanes, getattr(args, "worker_shard", None))
+    lane_ids = governed_lane_ids(lanes, getattr(args, "worker_shard", None), preparing=refill_poll is not None)
     if not lane_ids:
         return 0
     limit = args.max_jobs

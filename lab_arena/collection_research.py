@@ -21,6 +21,7 @@ from lab_arena import (
     output,
     store,
 )
+from lab_arena.collection_generation import visible_reply
 from lab_arena.collection_workflow import CHAMPION_REV
 
 MAX_FRAME = 20 * 1024 * 1024
@@ -316,11 +317,10 @@ def decision_row(entry):
             raise ValueError("research model turn incomplete")
         messages = list(req["messages"])
         tools = req.get("tools", [])
-        target = {
-            k: v
-            for k, v in choice["message"].items()
-            if k in {"content", "role", "tool_calls", "reasoning_content", "reasoning"}
-        }
+        target = visible_reply(choice["message"])
+        alias = target.pop("reasoning", None)
+        if alias and not target.get("reasoning_content"):
+            target["reasoning_content"] = alias
     if target.get("role") != "assistant" or not (
         target.get("content") or target.get("tool_calls")
     ):

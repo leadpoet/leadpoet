@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import argparse
-from hashlib import sha256
 import json
 from pathlib import Path
 import time
 from uuid import UUID
 
 from lab_arena import contracts
-from lab_arena.collection_intake import GENERATOR_ROUTES, STANDING_ROUTES
+from lab_arena.collection_intake import GENERATOR_ROUTES
+from lab_arena.collection_judge import digest
+from lab_arena.collection_research import FrozenResearchCases
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
     LIVE_RESEARCH_POOL_TERMS_HASH,
@@ -18,7 +19,6 @@ from lab_arena.collection_pool import (
 )
 from lab_arena.collection_research_capture import REQUIRED_APPROVALS, ResearchGrant
 from lab_arena.collection_research_pool import SCHEMA, load_research_pack
-from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
 from scripts.collection_relay import validate_command
 from scripts.collection_review import read_file
 from scripts.prepare_collection_experiment import store_private_json
@@ -40,36 +40,6 @@ DEFAULT_RESEARCH_BUDGET_MICROUSD = {
 }
 
 
-def _parse_base_lab_arena_env(path: Path | None) -> dict[str, str]:
-    if path is None:
-        return {}
-    raw = read_file(path, maximum=128 * 1024).decode("utf-8")
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        parsed = None
-    if parsed is not None:
-        if not isinstance(parsed, dict):
-            raise ValueError("base gateway environment JSON must be an object")
-        return {
-            str(k): str(v)
-            for k, v in parsed.items()
-            if str(k).startswith("LAB_ARENA_")
-        }
-    out: dict[str, str] = {}
-    for raw_line in raw.replace("\x00", "\n").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        name, sep, val = line.partition("=")
-        name = name.strip()
-        if sep and name.startswith("LAB_ARENA_"):
-            out[name] = val.strip().strip("'\"")
-    return out
-
-
 def compile_live_research_packs(
     *,
     research_index: dict,
@@ -86,7 +56,7 @@ def compile_live_research_packs(
     cap_overrides: dict[str, int] | None = None,
     seed_prefix: str = "live-gtm-pilot",
     max_cases: int | None = None,
-    base_gateway_env: dict[str, str] | None = None,
+    gateway_base_env_file: Path | None = None,
     gateway_python: str = "python3",
     gateway_remote_dir: Path | None = None,
     gateway_index_path: Path | None = None,
@@ -100,8 +70,8 @@ def compile_live_research_packs(
     validator_work_dir: Path | None = None,
 ) -> list[dict]:
     """Compile verified `collection.licensed-research-pool.v1` packs + `ResearchGrant`s + private relay commands."""
-    if not isinstance(research_index, dict) or not research_index:
-        raise ValueError("non-empty frozen research index required")
+    # The worker validates the entire frozen index, including unselected cases.
+    FrozenResearchCases(None, None, research_index)
     if str(UUID(registration_id)) != registration_id:
         raise ValueError("invalid registration_id UUID")
     contracts.require_hotkey(miner_hotkey, "miner_hotkey")
@@ -111,17 +81,25 @@ def compile_live_research_packs(
     if not models or len(set(models)) != len(models):
         raise ValueError("supply at least one distinct approved generator model")
     for m in models:
-        if m not in GENERATOR_ROUTES or m not in STANDING_ROUTES:
+        if m not in GENERATOR_ROUTES:
             raise ValueError(f"unsupported standing research model: {m}")
     if not isinstance(approvals, dict) or set(approvals) != REQUIRED_APPROVALS:
         raise ValueError("approvals must supply all four required deployment receipt hashes")
 
-    index_sha256 = sha256(contracts.canonical_json(research_index).encode("utf-8")).hexdigest()
+    index_sha256 = digest(research_index)
     selected_ids = sorted(research_index)
     if max_cases is not None:
         if type(max_cases) is not int or max_cases < 1:
             raise ValueError("max_cases must be >= 1")
         selected_ids = selected_ids[:max_cases]
+
+    relay_paths = (gateway_index_path, gateway_prompt_path, gateway_champion_repo,
+                   gateway_poet_repo, validator_champion_checkout, validator_rootfs,
+                   validator_dependencies, validator_work_dir)
+    if any(relay_paths) and not all(relay_paths):
+        raise ValueError("all gateway and validator relay paths are required")
+    if all(relay_paths) and len({research_index[s]["scorer_image_digest"] for s in selected_ids}) > 1:
+        raise ValueError("one relay rootfs cannot serve multiple frozen scorer images")
 
     packs_dir = output_dir / "packs"
     grants_dir = output_dir / "grants"
@@ -130,27 +108,23 @@ def compile_live_research_packs(
     remote_root = gateway_remote_dir or output_dir
 
     overrides = dict(cap_overrides or {})
+    if overrides.keys() - set(models):
+        raise ValueError("cap override refers to an unselected model")
     compiled: list[dict] = []
 
     for scenario_id in selected_ids:
         idx_entry = research_index[scenario_id]
-        if idx_entry.get("split") != "train":
-            raise ValueError(f"research index entry {scenario_id} is outside train split")
         lic = license_specs.get(scenario_id) if isinstance(license_specs, dict) else None
         if not isinstance(lic, dict):
             raise ValueError(f"missing licensed host/ICP spec for {scenario_id}")
-        scorer_digest = idx_entry.get("scorer_image_digest")
-        if not isinstance(scorer_digest, str) or not scorer_digest.startswith("sha256:"):
-            raise ValueError(f"missing scorer_image_digest on {scenario_id}")
+        scorer_digest = idx_entry["scorer_image_digest"]
 
         for model in models:
             model_cap = overrides.get(
                 model,
                 budget_microusd
                 if budget_microusd is not None
-                else DEFAULT_RESEARCH_BUDGET_MICROUSD.get(
-                    model, RECOMMENDED_CAPS_MICROUSD.get(model, 250_000)
-                ),
+                else DEFAULT_RESEARCH_BUDGET_MICROUSD[model],
             )
             raw_pack = {
                 "schema": SCHEMA,
@@ -192,7 +166,6 @@ def compile_live_research_packs(
 
             remote_grant_path = (remote_root / "grants" / f"{spec.batch_id}.grant.json")
             scoped_env = {
-                **(base_gateway_env or {}),
                 "LAB_ARENA_COLLECTION_MODE": "live",
                 "LAB_ARENA_COLLECTION_RESEARCH_GRANT_FILE": str(remote_grant_path),
                 "LAB_ARENA_COLLECTION_RESEARCH_GRANT_SHA256": grant.sha256,
@@ -203,19 +176,12 @@ def compile_live_research_packs(
             store_private_json(env_path, scoped_env)
 
             relay_file = None
-            if (
-                gateway_index_path
-                and gateway_prompt_path
-                and gateway_champion_repo
-                and gateway_poet_repo
-                and validator_champion_checkout
-                and validator_rootfs
-                and validator_dependencies
-                and validator_work_dir
-            ):
+            if all(relay_paths):
                 remote_pack = remote_root / "packs" / f"{spec.batch_id}.json"
-                remote_env = remote_root / "env" / f"{spec.batch_id}.env.json"
+                # Pin the grant for this process. Load any protected gateway settings
+                # in place on the gateway, never into the generated pack artifacts.
                 gw_cmd = [
+                    "env", *(f"{key}={value}" for key, value in scoped_env.items()),
                     gateway_python,
                     "-m",
                     "scripts.run_locked_collection",
@@ -229,8 +195,7 @@ def compile_live_research_packs(
                     str(gateway_champion_repo),
                     "--poet-repo",
                     str(gateway_poet_repo),
-                    "--environment-file",
-                    str(remote_env),
+                    *(["--environment-file", str(gateway_base_env_file)] if gateway_base_env_file else []),
                     "--research-stdio",
                     "--max-jobs",
                     "1",
@@ -286,7 +251,7 @@ def cli(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--model",
         action="append",
-        choices=tuple(STANDING_ROUTES),
+        choices=tuple(GENERATOR_ROUTES),
         default=[],
         help="Approved standing generator model (repeatable; defaults to fast 3-teacher research trio)",
     )
@@ -294,7 +259,8 @@ def cli(argv: list[str] | None = None) -> int:
     p.add_argument("--cap-for", action="append", default=[], metavar="MODEL=MICROUSD")
     p.add_argument("--seed-prefix", default="live-gtm-pilot")
     p.add_argument("--max-cases", type=int, default=None)
-    p.add_argument("--gateway-base-env-file", type=Path, default=None)
+    p.add_argument("--gateway-base-env-file", type=Path, default=None,
+                   help="Protected existing environment file on the gateway host")
     p.add_argument("--gateway-remote-dir", type=Path, default=None)
     p.add_argument("--gateway-index-path", type=Path, default=None)
     p.add_argument("--gateway-prompt-path", type=Path, default=None)
@@ -310,7 +276,7 @@ def cli(argv: list[str] | None = None) -> int:
     overrides: dict[str, int] = {}
     for entry in args.cap_for:
         model, sep, val = entry.partition("=")
-        if model not in STANDING_ROUTES or not sep or not val.isdecimal() or model in overrides:
+        if model not in GENERATOR_ROUTES or not sep or not val.isdecimal() or model in overrides:
             raise ValueError("invalid or duplicate --cap-for override")
         overrides[model] = int(val)
 
@@ -329,7 +295,7 @@ def cli(argv: list[str] | None = None) -> int:
         cap_overrides=overrides,
         seed_prefix=args.seed_prefix,
         max_cases=args.max_cases,
-        base_gateway_env=_parse_base_lab_arena_env(args.gateway_base_env_file),
+        gateway_base_env_file=args.gateway_base_env_file,
         gateway_remote_dir=args.gateway_remote_dir,
         gateway_index_path=args.gateway_index_path,
         gateway_prompt_path=args.gateway_prompt_path,

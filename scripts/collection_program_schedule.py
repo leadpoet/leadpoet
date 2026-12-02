@@ -396,8 +396,9 @@ def compile_program(args):
     if getattr(args, "student_model", None) is not None and args.collection not in (
         "C3",
         "scale-overnight",
+        "pilot-wedge",
     ):
-        raise ValueError("student model selection applies only to C3 or scale-overnight")
+        raise ValueError("student model selection requires a hosted C3 program")
     teacher_cohort = getattr(args, "teacher_cohort", "default") or "default"
     if teacher_cohort != "default" and args.collection != "C2":
         raise ValueError("teacher cohort selection applies only to C2")
@@ -407,7 +408,7 @@ def compile_program(args):
     custom_repeats = getattr(args, "repeats", None)
     if custom_repeats is not None and (
         args.collection
-        not in ("C1", "C2", "expand-c2", "expand-overnight", "scale-overnight")
+        not in ("C1", "C2", "expand-c2", "expand-overnight", "scale-overnight", "pilot-wedge")
         or custom_repeats not in (4, 8)
     ):
         raise ValueError("custom repeat count must be 4 or 8 on C1 or C2 programs")
@@ -602,7 +603,7 @@ def compile_program(args):
                     repeats=8 if custom_repeats is None else custom_repeats,
                 )
                 continue
-            if args.collection == "scale-overnight":
+            if args.collection in ("scale-overnight", "pilot-wedge"):
                 if args.student_bundle or args.exports:
                     raise ValueError("fresh programs do not take source evidence")
                 if ordinal_start == 0:
@@ -611,7 +612,7 @@ def compile_program(args):
                     wave2_start = ordinal_start
                 else:
                     raise ValueError(
-                        "scale-overnight wave-2 ordinal start must be >= 400"
+                        f"{args.collection} wave-2 ordinal start must be >= 400"
                     )
                 student_model = (
                     getattr(args, "student_model", None) or programs.INKLING_STUDENT
@@ -631,10 +632,13 @@ def compile_program(args):
                 wave2_ordinals = calibration_ordinals(
                     family, start=wave2_start, count=ordinal_count
                 )
+                pilot = args.collection == "pilot-wedge"
+                chain_pilot = pilot and entry["grader"] == "chain"
+                student_bands = (2, 3) if pilot and not chain_pilot else (1, 2, 3)
                 for c3_ordinals in (wave1_ordinals, wave2_ordinals):
                     if not c3_ordinals:
                         continue
-                    for band in (1, 2, 3):
+                    for band in student_bands:
                         _append_chunked_packs(
                             packs,
                             make_pack,
@@ -646,140 +650,31 @@ def compile_program(args):
                             cap,
                             size=size,
                         )
-                for band in (2, 3):
-                    _append_chunked_packs(
-                        packs,
-                        make_pack,
-                        programs.program("C2", family, programs.VARIANTS[band]),
-                        family,
-                        band,
-                        wave2_ordinals,
-                        programs.TEACHERS,
-                        cap,
-                        size=size,
-                        repeats=8 if custom_repeats is None else custom_repeats,
-                    )
-                continue
-            if args.collection == "pilot-wedge":
-                # Concentrates emission strictly on non-saturated pilot-wedge failure surfaces:
-                # skips saturated band-1 (`base`) on V3 (`P7..P10`) while including band-1 on V4 `"chain"` (`P12..P15`).
-                if args.student_bundle or args.exports:
-                    raise ValueError("fresh programs do not take source evidence")
-                if ordinal_start == 0:
-                    wave2_start = 400
-                elif type(ordinal_start) is int and ordinal_start >= 400:
-                    wave2_start = ordinal_start
-                else:
-                    raise ValueError(
-                        "pilot-wedge wave-2 ordinal start must be >= 400"
-                    )
-                is_chain = entry.get("grader") == "chain"
-                student_model = (
-                    getattr(args, "student_model", None) or programs.INKLING_STUDENT
-                ).lower()
-                programs.hosted_student_route(student_model)
-                cap.setdefault(
-                    student_model,
-                    RECOMMENDED_CAPS_MICROUSD.get(student_model, 15_000)
-                    if use_recommended
-                    else cap_microusd,
-                )
-                wave1_ordinals = (
-                    calibration_ordinals(family, start=0, count=200)
-                    if ordinal_start == 0
-                    else []
-                )
-                wave2_ordinals = calibration_ordinals(
-                    family, start=wave2_start, count=ordinal_count
-                )
-                c3_bands = (1, 2, 3) if is_chain else (2, 3)
-                for c3_ordinals in (wave1_ordinals, wave2_ordinals):
-                    if not c3_ordinals:
-                        continue
-                    for band in c3_bands:
+                if pilot and not chain_pilot and wave1_ordinals:
+                    # Earlier C2 purchases can own the pair or its complement.
+                    # Keep those cohorts separate so each missing cohort can still run.
+                    for band in (2, 3):
+                        doc = programs.program("C2", family, programs.VARIANTS[band])
+                        for parity, models in (
+                            ("even", (programs.CLOSE, programs.FAR)),
+                            ("even", programs.REMAINING_TEACHERS),
+                            ("odd", programs.TEACHERS),
+                        ):
+                            _append_chunked_packs(
+                                packs, make_pack, doc, family, band,
+                                _select_ordinals(wave1_ordinals, band=band, parity=parity),
+                                models, cap, size=size, repeats=custom_repeats,
+                            )
+                teacher_waves = (wave1_ordinals, wave2_ordinals) if chain_pilot else (wave2_ordinals,)
+                teacher_bands = (1, 2, 3) if chain_pilot else (2, 3)
+                for ordinals in filter(None, teacher_waves):
+                    for band in teacher_bands:
+                        collection = "C1" if band == 1 else "C2"
                         _append_chunked_packs(
-                            packs,
-                            make_pack,
-                            programs.program("C3", family, programs.VARIANTS[band]),
-                            family,
-                            band,
-                            c3_ordinals,
-                            (student_model,),
-                            cap,
-                            size=size,
-                        )
-                if wave1_ordinals:
-                    if is_chain:
-                        _append_chunked_packs(
-                            packs,
-                            make_pack,
-                            programs.program("C1", family, "base"),
-                            family,
-                            1,
-                            wave1_ordinals,
-                            programs.TEACHERS,
-                            cap,
-                            size=size,
+                            packs, make_pack, programs.program(collection, family, programs.VARIANTS[band]),
+                            family, band, ordinals, programs.TEACHERS, cap, size=size,
                             repeats=8 if custom_repeats is None else custom_repeats,
                         )
-                        for band in (2, 3):
-                            _append_chunked_packs(
-                                packs,
-                                make_pack,
-                                programs.program("C2", family, programs.VARIANTS[band]),
-                                family,
-                                band,
-                                wave1_ordinals,
-                                programs.TEACHERS,
-                                cap,
-                                size=size,
-                                repeats=8 if custom_repeats is None else custom_repeats,
-                            )
-                    else:
-                        for band in (2, 3):
-                            doc = programs.program("C2", family, programs.VARIANTS[band])
-                            for parity, models in (
-                                ("even", programs.REMAINING_TEACHERS),
-                                ("odd", programs.TEACHERS),
-                            ):
-                                _append_chunked_packs(
-                                    packs,
-                                    make_pack,
-                                    doc,
-                                    family,
-                                    band,
-                                    _select_ordinals(wave1_ordinals, band=band, parity=parity),
-                                    models,
-                                    cap,
-                                    size=size,
-                                    repeats=custom_repeats,
-                                )
-                if is_chain:
-                    _append_chunked_packs(
-                        packs,
-                        make_pack,
-                        programs.program("C1", family, "base"),
-                        family,
-                        1,
-                        wave2_ordinals,
-                        programs.TEACHERS,
-                        cap,
-                        size=size,
-                        repeats=8 if custom_repeats is None else custom_repeats,
-                    )
-                for band in (2, 3):
-                    _append_chunked_packs(
-                        packs,
-                        make_pack,
-                        programs.program("C2", family, programs.VARIANTS[band]),
-                        family,
-                        band,
-                        wave2_ordinals,
-                        programs.TEACHERS,
-                        cap,
-                        size=size,
-                        repeats=8 if custom_repeats is None else custom_repeats,
-                    )
                 continue
             if args.collection == "C4" and args.student_bundle:
                 receipt = json.loads(

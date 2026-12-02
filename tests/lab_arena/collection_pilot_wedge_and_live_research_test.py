@@ -277,7 +277,10 @@ def test_prepare_live_research_packs_binds_pack_grant_env_and_relay(
 
         env_doc = json.loads(env_file.read_text())
         assert "IGNORED_NON_ARENA_SECRET" not in env_doc
-        assert env_doc["LAB_ARENA_CHAIN_ENDPOINT"].startswith("wss://")
+        assert set(env_doc) == {
+            "LAB_ARENA_COLLECTION_MODE", "LAB_ARENA_COLLECTION_RESEARCH_GRANT_FILE",
+            "LAB_ARENA_COLLECTION_RESEARCH_GRANT_SHA256",
+        }
 
         # Verify `load_scoped_environment` + `ResearchGrant.deployed()` round-trip cleanly!
         monkeypatch.setenv("LAB_ARENA_COLLECTION_RESEARCH_GRANT_FILE", str(grant_file))
@@ -292,10 +295,12 @@ def test_prepare_live_research_packs_binds_pack_grant_env_and_relay(
         cmds = json.loads(relay_file.read_text())
         assert set(cmds) == {"gateway", "validator"}
         assert scorer_digest in cmds["validator"]
+        assert cmds["gateway"][cmds["gateway"].index("--environment-file") + 1] == str(base_env_path)
+        assert all(f"{k}={v}" in cmds["gateway"] for k, v in env_doc.items())
 
     # Reject non-train split entries in research_index
     bad_index = {scenario_id: {**research_index[scenario_id], "split": "test"}}
-    with pytest.raises(ValueError, match="outside train split"):
+    with pytest.raises(ValueError, match="unbound research reference"):
         live_packs.compile_live_research_packs(
             research_index=bad_index,
             prompt=PROMPT,

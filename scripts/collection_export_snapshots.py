@@ -463,7 +463,9 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     # A verified archive is already available during a format upgrade.
                     # New funded work comes first; the regular retry pass backfills old packs.
                     was_checked = prior_group.get("file") or (version == 5 and prior_group.get("held"))
-                    upgrade_only = same_members and exists and was_checked and not same
+                    # A prior tick can save a growing roster before it publishes its ZIP.
+                    # An unchanged roster can therefore still contain new paid output.
+                    upgrade_only = same_members and exists and was_checked and not same and eligible <= published
                     priority = 1 if upgrade_only else 0
                     if version == 4 and prior_group.get("export_version") != version:
                         priority = -1  # Newly usable signed student corrections precede ordinary backfill.

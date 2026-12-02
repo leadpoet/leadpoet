@@ -764,3 +764,23 @@ def test_single_failed_run_checks_both_fresh_pointers_together(lab, monkeypatch)
     assert again["quarantine"] == sha256(values[quarantine]).hexdigest()
     assert again["interruption"] == members["failed"]["interruption"]
     assert checks.count(quarantine) == checks.count(interruption) == 2
+
+
+def test_unpublished_paid_member_stays_in_the_regular_queue_during_reader_upgrade(lab, monkeypatch):
+    db = SimpleNamespace(rpc=lab.rpc)
+    lab.add(FIRST, "already-published", case="P7-s10")
+    lab.add(FIRST, "upgrade-only", case="P7-s05")
+    previous = lab.tick()
+    assert lab.index()[FIRST]["P7-s10"]["released"] == ["already-published"]
+
+    monkeypatch.setattr(snapshots, "_export_version", lambda raw: 3)
+    lab.add(FIRST, "new-paid-sibling", case="P7-s10")
+    lab.add(FIRST, "new-paid-group", case="P7-s20")
+    # The bounded watcher persisted the new roster, but had no time to publish it.
+    queued = snapshots.observe(lab.root, lab.out, db, None, previous, max_groups=0)
+    assert lab.index()[FIRST]["P7-s10"]["queued"]
+    ordinary = {**queued, "pass": 0, "group_positions": {"new": "", "retry": ""}}
+    result = snapshots.observe(lab.root, lab.out, db, None, ordinary, max_groups=1)
+    assert result["last_group"].endswith("/P7-s10")
+    assert set(lab.index()[FIRST]["P7-s10"]["released"]) == {"already-published", "new-paid-sibling"}
+    assert lab.index()[FIRST]["P7-s05"]["queued"]  # Pure upgrades retain their normal retry turn.

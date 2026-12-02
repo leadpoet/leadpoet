@@ -1855,12 +1855,17 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                 price = (lambda model: endpoint_prices(experiment.routes,models=[model])) if standing else prices_for_assignment(experiment.routes,policy)
                 if standing and getattr(args, "governed_workers", False):
                     from lab_arena.collection_governor import GovernedIntake, prepare_epoch
-                    from scripts.prepare_collection_experiment import lock_pool_admission
-                    lock = partial(lock_pool_admission, args.offer_directory.resolve())
+                    from scripts.prepare_collection_experiment import lock_pool_admission, lock_pool_directory
+                    offers = args.offer_directory.resolve()
+                    lock = partial(lock_pool_admission, offers)
+                    # A sharded host can have one no-spend preview and one actual admission
+                    # in progress. All grant decisions still serialize inside PostgreSQL.
+                    preview = (partial(lock_pool_directory, offers / ".claim-preview")
+                               if getattr(args, "worker_shard", None) is not None else None)
                     epoch_id = (epoch_for_tick or prepare_epoch)(client, cutover, db, lock)
                     intake = GovernedIntake(db,cm,epoch_id,experiment.routes,
                         lambda: chain.current_settlement_epoch(client, cutover, batch_storage=True),
-                        admission_lock=lock,
+                        admission_lock=lock, preview_lock=preview,
                         before_claim=before_claim)
                     before_claim = None  # Rechecked inside admission after any wait.
                     price = intake.prices

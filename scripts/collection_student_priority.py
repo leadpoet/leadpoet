@@ -114,6 +114,12 @@ def promote_original_slots(c, ops):
         raise ValueError("selected slot changed during promotion")
 
 
+def refill_room(lanes, room, rate, pending):
+    target_per_draw = (CAP * rate + 9999) // 10000
+    # At the measured peak a five-minute operator visit consumes three draws per lane.
+    return max(0, min(lanes * 6, room // target_per_draw) - pending)
+
+
 def visit(connection, path, digest, *, apply=False):
     batches, witness = scope(path, digest)
     with connection, connection.cursor() as c:
@@ -167,11 +173,7 @@ def visit(connection, path, digest, *, apply=False):
         groups, outstanding = make_groups(c, batches)
         # Reordering an existing draw does not create a lease. The actual claim checks the original
         # key and 90% epoch limit again. Leave room for C4 in the rolling, highest-priority mix.
-        limit = max(
-            0,
-            min(lanes * 3, room // ((CAP * rate + 9999) // 10000))
-            - sum(outstanding.values()),
-        )
+        limit = refill_room(lanes, room, rate, sum(outstanding.values()))
         ops = choose(groups, limit, epoch, outstanding)
         if apply and ops:
             promote_original_slots(c, ops)

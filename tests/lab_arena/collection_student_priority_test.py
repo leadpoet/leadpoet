@@ -82,3 +82,14 @@ def test_small_refill_prioritizes_underrepresented_variant():
     pending = {cell: 24 for cell in CELLS}
     pending["P10", "review"] = 0
     assert {r["b"] for r in choose(groups, 8, 7, pending)} == {"P10-review"}
+
+
+def test_faster_funded_draws_leave_work_ready_across_two_operator_visits():
+    from scripts.collection_student_priority import refill_room
+
+    # A full 120-draw buffer was consumed in one normal five-minute visit at 40 lanes.
+    assert refill_room(40, 10_000_000, 15000, 120) == 120
+    # Pending draws already use the epoch's remaining reward headroom.
+    assert refill_room(40, 125_000, 15000, 3) == 2
+    assert refill_room(40, 125_000, 15000, 6) == 0
+    assert refill_room(40, 19_500, 13000, 0) == 1

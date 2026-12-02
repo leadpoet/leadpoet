@@ -261,7 +261,13 @@ def export_research_pack(spec, database, objects, output):
             z.writestr("metadata.json", contracts.canonical_json(metadata))
             z.writestr(
                 "positive.jsonl" if label == "accepted" else "negative.jsonl",
-                "".join(contracts.canonical_json(s) + "\n" for s in segments),
+                "".join(
+                    contracts.canonical_json({
+                        **segment, "scenario_id": job["scenario_id"], "run_id": rid,
+                        "source_manifest_sha256": job["artifact_sha256"],
+                    }) + "\n"
+                    for segment in segments
+                ),
             )
             for idx, digest in enumerate(evidence["event_hashes"]):
                 key = f"collection/{batch}/{rid}/research-events/{idx:05d}.json"

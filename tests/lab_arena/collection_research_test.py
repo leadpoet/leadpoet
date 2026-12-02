@@ -169,6 +169,20 @@ def test_agent_request_cannot_borrow_judge_role_or_change_provider(monkeypatch):
     assert research._public_call(frame, b, {})["status"] == 403
 
 
+@pytest.mark.parametrize("reason", [
+    {"reasoning": "Look up the source."},
+    {"reasoning_content": "Look up the source."},
+    {"reasoning_details": [{"type": "reasoning.text", "text": "Look up the source."}]},
+])
+def test_licensed_chat_uses_poet_reasoning_field(reason):
+    response = {"role": "assistant", "content": "Inspect the directory.", **reason}
+    row = research.decision_row({
+        "op": "openrouter.chat", "request": {"messages": [{"role": "user", "content": "Research."}]},
+        "response": {"choices": [{"finish_reason": "stop", "message": response}]},
+    })
+    assert row["messages"][-1]["reasoning_content"] == "Look up the source."
+
+
 def test_research_exports_one_sample_for_each_independent_conversation():
     j = job()
     row = {"run": j["job_id"], "research_rows": []}

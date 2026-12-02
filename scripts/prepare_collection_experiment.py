@@ -176,6 +176,9 @@ def main(argv=None):
     if argv and argv[0] == "prepare-v3":
         from scripts.collection_program_schedule import cli
         return cli(argv[1:])
+    if argv and argv[0] == "prepare-live-research":
+        from scripts.prepare_live_research_packs import cli
+        return cli(argv[1:])
     if argv and argv[0] in {"sign-students", "sign-restatements", "admit-sandbox"}:
         from scripts.collection_program_sources import cli
         return cli(argv)

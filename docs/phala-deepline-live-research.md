@@ -89,7 +89,24 @@ Use a private batch file outside the sales offer directory. The runner accepts o
 }
 ```
 
-Build the train-only case index with `scripts.prepare_collection_research_index`. Run `scripts.run_locked_collection --preflight` with the private batch, prompt, case index and pinned champion/Poet checkouts. Bind its batch ID to the existing operator-approved `ResearchGrant`, exact ICP, registration, model, licensed hosts and allowed Deepline requests. The four deployment receipts are required for funding delegation, zero retention, source reuse and personal data. Keep the same settings and invoke `scripts.run_locked_collection --research-stdio --research-case-index <index> --max-jobs 1` over the authenticated private relay. Supply one private `--worker-commands` file per licensed pack to `scripts.collection_relay` and set `--workers` to run independent packs concurrently. Each gateway command uses its own approved grant file and hash. Research keys must be sealed under the signed research consent. The governor checks normal/reserve priority, balances, lane availability, epoch capacity and the licensed registration before dispatch.
+Build the train-only case index with `scripts.prepare_collection_research_index`. To compile hash-bound `collection.licensed-research-pool.v1` packs, matching `collection.research-grant.v1` pins, scoped `LAB_ARENA_COLLECTION_RESEARCH_GRANT_*` environment files, and validated `--worker-commands` bundles in one step, run:
+
+```bash
+python -m scripts.prepare_collection_experiment prepare-live-research \
+  --research-index /private/research-index.json \
+  --prompt /private/prompt.json \
+  --registration-id "$LICENSED_REGISTRATION_UUID" \
+  --miner-hotkey "$MINER_SS58" \
+  --owner-coldkey "$OWNER_SS58" \
+  --approvals-file /private/approvals.json \
+  --license-spec /private/case-licenses.json \
+  --expires-at "$EXPIRES_UNIX" \
+  --output-dir /private/live-research-packs
+```
+
+This example prepares packs only. To also generate runnable relay command files, supply the deployed SN71 checkout on each host (`--gateway-runner-repo` and `--validator-runner-repo`), the gateway index, prompt, champion and Poet repository paths plus the validator champion checkout, root filesystem, dependencies and work directory (see `prepare-live-research --help`). Use absolute paths on the corresponding hosts, and set `--gateway-remote-dir` when the deployed bundle has a different location. The base environment file stays on the gateway. The generated environment files contain only the mode, grant path and grant hash.
+
+Run `scripts.run_locked_collection --preflight` with the private batch, prompt, case index and pinned champion/Poet checkouts. Bind its batch ID to the existing operator-approved `ResearchGrant`, exact ICP, registration, model, licensed hosts and allowed Deepline requests. The four deployment receipts are required for funding delegation, zero retention, source reuse and personal data. Keep the same settings and invoke `scripts.run_locked_collection --research-stdio --research-case-index <index> --max-jobs 1` over the authenticated private relay. Supply one private `--worker-commands` file per licensed pack to `scripts.collection_relay` and set `--workers` to run independent packs concurrently. Each gateway command uses its own approved grant file and hash. Research keys must be sealed under the signed research consent. The governor checks normal/reserve priority, balances, lane availability, epoch capacity and the licensed registration before dispatch.
 
 The native grade compares the full submitted company record with verified evidence from the frozen case. A verified success or failure with a complete capture and fully settled charges earns 1.5× actual miner spend. Uncovered claims stay in private storage pending native verification. Use `python -m scripts.collection_batch export --batch <private-batch> --prompt <private-prompt> --output <new-private-zip>` on a completed batch. The archive keeps the positive or negative label with the original consent and journal hashes. Licensed source material stays in the private evidence store.
 

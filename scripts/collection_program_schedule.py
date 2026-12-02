@@ -396,8 +396,9 @@ def compile_program(args):
     if getattr(args, "student_model", None) is not None and args.collection not in (
         "C3",
         "scale-overnight",
+        "pilot-wedge",
     ):
-        raise ValueError("student model selection applies only to C3 or scale-overnight")
+        raise ValueError("student model selection requires a hosted C3 program")
     teacher_cohort = getattr(args, "teacher_cohort", "default") or "default"
     if teacher_cohort != "default" and args.collection != "C2":
         raise ValueError("teacher cohort selection applies only to C2")
@@ -407,7 +408,7 @@ def compile_program(args):
     custom_repeats = getattr(args, "repeats", None)
     if custom_repeats is not None and (
         args.collection
-        not in ("C1", "C2", "expand-c2", "expand-overnight", "scale-overnight")
+        not in ("C1", "C2", "expand-c2", "expand-overnight", "scale-overnight", "pilot-wedge")
         or custom_repeats not in (4, 8)
     ):
         raise ValueError("custom repeat count must be 4 or 8 on C1 or C2 programs")
@@ -422,7 +423,7 @@ def compile_program(args):
         load_scoped_environment(args.environment_file)
     use_recommended = bool(getattr(args, "recommended_caps", False))
     cap_microusd = getattr(args, "cap_microusd", None)
-    if args.collection in ("C4", "scale-overnight") and cap_microusd is None:
+    if args.collection in ("C4", "scale-overnight", "pilot-wedge") and cap_microusd is None:
         use_recommended = True
     if use_recommended:
         if cap_microusd is not None:
@@ -602,7 +603,7 @@ def compile_program(args):
                     repeats=8 if custom_repeats is None else custom_repeats,
                 )
                 continue
-            if args.collection == "scale-overnight":
+            if args.collection in ("scale-overnight", "pilot-wedge"):
                 if args.student_bundle or args.exports:
                     raise ValueError("fresh programs do not take source evidence")
                 if ordinal_start == 0:
@@ -611,7 +612,7 @@ def compile_program(args):
                     wave2_start = ordinal_start
                 else:
                     raise ValueError(
-                        "scale-overnight wave-2 ordinal start must be >= 400"
+                        f"{args.collection} wave-2 ordinal start must be >= 400"
                     )
                 student_model = (
                     getattr(args, "student_model", None) or programs.INKLING_STUDENT
@@ -631,10 +632,13 @@ def compile_program(args):
                 wave2_ordinals = calibration_ordinals(
                     family, start=wave2_start, count=ordinal_count
                 )
+                pilot = args.collection == "pilot-wedge"
+                chain_pilot = pilot and entry["grader"] == "chain"
+                student_bands = (2, 3) if pilot and not chain_pilot else (1, 2, 3)
                 for c3_ordinals in (wave1_ordinals, wave2_ordinals):
                     if not c3_ordinals:
                         continue
-                    for band in (1, 2, 3):
+                    for band in student_bands:
                         _append_chunked_packs(
                             packs,
                             make_pack,
@@ -646,19 +650,31 @@ def compile_program(args):
                             cap,
                             size=size,
                         )
-                for band in (2, 3):
-                    _append_chunked_packs(
-                        packs,
-                        make_pack,
-                        programs.program("C2", family, programs.VARIANTS[band]),
-                        family,
-                        band,
-                        wave2_ordinals,
-                        programs.TEACHERS,
-                        cap,
-                        size=size,
-                        repeats=8 if custom_repeats is None else custom_repeats,
-                    )
+                if pilot and not chain_pilot and wave1_ordinals:
+                    # Earlier C2 purchases can own the pair or its complement.
+                    # Keep those cohorts separate so each missing cohort can still run.
+                    for band in (2, 3):
+                        doc = programs.program("C2", family, programs.VARIANTS[band])
+                        for parity, models in (
+                            ("even", (programs.CLOSE, programs.FAR)),
+                            ("even", programs.REMAINING_TEACHERS),
+                            ("odd", programs.TEACHERS),
+                        ):
+                            _append_chunked_packs(
+                                packs, make_pack, doc, family, band,
+                                _select_ordinals(wave1_ordinals, band=band, parity=parity),
+                                models, cap, size=size, repeats=custom_repeats,
+                            )
+                teacher_waves = (wave1_ordinals, wave2_ordinals) if chain_pilot else (wave2_ordinals,)
+                teacher_bands = (1, 2, 3) if chain_pilot else (2, 3)
+                for ordinals in filter(None, teacher_waves):
+                    for band in teacher_bands:
+                        collection = "C1" if band == 1 else "C2"
+                        _append_chunked_packs(
+                            packs, make_pack, programs.program(collection, family, programs.VARIANTS[band]),
+                            family, band, ordinals, programs.TEACHERS, cap, size=size,
+                            repeats=8 if custom_repeats is None else custom_repeats,
+                        )
                 continue
             if args.collection == "C4" and args.student_bundle:
                 receipt = json.loads(
@@ -726,7 +742,7 @@ def compile_program(args):
             raise ValueError(
                 "funded C4 and C5 are compiled by reconcile-v3 from an opted-in C1 pack"
             )
-    if getattr(args, "followups", False) or args.collection == "scale-overnight":
+    if getattr(args, "followups", False) or args.collection in ("scale-overnight", "pilot-wedge"):
         if args.collection not in (
             "C1",
             "C2",
@@ -734,6 +750,7 @@ def compile_program(args):
             "expand-c2",
             "expand-overnight",
             "scale-overnight",
+            "pilot-wedge",
         ):
             raise ValueError("only C1, C2 and C3 programs can opt into follow-ups")
         for raw in packs:
@@ -749,7 +766,7 @@ def compile_program(args):
         )
     ]
     return publish(kept, prompt, args.directory, (args.inputs, objects),
-                   skip_owned_cases=args.collection == "scale-overnight")
+                   skip_owned_cases=args.collection in ("scale-overnight", "pilot-wedge"))
 
 
 def generator_options(parser):
@@ -772,6 +789,7 @@ def cli(argv):
             "expand-c2",
             "expand-overnight",
             "scale-overnight",
+            "pilot-wedge",
         ),
     )
     parser.add_argument("--family", action="append", required=True)
@@ -822,7 +840,7 @@ def cli(argv):
     parser.add_argument("--environment-file", type=Path)
     args = parser.parse_args(argv)
     if (
-        args.collection not in ("C4", "scale-overnight")
+        args.collection not in ("C4", "scale-overnight", "pilot-wedge")
         and args.cap_microusd is None
         and not args.recommended_caps
     ):

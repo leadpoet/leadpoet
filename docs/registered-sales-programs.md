@@ -10,6 +10,12 @@ The recommended ceilings, in USD per run, are 0.025 for DeepSeek Flash and Nemot
 
 Use `prepare-v3 scale-overnight --ordinal-count 200` with the same four families and paths to stage hosted Inkling C3 on base, brief and review, plus eight-repeat C2 on brief and review. The preset enables recommended caps and C4 follow-ups. It preserves existing slot ownership and the reserved development range. Include newly authorized slots in any active funded selection.
 
+Use `prepare-v3 pilot-wedge` with the same four V3 families and paths. It schedules Inkling C3 and teacher C2 on brief and review. Existing work retains its original owner. For an initial bounded run, use `--ordinal-start 400 --ordinal-count 1`. The default start of zero also schedules the first 200 training cases. Check the funded selection and reuse matching draws before adding new ones. C3 failures can produce C4 corrections from their original decision state.
+
+For a registered V4 chain family, the preset schedules C3 across all three training presentations, eight teacher C1 draws per model on base, and C2 on brief and review. Each family needs its own signed training admission. Run the V3 and registered V4 families separately so a missing V4 admission cannot hold up V3.
+
+Evaluate a resulting checkpoint and the untuned model on the same untouched workflows and tool budgets. Record the paired native pass differences and run the same tasks with the frontier comparator. Track citation support, per-contact opt-out violations, routing, latency and cost. The brief/review training grades and the number of released traces describe collection. Customer pilot decisions require observed held-out outcomes. See the [Poet pilot evaluation plan](https://github.com/leadpoet/Poet-26B/blob/main/docs/pilot-ready-execution-plan.md).
+
 ## Starting a program
 
 Use the approved champion repository, the private Poet repository and the production rubric. Stage a finite one-case C1 pack with the following command. Set an explicit approved per-run ceiling with `--cap-microusd`, and use `--cap-for MODEL=MICROUSD` for individual models. The ceiling must cover the broker's worst-case request reservation and the full run, not only average observed cost. The proposed automatic $0.015–$0.035 caps were not retained: the current Kimi route reserves more than $0.078 for even a minimal 8,192-token request. Each assignment reserves only its own model's ceiling; existing packs keep their signed limits.

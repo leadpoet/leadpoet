@@ -474,15 +474,16 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                     meta["rows"] == 2 and meta["training_status"] == expected and meta["cost_microusd"] == 23
                 )
                 with ZipFile(out) as archive:
-                    assert (
-                        "positive.jsonl" if expected == "accepted" else "negative.jsonl"
-                    ) in archive.namelist()
-                    assert (
-                        "Compare the original source."
-                        in archive.read(
-                            "positive.jsonl" if expected == "accepted" else "negative.jsonl"
-                        ).decode()
+                    member = "positive.jsonl" if expected == "accepted" else "negative.jsonl"
+                    assert set(archive.namelist()) == {member, "metadata.json", "provenance.json"}
+                    rows = [json.loads(line) for line in archive.read(member).splitlines()]
+                    assert all(
+                        r["scenario_id"] == r["task"] == spec.raw["scenario_id"]
+                        and r["run_id"] == r["run"] == jobs[0]["job_id"]
+                        and r["source_manifest_sha256"] == meta["source_manifest_sha256"]
+                        for r in rows
                     )
+                    assert rows[0]["messages"][-1]["reasoning_content"] == "Compare the original source."
             else:
                 assert jobs[0]["status"] == "failed" and jobs[0]["price_microusd"] == 0
                 with pytest.raises(ValueError, match="incomplete"):

@@ -148,3 +148,73 @@ def test_queued_claim_leaves_verified_correction_publication_available(tmp_path,
             assert not waiting.done() and not calls
         assert waiting.result(timeout=2)["job_id"] == "claimed"
     assert calls == ["claim"]
+
+
+def test_sharded_preview_progresses_while_another_claim_checks_its_epoch(tmp_path):
+    from scripts.prepare_collection_experiment import lock_pool_directory
+
+    epoch_started, release_epoch, preview_returned = Event(), Event(), Event()
+    dispatched = []
+
+    def check_epoch():
+        epoch_started.set()
+        assert release_epoch.wait(5)
+        return 201
+
+    def rpc(_name, **params):
+        if params["expected_model"] is None:
+            preview_returned.set()
+            return {"model": MODEL}
+        dispatched.append(params["job"])
+        return {"job_id": params["job"]}
+
+    obj = intake(tmp_path, rpc, epoch=check_epoch)
+    obj.preview_lock = lambda: lock_pool_directory(tmp_path / ".claim-preview")
+    with ThreadPoolExecutor(2) as workers:
+        actual = workers.submit(lease, obj, "paid")
+        assert epoch_started.wait(3)
+        preview = workers.submit(lease, obj, "preview", None)
+        try:
+            assert preview_returned.wait(1), "a no-spend model preview waited behind an external chain check"
+            assert not dispatched
+        finally:
+            release_epoch.set()
+        assert preview.result(timeout=2) == {"model": MODEL}
+        assert actual.result(timeout=2)["job_id"] == "paid"
+    assert dispatched == ["paid"]
+
+
+def test_sharded_workers_share_one_preview_and_one_real_claim_across_the_host(tmp_path):
+    from scripts.prepare_collection_experiment import lock_pool_directory
+
+    held = Lock()
+    both = Event()
+    counts = {True: 0, False: 0}
+    peaks = counts.copy()
+    preview_path = tmp_path / ".claim-preview"
+
+    def rpc(_name, **kwargs):
+        preview = kwargs["expected_model"] is None
+        with held:
+            counts[preview] += 1
+            peaks[preview] = max(peaks[preview], counts[preview])
+            if all(counts.values()):
+                both.set()
+        try:
+            assert both.wait(4)
+            time.sleep(.02)
+        finally:
+            with held:
+                counts[preview] -= 1
+        return {"model": MODEL} if preview else {"job_id": kwargs["job"]}
+
+    def run(i):
+        worker = GovernedIntake(SimpleNamespace(), None, 201, {MODEL:"reviewed/route"}, lambda:201,
+                                admission_lock=lambda:lock_pool_admission(tmp_path),
+                                preview_lock=lambda:lock_pool_directory(preview_path))
+        worker._rpc = rpc
+        return lease(worker, str(i), None if i % 2 else MODEL)
+
+    with ThreadPoolExecutor(8) as workers:
+        results = list(workers.map(run, range(8)))
+    assert len(results) == 8 and peaks == {False: 1, True: 1}

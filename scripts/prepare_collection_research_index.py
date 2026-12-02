@@ -79,6 +79,9 @@ def build_index(inventory, train_run_ids, load, limit=100):
             "scorer_image_digest": config["scorer_image_digest"],
             "scorer_policy_hash": contracts.document_hash(config["scorer_policy"]),
         }
+        observed_at = (ex.get("competition_cost_eligibility") or {}).get("observed_at")
+        if observed_at is not None:
+            record["cost_read_at"] = observed_at
         cases = FrozenResearchCases(None, None, {ref_id: record})
         cases.fetch = lambda _rid: ex
         try:

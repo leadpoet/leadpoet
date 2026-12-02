@@ -190,3 +190,17 @@ def test_authorized_deepline_result_keeps_exact_search_data_on_partial_run(tmp_p
     assert [f["authority"] for f in frames] == ["gateway_request", "gateway_result"]
     assert frames[1]["data"]["response"] == result and frames[1]["sequence"] == 7
     assert frames[1]["data"]["request_id"] == "generate-research-7"
+
+
+@pytest.mark.parametrize("zdr,accepted", [(True,True),(False,False),("true",False),(1,False)])
+def test_licensed_firecrawl_request_can_require_zero_retention_only(tmp_path, zdr, accepted):
+    grant, _, _, _ = licensed(tmp_path)
+    request = {"tool": "firecrawl_scrape", "payload": {"url": "https://" + grant.document["hosts"][0] + "/filings",
+               "onlyMainContent": True, "formats": ["markdown"], "zeroDataRetention": zdr}}
+    doc = dict(grant.document, deepline_requests=[contracts.document_hash(request)])
+    pinned = ResearchGrant(doc, contracts.document_hash(doc))
+    if accepted:
+        pinned.provider_request("deepline.execute", request)
+    else:
+        with pytest.raises(ValueError, match="unlicensed scrape"):
+            pinned.provider_request("deepline.execute", request)

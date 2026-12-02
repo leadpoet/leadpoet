@@ -7,6 +7,7 @@ sees the scenario and provider results. Only the gateway holds funding keys.
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timedelta
 import hashlib
 import json
 import re
@@ -599,6 +600,32 @@ def export_research_rows(row, assessment, mode):
     return result
 
 
+def _utc_read_time(value):
+    if not isinstance(value, str) or len(value) > 48:
+        return False
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).utcoffset() == timedelta(0)
+    except ValueError:
+        return False
+
+
+def original_example_hash(raw, original_observed_at):
+    """Reconstruct the original full export hash without changing the current export."""
+    if original_observed_at is None:
+        return raw.get("example_hash")
+    costs = raw.get("competition_cost_eligibility")
+    if (not _utc_read_time(original_observed_at) or not isinstance(costs, dict)
+            or not _utc_read_time(costs.get("observed_at"))):
+        return None
+    if costs["observed_at"] == original_observed_at:
+        return raw.get("example_hash")
+    # The exporter has already hashed the current record. Its native integrity and
+    # eligibility are independently rechecked below. Only this RPC read time varies.
+    original = {k: v for k, v in raw.items() if k != "example_hash"}
+    original["competition_cost_eligibility"] = {**costs, "observed_at": original_observed_at}
+    return contracts.document_hash(original)
+
+
 class FrozenResearchCases:
     """Verified real ICP cases. Read private canonical source/label authorities once.
 
@@ -619,7 +646,7 @@ class FrozenResearchCases:
         for ref in index.values():
             if (
                 type(ref) is not dict
-                or set(ref)
+                or set(ref) - {"cost_read_at"}
                 != {
                     "run_id",
                     "example_hash",
@@ -627,6 +654,7 @@ class FrozenResearchCases:
                     "scorer_policy_hash",
                     "split",
                 }
+                or ("cost_read_at" in ref and not _utc_read_time(ref["cost_read_at"]))
                 or ref.get("split") != "train"
                 or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,200}", ref["run_id"])
                 or not all(
@@ -652,7 +680,7 @@ class FrozenResearchCases:
         )
         if (
             raw.get("run_id") != ref["run_id"]
-            or raw.get("example_hash") != ref["example_hash"]
+            or original_example_hash(raw, ref.get("cost_read_at")) != ref["example_hash"]
             or training_dataset.example_exclusion(raw, rules)
             or not raw.get("score_run_id")
         ):

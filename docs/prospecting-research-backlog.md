@@ -1,7 +1,7 @@
 # Prospecting campaign backlog
 
 The subnet already has the right durable mechanism: registered V3 programs,
-private prompt and source inputs, signed `pool-*.json` offers, a native
+private prompt and source inputs, immutable `pool-*.json` offers bound to the signed funding terms, a native
 scheduler, and duplicate/ownership checks in `collection_program_schedule`.
 This change adds a thin planner around that mechanism. It does not add an
 allocator, change signed terms, change worker parallelism, call a provider, or
@@ -41,9 +41,10 @@ python -m scripts.prepare_prospecting_campaign plan \
 ```
 
 The output is a hash-bound matrix with the materialized range, expected C3/C2
-slots, model and variant dimensions, C4 follow-up capacity, and the native
+slots, model and variant dimensions, the conditional C4 policy, and the native
 slot key. It is a dry-run only. Re-running it with the same inputs produces the
-same `plan_sha256`; adjacent shards have no overlapping ordinals.
+same `plan_sha256`. This digest identifies the estimate. The scheduler identifies
+actual offers with their native content hashes. Adjacent shards cover disjoint ordinals.
 
 This is the capacity policy: keep enough disjoint ready ordinal windows to
 cover the currently available workers, and refill the next window when one is
@@ -99,7 +100,9 @@ verified native smoke gives concrete capacity checks, not quality claims:
   repeating the identical window added zero slots;
 * the first 50-ordinal shard of a 200-ordinal, four-family run: 200
   family/ordinal pairs, 400 variant scenarios, 48 materialized offers, and
-  22,400 distinct draw slots.
+  22,400 distinct draw slots. All four shards, compiled concurrently into one
+  empty local pool, produced 192 offers, 1,600 scenario variants and 89,600
+  distinct native slot keys. These are offline capacity checks.
 
 Use the resulting receipts for these analyses:
 
@@ -109,7 +112,7 @@ Use the resulting receipts for these analyses:
 | Brief versus review | same family × ordinal × route, with equal repeats | paired delta and confidence interval |
 | Repeat stability | unique family × ordinal × presentation × route, eight draws | pass-count distribution and disagreement rate |
 | C4 recovery | distinct eligible native failure sources; only matched retry/correction receipts | source reach, recovered cases, and cost per recovered case |
-| Held-out benchmark | sealed ordinal split from the Poet benchmark | end-to-end quality/cost comparison; do not call it discovery coverage |
+| Full prospecting benchmark | separate, sealed campaign IDs in the Poet plan | accepted leads per 20 requested and all-in cost per accepted lead against Sol and Sonnet, once the campaign fixtures and grader are ready |
 
 Keep model/route bundled in the main C2/C3 component report unless the receipt
 denominator supports a route-level comparison. Cross-link the held-out
@@ -123,7 +126,8 @@ its own private grant and terms. Raw prompts, trajectories, tool payloads,
 account data, weights, and provider logs stay in approved private storage.
 Git records only the planner, tests, and this operating contract.
 
-Use the held-out ordinal split for the final model comparison. Report workflow
+Use the registered held-out panel for component regression and the separate
+sealed campaigns for the end-to-end claim. Report workflow
 quality, verified handoff rate, latency, failures, and total cost per accepted
 job. A materialized offer or passing dry-run is not a measured model lift and
 does not authorize training by itself; curation still checks quality, rights,

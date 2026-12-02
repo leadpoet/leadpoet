@@ -875,3 +875,17 @@ def test_idle_peers_recheck_while_an_original_shard_tick_is_still_running(
         [1, 2, 3] if outcome == "funded" else [2, 3] if outcome == "ambiguous" else []
     )
     assert observations == [(lane, False) for lane in expected]
+
+
+def test_one_unconfirmed_lane_does_not_retire_an_independent_idle_lane():
+    seen = []
+    def tick(args, lane, deadline, *, first_poll):
+        seen.append((lane, next(iter(first_poll[1]))))
+        if lane == 64:
+            raise OSError("ambiguous original")
+        return int(first_poll[1] == {"new"})
+    with ThreadPoolExecutor(2) as executor, pytest.raises(RuntimeError, match="unconfirmed"):
+        worker.run_governed_lanes(argparse.Namespace(max_jobs=1, worker_shard=2), 66,
+            executor=executor, tick=tick, first_poll=(1, {"old"}), refill_poll=lambda: (1, {"new"}),
+            timer_active=lambda: True, sleep=lambda _: None)
+    assert sorted(seen) == [(64, "old"), (65, "new"), (65, "old")]

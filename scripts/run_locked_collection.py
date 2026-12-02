@@ -1402,7 +1402,9 @@ def run_governed_lanes(
                 # The parent timer waits for *all* shards. An early-finishing
                 # shard must be able to pick up new work during its sibling's burst.
                 remaining = deadline - clock()
-                if stopped or remaining <= 0 or not timer_active() or all(n >= limit for n in counts.values()):
+                if remaining <= 0 or not timer_active() or all(
+                    lane in stopped or counts[lane] >= limit for lane in lane_ids
+                ):
                     break
                 sleep(min(30, remaining))
                 done = ()

@@ -1,0 +1,39 @@
+#!/bin/bash -p
+# Installed root-owned. Start only the named native services from the reviewed unit.
+set -u
+unitctl() { /usr/bin/systemctl "$@"; }
+pause() { /usr/bin/sleep "$1"; }
+
+run_shard() {
+    local unit=$1 started remaining
+    while unitctl is-active --quiet leadpoet-collection-pilot.timer; do
+        started=$SECONDS
+        # For a oneshot this waits until the funded burst has drained. The next
+        # attempt always goes through the original tier, lease and budget checks.
+        if ! unitctl start "$unit"; then
+            echo "Collection shard $unit failed" >&2
+        fi
+        remaining=$((30 - SECONDS + started))
+        if ((remaining > 0)) && unitctl is-active --quiet leadpoet-collection-pilot.timer; then
+            pause "$remaining"
+        fi
+    done
+}
+
+start_shards() {
+    local unit pid result=0
+    local -a children=()
+    (($# > 0)) || return 2
+    for unit in "$@"; do
+        [[ $unit =~ ^leadpoet-collection-shard@([0-9]|1[0-5])\.service$ ]] || return 2
+    done
+    for unit in "$@"; do
+        run_shard "$unit" &
+        children+=("$!")
+    done
+    # A stopped timer prevents new claims. Keep the parent alive until every
+    # already-running shard finishes, including any that started a later burst.
+    for pid in "${children[@]}"; do wait "$pid" || result=1; done
+    return "$result"
+}
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then start_shards "$@"; fi

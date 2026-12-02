@@ -185,7 +185,8 @@ class ResearchGrant:
             if params["tool"] == "firecrawl_scrape":
                 payload = params["payload"]
                 if (
-                    set(payload) - {"url", "formats", "onlyMainContent"}
+                    set(payload) - {"url", "formats", "onlyMainContent", "zeroDataRetention"}
+                    or ("zeroDataRetention" in payload and payload["zeroDataRetention"] is not True)
                     or _host(payload["url"]) not in self.document["hosts"]
                 ):
                     raise ValueError("unlicensed scrape destination")

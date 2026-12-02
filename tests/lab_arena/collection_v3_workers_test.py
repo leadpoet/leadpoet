@@ -246,6 +246,9 @@ def test_release_template_enables_only_governed_service_and_30_second_backoff():
         in (repo / "leadpoet-collection-paid.conf").read_text()
     )
     timer = (repo / "leadpoet-collection-paid-timer.conf").read_text()
+    # Clearing a systemd monotonic trigger also clears the inherited boot trigger.
+    paid_triggers = timer.split("OnUnitInactiveSec=\n", 1)[-1].splitlines()
+    assert "OnActiveSec=30s" in paid_triggers and "OnUnitInactiveSec=30s" in paid_triggers
     assert (
         "OnUnitInactiveSec=\nOnUnitInactiveSec=30s" in timer
         and "AccuracySec=1s" in timer

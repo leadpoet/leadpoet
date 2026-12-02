@@ -23,6 +23,7 @@ NOT_STORED = (404, {"error": {"message": "Content not available for this generat
 NOT_WRITTEN = (404, {"error": {"message": "Generation gen-exact-capture-test not found", "code": 404}})
 JOB = "0b5f0f0e-1111-4222-8333-444444444444"
 SHA = "sha256:" + "a" * 64
+BANNED = "collection_logging_banned_hotkeys_v1"
 
 
 class Clock:
@@ -513,3 +514,33 @@ def test_non_success_provider_receipt_does_not_blame_miner(has_id, cost, uncheck
     monitor.settle()
     assert monitor.unchecked == unchecked and not reported
     assert events == ["reserve", "receipt"]
+
+
+def test_the_ban_list_is_empty_before_migration_817_and_is_read_again_only_after_its_seconds():
+    answers = [store.ArenaStoreError("missing", operation="rpc", resource=BANNED, code="PGRST202"), [MINER_HOTKEY], ["5other"]]
+
+    def rpc(function, params):
+        assert (function, params) == (BANNED, {})
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    arena = store.ArenaStore(SimpleNamespace(rpc=rpc))
+    assert arena.collection_logging_banned_hotkeys() == []
+    clock = Clock()
+    banned = logging_check.BannedHotkeys(arena.collection_logging_banned_hotkeys, clock=lambda: clock.now)
+    assert banned() == {MINER_HOTKEY} and banned() == {MINER_HOTKEY}
+    clock.now = 31.0
+    assert banned() == {"5other"}
+
+
+@pytest.mark.parametrize("answer", [store.ArenaStoreError("down", operation="rpc", resource=BANNED, code="57014"), {"hotkeys": []}, [""], None])
+def test_a_ban_list_that_cannot_be_read_is_an_error_not_an_empty_list(answer):
+    def rpc(function, params):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    with pytest.raises(store.ArenaStoreError):
+        store.ArenaStore(SimpleNamespace(rpc=rpc)).collection_logging_banned_hotkeys()

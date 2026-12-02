@@ -13,6 +13,7 @@ from typing import Mapping
 
 from Leadpoet.utils.subnet_epoch import SubnetEpochError
 from lab_arena import chain as chain_module
+from lab_arena import collection_logging
 from lab_arena.lead_orders.gamma import GammaBalanceReader
 from lab_arena.lead_orders.vault_client import VaultClient, VaultTransport
 from lab_arena.store import ArenaStore, PostgrestTransport
@@ -116,10 +117,14 @@ def build_from_environment(config: ToolMarketConfig):
         raise ToolMarketConfigError(str(error)) from None
     vault = VaultClient(deployment, _required("LEAD_ORDER_VAULT_CALLER_TOKEN", env))
     gamma = MarketGammaReader(arena_chain, config.gamma_service, cutover, store)
+    arena_store = ArenaStore(transport)
+    # A hotkey caught storing prompts supplies nothing: no key, no ask, no place in the book.
+    logging_bans = collection_logging.BannedHotkeys(arena_store.collection_logging_banned_hotkeys)
     return ToolMarket(
         config=config, store=store, vault=vault, transport=VaultTransport(vault),
-        gamma_reader=gamma, current_epoch=_purchase_epoch(gamma.current_epoch, ArenaStore(transport), store),
-        is_registered=lambda hotkey: chain_module.is_registered(arena_chain.metagraph(), hotkey),
+        gamma_reader=gamma, current_epoch=_purchase_epoch(gamma.current_epoch, arena_store, store),
+        is_registered=lambda hotkey: (hotkey not in logging_bans()
+                                      and chain_module.is_registered(arena_chain.metagraph(), hotkey)),
     )
 
 

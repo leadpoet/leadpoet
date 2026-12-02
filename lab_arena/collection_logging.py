@@ -13,6 +13,11 @@ and bars them from enrolling again
 (``scripts/815-collection-logging-findings.sql``). None of the miner's runs is
 accepted after that, and a run that is not accepted earns nothing.
 
+The hotkey also loses every collection target not yet signed into an epoch's
+weights and stays out of the subnet's other lanes until an operator clears the
+finding (``scripts/817-collection-logging-forfeit.sql``). ``BannedHotkeys``
+is the gateway's view of that list.
+
 ``LAB_ARENA_LOGGING_CHECK`` picks how far the check goes:
 
 * ``proof`` (default): act on a stored call. A call OpenRouter would not
@@ -50,6 +55,28 @@ UNKNOWN_READS = 3
 PENDING_READS = 6
 
 _LOG = logging.getLogger(__name__)
+
+
+class BannedHotkeys:
+    """Hotkeys with an open finding, read from the database at most every ``seconds``.
+
+    Admission paths ask on every request, so the answer is kept briefly. A read
+    that fails raises: a ban list that cannot be read admits no one.
+    """
+
+    def __init__(self, read: Callable[[], list[str]], *, seconds: float = 30.0,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._read, self._seconds, self._clock = read, seconds, clock
+        self._lock = threading.Lock()
+        self._hotkeys: frozenset[str] = frozenset()
+        self._expires = float("-inf")
+
+    def __call__(self) -> frozenset[str]:
+        with self._lock:
+            if self._clock() >= self._expires:
+                self._hotkeys = frozenset(self._read())
+                self._expires = self._clock() + self._seconds
+            return self._hotkeys
 
 
 class PromptStored(RuntimeError):

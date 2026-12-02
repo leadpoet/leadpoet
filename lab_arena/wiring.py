@@ -32,6 +32,7 @@ from lab_arena.service import (
     ServiceError,
 )
 from lab_arena.source_bundle import MAX_SOURCE_ARCHIVE_BYTES
+from lab_arena import collection_logging
 from lab_arena import collection_rewards
 from lab_arena.store import ArenaStore, PostgrestTransport
 from lab_arena.submission_runtime import SubmissionProviderKeys
@@ -692,13 +693,19 @@ def build_service_from_environment(mode: str):
             raise ValueError("tool market disabled")
         return ToolMarketStore(transport)
 
+    logging_bans = collection_logging.BannedHotkeys(store.collection_logging_banned_hotkeys)
+
+    def banned_hotkeys() -> List[str]:
+        # The operator's file plus every hotkey caught storing prompts.
+        return sorted({*banned_hotkeys_from_environment(), *logging_bans()})
+
     config = ServiceConfig(
         mode=mode, store=store, object_store=objects, training_object_store=capture_objects, signer=None, chain=chain_reads, verify_signature=chain_module.verify_hotkey_signature,
         daily_icp_source=daily_icp_source,
         deepline_catalog_source=deepline_catalog_source,
         # Approved routes are pinned locally and never inferred from a live catalog.
         reasoning_registry_source=reasoning_capture.load_registry,
-        banned_hotkeys_source=banned_hotkeys_from_environment, broker_factory=broker_factory, defaults=defaults,
+        banned_hotkeys_source=banned_hotkeys, broker_factory=broker_factory, defaults=defaults,
         baseline_source_fetcher=fetch_public_source_archive,
         credential_manager=credential_manager,
         code_reviewer=SubmissionCodeReviewer(

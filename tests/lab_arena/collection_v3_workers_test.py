@@ -690,3 +690,32 @@ def test_unassigned_shard_does_not_poll_funding_or_launch_children(tmp_path, mon
     assert worker.main(["--batch", str(cfg), "--prompt", str(cfg), "--offer-directory", str(tmp_path),
                         "--productive-burst", "--governed-workers", "--worker-shard", "2"]) == 0
     assert seen == ["collection_pool_active_v1", "collection_worker_lanes_v1"]
+
+
+def test_finite_lane_refreshes_a_stale_scan_and_resumes_without_starving_later_packs(tmp_path):
+    batches = set()
+    for i in range(20):
+        raw = pool_raw(family="P7", repeats=1)
+        raw.pop("successor_seeds")
+        raw["id"] = f"rotating-{i}"
+        spec = load_experiment(raw, PROMPT)
+        store_private_json(tmp_path / (spec.batch_id + ".json"), raw)
+        batches.add(spec.batch_id)
+    seen = []
+    database = SimpleNamespace(rpc=lambda name, params: "open")
+
+    def empty(raw, *, before_claim):
+        seen.append(load_experiment(raw, PROMPT).batch_id)
+        return 0
+
+    def scan(selected):
+        return worker.poll_pool_experiments(PROMPT, tmp_path, database, empty, lane=0, selected=selected)
+
+    assert scan(batches) == 0
+    assert len(seen) == 8
+    assert scan(batches) == 0
+    assert len(set(seen)) == 16
+    # A new hint supersedes the expired window even when the old cursor is absent.
+    remaining = batches - set(seen)
+    assert scan(remaining) == 0
+    assert set(seen) == batches

@@ -49,6 +49,10 @@ Drain the existing worker, apply migration 773, and install `deploy/leadpoet-col
 
 Under the normal release lock, stop the pilot timer, drain active jobs and install `deploy/leadpoet-collection.slice` and `deploy/leadpoet-collection-shard@.service` in `/etc/systemd/system/`. Install the same `leadpoet-collection-paid.conf` as `90-paid-collection.conf` in the shard template’s `.service.d/` directory. Install `leadpoet-collection-shards.conf` as `95-shards.conf` on the pilot service. Reload systemd and start the existing pilot timer. The parent waits for the child services. For subsequent releases, stop that timer and confirm the parent and all shard units have drained before changing either runner.
 
+Migration 810 parks future standing DeepSeek Flash draws on `particle-ai/us/flex`. The original slots retain their rank, model, budget and history. An unissued draw on this unavailable route no longer protects funding from healthy lower ranks. Unregistered higher packs still require a native preview. Existing leases can finish, and provider cooldowns expire normally.
+
+To reopen this exact route, check the pinned revision, training permission, strict zero-retention listing and price, then verify a successful operator-funded probe with the expected tool response, exposed reasoning and original provider receipt. The database owner can then update `collection_worker_limit.park_flash_flex` to `false` in a transaction holding the existing `collection_claim:finney:71` advisory lock. Use `true` to park it again. A later provider cooldown also removes unissued Flash draws from the rank floor for its duration. Keep real cooldowns and all signed limits in force.
+
 Before raising a tier, check settled overlap, complete exports, provider errors, database capacity, CPU, disk and available memory under load. The shared slice caps the eight shards at nine CPUs and 65% of host memory. This host configuration tops out at 256 lanes. Run 512 only with measured capacity for sixteen shards and adequate funding. To revert to the original worker, lower the global tier to at most 66, drain, remove the pilot’s shard drop-in, reload and restart its timer.
 
 

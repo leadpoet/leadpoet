@@ -422,7 +422,7 @@ def compile_program(args):
         load_scoped_environment(args.environment_file)
     use_recommended = bool(getattr(args, "recommended_caps", False))
     cap_microusd = getattr(args, "cap_microusd", None)
-    if args.collection in ("C4", "scale-overnight") and cap_microusd is None:
+    if args.collection in ("C4", "scale-overnight", "pilot-wedge") and cap_microusd is None:
         use_recommended = True
     if use_recommended:
         if cap_microusd is not None:
@@ -660,6 +660,127 @@ def compile_program(args):
                         repeats=8 if custom_repeats is None else custom_repeats,
                     )
                 continue
+            if args.collection == "pilot-wedge":
+                # Concentrates emission strictly on non-saturated pilot-wedge failure surfaces:
+                # skips saturated band-1 (`base`) on V3 (`P7..P10`) while including band-1 on V4 `"chain"` (`P12..P15`).
+                if args.student_bundle or args.exports:
+                    raise ValueError("fresh programs do not take source evidence")
+                if ordinal_start == 0:
+                    wave2_start = 400
+                elif type(ordinal_start) is int and ordinal_start >= 400:
+                    wave2_start = ordinal_start
+                else:
+                    raise ValueError(
+                        "pilot-wedge wave-2 ordinal start must be >= 400"
+                    )
+                is_chain = entry.get("grader") == "chain"
+                student_model = (
+                    getattr(args, "student_model", None) or programs.INKLING_STUDENT
+                ).lower()
+                programs.hosted_student_route(student_model)
+                cap.setdefault(
+                    student_model,
+                    RECOMMENDED_CAPS_MICROUSD.get(student_model, 15_000)
+                    if use_recommended
+                    else cap_microusd,
+                )
+                wave1_ordinals = (
+                    calibration_ordinals(family, start=0, count=200)
+                    if ordinal_start == 0
+                    else []
+                )
+                wave2_ordinals = calibration_ordinals(
+                    family, start=wave2_start, count=ordinal_count
+                )
+                c3_bands = (1, 2, 3) if is_chain else (2, 3)
+                for c3_ordinals in (wave1_ordinals, wave2_ordinals):
+                    if not c3_ordinals:
+                        continue
+                    for band in c3_bands:
+                        _append_chunked_packs(
+                            packs,
+                            make_pack,
+                            programs.program("C3", family, programs.VARIANTS[band]),
+                            family,
+                            band,
+                            c3_ordinals,
+                            (student_model,),
+                            cap,
+                            size=size,
+                        )
+                if wave1_ordinals:
+                    if is_chain:
+                        _append_chunked_packs(
+                            packs,
+                            make_pack,
+                            programs.program("C1", family, "base"),
+                            family,
+                            1,
+                            wave1_ordinals,
+                            programs.TEACHERS,
+                            cap,
+                            size=size,
+                            repeats=8 if custom_repeats is None else custom_repeats,
+                        )
+                        for band in (2, 3):
+                            _append_chunked_packs(
+                                packs,
+                                make_pack,
+                                programs.program("C2", family, programs.VARIANTS[band]),
+                                family,
+                                band,
+                                wave1_ordinals,
+                                programs.TEACHERS,
+                                cap,
+                                size=size,
+                                repeats=8 if custom_repeats is None else custom_repeats,
+                            )
+                    else:
+                        for band in (2, 3):
+                            doc = programs.program("C2", family, programs.VARIANTS[band])
+                            for parity, models in (
+                                ("even", programs.REMAINING_TEACHERS),
+                                ("odd", programs.TEACHERS),
+                            ):
+                                _append_chunked_packs(
+                                    packs,
+                                    make_pack,
+                                    doc,
+                                    family,
+                                    band,
+                                    _select_ordinals(wave1_ordinals, band=band, parity=parity),
+                                    models,
+                                    cap,
+                                    size=size,
+                                    repeats=custom_repeats,
+                                )
+                if is_chain:
+                    _append_chunked_packs(
+                        packs,
+                        make_pack,
+                        programs.program("C1", family, "base"),
+                        family,
+                        1,
+                        wave2_ordinals,
+                        programs.TEACHERS,
+                        cap,
+                        size=size,
+                        repeats=8 if custom_repeats is None else custom_repeats,
+                    )
+                for band in (2, 3):
+                    _append_chunked_packs(
+                        packs,
+                        make_pack,
+                        programs.program("C2", family, programs.VARIANTS[band]),
+                        family,
+                        band,
+                        wave2_ordinals,
+                        programs.TEACHERS,
+                        cap,
+                        size=size,
+                        repeats=8 if custom_repeats is None else custom_repeats,
+                    )
+                continue
             if args.collection == "C4" and args.student_bundle:
                 receipt = json.loads(
                     read_file(args.student_bundle / "attestation.json")
@@ -726,7 +847,7 @@ def compile_program(args):
             raise ValueError(
                 "funded C4 and C5 are compiled by reconcile-v3 from an opted-in C1 pack"
             )
-    if getattr(args, "followups", False) or args.collection == "scale-overnight":
+    if getattr(args, "followups", False) or args.collection in ("scale-overnight", "pilot-wedge"):
         if args.collection not in (
             "C1",
             "C2",
@@ -734,6 +855,7 @@ def compile_program(args):
             "expand-c2",
             "expand-overnight",
             "scale-overnight",
+            "pilot-wedge",
         ):
             raise ValueError("only C1, C2 and C3 programs can opt into follow-ups")
         for raw in packs:
@@ -749,7 +871,7 @@ def compile_program(args):
         )
     ]
     return publish(kept, prompt, args.directory, (args.inputs, objects),
-                   skip_owned_cases=args.collection == "scale-overnight")
+                   skip_owned_cases=args.collection in ("scale-overnight", "pilot-wedge"))
 
 
 def generator_options(parser):
@@ -772,6 +894,7 @@ def cli(argv):
             "expand-c2",
             "expand-overnight",
             "scale-overnight",
+            "pilot-wedge",
         ),
     )
     parser.add_argument("--family", action="append", required=True)
@@ -822,7 +945,7 @@ def cli(argv):
     parser.add_argument("--environment-file", type=Path)
     args = parser.parse_args(argv)
     if (
-        args.collection not in ("C4", "scale-overnight")
+        args.collection not in ("C4", "scale-overnight", "pilot-wedge")
         and args.cap_microusd is None
         and not args.recommended_caps
     ):

@@ -10,6 +10,8 @@ The recommended ceilings, in USD per run, are 0.025 for DeepSeek Flash and Nemot
 
 Use `prepare-v3 scale-overnight --ordinal-count 200` with the same four families and paths to stage hosted Inkling C3 on base, brief and review, plus eight-repeat C2 on brief and review. The preset enables recommended caps and C4 follow-ups. It preserves existing slot ownership and the reserved development range. Include newly authorized slots in any active funded selection.
 
+Use `prepare-v3 pilot-wedge --ordinal-count 200` to focus emission strictly on non-saturated pilot execution surfaces: on V3 sandboxes (`P7`–`P10`, where `base` already passes 80–91%) it skips `base` (`band 1`) completely and stages hosted Inkling `C3` + all-teacher `C2` (`brief` and `review`) with automatic `C4` exact-state rescues; on V4 `"chain"` sandboxes (`P12`–`P15`) it compiles `C3` across all three presentations plus eight-repeat `C1` (`base`) and `C2` (`brief` and `review`) with `skip_owned_cases` enabled.
+
 ## Starting a program
 
 Use the approved champion repository, the private Poet repository and the production rubric. Stage a finite one-case C1 pack with the following command. Set an explicit approved per-run ceiling with `--cap-microusd`, and use `--cap-for MODEL=MICROUSD` for individual models. The ceiling must cover the broker's worst-case request reservation and the full run, not only average observed cost. The proposed automatic $0.015–$0.035 caps were not retained: the current Kimi route reserves more than $0.078 for even a minimal 8,192-token request. Each assignment reserves only its own model's ceiling; existing packs keep their signed limits.

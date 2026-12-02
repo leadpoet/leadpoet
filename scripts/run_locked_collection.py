@@ -943,26 +943,36 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
     groups = sorted(k for k, (_, spec) in active.items() if spec is not None)
     if selected is not None:
         groups = [k for k in groups if active[k][1].batch_id in selected]
+    # A finite database hint can change while other lanes scan. Bound the
+    # number of distinct packs attempted on one copy and resume from the cursor.
+    finite_window = 8 if lane is not None and selected is not None else None
     if lane and groups:
-        offset = lane % len(groups)
+        stride = finite_window if finite_window and len(groups) > finite_window else 1
+        offset = (lane * stride) % len(groups)
         groups = groups[offset:] + groups[:offset]
     if cursor.exists():
         previous = read_file(cursor, maximum=128).decode()
         if previous in groups:
             index = groups.index(previous) + 1
             groups = groups[index:] + groups[:index]
-    for group in groups:
+    def remember(group):
+        with NamedTemporaryFile(dir=directory, delete=False) as out:
+            out.write(group.encode())
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(out.name, cursor)
+
+    for index, group in enumerate(groups):
+        if finite_window is not None and index == finite_window:
+            remember(groups[index - 1])
+            break
         seed, spec = active[group]
         attempted = False
 
         def on_claim():
             nonlocal attempted
             attempted = True
-            with NamedTemporaryFile(dir=directory, delete=False) as out:
-                out.write(group.encode())
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(out.name, cursor)
+            remember(group)
 
         def dispatch(member):
             held = set()

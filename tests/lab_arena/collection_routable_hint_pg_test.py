@@ -34,3 +34,19 @@ def test_only_runnable_remaining_model_keeps_a_registered_pack_visible(ordered):
     assert p.rpc("routable_packs", Json({B: "other/route"})) == legacy
     p.sql("update public.collection_route_backoff set unavailable_until=now()-interval '1 second' where model=%s", (B,), owner=True)
     assert p.rpc("routable_packs", Json({B: ROUTES[B]})) == legacy
+
+
+def test_funding_and_route_must_be_available_on_the_same_slot(ordered):
+    p = ordered
+    for n in (790, 804, 809):
+        install(p, n)
+    register(p, 1, 1, 10_000, proof("wallet", 10_000))
+    select(p, "crossed", 0, 0, 100)
+    select(p, "crossed", 1, 1, 100)
+    assert claim(p, "crossed", expected=None) == {"model": A}
+    p.rpc("route_backoff", A, ROUTES[A], 120)
+    assert p.rpc("selected_packs") == ["pool-" + digest("crossed")]
+    assert p.rpc("routable_packs", Json({A: ROUTES[A]})) == []
+    # Explicitly moving the original second slot makes that same batch eligible again.
+    p.sql("update collection_selected_slots set work_rank=0 where slot=1", owner=True)
+    assert p.rpc("routable_packs", Json({A: ROUTES[A]})) == ["pool-" + digest("crossed")]

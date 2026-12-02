@@ -28,7 +28,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 GATEWAY_HOST = "ec2-user@52.91.135.79"
-VALIDATOR_HOST = "ec2-user@100.59.201.156"
+VALIDATOR_HOST = "ec2-user@leadpoet-validator-ssm"
 GATEWAY_SECRET = "leadpoet/prod/gateway/env"
 VALIDATOR_SECRET = "leadpoet/prod/validator/env"
 DEFAULT_SSH_KEY = Path.home() / ".ssh" / "leadpoet-2026-07-28.pem"

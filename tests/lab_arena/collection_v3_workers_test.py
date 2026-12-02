@@ -744,7 +744,7 @@ def test_even_sized_finite_selection_spreads_the_first_preview_across_lanes(tmp_
     assert set(first) == batches
 
 
-def test_assigned_shard_rechecks_funding_after_its_own_lanes_go_idle():
+def test_assigned_shard_rechecks_funding_after_its_own_lanes_go_idle(capsys):
     now = [0]
     waits = []
     queued = iter([(0, set()), (20, {"approved"})])
@@ -768,6 +768,7 @@ def test_assigned_shard_rechecks_funding_after_its_own_lanes_go_idle():
         )
     assert result == 8 and sorted(spent) == list(range(32, 40))
     assert waits == [30, 30]
+    assert json.loads(capsys.readouterr().out) == {"status": "idle_shard_refill", "shard": 1, "lanes": 8}
 
 
 def test_idle_shard_obeys_timer_drain_without_resubmitting_work():

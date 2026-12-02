@@ -1433,6 +1433,9 @@ def run_governed_lanes(
                         if not hint[0] or not hint[1]:
                             continue
                         refill_tick = partial(tick, first_poll=hint)
+                    if not done:
+                        print(json.dumps({"status": "idle_shard_refill", "shard": args.worker_shard,
+                                          "lanes": len(ready)}), flush=True)
                     for lane in ready:
                         running[workers.submit(refill_tick, args, lane, deadline)] = lane
     if stopped:

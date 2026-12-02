@@ -967,12 +967,13 @@ def run_experiment(
                     )
                 manifest["verification"] = save("native-verification", evidence)
                 status = "accepted" if evidence["complete_verified"] else "rejected"
-                label = "accepted" if evidence["task_pass"] else "code_rejected"
-                quality = (
-                    {"training_status": label, "payment_rule": POOL_PAYMENT_RULE}
-                    if status == "accepted"
-                    else {"training_status": label}
-                )
+                if evidence["complete_verified"]:
+                    label = "accepted" if evidence["task_pass"] else "code_rejected"
+                    quality = {"training_status": label, "payment_rule": POOL_PAYMENT_RULE}
+                else:
+                    finish = row["evidence"]["finish"]
+                    reason = finish if finish in ("step_limit", "output_limit") else "completion_unverified"
+                    quality = {"training_status": "incomplete", "completion_reason": reason}
             else:
                 complete = all(
                     packet["checks"].get(k) is True

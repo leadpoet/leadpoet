@@ -171,6 +171,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         795,
         797,
         798,
+        814,
         815,
     ):
         apply(p, next(SCRIPTS.glob(f"{n}-*.sql")))
@@ -534,6 +535,12 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 assert receipt["document"]["generation_id"] == generated[-1]
                 assert p.sql("select cost_microusd from public.collection_call_receipts where job_id=%s",
                              (job,), owner=True) == 10
+                from lab_arena.collection_cli import audit_vault_receipts
+                entry = intake.CollectionIntake(database, None, "live")
+                rows = entry.vault_receipts(miner.ss58_address, {"since": 0})["receipts"]
+                checked = audit_vault_receipts(rows, vault.identity(), miner.ss58_address)
+                assert not checked["bad_receipts"]
+                assert any(call["provider_request_id"] == generated[-1] for call in checked["calls"])
                 with pytest.raises(intake.IntakeError) as denied:
                     intake.CollectionIntake(database, None, "live").register(signed, miner.ss58_address, creds)
                 assert denied.value.code == "collection_logging_barred" and denied.value.status == 403

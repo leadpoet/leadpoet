@@ -15,6 +15,7 @@ from bittensor_wallet import Keypair
 
 from lab_arena import (
     broker,
+    collection_cli,
     collection_intake as intake,
     collection_vault as funding,
     contracts,
@@ -58,6 +59,12 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
         q.execute(
             (
                 Path(__file__).parents[2] / "scripts/782-standing-vault-dispatch.sql"
+            ).read_text()
+        )
+        q.execute(
+            (
+                Path(__file__).parents[2]
+                / "scripts/814-collection-vault-receipts-read.sql"
             ).read_text()
         )
         q.execute((Path(__file__).parents[2] / "scripts/815-collection-logging-findings.sql").read_text())
@@ -461,6 +468,59 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
             == 15
         )
         assert reward_job["reward_rate_bps"] == 15000
+
+        # The funding miner reads the vault's signed receipt for each call on their key.
+        own = miner.ss58_address
+        page = entry.vault_receipts(own, {"since": 0})
+        rows = page["receipts"]
+        assert not page["more"] and [(r["job_id"], r["request_id"]) for r in rows] == [
+            *((job["job_id"], r) for r in ("break-after", "late-bill", "lost-provider", "turn-1")),
+            (reward_job["job_id"], "reward"),
+        ]
+        assert rows[3]["receipt"] == signed_receipt and rows[3]["provider"] == "openrouter"
+        assert rows[3]["scenario_id"] == job["scenario_id"] and rows[3]["model"] == model
+        # A call the vault was allowed to make stays visible before its receipt arrives.
+        assert rows[0]["receipt"] is None
+        shown = json.dumps(rows)
+        assert not any(
+            private in shown
+            for private in (OPENROUTER_KEY, MANAGEMENT_KEY, sealed["envelope"], "synthetic", lease, private_owner)
+        )
+        paged, cursor = [], {}
+        monkeypatch.setattr(intake, "RECEIPT_PAGE_SIZE", 2)
+        for _ in range(len(rows)):
+            part = entry.vault_receipts(own, {"since": 0, **cursor})
+            paged += part["receipts"]
+            if not part["more"]:
+                break
+            cursor = {"after_job": paged[-1]["job_id"], "after_request": paged[-1]["request_id"]}
+        assert paged == rows
+        monkeypatch.setattr(intake, "RECEIPT_PAGE_SIZE", 200)
+        other = Keypair.create_from_uri("//AnotherFundingMiner").ss58_address
+        assert entry.vault_receipts(other, {"since": 0}) == {"receipts": [], "more": False}
+        assert intake.CollectionIntake(database, NoPlaintext(), "pilot").vault_receipts(own, {"since": 0})["receipts"] == []
+        assert entry.vault_receipts(own, {"since": 4_102_444_800})["receipts"] == []
+        for invalid in ({}, {"since": "0"}, {"since": 0, "after_job": job["job_id"]}, {"since": 0, "hotkey": other}):
+            with pytest.raises(intake.IntakeError):
+                entry.vault_receipts(own, invalid)
+        assert not pool.sql(
+            "select bool_or(has_function_privilege(r,'public.collection_vault_receipts_v1(text,text,bigint,uuid,text,integer)','EXECUTE'))"
+            " from unnest(array['anon','authenticated','service_role','public']) r",
+            owner=True,
+        )
+        audit = collection_cli.audit_vault_receipts(rows, vault.identity(), own)
+        assert audit["bad_receipts"] == []
+        assert [c["request_id"] for c in audit["calls"]] == ["late-bill", "lost-provider", "turn-1", "reward"]
+        assert audit["awaiting_receipt"] == [
+            {"job_id": job["job_id"], "request_id": "break-after", "reserved_at": rows[0]["reserved_at"]}
+        ]
+        assert audit["calls"][2]["provider_request_id"] == gen_id and audit["calls"][2]["outcome"] == "response"
+        # A receipt counts only for the miner, job and request the vault signed it for.
+        forged = dict(rows[3], receipt=dict(signed_receipt, document=dict(signed_receipt["document"], standing_request="reward")))
+        moved = dict(rows[3], request_id="reward")
+        for wrong in (forged, moved):
+            assert collection_cli.audit_vault_receipts([wrong], vault.identity(), own)["bad_receipts"]
+        assert len(collection_cli.audit_vault_receipts(rows, vault.identity(), other)["bad_receipts"]) == 4
         assert (
             entry.revoke(miner.ss58_address, response["registration_id"])["status"]
             == "revoked"

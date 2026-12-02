@@ -85,7 +85,7 @@ SYNTHETIC_SCENARIO = re.compile(
 )
 SCOPE = {
     op: "lab_arena.collection." + op + ".v1"
-    for op in ("register", "revoke", "statement")
+    for op in ("register", "revoke", "statement", "receipts")
 }
 CORRECTION_SCOPE = "synthetic_corrections"
 # Keep historical consent identifiable without upgrading its permissions.
@@ -140,6 +140,7 @@ TERMS_HASH = SYNTHETIC_TRAINING_TERMS_HASH
 LABEL = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 SHA = re.compile(r"sha256:[0-9a-f]{64}")
 MAX_MICROUSD = 10_000_000_000
+RECEIPT_PAGE_SIZE = 200
 _SIGNATURES = {
     "register": (
         ("id", "uuid"),
@@ -180,6 +181,14 @@ _SIGNATURES = {
     "report_logging": (("job", "uuid"), ("lease", "text"), ("request", "text"), ("generation", "text")),
     "logging_barred": (("hotkey", "text"), ("owner", "text"), ("fingerprint", "text")),
     "statement": (("hotkey", "text"), ("mode", "text")),
+    "vault_receipts": (
+        ("hotkey", "text"),
+        ("mode", "text"),
+        ("since", "bigint"),
+        ("job", "uuid"),
+        ("request", "text"),
+        ("limit", "integer"),
+    ),
 }
 
 
@@ -632,6 +641,32 @@ class CollectionIntake:
                 "collection_reward_statement_v1", {"p_hotkey": hotkey}
             )
         return statement
+
+    def vault_receipts(self, hotkey, body):
+        """One page of the vault's signed receipts for this miner's own lab calls.
+
+        Oldest job first. ``after_job`` and ``after_request`` name the last row
+        of the previous page. A call with no receipt yet has a null receipt.
+        """
+        since, job, request = (body.get(k) for k in ("since", "after_job", "after_request"))
+        if (
+            not set(body) <= {"since", "after_job", "after_request"}
+            or type(since) is not int
+            or not 0 <= since <= 4_102_444_800
+            or (job is None) != (request is None)
+            or (request is not None and (not isinstance(request, str) or not 0 < len(request) <= 160))
+        ):
+            raise IntakeError("collection_receipts_request_invalid")
+        rows = self._rpc(
+            "vault_receipts",
+            hotkey=hotkey,
+            mode=self.mode,
+            since=since,
+            job=None if job is None else _uuid(job),
+            request=request,
+            limit=RECEIPT_PAGE_SIZE,
+        )
+        return {"receipts": rows, "more": len(rows) == RECEIPT_PAGE_SIZE}
 
     def claim(
         self,

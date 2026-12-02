@@ -1,0 +1,183 @@
+from concurrent.futures import ThreadPoolExecutor
+from psycopg2.extras import Json
+
+from tests.lab_arena.collection_bounded_invoice_reads_pg_test import install_index, prepare
+from tests.lab_arena.collection_ordered_fallback_pg_test import install
+from tests.lab_arena.collection_provider_credit_pg_test import proof, register
+from tests.lab_arena.collection_reservation_room_pg_test import measured
+from tests.lab_arena.collection_grouped_reservations_pg_test import register_key, archived_reservations
+from tests.lab_arena.collection_clipped_payer_pg_test import history
+from tests.lab_arena.collection_single_cap_claim_pg_test import acquire, current, db, pool
+from tests.lab_arena.collection_standing_pool_pg_test import digest
+
+
+def totals(p, key):
+    value = p.sql("""select jsonb_build_array(settled_microusd,unresolved_microusd)
+                     from collection_key_cost_totals where key_id=%s""", (key,), owner=True)
+    original = p.sql("""select jsonb_build_array(coalesce(sum(r.cost_microusd),0),
+                          coalesce(sum(c.reserved_microusd)filter(where r.cost_microusd is null),0))
+                        from collection_calls c left join collection_call_receipts r using(job_id,request_id)
+                        where c.key_id=%s""", (key,), owner=True)
+    assert value == original
+    return value
+
+
+def test_existing_calls_new_grants_and_late_receipts(current):
+    p = current
+    job, token = prepare(p, 1_000_000)
+    install(p, 829)
+    key = job["openrouter_key_id"]
+    assert p.reserve(job, token, "unknown", 20) == "reserved"
+    p.record(job, token, "unknown", None, "gen-unknown")
+    # Install over an existing positive invoice and a previously unknown receipt.
+    install(p, 831)
+    assert totals(p, key) == [20, 20]
+    assert p.reserve(job, token, "free", 15) == "reserved"
+    assert p.reserve(job, token, "free", 15) == "already_reserved"
+    p.record(job, token, "free", 0, "gen-free")
+    p.record(job, token, "free", 0, "gen-free")
+    assert totals(p, key) == [20, 20]
+    assert p.reserve(job, token, "priced", 20) == "reserved"
+    p.record(job, token, "priced", 9, "gen-priced")
+    assert totals(p, key) == [29, 20]
+
+    p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 201)
+    args = (job["job_id"], "unknown", "gen-unknown", digest("unknownresponse"), digest("lookup"), 32)
+    for _ in range(2):
+        assert p.rpc("settle_generation", *args)["status"] == "settled"
+    assert totals(p, key) == [61, 0]
+    grant = register(p, 2, 1, 2_000_000, proof("another-wallet", 2_000_000))
+    assert totals(p, grant[6].adapted["key_id"]) == [0, 0]
+    install(p, 831)
+    assert totals(p, key) == [61, 0]
+    assert not p.sql("""select has_table_privilege('lab_arena_service','collection_key_cost_totals','SELECT')
+                        or has_table_privilege('service_role','collection_key_cost_totals','UPDATE')""", owner=True)
+
+
+def test_parallel_reservations_and_rollback(current):
+    p = current
+    job, token = prepare(p, 2_000_000)
+    install(p, 829)
+    install(p, 831)
+    key = job["openrouter_key_id"]
+
+    def collect(i):
+        request = "concurrent-" + str(i)
+        assert p.reserve(job, token, request, 4) == "reserved"
+        p.record(job, token, request, i % 5, "gen-" + request)
+
+    with ThreadPoolExecutor(6) as workers:
+        list(workers.map(collect, range(12)))
+    expected = [20 + sum(i % 5 for i in range(12)), 0]
+    assert totals(p, key) == expected
+    # Both the append and its derived totals roll back together.
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as c:
+        c.execute("set local role lab_arena_owner")
+        c.execute("""insert into collection_calls(job_id,request_id,provider,key_id,request_hash,reserved_microusd)
+                     values (%s,'rolled-back','openrouter',%s,%s,11)""", (job["job_id"], key, digest("rollback")))
+        conn.rollback()
+    assert totals(p, key) == expected
+
+def test_renewed_key_uses_only_original_holds_and_handles_missing_totals(current):
+    p = current
+    install(p, 799)
+    fingerprint = "sha256:" + digest("same-funder")
+    old, old_job = register_key(p, 1, fingerprint, 4_000_000)
+    archived_reservations(p, old_job, [2**63 - 1, 2**63 - 1])
+    p.rpc("revoke", old[0], old[1], "live")
+    _, last_paid = register_key(p, 2, fingerprint, 4_000_000)
+    history(p, last_paid, 1023)
+    for n in (811, 812, 813, 824):
+        install(p, n)
+    install_index(p)
+    install(p, 829)
+    token = "sha256:" + digest("renewed-live-lease")
+    job = acquire(p, "renewed-active", cost=100, token=token)
+    assert measured(p, job, token, "old-bound", 10) == ("reserved", 1)
+    install(p, 831)
+    assert measured(p, job, token, "new-bound", 10) == ("reserved", 0)
+    assert totals(p, old_job["openrouter_key_id"]) == [20, 0]
+    assert totals(p, job["openrouter_key_id"]) == [20, 20]
+    p.sql("delete from collection_key_cost_totals where key_id=%s", (old_job["openrouter_key_id"],), owner=True)
+    assert measured(p, job, token, "missing-predecessor", 10) == ("reserved", 1)
+    install(p, 831)
+    assert measured(p, job, token, "restored-predecessor", 10) == ("reserved", 0)
+    # Even an imported extra pending-index entry keeps the original conservative charge.
+    p.sql("""insert into collection_unsettled_standing_calls
+             select job_id,request_id from collection_calls where job_id=%s and reserved_microusd=%s limit 1""",
+          (old_job["job_id"], 2**63 - 1), owner=True)
+    assert p.sql("select public.collection_clipped_signed_room_v1(%s,1,null)",
+                 (job["openrouter_key_id"],), owner=True) == 0
+
+
+def test_inconsistent_or_disabled_summary_never_prevents_an_original_bill(current):
+    p = current
+    job, token = prepare(p, 1_000_000)
+    install(p, 829)
+    install(p, 831)
+    key = job["openrouter_key_id"]
+    assert p.reserve(job, token, "unknown", 12) == "reserved"
+    p.sql("update collection_key_cost_totals set unresolved_microusd=0 where key_id=%s", (key,), owner=True)
+    p.record(job, token, "unknown", 14, "gen-priced")
+    assert p.sql("select settled_microusd is null and unresolved_microusd is null from collection_key_cost_totals where key_id=%s",
+                 (key,), owner=True)
+    assert measured(p, job, token, "invalid-summary", 5) == ("reserved", 1)
+    install(p, 831)
+    assert totals(p, key) == [34, 5]
+    p.sql("alter table collection_calls disable trigger collection_add_original_reservation", owner=True)
+    assert measured(p, job, token, "disabled", 5) == ("reserved", 1)
+    p.sql("alter table collection_calls enable trigger collection_add_original_reservation", owner=True)
+    install(p, 831)
+    assert totals(p, key) == [34, 10]
+
+
+def test_unresolved_totals_are_numeric_and_do_not_create_spend_room(current):
+    p = current
+    job, _ = prepare(p, 1_000_000)
+    install(p, 829)
+    install(p, 831)
+    key = job["openrouter_key_id"]
+    maximum = 2**63 - 1
+    for name in ("first-imported-unknown", "second-imported-unknown"):
+        p.sql("""insert into collection_calls(job_id,request_id,provider,key_id,request_hash,reserved_microusd)
+                 values (%s,%s,'openrouter',%s,%s,%s)""",
+              (job["job_id"], name, key, digest(name), maximum), owner=True)
+    assert totals(p, key) == [20, maximum * 2]
+    assert p.sql("select public.collection_clipped_signed_room_v1(%s,1,null)", (key,), owner=True) == 0
+    install(p, 831)
+    assert totals(p, key) == [20, maximum * 2]
+
+
+def test_install_includes_a_request_committed_while_waiting_for_the_original_tables(current):
+    import time
+    from threading import Event
+
+    p = current
+    job, _ = prepare(p, 1_000_000)
+    install(p, 829)
+    key = job["openrouter_key_id"]
+    started = Event()
+
+    def bootstrap():
+        started.set()
+        install(p, 831)
+
+    with ThreadPoolExecutor(1) as workers, p.driver.connect(**p.dsn) as conn, conn.cursor() as c:
+        c.execute("set local role lab_arena_owner")
+        c.execute("""insert into collection_calls(job_id,request_id,provider,key_id,request_hash,reserved_microusd)
+                     values (%s,'before-install','openrouter',%s,%s,123)""",
+                  (job["job_id"], key, digest("before-install")))
+        pending = workers.submit(bootstrap)
+        assert started.wait(2)
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            c.execute("""select exists(select from pg_locks where relation='public.collection_calls'::regclass
+                         and mode='ShareRowExclusiveLock' and not granted)""")
+            if c.fetchone()[0]:
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("the migration did not wait for the original reservation")
+        conn.commit()
+        pending.result(timeout=4)
+    assert totals(p, key) == [20, 123]

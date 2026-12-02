@@ -403,6 +403,19 @@ class Vault:
                     if proof is None:
                         raise VaultError("check_unavailable", 503)
                     result["provider_credit"] = proof
+                    if consent["body"].get("source_profile") == "public-company-html-v1":
+                        # An unavailable optional quote must never invalidate a legitimate
+                        # enrollment or block existing supported, funded operations.
+                        try:
+                            detail = self._probe(tool, "https://code.deepline.com" + standing_credit.FIRECRAWL_TERMS_PATH,
+                                                 runtime, "research_price", metadata_only=True)
+                            plan = self._probe(tool, "https://code.deepline.com" + standing_credit.BILLING_PLAN_PATH,
+                                               runtime, "research_price")
+                            prices = standing_credit.authenticated_plain_html_tariff(detail, plan)
+                            if prices:
+                                result["research_tool_prices"] = prices
+                        except (VaultError, _Invalid):
+                            pass
                 if provider == "findymail" and account.get("has_capacity") is not None:
                     # Usage plans expose remaining capacity as a boolean. Their
                     # numeric credits may be zero even when requests can run.
@@ -744,14 +757,17 @@ class Vault:
         signature = self._receipts_key.sign(canonical(document), ec.ECDSA(hashes.SHA256()))
         return {"document": document, "signature": signature.hex(), "public_key": self.receipts_public_key}
 
-    def _probe(self, tool: Tool, url: str, secret: str, key_name: str) -> Mapping:
+    def _probe(self, tool: Tool, url: str, secret: str, key_name: str, *, metadata_only=False) -> Mapping:
         """GET ``url`` with ``secret``; a refusal is ``<key_name>_invalid`` or ``_no_credit``."""
 
         parts = urlsplit(url)
-        headers, target = tool.place(secret, {"accept": "application/json", "user-agent": "leadpoet-lead-order-vault/1"},
-                                     parts.path + ("?" + parts.query if parts.query else ""))
+        probe_headers = {"accept": "application/json", "user-agent": "leadpoet-lead-order-vault/1"}
+        if metadata_only:
+            probe_headers["x-deepline-tool-meta-only"] = "1"
+        headers, target = tool.place(secret, probe_headers, parts.path + ("?" + parts.query if parts.query else ""))
         try:
-            response = self._upstream("GET", parts.hostname, target, headers, b"", CHECK_TIMEOUT_SECONDS, 65536)
+            response = self._upstream("GET", parts.hostname, target, headers, b"",
+                                      min(3, CHECK_TIMEOUT_SECONDS) if key_name == "research_price" else CHECK_TIMEOUT_SECONDS, 65536)
         except UpstreamError:
             raise VaultError("check_unavailable", 503) from None
         if response.status in tool.invalid_statuses:

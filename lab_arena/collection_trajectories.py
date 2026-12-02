@@ -22,7 +22,7 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
     from lab_arena.chain import verify_hotkey_signature
 
     from lab_arena.collection_pool import (
-        LIVE_RESEARCH_POOL_SCOPE, LIVE_RESEARCH_POOL_TERMS_HASH, LIVE_RESEARCH_POOL_TERMS_BY_RATE, LIVE_RESEARCH_PROVIDER_TERMS_HASH,
+        LIVE_RESEARCH_POOL_SCOPE, LIVE_RESEARCH_POOL_TERMS_HASH, LIVE_RESEARCH_POOL_TERMS_BY_RATE, LIVE_RESEARCH_PROVIDER_TERMS_HASH, PUBLIC_SCRAPE_SCOPE, PUBLIC_SCRAPE_TERMS_HASH,
         POOL_TERMS_HASH, POOL_TERMS_BY_RATE, STANDING_POOL_SCOPES, job_reward_rate,
     )
     pool = mode == "live" and scope in STANDING_POOL_SCOPES and re.fullmatch(r"pool-[0-9a-f]{64}", batch)
@@ -88,7 +88,7 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
                 )
                 if (intake.standing_limit(dl["body"]) != tool["limit"]
                         or dl["body"].get("funded_provider") != "deepline"
-                        or dl["body"].get("terms_sha256") != LIVE_RESEARCH_PROVIDER_TERMS_HASH
+                        or dl["body"].get("terms_sha256") != (PUBLIC_SCRAPE_TERMS_HASH if dl["body"].get("source_profile") == PUBLIC_SCRAPE_SCOPE else LIVE_RESEARCH_PROVIDER_TERMS_HASH)
                         or dl["hotkey"] != tool["miner_hotkey"]
                         or str(UUID(hex=dl["request_id"])) != tool["registration_id"]):
                     raise ValueError("invalid independent Deepline grant")

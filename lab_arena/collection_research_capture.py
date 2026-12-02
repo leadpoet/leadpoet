@@ -53,14 +53,16 @@ class ResearchWebEgress(WebEgressServer):
 
 
 INDEPENDENT_PAYERS = "signed-provider-grants-v1"
+PUBLIC_COMPANY_GRANT = "collection.public-company-research-grant.v1"
 
 
 class ResearchGrant:
     def __init__(self, document, pinned_sha256):
         self.sha256 = contracts.document_hash(document)
+        self.public_company = document.get("schema") == PUBLIC_COMPANY_GRANT
         if (
             self.sha256 != pinned_sha256
-            or set(document) - {"payer_selection"}
+            or set(document) - ({"payer_selection", "public_urls"} if self.public_company else {"payer_selection"})
             != {
                 "schema",
                 "approvals",
@@ -76,7 +78,7 @@ class ResearchGrant:
                 "hosts",
                 "deepline_requests",
             }
-            or document["schema"] != "collection.research-grant.v1"
+            or document["schema"] not in ("collection.research-grant.v1", PUBLIC_COMPANY_GRANT)
         ):
             raise ValueError("research approval differs from deployment pin")
         self.independent = "payer_selection" in document
@@ -97,8 +99,9 @@ class ResearchGrant:
         ):
             raise ValueError("invalid licensed research identity")
         approvals = document["approvals"]
+        expected_approvals = REQUIRED_APPROVALS - {"provider_zero_retention"} if self.public_company else REQUIRED_APPROVALS
         if (
-            set(approvals) != REQUIRED_APPROVALS
+            set(approvals) != expected_approvals
             or not all(contracts.SHA256_RE.fullmatch(v) for v in approvals.values())
             or not all(
                 contracts.SHA256_RE.fullmatch(document[k])
@@ -125,6 +128,19 @@ class ResearchGrant:
             )
         ):
             raise ValueError("invalid licensed provider request list")
+        if self.public_company:
+            urls = document.get("public_urls")
+            if (not self.independent or not isinstance(urls, list) or not 1 <= len(urls) <= 16
+                    or any(not isinstance(url,str) or _host(url) not in document["hosts"]
+                           or urlsplit(url).query or urlsplit(url).fragment
+                           or not urlsplit(url).path.lower().endswith((".html", ".htm")) for url in urls)):
+                raise ValueError("public research requires exact approved corporate HTML sources")
+            # The enclave compares normalized parameter hashes before paid dispatch.
+            # Bind its allowlist to the very same URLs and request shape the miner signed.
+            from lead_order_vault.standing_credit import plain_html_payload
+            allowed = {contracts.document_hash({"tool":"firecrawl_scrape","payload":plain_html_payload(url)}) for url in urls}
+            if set(document["deepline_requests"]) != allowed:
+                raise ValueError("public scrape parameters differ from the frozen URLs")
         self.document = json.loads(contracts.canonical_json(document))
 
     @classmethod
@@ -176,6 +192,14 @@ class ResearchGrant:
     def provider_request(self, op, params):
         self.active()
         if op == "deepline.execute":
+            if self.public_company:
+                from lead_order_vault.standing_credit import plain_html_request
+                payload = params.get("payload")
+                if (params.get("tool") != "firecrawl_scrape" or not plain_html_request(payload)
+                        or payload["url"] not in self.document["public_urls"]
+                        or contracts.document_hash(params) not in self.document["deepline_requests"]):
+                    raise ValueError("unapproved public corporate source")
+                return
             if (
                 params.get("tool") not in PASSIVE
                 or contracts.document_hash(params)

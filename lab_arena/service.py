@@ -2797,9 +2797,11 @@ class ArenaService:
             self._collection_status_cache = (time.monotonic() + 30, mode, result)
             return result
 
-    def collection_terms(self, task_scope: Optional[str] = None, offer_id: Optional[str] = None, funded_provider: Optional[str] = None) -> Dict[str, Any]:
+    def collection_terms(self, task_scope: Optional[str] = None, offer_id: Optional[str] = None, funded_provider: Optional[str] = None, source_profile: Optional[str] = None) -> Dict[str, Any]:
         from lab_arena import collection_intake
         mode = self.collection_mode()
+        if source_profile is not None and (source_profile != collection_intake.PUBLIC_SCRAPE_SCOPE or funded_provider != "deepline"):
+            raise ServiceError("collection_scope_unavailable", 422)
         if funded_provider is not None and (mode != "live" or task_scope != collection_intake.LIVE_RESEARCH_POOL_SCOPE
                                            or offer_id is not None or funded_provider not in collection_intake.RESEARCH_PROVIDERS):
             raise ServiceError("collection_scope_unavailable", 422)
@@ -2817,7 +2819,7 @@ class ArenaService:
                         return collection_intake.terms(
                             mode,
                             collection_intake.LIVE_RESEARCH_POOL_SCOPE,
-                            reward_rate_bps=15000, funded_provider=funded_provider,
+                            reward_rate_bps=15000, funded_provider=funded_provider, source_profile=source_profile,
                         )
                     rate = collection_intake.active_pool_reward_rate(self._store._transport)
                     return collection_intake.terms(mode, collection_intake.POOL_SCOPE, reward_rate_bps=rate)
@@ -2883,6 +2885,8 @@ class ArenaService:
                 term_args = (signed["body"].get("task_scope"), signed["body"].get("offer_id"))
                 if "funded_provider" in signed["body"]:
                     term_args += (signed["body"]["funded_provider"],)
+                    if "source_profile" in signed["body"]:
+                        term_args += (signed["body"]["source_profile"],)
                 published = self.collection_terms(*term_args) if mode == "live" else None
                 return intake.register(signed, owner.coldkey, request["credentials"], published=published)
             if operation == "revoke" and set(signed["body"]) == {"registration_id"}:

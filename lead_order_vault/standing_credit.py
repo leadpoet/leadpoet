@@ -95,3 +95,56 @@ def deepline(wallet, started):
         }
     except (KeyError, TypeError, ValueError, ArithmeticError):
         return None
+
+
+# Plain Firecrawl HTML has a fixed base; the separately described premium,
+# parsing and ZDR surcharges are never priced from approximate amounts.
+PLAIN_HTML_TARIFF = "firecrawl-basic-html-markdown-v1"
+FIRECRAWL_BASE_SUMMARY = "Base scrape is 0.02 Deepline credits per page."
+FIRECRAWL_BASE_MICROUSD = 2000
+FIRECRAWL_TERMS_PATH = "/api/v2/integrations/firecrawl_scrape/get"
+BILLING_PLAN_PATH = "/api/v2/billing/entitlements"
+
+
+def matches_plain_html_tariff(pricing):
+    return (isinstance(pricing, Mapping) and pricing.get("unit") == "call"
+            and pricing.get("currency") == "USD" and pricing.get("summary") == FIRECRAWL_BASE_SUMMARY)
+
+
+def plain_html_payload(url):
+    return {"url": url, "formats": ["markdown"], "onlyMainContent": True, "proxy": "basic", "parsers": []}
+
+
+def plain_html_request(payload):
+    from urllib.parse import urlsplit
+
+    if not isinstance(payload, Mapping) or not isinstance(payload.get("url"), str):
+        return False
+    if payload != plain_html_payload(payload["url"]) or payload.get("onlyMainContent") is not True:
+        return False
+    try:
+        url = urlsplit(payload["url"])
+        return bool(url.scheme == "https" and url.hostname and url.username is None and url.password is None
+                    and not url.query and not url.fragment and url.path.lower().endswith((".htm", ".html")))
+    except ValueError:
+        return False
+
+
+def authenticated_plain_html_tariff(detail, entitlements):
+    """The actual payer's managed retail rate, never an estimate or another account's tariff."""
+    if not isinstance(detail, Mapping) or not isinstance(entitlements, Mapping):
+        return None
+    entry = detail.get("data", detail)
+    if not isinstance(entry, Mapping):
+        return None
+    entry = entry.get("tool", entry)
+    plan = entitlements.get("plan")
+    if not isinstance(entry, Mapping) or not isinstance(plan, Mapping):
+        return None
+    if (plan.get("sku") != "payg-v1" or entry.get("toolId") != "firecrawl_scrape" or entry.get("provider") != "firecrawl"
+            or entry.get("billingSource") != "managed_by_deepline" or entry.get("credentialSource") != "managed"
+            or entry.get("callable") is not True or entry.get("deprecated") is not False
+            or not isinstance(entry.get("cost"), Mapping) or entry["cost"].get("pricingModel") != "fixed"
+            or entry["cost"].get("billingMode") != "post_deduct" or not matches_plain_html_tariff(entry.get("pricing"))):
+        return None
+    return {PLAIN_HTML_TARIFF: FIRECRAWL_BASE_MICROUSD}

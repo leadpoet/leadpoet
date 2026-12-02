@@ -201,6 +201,7 @@ def _public_call(frame, broker, trace, *, journal=None):
         op,
         frame["parameters"],
         deepline_catalog=broker.catalog,
+        public_company_html=bool(journal is not None and journal.grant.public_company),
         allow_full_thinking=True,
     )
     if journal is not None:
@@ -362,7 +363,7 @@ class RemoteResearch:
                 writer,
                 {
                     "type": "research_start",
-                    "allowed_hosts": self.grant.document["hosts"],
+                    "allowed_hosts": [] if self.grant.public_company else self.grant.document["hosts"],
                     "expires_at": self.grant.document["expires_at"],
                     **{
                         k: job[k]

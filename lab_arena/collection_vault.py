@@ -56,6 +56,48 @@ def route_prices(model, route, minute):
     return endpoint_prices(routes, models=[model])["models"][model]
 
 
+def research_credit_proof(checked, consent):
+    """An older attested build verifies funding but does not read tool metadata.
+    The gateway may verify its own account in that case. Other miners' sealed
+    keys remain in the enclave.
+    """
+    import json
+    from lead_order_vault import standing_credit
+    from lead_order_vault.vault import UpstreamError, https_upstream
+
+    proof = checked.get("provider_credit")
+    body = consent["body"]
+    if not proof or body.get("source_profile") != "public-company-html-v1":
+        return proof
+    if (checked.get("provider") != "deepline" or checked.get("miner_hotkey") != consent["hotkey"]
+            or checked.get("status") != "valid" or checked.get("standing_protocol") != "native-reservation-v1"):
+        return proof
+    prices = checked.get("research_tool_prices")
+    if prices is None:
+        owned = os.environ.get("LAB_ARENA_DEEPLINE_API_KEY")
+        if (not owned or contracts.hash_bytes(owned.encode()) != checked.get("standing_fingerprint")
+                or contracts.document_hash({"deepline_api_key": owned}) != body.get("credentials_sha256")):
+            return proof
+
+        def read(path, *, metadata_only=False):
+            headers = {"authorization": "Bearer " + owned, "accept": "application/json"}
+            if metadata_only:
+                headers["x-deepline-tool-meta-only"] = "1"
+            result = https_upstream("GET", "code.deepline.com", path, headers, b"", 3, 65536)
+            return json.loads(result.body) if result.status == 200 else None
+
+        try:
+            prices = standing_credit.authenticated_plain_html_tariff(
+                read(standing_credit.FIRECRAWL_TERMS_PATH, metadata_only=True), read(standing_credit.BILLING_PLAN_PATH)
+            )
+        except (UpstreamError, ValueError, RecursionError):
+            return proof
+    expected = {standing_credit.PLAIN_HTML_TARIFF: standing_credit.FIRECRAWL_BASE_MICROUSD}
+    if prices != expected or type(prices[standing_credit.PLAIN_HTML_TARIFF]) is not int:
+        return proof
+    return {**proof, "research_tool_prices": expected}
+
+
 def consume(database, document, caller):
     token = os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")
     if (

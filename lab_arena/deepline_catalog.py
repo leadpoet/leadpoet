@@ -643,7 +643,7 @@ def _public_url(value: Any) -> None:
         raise CatalogError("invalid_public_url") from exc
 
 
-def validate_payload(snapshot: Mapping[str, Any], tool_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+def validate_payload(snapshot: Mapping[str, Any], tool_id: str, payload: Mapping[str, Any], *, public_company_html=False) -> dict[str, Any]:
     """Validate a request against its frozen schema and company-only policy."""
     entry = tool_entry(snapshot, tool_id)
     payload = _copy(payload)
@@ -668,6 +668,10 @@ def validate_payload(snapshot: Mapping[str, Any], tool_id: str, payload: Mapping
         elif isinstance(value, dict):
             for key, child in value.items():
                 name = _name(key)
+                if public_company_html and value is payload and tool_id == "firecrawl_scrape" and name == "proxy" and child == "basic":
+                    from lead_order_vault.standing_credit import plain_html_request
+                    if plain_html_request(payload):
+                        continue  # Only the vendor's basic mode, never an address or an enhanced proxy.
                 if name in _SECRET_FIELDS or _words(name) & _WRITE_WORDS:
                     raise CatalogError("forbidden_payload_field")
                 if name in {"job_id", "run_id", "task_id", "request_id"} and not entry.get("async_parent"):

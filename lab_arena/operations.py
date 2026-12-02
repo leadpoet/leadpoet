@@ -1570,7 +1570,7 @@ def _drop_superseded_fields(operation: Operation, parameters: Mapping[str, Any])
 
 
 def validate_operation_request(operation_id: str, parameters: Any, *, deepline_catalog: Optional[Mapping[str, Any]] = None,
-                               allow_full_thinking: bool = False) -> Dict[str, Any]:
+                               allow_full_thinking: bool = False, public_company_html: bool = False) -> Dict[str, Any]:
     """Validate and normalize ``parameters`` for one operation.
 
     Unknown fields, forbidden names, wrong types, out-of-range values, and
@@ -1720,7 +1720,7 @@ def validate_operation_request(operation_id: str, parameters: Any, *, deepline_c
         if deepline_catalog is not None:
             from lab_arena import deepline_catalog as catalog
             try:
-                normalized["payload"] = catalog.validate_payload(deepline_catalog, tool, payload)
+                normalized["payload"] = catalog.validate_payload(deepline_catalog, tool, payload, public_company_html=public_company_html)
             except catalog.CatalogError as exc:
                 raise OperationRequestError("invalid_field", "$.payload") from exc
         # These additions are read-only single-record operations. In particular,
@@ -2382,6 +2382,7 @@ def build_outbound_request(
     operation_id: str,
     parameters: Any,
     *,
+    public_company_html: bool = False,
     openrouter_provider_policy: Optional[Mapping[str, Any]] = None,
     judge_provider_routing: Optional[list[str]] = None,
     deepline_catalog: Optional[Mapping[str, Any]] = None,
@@ -2401,7 +2402,7 @@ def build_outbound_request(
 
     operation = _operation(operation_id)
     normalized = validate_operation_request(operation_id, parameters, deepline_catalog=deepline_catalog,
-                                            allow_full_thinking=allow_full_thinking)
+                                            allow_full_thinking=allow_full_thinking, public_company_html=public_company_html)
     if type(industry_schema_order) is not bool or industry_schema_order and (
         operation_id != "openrouter.chat"
         or (normalized.get("model") != "openai/gpt-6.1-sol" and not allow_full_thinking)

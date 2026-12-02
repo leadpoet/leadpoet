@@ -17,7 +17,7 @@ from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_TERMS_HASH,
     POOL_PAYMENT_RULE,
 )
-from lab_arena.collection_research_capture import INDEPENDENT_PAYERS, REQUIRED_APPROVALS, ResearchGrant
+from lab_arena.collection_research_capture import INDEPENDENT_PAYERS, PUBLIC_COMPANY_GRANT, REQUIRED_APPROVALS, ResearchGrant
 from lab_arena.collection_research_pool import SCHEMA, load_research_pack
 from scripts.collection_relay import validate_command
 from scripts.collection_review import read_file
@@ -90,8 +90,8 @@ def compile_live_research_packs(
     for m in models:
         if m not in GENERATOR_ROUTES:
             raise ValueError(f"unsupported standing research model: {m}")
-    if not isinstance(approvals, dict) or set(approvals) != REQUIRED_APPROVALS:
-        raise ValueError("approvals must supply all four required deployment receipt hashes")
+    if not isinstance(approvals, dict):
+        raise ValueError("approvals must contain the case-specific deployment receipt hashes")
 
     index_sha256 = digest(research_index)
     selected_ids = sorted(research_index)
@@ -152,6 +152,8 @@ def compile_live_research_packs(
             }
             if independent_payers:
                 raw_pack["payer_selection"] = INDEPENDENT_PAYERS
+            if "required_research_tariff" in lic:
+                raw_pack["required_research_tariff"] = lic["required_research_tariff"]
             spec = load_research_pack(raw_pack, prompt)
 
             grant_doc = {
@@ -171,6 +173,9 @@ def compile_live_research_packs(
             }
             if independent_payers:
                 grant_doc["payer_selection"] = INDEPENDENT_PAYERS
+            if "required_research_tariff" in raw_pack:
+                grant_doc["schema"] = PUBLIC_COMPANY_GRANT
+                grant_doc["public_urls"] = lic["public_urls"]
             grant_hash = contracts.document_hash(grant_doc)
             grant = ResearchGrant(grant_doc, grant_hash)
             grant.active()

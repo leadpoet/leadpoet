@@ -887,13 +887,27 @@ class CollectionBroker:
         if deepline_catalog.is_direct_inference_tool(self.catalog, parameters["tool"]):
             raise CollectionCallError("alternate inference is ineligible")
         outbound = operations.build_outbound_request(
-            "deepline.execute", parameters, deepline_catalog=self.catalog
+            "deepline.execute", parameters, deepline_catalog=self.catalog,
+            public_company_html=self.job.get("required_research_tariff") == "firecrawl-basic-html-markdown-v1"
         )
         entry = deepline_catalog.tool_entry(self.catalog, parameters["tool"])
-        price = provider_costs.deepline_reservation_cost(
-            parameters,
-            catalog_entry=entry,
-        ) or provider_costs.deepline_reservation_cost(parameters)
+        price = provider_costs.deepline_reservation_cost(parameters, catalog_entry=entry)
+        if self.job.get("required_research_tariff") == "firecrawl-basic-html-markdown-v1":
+            from lead_order_vault import standing_credit as tariff
+
+            if (parameters["tool"] != "firecrawl_scrape" or not tariff.plain_html_request(parameters["payload"])
+                    or not tariff.matches_plain_html_tariff(entry.get("pricing"))
+                    or price is not None and price.microusd != tariff.FIRECRAWL_BASE_MICROUSD):
+                raise CollectionCallError("public scrape differs from the frozen tariff")
+            ceiling = self.database.rpc("collection_research_price_v1", {
+                "p_job": self.job["job_id"], "p_lease": store.hash_lease_token(self.job["lease_token"]),
+                "p_tariff": tariff.PLAIN_HTML_TARIFF,
+            })
+            if type(ceiling) is not int or ceiling != tariff.FIRECRAWL_BASE_MICROUSD:
+                raise CollectionCallError("public scrape price unavailable for this payer")
+            price = provider_costs.ProviderCost(ceiling, Decimal("0.02"), "credits", "verified_payer_basic_html")
+        elif price is None:
+            price = provider_costs.deepline_reservation_cost(parameters)
         if price is None:
             raise CollectionCallError("unpriced Deepline operation")
         return self._call(

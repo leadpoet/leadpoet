@@ -188,6 +188,9 @@ Poet trains and evaluates the dataset independently. Its signed `collection.poet
 
 The research relay uses the existing worker observation socket and immutable private collection store. Before sending an input, the gateway checks a deployment-pinned approval against the funding registration, signed terms, batch, scenario, model and input. The approval must identify the applicable delegation, zero-retention, source-reuse and personal-data records. Each licensed provider request is frozen by digest. The worker restricts direct HTTPS access to the approved hosts. Existing synthetic enrollments do not carry this research permission.
 
+For a Deepline grant that funds basic Firecrawl requests to prespecified public corporate HTML pages, use `--task-scope live_gtm_research --fund-provider deepline --public-company-scrapes` with the existing collection terms and registration commands. This profile permits ordinary provider workspace retention for the frozen URLs. Its signed terms bind the provider, source profile, total spending limit, and priority. The allocator verifies the enrolled account's tariff and spendable balance. Priority 1 takes precedence over priority 0 for each provider separately. A pending provider bill keeps the funding hold until the original request is priced. Existing grants continue under their signed terms.
+
+
 The private research journal records each approved provider request and result and each HTTP observation as it arrives. Records bind the grant, job, sequence and original body digest. A reported page is evidence of what the sandbox observed. Direct TLS connections can carry unobserved responses, so this path holds those runs out of automated training release. A capture gap, redaction or unavailable right also holds release. No research grant is installed by deployment of the code.
 
 ### Pricing a compensated correction class

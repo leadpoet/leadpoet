@@ -15,6 +15,7 @@ from lab_arena import collection_judge as judge, collection_logging, contracts
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import Experiment, finish_pool_job
 from lab_arena.collection_intake import GENERATOR_ROUTES, RESEARCH_SCENARIO, MAX_MICROUSD
+from lead_order_vault.standing_credit import PLAIN_HTML_TARIFF
 from lab_arena.collection_research_capture import INDEPENDENT_PAYERS
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
@@ -45,7 +46,9 @@ def load_research_pack(raw, prompt):
         "seed",
     }
     if (
-        set(raw) - {"payer_selection"} != fields
+        set(raw) - {"payer_selection","required_research_tariff"} != fields
+        or ("required_research_tariff" in raw and (raw.get("payer_selection") != INDEPENDENT_PAYERS
+                                                  or raw["required_research_tariff"] != PLAIN_HTML_TARIFF))
         or raw["schema"] != SCHEMA
         or raw["mode"] != "live"
         or raw["task_scope"] != LIVE_RESEARCH_POOL_SCOPE
@@ -111,6 +114,9 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
     ):
         if license_doc[field] != expected:
             raise ValueError("deployed research license differs from frozen pack")
+    public_tariff = spec.raw.get("required_research_tariff")
+    if bool(research.grant.public_company) != (public_tariff == PLAIN_HTML_TARIFF):
+        raise ValueError("public corporate source policy differs from the licensed pack")
     if license_doc.get("payer_selection") != spec.raw.get("payer_selection"):
         raise ValueError("licensed payer selection differs from frozen pack")
     independent = "payer_selection" in spec.raw
@@ -145,13 +151,17 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
         if bool(tool_funder) != independent:
             raise ValueError("actual provider funding differs from the licensed case")
         if independent:
+            if (tool_funder["consent"]["body"].get("source_profile") == "public-company-html-v1") != bool(public_tariff):
+                raise ValueError("signed Deepline data handling differs from the case grant")
             for payer in (job, tool_funder):
                 if owner_lookup(payer["miner_hotkey"]).coldkey != payer["owner_coldkey"]:
                     raise ValueError("research payer owner changed")
             job = {**job, "deepline_funder": {k: tool_funder[k] for k in ("registration_id", "miner_hotkey", "owner_coldkey")}}
+        if public_tariff:
+            job = {**job, "required_research_tariff": public_tariff, "task_scope": LIVE_RESEARCH_POOL_SCOPE}
         row, packet = research(
             dict(job, task_scope=LIVE_RESEARCH_POOL_SCOPE, terms_sha256=LIVE_RESEARCH_POOL_TERMS_HASH),
-            CollectionBroker(intake, database, transport, job, pricing, routes=spec.routes),
+            CollectionBroker(intake, database, transport, dict(job, task_scope=LIVE_RESEARCH_POOL_SCOPE), pricing, routes=spec.routes),
         )
         if (
             row["run"] != rid

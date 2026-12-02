@@ -96,12 +96,12 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $$
      'envelope',d.ciphertext_b64,'management_envelope',d.research_management_envelope)))),'[]'::jsonb)
  FROM due d JOIN touched t USING(key_id);
 $$;
-CREATE OR REPLACE FUNCTION public.collection_research_credit_observed_v1(p_key uuid,p_checked text,p_proof jsonb) RETURNS boolean
+CREATE OR REPLACE FUNCTION public.collection_research_credit_observed_v1(p_key uuid,p_checked timestamptz,p_proof jsonb) RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
  PERFORM 1 FROM public.collection_provider_credit c JOIN public.collection_keys k USING(key_id)
  JOIN public.collection_registrations r USING(registration_id)
- WHERE c.key_id=p_key AND c.checked_at=p_checked::timestamptz AND c.checked_at>clock_timestamp()-interval '2 minutes'
+ WHERE c.key_id=p_key AND c.checked_at=p_checked AND c.checked_at>clock_timestamp()-interval '2 minutes'
    AND r.consent#>>'{body,task_scope}'='live_gtm_research' AND r.consent#>>'{body,funded_provider}'=k.provider
    AND k.revoked_at IS NULL AND r.revoked_at IS NULL FOR UPDATE OF c;
  IF NOT FOUND OR jsonb_typeof(p_proof) IS DISTINCT FROM 'object' THEN RETURN false; END IF;
@@ -113,10 +113,10 @@ BEGIN
  PERFORM public.collection_save_credit_v1(p_key,p_proof); RETURN true;
 END $$;
 ALTER FUNCTION public.collection_research_credit_due_v1() OWNER TO lab_arena_owner;
-ALTER FUNCTION public.collection_research_credit_observed_v1(uuid,text,jsonb) OWNER TO lab_arena_owner;
-REVOKE ALL ON FUNCTION public.collection_research_credit_due_v1(),public.collection_research_credit_observed_v1(uuid,text,jsonb)
+ALTER FUNCTION public.collection_research_credit_observed_v1(uuid,timestamptz,jsonb) OWNER TO lab_arena_owner;
+REVOKE ALL ON FUNCTION public.collection_research_credit_due_v1(),public.collection_research_credit_observed_v1(uuid,timestamptz,jsonb)
  FROM PUBLIC,anon,authenticated,service_role,lab_arena_service;
-GRANT EXECUTE ON FUNCTION public.collection_research_credit_due_v1(),public.collection_research_credit_observed_v1(uuid,text,jsonb) TO lab_arena_service;
+GRANT EXECUTE ON FUNCTION public.collection_research_credit_due_v1(),public.collection_research_credit_observed_v1(uuid,timestamptz,jsonb) TO lab_arena_service;
 
 -- Deepline reports spendable credits after its holds. Reserve full outstanding
 -- job room conservatively and debit later or unresolved charges across all signed

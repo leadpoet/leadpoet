@@ -144,7 +144,7 @@ MAX_MICROUSD = 10_000_000_000
 RECEIPT_PAGE_SIZE = 200
 _SIGNATURES = {
     "research_credit_due": (),
-    "research_credit_observed": (("key", "uuid"), ("checked", "text"), ("proof", "jsonb")),
+    "research_credit_observed": (("key", "uuid"), ("checked", "timestamptz"), ("proof", "jsonb")),
     "register": (
         ("id", "uuid"),
         ("hotkey", "text"),

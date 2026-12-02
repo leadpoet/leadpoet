@@ -393,7 +393,7 @@ def test_service_role_authorization_reaches_whoami_and_functions_through_postgre
     store = ArenaStore(transport)
     identity = store.require_service_role()
     assert transport.rpc("collection_pool_active_v1", {}) is False
-    assert transport.rpc("collection_pool_reward_rate_bps_v1", {}) == 13_000
+    assert transport.rpc("collection_pool_reward_rate_bps_v1", {}) == 15_000  # Restored by the newer installed pool migrations.
     assert transport.rpc("collection_working_credential_v1", {
         "p_job": "00000000-0000-0000-0000-000000000000", "p_token_hash": "sha256:" + "0"*64, "p_provider": "openrouter",
     }) is None

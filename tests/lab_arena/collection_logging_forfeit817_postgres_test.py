@@ -261,6 +261,8 @@ def test_the_current_schema_withdraws_a_target_earned_before_the_finding(current
     first_paid(p)
     earned = p.rpc("reward_quotes", 202)
     assert earned["quotes_microusd"] == {grant[1]: 30}
+    page = lambda: [row["epochs"] for row in p.rpc("public_miners", None) if row["hotkey"] == grant[1]]
+    assert page() == [{"202": 30}]
     token = "sha256:" + digest("forfeit-reported")
     caught = acquire(p, "forfeit-reported", token=token)
     assert p.reserve(caught, token, "paid", 40) == "reserved"
@@ -269,3 +271,7 @@ def test_the_current_schema_withdraws_a_target_earned_before_the_finding(current
     assert p.finish(caught, token, status="failed")["status"] == "failed"
     withdrawn = p.rpc("reward_quotes", 202)
     assert withdrawn["quotes_microusd"] == {} and withdrawn["job_count"] == 0
+    # The public contributors page no longer shows it as earned. Applying the script again changes nothing.
+    assert page() == [{}]
+    install(p, 817)
+    assert page() == [{}]

@@ -24,8 +24,16 @@
 -- file (Arena submissions, collection enrollment) and keeps out of tool-market
 -- key registration, asks and the book.
 --
--- The forfeited share is not given to other miners. The epoch's signed quotes
--- are smaller, and the existing weight rule sends what is left to burn.
+-- The forfeited share is not paid to the hotkey and is not shared out by a new
+-- rule. The epoch's signed quotes are smaller and the existing weight rule
+-- applies to them: what is left burns, unless the epoch's quotes exceed its
+-- emission (the others' pro-rata shares rise) or tool-market debt takes the
+-- residual.
+--
+-- A finding cannot be cleared faster than a reviewed migration, and an epoch
+-- is about 72 minutes, so in practice a forfeit is final. This ledger has no
+-- way to restore one: whether to compensate a miner forfeited on a finding
+-- later judged wrong is an operator decision outside it.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -154,6 +162,36 @@ END $guard817$;
 
 ALTER FUNCTION public.collection_logging_banned_v1(text) OWNER TO lab_arena_owner;
 ALTER FUNCTION public.collection_logging_banned_hotkeys_v1() OWNER TO lab_arena_owner;
+
+-- The public contributors page (migration 757) shows the same amounts as the
+-- miner's statement: a forfeited run is not an earned quote. Its funded-run
+-- count, owner and ACL are kept.
+DO $public817$
+DECLARE
+ fn regprocedure := to_regprocedure('public.collection_public_miners_v1(text)');
+ definition text; prior jsonb;
+ columns constant text := 'SELECT j.miner_hotkey,j.status,j.price_microusd,j.accepted_epoch,';
+ accepted constant text := $accepted$FROM jobs WHERE status='accepted' GROUP BY miner_hotkey,accepted_epoch$accepted$;
+ owed constant text := $owed$FROM jobs WHERE status='accepted'
+    AND NOT EXISTS(SELECT FROM public.collection_forfeited_jobs x WHERE x.job_id=jobs.job_id)
+    AND (NOT public.collection_logging_banned_v1(jobs.miner_hotkey)
+     OR EXISTS(SELECT FROM public.lab_arena_accepted_weight_states w
+      WHERE w.network='finney' AND w.netuid=71 AND w.epoch=jobs.accepted_epoch+1))
+   GROUP BY miner_hotkey,accepted_epoch$owed$;
+BEGIN
+ IF fn IS NULL THEN RETURN; END IF;  -- a database without the public page
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT definition,prior
+ FROM pg_proc p WHERE p.oid=fn AND p.prosecdef AND p.proowner='lab_arena_owner'::regrole;
+ IF position(owed IN definition)=0 THEN
+   IF cardinality(string_to_array(definition,columns))<>2 OR cardinality(string_to_array(definition,accepted))<>2 THEN
+     RAISE EXCEPTION '817 unexpected public miners page';
+   END IF;
+   EXECUTE replace(replace(definition,columns,columns || 'j.job_id,'),accepted,owed);
+ END IF;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=fn) IS DISTINCT FROM prior THEN
+   RAISE EXCEPTION '817 changed public miners page authority';
+ END IF;
+END $public817$;
 
 -- The new table and helper are the owner's alone, and the service may read the
 -- ban list. The two replaced RPCs keep the grants they had: CREATE OR REPLACE

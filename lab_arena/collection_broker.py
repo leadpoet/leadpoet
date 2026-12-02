@@ -104,6 +104,31 @@ class CollectionCallError(RuntimeError):
     pass
 
 
+class OpenRouterBudgetRefusal(CollectionCallError):
+    """OpenRouter identified a budget limit in its structured 403 response."""
+
+
+class OpenRouterPolicyRefusal(CollectionCallError):
+    """OpenRouter identified moderation or a guardrail in its structured 403 response."""
+
+
+def _forbidden_response_type(body):
+    error = body.get("error")
+    if not isinstance(error, dict) or error.get("code") != 403:
+        return CollectionCallError
+    metadata = error.get("metadata")
+    if not isinstance(metadata, dict):
+        return CollectionCallError
+    if metadata.get("limit_source") in (
+        "openrouter_guardrail_budget", "openrouter_workspace_budget", "openrouter_key_limit"
+    ):
+        return OpenRouterBudgetRefusal
+    if ((isinstance(metadata.get("reasons"), list) and isinstance(metadata.get("flagged_input"), str))
+            or isinstance(metadata.get("patterns"), list) and metadata["patterns"]):
+        return OpenRouterPolicyRefusal
+    return CollectionCallError
+
+
 class CollectionRouteBackoff(CollectionCallError):
     """A shared provider hold outlasted the existing call window before dispatch."""
 
@@ -611,7 +636,13 @@ class CollectionBroker:
                     upstream_id,
                     None,
                 )
-            raise CollectionCallError("provider reply unavailable or unverified")
+            # The interruption journal stores the exception class. Never retain a
+            # provider's free-form moderation excerpt or change accounting on a 403.
+            failure = CollectionCallError
+            if (provider == "openrouter" and response.status == 403
+                    and response.internal_provenance is None and not contains_credential):
+                failure = _forbidden_response_type(body)
+            raise failure("provider reply unavailable or unverified")
         if model:
             if identity_mismatch:
                 if provider == "judge":

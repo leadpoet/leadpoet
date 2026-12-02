@@ -492,3 +492,24 @@ def test_normal_workflow_binds_broker_exchange_before_receipt_and_restores_hooks
     assert wire["response_sha256"] == sha256(response().body).hexdigest()
     assert wire["body_utf8"].encode() == response().body
     assert events.count("usage") == int(not receipt_outage)
+
+
+@pytest.mark.parametrize(("metadata", "cause"), [
+    ({"limit_source": "openrouter_key_limit", "scope": "key_limit"}, "OpenRouterBudgetRefusal"),
+    ({"reasons": ["private reason"], "flagged_input": "private excerpt"}, "OpenRouterPolicyRefusal"),
+    ({"patterns": ["private pattern"]}, "OpenRouterPolicyRefusal"),
+    ({"raw": "private provider error"}, "CollectionCallError"),
+])
+def test_forbidden_reply_retains_only_a_fixed_reason_and_the_original_bill(metadata, cause):
+    events = []
+    b = make_broker(Database(events=events), events=events)
+    body = {"error": {"code": 403, "message": "private account details", "metadata": metadata}}
+    b.transport.response = ProviderResponse(403, {}, encoded(body))
+    saved = []
+    b.record_generation = lambda *args: saved.append(args)
+    with pytest.raises(RuntimeError) as err:
+        call(b)
+    assert type(err.value).__name__ == cause
+    assert "private" not in str(err.value)
+    assert events == ["reserve", "receipt"]
+    assert len(saved) == 1 and saved[0][3:] == (403, None, None, None)

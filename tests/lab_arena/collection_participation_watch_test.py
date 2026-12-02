@@ -392,31 +392,46 @@ def test_monitor_uses_an_exact_block_finalized_by_both_sources(monkeypatch):
             watch.shared_finalized_snapshot(reader, archive)
 
 
-def test_watcher_loads_the_configured_public_student_pin_without_importing_other_values(tmp_path, monkeypatch):
+def test_export_and_case_map_read_the_same_signed_registry_as_workers(tmp_path, monkeypatch):
+    import base64
+    import json
     import os
     import sys
     import pytest
-    from lab_arena import store
-    from scripts import collection_participation_watch as watch
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from lab_arena import collection_programs as programs, store
+    from scripts import collection_daily_case_map, collection_participation_watch
 
+    key = Ed25519PrivateKey.generate()
+    public = tmp_path / "public.pem"
+    public.write_bytes(key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    # Evaluation-only fixture proves file/signature parity without granting a paid slot.
+    entry = dict(programs.sandbox("P9"), family="P77", kind="evaluation", allowed_variants=["heldout"], aliases={"heldout": {}})
+    entry["evidence"] = {"partition": {"split_sha256": entry["partition"]}}
+    record = dict(entry, signature=base64.b64encode(key.sign(programs.judge._json(entry).encode())).decode())
+    (tmp_path / "P77.json").write_text(json.dumps(record))
+    (tmp_path / "P77.json").chmod(0o600)
     pin = "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
+    registry = "LAB_ARENA_SANDBOX_REGISTRY"
     env = tmp_path / "gateway.env"
-    env.write_text(f"{pin}=/private/example-public.pem\nLAB_ARENA_SUPABASE_URL=https://example.invalid\n"
+    env.write_text(f"{pin}={public}\n{registry}={tmp_path}\nLAB_ARENA_SUPABASE_URL=https://example.invalid\n"
                    "LAB_ARENA_SERVICE_KEY=test-value\nOPENROUTER_API_KEY=test-value\n")
     env.chmod(0o600)
-    for name in (pin, "LAB_ARENA_SERVICE_KEY", "OPENROUTER_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(sys, "argv", ["watch", "--environment-file", str(env), "--state-directory", str(tmp_path)])
     class Inspected(BaseException):
         pass
-    observed = {}
     def inspect(*args, **kwargs):
-        observed.update({k: os.environ.get(k) for k in (pin, "LAB_ARENA_SERVICE_KEY", "OPENROUTER_API_KEY")})
+        assert programs.sandbox("P77") == entry
+        assert "LAB_ARENA_SERVICE_KEY" not in os.environ and "OPENROUTER_API_KEY" not in os.environ
         raise Inspected()
-    monkeypatch.setattr(store, "PostgrestTransport", inspect)
-    with pytest.raises(Inspected):
-        watch.main()
-    assert observed == {pin: "/private/example-public.pem", "LAB_ARENA_SERVICE_KEY": None, "OPENROUTER_API_KEY": None}
+    for cli, location in [(collection_participation_watch, "--state-directory"), (collection_daily_case_map, "--collection-root")]:
+        with monkeypatch.context() as m:
+            for name in (pin, registry, "LAB_ARENA_SERVICE_KEY", "OPENROUTER_API_KEY"):
+                m.delenv(name, raising=False)
+            m.setattr(sys, "argv", ["read", "--environment-file", str(env), location, str(tmp_path)])
+            m.setattr(store, "PostgrestTransport", inspect)
+            with pytest.raises(Inspected):
+                cli.main()
 
 
 def test_logging_grace_transition_and_forfeit_counts_are_visible_without_miner_data(tmp_path):

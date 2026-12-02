@@ -168,6 +168,7 @@ def publish_private_map(objects, result):
 
 
 def main():
+    from lab_arena.collection_programs import configure_registry_reader
     from lab_arena.store import PostgrestTransport
     from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
 
@@ -177,6 +178,7 @@ def main():
     p.add_argument("--publish-private-map", action="store_true")
     args = p.parse_args()
     env = _read_scoped_environment(args.environment_file)
+    configure_registry_reader(env)
     db = PostgrestTransport(
         env["LAB_ARENA_SUPABASE_URL"],
         service_key=env["LAB_ARENA_SERVICE_KEY"],

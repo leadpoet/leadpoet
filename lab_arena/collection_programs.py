@@ -286,6 +286,13 @@ class UnknownSandboxRevision(ValueError):
     """A known sandbox refers to a revision absent from this reader's catalog."""
 
 
+def configure_registry_reader(scoped_environment):
+    """Expose only the public verification inputs to an offline catalog reader."""
+    for key in ("LAB_ARENA_SANDBOX_REGISTRY", "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"):
+        if key in scoped_environment:
+            os.environ[key] = scoped_environment[key]
+
+
 def sandbox(family, registry_sha256=None):
     if not isinstance(family, str) or not FAMILY.fullmatch(family):
         raise ValueError("unknown sandbox family")

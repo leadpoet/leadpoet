@@ -427,10 +427,8 @@ def main():
     db = None
     try:
         env = _read_scoped_environment(args.environment_file)
-        # Signed student sources use the same configured public trust anchor as the paid worker.
-        trainer_pin = "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
-        if trainer_pin in env:
-            os.environ[trainer_pin] = env[trainer_pin]
+        from lab_arena.collection_programs import configure_registry_reader
+        configure_registry_reader(env)
         db = PostgrestTransport(env["LAB_ARENA_SUPABASE_URL"], service_key=env["LAB_ARENA_SERVICE_KEY"], timeout_seconds=15)
         if args.export_only:
             publish_exports(args.state_directory, db, env)

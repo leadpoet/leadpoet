@@ -328,7 +328,7 @@ def _retry_possible(objects, batch, rid, member, hold, *, native):
     return True
 
 
-def observe(private_root, directory, db, objects, previous=None, *, max_groups=3, deadline=None):
+def observe(private_root, directory, db, objects, previous=None, *, max_groups=3, deadline=None, begin_publication=None):
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
@@ -517,6 +517,9 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             cursor = batch + "/" + case
             if priority >= 0:
                 positions["retry" if priority == 1 else "new"] = cursor
+
+        if begin_publication is not None:
+            begin_publication()
 
         # Apply a retrospective quality finding to the new index immediately.
         # Existing content-addressed archives remain valid original evidence.

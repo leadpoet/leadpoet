@@ -368,11 +368,23 @@ def export_window(state_directory, db, env, previous, window, max_groups):
 
     prior_alarm = signal.signal(signal.SIGALRM, timed_out)
     try:
-        deadline = time.monotonic() + window
-        signal.alarm(window)
+        start = time.monotonic()
+        end = start + window
+        # An unexpectedly long final case can finish just before the proof alarm.
+        # Reserve time within the same deadline to persist the index and switch its pointer.
+        proof_window = window - min(8, window // 4)
+        signal.alarm(proof_window)
+
+        def begin_publication():
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise ExportWindowExpired("no time left to publish verified export")
+            signal.setitimer(signal.ITIMER_REAL, remaining)
+
         objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
         return observe(state_directory.parent / "pilot", state_directory / "exports", db, objects,
-                       previous, deadline=deadline, max_groups=max_groups)
+                       previous, deadline=start + proof_window, max_groups=max_groups,
+                       begin_publication=begin_publication)
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, prior_alarm)

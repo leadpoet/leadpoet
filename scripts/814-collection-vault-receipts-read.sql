@@ -49,4 +49,5 @@ BEGIN
  IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM (SELECT nspacl FROM vault814_acl)
  THEN RAISE EXCEPTION 'vault_receipts_schema_acl_changed'; END IF;
 END $migration$;
+NOTIFY pgrst, 'reload schema';
 COMMIT;

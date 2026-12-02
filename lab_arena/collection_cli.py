@@ -196,16 +196,14 @@ def _review_paid_offer(published, args, cap):
     return offer_id
 
 
-RECEIPT_PAGE_LIMIT = 50
-
-
 def audit_vault_receipts(rows, identity, hotkey):
     """Check each lab call's receipt against the verified vault.
 
     A receipt counts only when the vault's attested receipts key signed it and
-    it names this hotkey and the job and request it is reported under. Never
-    trust the ``public_key`` a receipt carries. Receipt numbers are not checked
-    for gaps: free cost look-ups take a number and are not stored.
+    it is the paid call's receipt for this hotkey and the job and request it is
+    reported under. Never trust the ``public_key`` a receipt carries. Receipt
+    numbers are not checked for gaps: free cost look-ups take a number and are
+    not stored.
     """
     from lead_order_vault import trust
     from lead_order_vault.envelope import RECEIPT_SCHEMA
@@ -220,6 +218,8 @@ def audit_vault_receipts(rows, identity, hotkey):
             document = trust.verify_signed(identity, row["receipt"])
             if (
                 document.get("schema") != RECEIPT_SCHEMA
+                # A free cost look-up is signed for the same job and request.
+                or document.get("method") != "POST"
                 or document.get("miner_hotkey") != hotkey
                 or document.get("standing_job") != row["job_id"]
                 or document.get("standing_request") != row["request_id"]
@@ -230,6 +230,7 @@ def audit_vault_receipts(rows, identity, hotkey):
             continue
         calls.append({
             **name,
+            # As Leadpoet records the job; the vault does not sign these two.
             "scenario_id": row["scenario_id"],
             "model": row["model"],
             "at": document["at"],
@@ -241,7 +242,7 @@ def audit_vault_receipts(rows, identity, hotkey):
             "response_status": document["response_status"],
             "request_sha256": document["request_sha256"],
         })
-    return {"ok": not bad, "bad_receipts": bad, "awaiting_receipt": waiting, "calls": calls}
+    return {"bad_receipts": bad, "awaiting_receipt": waiting, "calls": calls}
 
 
 def _receipts(args, wallet, base, session):
@@ -253,8 +254,9 @@ def _receipts(args, wallet, base, session):
         print("Cannot open the signing hotkey. Check --wallet-name, --hotkey-name and --wallet-path.", file=sys.stderr)
         return 2
     body = {"since": int(time.time()) - args.hours * 3600}
-    rows, more = [], True
-    for _ in range(RECEIPT_PAGE_LIMIT):
+    result = {"bad_receipts": [], "awaiting_receipt": [], "calls": []}
+    identity, seen = None, set()
+    while True:
         signed = _signed_request(
             scope=SCOPE["receipts"], round_id=scope_id(args.mode), body=body, keypair=keypair, now=time.time
         )
@@ -262,24 +264,27 @@ def _receipts(args, wallet, base, session):
         if not 200 <= response.status_code < 300:
             return _report_http_failure(response)
         page = response.json()
-        rows.extend(page["receipts"])
-        more = page["more"] is True
-        if not more:
-            break
-        body = dict(body, after_job=rows[-1]["job_id"], after_request=rows[-1]["request_id"])
-    identity = None
-    if any(row["receipt"] is not None for row in rows):
-        from lead_order_vault import trust
+        rows = page["receipts"]
+        if identity is None and any(row["receipt"] is not None for row in rows):
+            from lead_order_vault import trust
 
-        try:
-            deployment = trust.load_deployment()
-            identity, _ = trust.connect(deployment)
-            trust.on_chain(deployment, identity, trust.BASE_RPC)
-        except (trust.TrustError, OSError, ValueError):
-            raise MinerSubmissionError("collection_receipts_unverified") from None
-    result = audit_vault_receipts(rows, identity, keypair.ss58_address)
-    # More pages than this run reads: narrow --hours to see the rest.
-    result["truncated"] = more
+            try:
+                deployment = trust.load_deployment()
+                identity, _ = trust.connect(deployment)
+                trust.on_chain(deployment, identity, trust.BASE_RPC)
+            except (trust.TrustError, OSError, ValueError):
+                raise MinerSubmissionError("collection_receipts_unverified") from None
+        for field, found in audit_vault_receipts(rows, identity, keypair.ss58_address).items():
+            result[field] += found
+        if page["more"] is not True:
+            break
+        # Every page must bring calls not yet seen, so a full read always ends.
+        fresh = {(row["job_id"], row["request_id"]) for row in rows}
+        if len(fresh) != len(rows) or not fresh or fresh & seen:
+            raise ValueError("receipt pages did not advance")
+        seen |= fresh
+        body = dict(body, after_job=rows[-1]["job_id"], after_request=rows[-1]["request_id"])
+    result.update(ok=not result["bad_receipts"], vault_verified=identity is not None)
     print(json.dumps(result, sort_keys=True))
     return 0 if result["ok"] else 2
 

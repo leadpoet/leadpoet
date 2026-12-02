@@ -281,11 +281,11 @@ def test_miner_reads_every_page_and_accepts_only_receipts_the_verified_vault_sig
     identity = {'receipts': {'public_key': vault_key.public_key().public_bytes(
         serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint).hex()}}
 
-    def call(request, signer=vault_key):
+    def call(request, signer=vault_key, method='POST'):
         job = str(uuid.uuid4())
         document = {
             'schema': RECEIPT_SCHEMA, 'miner_hotkey': miner.ss58_address, 'standing_job': job,
-            'standing_request': request, 'at': 1, 'provider': 'openrouter', 'key_fingerprint': 'f' * 64,
+            'standing_request': request, 'method': method, 'at': 1, 'provider': 'openrouter', 'key_fingerprint': 'f' * 64,
             'generation_id': 'gen-' + request, 'outcome': 'response', 'response_status': 200,
             'request_sha256': 'a' * 64,
         }
@@ -293,11 +293,11 @@ def test_miner_reads_every_page_and_accepts_only_receipts_the_verified_vault_sig
         return {'job_id': job, 'request_id': request, 'scenario_id': 'C01-s1', 'model': intake.MODELS[0],
                 'provider': 'openrouter', 'reserved_at': '2026-12-01T00:00:00+00:00', 'receipt': receipt}
 
-    stored, reads = [call('turn-1'), call('turn-2')], []
+    stored, reads, stuck = [call('turn-1'), call('turn-2')], [], []
 
     def rpc(name, args):
         reads.append((name, args))
-        start = next((i + 1 for i, row in enumerate(stored) if row['job_id'] == args['p_job']), 0)
+        start = next((i + 1 for i, row in enumerate(stored) if row['job_id'] == args['p_job'] and not stuck), 0)
         return stored[start:start + args['p_limit']]
 
     service = object.__new__(ArenaService)
@@ -316,16 +316,24 @@ def test_miner_reads_every_page_and_accepts_only_receipts_the_verified_vault_sig
 
     assert collection_cli.run(args, lambda _: miner, session=session) == 0
     shown = json.loads(capsys.readouterr().out)
-    assert shown['ok'] and not shown['truncated'] and not shown['bad_receipts']
+    assert shown['ok'] and shown['vault_verified'] and not shown['bad_receipts']
     assert [c['provider_request_id'] for c in shown['calls']] == ['gen-turn-1', 'gen-turn-2']
     assert all(name == 'collection_vault_receipts_v1' and a['p_hotkey'] == miner.ss58_address and a['p_mode'] == 'live'
                for name, a in reads)
     assert [(a['p_job'], a['p_request']) for _, a in reads] == [
         (None, None), (stored[0]['job_id'], 'turn-1'), (stored[1]['job_id'], 'turn-2')]
 
-    stored[1] = call('turn-2', other_key)
+    # Another key's signature, or the vault's own receipt for a free cost look-up, is not the call's receipt.
+    for wrong in (call('turn-2', other_key), call('turn-2', method='GET')):
+        stored[1] = wrong
+        assert collection_cli.run(args, lambda _: miner, session=session) == 2
+        assert json.loads(capsys.readouterr().out)['bad_receipts'] == [{'job_id': wrong['job_id'], 'request_id': 'turn-2'}]
+    # A read that cannot reach its last page reports nothing as checked.
+    stored[1] = call('turn-2')
+    stuck.append(True)
     assert collection_cli.run(args, lambda _: miner, session=session) == 2
-    assert json.loads(capsys.readouterr().out)['bad_receipts'] == [{'job_id': stored[1]['job_id'], 'request_id': 'turn-2'}]
+    assert capsys.readouterr().out == ''
+    stuck.clear()
     # Without a verified vault nothing is reported as checked.
     monkeypatch.setattr(trust, 'connect', lambda deployment: (_ for _ in ()).throw(trust.TrustError('unverified')))
     assert collection_cli.run(args, lambda _: miner, session=session) == 2

@@ -1386,15 +1386,26 @@ def run_governed_lanes(
             workers.submit(opening_tick, args, lane, deadline): lane for lane in lane_ids
         }
         watch_for_work = getattr(args, "worker_shard", None) is not None and refill_poll is not None
+
+        def available_lanes():
+            busy = set(running.values())
+            return [lane for lane in lane_ids
+                    if lane not in busy and lane not in stopped and counts[lane] < limit]
+
         while running or watch_for_work:
+            remaining = deadline - clock()
             if running:
-                done, _ = wait(running, return_when=FIRST_COMPLETED)
-                progress = False
+                # A slow funded execution can outlast a refill interval. Keep its
+                # original future and let only unoccupied lanes recheck the queue.
+                timeout = None
+                if watch_for_work and remaining > 0 and available_lanes():
+                    timeout = min(30, remaining)
+                done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
+                progress = not done
             else:
                 # The parent timer waits for *all* shards. An early-finishing
                 # shard must be able to pick up new work during its sibling's burst.
-                remaining = deadline - clock()
-                if stopped or remaining <= 0 or not timer_active() or all(n >= limit for n in counts.values()):
+                if remaining <= 0 or not timer_active() or not available_lanes():
                     break
                 sleep(min(30, remaining))
                 done = ()
@@ -1423,9 +1434,7 @@ def run_governed_lanes(
                 counts[lane] += count
                 progress |= bool(count)
             if progress and clock() < deadline and timer_active():
-                busy = set(running.values())
-                ready = [lane for lane in lane_ids
-                         if lane not in busy and lane not in stopped and counts[lane] < limit]
+                ready = available_lanes()
                 if ready:
                     refill_tick = tick
                     if refill_poll is not None:
@@ -1434,8 +1443,10 @@ def run_governed_lanes(
                             continue
                         refill_tick = partial(tick, first_poll=hint)
                     if not done:
-                        print(json.dumps({"status": "idle_shard_refill", "shard": args.worker_shard,
-                                          "lanes": len(ready)}), flush=True)
+                        event = {"status": "idle_shard_refill", "shard": args.worker_shard, "lanes": len(ready)}
+                        if running:
+                            event["in_flight"] = len(running)
+                        print(json.dumps(event), flush=True)
                     for lane in ready:
                         running[workers.submit(refill_tick, args, lane, deadline)] = lane
     if stopped:

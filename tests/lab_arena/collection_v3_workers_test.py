@@ -787,3 +787,65 @@ def test_idle_shard_obeys_timer_drain_without_resubmitting_work():
             timer_active=active.is_set, sleep=lambda _: active.clear(),
         )
     assert result == 0
+
+
+def test_free_lane_can_take_new_funding_while_another_paid_job_is_still_running(monkeypatch, capsys):
+    import concurrent.futures
+    import threading
+
+    release_slow = threading.Event()
+    active = threading.Event()
+    active.set()
+    seen = []
+    original_wait = concurrent.futures.wait
+
+    def fast_wait(futures, timeout=None, **kwargs):
+        if len(futures) == 1 and not release_slow.is_set():
+            if timeout is None:
+                # A long original job eventually finishes. Waiting for it before
+                # rechecking funding would leave the other lane unused throughout.
+                active.clear()
+                release_slow.set()
+            else:
+                assert 0 < timeout <= 30
+                timeout = 0.01
+        return original_wait(futures, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(concurrent.futures, "wait", fast_wait)
+    def tick(args, lane, deadline, *, first_poll):
+        if lane == 64:
+            seen.append("original")
+            assert release_slow.wait(3)
+            return 1
+        if first_poll[1] == {"new-funding"}:
+            seen.append("new while original running" if not release_slow.is_set() else "late")
+            release_slow.set()
+            return 1
+        return 0
+
+    try:
+        with ThreadPoolExecutor(2) as executor:
+            total = worker.run_governed_lanes(
+                argparse.Namespace(max_jobs=1, worker_shard=2), 66, executor=executor, tick=tick,
+                first_poll=(1, {"old"}), refill_poll=lambda: (1, {"new-funding"}),
+                timer_active=active.is_set,
+            )
+    finally:
+        release_slow.set()
+    assert seen == ["original", "new while original running"]
+    assert total == 2
+    assert json.loads(capsys.readouterr().out) == {"status": "idle_shard_refill", "shard": 2, "lanes": 1, "in_flight": 1}
+
+
+def test_one_unconfirmed_lane_does_not_retire_an_independent_idle_lane():
+    seen = []
+    def tick(args, lane, deadline, *, first_poll):
+        seen.append((lane, next(iter(first_poll[1]))))
+        if lane == 64:
+            raise OSError("ambiguous original")
+        return int(first_poll[1] == {"new"})
+    with ThreadPoolExecutor(2) as executor, pytest.raises(RuntimeError, match="unconfirmed"):
+        worker.run_governed_lanes(argparse.Namespace(max_jobs=1, worker_shard=2), 66,
+            executor=executor, tick=tick, first_poll=(1, {"old"}), refill_poll=lambda: (1, {"new"}),
+            timer_active=lambda: True, sleep=lambda _: None)
+    assert sorted(seen) == [(64, "old"), (65, "new"), (65, "old")]

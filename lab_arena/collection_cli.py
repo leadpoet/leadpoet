@@ -223,6 +223,7 @@ def audit_vault_receipts(rows, identity, hotkey):
                 or document.get("miner_hotkey") != hotkey
                 or document.get("standing_job") != row["job_id"]
                 or document.get("standing_request") != row["request_id"]
+                or document.get("provider") != row["provider"]
             ):
                 raise trust.TrustError("receipt does not match its call")
         except trust.TrustError:

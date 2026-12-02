@@ -328,6 +328,11 @@ def test_miner_reads_every_page_and_accepts_only_receipts_the_verified_vault_sig
         stored[1] = wrong
         assert collection_cli.run(args, lambda _: miner, session=session) == 2
         assert json.loads(capsys.readouterr().out)['bad_receipts'] == [{'job_id': wrong['job_id'], 'request_id': 'turn-2'}]
+    stored[1] = dict(call('turn-2'), provider='deepline')
+    assert collection_cli.run(args, lambda _: miner, session=session) == 2
+    assert json.loads(capsys.readouterr().out)['bad_receipts'] == [
+        {'job_id': stored[1]['job_id'], 'request_id': 'turn-2'}
+    ]
     # A read that cannot reach its last page reports nothing as checked.
     stored[1] = call('turn-2')
     stuck.append(True)

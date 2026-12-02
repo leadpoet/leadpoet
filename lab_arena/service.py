@@ -2754,7 +2754,7 @@ class ArenaService:
 
     def public_collection_status(self) -> Dict[str, Any]:
         """Only aggregate paid work is public. Never forward private participation records."""
-        from lab_arena.collection_intake import PAID_OFFER_ID
+        from lab_arena.collection_intake import PAID_OFFER_ID, logging_policy_notice
         from lab_arena.collection_pool import POOL_GRANT_HASHES
 
         mode = self.collection_mode()
@@ -2792,6 +2792,8 @@ class ArenaService:
                 "verified_runs": verified,
                 "as_of": self.now().isoformat(),
             }
+            if mode == "live":
+                result["logging_policy_notice"] = logging_policy_notice()
             self._collection_status_cache = (time.monotonic() + 30, mode, result)
             return result
 

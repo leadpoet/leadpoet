@@ -277,6 +277,7 @@ def stack(tmp_path_factory):
                     "804-skip-fully-cooling-standing-packs.sql",
                     "814-collection-vault-receipts-read.sql",
                     "815-collection-logging-findings.sql",
+                    "817-collection-logging-forfeit.sql",
                 ):
                     cursor.execute((Path(__file__).resolve().parents[2] / "scripts" / migration).read_text())
             # Install additive current readers before PostgREST takes its
@@ -375,6 +376,12 @@ def test_service_role_authorization_reaches_whoami_and_functions_through_postgre
         "p_hotkey": "receipt-read-empty-" + uuid4().hex, "p_mode": "live",
         "p_since": 0, "p_job": None, "p_request": None, "p_limit": 200,
     }) == []
+    from lab_arena import collection_logging
+    assert store.collection_logging_banned_hotkeys() == []
+    policy = transport.rpc("collection_logging_enforcement_status_v1", {})
+    assert policy["enforce_from"] == collection_logging.ENFORCE_FROM
+    assert type(policy["enforcing"]) is bool
+    assert all(policy[k] == 0 for k in ("open_hotkeys", "forfeited_jobs", "forfeited_microusd", "early_forfeits"))
     assert transport.rpc("collection_worker_lanes_v1", {}) == 4
     assert transport.rpc("collection_pool_pack_state_v1", {"p_batch":"pool-"+"0"*64,"p_slots":1}) == "open"
     assert identity["current_user"] == "lab_arena_service" and identity["jwt_role"] == "lab_arena_service"

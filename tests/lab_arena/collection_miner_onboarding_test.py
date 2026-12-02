@@ -159,6 +159,8 @@ def test_paid_registration_displays_offer_and_signs_only_after_consent(monkeypat
     printed = capsys.readouterr()
     assert '$0.002822' in printed.err and MODEL in printed.err and '$0.30' in printed.err
     assert 'Network votes and token prices determine the actual payout.' in printed.err
+    assert offer['logging_policy_notice']['message'] in printed.err
+    assert '2026-12-03T20:00:00+00:00' in printed.err
 
 
 @pytest.mark.parametrize('action', ['statement', 'revoke'])
@@ -344,3 +346,35 @@ def test_miner_reads_every_page_and_accepts_only_receipts_the_verified_vault_sig
     assert collection_cli.run(args, lambda _: miner, session=session) == 2
     printed = capsys.readouterr()
     assert printed.out == '' and 'no receipt was checked' in printed.err
+
+
+def test_live_policy_notice_reaches_existing_funders_without_changing_signed_terms():
+    from lab_arena.collection_pool import POOL_TERMS_BY_RATE, LIVE_RESEARCH_POOL_TERMS_150
+    from lab_arena.service import ArenaService
+
+    def rpc(name, args):
+        if name == "collection_pool_active_v1":
+            return True
+        if name == "collection_pool_reward_rate_bps_v1":
+            return 15000
+        if name == "collection_statement_v1":
+            return {"jobs": [], "enrollments": []}
+        assert name == "collection_reward_statement_v1"
+        return []
+
+    transport = SimpleNamespace(rpc=rpc)
+    service = SimpleNamespace(collection_mode=lambda: "live", _store=SimpleNamespace(_transport=transport))
+    published = ArenaService.collection_terms(service)
+    notice = published["logging_policy_notice"]
+    assert notice["effective_at"] == "2026-12-03T20:00:00+00:00"
+    assert "unsigned collection reward targets" in notice["message"]
+    assert (published["terms"], published["terms_sha256"]) == POOL_TERMS_BY_RATE[15000]
+    assert published["reward_multiplier"] == "1.50"
+    research = ArenaService.collection_terms(service, intake.LIVE_RESEARCH_POOL_SCOPE)
+    assert research["logging_policy_notice"] == notice
+    assert research["terms"] == LIVE_RESEARCH_POOL_TERMS_150
+    assert research["terms_sha256"] == contracts.hash_bytes(LIVE_RESEARCH_POOL_TERMS_150.encode())
+    assert intake.CollectionIntake(transport, None, "live").statement("miner") == {
+        "enrollments": [], "jobs": [], "weight_targets": [], "logging_policy_notice": notice,
+    }
+    assert "logging_policy_notice" not in intake.terms("pilot")

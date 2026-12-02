@@ -20,6 +20,9 @@ class LeaseStore(FakeLedgerStore):
         self.paid_at = datetime(2026, 9, 15, 8, tzinfo=timezone.utc)
         self.lease_expires_at = self.paid_at
 
+    def collection_logging_banned_hotkeys(self):
+        return ["logging-finding"]
+
     def code_review_schema(self, *, require_refusal_fallback=False, require_invalid_review_budget=False,
                            require_prospective_primary=False, require_prospective_alternate=False):
         assert require_refusal_fallback is True
@@ -117,6 +120,16 @@ def _wired_factory(monkeypatch, *, prices=None):
     monkeypatch.setattr(wiring, "create_app", lambda _service: object())
     service, _app = wiring.build_service_from_environment("shadow")
     return service, store, provider
+
+
+def test_gateway_factory_combines_operator_bans_with_active_logging_findings(monkeypatch):
+    active = False
+    monkeypatch.setattr(wiring.collection_logging, "call_checks_active", lambda: active)
+    monkeypatch.setattr(wiring, "banned_hotkeys_from_environment", lambda: ["operator-ban"])
+    service, _, _ = _wired_factory(monkeypatch)
+    assert service.config.banned_hotkeys_source() == ["operator-ban"]
+    active = True
+    assert service.config.banned_hotkeys_source() == ["logging-finding", "operator-ban"]
 
 
 def test_pool_percent_environment_uses_future_default_and_preserves_override(monkeypatch):

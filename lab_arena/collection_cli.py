@@ -13,7 +13,7 @@ import requests
 from lab_arena import contracts
 from lab_arena.collection_intake import (
     CORRECTION_SCOPE, MAX_DAILY_SLOTS, MAX_MICROUSD, MODELS, PAID_OFFER_ID, PAID_WORKFLOW_TERMS,
-    PAID_WORKFLOW_TERMS_HASH, SCOPE, TASK_SCOPE, TERMS, TERMS_HASH, scope_id,
+    PAID_WORKFLOW_TERMS_HASH, SCOPE, TASK_SCOPE, TERMS, TERMS_HASH, logging_policy_notice, scope_id,
 )
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
@@ -378,6 +378,10 @@ def run(args, wallet, *, session=requests):
                     offer_id = _review_paid_offer(published, args, cap)
                 elif getattr(args, "accept_offer", None) is not None:
                     raise MinerSubmissionError("collection_offer_changed")
+                if args.mode == "live" and "logging_policy_notice" in published:
+                    notice = logging_policy_notice()
+                    if published["logging_policy_notice"] == notice:
+                        print(f"SN71 policy effective {notice['effective_at']}. {notice['message']}", file=sys.stderr)
                 accepted = getattr(args, "accept_terms", None)
                 if accepted is not None and accepted != expected:
                     raise MinerSubmissionError("collection_terms_changed")

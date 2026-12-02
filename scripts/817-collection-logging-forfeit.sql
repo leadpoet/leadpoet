@@ -54,24 +54,114 @@ ALTER TABLE public.collection_forfeited_jobs ENABLE ROW LEVEL SECURITY;
 CREATE OR REPLACE TRIGGER collection_forfeited_jobs_immutable BEFORE UPDATE OR DELETE
  ON public.collection_forfeited_jobs FOR EACH ROW EXECUTE FUNCTION public.lab_arena_append_only_v1();
 
--- True while the hotkey itself has a finding nobody cleared. The enrollment bar
--- of migration 815 is wider (owner and key); rewards follow the hotkey that
--- earned them.
-CREATE OR REPLACE FUNCTION public.collection_logging_banned_v1(p_hotkey text)
- RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $banned817$
- SELECT EXISTS(SELECT FROM public.collection_logging_findings f
-  WHERE f.miner_hotkey=p_hotkey
-  AND NOT EXISTS(SELECT FROM public.collection_logging_clearances c
-   WHERE c.job_id=f.job_id AND c.request_id=f.request_id))
-$banned817$;
+-- Public schedule, with no environment- or client-controlled clock override.
+CREATE OR REPLACE FUNCTION public.collection_logging_enforce_from_v1()
+ RETURNS timestamptz LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+ SELECT timestamptz '2026-12-03 20:00:00+00'
+$$;
 
--- The gateway's ban list: every hotkey with an open finding.
+-- Use the timestamp of the actual INSERT, including a reservation made after
+-- route backoff. An older worker ignores this additive successful-call field.
+DO $reserve817$
+DECLARE
+ fn regprocedure := 'public.collection_reserve_call_v1(uuid,text,text,text,text,bigint)'::regprocedure;
+ body text; attrs jsonb;
+ old constant text := $old$ INSERT INTO public.collection_calls(job_id,request_id,provider,key_id,request_hash,reserved_microusd)
+ VALUES(p_job,p_request,p_provider,k.key_id,p_hash,p_amount);
+ RETURN jsonb_build_object('status','reserved');$old$;
+ new constant text := $new$ DECLARE reserved_at timestamptz;
+ BEGIN
+   INSERT INTO public.collection_calls(job_id,request_id,provider,key_id,request_hash,reserved_microusd)
+   VALUES(p_job,p_request,p_provider,k.key_id,p_hash,p_amount) RETURNING created_at INTO reserved_at;
+   IF p_provider='openrouter' THEN
+     RETURN jsonb_build_object('status','reserved','logging_enforced',reserved_at >= public.collection_logging_enforce_from_v1());
+   END IF;
+   RETURN jsonb_build_object('status','reserved');
+ END;$new$;
+BEGIN
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs
+ FROM pg_proc p WHERE p.oid=fn AND p.prosecdef AND p.proowner='lab_arena_owner'::regrole;
+ IF position(new IN body)=0 THEN
+   IF cardinality(string_to_array(body,old))<>2 THEN RAISE EXCEPTION '817 unexpected reservation function'; END IF;
+   EXECUTE replace(body,old,new);
+ END IF;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=fn) IS DISTINCT FROM attrs THEN
+   RAISE EXCEPTION '817 changed reservation authority';
+ END IF;
+END $reserve817$;
+
+-- Keep the original lease, payer, unique generation and receipt checks in 815.
+-- Old workers also recognize "cleared" as permission to finish the run.
+DO $report817$
+DECLARE
+ fn regprocedure := 'public.collection_report_logging_v1(uuid,text,text,text)'::regprocedure;
+ definition text; prior jsonb;
+ marker constant text := ' SELECT * INTO STRICT granted FROM public.collection_registrations';
+ gate constant text := $grace$ IF statement_timestamp() < public.collection_logging_enforce_from_v1()
+    OR EXISTS(SELECT FROM public.collection_calls WHERE job_id=p_job AND request_id=p_request
+              AND created_at < public.collection_logging_enforce_from_v1()) THEN
+   RETURN jsonb_build_object('status','cleared','reason','before_logging_enforcement',
+                             'registration_id',paying.registration_id);
+ END IF;
+$grace$;
+BEGIN
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT definition,prior
+ FROM pg_proc p WHERE p.oid=fn AND p.prosecdef AND p.proowner='lab_arena_owner'::regrole;
+ IF position(gate || marker IN definition)=0 THEN
+   IF cardinality(string_to_array(definition,marker))<>2 THEN RAISE EXCEPTION '817 unexpected report function'; END IF;
+   EXECUTE replace(definition,marker,gate || marker);
+ END IF;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=fn) IS DISTINCT FROM prior THEN
+   RAISE EXCEPTION '817 changed report authority';
+ END IF;
+END $report817$;
+
+-- The one set of actionable findings for acceptance, enrollment and weights.
+-- Historical 815 evidence stays intact. A later observation of a pre-cutoff
+-- request cannot make that request eligible for penalties.
+CREATE OR REPLACE FUNCTION public.collection_open_logging_findings_v1()
+ RETURNS SETOF public.collection_logging_findings LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+ SELECT f.* FROM public.collection_logging_findings f
+ JOIN public.collection_calls k USING(job_id,request_id)
+ WHERE statement_timestamp() >= public.collection_logging_enforce_from_v1()
+ AND k.created_at >= public.collection_logging_enforce_from_v1()
+ AND f.found_at >= public.collection_logging_enforce_from_v1()
+ AND NOT EXISTS(SELECT FROM public.collection_logging_clearances c
+                WHERE (c.job_id,c.request_id)=(f.job_id,f.request_id))
+$$;
+
+CREATE OR REPLACE FUNCTION public.collection_logging_barred_v1(p_hotkey text,p_owner text,p_fingerprint text)
+ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+ SELECT EXISTS(SELECT FROM public.collection_open_logging_findings_v1() f
+               WHERE f.miner_hotkey=p_hotkey OR f.owner_coldkey=p_owner OR f.fingerprint=p_fingerprint)
+$$;
+
+CREATE OR REPLACE FUNCTION public.collection_refuse_stored_prompt_v1() RETURNS trigger
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+ IF NEW.status<>'accepted' OR (TG_OP='UPDATE' AND OLD.status IS NOT DISTINCT FROM NEW.status) THEN RETURN NEW; END IF;
+ PERFORM pg_advisory_xact_lock_shared(hashtextextended('collection_logging_findings',0));
+ IF EXISTS(SELECT FROM public.collection_open_logging_findings_v1() f
+           WHERE f.job_id=NEW.job_id OR f.miner_hotkey=NEW.miner_hotkey)
+ THEN RAISE EXCEPTION 'collection_prompt_stored'; END IF;
+ RETURN NEW;
+END $$;
+
+-- Serialize operator clearance with signing, just as 815 serializes reports.
+CREATE OR REPLACE FUNCTION public.collection_lock_logging_clearance_v1() RETURNS trigger
+ LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+ PERFORM pg_advisory_xact_lock(hashtextextended('collection_logging_findings',0));
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER collection_logging_clearance_lock BEFORE INSERT ON public.collection_logging_clearances
+ FOR EACH ROW EXECUTE FUNCTION public.collection_lock_logging_clearance_v1();
+
 CREATE OR REPLACE FUNCTION public.collection_logging_banned_hotkeys_v1()
- RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $list817$
- SELECT coalesce(jsonb_agg(DISTINCT f.miner_hotkey),'[]'::jsonb) FROM public.collection_logging_findings f
- WHERE NOT EXISTS(SELECT FROM public.collection_logging_clearances c
-  WHERE c.job_id=f.job_id AND c.request_id=f.request_id)
-$list817$;
+ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+ SELECT coalesce(jsonb_agg(DISTINCT f.miner_hotkey ORDER BY f.miner_hotkey),'[]'::jsonb)
+ FROM public.collection_open_logging_findings_v1() f
+$$;
 
 -- Same result shape and job-set digest as migration 721, over the runs that
 -- are still owed.
@@ -81,10 +171,8 @@ CREATE OR REPLACE FUNCTION public.collection_reward_quotes_v1(p_epoch bigint) RE
   SELECT EXISTS(SELECT FROM public.lab_arena_accepted_weight_states
    WHERE network='finney' AND netuid=71 AND epoch=p_epoch) AS closed
  ), banned AS MATERIALIZED (
-  SELECT DISTINCT f.miner_hotkey FROM public.collection_logging_findings f, signed
+  SELECT DISTINCT f.miner_hotkey FROM public.collection_open_logging_findings_v1() f, signed
   WHERE NOT signed.closed
-  AND NOT EXISTS(SELECT FROM public.collection_logging_clearances c
-   WHERE c.job_id=f.job_id AND c.request_id=f.request_id)
  ), earned AS MATERIALIZED (
   SELECT j.job_id, j.miner_hotkey, j.price_microusd, j.artifact_sha256
   FROM public.collection_jobs j
@@ -109,7 +197,7 @@ CREATE OR REPLACE FUNCTION public.collection_reward_statement_v1(p_hotkey text) 
   SELECT j.accepted_epoch+1 epoch,sum(j.price_microusd) quote
   FROM public.collection_jobs j WHERE j.mode='live' AND j.status='accepted' AND j.miner_hotkey=p_hotkey
   AND NOT EXISTS(SELECT FROM public.collection_forfeited_jobs x WHERE x.job_id=j.job_id)
-  AND (NOT public.collection_logging_banned_v1(p_hotkey)
+  AND (p_hotkey NOT IN (SELECT miner_hotkey FROM public.collection_open_logging_findings_v1())
    OR EXISTS(SELECT FROM public.lab_arena_accepted_weight_states w
     WHERE w.network='finney' AND w.netuid=71 AND w.epoch=j.accepted_epoch+1))
   GROUP BY j.accepted_epoch ORDER BY j.accepted_epoch DESC LIMIT 100
@@ -144,7 +232,7 @@ DECLARE
   INSERT INTO public.collection_forfeited_jobs(job_id,miner_hotkey,epoch,price_microusd)
   SELECT j.job_id,j.miner_hotkey,NEW.epoch,j.price_microusd FROM public.collection_jobs j
   WHERE j.network='finney' AND j.netuid=71 AND j.status='accepted' AND j.mode='live' AND j.accepted_epoch=NEW.epoch-1
-  AND public.collection_logging_banned_v1(j.miner_hotkey)
+  AND j.miner_hotkey IN (SELECT miner_hotkey FROM public.collection_open_logging_findings_v1())
   ON CONFLICT DO NOTHING;
  END IF;
 $record$;
@@ -160,8 +248,44 @@ BEGIN
  END IF;
 END $guard817$;
 
-ALTER FUNCTION public.collection_logging_banned_v1(text) OWNER TO lab_arena_owner;
+ALTER FUNCTION public.collection_logging_enforce_from_v1() OWNER TO lab_arena_owner;
+ALTER FUNCTION public.collection_open_logging_findings_v1() OWNER TO lab_arena_owner;
+ALTER FUNCTION public.collection_lock_logging_clearance_v1() OWNER TO lab_arena_owner;
 ALTER FUNCTION public.collection_logging_banned_hotkeys_v1() OWNER TO lab_arena_owner;
+
+-- Keep the original settled cost and agreed price on the miner's signed
+-- statement. Annotate only genuinely affected jobs so the miner can reconcile
+-- that price with the amount the epoch will actually quote.
+DO $jobs817$
+DECLARE
+ fn regprocedure := 'public.collection_statement_v1(text,text)'::regprocedure;
+ definition text; prior jsonb;
+ original constant text := $sql$CASE WHEN j.reward_rate_bps IS NULL THEN to_jsonb(j)-'reward_rate_bps' ELSE to_jsonb(j) END$sql$;
+ detail constant text := $sql$ || coalesce((
+   SELECT jsonb_build_object('logging_reward',jsonb_build_object(
+      'status',CASE WHEN x.job_id IS NULL THEN 'withheld' ELSE 'forfeited' END,
+      'amount_microusd',original_job.price_microusd,'epoch',original_job.accepted_epoch+1))
+   FROM public.collection_jobs original_job
+   LEFT JOIN public.collection_forfeited_jobs x ON x.job_id=original_job.job_id
+   WHERE original_job.job_id=j.job_id AND original_job.mode='live' AND original_job.status='accepted'
+    AND (x.job_id IS NOT NULL OR (original_job.miner_hotkey IN
+       (SELECT miner_hotkey FROM public.collection_open_logging_findings_v1())
+       AND NOT EXISTS (SELECT FROM public.lab_arena_accepted_weight_states w
+                       WHERE w.network='finney' AND w.netuid=71 AND w.epoch=original_job.accepted_epoch+1)))
+ ),'{}'::jsonb)$sql$;
+BEGIN
+ -- Only the standing-pool statement (772 onward) emits the signed funding rate.
+ IF to_regprocedure('public.collection_pool_reward_rate_bps_v1()') IS NULL THEN RETURN; END IF;
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT definition,prior
+ FROM pg_proc p WHERE p.oid=fn AND p.prosecdef AND p.proowner='lab_arena_owner'::regrole;
+ IF position(original || detail IN definition)=0 THEN
+   IF cardinality(string_to_array(definition,original))<>2 THEN RAISE EXCEPTION '817 unexpected funding statement'; END IF;
+   EXECUTE replace(definition,original,original || detail);
+ END IF;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=fn) IS DISTINCT FROM prior THEN
+   RAISE EXCEPTION '817 changed funding statement authority';
+ END IF;
+END $jobs817$;
 
 -- The public contributors page (migration 757) shows the same amounts as the
 -- miner's statement: a forfeited run is not an earned quote. Its funded-run
@@ -174,7 +298,7 @@ DECLARE
  accepted constant text := $accepted$FROM jobs WHERE status='accepted' GROUP BY miner_hotkey,accepted_epoch$accepted$;
  owed constant text := $owed$FROM jobs WHERE status='accepted'
     AND NOT EXISTS(SELECT FROM public.collection_forfeited_jobs x WHERE x.job_id=jobs.job_id)
-    AND (NOT public.collection_logging_banned_v1(jobs.miner_hotkey)
+    AND (jobs.miner_hotkey NOT IN (SELECT miner_hotkey FROM public.collection_open_logging_findings_v1())
      OR EXISTS(SELECT FROM public.lab_arena_accepted_weight_states w
       WHERE w.network='finney' AND w.netuid=71 AND w.epoch=jobs.accepted_epoch+1))
    GROUP BY miner_hotkey,accepted_epoch$owed$;
@@ -193,14 +317,30 @@ BEGIN
  END IF;
 END $public817$;
 
+-- Private readback for the existing participation and finalized-weights watcher.
+CREATE OR REPLACE FUNCTION public.collection_logging_enforcement_status_v1()
+ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $status817$
+ SELECT jsonb_build_object(
+   'enforce_from', public.collection_logging_enforce_from_v1(),
+   'enforcing', statement_timestamp() >= public.collection_logging_enforce_from_v1(),
+   'open_hotkeys', jsonb_array_length(public.collection_logging_banned_hotkeys_v1()),
+   'forfeited_jobs', count(*), 'forfeited_microusd', coalesce(sum(price_microusd),0),
+   'early_forfeits', count(*) FILTER (WHERE forfeited_at < public.collection_logging_enforce_from_v1()))
+ FROM public.collection_forfeited_jobs
+$status817$;
+ALTER FUNCTION public.collection_logging_enforcement_status_v1() OWNER TO lab_arena_owner;
+
 -- The new table and helper are the owner's alone, and the service may read the
 -- ban list. The two replaced RPCs keep the grants they had: CREATE OR REPLACE
 -- does not touch an existing ACL.
 DO $forfeit_acl817$
 DECLARE
   target text; grantee text; expected text;
-  functions CONSTANT text[] := ARRAY['public.collection_logging_banned_v1(text)',
-                                     'public.collection_logging_banned_hotkeys_v1()'];
+  functions CONSTANT text[] := ARRAY['public.collection_open_logging_findings_v1()',
+                                     'public.collection_lock_logging_clearance_v1()',
+                                     'public.collection_logging_enforce_from_v1()',
+                                     'public.collection_logging_banned_hotkeys_v1()',
+                                     'public.collection_logging_enforcement_status_v1()'];
 BEGIN
   FOR grantee IN
     SELECT DISTINCT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
@@ -222,7 +362,7 @@ BEGIN
       EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s', target, grantee);
     END LOOP;
     expected := '{lab_arena_owner=X/lab_arena_owner}';
-    IF target=functions[2] THEN
+    IF target=ANY(functions[3:5]) THEN
       EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO lab_arena_service', target);
       expected := '{lab_arena_owner=X/lab_arena_owner,lab_arena_service=X/lab_arena_owner}';
     END IF;

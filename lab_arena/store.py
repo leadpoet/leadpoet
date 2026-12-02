@@ -380,6 +380,7 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "collection_participation_v1": (),
     "collection_reward_start_v1": (),
     "collection_logging_banned_hotkeys_v1": (),
+    "collection_logging_enforcement_status_v1": (),
     "collection_reward_schedule_v1": (),
     "collection_batch_jobs_v1": (("p_batch", "text"),),
     "collection_public_miners_v1": (("p_after", "text"),),
@@ -1731,12 +1732,7 @@ class ArenaStore:
 
     def collection_logging_banned_hotkeys(self) -> List[str]:
         """Hotkeys with an open stored-prompt finding (migration 817)."""
-        try:
-            hotkeys = self._transport.rpc("collection_logging_banned_hotkeys_v1", {})
-        except ArenaStoreError as exc:
-            if (getattr(exc, "store_error", None) or {}).get("code") in ("42883", "PGRST202"):
-                return []  # 817 not applied: the database enforces no ban yet either.
-            raise
+        hotkeys = self._transport.rpc("collection_logging_banned_hotkeys_v1", {})
         if type(hotkeys) is not list or any(type(item) is not str or not item for item in hotkeys):
             raise ArenaStoreError("invalid collection logging ban list")
         return hotkeys

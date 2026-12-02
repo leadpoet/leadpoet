@@ -253,6 +253,23 @@ def active_pool_reward_rate(transport):
         raise IntakeError("collection_pool_rate_unavailable", 503) from exc
 
 
+def logging_policy_notice():
+    """Public enforcement notice; the signed spending terms have their original digest."""
+    return {
+        "effective_at": collection_logging.ENFORCE_FROM,
+        "message": (
+            "Disable input/output logging and data sharing in your SN71 OpenRouter workspace. "
+            "Remove external trace destinations. For calls reserved from the effective "
+            "time, verified storage of private input or output from your specific funded call revokes "
+            "your hotkey's active collection grants and bars it from new Arena rounds and from "
+            "supplying the tool market. While a finding is open, all of the "
+            "hotkey's unsigned collection reward targets are withheld and are forfeited when the "
+            "epoch weights are signed. Previously signed weights are unaffected. You can review your "
+            "statement or revoke funding before the deadline."
+        ),
+    }
+
+
 def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None):
     if mode == "live" and task_scope in STANDING_POOL_SCOPES:
         default_rate = 12500 if task_scope == POOL_SCOPE else 15000
@@ -272,6 +289,7 @@ def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None):
             "netuid": 71,
             "cap_type": "lifetime",
             "reward_multiplier": f"{rate / 10000:.2f}",
+            "logging_policy_notice": logging_policy_notice(),
         }
         if task_scope == LIVE_RESEARCH_POOL_SCOPE:
             doc["providers"] = list(RESEARCH_PROVIDERS)
@@ -283,6 +301,7 @@ def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None):
     return {
         "mode": mode,
         "task_scope": task_scope,
+        **({"logging_policy_notice": logging_policy_notice()} if mode == "live" else {}),
         "max_selectable_slots_per_utc_day": MAX_DAILY_SLOTS,
         "terms": SYNTHETIC_TRAINING_TERMS,
         "terms_sha256": SYNTHETIC_TRAINING_TERMS_HASH,
@@ -607,8 +626,12 @@ class CollectionIntake:
             deepline=deepline,
         )
 
-    def logging_watch(self, job):
-        """This run's stored-prompt watch, or None while the check is off."""
+    def logging_watch(self, job, *, reservation_active=None):
+        """Check paid calls only after the published notice period."""
+        if reservation_active is None:
+            reservation_active = collection_logging.call_checks_active()
+        if not reservation_active:
+            return None
         with self._logging_lock:
             watch = self._logging_watches.get(job["job_id"])
             if watch is None:
@@ -637,6 +660,7 @@ class CollectionIntake:
     def statement(self, hotkey):
         statement = self._rpc("statement", hotkey=hotkey, mode=self.mode)
         if self.mode == "live":
+            statement["logging_policy_notice"] = logging_policy_notice()
             statement["weight_targets"] = self.transport.rpc(
                 "collection_reward_statement_v1", {"p_hotkey": hotkey}
             )

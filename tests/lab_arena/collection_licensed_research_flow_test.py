@@ -146,7 +146,8 @@ def test_viewer_coverage_and_partial_runs_do_not_become_native_labels():
         assert training_status(dict(base, **{field: False})) is None
 
 
-def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tmp_path, monkeypatch):
+@pytest.mark.parametrize("enforcing", [False, True], ids=["notice", "enforcing"])
+def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tmp_path, monkeypatch, enforcing):
     p = pool
     migrate(p)
     install_governor(p)
@@ -173,6 +174,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         798,
         814,
         815,
+        817,
     ):
         apply(p, next(SCRIPTS.glob(f"{n}-*.sql")))
     p.activate()
@@ -182,6 +184,14 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         conn = p.driver.connect(**p.dsn)
         conn.autocommit = True
         return conn
+
+    # Set the cutoff on this test's disposable database only. API callers cannot set it.
+    from contextlib import closing
+    cutoff = "2001-01-01T00:00:00Z" if enforcing else "2100-01-01T00:00:00Z"
+    with closing(connect()) as conn, conn.cursor() as cur:
+        cur.execute("CREATE OR REPLACE FUNCTION public.collection_logging_enforce_from_v1()"
+                    " RETURNS timestamptz LANGUAGE sql STABLE SET search_path=pg_catalog"
+                    " AS %s", ("SELECT '" + cutoff + "'::timestamptz",))
 
     database = store.PsycopgTransport(connect, role="lab_arena_service")
     intake.register_signatures()
@@ -246,6 +256,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     generated, content_reads = [], []
     from lab_arena import collection_logging
 
+    monkeypatch.setattr(collection_logging, "call_checks_active", lambda: enforcing)
     monkeypatch.setattr(collection_logging, "RECORD_SECONDS", 0)
 
     def upstream(method, host, path, headers, body, timeout, max_bytes):
@@ -341,7 +352,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 ("code_rejected", "rejected", True),
                 (None, "qualified", False),
                 (None, "qualified", True),
-                (None, "qualified", True),  # The funded workspace retains the first model call.
+                (None if enforcing else "accepted", "qualified", True),  # Workspace retains a call.
             )
         ):
             raw = dict(pack(rid), seed=str(count))
@@ -454,7 +465,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                     lambda: 201,
                 )
 
-            if count == 4:
+            if count == 4 and enforcing:
                 with pytest.raises(collection_logging.PromptStored):
                     run()
             elif count == 3:
@@ -523,7 +534,12 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 assert p.rpc("pending_billing", None, None) == []
                 assert p.rpc("batch_jobs", spec.batch_id) == jobs
                 assert bill_gets == [native_id] * 3  # one early read; two later checks, no extra POST
-            if count == 4:
+            if count == 4 and not enforcing:
+                assert p.rpc("logging_banned_hotkeys") == []
+                assert p.sql("select count(*) from public.collection_logging_findings", owner=True) == 0
+                assert not p.sql("select revoked_at is not null from public.collection_registrations where registration_id=%s",
+                                 (rid,), owner=True)
+            if count == 4 and enforcing:
                 # Confirm the actual signed call receipt and verified cost survive revocation.
                 job = jobs[0]["job_id"]
                 assert p.sql("select count(*) from public.collection_logging_findings where job_id=%s",
@@ -545,5 +561,6 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 with pytest.raises(intake.IntakeError) as denied:
                     intake.CollectionIntake(database, None, "live").register(signed, miner.ss58_address, creds)
                 assert denied.value.code == "collection_logging_barred" and denied.value.status == 403
-    assert len(posts) == 12
-    assert sorted(content_reads) == sorted(generated) and len(generated) == 8
+    assert len(posts) == (12 if enforcing else 14)
+    assert sorted(content_reads) == (sorted(generated) if enforcing else [])
+    assert len(generated) == (8 if enforcing else 9)

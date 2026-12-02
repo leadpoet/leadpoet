@@ -22,7 +22,7 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
     from lab_arena.chain import verify_hotkey_signature
 
     from lab_arena.collection_pool import (
-        LIVE_RESEARCH_POOL_SCOPE, LIVE_RESEARCH_POOL_TERMS_HASH, LIVE_RESEARCH_POOL_TERMS_BY_RATE,
+        LIVE_RESEARCH_POOL_SCOPE, LIVE_RESEARCH_POOL_TERMS_HASH, LIVE_RESEARCH_POOL_TERMS_BY_RATE, LIVE_RESEARCH_PROVIDER_TERMS_HASH,
         POOL_TERMS_HASH, POOL_TERMS_BY_RATE, STANDING_POOL_SCOPES, job_reward_rate,
     )
     pool = mode == "live" and scope in STANDING_POOL_SCOPES and re.fullmatch(r"pool-[0-9a-f]{64}", batch)
@@ -75,6 +75,26 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
             rates = LIVE_RESEARCH_POOL_TERMS_BY_RATE if scope == LIVE_RESEARCH_POOL_SCOPE else POOL_TERMS_BY_RATE
             signed_rate = next((value for value, (_, signed_hash) in rates.items()
                                 if terms_hash == signed_hash), None)
+            if scope == LIVE_RESEARCH_POOL_SCOPE and body.get("funded_provider") == "openrouter":
+                if terms_hash != LIVE_RESEARCH_PROVIDER_TERMS_HASH:
+                    raise ValueError("wrong independent OpenRouter grant")
+                tool = auth.get("deepline_funder")
+                if not isinstance(tool, dict):
+                    raise ValueError("missing independent Deepline grant")
+                proof = tool["consent"]
+                dl = contracts.validate_signed_request(
+                    proof, expected_scope=SCOPE["register"], expected_round_id=scope_id(mode),
+                    now=proof["timestamp"], verify_signature=verify_hotkey_signature,
+                )
+                if (intake.standing_limit(dl["body"]) != tool["limit"]
+                        or dl["body"].get("funded_provider") != "deepline"
+                        or dl["body"].get("terms_sha256") != LIVE_RESEARCH_PROVIDER_TERMS_HASH
+                        or dl["hotkey"] != tool["miner_hotkey"]
+                        or str(UUID(hex=dl["request_id"])) != tool["registration_id"]):
+                    raise ValueError("invalid independent Deepline grant")
+                signed_rate = 15000
+            elif "deepline_funder" in auth or "funded_provider" in body:
+                raise ValueError("unexpected separate funding grant")
             if signed_rate is None or rate < signed_rate:
                 raise ValueError("job rate is below its signed standing terms")
             valid = (type(auth.get("spend_limit_microusd")) is int and cap == auth["spend_limit_microusd"]

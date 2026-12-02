@@ -15,6 +15,7 @@ from lab_arena import collection_judge as judge, collection_logging, contracts
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import Experiment, finish_pool_job
 from lab_arena.collection_intake import GENERATOR_ROUTES, RESEARCH_SCENARIO, MAX_MICROUSD
+from lab_arena.collection_research_capture import INDEPENDENT_PAYERS
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
     LIVE_RESEARCH_POOL_TERMS_HASH,
@@ -44,7 +45,7 @@ def load_research_pack(raw, prompt):
         "seed",
     }
     if (
-        set(raw) != fields
+        set(raw) - {"payer_selection"} != fields
         or raw["schema"] != SCHEMA
         or raw["mode"] != "live"
         or raw["task_scope"] != LIVE_RESEARCH_POOL_SCOPE
@@ -53,7 +54,8 @@ def load_research_pack(raw, prompt):
         or raw["model"] not in GENERATOR_ROUTES
         or not RESEARCH_SCENARIO.fullmatch(raw["scenario_id"])
         or len(raw["scenario_id"]) > 99
-        or str(UUID(raw["registration_id"])) != raw["registration_id"]
+        or ("payer_selection" in raw and (raw["payer_selection"] != INDEPENDENT_PAYERS or raw["registration_id"] is not None))
+        or ("payer_selection" not in raw and str(UUID(raw["registration_id"])) != raw["registration_id"])
         or type(raw["budget_microusd"]) is not int
         or not 1 <= raw["budget_microusd"] <= MAX_MICROUSD
         or not re.fullmatch(r"[a-f0-9]{64}", raw["research_index_sha256"])
@@ -109,7 +111,10 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
     ):
         if license_doc[field] != expected:
             raise ValueError("deployed research license differs from frozen pack")
-    if owner_lookup(license_doc["miner_hotkey"]).coldkey != license_doc["owner_coldkey"]:
+    if license_doc.get("payer_selection") != spec.raw.get("payer_selection"):
+        raise ValueError("licensed payer selection differs from frozen pack")
+    independent = "payer_selection" in spec.raw
+    if not independent and owner_lookup(license_doc["miner_hotkey"]).coldkey != license_doc["owner_coldkey"]:
         raise ValueError("research funding owner changed")
     job, pricing = claim_at_current_price(partial(intake.claim_research_pool, spec, CHAMPION_REV), prices)
     if job is None:
@@ -118,10 +123,8 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
     artifact = None
     try:
         if (
-            job.get("registration_id") != license_doc["registration_id"]
-            or job.get("miner_hotkey") != license_doc["miner_hotkey"]
-            or job.get("owner_coldkey") != license_doc["owner_coldkey"]
-            or batch != spec.batch_id
+            (not independent and any(job.get(k) != license_doc[k]
+             for k in ("registration_id", "miner_hotkey", "owner_coldkey")))
             or job.get("model") != spec.raw["model"]
             or job.get("scenario_id") != spec.raw["scenario_id"]
             or job.get("mode") != "live"
@@ -129,7 +132,7 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
             or not job.get("deepline_key_id")
         ):
             raise ValueError("licensed registration differs from governed assignment")
-        verified_grants(
+        authorization = verified_grants(
             database,
             batch,
             [job],
@@ -138,6 +141,14 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
             digest=LIVE_RESEARCH_POOL_TERMS_HASH,
             subset=True,
         )
+        tool_funder = authorization[rid].get("deepline_funder")
+        if bool(tool_funder) != independent:
+            raise ValueError("actual provider funding differs from the licensed case")
+        if independent:
+            for payer in (job, tool_funder):
+                if owner_lookup(payer["miner_hotkey"]).coldkey != payer["owner_coldkey"]:
+                    raise ValueError("research payer owner changed")
+            job = {**job, "deepline_funder": {k: tool_funder[k] for k in ("registration_id", "miner_hotkey", "owner_coldkey")}}
         row, packet = research(
             dict(job, task_scope=LIVE_RESEARCH_POOL_SCOPE, terms_sha256=LIVE_RESEARCH_POOL_TERMS_HASH),
             CollectionBroker(intake, database, transport, job, pricing, routes=spec.routes),
@@ -203,6 +214,8 @@ def export_research_pack(spec, database, objects, output):
         scope=LIVE_RESEARCH_POOL_SCOPE,
         digest=LIVE_RESEARCH_POOL_TERMS_HASH,
     )[rid]
+    if bool(auth.get("deepline_funder")) != ("payer_selection" in spec.raw):
+        raise ValueError("signed Deepline grant differs from the frozen pack")
     load = partial(read_artifact, objects, batch, rid)
     manifest = load("manifest", {"sha256": job["artifact_sha256"]}, 2 << 20)
     if (
@@ -210,7 +223,7 @@ def export_research_pack(spec, database, objects, output):
         or manifest["batch_id"] != batch
         or manifest["settings_sha256"] != spec.settings_hash
         or manifest["grader"] != "native_frozen_company_labels_v1"
-        or auth["registration_id"] != spec.raw["registration_id"]
+        or ("payer_selection" not in spec.raw and auth["registration_id"] != spec.raw["registration_id"])
         or job["price_microusd"] != pool_target_microusd(job, auth["miner_cost_microusd"])
     ):
         raise ValueError("research manifest differs from funded outcome")
@@ -228,7 +241,8 @@ def export_research_pack(spec, database, objects, output):
         or label != manifest["training_status"]
         or evidence["complete"] is not True
         or license_doc["batch_id"] != batch
-        or license_doc["registration_id"] != auth["registration_id"]
+        or license_doc.get("payer_selection") != spec.raw.get("payer_selection")
+        or ("payer_selection" not in spec.raw and license_doc["registration_id"] != auth["registration_id"])
         or license_doc["terms_sha256"] != LIVE_RESEARCH_POOL_TERMS_HASH
         or contracts.document_hash(license_doc) != evidence["grant_sha256"]
     ):
@@ -253,6 +267,17 @@ def export_research_pack(spec, database, objects, output):
         "cost_microusd": auth["miner_cost_microusd"],
         "price_microusd": job["price_microusd"],
     }
+    if "payer_selection" in spec.raw:
+        tool = auth["deepline_funder"]
+        tool_cost = tool["settled_microusd"]
+        if type(tool_cost) is not int or not 0 <= tool_cost <= auth["miner_cost_microusd"]:
+            raise ValueError("settled provider evidence differs from research total")
+        metadata["funding"] = {
+            provider: {"registration_id": original["registration_id"],
+                       "consent_sha256": contracts.document_hash(original["consent"]), "settled_microusd": amount}
+            for provider,original,amount in (("openrouter", auth, auth["miner_cost_microusd"]-tool_cost),
+                                             ("deepline", tool, tool_cost))
+        }
     if output.exists():
         raise FileExistsError(output)
     with tempfile.TemporaryDirectory(dir=output.parent) as td:

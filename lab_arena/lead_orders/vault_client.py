@@ -153,7 +153,7 @@ class VaultClient:
         *,
         provider: str,
         envelope: str,
-        management_envelope: Optional[str],
+        management_envelope: Optional[str] = None,
         deepline_envelope: Optional[str] = None,
         standing_consent: Optional[Mapping] = None,
         standing_paid: bool = False,

@@ -1351,6 +1351,18 @@ def governed_lane_ids(tier, shard, *, preparing=False):
     return range(first, stop)
 
 
+def _worker_process_context(shard):
+    from multiprocessing import get_context
+
+    if shard is None or sys.platform != "linux":
+        return get_context("spawn")
+    # A clean fork server shares read-only imports. It never inherits the
+    # working gateway process's database, chain connections or provider clients.
+    context = get_context("forkserver")
+    context.set_forkserver_preload(["scripts.run_locked_collection", "async_substrate_interface", "boto3"])
+    return context
+
+
 def run_governed_lanes(
     args,
     lanes,
@@ -1364,7 +1376,6 @@ def run_governed_lanes(
     timer_active=_worker_timer_active,
 ):
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-    from multiprocessing import get_context
     from lab_arena.collection_intake import register_signatures
 
     lane_ids = governed_lane_ids(lanes, getattr(args, "worker_shard", None), preparing=refill_poll is not None)
@@ -1379,7 +1390,8 @@ def run_governed_lanes(
         return 0
     if executor is None:
         executor = ProcessPoolExecutor(
-            max_workers=len(lane_ids), mp_context=get_context("spawn"), initializer=_init_collection_process
+            max_workers=len(lane_ids), mp_context=_worker_process_context(getattr(args, "worker_shard", None)),
+            initializer=_init_collection_process
         )
     # The parent sanitizes exceptions from spawned workers against the same RPC names.
     register_signatures()

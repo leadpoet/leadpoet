@@ -649,6 +649,10 @@ class Vault:
             receipt["standing_credit_sha256"] = hashlib.sha256(
                 canonical(private["standing_credit"])
             ).hexdigest()
+        privacy_read = provider == "openrouter" and parts.path == privacy.CONTENT_PATH
+        if privacy_read:
+            timeout = min(timeout, privacy.CONTENT_TIMEOUT_SECONDS)
+            max_bytes = min(max_bytes, privacy.CONTENT_MAX_BYTES)
         try:
             response = self._upstream(method, parts.hostname, keyed_target, outbound, body, timeout, max_bytes)
             # The vault requests identity encoding. Opaque coded bytes cannot
@@ -660,7 +664,7 @@ class Vault:
         except Exception as caught:  # the call is counted, so every failure must get a receipt
             error = caught if isinstance(caught, UpstreamError) else UpstreamError("upstream_unavailable")
             receipt.update(outcome="transport_error", response_status=error.observed_status, response_sha256=None)
-            observed = _kept_headers(error.observed_headers)
+            observed = [] if privacy_read else _kept_headers(error.observed_headers)
             if header_echoes(secret, observed):
                 observed = []
             _record_standing_generation(receipt,observed)
@@ -671,10 +675,21 @@ class Vault:
         if echoes(secret, response.body) or header_echoes(secret, response_headers):  # also URL-encoded
             receipt.update(outcome="key_echo_withheld", response_status=response.status, response_sha256=None)
             ids = [[name, value] for name, value in response_headers
-                   if name in REQUEST_ID_HEADERS
+                   if not privacy_read and name in REQUEST_ID_HEADERS
                    and not echoes(secret, value.encode("utf-8", errors="surrogatepass"))]
             _record_standing_generation(receipt,ids)
             return _refusal(502, "vault_response_withheld", self._signed(receipt), ids)
+        if privacy_read:
+            # The vault signs the verdict it delivers. Neither stored content nor
+            # arbitrary headers leave the attested boundary on this GET.
+            try:
+                payload = json.loads(response.body)
+            except (ValueError, RecursionError):
+                payload = None
+            generation_id = standing["original_receipt"]["document"]["generation_id"]
+            verdict = privacy.content_verdict(response.status, payload, generation_id=generation_id)
+            response = UpstreamResponse(response.status, [], canonical({"content_verdict": verdict}))
+            response_headers = [["content-type", "application/json"]]
         _record_standing_generation(receipt,response_headers,response.body)
         receipt.update(outcome="response", response_status=response.status,
                        response_sha256=hashlib.sha256(response.body).hexdigest())
@@ -762,7 +777,9 @@ class Vault:
                 self._probe(openrouter, privacy.DESTINATIONS_URL.format(workspace_id=workspace), management,
                             "openrouter_management_key"),
             )
-        except privacy.Unreadable:
+        except (privacy.Unreadable, _Invalid):
+            # The key's ownership was verified above. Privacy read errors
+            # leave the workspace unverified.
             raise VaultError("check_unavailable", 503) from None
         if reason:
             raise _Invalid(reason)
@@ -845,6 +862,8 @@ def _parse_call(request: Mapping, *, standing=False):
             or parts.netloc.lower() not in (parts.hostname, parts.hostname + ":443")):
         raise VaultError("host_not_allowed")
     provider = HOSTS[parts.hostname]
+    if provider == "openrouter" and parts.path == privacy.CONTENT_PATH and not standing:
+        raise VaultError("path_not_allowed")
     exact_lookup = (standing and provider == "deepline" and method == "GET"
                     and parts.path == "/api/v2/billing/usage" and re.fullmatch(r"request_id=[A-Za-z0-9._~%:-]{1,600}", parts.query))
     research_model = standing and provider == "openrouter" and method == "POST" and parts.path == "/api/v1/responses" and not parts.query

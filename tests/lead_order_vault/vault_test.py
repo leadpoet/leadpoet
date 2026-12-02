@@ -992,10 +992,11 @@ def test_generation_read_back_is_allowed_with_only_an_id():
     receipt = _check_receipt(_vault(provider).call(request)["receipt"])
     assert provider.requests[0]["target"] == "/api/v1/generation?id=gen-abc_123"
     assert receipt["target_sha256"] == hashlib.sha256(b"/api/v1/generation?id=gen-abc_123").hexdigest()
-    # The same id reads whether the miner's workspace stored that generation.
+    # Content checks require a standing paid receipt, even for a valid generation ID.
     request["url"] = "https://openrouter.ai/api/v1/generation/content?id=gen-abc_123"
-    _check_receipt(_vault(provider).call(request)["receipt"])
-    assert provider.requests[1]["target"] == "/api/v1/generation/content?id=gen-abc_123"
+    with pytest.raises(VaultError, match="path_not_allowed"):
+        _vault(provider).call(request)
+    assert len(provider.requests) == 1
     for path in ("/api/v1/generation", "/api/v1/generation/content"):
         for query in ("id=a&id=b", "id=a/b", ""):
             request["url"] = "https://openrouter.ai" + path + ("?" + query if query else "")
@@ -1004,6 +1005,16 @@ def test_generation_read_back_is_allowed_with_only_an_id():
     request["url"] = "https://openrouter.ai/api/v1/generation/contents?id=gen-abc_123"
     with pytest.raises(VaultError, match="path_not_allowed"):
         _vault(provider).call(request)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_verified_management_key_privacy_read_failure_stays_unavailable(status):
+    provider = _openrouter_provider()
+    original = provider.responses["/api/v1/workspaces/" + WORKSPACE]
+    assert original.status == 200
+    provider.responses["/api/v1/workspaces/" + WORKSPACE] = UpstreamResponse(status, [], b"{}")
+    with pytest.raises(VaultError, match="check_unavailable"):
+        _vault(provider).check(_check_request())
 
 
 def test_a_standing_key_reads_only_the_stored_content_of_the_call_it_paid_for():
@@ -1030,7 +1041,9 @@ def test_a_standing_key_reads_only_the_stored_content_of_the_call_it_paid_for():
         request.pop("body_b64")
         return vault.standing_call({"request": request, "standing": scope})
 
-    assert read("https://openrouter.ai/api/v1/generation/content?id=gen-1.a%3Ab")["status"] == 404
+    answer = read("https://openrouter.ai/api/v1/generation/content?id=gen-1.a%3Ab")
+    assert answer["status"] == 404
+    assert json.loads(base64.b64decode(answer["body_b64"])) == {"content_verdict": "clean"}
     assert fetched == [("GET", "/api/v1/generation/content?id=gen-1.a%3Ab", "Bearer " + OPENROUTER_KEY)]
     assert asked[0]["readback"] is True and asked[0]["request"] == "generate-1"
     # Another generation, another route or another run's receipt is refused before anything is sent.
@@ -1042,6 +1055,34 @@ def test_a_standing_key_reads_only_the_stored_content_of_the_call_it_paid_for():
         with pytest.raises(VaultError):
             read(url, other)
     assert len(fetched) == 1 and len(asked) == 1
+
+    protected = "private-response-sentinel"
+    def stored_upstream(method, host, target, headers, body, timeout, max_bytes):
+        if host == "gateway.subnet71.com":
+            return upstream(method, host, target, headers, body, timeout, max_bytes)
+        assert timeout <= 8
+        assert max_bytes <= 1024 * 1024
+        return UpstreamResponse(200, [("x-generation-id", protected)],
+                                canonical({"data": {"output": {"completion": protected}}}))
+    vault._upstream = stored_upstream
+    answer = read("https://openrouter.ai/api/v1/generation/content?id=gen-1.a%3Ab")
+    checked = base64.b64decode(answer["body_b64"])
+    assert json.loads(checked) == {"content_verdict": "stored"}
+    assert protected not in json.dumps(answer)
+    assert _check_receipt(answer["receipt"])["response_sha256"] == hashlib.sha256(checked).hexdigest()
+
+    # A transport-error receipt does not authenticate any verdict payload.
+    from lab_arena.lead_orders.vault_client import VaultClient, VaultUnavailable
+
+    client = VaultClient({"url": "https://unused.invalid"}, TOKEN)
+    client._identity = _identity()
+    client._post = lambda path, document, timeout: answer
+    query = _call(url="https://openrouter.ai/api/v1/generation/content?id=gen-1.a%3Ab", sealed=sealed, method="GET")
+    query.pop("body_b64")
+    assert client.standing_call(query, scope, 8) == answer
+    answer["receipt"] = vault._signed(dict(answer["receipt"]["document"], outcome="transport_error", response_sha256=None))
+    with pytest.raises(VaultUnavailable, match="standing_vault_receipt_invalid"):
+        client.standing_call(query, scope, 8)
 
 
 @pytest.mark.parametrize("headers", [{"bad name": "x"}, {"x:y": "z"}, {"x-a": "caf\u00e9"}])

@@ -90,3 +90,28 @@ def test_only_the_prompt_itself_proves_a_call_was_stored():
 ])
 def test_any_other_answer_about_a_call_proves_nothing(status, document):
     assert privacy.content_verdict(status, document) == privacy.UNKNOWN
+
+@pytest.mark.parametrize("payload", [
+    {"output": {"completion": "", "reasoning": None}},
+    {"input": {}, "output": []},
+    {"input": {"messages": []}, "output": {"usage": {"tokens": 10}}},
+    {"input": {"messages": [{"role": "user", "content": "[REDACTED]"}]}},
+    {"input": False, "output": 0},
+    {"error": {"message": "failed"}, "output": {"completion": "an error description"}},
+])
+def test_empty_billing_redacted_and_failure_records_do_not_prove_retention(payload):
+    assert privacy.content_verdict(200, {"data": payload}) == privacy.UNKNOWN
+
+
+def test_documented_completion_or_reasoning_is_content_and_wrong_identity_is_unchecked():
+    for field in ("completion", "reasoning"):
+        data = {"output": {field: "example model text"}, "error": None}
+        assert privacy.content_verdict(200, {"data": data}, generation_id=GENERATION) == privacy.STORED
+        assert privacy.content_verdict(200, {"data": {**data, "id": "gen-other"}}, generation_id=GENERATION) == privacy.UNKNOWN
+
+
+def test_vault_verdict_requires_a_verdict_only_projection_and_matching_status():
+    assert privacy.vault_verdict(200, {"content_verdict": "stored"}) == privacy.STORED
+    assert privacy.vault_verdict(200, {"content_verdict": "stored", "data": {}}) == privacy.UNKNOWN
+    assert privacy.vault_verdict(404, {"content_verdict": "stored"}) == privacy.UNKNOWN
+    assert privacy.content_verdict(200, {"content_verdict": "stored"}) == privacy.UNKNOWN

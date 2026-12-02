@@ -171,6 +171,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         795,
         797,
         798,
+        815,
     ):
         apply(p, next(SCRIPTS.glob(f"{n}-*.sql")))
     p.activate()
@@ -251,6 +252,9 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             # The stored-prompt read reaches OpenRouter through the vault with the miner's own key.
             assert method == "GET" and headers["authorization"] == "Bearer " + OPENROUTER_KEY
             content_reads.append(path.split("=")[1])
+            if count == 4:
+                data = {"input": {"messages": [{"role": "user", "content": "Research."}]}}
+                return UpstreamResponse(200, [], json.dumps({"data": data}).encode())
             not_stored = {"error": {"message": "Content not available for this generation", "code": 404}}
             return UpstreamResponse(404, [], json.dumps(not_stored).encode())
         if host == "gateway.subnet71.com":
@@ -336,6 +340,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 ("code_rejected", "rejected", True),
                 (None, "qualified", False),
                 (None, "qualified", True),
+                (None, "qualified", True),  # The funded workspace retains the first model call.
             )
         ):
             raw = dict(pack(rid), seed=str(count))
@@ -448,7 +453,10 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                     lambda: 201,
                 )
 
-            if count == 3:
+            if count == 4:
+                with pytest.raises(collection_logging.PromptStored):
+                    run()
+            elif count == 3:
                 from lab_arena.collection_broker import CollectionCallError
 
                 with pytest.raises(CollectionCallError, match="unavailable or unverified"):
@@ -513,6 +521,21 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 assert p.rpc("pending_billing", None, None) == []
                 assert p.rpc("batch_jobs", spec.batch_id) == jobs
                 assert bill_gets == [native_id] * 3  # one early read; two later checks, no extra POST
-    assert len(posts) == 11
-    # Every call a miner's key paid for was read once, and none was found stored.
-    assert sorted(content_reads) == sorted(generated) and len(generated) == 7
+            if count == 4:
+                # Confirm the actual signed call receipt and verified cost survive revocation.
+                job = jobs[0]["job_id"]
+                assert p.sql("select count(*) from public.collection_logging_findings where job_id=%s",
+                             (job,), owner=True) == 1
+                assert p.sql("select revoked_at is not null from public.collection_registrations where registration_id=%s",
+                             (rid,), owner=True)
+                receipt = p.sql("select receipt from public.collection_vault_dispatches where job_id=%s",
+                                (job,), owner=True)
+                assert receipt["document"]["method"] == "POST"
+                assert receipt["document"]["generation_id"] == generated[-1]
+                assert p.sql("select cost_microusd from public.collection_call_receipts where job_id=%s",
+                             (job,), owner=True) == 10
+                with pytest.raises(intake.IntakeError) as denied:
+                    intake.CollectionIntake(database, None, "live").register(signed, miner.ss58_address, creds)
+                assert denied.value.code == "collection_logging_barred" and denied.value.status == 403
+    assert len(posts) == 12
+    assert sorted(content_reads) == sorted(generated) and len(generated) == 8

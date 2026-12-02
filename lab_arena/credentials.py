@@ -238,7 +238,9 @@ class CredentialManager:
                 self._probe(privacy.DESTINATIONS_URL.format(workspace_id=workspace), management_key,
                             "openrouter_management_key_invalid"),
             )
-        except privacy.Unreadable:
+        except (privacy.Unreadable, CredentialError):
+            # Ownership already passed. A privacy endpoint refusal cannot
+            # invalidate the credential or establish a logging violation.
             raise CredentialError("credential_validation_unavailable", retryable=True) from None
         if reason:
             raise CredentialError(reason)

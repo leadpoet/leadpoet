@@ -1,6 +1,8 @@
 """A miner key whose OpenRouter workspace stores prompts funds no more work and earns nothing for the run."""
 import hashlib
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -37,7 +39,7 @@ class Clock:
 
 def watch(*, strict=False, report=None):
     clock, reported = Clock(), []
-    made = logging_check.Watch(report or reported.append, strict=strict, clock=clock, sleep=clock.sleep)
+    made = logging_check.Watch(report or (lambda request, generation: reported.append((request, generation))), strict=strict, clock=clock, sleep=clock.sleep)
     return made, clock, reported
 
 
@@ -59,35 +61,36 @@ def answers(*verdicts):
 def test_a_stored_call_is_reported_once_and_ends_every_later_call():
     made, clock, reported = watch()
     stored, later = answers(privacy.STORED), answers(privacy.CLEAN)
-    made.add("generate-1", stored)
+    made.add("generate-1", "gen-1", stored)
     made.sweep()  # OpenRouter has not written the record yet, so nothing is read.
     assert not stored.calls
     clock.now += logging_check.RECORD_SECONDS
-    made.add("generate-2", later)
+    made.add("generate-2", "gen-2", later)
     with pytest.raises(logging_check.PromptStored):
         made.sweep()
-    assert reported == ["generate-1"]
+    assert reported == [("generate-1", "gen-1")]
     # A caller that swallowed the first refusal is refused again, without another read or report.
     for check in (made.sweep, made.settle, made.settle):
         with pytest.raises(logging_check.PromptStored):
             check()
-    assert reported == ["generate-1"] and len(stored.calls) == 1 and not later.calls
+    assert reported == [("generate-1", "gen-1")] and len(stored.calls) == 1 and not later.calls
 
 
 def test_a_finding_that_could_not_be_recorded_still_ends_the_run_and_is_reported_again():
     attempts, recorded = [], []
 
-    def report(request_id):
+    def report(request_id, generation_id):
+        assert generation_id == "gen-1"
         attempts.append(request_id)
         if len(attempts) < 3:
             raise store.ArenaStoreError("rpc failed")
         recorded.append(request_id)
     made, clock, _ = watch(report=report)
-    made.add("generate-1", answers(privacy.STORED))
+    made.add("generate-1", "gen-1", answers(privacy.STORED))
     clock.now += logging_check.RECORD_SECONDS
     # The database is down for the read and for the first finish. The run is refused each time.
-    for check in (made.sweep, made.settle, made.settle, made.settle):
-        with pytest.raises(logging_check.PromptStored):
+    for index, check in enumerate((made.sweep, made.settle, made.settle, made.settle)):
+        with pytest.raises(logging_check.FindingUnavailable if index < 2 else logging_check.PromptStored):
             check()
     assert attempts == ["generate-1"] * 3 and recorded == ["generate-1"]
 
@@ -95,9 +98,9 @@ def test_a_finding_that_could_not_be_recorded_still_ends_the_run_and_is_reported
 def test_a_run_whose_calls_were_not_stored_settles_after_waiting_for_the_newest_record():
     made, clock, reported = watch(strict=True)
     old, new = answers(privacy.CLEAN), answers(privacy.PENDING, privacy.PENDING, privacy.CLEAN)
-    made.add("generate-1", old)
+    made.add("generate-1", "gen-1", old)
     clock.now += 60
-    made.add("generate-2", new)
+    made.add("generate-2", "gen-2", new)
     made.settle()
     assert len(old.calls) == 1 and len(new.calls) == 3 and not reported and made.unchecked == 0
     assert clock.slept == [logging_check.RECORD_SECONDS, logging_check.RETRY_SECONDS, logging_check.RETRY_SECONDS]
@@ -107,13 +110,13 @@ def test_a_run_whose_calls_were_not_stored_settles_after_waiting_for_the_newest_
 
 @pytest.mark.parametrize("verdict,reads", [
     (privacy.UNKNOWN, logging_check.UNKNOWN_READS),  # OpenRouter answered with something else each time
-    (privacy.PENDING, logging_check.PENDING_READS),  # the record never appeared
+    (privacy.PENDING, 5),  # final read would start at the settlement deadline
 ])
 def test_a_call_openrouter_will_not_answer_for_is_counted_and_only_strict_mode_stops_the_run(verdict, reads):
     for strict in (False, True):
         made, clock, reported = watch(strict=strict)
         read = answers(verdict)
-        made.add("generate-1", read)
+        made.add("generate-1", "gen-1", read)
         if strict:
             for _ in range(2):  # A retried acceptance is refused again.
                 with pytest.raises(logging_check.PromptCheckUnavailable):
@@ -131,13 +134,40 @@ def test_a_slow_openrouter_holds_one_call_for_a_bounded_time():
         clock.now += logging_check.READ_TIMEOUT_SECONDS
         return privacy.UNKNOWN
     for index in range(50):
-        made.add(f"generate-{index}", slow)
+        made.add(f"generate-{index}", f"gen-{index}", slow)
     clock.now += logging_check.RECORD_SECONDS
     started = clock.now
     made.sweep()
     assert clock.now - started <= logging_check.SWEEP_SECONDS + logging_check.READ_TIMEOUT_SECONDS
     made.settle()
     assert made.unchecked == 50
+
+
+def test_finishing_run_waits_for_parallel_stored_prompt_read():
+    made, clock, reported = watch()
+    reading, release, finishing = threading.Event(), threading.Event(), threading.Event()
+
+    def pending_read():
+        reading.set()
+        assert release.wait(3)
+        return privacy.STORED
+
+    def finish():
+        finishing.set()
+        made.settle()
+
+    made.add("generate-1", "gen-1", pending_read)
+    clock.now += logging_check.RECORD_SECONDS
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        sweep = pool.submit(made.sweep)
+        assert reading.wait(3)
+        settlement = pool.submit(finish)
+        assert finishing.wait(3)
+        release.set()
+        for future in (sweep, settlement):
+            with pytest.raises(logging_check.PromptStored):
+                future.result(timeout=3)
+    assert reported == [("generate-1", "gen-1")]
 
 
 def test_the_read_asks_openrouter_with_the_key_that_made_the_call():
@@ -153,7 +183,8 @@ def test_the_read_asks_openrouter_with_the_key_that_made_the_call():
 
     assert logging_check.stored_content(Transport(*STORED), "test-key", "gen-1.a:b") == privacy.STORED
     assert logging_check.stored_content(Transport(*NOT_STORED), "test-key", "gen-1") == privacy.CLEAN
-    assert logging_check.stored_content(Transport(*NOT_WRITTEN), "test-key", "gen-1") == privacy.PENDING
+    assert logging_check.stored_content(Transport(*NOT_WRITTEN), "test-key", "gen-exact-capture-test") == privacy.PENDING
+    assert sent[0]["max_response_bytes"] == 1024 * 1024
     assert sent[0]["method"] == "GET" and sent[0]["body"] == b""
     assert sent[0]["url"] == "https://openrouter.ai/api/v1/generation/content?id=gen-1.a%3Ab"
     assert sent[0]["headers"] == {"authorization": "Bearer test-key"}
@@ -264,10 +295,12 @@ class Ledger:
             error = store.ArenaStoreError("rpc failed")
             error.store_error = {"operation": "rpc", "resource": name, "code": "PGRST202"}
             raise error
-        if name == "collection_logging_barred_v1":
-            return self.barred
+        if name == "collection_register_v1" and self.barred:
+            return {"error": "collection_logging_barred"}
         if name == "collection_report_logging_v1" and self.report_fails:
             raise store.ArenaStoreError("rpc failed")
+        if name == "collection_report_logging_v1":
+            return {"status": "revoked", "registration_id": JOB}
         return {"status": "ok", "job_id": params.get("p_job")}
 
     def names(self):
@@ -285,8 +318,9 @@ def service(ledger, monkeypatch, check=None):
 def stored_run(made, ledger):
     """A run whose first miner-key call OpenRouter stored, with the record already written."""
     held = made.logging_watch({"job_id": JOB, "lease_token": "lease"})
+    held._clock = lambda: 0.0
+    held.add("generate-1", "gen-1", answers(privacy.STORED))
     held._clock = lambda: 1000.0
-    held._waiting.append([0.0, "generate-1", answers(privacy.STORED), 0])
     return held
 
 
@@ -299,7 +333,7 @@ def test_a_run_with_a_stored_prompt_is_never_accepted_and_the_grant_is_revoked(m
         with pytest.raises(logging_check.PromptStored):
             made.complete(JOB, "lease", "accepted", {}, SHA, 7)
     assert ledger.calls == [("collection_report_logging_v1", {
-        "p_job": JOB, "p_lease": store.hash_lease_token("lease"), "p_request": "generate-1"})]
+        "p_job": JOB, "p_lease": store.hash_lease_token("lease"), "p_request": "generate-1", "p_generation": "gen-1"})]
     # The run is then closed as failed, which earns nothing, and its watch is dropped.
     made.complete(JOB, "lease", "failed", {}, None, 7)
     assert ledger.names() == ["collection_report_logging_v1", "collection_finish_v1"]
@@ -310,8 +344,12 @@ def test_a_run_that_already_failed_still_reports_its_stored_prompt(monkeypatch):
     ledger = Ledger(report_fails=True)
     made = service(ledger, monkeypatch)
     stored_run(made, ledger)
+    with pytest.raises(logging_check.FindingUnavailable):
+        made.complete(JOB, "lease", "rejected", {}, SHA, 7)
+    assert ledger.names() == ["collection_report_logging_v1"]
+    ledger.report_fails = False
     made.complete(JOB, "lease", "rejected", {}, SHA, 7)
-    assert ledger.names() == ["collection_report_logging_v1", "collection_finish_v1"]
+    assert ledger.names()[1:] == ["collection_report_logging_v1", "collection_finish_v1"]
 
 
 def test_a_clean_run_is_accepted_and_one_watch_serves_the_whole_run(monkeypatch):
@@ -320,8 +358,9 @@ def test_a_clean_run_is_accepted_and_one_watch_serves_the_whole_run(monkeypatch)
     job = {"job_id": JOB, "lease_token": "lease"}
     held = made.logging_watch(job)
     assert made.logging_watch(dict(job)) is held
+    held._clock = lambda: 0.0
+    held.add("generate-1", "gen-1", answers(privacy.CLEAN))
     held._clock = lambda: 1000.0
-    held._waiting.append([0.0, "generate-1", answers(privacy.CLEAN), 0])
     made.complete(JOB, "lease", "accepted", {}, SHA, 7)
     assert ledger.names() == ["collection_finish_v1"] and not made._logging_watches
 
@@ -331,21 +370,23 @@ def test_the_check_can_be_switched_off(monkeypatch):
     assert made.logging_watch({"job_id": JOB, "lease_token": "lease"}) is None
 
 
-def test_a_barred_miner_cannot_enroll_again_and_nobody_is_barred_before_the_script_is_applied(monkeypatch):
-    barred = service(Ledger(barred=True), monkeypatch, "off")  # Switching the check off lifts no bar.
-    assert barred._logging_barred("hotkey", "owner", SHA) is True
-    assert service(Ledger(), monkeypatch)._logging_barred("hotkey", "owner", None) is False
-    missing = Ledger(missing="collection_logging_barred_v1")
-    assert service(missing, monkeypatch)._logging_barred("hotkey", "owner", SHA) is False
-    assert missing.calls[0] == ("collection_logging_barred_v1",
-                                {"p_hotkey": "hotkey", "p_owner": "owner", "p_fingerprint": SHA})
-    # Any other database failure is not read as "not barred".
-    outage = Ledger(missing="collection_logging_barred_v1")
-    made = service(outage, monkeypatch)
-    outage.missing = None
-    outage.rpc = lambda name, params: (_ for _ in ()).throw(store.ArenaStoreError("rpc failed"))
-    with pytest.raises(store.ArenaStoreError):
-        made._logging_barred("hotkey", "owner", SHA)
+def test_signup_maps_atomic_ledger_bar_to_forbidden(monkeypatch):
+    from tests.lab_arena.collection_intake_test import manager, registration
+    ledger = Ledger(barred=True)
+    worker = intake.CollectionIntake(ledger, manager(), "live")
+    signed, keys = registration("R")
+    with pytest.raises(intake.IntakeError) as refusal:
+        worker.register(signed, signed["hotkey"], keys)
+    assert refusal.value.code == "collection_logging_barred" and refusal.value.status == 403
+    assert ledger.names() == ["collection_register_v1"]
+
+
+def test_delayed_finding_cleared_by_operator_does_not_repeat_penalty():
+    made, clock, _ = watch(report=lambda request, generation: "cleared")
+    made.add("generate-1", "gen-1", answers(privacy.STORED))
+    made.settle()
+    made.sweep()
+    assert made.unchecked == 0
 
 
 # -- the broker ---------------------------------------------------------------------
@@ -390,7 +431,7 @@ def test_every_miner_key_call_is_read_and_a_stored_one_stops_the_next_before_it_
     with pytest.raises(logging_check.PromptStored):
         paid.call(held)
     # The second call was never reserved or sent; the first one's content was read with the same key.
-    assert events == ["reserve", "receipt", "usage"] and reported == ["generate-2"]
+    assert events == ["reserve", "receipt", "usage"] and reported == [("generate-2", "gen-exact-capture-test")]
     assert held.transport.sent[1] == (
         "GET", "https://openrouter.ai/api/v1/generation/content?id=gen-exact-capture-test", "Bearer test-key")
     assert len(held.transport.sent) == 2
@@ -404,3 +445,71 @@ def test_a_call_that_was_not_stored_lets_the_run_go_on():
     paid.call(held)
     assert events == ["reserve", "receipt", "usage"] * 2 and not reported
     assert [method for method, _, _ in held.transport.sent] == ["POST", "GET", "POST"]
+
+
+@pytest.mark.parametrize("fault", ["missing", "conflict", "wrong_model", "credential", "synthetic"])
+def test_unbound_success_is_counted_but_never_reported(fault):
+    events = []
+    held, clock, reported = broker(NOT_STORED, events)
+    original = paid.response()
+    body = json.loads(original.body)
+    headers = {}
+    if fault == "missing":
+        body.pop("id")
+    elif fault == "conflict":
+        headers["x-generation-id"] = "gen-wrong"
+    elif fault == "wrong_model":
+        body["model"] = "other-model"
+    elif fault == "credential":
+        body["choices"][0]["message"]["content"] = "test-key"
+    held.transport = paid.Transport(ProviderResponse(
+        200, headers, json.dumps(body).encode(), internal_provenance="synthetic" if fault == "synthetic" else None))
+    if fault in ("wrong_model", "credential"):
+        from lab_arena.collection_broker import CollectionCallError
+        with pytest.raises(CollectionCallError):
+            paid.call(held)
+    else:
+        paid.call(held)
+    monitor = held.intake.logging_watch(held.job)
+    monitor.settle()
+    assert monitor.unchecked == 1 and not reported
+    assert events[:2] == ["reserve", "receipt"]
+
+
+def test_interrupted_generation_is_checked_after_billing_receipt():
+    from lab_arena.broker import ProviderTransportError
+    from lab_arena.collection_broker import CollectionCallError
+
+    events = []
+    held, clock, reported = broker(STORED, events)
+    original_send = held.transport.send
+    generation = "gen-interrupted"
+    def interrupted(**request):
+        if request["method"] == "POST":
+            raise ProviderTransportError("ReadTimeout", openrouter_generation_id=generation, observed_status=200)
+        return original_send(**request)
+    held.transport.send = interrupted
+    with pytest.raises(CollectionCallError):
+        paid.call(held)
+    assert events == ["reserve", "receipt"]
+    with pytest.raises(logging_check.PromptStored):
+        held.intake.logging_watch(held.job).settle()
+    assert reported == [("generate-2", generation)]
+
+
+@pytest.mark.parametrize("has_id,cost,unchecked", [(True, 0.01, 1), (True, 0, 0), (False, 0, 0)])
+def test_non_success_provider_receipt_does_not_blame_miner(has_id, cost, unchecked):
+    from lab_arena.collection_broker import CollectionCallError
+
+    events = []
+    held, _, reported = broker(STORED, events)
+    body = {"error": {"code": 403, "message": "Provider refusal"}, "usage": {"cost": cost}}
+    if has_id:
+        body["id"] = "gen-provider-refusal"
+    held.transport = paid.Transport(ProviderResponse(403, {}, json.dumps(body).encode()))
+    with pytest.raises(CollectionCallError):
+        paid.call(held)
+    monitor = held.intake.logging_watch(held.job)
+    monitor.settle()
+    assert monitor.unchecked == unchecked and not reported
+    assert events == ["reserve", "receipt"]

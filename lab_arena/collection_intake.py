@@ -51,7 +51,7 @@ GENERATOR_ROUTES = {
         "mistralai/mistral-large-4-0-20261006", "mistral/zdr"
     ),
     "qwen/qwen3.8-27b": GeneratorRoute(
-        "qwen/qwen3.8-27b-20260815", "deepinfra/fp8"
+        "qwen/qwen3.8-27b-20260814", "deepinfra/fp8"
     ),
     "nvidia/nemotron-3.5-super-vl": GeneratorRoute(
         "nvidia/nemotron-3.5-super-vl-20261015", "deepinfra/fp4"
@@ -177,7 +177,7 @@ _SIGNATURES = {
         ("job", "uuid"), ("token_hash", "text"), ("quality", "jsonb"), ("artifact", "text"),
     ),
     "launch_finish": (("job", "uuid"), ("anchor", "jsonb")),
-    "report_logging": (("job", "uuid"), ("lease", "text"), ("request", "text")),
+    "report_logging": (("job", "uuid"), ("lease", "text"), ("request", "text"), ("generation", "text")),
     "logging_barred": (("hotkey", "text"), ("owner", "text"), ("fingerprint", "text")),
     "statement": (("hotkey", "text"), ("mode", "text")),
 }
@@ -457,7 +457,8 @@ class CollectionIntake:
             f"collection_{name}_v1", {"p_" + k: v for k, v in params.items()}
         )
         if isinstance(result, Mapping) and "error" in result:
-            raise IntakeError(result["error"], 409)
+            status = 403 if result["error"] == "collection_logging_barred" else 409
+            raise IntakeError(result["error"], status)
         return result
 
     def register(self, signed, owner, credentials, *, published=None):
@@ -585,8 +586,6 @@ class CollectionIntake:
                 )
                 if proof is not None:
                     key["provider_credit"] = proof
-        if self._logging_barred(hk, owner, key["fingerprint"] if key else None):
-            raise IntakeError("collection_logging_barred", 403)
         return self._rpc(
             "register",
             id=registration,
@@ -598,18 +597,6 @@ class CollectionIntake:
             openrouter=key,
             deepline=deepline,
         )
-
-    def _logging_barred(self, hotkey, owner, fingerprint):
-        """A miner, owner or key once caught storing prompts may not fund work again."""
-        try:
-            return self._rpc("logging_barred", hotkey=hotkey, owner=owner, fingerprint=fingerprint) is True
-        except store.ArenaStoreError as exc:
-            error = getattr(exc, "store_error", {}) or {}
-            if (error.get("operation") == "rpc"
-                    and error.get("resource") == "collection_logging_barred_v1"
-                    and error.get("code") in ("42883", "PGRST202")):
-                return False  # Before script 815 no finding exists, so nobody is barred.
-            raise
 
     def logging_watch(self, job):
         """This run's stored-prompt watch, or None while the check is off."""
@@ -625,9 +612,13 @@ class CollectionIntake:
                 )
             return watch
 
-    def _report_logging(self, job_id, lease_token, request_id):
-        # Records the finding and revokes the miner's grant in one transaction.
-        self._rpc("report_logging", job=_uuid(job_id), lease=store.hash_lease_token(lease_token), request=request_id)
+    def _report_logging(self, job_id, lease_token, request_id, generation_id):
+        # Records the receipt-bound finding and revokes active grants in one transaction.
+        result = self._rpc("report_logging", job=_uuid(job_id), lease=store.hash_lease_token(lease_token),
+                           request=request_id, generation=generation_id)
+        if not isinstance(result, Mapping) or result.get("status") not in ("revoked", "cleared"):
+            raise IntakeError("collection_finding_unconfirmed", 503)
+        return result["status"]
 
     def revoke(self, hotkey, registration_id):
         return self._rpc(

@@ -22,7 +22,8 @@
 --    still in flight. Reward quotes are not touched: only accepted runs are
 --    quoted.
 --
--- No existing row, table ACL, function or role changes. collection_jobs gains
+-- Existing rewards and grants are preserved. The registration function checks
+-- the bar inside its insert transaction. collection_jobs gains
 -- one trigger.
 BEGIN;
 SET LOCAL lock_timeout='5s';
@@ -64,20 +65,37 @@ CREATE OR REPLACE TRIGGER collection_logging_clearances_immutable BEFORE UPDATE 
 -- Only the run's lease holder reports, and only one of that run's own calls
 -- made with a miner's OpenRouter key. The miner is the owner of the key that
 -- paid for the call. Reporting the same call again changes nothing.
-CREATE OR REPLACE FUNCTION public.collection_report_logging_v1(p_job uuid, p_lease text, p_request text)
+CREATE OR REPLACE FUNCTION public.collection_report_logging_v1(p_job uuid, p_lease text, p_request text, p_generation text)
  RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $report815$
 DECLARE paying public.collection_keys; granted public.collection_registrations; other record;
 BEGIN
  IF NOT EXISTS(SELECT 1 FROM public.collection_jobs WHERE job_id=p_job AND lease_token_hash=p_lease)
  THEN RAISE EXCEPTION 'invalid_collection_lease'; END IF;
- SELECT k.* INTO paying FROM public.collection_calls c JOIN public.collection_keys k USING(key_id)
-  WHERE c.job_id=p_job AND c.request_id=p_request AND c.provider='openrouter' AND k.provider='openrouter';
+ -- Registration and acceptance share this lock. A finding takes it exclusively
+ -- so both operations observe either the whole ban or the state before it.
+ PERFORM pg_advisory_xact_lock(hashtextextended('collection_logging_findings',0));
+ SELECT k.* INTO paying FROM public.collection_calls c
+ JOIN public.collection_call_receipts r USING(job_id,request_id)
+ JOIN public.collection_keys k ON k.key_id=c.key_id
+ JOIN public.collection_jobs j ON j.job_id=c.job_id AND j.openrouter_key_id=k.key_id
+  AND j.miner_hotkey=k.miner_hotkey AND j.registration_id=k.registration_id
+ WHERE c.job_id=p_job AND c.request_id=p_request AND c.provider='openrouter' AND k.provider='openrouter'
+  AND r.provider_id=p_generation AND p_generation ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'
+  AND r.http_status IN (0,200)
+  -- Same indexed uniqueness proof as generation reconciliation (migration 746).
+  AND (SELECT count(*) FROM public.collection_call_receipts WHERE provider_id=p_generation)=1;
  IF NOT FOUND THEN RAISE EXCEPTION 'collection_logging_without_miner_call'; END IF;
  SELECT * INTO STRICT granted FROM public.collection_registrations
   WHERE registration_id=paying.registration_id;
  INSERT INTO public.collection_logging_findings(job_id,request_id,registration_id,key_id,miner_hotkey,owner_coldkey,fingerprint)
  VALUES(p_job,p_request,granted.registration_id,paying.key_id,granted.miner_hotkey,granted.owner_coldkey,paying.fingerprint)
  ON CONFLICT DO NOTHING;
+ IF NOT FOUND THEN
+   -- A late retry after an operator clearance cannot revoke a subsequent grant.
+   RETURN jsonb_build_object('status',CASE WHEN EXISTS(SELECT FROM public.collection_logging_clearances
+      WHERE job_id=p_job AND request_id=p_request) THEN 'cleared' ELSE 'revoked' END,
+      'registration_id',granted.registration_id);
+ END IF;
  -- Every active grant of the miner, in one order: a miner who cannot be paid
  -- is not charged through another grant either.
  FOR other IN SELECT registration_id,mode FROM public.collection_registrations
@@ -96,11 +114,38 @@ CREATE OR REPLACE FUNCTION public.collection_logging_barred_v1(p_hotkey text, p_
    WHERE c.job_id=f.job_id AND c.request_id=f.request_id))
 $barred815$;
 
+-- Check again within the registration transaction, after taking the shared
+-- lock and before any replacement grant is revoked. Preserve every existing
+-- consent check and the register RPC's ACL and return contract.
+DO $register815$
+DECLARE
+ fn regprocedure := 'public.collection_register_v1(uuid,text,text,text,jsonb,bigint,jsonb,jsonb)'::regprocedure;
+ definition text; prior jsonb;
+ marker constant text := ' SELECT * INTO reg FROM public.collection_registrations WHERE registration_id=p_id;';
+ guard constant text := $guard$ PERFORM pg_advisory_xact_lock_shared(hashtextextended('collection_logging_findings',0));
+ IF public.collection_logging_barred_v1(p_hotkey,p_owner,p_openrouter->>'fingerprint') THEN
+   RETURN jsonb_build_object('error','collection_logging_barred');
+ END IF;
+$guard$;
+BEGIN
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT definition,prior
+ FROM pg_proc p WHERE p.oid=fn AND p.prosecdef AND p.proowner='lab_arena_owner'::regrole;
+ IF position(guard || marker IN definition)=0 THEN
+   IF cardinality(string_to_array(definition,marker))<>2 THEN RAISE EXCEPTION '815 unexpected register function'; END IF;
+   EXECUTE replace(definition,marker,guard || marker);
+ END IF;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=fn) IS DISTINCT FROM prior THEN
+   RAISE EXCEPTION '815 changed registration authority';
+ END IF;
+END $register815$;
+
 -- Definer rights: whoever updates the run, the findings are read as their owner.
 CREATE OR REPLACE FUNCTION public.collection_refuse_stored_prompt_v1() RETURNS trigger
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $guard815$
 BEGIN
- IF NEW.status='accepted' AND OLD.status IS DISTINCT FROM NEW.status AND EXISTS(
+ IF NEW.status<>'accepted' OR (TG_OP='UPDATE' AND OLD.status IS NOT DISTINCT FROM NEW.status) THEN RETURN NEW; END IF;
+ PERFORM pg_advisory_xact_lock_shared(hashtextextended('collection_logging_findings',0));
+ IF EXISTS(
    SELECT FROM public.collection_logging_findings f
    WHERE (f.job_id=NEW.job_id OR f.miner_hotkey=NEW.miner_hotkey)
    AND NOT EXISTS(SELECT FROM public.collection_logging_clearances c
@@ -108,10 +153,10 @@ BEGIN
  THEN RAISE EXCEPTION 'collection_prompt_stored'; END IF;
  RETURN NEW;
 END $guard815$;
-ALTER FUNCTION public.collection_report_logging_v1(uuid,text,text) OWNER TO lab_arena_owner;
+ALTER FUNCTION public.collection_report_logging_v1(uuid,text,text,text) OWNER TO lab_arena_owner;
 ALTER FUNCTION public.collection_logging_barred_v1(text,text,text) OWNER TO lab_arena_owner;
 ALTER FUNCTION public.collection_refuse_stored_prompt_v1() OWNER TO lab_arena_owner;
-CREATE OR REPLACE TRIGGER collection_stored_prompt_guard BEFORE UPDATE OF status ON public.collection_jobs
+CREATE OR REPLACE TRIGGER collection_stored_prompt_guard BEFORE INSERT OR UPDATE OF status ON public.collection_jobs
  FOR EACH ROW EXECUTE FUNCTION public.collection_refuse_stored_prompt_v1();
 
 -- Supabase and RDS can have different default table and function grants.
@@ -121,7 +166,7 @@ DO $logging_acl815$
 DECLARE
   target text; grantee text; expected text;
   tables CONSTANT text[] := ARRAY['public.collection_logging_findings','public.collection_logging_clearances'];
-  functions CONSTANT text[] := ARRAY['public.collection_report_logging_v1(uuid,text,text)',
+  functions CONSTANT text[] := ARRAY['public.collection_report_logging_v1(uuid,text,text,text)',
                                      'public.collection_logging_barred_v1(text,text,text)',
                                      'public.collection_refuse_stored_prompt_v1()'];
   rpc CONSTANT text[] := functions[1:2];

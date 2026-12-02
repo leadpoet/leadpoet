@@ -16,7 +16,10 @@ from typing import Any, Mapping, Optional
 WORKSPACE_URL = "https://openrouter.ai/api/v1/workspaces/{workspace_id}"
 # Without ``workspace_id`` this list comes back empty for every account.
 DESTINATIONS_URL = "https://openrouter.ai/api/v1/observability/destinations?workspace_id={workspace_id}"
-CONTENT_URL = "https://openrouter.ai/api/v1/generation/content"
+CONTENT_PATH = "/api/v1/generation/content"
+CONTENT_URL = "https://openrouter.ai" + CONTENT_PATH
+CONTENT_TIMEOUT_SECONDS = 8
+CONTENT_MAX_BYTES = 1024 * 1024
 
 LOGGING_ENABLED = "openrouter_logging_enabled"
 DATA_SHARING_ENABLED = "openrouter_data_sharing_enabled"
@@ -69,7 +72,46 @@ def refusal(expected_workspace: str, workspace: Any, destinations: Any) -> Optio
     return TRACE_DESTINATION_PRESENT if rows or total else None
 
 
-def content_verdict(status: int, document: Any) -> str:
+def _text(value: Any) -> bool:
+    """A non-empty text field, excluding common whole-field privacy placeholders."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return bool(text) and text.lower().strip("[]<>") not in {"redacted", "omitted", "withheld"}
+
+
+def _has_content(data: Mapping) -> bool:
+    source = data.get("input")
+    if isinstance(source, Mapping):
+        if _text(source.get("prompt")):
+            return True
+        messages = source.get("messages")
+        if isinstance(messages, list):
+            for message in messages:
+                if not isinstance(message, Mapping):
+                    continue
+                parts = message.get("content")
+                if _text(parts) or (isinstance(parts, list) and any(
+                    isinstance(part, Mapping) and part.get("type") in ("text", "input_text")
+                    and _text(part.get("text")) for part in parts
+                )):
+                    return True
+    output = data.get("output")
+    return _text(output) or (isinstance(output, Mapping)
+                             and (_text(output.get("completion")) or _text(output.get("reasoning"))))
+
+
+def vault_verdict(status: int, document: Any) -> str:
+    """Read the content-free projection only after verification of its vault receipt."""
+    if not isinstance(document, Mapping) or set(document) != {"content_verdict"}:
+        return UNKNOWN
+    verdict = document["content_verdict"]
+    if status == 200 and verdict == STORED:
+        return STORED
+    return verdict if status == 404 and verdict in (CLEAN, PENDING) else UNKNOWN
+
+
+def content_verdict(status: int, document: Any, *, generation_id: Optional[str] = None) -> str:
     """What OpenRouter's stored-content read says about one generation.
 
     ``stored`` needs the prompt or the reply itself in the answer. ``clean``
@@ -80,15 +122,21 @@ def content_verdict(status: int, document: Any) -> str:
     document = document if isinstance(document, Mapping) else {}
     if status == 200:
         data = document.get("data")
-        if isinstance(data, Mapping) and (data.get("input") is not None or data.get("output") is not None):
-            return STORED
-        return UNKNOWN
+        if not isinstance(data, Mapping) or data.get("error") is not None or document.get("error") is not None:
+            return UNKNOWN
+        if generation_id is not None and any(
+            field in data and data[field] != generation_id for field in ("id", "generation_id")
+        ):
+            return UNKNOWN
+        return STORED if _has_content(data) else UNKNOWN
     error = document.get("error")
     message = error.get("message") if isinstance(error, Mapping) else None
-    if status != 404 or not isinstance(message, str):
+    if status != 404 or not isinstance(message, str) or error.get("code") != 404:
         return UNKNOWN
     if message == _NOT_STORED:
         return CLEAN
+    if generation_id is not None:
+        return PENDING if message == f"Generation {generation_id} not found" else UNKNOWN
     if message.startswith("Generation ") and message.endswith(" not found"):
         return PENDING
     return UNKNOWN
@@ -97,5 +145,5 @@ def content_verdict(status: int, document: Any) -> str:
 __all__ = [
     "CLEAN", "CONTENT_URL", "DATA_SHARING_ENABLED", "DESTINATIONS_URL", "LOGGING_ENABLED", "PENDING", "STORED",
     "TRACE_DESTINATION_PRESENT", "UNKNOWN", "Unreadable", "WORKSPACE_URL", "content_verdict", "refusal",
-    "workspace_id",
+    "workspace_id", "vault_verdict", "CONTENT_PATH", "CONTENT_TIMEOUT_SECONDS", "CONTENT_MAX_BYTES",
 ]

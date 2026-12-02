@@ -60,6 +60,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
                 Path(__file__).parents[2] / "scripts/782-standing-vault-dispatch.sql"
             ).read_text()
         )
+        q.execute((Path(__file__).parents[2] / "scripts/815-collection-logging-findings.sql").read_text())
     pool.activate()
 
     def connect():

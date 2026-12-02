@@ -856,3 +856,66 @@ def test_export_service_avoids_billing_and_chain_calls(monkeypatch, tmp_path):
     finally:
         snapshots.os.umask(old)
     assert publications == [(tmp_path, transport, auth)]
+
+
+def test_proof_that_finishes_at_the_build_deadline_publishes_one_atomic_index(lab, monkeypatch):
+    import signal
+    from lab_arena import service
+    from scripts import collection_participation_watch as watch
+
+    lab.add(FIRST, "already-published")
+    previous = lab.tick()
+    lab.add(FIRST, "next")
+    clock = [100.0]
+    expires = [None]
+    original_pack = snapshots._pack
+    original_link = snapshots.os.link
+    links = []
+
+    def alarm(seconds):
+        expires[0] = clock[0] + seconds if seconds else None
+
+    def slow_pack(*args):
+        group = original_pack(*args)
+        # A larger than expected case returns just before its per-pass alarm.
+        clock[0] = expires[0] - .05
+        return group
+
+    def stage_index(source, target):
+        original_link(source, target)
+        if Path(target).parent.name == "snapshots":
+            links.append(Path(target).stem)
+            clock[0] += .5  # Time for durable index publication after the last ZIP.
+            if expires[0] is not None and clock[0] >= expires[0]:
+                raise snapshots.ExportWindowExpired("index linked, current pointer still pending")
+
+    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(signal, "alarm", alarm)
+    monkeypatch.setattr(signal, "setitimer", lambda timer, seconds: alarm(seconds))
+    monkeypatch.setattr(snapshots, "_pack", slow_pack)
+    monkeypatch.setattr(snapshots.os, "link", stage_index)
+    monkeypatch.setattr(service, "S3ObjectStore", lambda *_a, **_kw: None)
+    # Preserve the real atomic index handoff and private paths used by the watcher.
+    state = lab.tmp_path / "watch"
+    state.mkdir()
+    (state / "exports").symlink_to(lab.out, target_is_directory=True)
+    db = SimpleNamespace(rpc=lab.rpc)
+    result = watch.export_window(state, db, {"LAB_ARENA_BUCKET": "fixture"}, previous, 225, 1)
+    assert lab.index()[FIRST]["P7-s1"]["released"] == ["already-published", "next"]
+    assert links == [result["snapshot"]]
+    assert result["pass"] == previous["pass"] + 1
+    assert clock[0] <= 325
+    assert expires[0] is None
+
+    # A genuinely exhausted total window must keep the last public snapshot.
+    lab.add(FIRST, "another")
+    def expired_pack(*args):
+        group = original_pack(*args)
+        clock[0] += 226
+        return group
+
+    monkeypatch.setattr(snapshots, "_pack", expired_pack)
+    with pytest.raises(snapshots.ExportWindowExpired):
+        watch.export_window(state, db, {"LAB_ARENA_BUCKET": "fixture"}, result, 225, 1)
+    assert lab.index()[FIRST]["P7-s1"]["released"] == ["already-published", "next"]
+    assert links == [result["snapshot"]]

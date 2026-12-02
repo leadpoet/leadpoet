@@ -175,7 +175,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         797,
         798,
         799, 800, *range(803, 819),
-        822,
+        820, 822,
     ):
         apply(p, next(SCRIPTS.glob(f"{n}-*.sql")))
     apply(p, next(SCRIPTS.glob("822-*.sql")))  # An idempotent release may be retried.

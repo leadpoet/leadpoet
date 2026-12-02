@@ -4,7 +4,7 @@ BEGIN;
 SET LOCAL lock_timeout='8s';
 SET LOCAL statement_timeout='90s';
 SELECT pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
-CREATE TEMP TABLE research_roles_826 ON COMMIT DROP AS
+CREATE TEMP TABLE research_roles_827 ON COMMIT DROP AS
  SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE') had_create
  FROM pg_namespace WHERE nspname='public';
 GRANT CREATE ON SCHEMA public TO lab_arena_owner;
@@ -124,7 +124,7 @@ REVOKE ALL ON FUNCTION public.collection_save_research_credit_v1(uuid,jsonb),pub
 GRANT EXECUTE ON FUNCTION public.collection_research_price_v1(uuid,text,text) TO lab_arena_service;
 DO $acl$
 BEGIN
- IF NOT(SELECT had_create FROM research_roles_826) THEN REVOKE CREATE ON SCHEMA public FROM lab_arena_owner; END IF;
- IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM (SELECT nspacl FROM research_roles_826) THEN RAISE EXCEPTION 'schema ACL differs'; END IF;
+ IF NOT(SELECT had_create FROM research_roles_827) THEN REVOKE CREATE ON SCHEMA public FROM lab_arena_owner; END IF;
+ IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM (SELECT nspacl FROM research_roles_827) THEN RAISE EXCEPTION 'schema ACL differs'; END IF;
 END $acl$;
 COMMIT;

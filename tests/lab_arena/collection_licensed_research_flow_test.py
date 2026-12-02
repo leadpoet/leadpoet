@@ -186,8 +186,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         else:
             apply(p, migration)
     apply(p, next(SCRIPTS.glob("822-*.sql")))  # An idempotent release may be retried.
-    apply(p, next(SCRIPTS.glob("826-*.sql")))
-    apply(p, next(SCRIPTS.glob("826-*.sql")))
+    apply(p, next(SCRIPTS.glob("827-*.sql")))
+    apply(p, next(SCRIPTS.glob("827-*.sql")))
     p.activate()
     assert capacity(p)
 

@@ -325,10 +325,20 @@ class Vault:
         ):
             raise VaultError("request_invalid")
         if "standing_consent" in request:
-            if (provider != "openrouter" or not isinstance(consent, dict) or not isinstance(consent.get("body"), dict)
+            if (provider not in ("openrouter", "deepline") or not isinstance(consent, dict) or not isinstance(consent.get("body"), dict)
                     or consent.get("scope") != "lab_arena.collection.register.v1"
                     or consent.get("round_id") != "finney:71:locked-collection:live"
                     or consent["body"].get("task_scope") not in ("sales_sandbox", "live_gtm_research")):
+                raise VaultError("request_invalid")
+            funded = consent["body"].get("funded_provider")
+            if "funded_provider" in consent["body"]:
+                fields = {"provider", "envelope", "standing_consent", "standing_paid"}
+                if provider == "openrouter":
+                    fields.add("management_envelope")
+                if (consent["body"]["task_scope"] != "live_gtm_research" or funded != provider
+                        or request.get("standing_paid") is not True or set(request) != fields):
+                    raise VaultError("request_invalid")
+            elif provider != "openrouter":
                 raise VaultError("request_invalid")
             consent_sha256 = "sha256:" + hashlib.sha256(env.canonical(consent)).hexdigest()
             runtime_purpose = env.standing_purpose(
@@ -376,11 +386,23 @@ class Vault:
             else:
                 if request.get("management_envelope") is not None:
                     raise VaultError("request_invalid")
+                if consent is not None:
+                    scoped_keys = {"deepline_api_key": runtime}
+                    if "sha256:" + hashlib.sha256(env.canonical(scoped_keys)).hexdigest() != consent["body"].get("credentials_sha256"):
+                        raise VaultError("standing_credentials_mismatch")
+                    result["standing_fingerprint"] = "sha256:" + hashlib.sha256(runtime.encode()).hexdigest()
+                    result["standing_protocol"] = "native-reservation-v1"
                 tool = TOOLS[provider]
                 if tool.balance_url is None:
                     # No free check: opened and named only. Its calls prove it.
                     return dict(result, status="unchecked")
+                checked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 account = self._probe(tool, tool.balance_url, runtime, provider + "_api_key")
+                if consent is not None:
+                    proof = standing_credit.deepline(account, checked_at)
+                    if proof is None:
+                        raise VaultError("check_unavailable", 503)
+                    result["provider_credit"] = proof
                 if provider == "findymail" and account.get("has_capacity") is not None:
                     # Usage plans expose remaining capacity as a boolean. Their
                     # numeric credits may be zero even when requests can run.

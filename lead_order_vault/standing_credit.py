@@ -75,3 +75,23 @@ def proof(info, wallet, started):
         }
     except (KeyError, TypeError, ValueError, ArithmeticError):
         return None
+
+
+def deepline(wallet, started):
+    """Current spendable research credits; posted balance can include pending holds."""
+    try:
+        org = wallet["org_id"]
+        if not isinstance(org, str) or not 1 <= len(org) <= 160:
+            return None
+        room = _dollars(wallet["spendable_balance_credits"])
+        posted = _dollars(wallet["posted_balance_credits"])
+        if room > posted or room < 0 or posted < 0:
+            return None
+        # The same 0.10 USD/credit tariff used by native Deepline billing.
+        return {
+            "account": hashlib.sha256(("deepline:" + org).encode()).hexdigest(),
+            "account_room": _micros(room * Decimal("0.10")),
+            "key_room": None, "shared_room": None, "observed_at": started,
+        }
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return None

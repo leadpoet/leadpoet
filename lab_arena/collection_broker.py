@@ -16,6 +16,7 @@ from lab_arena.collection_intake import (
     DIRECT_LICENSE_HOSTED_STUDENTS,
     GENERATOR_ROUTES,
     HOSTED_STUDENT_ROUTES,
+    OPENROUTER_BUDGET_LIMITS,
     STANDING_ROUTES,
     VERIFIED_PRICE_SCHEMA,
     VERIFIED_TASK_PRICE_SCHEMA,
@@ -108,6 +109,12 @@ class CollectionCallError(RuntimeError):
 class OpenRouterBudgetRefusal(CollectionCallError):
     """OpenRouter identified a budget limit in its structured 403 response."""
 
+    def __init__(self, request_id, response_hash, limit_source):
+        super().__init__("provider reply unavailable or unverified")
+        self.funding_refusal = {
+            "request_id": request_id, "response_hash": response_hash, "limit_source": limit_source,
+        }
+
 
 class OpenRouterPolicyRefusal(CollectionCallError):
     """OpenRouter identified moderation or a guardrail in its structured 403 response."""
@@ -120,9 +127,7 @@ def _forbidden_response_type(body):
     metadata = error.get("metadata")
     if not isinstance(metadata, dict):
         return CollectionCallError
-    if metadata.get("limit_source") in (
-        "openrouter_guardrail_budget", "openrouter_workspace_budget", "openrouter_key_limit"
-    ):
+    if metadata.get("limit_source") in OPENROUTER_BUDGET_LIMITS:
         return OpenRouterBudgetRefusal
     if ((isinstance(metadata.get("reasons"), list) and isinstance(metadata.get("flagged_input"), str))
             or isinstance(metadata.get("patterns"), list) and metadata["patterns"]):
@@ -669,6 +674,8 @@ class CollectionBroker:
             if (provider == "openrouter" and response.status == 403
                     and response.internal_provenance is None and not contains_credential):
                 failure = _forbidden_response_type(body)
+                if failure is OpenRouterBudgetRefusal:
+                    raise OpenRouterBudgetRefusal(request_id, digest(response.body), body["error"]["metadata"]["limit_source"])
             raise failure("provider reply unavailable or unverified")
         if model:
             if identity_mismatch:

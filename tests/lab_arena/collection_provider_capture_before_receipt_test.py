@@ -511,5 +511,14 @@ def test_forbidden_reply_retains_only_a_fixed_reason_and_the_original_bill(metad
         call(b)
     assert type(err.value).__name__ == cause
     assert "private" not in str(err.value)
+    if cause == "OpenRouterBudgetRefusal":
+        from lab_arena.collection_intake import _validate_quality, IntakeError
+        tag = err.value.funding_refusal
+        assert tag == {"request_id": "generate-2", "response_hash": saved[0][2], "limit_source": metadata["limit_source"]}
+        _validate_quality({"funding_refusal": tag}, status="failed")
+        with pytest.raises(IntakeError):
+            _validate_quality({"funding_refusal": tag}, status="accepted")
+    else:
+        assert not hasattr(err.value, "funding_refusal")
     assert events == ["reserve", "receipt"]
     assert len(saved) == 1 and saved[0][3:] == (403, None, None, None)

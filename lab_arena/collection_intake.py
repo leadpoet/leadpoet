@@ -877,7 +877,7 @@ class CollectionIntake:
             str(artifact_sha256)
         ):
             raise IntakeError("collection_artifact_invalid")
-        _validate_quality(quality)
+        _validate_quality(quality, status=status)
         with self._logging_lock:
             watch = self._logging_watches.get(job_id)
         if watch is not None:
@@ -914,7 +914,22 @@ class CollectionIntake:
         )
 
 
-def _validate_quality(summary):
+OPENROUTER_BUDGET_LIMITS = ("openrouter_guardrail_budget", "openrouter_workspace_budget", "openrouter_key_limit")
+
+
+def _validate_quality(summary, *, status=None):
+    if isinstance(summary, dict) and "funding_refusal" in summary:
+        refusal = summary["funding_refusal"]
+        if (status != "failed" or set(summary) != {"funding_refusal"}
+                or not isinstance(refusal, dict) or set(refusal) != {"request_id", "response_hash", "limit_source"}
+                or not isinstance(refusal["request_id"], str)
+                or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", refusal["request_id"])
+                or not isinstance(refusal["response_hash"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", refusal["response_hash"])
+                or refusal["limit_source"] not in OPENROUTER_BUDGET_LIMITS):
+            raise IntakeError("collection_quality_invalid")
+        return
+
     if not isinstance(summary, dict) or set(summary) - {
         "scores",
         "failure_tags",

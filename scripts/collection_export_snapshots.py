@@ -131,7 +131,7 @@ def _reader_tree():
         return None
 
 
-def _prior_teachers(stack, directory, previous, members, reader):
+def _prior_source_free_rows(stack, directory, previous, members, reader):
     if not reader or previous.get("reader_tree") != reader or not previous.get("file"):
         return None
     reusable = {
@@ -175,13 +175,13 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
         if source.experiment:
             result["reader_tree"] = _reader_tree()
             if previous.get("export_version") == result["export_version"]:
-                prior_row = _prior_teachers(stack, directory, previous, members, result["reader_tree"])
+                prior_row = _prior_source_free_rows(stack, directory, previous, members, result["reader_tree"])
         file = Path(td) / "pack.zip"
 
         def build(ids, output):
             if source.experiment:
                 return write_dataset(source.experiment, source, objects, output, full_trajectories=True,
-                                     only_jobs=ids, publish=False, prompt=prompt, _prior_teacher_row=prior_row)
+                                     only_jobs=ids, publish=False, prompt=prompt, _prior_source_free_row=prior_row)
             return write_exports(raw, prompt, source, objects, output, only_jobs=ids, publish=False)
 
         try:
@@ -395,16 +395,17 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             grants = {r["job_id"]: r for r in data.funding}
             if len(grants) != len(data.funding):
                 raise ValueError("duplicate original funding grant")
-            def failed_pointers(row):
-                rid = row["job_id"]
-                prefix = f"collection/{batch}/{rid}/"
-                return rid, {
-                    "interruption": _partial_pointer(objects, prefix + "interruption.json"),
-                    "quarantine": _partial_pointer(objects, prefix + "saved/quarantine.json"),
-                }
 
-            interrupted = (row for row in data.rows if experiment and row["status"] == "failed")
-            pointers = dict(ordered_reads(objects, failed_pointers, interrupted))
+            def failed_pointer(item):
+                rid, name, path = item
+                return rid, name, _partial_pointer(objects, f"collection/{batch}/{rid}/{path}")
+
+            # Both small mutable pointers must be read afresh, even for a single failed job.
+            paths = ((row["job_id"], name, path) for row in data.rows if experiment and row["status"] == "failed"
+                     for name, path in (("interruption", "interruption.json"), ("quarantine", "saved/quarantine.json")))
+            pointers = {}
+            for rid, name, digest in ordered_reads(objects, failed_pointer, paths):
+                pointers.setdefault(rid, {})[name] = digest
             by_case = defaultdict(dict)
             for j in data.rows:
                 rid = j["job_id"]

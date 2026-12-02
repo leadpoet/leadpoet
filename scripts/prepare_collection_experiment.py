@@ -56,6 +56,12 @@ def lock_pool_directory(directory):
         os.close(fd)
 
 
+def lock_pool_preview(directory, shard):
+    """Bound no-spend eligibility reads to two connections on a sharded host."""
+    name = ".claim-preview-1" if shard % 2 else ".claim-preview"
+    return lock_pool_directory(directory / name)
+
+
 def lock_pool_admission(directory, *, shard=None):
     """Keep epoch refresh on its original lock and bound funded preflights to two."""
     name = ".claim-admission-1" if shard is not None and shard % 2 else ".claim-admission"

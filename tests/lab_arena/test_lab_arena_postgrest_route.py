@@ -306,6 +306,7 @@ def stack(tmp_path_factory):
                     "820-claim-ready-front-rank-first.sql",
                     "821-cover-original-payer-reservations.sql",
                     "822-provider-scoped-research-funding.sql",
+                    "827-signed-public-research-tool-pricing.sql",
                 ):
                     cursor.execute((Path(__file__).resolve().parents[2] / "scripts" / migration).read_text())
             # Install additive current readers before PostgREST takes its

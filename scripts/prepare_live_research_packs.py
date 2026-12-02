@@ -57,6 +57,8 @@ def compile_live_research_packs(
     seed_prefix: str = "live-gtm-pilot",
     max_cases: int | None = None,
     gateway_base_env_file: Path | None = None,
+    gateway_runner_repo: Path | None = None,
+    validator_runner_repo: Path | None = None,
     gateway_python: str = "python3",
     gateway_remote_dir: Path | None = None,
     gateway_index_path: Path | None = None,
@@ -93,11 +95,15 @@ def compile_live_research_packs(
             raise ValueError("max_cases must be >= 1")
         selected_ids = selected_ids[:max_cases]
 
-    relay_paths = (gateway_index_path, gateway_prompt_path, gateway_champion_repo,
+    relay_paths = (gateway_runner_repo, validator_runner_repo, gateway_index_path, gateway_prompt_path, gateway_champion_repo,
                    gateway_poet_repo, validator_champion_checkout, validator_rootfs,
                    validator_dependencies, validator_work_dir)
     if any(relay_paths) and not all(relay_paths):
         raise ValueError("all gateway and validator relay paths are required")
+    if all(relay_paths) and not all(path.is_absolute() for path in (
+        *relay_paths, gateway_remote_dir or output_dir, *([gateway_base_env_file] if gateway_base_env_file else []),
+    )):
+        raise ValueError("relay paths must be absolute on their respective hosts")
     if all(relay_paths) and len({research_index[s]["scorer_image_digest"] for s in selected_ids}) > 1:
         raise ValueError("one relay rootfs cannot serve multiple frozen scorer images")
 
@@ -181,7 +187,7 @@ def compile_live_research_packs(
                 # Pin the grant for this process. Load any protected gateway settings
                 # in place on the gateway, never into the generated pack artifacts.
                 gw_cmd = [
-                    "env", *(f"{key}={value}" for key, value in scoped_env.items()),
+                    "env", "-C", str(gateway_runner_repo), *(f"{key}={value}" for key, value in scoped_env.items()),
                     gateway_python,
                     "-m",
                     "scripts.run_locked_collection",
@@ -201,7 +207,7 @@ def compile_live_research_packs(
                     "1",
                 ]
                 val_cmd = [
-                    validator_python,
+                    "env", "-C", str(validator_runner_repo), validator_python,
                     "-m",
                     "scripts.collection_research_worker",
                     "--champion-checkout",
@@ -261,6 +267,10 @@ def cli(argv: list[str] | None = None) -> int:
     p.add_argument("--max-cases", type=int, default=None)
     p.add_argument("--gateway-base-env-file", type=Path, default=None,
                    help="Protected existing environment file on the gateway host")
+    p.add_argument("--gateway-runner-repo", type=Path, help="Deployed SN71 source on the gateway")
+    p.add_argument("--validator-runner-repo", type=Path, help="Deployed SN71 source on the validator")
+    p.add_argument("--gateway-python", default="python3", help="Python in the gateway worker environment")
+    p.add_argument("--validator-python", default="python3", help="Python in the validator worker environment")
     p.add_argument("--gateway-remote-dir", type=Path, default=None)
     p.add_argument("--gateway-index-path", type=Path, default=None)
     p.add_argument("--gateway-prompt-path", type=Path, default=None)
@@ -296,6 +306,10 @@ def cli(argv: list[str] | None = None) -> int:
         seed_prefix=args.seed_prefix,
         max_cases=args.max_cases,
         gateway_base_env_file=args.gateway_base_env_file,
+        gateway_runner_repo=args.gateway_runner_repo,
+        validator_runner_repo=args.validator_runner_repo,
+        gateway_python=args.gateway_python,
+        validator_python=args.validator_python,
         gateway_remote_dir=args.gateway_remote_dir,
         gateway_index_path=args.gateway_index_path,
         gateway_prompt_path=args.gateway_prompt_path,

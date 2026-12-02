@@ -48,7 +48,7 @@ def test_each_relay_can_only_run_cases_for_its_configured_rootfs(tmp_path):
         "scorer_image_digest": "sha256:" + "b" * 64,
     }
     relay = dict.fromkeys(
-        ("gateway_index_path", "gateway_prompt_path", "gateway_champion_repo", "gateway_poet_repo",
+        ("gateway_runner_repo", "validator_runner_repo", "gateway_index_path", "gateway_prompt_path", "gateway_champion_repo", "gateway_poet_repo",
          "validator_champion_checkout", "validator_rootfs", "validator_dependencies", "validator_work_dir"),
         Path("/private/operator-fixture"),
     )

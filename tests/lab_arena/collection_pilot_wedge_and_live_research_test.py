@@ -242,6 +242,8 @@ def test_prepare_live_research_packs_binds_pack_grant_env_and_relay(
             "qwen/qwen3.8-27b",
             "--gateway-base-env-file",
             str(base_env_path),
+            "--gateway-runner-repo", "/srv/sn71-gateway",
+            "--validator-runner-repo", "/srv/sn71-validator",
             "--gateway-index-path",
             str(idx_path),
             "--gateway-prompt-path",
@@ -294,6 +296,8 @@ def test_prepare_live_research_packs_binds_pack_grant_env_and_relay(
 
         cmds = json.loads(relay_file.read_text())
         assert set(cmds) == {"gateway", "validator"}
+        assert cmds["gateway"][:3] == ["env", "-C", "/srv/sn71-gateway"]
+        assert cmds["validator"][:3] == ["env", "-C", "/srv/sn71-validator"]
         assert scorer_digest in cmds["validator"]
         assert cmds["gateway"][cmds["gateway"].index("--environment-file") + 1] == str(base_env_path)
         assert all(f"{k}={v}" in cmds["gateway"] for k, v in env_doc.items())

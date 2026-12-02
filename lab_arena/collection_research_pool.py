@@ -185,7 +185,11 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
         }
         artifact = save("manifest", manifest)["sha256"]
         status = "accepted" if label is not None else "failed"
-        quality = {"payment_rule": POOL_PAYMENT_RULE, "training_status": label} if label else {}
+        quality = (
+            {"payment_rule": POOL_PAYMENT_RULE, "training_status": label}
+            if label is not None
+            else {"training_status": "incomplete", "completion_reason": "research_evidence_unverified"}
+        )
     except Exception:
         finish_pool_job(intake, database, job, "failed", {}, artifact, epoch)
         raise

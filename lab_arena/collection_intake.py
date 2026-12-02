@@ -984,6 +984,13 @@ OPENROUTER_BUDGET_LIMITS = ("openrouter_guardrail_budget", "openrouter_workspace
 
 
 def _validate_quality(summary, *, status=None):
+    if isinstance(summary, dict) and summary.get("training_status") == "incomplete":
+        reasons = ("step_limit", "output_limit", "completion_unverified") if status == "rejected" else ()
+        if status == "failed":
+            reasons = ("research_evidence_unverified",)
+        if set(summary) != {"training_status", "completion_reason"} or summary["completion_reason"] not in reasons:
+            raise IntakeError("collection_quality_invalid")
+        return
     if isinstance(summary, dict) and "funding_refusal" in summary:
         refusal = summary["funding_refusal"]
         if (status != "failed" or set(summary) != {"funding_refusal"}

@@ -784,3 +784,73 @@ def test_unpublished_paid_member_stays_in_the_regular_queue_during_reader_upgrad
     assert result["last_group"].endswith("/P7-s10")
     assert set(lab.index()[FIRST]["P7-s10"]["released"]) == {"already-published", "new-paid-sibling"}
     assert lab.index()[FIRST]["P7-s05"]["queued"]  # Pure upgrades retain their normal retry turn.
+
+
+def test_dedicated_export_uses_existing_cursor_and_advances_only_after_publication(lab, monkeypatch):
+    from scripts import collection_participation_watch as watch
+
+    state = lab.tmp_path / "watch"
+    state.mkdir()
+    lab.add(FIRST, "one")
+    prior = lab.tick()
+    private(state / "status.json", {"last_read": {"exports": prior}})
+    db = SimpleNamespace(rpc=lab.rpc)
+    windows = []
+
+    def publish(directory, database, env, previous, window, max_groups):
+        assert directory == state and database is db
+        windows.append((previous, window, max_groups))
+        return snapshots.observe(lab.root, lab.out, db, None, previous, max_groups=max_groups)
+
+    monkeypatch.setattr(watch, "export_window", publish)
+    lab.add(FIRST, "two")
+    watch.publish_exports(state, db, {})
+    result = watch.published_exports(state)
+    assert windows[0][0] == prior and windows[0][1] > 120 and windows[0][2] > 50
+    assert result["released"] == 2 and result["pass"] == prior["pass"] + 1
+
+    def interrupted(*args):
+        assert args[3] == result
+        raise snapshots.ExportWindowExpired("deadline")
+
+    monkeypatch.setattr(watch, "export_window", interrupted)
+    with pytest.raises(snapshots.ExportWindowExpired):
+        watch.publish_exports(state, db, {})
+    assert watch.published_exports(state) == result
+    assert lab.index()[FIRST]["P7-s1"]["released"] == ["one", "two"]
+
+
+def test_dedicated_export_health_expires_and_uses_a_separate_timer(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from scripts import collection_participation_watch as watch
+
+    receipt = tmp_path / "export-progress.json"
+    private(receipt, {"observed_at": (datetime.now(timezone.utc)-timedelta(hours=1)).isoformat(),
+                      "exports": {"snapshot": "a"*64, "released": 10}})
+    with pytest.raises(ValueError, match="stale"):
+        watch.published_exports(tmp_path)
+    units = Path(__file__).resolve().parents[2] / "deploy"
+    assert "--published-exports" in (units / "leadpoet-collection-watch.service").read_text()
+    assert "--export-only" in (units / "leadpoet-collection-export.service").read_text()
+    assert "OnUnitInactiveSec=" in (units / "leadpoet-collection-export.timer").read_text()
+
+
+def test_export_service_avoids_billing_and_chain_calls(monkeypatch, tmp_path):
+    import sys
+    from lab_arena import store
+    from scripts import collection_participation_watch as watch
+
+    monkeypatch.setattr(sys, "argv", ["watch", "--export-only", "--environment-file", "unused",
+                                     "--state-directory", str(tmp_path)])
+    auth = {"LAB_ARENA_SUPABASE_URL": "unused", "LAB_ARENA_SERVICE_KEY": "fixture"}
+    monkeypatch.setattr(watch, "_read_scoped_environment", lambda *_: auth)
+    transport = object()  # The export-only path cannot use any participation or settlement RPC.
+    monkeypatch.setattr(store, "PostgrestTransport", lambda *_a, **_kw: transport)
+    publications = []
+    monkeypatch.setattr(watch, "publish_exports", lambda *args: publications.append(args))
+    old = snapshots.os.umask(0o077)
+    try:
+        assert watch.main() is False
+    finally:
+        snapshots.os.umask(old)
+    assert publications == [(tmp_path, transport, auth)]

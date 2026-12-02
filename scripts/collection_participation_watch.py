@@ -1,6 +1,7 @@
 """Read collection counters, finalized validator weights and closed-epoch miner emissions."""
 
 import argparse
+import fcntl
 from collections import Counter
 from datetime import datetime, timezone
 import json
@@ -10,6 +11,7 @@ import re
 import subprocess
 import signal
 import time
+import tempfile
 
 from lab_arena import collection_distributions, collection_settlement
 from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
@@ -357,12 +359,67 @@ def save(directory, data):
     temporary.replace(path)
 
 
+def export_window(state_directory, db, env, previous, window, max_groups):
+    from lab_arena.service import S3ObjectStore
+    from scripts.collection_export_snapshots import ExportWindowExpired, observe
+
+    def timed_out(*_):
+        raise ExportWindowExpired("private export tick exceeded its time budget")
+
+    prior_alarm = signal.signal(signal.SIGALRM, timed_out)
+    try:
+        deadline = time.monotonic() + window
+        signal.alarm(window)
+        objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
+        return observe(state_directory.parent / "pilot", state_directory / "exports", db, objects,
+                       previous, deadline=deadline, max_groups=max_groups)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, prior_alarm)
+
+
+def published_exports(directory):
+    from scripts.collection_review import read_file
+
+    progress = json.loads(read_file(directory / "export-progress.json", maximum=128 << 10))
+    age = (datetime.now(timezone.utc) - datetime.fromisoformat(progress["observed_at"])).total_seconds()
+    if not 0 <= age <= 600:
+        raise ValueError("private export progress is stale")
+    return progress["exports"]
+
+
+def publish_exports(directory, db, env):
+    from scripts.collection_review import read_file
+
+    directory.mkdir(mode=0o700, exist_ok=True, parents=True)
+    progress = directory / "export-progress.json"
+    with (directory / ".export-progress.lock").open("a") as lock:
+        # Serialize the saved cursor with its snapshot for manual recovery as well as timer runs.
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if progress.exists():
+            previous = json.loads(read_file(progress, maximum=128 << 10))["exports"]
+        elif (directory / "status.json").exists():
+            # Keep the existing reader's independent new/retry positions at cutover.
+            previous = json.loads(read_file(directory / "status.json")).get("last_read", {}).get("exports")
+        else:
+            previous = None
+        result = export_window(directory, db, env, previous, 225, 250)
+        with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as stream:
+            json.dump({"observed_at": datetime.now(timezone.utc).isoformat(), "exports": result}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(stream.name, progress)
+
+
 def main():
     from lab_arena.store import PostgrestTransport, safe_store_error_metadata
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--environment-file", type=Path, required=True)
     parser.add_argument("--state-directory", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--export-only", action="store_true", help="publish verified exports in the dedicated service")
+    mode.add_argument("--published-exports", action="store_true", help="read the dedicated publisher’s last result")
     args = parser.parse_args()
     os.umask(0o077)
     started = time.monotonic()
@@ -375,8 +432,16 @@ def main():
         if trainer_pin in env:
             os.environ[trainer_pin] = env[trainer_pin]
         db = PostgrestTransport(env["LAB_ARENA_SUPABASE_URL"], service_key=env["LAB_ARENA_SERVICE_KEY"], timeout_seconds=15)
+        if args.export_only:
+            publish_exports(args.state_directory, db, env)
+            return False
         data["collection"] = db.rpc("collection_participation_v1", {})
     except Exception as exc:
+        if args.export_only:
+            # This error surfaces in the service status; the timer retries using the last published cursor.
+            detail = safe_store_error_metadata(getattr(exc, "store_error", None))
+            print(json.dumps({"collection_export_error": type(exc).__name__, "store": detail}), flush=True)
+            return True
         data["read_errors"]["collection"] = type(exc).__name__
     try:
         if db is None:
@@ -428,24 +493,12 @@ def main():
     private_root = args.state_directory.parent / "pilot"
     # Leave time for billing reconciliation in the same three-minute systemd unit.
     window = min(95, 120 - int(time.monotonic() - started))
-    if db is not None and window > 0 and (private_root / "paid" / "batch.json").is_file():
+    if args.published_exports or (db is not None and window > 0 and (private_root / "paid" / "batch.json").is_file()):
         try:
-            from lab_arena.service import S3ObjectStore
-            from scripts.collection_export_snapshots import ExportWindowExpired, observe
-
-            def timed_out(*_):
-                raise ExportWindowExpired("private export tick exceeded its time budget")
-
-            prior_alarm = signal.signal(signal.SIGALRM, timed_out)
-            try:
-                deadline = time.monotonic() + window
-                signal.alarm(window)
-                objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
-                data["exports"] = observe(private_root, args.state_directory / "exports", db, objects,
-                                          prior.get("exports"), deadline=deadline, max_groups=50)
-            finally:
-                signal.alarm(0)
-                signal.signal(signal.SIGALRM, prior_alarm)
+            if args.published_exports:
+                data["exports"] = published_exports(args.state_directory)
+            else:
+                data["exports"] = export_window(args.state_directory, db, env, prior.get("exports"), window, 50)
         except Exception as exc:
             data["read_errors"]["exports"] = type(exc).__name__
             detail = safe_store_error_metadata(getattr(exc, "store_error", None))

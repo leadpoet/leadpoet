@@ -28,6 +28,10 @@ BASE_KMS = chain.BASE_KMS
 _HEX_40_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]{40})$")
 _HEX_ADDRESS_RE = re.compile(r"^0x([0-9a-fA-F]{40})$")
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+# Phala Cloud replaces an empty pre-launch script with its managed default, which
+# runs as root before the vault and reads host-supplied /dstack/user_config. The
+# vault is prepared with this measured no-op instead; any other script is refused.
+NOOP_PRE_LAUNCH_SCRIPT = "#!/bin/sh\n# SN71 lead-order vault: no pre-launch steps.\n"
 
 
 class DeploymentConfigError(ValueError):
@@ -59,7 +63,7 @@ def compute_compose_hash(compose_file: Path, *, image_digest: str) -> dict[str, 
             or app.get("features", ["kms", "tproxy-net"]) != ["kms", "tproxy-net"]
             or app.get("local_key_provider_enabled", False) is not False
             or app.get("requirements") not in (None, {}, {"tdx_measure_acpi_tables": True})
-            or app.get("init_script") or app.get("pre_launch_script")):
+            or app.get("init_script") or app.get("pre_launch_script") not in (None, "", NOOP_PRE_LAUNCH_SCRIPT)):
         raise DeploymentConfigError("app-compose differs from the reviewed vault workload or KMS policy")
     digest = hashlib.sha256(raw).hexdigest()
     return {"compose_hash": "0x" + digest, "sha256": digest, "pinned_image": pinned,

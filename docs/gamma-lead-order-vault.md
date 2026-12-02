@@ -71,6 +71,11 @@ The vault's keys belong to the app, not to one build, so any build the
 contract owner approves can open every sealed key. The owner is the real
 trust point. Approvals are public on Base, but Phala has no timelock.
 
+The owner is a 2-of-2 Safe on Base,
+`0x1CdeB07437b4ABE4c5D7714641f6d3b319F37aA1`, held by Pranav and Gavin. It
+has no modules or guard, so every approval needs both signatures. If either
+signer loses their key, no new build can be approved.
+
 ## Standing collection ownership preflight
 
 The experiment lab still uses its existing credential and budget paths. A miner with an existing signed standing enrollment can prepare a separate, read-only ownership check after the vault has a verified deployment. On the miner machine run `python -m scripts.check_standing_vault seal --registration signed.json` and save stdout to a private file. On the gateway the authorized operator can run `python -m scripts.check_standing_vault check --registration signed.json --sealed sealed.json`. The check verifies the original registration signature and immutable terms at signing time. It only reads the matching provider account and ownership record. It does not enroll a miner or establish that an old registration is still active.
@@ -127,15 +132,28 @@ key. Compare it with what Leadpoet reports now and then.
    match, pushes `ghcr.io/leadpoet/lead-order-vault@sha256:…`, and uploads
    `docker-compose.yml` pinned to that digest with `release.json` (commit,
    image, commit time used as the build time, BuildKit image).
-2. Update the Phala Cloud app with that compose file. Phala shows its
-   compose hash. On stop, the vault refuses new connections and lets calls
+2. Prepare the update in Phala Cloud with that compose file. Set the
+   pre-launch script to exactly `NOOP_PRE_LAUNCH_SCRIPT` from
+   `scripts/deploy_lead_order_vault.py`: Phala replaces an empty one with its
+   managed script, which runs as root and reads host-supplied settings, and
+   activation refuses it. Download the prepared `app-compose.json` and run
+   `python scripts/deploy_lead_order_vault.py compose-hash --app-compose
+   app-compose.json --image-digest <digest>`. Its hash must equal the one
+   Phala shows. On stop, the vault refuses new connections and lets calls
    in flight finish, up to the compose file's 330 s grace period. Check
    once, on the first update, that Phala waits for it: no receipt gap
    should appear around the restart.
-3. The app owner approves the hash with `addComposeHash` on the app's
-   contract on Base. This is the one step that grants a build the keys, so
-   it stays a signed, manual step.
-4. Run `cli verify`. It reads the approval of its `compose_hash` from Base.
+3. The Safe approves the hash. Propose one Safe transaction to the app's
+   contract on Base: `addComposeHash(<compose hash>)`, batched after
+   `addDevice(<device id>)` when Phala reports the node's device as not
+   registered. Pranav signs, then Gavin signs and executes. Gavin needs only
+   the commit from `release.json`, the compose hash, the Safe queue link
+   (`https://app.safe.global/transactions/queue?safe=base:0x1CdeB07437b4ABE4c5D7714641f6d3b319F37aA1`)
+   and the Safe transaction hash to compare before signing. This is the one
+   step that grants a build the keys, so it stays a signed, manual step.
+   Then commit the update in Phala.
+4. Run `cli verify`. It reads the approval of its `compose_hash` from Base
+   and prints `app_owner`, which must be the Safe.
 
 First deploy only: make the GHCR package public so Phala can pull it, and
 fill `deployment.json` (the TLS passthrough url ending `-8080s.<gateway

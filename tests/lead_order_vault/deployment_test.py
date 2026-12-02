@@ -49,6 +49,27 @@ def test_compose_requires_reviewed_vault_workload(tmp_path, change):
         cli.compute_compose_hash(path, image_digest=DIGEST)
 
 
+@pytest.mark.parametrize("script", [None, "", cli.NOOP_PRE_LAUNCH_SCRIPT])
+def test_compose_accepts_only_an_empty_or_reviewed_noop_pre_launch_script(tmp_path, script):
+    path = tmp_path / "app.json"
+    doc = _compose(path)
+    if script is not None:
+        doc["pre_launch_script"] = script
+    path.write_text(json.dumps(doc))
+    assert cli.compute_compose_hash(path, image_digest=DIGEST)["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("script", [
+    cli.NOOP_PRE_LAUNCH_SCRIPT + "jq -r .ssh_authorized_keys /dstack/user_config >> /home/root/.ssh/authorized_keys\n",
+    cli.NOOP_PRE_LAUNCH_SCRIPT.rstrip("\n"), "#!/bin/bash\necho 'Running Phala Cloud Pre-Launch Script v0.0.21'\n",
+])
+def test_compose_refuses_any_other_pre_launch_script(tmp_path, script):
+    path = tmp_path / "app.json"
+    path.write_text(json.dumps({**_compose(path), "pre_launch_script": script}))
+    with pytest.raises(ValueError):
+        cli.compute_compose_hash(path, image_digest=DIGEST)
+
+
 def test_offline_is_preview_only(tmp_path):
     f = tmp_path / "deployment.json"
     f.write_text(json.dumps(dict.fromkeys(trust._DEPLOYMENT_FIELDS)))

@@ -1,0 +1,10 @@
+[Unit]
+Description=Continue verified SN71 trajectory exports
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,164 @@
+"""Refill the native standing queue from a pinned catalogue of already-selected C1/C2 draws."""
+
+from collections import Counter, defaultdict
+from hashlib import sha256
+import json
+from pathlib import Path
+
+from psycopg2.extras import Json
+
+from lab_arena.collection_intake import STANDING_ROUTES
+from lab_arena.collection_programs import identity, is_eligible_training_ordinal
+from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
+from scripts.collection_student_priority import promote_original_slots
+
+TEACHERS = {
+    "deepseek/deepseek-v4-pro-0813", "qwen/qwen3.8-27b",
+    "mistralai/mistral-large-4-0", "moonshotai/kimi-k3.1-pro",
+}
+
+
+def choose(packs, rows, holds, limit):
+    """Finish existing case/model repeat groups and balance pending draws across research cells."""
+    groups = defaultdict(lambda: defaultdict(list))
+    pending = Counter()
+    for batch, slot, rank, cap in rows:
+        doc = packs[batch]
+        pattern = doc["pattern"]
+        if not 0 <= slot < len(pattern) * len(doc["cases"]):
+            raise ValueError("slot outside frozen cases")
+        scenario = doc["cases"][slot // len(pattern)]
+        model, budget, route, _ = pattern[slot % len(pattern)]
+        if model not in TEACHERS or (model, route) in holds:
+            continue
+        family, variant, ordinal = identity(scenario)
+        collection = doc["collection"]
+        if ((family, variant) != (doc["family"], doc["variant"])
+                or family not in {"P7", "P8", "P9", "P10"}
+                or (collection, variant) not in {("C1", "base"), ("C2", "brief"), ("C2", "review")}
+                or not is_eligible_training_ordinal(ordinal)):
+            raise ValueError("changed frozen training case")
+        if cap != budget or cap != RECOMMENDED_CAPS_MICROUSD[model] or route != STANDING_ROUTES[model].tag:
+            continue
+        cell = (collection, family, variant, model)
+        if rank == 0:
+            pending[cell] += 1
+        elif rank in (1, 2):
+            groups[cell][batch, scenario].append(
+                dict(b=batch, i=slot, prior=rank, cap=cap, model=model, scenario=scenario)
+            )
+    before = sum(pending.values())
+    remaining = limit - before
+    queues = {}
+    for cell, cases in groups.items():
+        # Shortest incomplete group first. Break ties with a stable permutation of distinct cases.
+        queues[cell] = sorted(cases.values(), reverse=True, key=lambda group: (
+            len(group), sha256((group[0]["scenario"] + group[0]["b"]).encode()).digest()
+        ))
+    picks = []
+    while remaining > 0:
+        eligible = [cell for cell, queue in queues.items() if queue and len(queue[-1]) <= remaining]
+        if not eligible:
+            break
+        cell = min(eligible, key=lambda key: (pending[key], key))
+        group = queues[cell].pop()
+        picks.extend(group)
+        pending[cell] += len(group)
+        remaining -= len(group)
+    return picks, before
+
+
+def visit(connection, catalogue: Path, digest: str, *, apply=False):
+    """Admission and pricing remain with the normal worker. Only reorder matching original slots."""
+    raw = catalogue.read_bytes()
+    if sha256(raw).hexdigest() != digest:
+        raise ValueError("approved frontier catalogue changed")
+    packs = json.loads(raw)["packs"]
+    with connection, connection.cursor() as cursor:
+        cursor.execute("set transaction isolation level repeatable read read only")
+        cursor.execute("set local role lab_arena_owner")
+        cursor.execute("set local statement_timeout='20s'")
+        cursor.execute("select lanes from collection_worker_limit")
+        lanes = cursor.fetchone()[0]
+        cursor.execute("select model,route from collection_route_backoff where unavailable_until>now()")
+        holds = set(cursor.fetchall())
+        cursor.execute("""
+            select s.batch_id,s.slot,s.work_rank,s.draw_cap from collection_selected_slots s
+            where s.batch_id=any(%s) and s.work_rank in (0,1,2)
+              and not exists(select from collection_jobs j where (j.batch_id,j.slot)=(s.batch_id,s.slot))
+              and not exists(select from collection_standing_route_slots t where (t.source_batch,t.slot)=(s.batch_id,s.slot))
+              and not exists(select from collection_standing_route_slots t where (t.successor_batch,t.slot)=(s.batch_id,s.slot))
+            """, (list(packs),))
+        chosen, before = choose(packs, cursor, holds, lanes * 4)
+    result = dict(lanes=lanes, previous_ready=before, proposed=len(chosen), promoted=0)
+    if not apply or not chosen:
+        return result
+    with connection, connection.cursor() as cursor:
+        cursor.execute("set local role lab_arena_owner")
+        cursor.execute("set local statement_timeout='15s'")
+        cursor.execute("set local lock_timeout='8s'")
+        cursor.execute("select pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0))")
+        # Work can be claimed during the read-only scan. Recheck model, original cap, case,
+        # rank, transfers and current provider holds before changing any selected slot.
+        candidates = [r | {"route": STANDING_ROUTES[r["model"]].tag} for r in chosen]
+        cursor.execute("""
+            with x as (select * from jsonb_to_recordset(%s::jsonb)
+                as t(b text,i int,prior int,cap bigint,model text,scenario text,route text))
+            select x.b,x.i from x join collection_selected_slots s
+              on (s.batch_id,s.slot,s.work_rank,s.draw_cap)=(x.b,x.i,x.prior,x.cap)
+            join collection_batches f on f.batch_id=x.b and f.models->>x.i=x.model
+              and f.scenario_ids->>x.i=x.scenario and (f.budgets->>x.model)::bigint=x.cap
+            where not exists(select from collection_jobs j where (j.batch_id,j.slot)=(x.b,x.i))
+              and not exists(select from collection_route_backoff h where (h.model,h.route)=(x.model,x.route)
+                             and h.unavailable_until>statement_timestamp())
+              and not exists(select from collection_standing_route_slots t where (t.source_batch,t.slot)=(x.b,x.i)
+                             or (t.successor_batch,t.slot)=(x.b,x.i))
+            """, (Json(candidates),))
+        matches = set(cursor.fetchall())
+        selected = [r for r in chosen if (r["b"], r["i"]) in matches]
+        if selected:
+            promote_original_slots(cursor, selected)
+        return result | dict(promoted=len(selected), rows=selected)
+
+
+def catalogue(directory, prompt, batch_ids):
+    """Compile the operator's selected batch IDs with the same manifest validator as the worker."""
+    from lab_arena.collection_experiment import load_experiment
+    from lab_arena.collection_programs import program as current_program
+    from scripts.collection_review import read_file
+
+    packs = {}
+    for batch in sorted(set(batch_ids)):
+        if len(batch) != 69 or not batch.startswith("pool-") or any(
+            ch not in "0123456789abcdef" for ch in batch[5:]
+        ):
+            raise ValueError("invalid standing batch identifier")
+        path = directory / (batch + ".json")
+        if not path.exists():
+            continue
+        raw = json.loads(read_file(path))
+        doc = raw.get("program") or {}
+        kind, family, variant = (doc.get(key) for key in ("collection", "sandbox", "variant"))
+        if family not in {"P7", "P8", "P9", "P10"} or (kind, variant) not in {
+            ("C1", "base"), ("C2", "brief"), ("C2", "review")
+        }:
+            continue
+        if not any(a["model"] in TEACHERS for a in raw["arms"]):
+            continue
+        if doc != current_program(kind, family, variant):
+            continue
+        spec = load_experiment(raw, prompt)
+        if spec.batch_id != batch:
+            raise ValueError("frozen identity changed")
+        cases = [case["scenario_id"] for case in raw["cases"]]
+        width = len(spec.slots) // len(cases)
+        pattern = [(arm["model"], arm["budget_microusd"], spec.routes[arm["model"]], rep)
+                   for _, arm, rep in spec.slots[:width]]
+        if any(
+            (case["scenario_id"], arm["model"], arm["budget_microusd"], spec.routes[arm["model"]], rep)
+            != (cases[i // width], *pattern[i % width])
+            for i, (case, arm, rep) in enumerate(spec.slots)
+        ):
+            raise ValueError("unsupported case/model repeat order")
+        packs[batch] = dict(collection=kind, family=family, variant=variant, cases=cases, pattern=pattern)
+    return {"packs": packs}

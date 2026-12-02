@@ -888,4 +888,8 @@ def test_one_unconfirmed_lane_does_not_retire_an_independent_idle_lane():
         worker.run_governed_lanes(argparse.Namespace(max_jobs=1, worker_shard=2), 66,
             executor=executor, tick=tick, first_poll=(1, {"old"}), refill_poll=lambda: (1, {"new"}),
             timer_active=lambda: True, sleep=lambda _: None)
-    assert sorted(seen) == [(64, "old"), (65, "new"), (65, "old")]
+    assert seen.count((64, "old")) == 1
+    assert (64, "new") not in seen
+    for lane in range(65, 72):
+        assert seen.count((lane, "old")) == seen.count((lane, "new")) == 1
+    assert len(seen) == 15

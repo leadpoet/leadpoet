@@ -293,3 +293,5 @@ models can use their original grants. Positive charges and verified zero charges
 both settled outcomes. Exact-generation reconciliation can clear the condition early.
 Otherwise eligibility returns automatically as those failures leave the five-minute
 window. Existing jobs, earned rewards, and unknown cost reservations keep their identity.
+
+The database owner can preview a bounded refill of the existing Inkling C3 queue with `python -m scripts.collection_student_priority --portfolio FILE --portfolio-sha256 DIGEST --local-port PORT --ca-file CA`. Use the frozen operator portfolio with verified original model/route canaries. Add `--apply` to promote the selected original draws. The refill favors P10 and P9 brief/review cases, includes P8, and retains each signed draw cap. The existing claim and epoch governor authorize each execution.

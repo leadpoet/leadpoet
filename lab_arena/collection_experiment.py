@@ -509,6 +509,9 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
             require_registered(database, doc)
         if doc["collection"]=="C5":
             verify_selection(read(doc["selection_sha256"]),spec.raw)
+        elif doc["collection"] == "frontier_effort":
+            from lab_arena.collection_frontier_effort import verify
+            verify(read(doc["selection_sha256"]), spec.raw, prompt)
         if _hash(split)!=entry["partition"]:
             raise ValueError("operator input differs from registered task partition")
     provenance = (

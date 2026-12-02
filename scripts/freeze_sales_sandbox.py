@@ -23,6 +23,7 @@ from lab_arena.collection_programs import (
     QWEN_STUDENT,
     QWEN_STUDENT_REVISION,
     TEACHERS,
+    EFFORT_MEASUREMENTS,
     is_approved_student,
     is_approved_student_checkpoint,
     is_hosted_quantized_student,
@@ -248,14 +249,14 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
         "C2",
         "C3",
         "C4",
-        "C5",
+        *EFFORT_MEASUREMENTS,
         "C6",
     }:
         raise ValueError("unexpected experimental partition")
     if program and (
         program.get("sandbox") != family
         or program.get("use")
-        != ("pass_rate_only" if collection == "C5" else "training")
+        != ("pass_rate_only" if collection in EFFORT_MEASUREMENTS else "training")
     ):
         raise ValueError("program provenance differs from training purpose")
     if program:
@@ -281,7 +282,7 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
         ):
             raise ValueError("scenario differs from its training-only program identity")
     if (experiment.get("reasoning_effort") == "high"
-            and collection != "C5" and not (node and collection == "C3")):
+            and collection not in EFFORT_MEASUREMENTS and not (node and collection == "C3")):
         raise ValueError(
             "unclassified high-effort record cannot become a training target"
         )
@@ -439,7 +440,7 @@ def make_arms(
                 pair_student_models[o.run]
                 for o in obs
                 if o.passed is not None
-                and o.collection != "C5"
+                and o.collection not in EFFORT_MEASUREMENTS
                 and corrections.get(o.run) == "student"
                 and o.run in pair_student_models
             )
@@ -452,7 +453,7 @@ def make_arms(
                 "multiple student models present; pass --student-model to isolate student training arms"
             )
     for o in obs:
-        if o.passed is None or o.collection == "C5":
+        if o.passed is None or o.collection in EFFORT_MEASUREMENTS:
             continue
         if o.role == "student" and o.collection == "C3":
             if target_student is not None and o.model.lower() != target_student:
@@ -587,7 +588,7 @@ def make_subnet_arms(
     student_bad_by_case = defaultdict(list)
     scored_by_case = defaultdict(list)
     for o in obs:
-        if o.passed is None or o.collection == "C5":
+        if o.passed is None or o.collection in EFFORT_MEASUREMENTS:
             continue
         if (
             o.passed is True
@@ -909,7 +910,7 @@ def freeze(
             {
                 o.model.lower()
                 for o in eligible
-                if o.role == "student" and o.passed is not None and o.collection != "C5"
+                if o.role == "student" and o.passed is not None and o.collection not in EFFORT_MEASUREMENTS
             }
             | set(pair_student_models.values())
             | {model for model, _ in restatement_models.values()}

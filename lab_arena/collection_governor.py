@@ -64,7 +64,7 @@ def retry_after_seconds(header):
 class GovernedIntake(CollectionIntake):
     _credential_reader = "working_credential"
 
-    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, preview_lock=None, before_claim=None, research_registration=None, independent_research=False):
+    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, preview_lock=None, before_claim=None, research_registration=None, independent_research=False, required_research_tariff=None):
         super().__init__(database, credentials, "live")
         self.epoch = epoch
         self.routes = routes
@@ -74,6 +74,7 @@ class GovernedIntake(CollectionIntake):
         self.before_claim = before_claim
         self.research_registration = research_registration
         self.independent_research = independent_research
+        self.required_research_tariff = required_research_tariff
 
     def _refresh_research_provider_room(self):
         """Refresh an expired provider observation without a paid lease or provider call."""
@@ -96,7 +97,7 @@ class GovernedIntake(CollectionIntake):
                 proof = {"provider_denied": True}
             elif (checked.get("status") == "valid" and checked.get("standing_fingerprint") == registration["fingerprint"]
                   and checked.get("standing_protocol") == "native-reservation-v1"):
-                proof = checked.get("provider_credit")
+                proof = collection_vault.research_credit_proof(checked, registration["consent"])
             else:
                 continue
             if proof:
@@ -112,6 +113,8 @@ class GovernedIntake(CollectionIntake):
             if self.independent_research:
                 self._refresh_research_provider_room()
                 routes["_research_payer_selection"] = "signed-provider-grants-v1"
+                if self.required_research_tariff:
+                    routes["_required_research_tariff"] = self.required_research_tariff
         if registry_settings is not None:
             routes["_registry_settings_sha256"] = registry_settings
         if route_parent is not None:

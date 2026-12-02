@@ -18,7 +18,7 @@ from lab_arena.collection_intake import (
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
     LIVE_RESEARCH_POOL_TERMS_BY_RATE,
-    LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH,
+    LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH, PUBLIC_SCRAPE_SCOPE, PUBLIC_SCRAPE_TERMS, PUBLIC_SCRAPE_TERMS_HASH,
     POOL_SCOPE,
     POOL_TERMS_BY_RATE,
     STANDING_POOL_SCOPES,
@@ -97,6 +97,7 @@ def add_commands(commands, common_options):
                 choices=(TASK_SCOPE, CORRECTION_SCOPE, *STANDING_POOL_SCOPES),
             )
         if action in ("terms", "register", "topup"):
+            parser.add_argument("--public-company-scrapes", action="store_true", help="Fund scoped public HTML; ordinary provider workspace retention is permitted")
             parser.add_argument("--fund-provider", choices=("openrouter", "deepline"),
                                 help="Fund only this provider in attested live GTM research")
         if action == "terms":
@@ -325,6 +326,11 @@ def run(args, wallet, *, session=requests):
             raise MinerSubmissionError("collection_pool_options_invalid")
         task_scope = requested_scope or (POOL_SCOPE if standing else TASK_SCOPE)
         funded = getattr(args, "fund_provider", None)
+        public_scrapes = getattr(args, "public_company_scrapes", False)
+        if public_scrapes and funded != "deepline":
+            raise MinerSubmissionError("collection_pool_options_invalid")
+        scoped_text, scoped_hash = ((PUBLIC_SCRAPE_TERMS, PUBLIC_SCRAPE_TERMS_HASH) if public_scrapes else
+                                    (LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH))
         if funded is not None and (task_scope != LIVE_RESEARCH_POOL_SCOPE
                                    or funded == "openrouter" and getattr(args, "deepline_key", None)):
             raise MinerSubmissionError("collection_pool_options_invalid")
@@ -345,6 +351,8 @@ def run(args, wallet, *, session=requests):
             url = base + "terms" + ("?task_scope=" + task_scope if task_scope in (CORRECTION_SCOPE, *STANDING_POOL_SCOPES) else "")
             if funded:
                 url += "&funded_provider=" + funded
+                if public_scrapes:
+                    url += "&source_profile=" + PUBLIC_SCRAPE_SCOPE
             selected = getattr(args, "offer", None) if action == "terms" else getattr(args, "accept_offer", None)
             if selected:
                 if task_scope != TASK_SCOPE or not PAID_OFFER_ID.fullmatch(selected):
@@ -371,7 +379,7 @@ def run(args, wallet, *, session=requests):
                     else:
                         raise MinerSubmissionError("collection_terms_changed")
                     if funded:
-                        text, expected = LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH
+                        text, expected = scoped_text, scoped_hash
                         if published.get("funded_provider") != funded or published.get("providers") != [funded]:
                             raise MinerSubmissionError("collection_terms_changed")
                 elif published.get("task_scope") in STANDING_POOL_SCOPES:
@@ -478,6 +486,8 @@ def run(args, wallet, *, session=requests):
                 }
                 if funded:
                     body["funded_provider"] = funded
+                    if public_scrapes:
+                        body["source_profile"] = PUBLIC_SCRAPE_SCOPE
                 if standing:
                     body.update(spend_limit_microusd=cap, priority=1 if priority is None else priority)
                 else:
@@ -521,7 +531,8 @@ def run(args, wallet, *, session=requests):
                     if not isinstance(entry, dict):
                         raise ValueError("invalid statement enrollment")
                     if (entry.get("revoked_at") is None and entry.get("task_scope") == task_scope
-                            and entry.get("funded_provider") == funded):
+                            and entry.get("funded_provider") == funded
+                            and entry.get("source_profile") == (PUBLIC_SCRAPE_SCOPE if public_scrapes else None)):
                         rid = str(uuid.UUID(str(entry["registration_id"])))
                         if rid != entry["registration_id"]:
                             raise ValueError("invalid statement registration ID")
@@ -565,8 +576,8 @@ def run(args, wallet, *, session=requests):
         if not 200 <= response.status_code < 300:
             return _report_http_failure(response)
         result = response.json()
-        if action == "terms" and funded and (result.get("terms_sha256") != LIVE_RESEARCH_PROVIDER_TERMS_HASH
-                or result.get("terms") != LIVE_RESEARCH_PROVIDER_TERMS or result.get("funded_provider") != funded):
+        if action == "terms" and funded and (result.get("terms_sha256") != scoped_hash
+                or result.get("terms") != scoped_text or result.get("funded_provider") != funded):
             raise MinerSubmissionError("collection_terms_changed")
         if action == "register" or action == "revoke":
             import uuid

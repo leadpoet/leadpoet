@@ -90,7 +90,7 @@ LIVE_RESEARCH_POOL_TERMS_150 = (
     "beyond my funding statements. The read-only OpenRouter management key verifies "
     "ownership and settings of my OpenRouter runtime key."
 )
-LIVE_RESEARCH_PROVIDER_TERMS = (
+_RESEARCH_PROVIDER_COMMON = (
     "I authorize Leadpoet to use only the OpenRouter or Deepline provider named in my "
     "signed funding grant for operator-run grounded B2B sales and GTM research workflows "
     "on Finney subnet 71. The subnet can seal and dispatch my key through its attested "
@@ -110,11 +110,23 @@ LIVE_RESEARCH_PROVIDER_TERMS = (
     "corrections and trajectories, including partial and failed work. I assign my rights "
     "in these outputs to Leadpoet or grant a perpetual worldwide royalty-free transferable "
     "and sublicensable license where assignment is unavailable. Third-party source rights "
-    "and privacy protections still apply. I will disable input/output logging, sharing "
+    "and privacy protections still apply. "
+)
+LIVE_RESEARCH_PROVIDER_TERMS = (
+    _RESEARCH_PROVIDER_COMMON + "I will disable input/output logging, sharing "
     "and external trace broadcast and retain no private data beyond funding statements. "
     "For OpenRouter, the read-only management key verifies ownership and workspace settings."
 )
 LIVE_RESEARCH_PROVIDER_TERMS_HASH = contracts.hash_bytes(LIVE_RESEARCH_PROVIDER_TERMS.encode())
+PUBLIC_SCRAPE_SCOPE = "public-company-html-v1"
+PUBLIC_SCRAPE_TERMS = (
+    _RESEARCH_PROVIDER_COMMON + "I fund Deepline only for a prespecified public corporate HTML page "
+    "used for internal sales research. Deepline and the page provider may retain ordinary workspace "
+    "results. I do not authorize transmitting private ICPs, personal data, contact profiles, search "
+    "queries or user-supplied headers through these calls. The case must freeze the exact public URL, "
+    "the operation and its price ceiling. A new purpose requires new signed consent."
+)
+PUBLIC_SCRAPE_TERMS_HASH = contracts.hash_bytes(PUBLIC_SCRAPE_TERMS.encode())
 LIVE_RESEARCH_POOL_TERMS_HASH = contracts.hash_bytes(LIVE_RESEARCH_POOL_TERMS_150.encode())
 LIVE_RESEARCH_POOL_TERMS_BY_RATE = {
     15000: (LIVE_RESEARCH_POOL_TERMS_150, LIVE_RESEARCH_POOL_TERMS_HASH),

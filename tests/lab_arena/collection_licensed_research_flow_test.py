@@ -148,8 +148,8 @@ def test_viewer_coverage_and_partial_runs_do_not_become_native_labels():
 
 
 @pytest.mark.parametrize("enforcing", [False, True], ids=["notice", "enforcing"])
-@pytest.mark.parametrize("independent", [False, True])
-def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tmp_path, monkeypatch, enforcing, independent):
+@pytest.mark.parametrize(("independent","public_html"), [(False, False), (True, False), (True, True)])
+def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tmp_path, monkeypatch, enforcing, independent, public_html):
     p = pool
     migrate(p)
     install_governor(p)
@@ -186,6 +186,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         else:
             apply(p, migration)
     apply(p, next(SCRIPTS.glob("822-*.sql")))  # An idempotent release may be retried.
+    apply(p, next(SCRIPTS.glob("826-*.sql")))
+    apply(p, next(SCRIPTS.glob("826-*.sql")))
     p.activate()
     assert capacity(p)
 
@@ -211,7 +213,10 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         "openrouter_management_key": MANAGEMENT_KEY,
         "deepline_api_key": DL,
     }
-    from lab_arena.collection_pool import LIVE_RESEARCH_PROVIDER_TERMS_HASH
+    from lab_arena.collection_pool import LIVE_RESEARCH_PROVIDER_TERMS_HASH, PUBLIC_SCRAPE_SCOPE, PUBLIC_SCRAPE_TERMS_HASH
+    from lead_order_vault import standing_credit
+    tool_terms = PUBLIC_SCRAPE_TERMS_HASH if public_html else LIVE_RESEARCH_PROVIDER_TERMS_HASH
+    profile = {"source_profile": PUBLIC_SCRAPE_SCOPE} if public_html else {}
     tool_miner = Keypair.create_from_uri("//LicensedDeeplineFixture")
     tool_keys = {"deepline_api_key": DL}
     reserve_model = Keypair.create_from_uri("//ReserveModelFixture")
@@ -275,6 +280,18 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             pricing={"unit": "call", "usdPerUnit": 0.001, "creditsPerUnit": 0.01, "currency": "USD"},
         )
     )
+    if public_html:
+        page = "https://acme.com/public-filing.htm"
+        tool_call = {"tool":"firecrawl_scrape","payload":{"url":page,"onlyMainContent":True,
+                     "formats":["markdown"],"proxy":"basic","parsers":[]}}
+        schema = {"type":"object","properties":{"url":{"type":"string"},"onlyMainContent":{"type":"boolean"},
+                  "formats":{"type":"array","items":{"type":"string"}},"parsers":{"type":"array","items":{"type":"string"}},
+                  "proxy":{"type":"string"}}}
+        plain_price = {"unit":"call","currency":"USD","summary":standing_credit.FIRECRAWL_BASE_SUMMARY}
+        catalog = frozen(row("firecrawl_scrape",provider="firecrawl",inputSchema=schema,pricing=plain_price))
+    tool_name = tool_call["tool"]
+    tool_cost = 2000 if public_html else 3
+    tool_target = (tool_cost*3+1)//2
     posts = []
     bill_gets = []
     exact_bill = []
@@ -308,6 +325,14 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         if host == "gateway.subnet71.com":
             reply = gateway.post(path, content=body, headers=headers)
             return UpstreamResponse(reply.status_code, [], reply.content)
+        if public_html and method=="GET" and host=="code.deepline.com" and path==standing_credit.FIRECRAWL_TERMS_PATH:
+            assert headers.get("x-deepline-tool-meta-only") == "1"
+            assert bearer in (DL,extra_tool_key,shared_tool_key)
+            return UpstreamResponse(200,[],json.dumps({"tool":{"toolId":"firecrawl_scrape","provider":"firecrawl",
+                  "billingSource":"managed_by_deepline","credentialSource":"managed","callable":True,"deprecated":False,
+                  "cost":{"pricingModel":"fixed","billingMode":"post_deduct"},"pricing":plain_price}}).encode())
+        if public_html and host=="code.deepline.com" and path==standing_credit.BILLING_PLAN_PATH:
+            return UpstreamResponse(200,[],b'{"plan":{"sku":"payg-v1"}}')
         if host == "code.deepline.com" and path == "/api/v2/billing/balance":
             if independent and bearer == shared_tool_key:
                 bearer = extra_tool_key  # The actual provider reports one organization for both keys.
@@ -323,14 +348,14 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             return UpstreamResponse(
                 200, [], json.dumps({"recent": {"request_id": ident, "entries": exact_bill}}).encode()
             )
-        if host == "code.deepline.com" and path == "/api/v2/integrations/exa_search/execute":
+        if host == "code.deepline.com" and path == f"/api/v2/integrations/{tool_name}/execute":
             assert headers["authorization"] == "Bearer " + selected_tool_key
             posts.append(path)
             ident = f"exec_licensed_{len(posts)}"
             answer = {
                 "status": "completed",
                 "request_id": ident,
-                "billing": {"cost_usd": 0.000003},
+                "billing": {"cost_usd": tool_cost / 1000000},
                 "result": {"hits": []},
             }
             if count == 3:
@@ -394,7 +419,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 scope=intake.SCOPE["register"], round_id=intake.scope_id("live"),
                 hotkey=tool_miner.ss58_address, timestamp=1,
                 body={"task_scope": LIVE_RESEARCH_POOL_SCOPE, "spend_limit_microusd": 100000,
-                      "priority": 0, "terms_sha256": LIVE_RESEARCH_PROVIDER_TERMS_HASH,
+                      "priority": 0, "terms_sha256": tool_terms, **profile,
                       "funded_provider": "deepline", "credentials_sha256": contracts.document_hash(tool_keys)},
                 sign_message=lambda m: tool_miner.sign(m.encode()).hex(),
             )
@@ -408,7 +433,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 scope=intake.SCOPE["register"], round_id=intake.scope_id("live"),
                 hotkey=actor.ss58_address, timestamp=1,
                 body={"task_scope":LIVE_RESEARCH_POOL_SCOPE, "spend_limit_microusd":limit,
-                      "priority":priority, "terms_sha256":LIVE_RESEARCH_PROVIDER_TERMS_HASH,
+                      "priority":priority, "terms_sha256":tool_terms if provider=="deepline" else LIVE_RESEARCH_PROVIDER_TERMS_HASH,
+                      **(profile if provider=="deepline" else {}),
                       "funded_provider":provider, "credentials_sha256":contracts.document_hash(material)},
                 sign_message=lambda message: actor.sign(message.encode()).hex(),
             )
@@ -450,6 +476,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             raw = dict(pack(rid), seed=str(count))
             if tool_funder:
                 raw.update(payer_selection="signed-provider-grants-v1", registration_id=None)
+            if public_html:
+                raw["required_research_tariff"] = standing_credit.PLAIN_HTML_TARIFF
             spec = load_research_pack(raw, PROMPT)
             objects = LocalObjectStore(tmp_path / f"objects-{count}")
             original = output.validate_companies(
@@ -539,6 +567,13 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
 
             if tool_funder:
                 lic.update(payer_selection="signed-provider-grants-v1", registration_id=None, miner_hotkey=None, owner_coldkey=None)
+            if public_html:
+                from lab_arena.collection_research_capture import PUBLIC_COMPANY_GRANT
+                lic.update(schema=PUBLIC_COMPANY_GRANT,public_urls=[page])
+                lic["approvals"].pop("provider_zero_retention")
+                wrong_page = dict(lic,public_urls=["https://acme.com/other.htm"])
+                with pytest.raises(ValueError, match="frozen URLs"):
+                    ResearchGrant(wrong_page, contracts.document_hash(wrong_page))
             grant = ResearchGrant(lic, contracts.document_hash(lic))
             from scripts.collection_review import write_new
 
@@ -555,7 +590,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             )
             governed = GovernedIntake(
                 database, None, 201, spec.routes, lambda: 201, research_registration=None if independent else rid,
-                independent_research=independent
+                independent_research=independent, required_research_tariff=raw.get("required_research_tariff")
             )
             pricing = {"models": {MODEL: price}, "endpoint_providers": {MODEL: "DeepInfra"}}
 
@@ -586,12 +621,12 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             assert len(jobs) == 1
             out = tmp_path / f"research-{count}.zip"
             if expected:
-                assert jobs[0]["status"] == "accepted" and jobs[0]["price_microusd"] == 35
+                assert jobs[0]["status"] == "accepted" and jobs[0]["price_microusd"] == 30+tool_target
                 if independent:
                     allocations = p.sql("SELECT jsonb_object_agg(s.miner_hotkey,s.price_microusd) FROM public.collection_jobs j CROSS JOIN LATERAL public.collection_job_payees_v1(j) s WHERE job_id=%s",
                                         (jobs[0]["job_id"],), owner=True)
-                    assert allocations == {model_payer.ss58_address: 30, tool_payer.ss58_address: 5}
-                    for payer,own_cost,own_target in ((model_payer,20,30),(tool_payer,3,5)):
+                    assert allocations == {model_payer.ss58_address: 30, tool_payer.ss58_address: tool_target}
+                    for payer,own_cost,own_target in ((model_payer,20,30),(tool_payer,tool_cost,tool_target)):
                         statement = intake.CollectionIntake(database,None,"live").statement(payer.ss58_address)
                         personal, = [row for row in statement["jobs"] if row["job_id"]==jobs[0]["job_id"]]
                         assert personal["confirmed_miner_cost_microusd"]==own_cost and personal["price_microusd"]==own_target
@@ -600,10 +635,10 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                         assert {row["provider"]for row in own}==({"openrouter"} if payer is model_payer else {"deepline"})
                 meta = export_research_pack(spec, database, objects, out)
                 assert (
-                    meta["rows"] == 2 and meta["training_status"] == expected and meta["cost_microusd"] == 23
+                    meta["rows"] == 2 and meta["training_status"] == expected and meta["cost_microusd"] == 20+tool_cost
                 )
                 if independent:
-                    assert {k:v["settled_microusd"]for k,v in meta["funding"].items()}=={"openrouter":20,"deepline":3}
+                    assert {k:v["settled_microusd"]for k,v in meta["funding"].items()}=={"openrouter":20,"deepline":tool_cost}
                     assert len({f["registration_id"] for f in meta["funding"].values()})==2
                 with ZipFile(out) as archive:
                     member = "positive.jsonl" if expected == "accepted" else "negative.jsonl"
@@ -632,8 +667,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 charge = {
                     "request_id": native_id,
                     "id": "charge-fixture",
-                    "provider": "exa",
-                    "operation": "exa_search",
+                    "provider": "firecrawl" if public_html else "exa",
+                    "operation": tool_name,
                     "batch_count": 1,
                     "credits": 0.00007,
                     "delta": -0.00007,
@@ -688,7 +723,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         from tests.lab_arena.collection_logging_forfeit817_postgres_test import _sign
         epoch = 202
         before = p.rpc("reward_quotes", epoch)
-        assert before["quotes_microusd"][normal_tool.ss58_address] == (10 if enforcing else 15)
+        assert before["quotes_microusd"][normal_tool.ss58_address] == tool_target * (2 if enforcing else 3)
         assert before["quotes_microusd"][reserve_model.ss58_address] == 30
         if enforcing:
             assert miner.ss58_address not in before["quotes_microusd"]

@@ -8,7 +8,7 @@ from gateway.tee import verify_topology
 from gateway.tee.release_manifest_v2 import BUILD_EVIDENCE_SCHEMA_VERSION, build_release_manifest
 from gateway.tee.topology import (
     COORDINATOR_ROLE,
-    HOST_RESERVED_MEMORY_MIB,
+    PARENT_PROFILES,
     HOST_RESERVED_VCPUS,
     ROLE_SPECS,
     TopologyError,
@@ -85,13 +85,15 @@ def test_approved_coordinator_topology_is_exact():
         "service_role": COORDINATOR_ROLE,
     }
     assert HOST_RESERVED_VCPUS == 14
-    assert HOST_RESERVED_MEMORY_MIB == 120 * 1024
+    assert {name: profile["memory_mib"] - 8192 for name, profile in PARENT_PROFILES.items()} == {
+        "r7i.4xlarge": 120 * 1024, "m7i.4xlarge": 56 * 1024
+    }
 
 
 def test_capacity_and_checked_in_manifest_match_coordinator_policy():
     with pytest.raises(TopologyError, match="16 vCPUs"):
-        validate_production_capacity(parent_vcpus=8, parent_memory_mib=128 * 1024)
-    capacity = validate_production_capacity(parent_vcpus=16, parent_memory_mib=128 * 1024)
+        validate_production_capacity(instance_type="r7i.4xlarge", parent_vcpus=8, parent_memory_mib=128 * 1024)
+    capacity = validate_production_capacity(instance_type="r7i.4xlarge", parent_vcpus=16, parent_memory_mib=128 * 1024)
     assert capacity["host_vcpus"] == 14
     assert capacity["host_memory_mib"] == 120 * 1024
     checked_in = json.loads((ROOT / "gateway/tee/topology.json").read_text(encoding="utf-8"))

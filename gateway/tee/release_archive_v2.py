@@ -15,7 +15,7 @@ import stat
 import tempfile
 from typing import Any, Dict, Mapping, Optional, Sequence
 
-from gateway.tee.release_manifest_v2 import validate_release_manifest
+from gateway.tee.release_manifest_v2 import validate_archived_release_manifest, validate_release_manifest
 from gateway.tee.topology import ROLE_SPECS
 from gateway.tee.verify_release_artifacts_v2 import (
     ReleaseArtifactVerificationError,
@@ -150,7 +150,7 @@ def _archived_role_pcr0s(root: Path, item: Mapping[str, Any]) -> Dict[str, str]:
     release_hash = str(item.get("release_hash") or "").lower()
     if not _HASH_RE.fullmatch(release_hash):
         raise ReleaseArchiveV2Error("gateway release archive identity is invalid")
-    release = validate_release_manifest(
+    release = validate_archived_release_manifest(
         _load_regular_json(
             root
             / release_hash.split(":", 1)[1]
@@ -383,7 +383,7 @@ def verify_archive_directory(path: Path) -> Dict[str, Any]:
     files = document.get("files")
     if not isinstance(files, Mapping) or not files:
         raise ReleaseArchiveV2Error("gateway release archive inventory is empty")
-    release = validate_release_manifest(
+    release = validate_archived_release_manifest(
         _load_regular_json(
             root / "gateway-v2-release-manifest.json",
             "archived gateway release manifest",

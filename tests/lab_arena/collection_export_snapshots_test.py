@@ -526,6 +526,7 @@ def test_large_verified_event_uses_original_limit_on_the_serial_reader():
     from concurrent.futures import ThreadPoolExecutor
     from threading import current_thread, main_thread
     from lab_arena.collection_journal import ExportReads, WorkflowJournal, MAX_EVENT_BYTES
+    from scripts.collection_export_snapshots import EXPORT_READERS
 
     raw = json.dumps({"index": 0, "body": "x"*2_100_000}).encode()
     expected = ["sha256:" + sha256(raw).hexdigest()]
@@ -536,8 +537,8 @@ def test_large_verified_event_uses_original_limit_on_the_serial_reader():
             raise ValueError("object exceeds source size limit")
         return raw
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        journal = WorkflowJournal(ExportReads(SimpleNamespace(get_optional_bounded=read), pool, 2), "batch", "run")
+    with ThreadPoolExecutor(max_workers=EXPORT_READERS) as pool:
+        journal = WorkflowJournal(ExportReads(SimpleNamespace(get_optional_bounded=read), pool, EXPORT_READERS), "batch", "run")
         assert list(journal.read(expected)) == [(raw, expected[0])]
     assert seen == [(2 << 20, False), (MAX_EVENT_BYTES, True)]
 

@@ -29,6 +29,8 @@ from scripts.collection_review import read_file
 from scripts.run_locked_collection import load_batch, verify_live_panel
 
 
+# Small object reads may use the default ten S3 connections. Roster pages have a separate bound.
+EXPORT_READERS = 10
 TERMINAL = {"accepted", "failed", "rejected"}
 EXPORTABLE = {"settled", "partial_billing_pending"}
 
@@ -330,9 +332,9 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
-    with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=6) as reads:
+    with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=EXPORT_READERS) as reads:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        objects = ExportReads(objects, reads, 6)
+        objects = ExportReads(objects, reads, EXPORT_READERS)
         current = directory / "current.json"
         old_digest = None
         old = {}

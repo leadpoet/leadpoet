@@ -3,20 +3,28 @@ import base64
 import hashlib
 import json
 
+import pytest
+
 from lead_order_vault import envelope
 from lead_order_vault.vault import UpstreamResponse
 from tests.lead_order_vault.vault_test import HOTKEY, VAULT_KEY, _call, _vault
 
 
-def test_research_envelopes_and_paid_fetch_use_one_reserved_request():
+@pytest.mark.parametrize("single", [False, True])
+def test_research_envelopes_and_paid_fetch_use_one_reserved_request(single):
     keys = {"openrouter_api_key": "test-openrouter", "openrouter_management_key": "test-management",
             "deepline_api_key": "test-deepline"}
+    if single:
+        keys = {"deepline_api_key": keys["deepline_api_key"]}
     digest = lambda raw: hashlib.sha256(raw).hexdigest()
     consent = {"body": {"credentials_sha256": "sha256:" + digest(envelope.canonical(keys)),
                          "task_scope": "live_gtm_research"}, "hotkey": HOTKEY}
+    if single:
+        consent["body"]["funded_provider"] = "deepline"
     sealed = envelope.seal_standing_keys(consent, {"encryption": {"public_key": VAULT_KEY}}, keys, paid=True)
     expected = envelope.standing_purpose("paid", "sha256:" + digest(envelope.canonical(consent)))
-    assert envelope.read_header(sealed["deepline_envelope"])[0].purpose == expected
+    sealed_deepline = sealed["envelope" if single else "deepline_envelope"]
+    assert envelope.read_header(sealed_deepline)[0].purpose == expected
     fetches = []
     claims = []
 
@@ -33,7 +41,7 @@ def test_research_envelopes_and_paid_fetch_use_one_reserved_request():
     vault = _vault(upstream)
     wire = envelope.canonical({"operation": "exa_search", "provider": "exa", "payload": {"query": "example"}})
     request = _call("https://code.deepline.com/api/v2/integrations/exa_search/execute",
-                    sealed["deepline_envelope"], body_b64=base64.b64encode(wire).decode())
+                    sealed_deepline, body_b64=base64.b64encode(wire).decode())
     scope = {"job":"research-job", "lease":"lease", "request":"generate-research-2"}
     paid = vault.standing_call({"request":request, "standing":scope})
     receipt = paid["receipt"]["document"]

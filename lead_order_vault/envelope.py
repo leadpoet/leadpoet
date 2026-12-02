@@ -227,6 +227,17 @@ def seal_standing_keys(signed, identity, keys, *, paid):
     consent = "sha256:" + hashlib.sha256(canonical(signed)).hexdigest()
     if "sha256:" + hashlib.sha256(canonical(keys)).hexdigest() != signed["body"]["credentials_sha256"]:
         raise ValueError("keys differ from signed enrollment")
+    provider = signed["body"].get("funded_provider")
+    if "funded_provider" in signed["body"]:
+        required = {"openrouter": {"openrouter_api_key", "openrouter_management_key"},
+                    "deepline": {"deepline_api_key"}}
+        if (not paid or signed["body"].get("task_scope") != "live_gtm_research"
+                or not isinstance(provider, str) or set(keys) != required.get(provider)):
+            raise ValueError("keys differ from signed provider scope")
+        if provider == "deepline":
+            header = Header("deepline", standing_purpose("paid", consent), signed["hotkey"],
+                            identity["encryption"]["public_key"])
+            return {"provider": provider, "envelope": seal(keys["deepline_api_key"], header)}
     sealed = {"provider": "openrouter"}
     for field, kind, secret in (
         ("envelope", "paid" if paid else "runtime", keys["openrouter_api_key"]),

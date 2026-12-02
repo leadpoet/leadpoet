@@ -30,8 +30,9 @@ from lead_order_vault.tools import HOSTS
 
 # Time for the vault itself on top of the provider's own timeout.
 VAULT_OVERHEAD_SECONDS = 15.0
-# A check probes the runtime key and then the management key.
-CHECK_REQUEST_SECONDS = 2 * _VAULT_PROBE_SECONDS + VAULT_OVERHEAD_SECONDS
+# A check probes the runtime key, the management key, then the workspace's
+# logging switches and its trace destinations.
+CHECK_REQUEST_SECONDS = 4 * _VAULT_PROBE_SECONDS + VAULT_OVERHEAD_SECONDS
 CONNECT_SECONDS = 10.0
 # A failed connection, or none free in the pool, sent nothing.
 _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)

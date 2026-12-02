@@ -6,10 +6,11 @@ import hashlib
 import json
 import re
 import time
+from functools import partial
 from urllib.parse import urlencode
 from decimal import Decimal
 
-from lab_arena import broker, contracts, operations, provider_costs, store
+from lab_arena import broker, collection_logging, contracts, operations, provider_costs, store
 from lab_arena.collection_judge import QUALIFICATION_JUDGES, JudgeUnavailable, model_family
 from lab_arena.collection_intake import (
     DIRECT_LICENSE_HOSTED_STUDENTS,
@@ -445,6 +446,11 @@ class CollectionBroker:
                 request_id,
             )
             transport = collection_vault.VaultTransport(scoped)
+        # Before paying for another call, read whether the miner's workspace
+        # stored an earlier one. A stored prompt ends the run here.
+        watch = self.intake.logging_watch(self.job) if hasattr(self.intake, "logging_watch") else None
+        if watch is not None:
+            watch.sweep()
         admitted, timeout = self._reserve_for_call(
             request_id, provider, max(1, reserve), digest(content), timeout
         )
@@ -569,6 +575,8 @@ class CollectionBroker:
             request_id, scoped, p_hash=digest(response.body), p_cost=cost,
             p_status=response.status, p_provider_id=upstream_id,
         )
+        if watch is not None and provider == "openrouter" and response.status == 200 and upstream_id:
+            watch.add(request_id, partial(collection_logging.stored_content, transport, secret, upstream_id))
         if provider == "openrouter" and response.status == 200 and not contains_credential and not identity_mismatch:
             self._record_usage(request_id, body)
         if exchange_error:

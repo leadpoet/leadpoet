@@ -22,6 +22,8 @@ Workers on one host queue their database admission calls through the `.claim-adm
 
 **Rewards.** New agreements and future assignments on existing grants offer a dollar target of 1.5× the settled, authorized OpenRouter charges for complete, verifiable work. Each previously assigned run keeps its recorded rate, including running jobs and delayed settlement. Correct answers and mistakes both qualify. The worker checks the original provider receipts, task execution and trace. Interrupted runs and unverifiable or unauthorized charges earn no target. Leadpoet pays for private verification. If the epoch pool is insufficient, all targets scale proportionally. Network votes and token prices affect actual payouts.
 
+**Prompt privacy.** The terms you sign say prompt and output logging, data sharing and trace destinations are off in the funding key's workspace. Enrollment reads those settings with your management key and refuses a workspace that has any of them on, or any trace destination, even a disabled one. After each call paid by your key, the worker asks OpenRouter whether it stored that call. One stored call ends the run with no target, revokes every funding grant of that hotkey, stops its other runs from being accepted, and bars the hotkey, its owner coldkey and the key from enrolling again. Use a workspace that only this sandbox uses, and leave those settings off.
+
 **Check or withdraw funding.**
 
 ```bash
@@ -214,6 +216,25 @@ Read `~/.local/share/leadpoet/collection/watch/status.json` on the gateway for c
 Install migration 742 before enabling the gateway watch. Use a reviewed detached checkout at the service's working directory and install its matching service and timer. Rollback is `systemctl disable --now leadpoet-collection-watch.timer` and unloading `com.leadpoet.collection-watch` on the operator Mac. Both observers perform read-only checks against production.
 
 To preserve the first funded evidence automatically, install the reviewed private `first-funded-evidence` reader at the path in `deploy/leadpoet-collection-watch-first-funded.conf`. Install that file as `/etc/systemd/system/leadpoet-collection-watch.service.d/first-funded.conf` and reload systemd. Each watch pass can then retain one verified private receipt per arm in the gateway's `watch/first-funded/` directory. The reader uses the miner's settled billing and that same job's immutable objects. It can run again after an incomplete receipt or restart. Remove the drop-in and reload systemd to disable this readback.
+
+### Stored-prompt check
+
+`lab_arena/collection_logging.py` reads OpenRouter's stored-content endpoint for every 200 call a miner's OpenRouter key paid for, with that same key, once the generation record exists (about 10 seconds). The read is free. A 200 that carries the prompt or the reply means the workspace stored it. The exact "Content not available for this generation" 404 means it did not. Anything else proves nothing and is read again, up to three times; a record that never appears is given up after six reads. A finishing run waits up to 30 seconds for its newest records.
+
+On a stored call the worker calls `collection_report_logging_v1` (migration `815-collection-logging-findings.sql`). It saves one `collection_logging_findings` row with no prompt, reply or key, and revokes every active grant of that miner hotkey through the existing `collection_revoke_v1`. The worker stops before reserving another call and does not accept the run. The `collection_stored_prompt_guard` trigger refuses `accepted` for a run with an open finding, and for every other run of that hotkey, on every path, including `scripts/recover_verified_collection.py`. A report that fails is sent again when the run finishes. Only accepted runs are quoted, so reward SQL is unchanged. `collection_logging_barred_v1` then refuses enrollment for that hotkey, owner coldkey and key fingerprint with `collection_logging_barred`.
+
+`LAB_ARENA_LOGGING_CHECK` on the gateway and workers picks the mode. `proof` (default) acts on a stored call and logs, per job, the count of calls OpenRouter would not answer for. `strict` also refuses to accept a run with an unchecked call; use it only after a clean period in `proof`. `off` skips the KMS-route enrollment read and the per-call reads; the vault's own key check always reads the workspace, miners already barred stay barred, and the trigger stays.
+
+To lift a mistaken finding, insert one `collection_logging_clearances (job_id, request_id, reason)` row per finding through a reviewed, numbered migration. Both tables are append-only. The bar and the acceptance guard lift when every finding on the miner is cleared. The old grant stays revoked, so the miner enrolls again. Read open findings as the owner:
+
+```sql
+SELECT f.found_at, f.miner_hotkey, f.registration_id, f.job_id, f.request_id
+FROM public.collection_logging_findings f
+LEFT JOIN public.collection_logging_clearances c USING (job_id, request_id)
+WHERE c.job_id IS NULL ORDER BY f.found_at;
+```
+
+Limits. Trace destinations are read only at enrollment, because the management key is not stored. Keys enrolled before this check were never read for them. Apply migration 815 before deploying the worker: without it a stored call still ends its run unaccepted, but nothing is recorded or revoked. On the sealed route the read needs a vault build that allows the stored-content route; an older build refuses it, and every call counts as unchecked. The bar matches the hotkey, owner coldkey and key, not the OpenRouter workspace. Arena submissions and the lead-order broker do not run the per-call read.
 
 ### Daily training counts
 

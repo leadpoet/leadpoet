@@ -17,7 +17,8 @@ and tools to pay for. So the vault's rules are about request shapes, not
 names, and a new model or Deepline tool needs no vault change. Each tool's
 host, key placement, routes and free check are one entry in ``tools.py``:
 
-* OpenRouter: chat completions, Decisions, and the generation cost read-back.
+* OpenRouter: chat completions, Decisions, the generation cost read-back, and
+  the read of whether the miner's workspace stored that generation.
 * Deepline: ``POST /api/v2/integrations/<tool>/execute``, any tool.
 * Tool market tools: their data endpoints only, never account, billing or
   key management, nor a queued task that bills later.
@@ -63,6 +64,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from . import envelope as env
+from . import privacy
 from . import standing_credit
 from .tools import HOSTS, TOOLS, Tool
 from .envelope import (CALLER_HEADER, CHECK_TIMEOUT_SECONDS, ENCRYPTION_DOMAIN, IDENTITY_SCHEMA,
@@ -426,13 +428,13 @@ class Vault:
                 )
                 deepline = header.provider == "deepline"
                 generation = receipt["deepline_request_id" if deepline else "generation_id"]
-                path = "/api/v2/billing/usage" if deepline else "/api/v1/generation"
+                paths = ("/api/v2/billing/usage",) if deepline else ("/api/v1/generation", "/api/v1/generation/content")
                 parameter = "request_id=" if deepline else "id="
                 if (
                     not isinstance(generation, str)
                     or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}", generation)
                     or receipt["provider"] != header.provider
-                    or parts.path != path or parts.query != parameter + quote(generation, safe="")
+                    or parts.path not in paths or parts.query != parameter + quote(generation, safe="")
                     or receipt["method"] != "POST"
                     or receipt["standing_job"] != scope["job"]
                     or receipt["standing_request"] != scope["request"]
@@ -748,6 +750,22 @@ class Vault:
                               "openrouter_management_key").get("data")
         if not isinstance(managed, Mapping) or managed.get("hash") != runtime_hash or managed.get("disabled") is True:
             raise _Invalid("openrouter_management_key_invalid")
+        # A workspace that stores or forwards prompts may not fund work.
+        try:
+            workspace = privacy.workspace_id(current)
+            if managed.get("workspace_id") != workspace:
+                raise privacy.Unreadable("workspace_id")
+            reason = privacy.refusal(
+                workspace,
+                self._probe(openrouter, privacy.WORKSPACE_URL.format(workspace_id=workspace), management,
+                            "openrouter_management_key"),
+                self._probe(openrouter, privacy.DESTINATIONS_URL.format(workspace_id=workspace), management,
+                            "openrouter_management_key"),
+            )
+        except privacy.Unreadable:
+            raise VaultError("check_unavailable", 503) from None
+        if reason:
+            raise _Invalid(reason)
 
         return current
 

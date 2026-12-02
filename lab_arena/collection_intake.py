@@ -9,8 +9,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 import uuid
 from collections.abc import Mapping, Sequence
+from functools import partial
 from typing import NamedTuple
 
 from lab_arena.collection_pool import (
@@ -28,7 +30,7 @@ from lab_arena.collection_pool import (
     require_reward_rate,
     standing_terms_for_scope,
 )
-from lab_arena import contracts, store
+from lab_arena import collection_logging, contracts, store
 from lab_arena.credentials import OPENROUTER_FUNDING_FIELDS
 
 
@@ -49,7 +51,7 @@ GENERATOR_ROUTES = {
         "mistralai/mistral-large-4-0-20261006", "mistral/zdr"
     ),
     "qwen/qwen3.8-27b": GeneratorRoute(
-        "qwen/qwen3.8-27b-20260814", "deepinfra/fp8"
+        "qwen/qwen3.8-27b-20260815", "deepinfra/fp8"
     ),
     "nvidia/nemotron-3.5-super-vl": GeneratorRoute(
         "nvidia/nemotron-3.5-super-vl-20261015", "deepinfra/fp4"
@@ -175,8 +177,15 @@ _SIGNATURES = {
         ("job", "uuid"), ("token_hash", "text"), ("quality", "jsonb"), ("artifact", "text"),
     ),
     "launch_finish": (("job", "uuid"), ("anchor", "jsonb")),
+    "report_logging": (("job", "uuid"), ("lease", "text"), ("request", "text")),
+    "logging_barred": (("hotkey", "text"), ("owner", "text"), ("fingerprint", "text")),
     "statement": (("hotkey", "text"), ("mode", "text")),
 }
+
+
+_VAULT_PRIVACY_REFUSALS = frozenset({
+    "openrouter_logging_enabled", "openrouter_data_sharing_enabled", "openrouter_trace_destination_present",
+})
 
 
 class IntakeError(ValueError):
@@ -435,6 +444,8 @@ class CollectionIntake:
             raise IntakeError("collection_inactive", 404)
         register_signatures()
         self._last_credit_attempt = None
+        self._logging_watches = {}
+        self._logging_lock = threading.Lock()
         self.transport, self.credential_manager, self.mode = (
             transport,
             credential_manager,
@@ -533,6 +544,8 @@ class CollectionIntake:
                 except (ValueError, trust.TrustError, VaultUnavailable):
                     raise IntakeError("collection_vault_unverified", 503) from None
                 fingerprint = check.get("standing_fingerprint")
+                if check.get("status") == "invalid" and check.get("reason") in _VAULT_PRIVACY_REFUSALS:
+                    raise IntakeError(check["reason"], 422)
                 if (
                     check.get("standing_protocol") != "native-reservation-v1"
                     or check.get("status") != "valid"
@@ -572,6 +585,8 @@ class CollectionIntake:
                 )
                 if proof is not None:
                     key["provider_credit"] = proof
+        if self._logging_barred(hk, owner, key["fingerprint"] if key else None):
+            raise IntakeError("collection_logging_barred", 403)
         return self._rpc(
             "register",
             id=registration,
@@ -583,6 +598,36 @@ class CollectionIntake:
             openrouter=key,
             deepline=deepline,
         )
+
+    def _logging_barred(self, hotkey, owner, fingerprint):
+        """A miner, owner or key once caught storing prompts may not fund work again."""
+        try:
+            return self._rpc("logging_barred", hotkey=hotkey, owner=owner, fingerprint=fingerprint) is True
+        except store.ArenaStoreError as exc:
+            error = getattr(exc, "store_error", {}) or {}
+            if (error.get("operation") == "rpc"
+                    and error.get("resource") == "collection_logging_barred_v1"
+                    and error.get("code") in ("42883", "PGRST202")):
+                return False  # Before script 815 no finding exists, so nobody is barred.
+            raise
+
+    def logging_watch(self, job):
+        """This run's stored-prompt watch, or None while the check is off."""
+        with self._logging_lock:
+            watch = self._logging_watches.get(job["job_id"])
+            if watch is None:
+                check = collection_logging.mode()
+                if check == collection_logging.OFF:
+                    return None
+                watch = self._logging_watches[job["job_id"]] = collection_logging.Watch(
+                    partial(self._report_logging, job["job_id"], job["lease_token"]),
+                    strict=check == collection_logging.STRICT,
+                )
+            return watch
+
+    def _report_logging(self, job_id, lease_token, request_id):
+        # Records the finding and revokes the miner's grant in one transaction.
+        self._rpc("report_logging", job=_uuid(job_id), lease=store.hash_lease_token(lease_token), request=request_id)
 
     def revoke(self, hotkey, registration_id):
         return self._rpc(
@@ -807,6 +852,24 @@ class CollectionIntake:
         ):
             raise IntakeError("collection_artifact_invalid")
         _validate_quality(quality)
+        with self._logging_lock:
+            watch = self._logging_watches.get(job_id)
+        if watch is not None:
+            # Every miner-key call is read before the run ends. A stored prompt
+            # is reported either way; only an accepted run is stopped by it. The
+            # watch stays until then, so a retried acceptance is refused again.
+            try:
+                watch.settle()
+            except (collection_logging.PromptStored, collection_logging.PromptCheckUnavailable):
+                if status == "accepted":
+                    raise
+            finally:
+                if watch.unchecked:
+                    logging.getLogger(__name__).warning(
+                        "collection job %s: %d miner calls were not checked for stored prompts",
+                        job_id, watch.unchecked)
+            with self._logging_lock:
+                self._logging_watches.pop(job_id, None)
         if prepare_launch:
             if status != "accepted" or self.mode != "live":
                 raise IntakeError("collection_launch_invalid")

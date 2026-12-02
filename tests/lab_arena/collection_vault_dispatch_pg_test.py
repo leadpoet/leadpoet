@@ -28,6 +28,7 @@ from scripts.check_standing_vault import registration, seal_funding
 from tests.lead_order_vault.vault_test import (
     _base,
     _boot_deployment,
+    WORKSPACE,
     _openrouter_provider,
     _serving,
     _tls_vault,
@@ -104,6 +105,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
                 "creator_user_id": private_owner,
                 "is_management_key": False,
                 "limit_remaining": 0.8,
+                "workspace_id": WORKSPACE,
             }
         }
     )

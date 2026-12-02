@@ -434,13 +434,26 @@ def test_bad_caller_token_is_refused():
 # -- check ------------------------------------------------------------------------
 
 
-def _openrouter_provider(current=None, managed=None, status=200):
+WORKSPACE = "11111111-2222-4333-8444-555555555555"
+
+
+def _openrouter_provider(current=None, managed=None, status=200, workspace=None, destinations=None):
     runtime_hash = hashlib.sha256(OPENROUTER_KEY.encode()).hexdigest()
-    current = current if current is not None else {"data": {"disabled": False, "is_management_key": False, "limit_remaining": 5}}
-    managed = managed if managed is not None else {"data": {"hash": runtime_hash, "disabled": False}}
+    current = current if current is not None else {"data": {
+        "disabled": False, "is_management_key": False, "limit_remaining": 5, "workspace_id": WORKSPACE}}
+    managed = managed if managed is not None else {"data": {
+        "hash": runtime_hash, "disabled": False, "workspace_id": WORKSPACE}}
+    # OpenRouter leaves the broadcast flag on after the last destination is deleted.
+    kept = {"data": {"id": WORKSPACE, "is_observability_io_logging_enabled": False,
+                     "is_observability_broadcast_enabled": True, "is_data_discount_logging_enabled": False,
+                     **(workspace or {})}}
+    destinations = destinations if destinations is not None else {"data": [], "total_count": 0}
     return FakeProvider({
         "/api/v1/key": UpstreamResponse(status, [], json.dumps(current).encode()),
         "/api/v1/keys/" + runtime_hash: UpstreamResponse(200, [], json.dumps(managed).encode()),
+        "/api/v1/workspaces/" + WORKSPACE: UpstreamResponse(200, [], json.dumps(kept).encode()),
+        "/api/v1/observability/destinations?workspace_id=" + WORKSPACE:
+            UpstreamResponse(200, [], json.dumps(destinations).encode()),
     })
 
 
@@ -506,7 +519,7 @@ def test_standing_preflight_binds_miner_consent_and_allows_only_free_ownership_r
             assert len(upstream.requests) == start
             verified = client.check(**sealed, standing_consent=signed)
             assert verified["status"] == "valid" and verified["miner_hotkey"] == miner.ss58_address
-            assert len(upstream.requests) == start + 2
+            assert len(upstream.requests) == start + 4
             assert all(r["method"] == "GET" for r in upstream.requests)
 
 
@@ -515,7 +528,12 @@ def test_check_validates_openrouter_ownership_with_the_management_key():
     result = _vault(provider).check(_check_request())
     assert result == {"status": "valid", "provider": "openrouter", "miner_hotkey": HOTKEY,
                       "key_fingerprint": env.fingerprint("openrouter", OPENROUTER_KEY)}
-    assert [r["headers"]["authorization"] for r in provider.requests] == ["Bearer " + OPENROUTER_KEY, "Bearer " + MANAGEMENT_KEY]
+    # The runtime key answers for itself; ownership, the workspace's logging
+    # switches and its trace destinations are read with the management key.
+    assert [r["headers"]["authorization"] for r in provider.requests] == [
+        "Bearer " + OPENROUTER_KEY] + ["Bearer " + MANAGEMENT_KEY] * 3
+    assert [r["target"] for r in provider.requests][2:] == [
+        "/api/v1/workspaces/" + WORKSPACE, "/api/v1/observability/destinations?workspace_id=" + WORKSPACE]
 
 
 @pytest.mark.parametrize("provider,reason", [
@@ -523,10 +541,26 @@ def test_check_validates_openrouter_ownership_with_the_management_key():
     (lambda: _openrouter_provider(current={"data": {"is_management_key": True}}), "openrouter_api_key_invalid"),
     (lambda: _openrouter_provider(current={"data": {"is_management_key": False, "limit_remaining": 0}}), "openrouter_api_key_no_credit"),
     (lambda: _openrouter_provider(managed={"data": {"hash": "0" * 64}}), "openrouter_management_key_invalid"),
+    # A workspace that stores or forwards prompts may not fund work.
+    (lambda: _openrouter_provider(workspace={"is_observability_io_logging_enabled": True}), "openrouter_logging_enabled"),
+    (lambda: _openrouter_provider(workspace={"is_data_discount_logging_enabled": True}), "openrouter_data_sharing_enabled"),
+    (lambda: _openrouter_provider(destinations={"data": [{"id": "dst_1", "enabled": False}], "total_count": 1}),
+     "openrouter_trace_destination_present"),
 ])
 def test_check_reports_invalid_keys(provider, reason):
     result = _vault(provider()).check(_check_request())
     assert result["status"] == "invalid" and result["reason"] == reason
+
+
+@pytest.mark.parametrize("provider", [
+    lambda: _openrouter_provider(workspace={"is_observability_io_logging_enabled": None}),
+    lambda: _openrouter_provider(workspace={"id": "99999999-2222-4333-8444-555555555555"}),
+    lambda: _openrouter_provider(destinations={"data": None}),
+    lambda: _openrouter_provider(current={"data": {"disabled": False, "is_management_key": False, "limit_remaining": 5}}),
+])
+def test_check_never_passes_a_workspace_it_could_not_read(provider):
+    with pytest.raises(VaultError, match="check_unavailable"):
+        _vault(provider()).check(_check_request())
 
 
 def test_check_refuses_envelopes_from_two_miners():
@@ -958,10 +992,56 @@ def test_generation_read_back_is_allowed_with_only_an_id():
     receipt = _check_receipt(_vault(provider).call(request)["receipt"])
     assert provider.requests[0]["target"] == "/api/v1/generation?id=gen-abc_123"
     assert receipt["target_sha256"] == hashlib.sha256(b"/api/v1/generation?id=gen-abc_123").hexdigest()
-    for query in ("id=a&id=b", "id=a/b", ""):
-        request["url"] = "https://openrouter.ai/api/v1/generation" + ("?" + query if query else "")
-        with pytest.raises(VaultError, match="path_not_allowed"):
-            _vault(provider).call(request)
+    # The same id reads whether the miner's workspace stored that generation.
+    request["url"] = "https://openrouter.ai/api/v1/generation/content?id=gen-abc_123"
+    _check_receipt(_vault(provider).call(request)["receipt"])
+    assert provider.requests[1]["target"] == "/api/v1/generation/content?id=gen-abc_123"
+    for path in ("/api/v1/generation", "/api/v1/generation/content"):
+        for query in ("id=a&id=b", "id=a/b", ""):
+            request["url"] = "https://openrouter.ai" + path + ("?" + query if query else "")
+            with pytest.raises(VaultError, match="path_not_allowed"):
+                _vault(provider).call(request)
+    request["url"] = "https://openrouter.ai/api/v1/generation/contents?id=gen-abc_123"
+    with pytest.raises(VaultError, match="path_not_allowed"):
+        _vault(provider).call(request)
+
+
+def test_a_standing_key_reads_only_the_stored_content_of_the_call_it_paid_for():
+    asked, fetched = [], []
+
+    def upstream(method, host, target, headers, body, timeout, max_bytes):
+        if host == "gateway.subnet71.com":
+            asked.append(json.loads(body))
+            return UpstreamResponse(200, [], b'{"authorized":true}')
+        fetched.append((method, target, headers["authorization"]))
+        return UpstreamResponse(404, [], b'{"error":{"message":"Content not available for this generation","code":404}}')
+
+    vault = _vault(upstream)
+    sealed = _seal(OPENROUTER_KEY, purpose=env.standing_purpose("paid", "sha256:" + "d" * 64))
+    paid = vault._signed({
+        "provider": "openrouter", "method": "POST", "generation_id": "gen-1.a:b", "boot_id": vault.boot_id,
+        "request_sha256": "c" * 64, "standing_job": "job-1", "standing_request": "generate-1",
+        "standing_envelope": hashlib.sha256(sealed.encode()).hexdigest(),
+    })
+    scope = {"job": "job-1", "request": "generate-1", "original_receipt": paid}
+
+    def read(url, scope=scope):
+        request = _call(url=url, sealed=sealed, method="GET")
+        request.pop("body_b64")
+        return vault.standing_call({"request": request, "standing": scope})
+
+    assert read("https://openrouter.ai/api/v1/generation/content?id=gen-1.a%3Ab")["status"] == 404
+    assert fetched == [("GET", "/api/v1/generation/content?id=gen-1.a%3Ab", "Bearer " + OPENROUTER_KEY)]
+    assert asked[0]["readback"] is True and asked[0]["request"] == "generate-1"
+    # Another generation, another route or another run's receipt is refused before anything is sent.
+    for url, other in (
+        ("https://openrouter.ai/api/v1/generation/content?id=gen-2", scope),
+        ("https://openrouter.ai/api/v1/activity?id=gen-1.a%3Ab", scope),
+        ("https://openrouter.ai/api/v1/generation/content?id=gen-1.a%3Ab", dict(scope, job="job-2")),
+    ):
+        with pytest.raises(VaultError):
+            read(url, other)
+    assert len(fetched) == 1 and len(asked) == 1
 
 
 @pytest.mark.parametrize("headers", [{"bad name": "x"}, {"x:y": "z"}, {"x-a": "caf\u00e9"}])
@@ -999,9 +1079,14 @@ def test_every_request_the_broker_sends_fits_the_vault():
     assert TOOLS["openrouter"].route("POST", "/" + broker.OPENROUTER_DECISIONS_PATH, "")
     from urllib.parse import quote, urlsplit
     from lab_arena.broker import OPENROUTER_GENERATION_URL
+    from urllib.parse import urlencode
+    from lead_order_vault import privacy
     for generation in ("gen-1", "gen-1.a:b"):
         readback = urlsplit(OPENROUTER_GENERATION_URL + quote(generation, safe=""))
         assert TOOLS["openrouter"].route("GET", readback.path, readback.query)
+        # The collection worker's stored-prompt read (lab_arena/collection_logging.py).
+        stored = urlsplit(privacy.CONTENT_URL + "?" + urlencode({"id": generation}))
+        assert TOOLS["openrouter"].route("GET", stored.path, stored.query)
     from lead_order_vault.vault import FORWARDED_HEADERS
     assert set(broker.DEEPLINE_FORWARDED_HEADERS) <= FORWARDED_HEADERS
     for tool in broker.DEEPLINE_OPERATIONS:

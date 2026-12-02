@@ -57,6 +57,7 @@ from tests.lab_arena.collection_research_evidence_test import case as fresh_case
 from tests.lab_arena.collection_research_test import params as response_request
 from tests.lead_order_vault.vault_test import (
     _base,
+    WORKSPACE,
     _openrouter_provider,
     _serving,
     _tls_vault,
@@ -220,6 +221,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 "creator_user_id": "local-authority",
                 "is_management_key": False,
                 "limit_remaining": 0.8,
+                "workspace_id": WORKSPACE,
             }
         }
     )
@@ -239,8 +241,18 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     posts = []
     bill_gets = []
     exact_bill = []
+    generated, content_reads = [], []
+    from lab_arena import collection_logging
+
+    monkeypatch.setattr(collection_logging, "RECORD_SECONDS", 0)
 
     def upstream(method, host, path, headers, body, timeout, max_bytes):
+        if host == "openrouter.ai" and path.startswith("/api/v1/generation/content?id="):
+            # The stored-prompt read reaches OpenRouter through the vault with the miner's own key.
+            assert method == "GET" and headers["authorization"] == "Bearer " + OPENROUTER_KEY
+            content_reads.append(path.split("=")[1])
+            not_stored = {"error": {"message": "Content not available for this generation", "code": 404}}
+            return UpstreamResponse(404, [], json.dumps(not_stored).encode())
         if host == "gateway.subnet71.com":
             reply = gateway.post(path, content=body, headers=headers)
             return UpstreamResponse(reply.status_code, [], reply.content)
@@ -271,6 +283,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             request = json.loads(body)
             assert request["provider"]["zdr"] is True
             posts.append(path)
+            generated.append(f"gen-licensed-{len(posts)}")
             data = dict(
                 id=f"gen-licensed-{len(posts)}",
                 model=MODEL,
@@ -501,3 +514,5 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 assert p.rpc("batch_jobs", spec.batch_id) == jobs
                 assert bill_gets == [native_id] * 3  # one early read; two later checks, no extra POST
     assert len(posts) == 11
+    # Every call a miner's key paid for was read once, and none was found stored.
+    assert sorted(content_reads) == sorted(generated) and len(generated) == 7

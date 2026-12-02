@@ -40,16 +40,41 @@ def fixture():
 def test_paired_yield_and_missing_costs():
     plan, rows, specs = fixture()
     scored = report(plan, rows, specs)
+    assert scored["status"] == "complete"
+    assert "not training value" in scored["measures"]
     assert scored["net_rescues_on_verified_pairs"] == 1
     assert scored["net_rescues_per_correction_generator_dollar"] == 5000
     missing = report(plan, rows[:-1], specs)
+    assert missing["status"] == "incomplete"
     assert missing["assigned_sources"] == 2
-    assert missing["outcomes"]["correction"]["missing"] == 1
-    assert missing["net_rescues_per_correction_generator_dollar"] is None
+    assert missing["missing"] == {"retry": 0, "correction": 1}
+    assert not {"net_rescues_on_verified_pairs", "net_rescues_per_correction_generator_dollar",
+                "outcomes", "by_failure_type"} & set(missing)
     rows[0][0].update(verified_complete=False, billing_status="pending")
     partial = report(plan, rows, specs)
-    assert partial["outcomes"]["retry"]["incomplete"] == 1
+    assert partial["status"] == "incomplete"
+    assert partial["incomplete"] == {"retry": 1, "correction": 0}
+    assert "net_rescues_on_verified_pairs" not in partial
     assert partial["settled_generator_microusd"]["retry"] is None
+
+
+def test_plan_must_cover_every_source_in_each_named_batch():
+    plan, rows, specs = fixture()
+    other = source_case(plan["cases"][1]["source"])
+    specs["retry-0"].slots.append((other, specs["retry-0"].slots[0][1], 1))
+    with pytest.raises(ValueError, match="omits 1 of 2 registered sources in batch 'retry-0'"):
+        report(plan, rows, specs)
+
+
+def test_unknown_batch_and_repeat_order_are_refused():
+    plan, rows, specs = fixture()
+    del specs["correction-1"]
+    with pytest.raises(ValueError, match="'correction-1', which is not among its frozen experiments"):
+        report(plan, rows, specs)
+    plan, rows, specs = fixture()
+    plan["intervention"] = "repeat_control"
+    with pytest.raises(ValueError, match="earlier repeat of one registered arm"):
+        report(plan, rows, specs)
 
 
 def test_reject_unpaired_receipts_or_duplicates():
@@ -139,6 +164,7 @@ def test_cli_reads_native_pack_and_private_snapshot(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(sys, "argv", ["paired_recovery_report", str(plan_path), str(tmp_path), digest])
     main()
     out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "complete"
     assert out["verified_pairs_of_runs"] == 1
     assert out["net_rescues_on_verified_pairs"] == -1
     assert out["net_rescues_per_correction_generator_dollar"] is None

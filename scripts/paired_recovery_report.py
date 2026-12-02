@@ -2,6 +2,10 @@
 
 Run with python -m scripts.paired_recovery_report PLAN.json EXPORT_ROOT SNAPSHOT_SHA256.
 The plan is a private, preregistered analysis manifest. No jobs are submitted.
+
+The report measures rescue-generation yield and settled generator cost at matched
+exact states. It does not measure training value against ordinary demonstrations
+at matched training compute.
 """
 import argparse
 from collections import Counter
@@ -18,6 +22,15 @@ from scripts.freeze_sales_sandbox import packs, validate_pair
 ARMS = ("retry", "correction")
 FAILURES = {"unsupported_claim", "wrong_decision", "identity", "duplicate", "suppression",
             "early_stop", "tool_error", "other"}
+MEASURES = ("rescue-generation yield and settled generator cost at matched exact states; "
+            "not training value against ordinary demonstrations at matched training compute")
+PREREGISTRATION = ("the plan covers every registered source in each batch it names and repeat_control "
+                   "follows repeat order; the export carries no timestamps or plan hash, so the "
+                   "choice of batches is operator-declared and not proven to predate outcomes")
+
+
+def _key(value):
+    return json.dumps(value, sort_keys=True)
 
 
 def report(plan, trajectories, specs):
@@ -52,8 +65,11 @@ def report(plan, trajectories, specs):
             assignments[key] = source, arm
     if not sources:
         raise ValueError("no prespecified student failures")
+    covered = {}
     for (batch, index), (source, arm) in assignments.items():
-        spec = specs[batch]
+        spec = specs.get(batch)
+        if spec is None:
+            raise ValueError(f"plan names batch {batch!r}, which is not among its frozen experiments")
         case = sources[source]
         if index >= len(spec.slots):
             raise ValueError("registered slot outside the native experiment")
@@ -64,6 +80,21 @@ def report(plan, trajectories, specs):
             del bound["decision_sha256"]
         if native_case != bound or native_arm["id"] != case[arm]["arm_id"]:
             raise ValueError("assigned slot differs from the frozen native experiment")
+        covered.setdefault(batch, set()).add(_key(native_case))
+    for batch, planned in covered.items():
+        # The batch manifest fixed its sources before any outcome; a subset would be a post-hoc choice.
+        registered = {_key(native_case) for native_case, _, _ in specs[batch].slots}
+        if registered - planned:
+            raise ValueError(f"plan omits {len(registered - planned)} of {len(registered)} registered "
+                             f"sources in batch {batch!r}; cover every source in each batch it names")
+    if design == "repeat_control":
+        for case in sources.values():
+            retry, correction = case["retry"], case["correction"]
+            if (retry["batch_id"] != correction["batch_id"] or retry["arm_id"] != correction["arm_id"]
+                    or specs[retry["batch_id"]].slots[retry["slot"]][2]
+                    >= specs[correction["batch_id"]].slots[correction["slot"]][2]):
+                raise ValueError("repeat_control assigns the earlier repeat of one registered arm to retry "
+                                 "and a later repeat of the same arm to correction")
     for row, pair, _ in trajectories:
         key = row["batch_id"], row["slot"]
         if key not in assignments:
@@ -153,13 +184,20 @@ def report(plan, trajectories, specs):
             counts[{1: "correction_only", -1: "retry_only", 0: "ties"}[delta]] += 1
             paired += 1
             net += delta
-    full = paired == len(sources)
+    result = {"measures": MEASURES, "preregistration": PREREGISTRATION, "intervention": design,
+              "assigned_sources": len(sources), "verified_pairs_of_runs": paired,
+              "settled_generator_microusd": total_cost}
+    if paired != len(sources):
+        # Dropped runs can be outcome-dependent, so a partial cohort reports counts and no net figure.
+        return dict(result, status="incomplete",
+                    missing={arm: outcomes[arm]["missing"] for arm in ARMS},
+                    incomplete={arm: outcomes[arm]["incomplete"] for arm in ARMS})
     spend = total_cost["correction"]
-    return {"intervention": design, "assigned_sources": len(sources), "verified_pairs_of_runs": paired,
-            "outcomes": outcomes, "by_failure_type": by_failure,
-            "settled_generator_microusd": total_cost, "net_rescues_on_verified_pairs": net,
-            "net_rescues_per_correction_generator_dollar":
-                net * 1_000_000 / spend if design != "repeat_control" and full and spend and total_cost["retry"] is not None else None}
+    return dict(result, status="complete", outcomes=outcomes, by_failure_type=by_failure,
+                net_rescues_on_verified_pairs=net,
+                net_rescues_per_correction_generator_dollar=(
+                    net * 1_000_000 / spend
+                    if design != "repeat_control" and spend and total_cost["retry"] is not None else None))
 
 
 def main():

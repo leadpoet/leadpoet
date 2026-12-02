@@ -72,6 +72,10 @@ sources under the current policy; do not edit old manifests to claim approval.
 
 ## Compare exact-state recoveries against unaided retries
 
+This report measures rescue-generation yield and settled generator cost at matched
+exact states. It does not measure training value against ordinary demonstrations at
+matched training compute; that needs a separate training comparison.
+
 Freeze a private analysis plan **before** observing either outcome. Choose distinct
 native student failures, classify each by failure type, and register one specific
 batch/slot for each arm. Use the immutable native source record (student checkpoint,
@@ -92,7 +96,10 @@ In the normal private-export environment run:
 The report joins the original native slot and source to hash-verified exported runs.
 It checks the visible prefix, environment and original arm allowances. For an
 `expert_continuation` contrast, retry must use the student and correction a different
-expert. The result includes the model switch. For `same_solver_hint`, freeze
+expert. The result includes the model switch. Both arms must run under equal
+allowances, including `budget_microusd`. The native recommended per-run caps differ
+by model, so existing student and expert batches never qualify; an expert contrast
+needs batches registered with equal budgets. For `same_solver_hint`, freeze
 `corrective_hint` on each case; the verified correction trajectory must show exactly
 one extra user hint after the original checkpoint, with an identical solver and route.
 Use that design only when the approved runner actually records this intervention.
@@ -102,9 +109,20 @@ advance under `repeat_control` (first in the retry slot, second in the correctio
 to measure ordinary recovery variability; its incremental-repairs-per-dollar field is null.
 An ordinary whole-scenario retry cannot substitute for either exact-state branch.
 
-Report assigned states, completed paired outcomes, missing/incomplete work, verified
-correction examples and settled generator spend separately. The matched difference
-counts correction-only rescues minus retry-only rescues. Its rate divides by total
-correction-arm generator spend; both arms' totals are reported. Missing verdicts
-or unsettled costs suppress the rate. Use separate studies for different allowances.
+The plan must cover every registered source in each batch it names, and a
+`repeat_control` plan must put the earlier repeat of one registered arm in the retry
+slot and a later repeat of the same arm in the correction slot. The report refuses
+other plans, so a plan cannot keep only the sources whose outcomes looked good. The
+export carries no timestamps or plan hash, so the report cannot prove which batches
+were chosen before outcomes. Record the plan file's SHA-256 privately before reading
+results; the report prints the same digest as `plan_sha256` for comparison.
+
+When every assigned pair has two verified verdicts, the output has `status:
+"complete"` with outcomes by arm and failure type, verified correction examples and
+settled generator spend. The matched difference counts correction-only rescues minus
+retry-only rescues. Its rate divides by total correction-arm generator spend; both
+arms' totals are reported, and unsettled costs suppress the rate. If any planned run
+is missing or incomplete, the output has `status: "incomplete"` with missing and
+incomplete counts per arm and no net figure, because dropped runs can depend on the
+outcome. Use separate studies for different allowances.
 This retrospective reader does not dispatch jobs or change funding or training eligibility.

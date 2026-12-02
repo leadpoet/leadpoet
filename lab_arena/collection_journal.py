@@ -30,8 +30,8 @@ class ExportReads:
             self._reader.prefetch = False
 
     def _bounded(self, method, ref, limit):
-        # Large replies stay on the original serial path. Six simultaneous
-        # 128 MiB objects would multiply memory consumption during an export.
+        # Large replies stay on the original serial path. Parallel 128 MiB objects
+        # would multiply memory consumption during an export.
         if getattr(self._reader, "prefetch", False) and limit > PREFETCH_BYTES:
             try:
                 return method(ref, PREFETCH_BYTES)

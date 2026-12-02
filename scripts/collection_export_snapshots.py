@@ -31,6 +31,8 @@ from scripts.run_locked_collection import load_batch, verify_live_panel
 
 TERMINAL = {"accepted", "failed", "rejected"}
 EXPORTABLE = {"settled", "partial_billing_pending"}
+# One existing S3 connection pool. Only objects up to 2 MiB are read in parallel.
+SMALL_OBJECT_READS = 10
 
 
 class ExportWindowExpired(Exception):
@@ -330,9 +332,9 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
-    with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=6) as reads:
+    with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=SMALL_OBJECT_READS) as reads:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        objects = ExportReads(objects, reads, 6)
+        objects = ExportReads(objects, reads, SMALL_OBJECT_READS)
         current = directory / "current.json"
         old_digest = None
         old = {}

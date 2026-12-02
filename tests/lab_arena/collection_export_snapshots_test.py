@@ -763,3 +763,28 @@ def test_single_failed_run_checks_both_fresh_pointers_together(lab, monkeypatch)
     assert again["quarantine"] == sha256(values[quarantine]).hexdigest()
     assert again["interruption"] == members["failed"]["interruption"]
     assert checks.count(quarantine) == checks.count(interruption) == 2
+
+
+def test_watcher_fills_one_s3_connection_pool_for_small_objects(lab, monkeypatch):
+    from threading import Barrier
+    from botocore.config import Config
+
+    width = Config().max_pool_connections
+    actual_reads = snapshots.ExportReads
+
+    def inspect_reader(objects, pool, configured_width):
+        assert configured_width == width
+        reads = actual_reads(objects, pool, configured_width)
+        ready = Barrier(width)
+
+        def fetch(item):
+            ready.wait(timeout=8)
+            return item
+
+        assert list(snapshots.ordered_reads(reads, fetch, range(width))) == list(range(width))
+        return reads
+
+    monkeypatch.setattr(snapshots, "ExportReads", inspect_reader)
+    lab.add(FIRST, "paid")
+    lab.tick()
+    assert lab.index()[FIRST]["P7-s1"]["released"] == ["paid"]

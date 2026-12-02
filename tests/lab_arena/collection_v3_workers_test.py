@@ -719,3 +719,26 @@ def test_finite_lane_refreshes_a_stale_scan_and_resumes_without_starving_later_p
     remaining = batches - set(seen)
     assert scan(remaining) == 0
     assert set(seen) == batches
+
+
+def test_even_sized_finite_selection_spreads_the_first_preview_across_lanes(tmp_path):
+    batches = set()
+    for i in range(16):
+        raw = pool_raw(family="P7", repeats=1)
+        raw.pop("successor_seeds")
+        raw["id"] = f"spread-{i}"
+        spec = load_experiment(raw, PROMPT)
+        store_private_json(tmp_path / (spec.batch_id + ".json"), raw)
+        batches.add(spec.batch_id)
+    first = []
+
+    def run(raw, *, before_claim):
+        first.append(load_experiment(raw, PROMPT).batch_id)
+        return 1
+
+    for lane in range(16):
+        assert worker.poll_pool_experiments(
+            PROMPT, tmp_path, SimpleNamespace(rpc=lambda name, params: "open"),
+            run, lane=lane, selected=batches,
+        ) == 1
+    assert set(first) == batches

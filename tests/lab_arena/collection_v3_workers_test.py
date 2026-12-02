@@ -787,3 +787,91 @@ def test_idle_shard_obeys_timer_drain_without_resubmitting_work():
             timer_active=active.is_set, sleep=lambda _: active.clear(),
         )
     assert result == 0
+
+
+@pytest.mark.parametrize(
+    "outcome", ["funded", "empty", "draining", "deadline", "ambiguous"]
+)
+def test_idle_peers_recheck_while_an_original_shard_tick_is_still_running(
+    monkeypatch, outcome
+):
+    from concurrent.futures import Future, FIRST_COMPLETED, wait as native_wait
+
+    slow = Future()
+    observations = []
+    now = [0]
+    timer = [True]
+    waited = []
+    burst_deadlines = set()
+
+    def tick(args, lane, deadline, *, first_poll):
+        if first_poll[1] == {"opening"}:
+            if outcome == "ambiguous" and lane == 1:
+                raise RuntimeError("original outcome is uncertain")
+            return 0
+        observations.append((lane, slow.done()))
+        return 1
+
+    class Shard:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def submit(self, fn, args, lane, deadline):
+            burst_deadlines.add(deadline)
+            if lane == 0:
+                assert not slow.done()
+                return slow
+            result = Future()
+            try:
+                result.set_result(fn(args, lane, deadline))
+            except RuntimeError as exc:
+                result.set_exception(exc)
+            return result
+
+    def wait(futures, timeout=None, return_when=None):
+        assert return_when == FIRST_COMPLETED
+        if any(f.done() for f in futures):
+            return native_wait(futures, timeout=0, return_when=return_when)
+        assert set(futures) == {slow}
+        waited.append(timeout)
+        if timeout is None or len(waited) > 1:
+            slow.set_result(1)
+            return native_wait(futures, timeout=0, return_when=return_when)
+        assert timeout == 30
+        now[0] += timeout
+        if outcome == "draining":
+            timer[0] = False
+        if outcome == "deadline":
+            assert len(burst_deadlines) == 1
+            now[0] = next(iter(burst_deadlines))
+        return set(), set(futures)
+
+    def refill():
+        assert timer[0] and now[0] < 1800
+        return (0, set()) if outcome == "empty" else (20, {"new work"})
+
+    monkeypatch.setattr("concurrent.futures.wait", wait)
+    kwargs = dict(
+        executor=Shard(),
+        tick=tick,
+        first_poll=(20, {"opening"}),
+        refill_poll=refill,
+        clock=lambda: now[0],
+        timer_active=lambda: timer[0],
+        sleep=lambda _: timer.__setitem__(0, False),
+    )
+    args = argparse.Namespace(worker_shard=0, max_jobs=1)
+    if outcome == "ambiguous":
+        with pytest.raises(RuntimeError, match="unconfirmed operation"):
+            worker.run_governed_lanes(args, 4, **kwargs)
+    else:
+        count = worker.run_governed_lanes(args, 4, **kwargs)
+        assert count == (4 if outcome == "funded" else 1)
+    assert waited[0] == 30
+    expected = (
+        [1, 2, 3] if outcome == "funded" else [2, 3] if outcome == "ambiguous" else []
+    )
+    assert observations == [(lane, False) for lane in expected]

@@ -1388,8 +1388,16 @@ def run_governed_lanes(
         watch_for_work = getattr(args, "worker_shard", None) is not None and refill_poll is not None
         while running or watch_for_work:
             if running:
-                done, _ = wait(running, return_when=FIRST_COMPLETED)
-                progress = False
+                timeout = None
+                if watch_for_work and clock() < deadline:
+                    busy = set(running.values())
+                    if any(lane not in busy and lane not in stopped and counts[lane] < limit
+                           for lane in lane_ids):
+                        # A sibling can still be executing the previous wave when
+                        # an idle, unleased lane becomes fundable again.
+                        timeout = min(30, max(0, deadline - clock()))
+                done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
+                progress = not done
             else:
                 # The parent timer waits for *all* shards. An early-finishing
                 # shard must be able to pick up new work during its sibling's burst.

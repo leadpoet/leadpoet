@@ -22,6 +22,8 @@ Workers on one host share one queue for paid claims. Sharded sales sandbox worke
 
 **Rewards.** New agreements and future assignments on existing grants offer a dollar target of 1.5× the settled, authorized OpenRouter charges for complete, verifiable work. Each previously assigned run keeps its recorded rate, including running jobs and delayed settlement. Correct answers and mistakes both qualify. The worker checks the original provider receipts, task execution and trace. Interrupted runs and unverifiable or unauthorized charges earn no target. Leadpoet pays for private verification. If the epoch pool is insufficient, all targets scale proportionally. Network votes and token prices affect actual payouts.
 
+**Prompt privacy.** Funding statements and usage receipts may be kept. The signed terms prohibit miners from keeping private prompts, model responses, reasoning or research traces. Use a dedicated workspace with input/output logging, discount data sharing and external trace destinations disabled. Enrollment refuses a workspace with a configured destination, including a disabled destination. An unreadable setting requires another enrollment check. Enrollment refusal alone creates no violation finding. See the [stored-prompt check](#stored-prompt-check) for evidence and penalties.
+
 **Check or withdraw funding.**
 
 ```bash
@@ -222,6 +224,29 @@ Read `~/.local/share/leadpoet/collection/watch/status.json` on the gateway for c
 Install migration 742 before enabling the gateway watch. Use a reviewed detached checkout at the service's working directory and install its matching service and timer. Rollback is `systemctl disable --now leadpoet-collection-watch.timer` and unloading `com.leadpoet.collection-watch` on the operator Mac. Both observers perform read-only checks against production.
 
 To preserve the first funded evidence automatically, install the reviewed private `first-funded-evidence` reader at the path in `deploy/leadpoet-collection-watch-first-funded.conf`. Install that file as `/etc/systemd/system/leadpoet-collection-watch.service.d/first-funded.conf` and reload systemd. Each watch pass can then retain one verified private receipt per arm in the gateway's `watch/first-funded/` directory. The reader uses the miner's settled billing and that same job's immutable objects. It can run again after an incomplete receipt or restart. Remove the drop-in and reload systemd to disable this readback.
+
+### Stored-prompt check
+
+The trusted collection worker checks OpenRouter model calls made with the funding key across hosted students, expert continuations, licensed research and parallel workers. It uses the generation ID from the original paid response. The same check can run after an interrupted response with a verified generation ID. A confirmed pre-generation refusal creates no generation to check. Owner-funded judges have separate keys. Deepline research tools use signed scopes, approved operations and separate retention approvals. There is no equivalent Deepline proof of stored content.
+
+A finding requires recognizable protected content from the exact OpenRouter generation. Metadata, blank or redacted fields, and provider errors are insufficient. On the attested path the vault signs and returns the verdict alone for a lookup bound to the original paid receipt. The trusted worker reports the generation, job, request and lease to PostgreSQL. Migration 815 verifies the unique recorded receipt and its funding identity. The database keeps the finding and its link to the original receipt without copying model content.
+
+One confirmed finding revokes active grants for the paying hotkey. The database serializes findings against registration and acceptance. It prevents new acceptance for that hotkey, including operator recovery, and bars new registrations using the hotkey, owner coldkey or key fingerprint until clearance. Other already-enrolled hotkeys of the owner keep their existing grants. Only accepted jobs earn a target. Previously accepted targets and actual provider bills stay on the ledger. Miners retain access to their own funding statements and, for attested dispatches, the signed paid receipts provided by the receipt reader. A privacy lookup is a separate free GET and cannot substitute for a signed paid POST.
+
+Set `LAB_ARENA_LOGGING_CHECK` consistently on the gateway and workers. The default, `proof`, acts on confirmed storage and counts unchecked calls. Provider outages, absent generation IDs and unreadable responses alone cannot ban a miner. `strict` additionally holds acceptance when the worker cannot complete a check. `off` skips KMS enrollment and worker privacy reads. The vault still checks settings at enrollment, and database findings still apply.
+
+To lift a mistaken finding, insert one `collection_logging_clearances (job_id, request_id, reason)` row per finding through a reviewed, numbered migration. Both tables are append-only. The bar and the acceptance guard lift when every finding on the miner is cleared. The old grant stays revoked, so the miner enrolls again. Read open findings as the owner:
+
+```sql
+SELECT f.found_at, f.miner_hotkey, f.registration_id, f.job_id, f.request_id
+FROM public.collection_logging_findings f
+LEFT JOIN public.collection_logging_clearances c USING (job_id, request_id)
+WHERE c.job_id IS NULL ORDER BY f.found_at;
+```
+
+The management key is used only at enrollment. Existing grants can predate the check. Later external forwarding, off-platform copies and changes to workspace export settings cannot be ruled out by a clean per-generation lookup. Workers can also lose an unfinished check on process exit. Zero-retention routing protects the upstream model-provider path. A provider's accessible private I/O log is a separate surface. A finding establishes that content was accessible from the funding workspace, not who personally read it. [OpenRouter logging](https://openrouter.ai/blog/announcements/activity-dashboard/) and [Broadcast](https://openrouter.ai/docs/guides/features/broadcast/overview).
+
+Apply migration 815 before upgrading workers and intake. A sealed deployment also needs the approved vault image that returns the verdict. Historical KMS dispatches have no attested-vault signature. Generation costs can be compared with the provider's billing records. The 1.5× rate is a target for eligible, verified work at that assignment's rate. The epoch budget and finalized weights determine the payout. Arena agent submissions and the separate Gamma lead-order broker do not use this collection worker.
 
 ### Daily training counts
 

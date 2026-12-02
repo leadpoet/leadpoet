@@ -9,8 +9,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 import uuid
 from collections.abc import Mapping, Sequence
+from functools import partial
 from typing import NamedTuple
 
 from lab_arena.collection_pool import (
@@ -28,7 +30,7 @@ from lab_arena.collection_pool import (
     require_reward_rate,
     standing_terms_for_scope,
 )
-from lab_arena import contracts, store
+from lab_arena import collection_logging, contracts, store
 from lab_arena.credentials import OPENROUTER_FUNDING_FIELDS
 
 
@@ -176,6 +178,8 @@ _SIGNATURES = {
         ("job", "uuid"), ("token_hash", "text"), ("quality", "jsonb"), ("artifact", "text"),
     ),
     "launch_finish": (("job", "uuid"), ("anchor", "jsonb")),
+    "report_logging": (("job", "uuid"), ("lease", "text"), ("request", "text"), ("generation", "text")),
+    "logging_barred": (("hotkey", "text"), ("owner", "text"), ("fingerprint", "text")),
     "statement": (("hotkey", "text"), ("mode", "text")),
     "vault_receipts": (
         ("hotkey", "text"),
@@ -186,6 +190,11 @@ _SIGNATURES = {
         ("limit", "integer"),
     ),
 }
+
+
+_VAULT_PRIVACY_REFUSALS = frozenset({
+    "openrouter_logging_enabled", "openrouter_data_sharing_enabled", "openrouter_trace_destination_present",
+})
 
 
 class IntakeError(ValueError):
@@ -444,6 +453,8 @@ class CollectionIntake:
             raise IntakeError("collection_inactive", 404)
         register_signatures()
         self._last_credit_attempt = None
+        self._logging_watches = {}
+        self._logging_lock = threading.Lock()
         self.transport, self.credential_manager, self.mode = (
             transport,
             credential_manager,
@@ -455,7 +466,8 @@ class CollectionIntake:
             f"collection_{name}_v1", {"p_" + k: v for k, v in params.items()}
         )
         if isinstance(result, Mapping) and "error" in result:
-            raise IntakeError(result["error"], 409)
+            status = 403 if result["error"] == "collection_logging_barred" else 409
+            raise IntakeError(result["error"], status)
         return result
 
     def register(self, signed, owner, credentials, *, published=None):
@@ -542,6 +554,8 @@ class CollectionIntake:
                 except (ValueError, trust.TrustError, VaultUnavailable):
                     raise IntakeError("collection_vault_unverified", 503) from None
                 fingerprint = check.get("standing_fingerprint")
+                if check.get("status") == "invalid" and check.get("reason") in _VAULT_PRIVACY_REFUSALS:
+                    raise IntakeError(check["reason"], 422)
                 if (
                     check.get("standing_protocol") != "native-reservation-v1"
                     or check.get("status") != "valid"
@@ -592,6 +606,28 @@ class CollectionIntake:
             openrouter=key,
             deepline=deepline,
         )
+
+    def logging_watch(self, job):
+        """This run's stored-prompt watch, or None while the check is off."""
+        with self._logging_lock:
+            watch = self._logging_watches.get(job["job_id"])
+            if watch is None:
+                check = collection_logging.mode()
+                if check == collection_logging.OFF:
+                    return None
+                watch = self._logging_watches[job["job_id"]] = collection_logging.Watch(
+                    partial(self._report_logging, job["job_id"], job["lease_token"]),
+                    strict=check == collection_logging.STRICT,
+                )
+            return watch
+
+    def _report_logging(self, job_id, lease_token, request_id, generation_id):
+        # Records the receipt-bound finding and revokes active grants in one transaction.
+        result = self._rpc("report_logging", job=_uuid(job_id), lease=store.hash_lease_token(lease_token),
+                           request=request_id, generation=generation_id)
+        if not isinstance(result, Mapping) or result.get("status") not in ("revoked", "cleared"):
+            raise IntakeError("collection_finding_unconfirmed", 503)
+        return result["status"]
 
     def revoke(self, hotkey, registration_id):
         return self._rpc(
@@ -842,6 +878,24 @@ class CollectionIntake:
         ):
             raise IntakeError("collection_artifact_invalid")
         _validate_quality(quality)
+        with self._logging_lock:
+            watch = self._logging_watches.get(job_id)
+        if watch is not None:
+            # Every miner-key call is read before the run ends. A stored prompt
+            # is reported either way; only an accepted run is stopped by it. The
+            # watch stays until then, so a retried acceptance is refused again.
+            try:
+                watch.settle()
+            except (collection_logging.PromptStored, collection_logging.PromptCheckUnavailable):
+                if status == "accepted":
+                    raise
+            finally:
+                if watch.unchecked:
+                    logging.getLogger(__name__).warning(
+                        "collection job %s: %d miner calls were not checked for stored prompts",
+                        job_id, watch.unchecked)
+            with self._logging_lock:
+                self._logging_watches.pop(job_id, None)
         if prepare_launch:
             if status != "accepted" or self.mode != "live":
                 raise IntakeError("collection_launch_invalid")

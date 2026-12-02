@@ -11,7 +11,7 @@ import tempfile
 from uuid import UUID
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from lab_arena import collection_judge as judge, contracts
+from lab_arena import collection_judge as judge, collection_logging, contracts
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import Experiment, finish_pool_job
 from lab_arena.collection_intake import GENERATOR_ROUTES, RESEARCH_SCENARIO, MAX_MICROUSD
@@ -169,7 +169,12 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
         finish_pool_job(intake, database, job, "failed", {}, artifact, epoch)
         raise
     # Never convert a lost settlement acknowledgement into a different outcome.
-    finish_pool_job(intake, database, job, status, quality, artifact, epoch)
+    try:
+        finish_pool_job(intake, database, job, status, quality, artifact, epoch)
+    except (collection_logging.PromptStored, collection_logging.PromptCheckUnavailable):
+        # Refused before anything was sent: close the run now, not at lease expiry.
+        finish_pool_job(intake, database, job, "failed", {}, artifact, epoch)
+        raise
     return 1
 
 

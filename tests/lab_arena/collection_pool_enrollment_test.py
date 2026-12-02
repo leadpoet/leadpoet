@@ -131,6 +131,8 @@ def test_service_resumes_only_the_exact_pre_cutover_registration(monkeypatch):
             return True
         if name == "collection_pool_reward_rate_bps_v1":
             return rate
+        if name == "collection_logging_barred_v1":
+            return False
         assert name == "collection_register_v1"
         envelope = args["p_consent"]
         if args["p_id"] in accepted:

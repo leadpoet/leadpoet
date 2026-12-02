@@ -6,10 +6,11 @@ import hashlib
 import json
 import re
 import time
+from functools import partial
 from urllib.parse import urlencode
 from decimal import Decimal
 
-from lab_arena import broker, contracts, operations, provider_costs, store
+from lab_arena import broker, collection_logging, contracts, operations, provider_costs, store
 from lab_arena.collection_judge import QUALIFICATION_JUDGES, JudgeUnavailable, model_family
 from lab_arena.collection_intake import (
     DIRECT_LICENSE_HOSTED_STUDENTS,
@@ -427,6 +428,14 @@ class CollectionBroker:
         # The same RPC rechecks the original lease, revocation, route and caps.
         return self._rpc(rpc, request_id, **arguments), remaining
 
+    @staticmethod
+    def _queue_logging_read(watch, request_id, generation_id, transport, secret, scoped):
+        # Queue only after the ledger has recorded this exact call. No generation
+        # identity means no attributable finding, even if the charge is known.
+        if watch is not None:
+            watch.add(request_id, generation_id, partial(
+                collection_logging.stored_content, transport, secret, generation_id, sealed=scoped is not None))
+
     def _call(
         self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None
     ):
@@ -445,6 +454,11 @@ class CollectionBroker:
                 request_id,
             )
             transport = collection_vault.VaultTransport(scoped)
+        # Before paying for another call, read whether the miner's workspace
+        # stored an earlier one. A stored prompt ends the run here.
+        watch = self.intake.logging_watch(self.job) if hasattr(self.intake, "logging_watch") else None
+        if watch is not None:
+            watch.sweep()
         admitted, timeout = self._reserve_for_call(
             request_id, provider, max(1, reserve), digest(content), timeout
         )
@@ -476,14 +490,19 @@ class CollectionBroker:
             # Keep it for an exact billing lookup without treating the run as complete.
             receipt_id = exc.deepline_job_id if provider == "deepline" else exc.openrouter_generation_id
             cost = self._deepline_readback(receipt_id, deepline_entry, secret, transport) if provider == "deepline" else None
+            provider_id = receipt_id if receipt_id and secret not in receipt_id else None
             self._record_call(
                 request_id,
                 scoped,
                 p_cost=cost,
                 p_status=0,
-                p_provider_id=receipt_id if receipt_id and secret not in receipt_id else None,
+                p_provider_id=provider_id,
                 p_hash=digest(exc.observed_body or b""),
             )
+            if provider == "openrouter":
+                trusted = exc.observed_status == 200 and secret.encode() not in (exc.observed_body or b"")
+                generation = provider_id if trusted else None
+                self._queue_logging_read(watch, request_id, generation, transport, secret, scoped)
             if provider == "judge":
                 raise JudgeUnavailable(model, request_id, "transport_error") from None
             raise CollectionCallError(
@@ -569,6 +588,14 @@ class CollectionBroker:
             request_id, scoped, p_hash=digest(response.body), p_cost=cost,
             p_status=response.status, p_provider_id=upstream_id,
         )
+        if provider == "openrouter":
+            if response.status == 200:
+                trusted = response.internal_provenance is None and not identity_mismatch and not contains_credential
+                self._queue_logging_read(watch, request_id, upstream_id if trusted else None, transport, secret, scoped)
+            elif watch is not None and upstream_id and cost is not None and cost > 0:
+                # A charged failed generation may include provider moderation/error
+                # evidence. Its receipt alone cannot attribute retention to the miner.
+                watch.add(request_id, None, None)
         if provider == "openrouter" and response.status == 200 and not contains_credential and not identity_mismatch:
             self._record_usage(request_id, body)
         if exchange_error:

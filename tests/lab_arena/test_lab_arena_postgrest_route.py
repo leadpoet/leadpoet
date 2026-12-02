@@ -276,6 +276,7 @@ def stack(tmp_path_factory):
                     "802-streamline-collection-summary-page.sql",
                     "804-skip-fully-cooling-standing-packs.sql",
                     "814-collection-vault-receipts-read.sql",
+                    "815-collection-logging-findings.sql",
                 ):
                     cursor.execute((Path(__file__).resolve().parents[2] / "scripts" / migration).read_text())
             # Install additive current readers before PostgREST takes its

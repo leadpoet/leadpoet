@@ -17,7 +17,8 @@ and tools to pay for. So the vault's rules are about request shapes, not
 names, and a new model or Deepline tool needs no vault change. Each tool's
 host, key placement, routes and free check are one entry in ``tools.py``:
 
-* OpenRouter: chat completions, Decisions, and the generation cost read-back.
+* OpenRouter: chat completions, Decisions, the generation cost read-back, and
+  the read of whether the miner's workspace stored that generation.
 * Deepline: ``POST /api/v2/integrations/<tool>/execute``, any tool.
 * Tool market tools: their data endpoints only, never account, billing or
   key management, nor a queued task that bills later.
@@ -63,6 +64,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from . import envelope as env
+from . import privacy
 from . import standing_credit
 from .tools import HOSTS, TOOLS, Tool
 from .envelope import (CALLER_HEADER, CHECK_TIMEOUT_SECONDS, ENCRYPTION_DOMAIN, IDENTITY_SCHEMA,
@@ -426,13 +428,13 @@ class Vault:
                 )
                 deepline = header.provider == "deepline"
                 generation = receipt["deepline_request_id" if deepline else "generation_id"]
-                path = "/api/v2/billing/usage" if deepline else "/api/v1/generation"
+                paths = ("/api/v2/billing/usage",) if deepline else ("/api/v1/generation", "/api/v1/generation/content")
                 parameter = "request_id=" if deepline else "id="
                 if (
                     not isinstance(generation, str)
                     or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}", generation)
                     or receipt["provider"] != header.provider
-                    or parts.path != path or parts.query != parameter + quote(generation, safe="")
+                    or parts.path not in paths or parts.query != parameter + quote(generation, safe="")
                     or receipt["method"] != "POST"
                     or receipt["standing_job"] != scope["job"]
                     or receipt["standing_request"] != scope["request"]
@@ -647,6 +649,10 @@ class Vault:
             receipt["standing_credit_sha256"] = hashlib.sha256(
                 canonical(private["standing_credit"])
             ).hexdigest()
+        privacy_read = provider == "openrouter" and parts.path == privacy.CONTENT_PATH
+        if privacy_read:
+            timeout = min(timeout, privacy.CONTENT_TIMEOUT_SECONDS)
+            max_bytes = min(max_bytes, privacy.CONTENT_MAX_BYTES)
         try:
             response = self._upstream(method, parts.hostname, keyed_target, outbound, body, timeout, max_bytes)
             # The vault requests identity encoding. Opaque coded bytes cannot
@@ -658,7 +664,7 @@ class Vault:
         except Exception as caught:  # the call is counted, so every failure must get a receipt
             error = caught if isinstance(caught, UpstreamError) else UpstreamError("upstream_unavailable")
             receipt.update(outcome="transport_error", response_status=error.observed_status, response_sha256=None)
-            observed = _kept_headers(error.observed_headers)
+            observed = [] if privacy_read else _kept_headers(error.observed_headers)
             if header_echoes(secret, observed):
                 observed = []
             _record_standing_generation(receipt,observed)
@@ -669,10 +675,21 @@ class Vault:
         if echoes(secret, response.body) or header_echoes(secret, response_headers):  # also URL-encoded
             receipt.update(outcome="key_echo_withheld", response_status=response.status, response_sha256=None)
             ids = [[name, value] for name, value in response_headers
-                   if name in REQUEST_ID_HEADERS
+                   if not privacy_read and name in REQUEST_ID_HEADERS
                    and not echoes(secret, value.encode("utf-8", errors="surrogatepass"))]
             _record_standing_generation(receipt,ids)
             return _refusal(502, "vault_response_withheld", self._signed(receipt), ids)
+        if privacy_read:
+            # The vault signs the verdict it delivers. Neither stored content nor
+            # arbitrary headers leave the attested boundary on this GET.
+            try:
+                payload = json.loads(response.body)
+            except (ValueError, RecursionError):
+                payload = None
+            generation_id = standing["original_receipt"]["document"]["generation_id"]
+            verdict = privacy.content_verdict(response.status, payload, generation_id=generation_id)
+            response = UpstreamResponse(response.status, [], canonical({"content_verdict": verdict}))
+            response_headers = [["content-type", "application/json"]]
         _record_standing_generation(receipt,response_headers,response.body)
         receipt.update(outcome="response", response_status=response.status,
                        response_sha256=hashlib.sha256(response.body).hexdigest())
@@ -748,6 +765,24 @@ class Vault:
                               "openrouter_management_key").get("data")
         if not isinstance(managed, Mapping) or managed.get("hash") != runtime_hash or managed.get("disabled") is True:
             raise _Invalid("openrouter_management_key_invalid")
+        # A workspace that stores or forwards prompts may not fund work.
+        try:
+            workspace = privacy.workspace_id(current)
+            if managed.get("workspace_id") != workspace:
+                raise privacy.Unreadable("workspace_id")
+            reason = privacy.refusal(
+                workspace,
+                self._probe(openrouter, privacy.WORKSPACE_URL.format(workspace_id=workspace), management,
+                            "openrouter_management_key"),
+                self._probe(openrouter, privacy.DESTINATIONS_URL.format(workspace_id=workspace), management,
+                            "openrouter_management_key"),
+            )
+        except (privacy.Unreadable, _Invalid):
+            # The key's ownership was verified above. Privacy read errors
+            # leave the workspace unverified.
+            raise VaultError("check_unavailable", 503) from None
+        if reason:
+            raise _Invalid(reason)
 
         return current
 
@@ -827,6 +862,8 @@ def _parse_call(request: Mapping, *, standing=False):
             or parts.netloc.lower() not in (parts.hostname, parts.hostname + ":443")):
         raise VaultError("host_not_allowed")
     provider = HOSTS[parts.hostname]
+    if provider == "openrouter" and parts.path == privacy.CONTENT_PATH and not standing:
+        raise VaultError("path_not_allowed")
     exact_lookup = (standing and provider == "deepline" and method == "GET"
                     and parts.path == "/api/v2/billing/usage" and re.fullmatch(r"request_id=[A-Za-z0-9._~%:-]{1,600}", parts.query))
     research_model = standing and provider == "openrouter" and method == "POST" and parts.path == "/api/v1/responses" and not parts.query

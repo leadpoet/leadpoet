@@ -125,6 +125,7 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
     or_mgmt = "sk-or-v1-" + "b" * 64
     dl_key = "dl_live_" + "c" * 40
     runtime_sha = hashlib.sha256(or_runtime.encode()).hexdigest()
+    workspace = "11111111-2222-4333-8444-555555555555"
 
     def upstream(method, host, target, headers, body, timeout, max_bytes):
         if host == "openrouter.ai" and target == "/api/v1/key":
@@ -138,6 +139,7 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
                             "is_management_key": False,
                             "limit_remaining": 250.0,
                             "usage": 10.0,
+                            "workspace_id": workspace,
                         }
                     }
                 ).encode(),
@@ -146,8 +148,15 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
             return UpstreamResponse(
                 200,
                 [("Content-Type", "application/json")],
-                json.dumps({"data": {"hash": runtime_sha, "disabled": False}}).encode(),
+                json.dumps({"data": {"hash": runtime_sha, "disabled": False, "workspace_id": workspace}}).encode(),
             )
+        if host == "openrouter.ai" and target == f"/api/v1/workspaces/{workspace}":
+            kept = {"id": workspace, "is_observability_io_logging_enabled": False,
+                    "is_data_discount_logging_enabled": False}
+            return UpstreamResponse(200, [("Content-Type", "application/json")], json.dumps({"data": kept}).encode())
+        if host == "openrouter.ai" and target == f"/api/v1/observability/destinations?workspace_id={workspace}":
+            return UpstreamResponse(
+                200, [("Content-Type", "application/json")], json.dumps({"data": [], "total_count": 0}).encode())
         if host == "code.deepline.com" and target == "/api/v2/billing/balance":
             return UpstreamResponse(
                 200,
@@ -226,6 +235,8 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
                 }
             if name == "collection_reward_statement_v1":
                 return []
+            if name == "collection_logging_barred_v1":
+                return False
             if name == "collection_credential_v1":
                 return stored_keys.get(params["p_provider"])
             if name == "collection_claim_v1":

@@ -408,6 +408,7 @@ ARENA_DENIAL_CODES = frozenset(
         "agent_submissions_replaced_by_key_enrollment",
         "champion_rounds_replaced_by_collection",
         "collection_inactive",
+        "collection_scope_unavailable",
         "collection_ineligible_hotkey",
         "collection_offer_unknown",
         "collection_request_invalid",

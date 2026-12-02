@@ -19,6 +19,7 @@ from lab_arena.collection_pool import (
     LIVE_RESEARCH_GRANT_HASHES,
     LIVE_RESEARCH_POOL_SCOPE,
     LIVE_RESEARCH_POOL_TERMS_BY_RATE,
+    LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH,
     LIVE_RESEARCH_POOL_TERMS_HASH,
     POOL_GRANT_HASHES,
     POOL_PAYMENT_RULE,
@@ -142,6 +143,8 @@ SHA = re.compile(r"sha256:[0-9a-f]{64}")
 MAX_MICROUSD = 10_000_000_000
 RECEIPT_PAGE_SIZE = 200
 _SIGNATURES = {
+    "research_credit_due": (),
+    "research_credit_observed": (("key", "uuid"), ("checked", "timestamptz"), ("proof", "jsonb")),
     "register": (
         ("id", "uuid"),
         ("hotkey", "text"),
@@ -270,7 +273,9 @@ def logging_policy_notice():
     }
 
 
-def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None):
+def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None, funded_provider=None):
+    if funded_provider is not None and (mode != "live" or task_scope != LIVE_RESEARCH_POOL_SCOPE or funded_provider not in RESEARCH_PROVIDERS):
+        raise IntakeError("collection_scope_unavailable", 422)
     if mode == "live" and task_scope in STANDING_POOL_SCOPES:
         default_rate = 12500 if task_scope == POOL_SCOPE else 15000
         rate = default_rate if reward_rate_bps is None else reward_rate_bps
@@ -293,6 +298,9 @@ def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None):
         }
         if task_scope == LIVE_RESEARCH_POOL_SCOPE:
             doc["providers"] = list(RESEARCH_PROVIDERS)
+            if funded_provider is not None:
+                doc.update(funded_provider=funded_provider, providers=[funded_provider], terms=LIVE_RESEARCH_PROVIDER_TERMS,
+                           terms_sha256=LIVE_RESEARCH_PROVIDER_TERMS_HASH)
         return doc
     if task_scope not in (TASK_SCOPE, CORRECTION_SCOPE) or mode not in ("pilot", "live"):
         raise IntakeError("collection_scope_unavailable", 422)
@@ -412,7 +420,13 @@ def standing_limit(body):
         if body.get("task_scope") == LIVE_RESEARCH_POOL_SCOPE
         else POOL_GRANT_HASHES
     )
-    if (set(body) - {"replaces_registration_id"} != {"credentials_sha256", "terms_sha256", "task_scope", "spend_limit_microusd", "priority"}
+    optional = {"replaces_registration_id"}
+    if "funded_provider" in body:
+        if body.get("task_scope") != LIVE_RESEARCH_POOL_SCOPE or body["funded_provider"] not in RESEARCH_PROVIDERS:
+            raise IntakeError("collection_consent_invalid")
+        optional.add("funded_provider")
+        allowed_hashes = {LIVE_RESEARCH_PROVIDER_TERMS_HASH}
+    if (set(body) - optional != {"credentials_sha256", "terms_sha256", "task_scope", "spend_limit_microusd", "priority"}
             or body["task_scope"] not in STANDING_POOL_SCOPES or not isinstance(body["terms_sha256"], str)
             or body["terms_sha256"] not in allowed_hashes
             or type(body["priority"]) is not int or body["priority"] not in (0, 1)):
@@ -504,7 +518,7 @@ class CollectionIntake:
             if body["task_scope"] == POOL_SCOPE:
                 published = terms(self.mode, POOL_SCOPE, reward_rate_bps=active_pool_reward_rate(self.transport))
             elif body["task_scope"] == LIVE_RESEARCH_POOL_SCOPE:
-                published = terms(self.mode, LIVE_RESEARCH_POOL_SCOPE, reward_rate_bps=15000)
+                published = terms(self.mode, LIVE_RESEARCH_POOL_SCOPE, reward_rate_bps=15000, funded_provider=body.get("funded_provider"))
             else:
                 published = terms(self.mode, body["task_scope"])
             if self.mode == "live" and body["task_scope"] == TASK_SCOPE and "offer_id" in body:
@@ -518,14 +532,21 @@ class CollectionIntake:
             and body["terms_sha256"] != published["terms_sha256"]
         )
         research = task_scope == LIVE_RESEARCH_POOL_SCOPE
+        funded = body.get("funded_provider") if research else None
+        if funded:
+            if (published.get("terms_sha256") != LIVE_RESEARCH_PROVIDER_TERMS_HASH
+                    or published.get("funded_provider") != funded or published.get("providers") != [funded]):
+                raise IntakeError("collection_consent_invalid")
         sealed_fields = {"provider", "envelope", "management_envelope"}
-        if research:
+        if research and not funded:
             sealed_fields.add("deepline_envelope")
+        elif funded == "deepline":
+            sealed_fields.remove("management_envelope")
         sealed = (
             task_scope in STANDING_POOL_SCOPES
             and isinstance(credentials, dict)
             and set(credentials) == sealed_fields
-            and credentials.get("provider") == "openrouter"
+            and credentials.get("provider") == ("deepline" if funded == "deepline" else "openrouter")
         )
         if research and not sealed:
             raise IntakeError("collection_attested_research_credentials_required", 422)
@@ -549,7 +570,8 @@ class CollectionIntake:
             elif "fixed_quotes" in published and not published["fixed_quotes"]:
                 raise IntakeError("collection_comparison_prices_unavailable", 503)
         if research:
-            for provider, field in (("openrouter", "envelope"), ("deepline", "deepline_envelope")):
+            required = ((funded, "envelope"),) if funded else (("openrouter", "envelope"), ("deepline", "deepline_envelope"))
+            for provider, field in required:
                 self._verify_research_envelope(provider, credentials[field], signed)
         registration = str(uuid.UUID(hex=signed["request_id"]))
         prefix = "collection:" + registration
@@ -598,12 +620,21 @@ class CollectionIntake:
                     credentials, submission_id=prefix, miner_hotkey=hk
                 )
                 fingerprint = contracts.hash_bytes(credentials["openrouter_api_key"].encode())
+            verified_provider = funded or "openrouter"
             key = {
-                "key_id": str(uuid.uuid5(uuid.UUID(registration), "openrouter")),
+                "key_id": str(uuid.uuid5(uuid.UUID(registration), verified_provider)),
                 "fingerprint": fingerprint,
                 "ciphertext_b64": encrypted,
             }
-            if body["task_scope"] in STANDING_POOL_SCOPES:
+            if funded and check.get("provider_credit") is None:
+                raise IntakeError("collection_vault_key_unverified", 422)
+            if funded == "deepline":
+                key["provider_credit"] = check["provider_credit"]
+                deepline, key = key, None
+            elif funded == "openrouter":
+                key["management_envelope"] = credentials["management_envelope"]
+                key["provider_credit"] = check["provider_credit"]
+            elif body["task_scope"] in STANDING_POOL_SCOPES:
                 proof = (
                     check.get("provider_credit")
                     if sealed

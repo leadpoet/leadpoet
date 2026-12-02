@@ -40,9 +40,28 @@ Miners verify the published boot TLS key on their live connection. After a resta
 
 Existing `sales_sandbox` standing enrollments (`POOL_SCOPE = "sales_sandbox"`) remain 100% unchanged. `LIVE_RESEARCH_POOL_SCOPE = "live_gtm_research"` adds a separate standing consent scope authorizing **both** the miner's OpenRouter key and enrolled Deepline key for grounded B2B sales and GTM research (`research-*` scenarios) at `1.50x` verified settled OpenRouter + Deepline spend.
 
+### Independently funded provider calls
+
+For a single-provider grant, read the published terms using
+`leadpoet collection-terms --mode live --task-scope live_gtm_research --fund-provider deepline`.
+Pass the same scope and provider, the returned `--accept-terms` hash, and the lifetime
+`--spend-limit-usd` to `collection-register`. The OpenRouter variant needs its runtime
+and read-only management keys. The Deepline variant needs only its own runtime key.
+Both require the verified Phala deployment. Existing two-key and sandbox enrollments
+keep their original scope and terms.
+
+For new cases, the manifest compiler accepts `--independent-payers` in place of named
+registration/hotkey/coldkey arguments. It still needs the licensed training index, the
+original ICP and operator approvals, permitted operations and hosts. The governor picks
+normal before reserve for **each provider**, using verified available wallet funds and
+remaining signed room. Private balance checks can restore an idle or replenished grant
+before a new paid claim. An unreadable or stale balance cannot win a new assignment.
+Each request, delayed receipt, private statement and reward share remains attributable
+to the key that paid. The sum of reward shares equals the normal verified job target.
+
 ### Database Cutover
 
-Apply migration `scripts/798-standing-live-gtm-research-pool.sql` (idempotent; preserves all existing `sales_sandbox` grants, leases, and function authorities).
+Apply migration `scripts/798-standing-live-gtm-research-pool.sql` and, for separate providers, `scripts/822-provider-scoped-research-funding.sql` (idempotent; preserves all existing `sales_sandbox` grants, leases, and function authorities).
 
 ### Miner CLI Commands
 

@@ -334,7 +334,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
     with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=EXPORT_READERS) as reads:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        objects = ExportReads(objects, reads, EXPORT_READERS)
+        objects = ExportReads(objects, reads, EXPORT_READERS, overlap_receipts=True)
         current = directory / "current.json"
         old_digest = None
         old = {}

@@ -1,6 +1,7 @@
 """Immutable per-turn records shared by synthetic collection runners."""
 
 from collections import deque
+from contextlib import contextmanager
 from itertools import islice
 from threading import local
 import hashlib
@@ -17,8 +18,9 @@ PREFETCH_BYTES = 2 * 1024 * 1024
 class ExportReads:
     """Read bounded private source objects concurrently. Keep validation in input order."""
 
-    def __init__(self, objects, executor, width):
+    def __init__(self, objects, executor, width, *, overlap_receipts=False):
         self.objects, self.executor, self.width = objects, executor, width
+        self.overlap_receipts = overlap_receipts
         self._reader = local()
         self._documents = {}
 
@@ -90,9 +92,11 @@ class _RepeatSerial(Exception):
     pass
 
 
-def ordered_reads(objects, read, items):
+@contextmanager
+def prepared_reads(objects, read, items):
+    """Start bounded original-data reads and expose their results in input order."""
     if not isinstance(objects, ExportReads):
-        yield from map(read, items)
+        yield map(read, items)
         return
     items = iter(items)
 
@@ -100,7 +104,8 @@ def ordered_reads(objects, read, items):
         return item, objects.executor.submit(objects.read_small, read, item)
 
     pending = deque(submit(item) for item in islice(items, objects.width))
-    try:
+
+    def results():
         while pending:
             item, future = pending.popleft()
             try:
@@ -110,9 +115,17 @@ def ordered_reads(objects, read, items):
             yield item_result
             for following in islice(items, 1):
                 pending.append(submit(following))
+
+    try:
+        yield results()
     finally:
         for _, future in pending:
             future.cancel()
+
+
+def ordered_reads(objects, read, items):
+    with prepared_reads(objects, read, items) as results:
+        yield from results
 
 
 class WorkflowJournal:

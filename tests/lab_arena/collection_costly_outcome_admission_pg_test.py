@@ -92,6 +92,7 @@ def test_concurrent_claims_after_repeated_settled_losses_leave_one_probe(current
         finish(p, "loss-" + str(i), 20)
     install(p, 834)
     install(p, 834)
+    install(p, 835)
     assert draw(p, "cooling")[0] is None
     age_losses(p, 6)
     with ThreadPoolExecutor(6) as workers:

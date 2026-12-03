@@ -55,7 +55,9 @@ def test_wait_for_the_successor_and_retry_failed_reads_without_moving_the_cursor
         done["through"] == 11
         and json.loads((tmp_path / "settlements/11.json").read_text()) == receipt
     )
-    done = settlement.observe({}, None, tmp_path, done, 13, 11, {"primary": "a"})
+    monkeypatch.setattr(settlement.signing, "KmsSigner", lambda *a, **kw: object())
+    monkeypatch.setattr(settlement, "_verify_empty_quote", lambda *args: True)
+    done = settlement.observe({"LAB_ARENA_SIGNING_KEY_ID":"fixture"}, None, tmp_path, done, 13, 11, {"primary": "a"})
     assert done["through"] == 12 and done["last_paid"]["quote_epoch"] == 11
 
 
@@ -307,3 +309,125 @@ def test_optional_archive_failure_keeps_existing_billing_post_step_enabled(
     del responses["collection_logging_enforcement_status_v1"]
     assert not watch.main()
     assert "logging_enforcement" in observed["read_errors"]
+
+
+def test_preupgrade_inspection_receipts_remain_visible_after_later_success_without_rewriting(tmp_path):
+    import json
+    from scripts.collection_participation_watch import notices
+    directory=tmp_path/"settlements"
+    directory.mkdir()
+    for epoch,result in ((63,"inspect"),(64,"inspect"),(65,"collection_recipients_observed")):
+        path=directory/f"{epoch}.json"
+        path.write_text(json.dumps({"schema":"leadpoet.collection.revealed_payment.v1","quote_epoch":epoch,
+                                   "distribution_epoch":epoch+1,"result":result}))
+        path.chmod(0o600)
+    original={p.name:p.read_bytes() for p in directory.iterdir()}
+    prior={"through":65,"last_paid":{"quote_epoch":65,"distribution_epoch":66,"result":"collection_recipients_observed"}}
+    state=settlement.observe({},None,tmp_path,prior,66,63,{})
+    assert state["through"]==65 and state["last_paid"]==prior["last_paid"]
+    assert state["inspection_epochs"]==[63,64]
+    assert notices({"settlement":state})["unreconciled paid collection distribution"]
+    assert settlement.observe({},None,tmp_path,state,66,63,{})==state
+    assert {p.name:p.read_bytes() for p in directory.iterdir()}==original
+
+
+def test_cached_zero_needs_signed_originals_and_funded_cases_use_normal_full_proof(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import json
+    from lab_arena import signing, weight_state
+    from scripts.collection_participation_watch import VALIDATORS
+    from leadpoet_canonical.arena_weights import COLLECTION_BASIS_SCHEMA
+
+    signer = signing.LocalSigner.generate()
+    env = {"LAB_ARENA_SIGNING_KEY_ID":"fixture"}
+    genesis = settlement.chain.load_arena_cutover(env).network_genesis_hash.removeprefix("0x")
+    epoch = 26763
+    burn, miner, _ = VALIDATORS.values()
+    empty = {"schema_version":COLLECTION_BASIS_SCHEMA,"source_epoch":epoch-1,"job_count":0,
+             "job_set_sha256":sha256(b"").hexdigest(),"quotes_microusd":{}}
+    quote = dict(empty, job_count=1690,job_set_sha256="2"*64, quotes_microusd={miner:123})
+    valuation = {"block":1000, "block_hash":"0x"+"a"*64,"miner_alpha_rao":10**9,"tao_rao_per_alpha":10**9,
+                 "tao_price_microusd":100,"price_updated_at":1,"observed_at":1,"emission_microusd":100}
+    def signed(basis, *, other_epoch=epoch):
+        state = weight_state.build_accepted_weight_state(
+            signer, network="finney", netuid=71, genesis_hash=genesis, epoch=other_epoch, valid_from_block=1000,
+            valid_until_block=1359, reward_basis={**basis,"valuation":valuation if basis["job_count"] else None},
+            burn_hotkey=burn, issued_at="2026-11-25T00:00:00Z", slot_eligibility=None)
+        return {"state_hash":state["state_hash"],"state_doc":state}
+    current = {"state":signed(quote), "ledger":quote}
+    monkeypatch.setattr(settlement, "ArenaStore", lambda db: SimpleNamespace(get_weight_state=lambda *a:current["state"]))
+    monkeypatch.setattr(settlement.signing,"KmsSigner",lambda *a,**kw:signer)
+    db=SimpleNamespace(rpc=lambda name,args:current["ledger"])
+    directory=tmp_path/"distributions"
+    directory.mkdir()
+    cached={"state_hash":current["state"]["state_hash"],"boundary":9639396,"epoch":epoch,"job_count":0}
+    def write_cached(): (directory/f"{epoch}.json").write_text(json.dumps(cached))
+    write_cached()
+    (directory/f"{epoch+1}.json").write_text(json.dumps({"epoch":epoch+1,"boundary":9639756}))
+    calls=[]
+    def verify(*args):
+        calls.append(args[2]["epoch"])
+        return {"schema":"leadpoet.collection.revealed_payment.v1", "result":"inspect", "quote_epoch":epoch, "distribution_epoch":epoch+1,
+                "quotes_microusd":{miner:123},"amounts":{miner:{"actual_rao":1,"reference_target_rao":2}}}
+    monkeypatch.setattr(settlement,"verify_closed_payment",verify)
+    prior={"through":epoch-1,"inspection_epochs":[]}
+    def observe(): return settlement.observe(env,db,tmp_path,prior,epoch+1,epoch,VALIDATORS)
+    current["ledger"]=empty
+    with pytest.raises(ValueError,match="original jobs"):observe()
+    assert prior=={"through":epoch-1,"inspection_epochs":[]} and calls==[]
+    current["state"]=signed(empty)
+    cached["state_hash"]=current["state"]["state_hash"];write_cached()
+    assert observe()["through"]==epoch and calls==[] and not (tmp_path/"settlements").exists()
+    current["state"]=signed(quote); current["ledger"]=quote
+    cached["state_hash"]=current["state"]["state_hash"];write_cached()
+    current["state"]["state_doc"]["reward_basis"]["job_count"]=0
+    with pytest.raises(ValueError):observe()
+    current["state"]=signed(quote)
+    observed=observe()
+    assert calls==[epoch] and observed["inspection_epochs"]==[epoch] and observed["last_paid"]["actual_rao"] is None
+
+
+def test_old_gaps_rotate_behind_forward_work_and_only_one_paid_proof_runs_per_tick(tmp_path, monkeypatch):
+    import json
+    receipts = tmp_path / "settlements"
+    receipts.mkdir()
+    corrupt = receipts / "99.json"
+    corrupt.write_text("unreadable")
+    corrupt.chmod(0o600)
+    distribution = tmp_path / "distributions"
+    distribution.mkdir()
+    # The source for 100 arrives late. 98 and 101 have genuine paid work.
+    def source(epoch):
+        (distribution/f"{epoch}.json").write_text(json.dumps({"epoch":epoch, "job_count":1, "boundary":epoch*360}))
+    for epoch in (98,99,101,102): source(epoch)
+    proofs = []
+    def verify(env, db, quote, paid, validators):
+        epoch = quote["epoch"]
+        proofs.append(epoch)
+        return {"schema":"leadpoet.collection.revealed_payment.v1", "result":"inspect" if epoch==98 else "collection_recipients_observed",
+                "quote_epoch":epoch,"distribution_epoch":epoch+1, "quotes_microusd":{"miner":50},
+                "amounts":{"miner":{"actual_rao":4,"reference_target_rao":5}}}
+    monkeypatch.setattr(settlement, "verify_closed_payment", verify)
+    def tick(previous): return settlement.observe({},None,tmp_path,previous,102,98,{})
+    state=tick({"through":100})
+    assert state["through"]==101 and state["last_paid"]["quote_epoch"]==101
+    assert proofs==[101] and state["repair_epochs"]==[100,99,98]
+    state=tick(state)
+    assert state["repair_error"]=={"epoch":100,"error":"FileNotFoundError"} and state["repair_epochs"]==[99,98,100]
+    state=tick(state)
+    assert state["repair_error"]["epoch"]==99 and corrupt.read_text()=="unreadable"
+    state=tick(state)
+    assert proofs==[101,98] and state["repair_epochs"]==[100,99] and state["inspection_epochs"]==[98]
+    assert state["last_paid"]["quote_epoch"]==101 and state["through"]==101
+    source(100)
+    state=tick(state)
+    assert proofs==[101,98,100] and state["repair_epochs"]==[99]
+    assert state["last_paid"]["quote_epoch"]==101 and state["through"]==101
+
+
+def test_upgrade_scans_existing_history_in_bounded_batches(tmp_path):
+    progress = {"through":100}
+    settlement._audit_history(tmp_path, progress, 1, 100)
+    assert progress["repair_epochs"]==list(range(100,84,-1)) and progress["inspection_backfill_next"]==84
+    settlement._audit_history(tmp_path, progress, 1, 100)
+    assert progress["repair_epochs"]==list(range(100,68,-1)) and progress["inspection_backfill_next"]==68

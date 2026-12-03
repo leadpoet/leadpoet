@@ -26,17 +26,23 @@ class _Payment:
     block_hash: str | None
     event_index: int | None
     marked_microusd: dict
+    under_review: bool
+    quotes: dict
+    attributable_gross: dict
 
 
 @lru_cache(maxsize=128)
-def _confirmed_payment(path: Path, epoch: int) -> _Payment:
+def _payment_receipt(path: Path, epoch: int) -> _Payment:
     # The settlement watcher publishes each epoch file exactly once by atomic link.
     data = read_file(path, maximum=4 << 20)
     receipt = json.loads(data)
     if (receipt["schema"] != "leadpoet.collection.revealed_payment.v1"
-            or receipt["result"] != "collection_recipients_observed"
+            or receipt["result"] not in ("collection_recipients_observed", "inspect")
             or receipt["quote_epoch"] != epoch or receipt["distribution_epoch"] != epoch + 1):
         raise ValueError("unconfirmed collection settlement")
+    under_review = receipt["result"] == "inspect"
+    if under_review and not isinstance(receipt.get("ambiguous_recipient_uids"), list):
+        raise ValueError("missing native recipient evidence")
     result = {}
     marks = {}
     for hotkey, quote in receipt["quotes_microusd"].items():
@@ -46,8 +52,8 @@ def _confirmed_payment(path: Path, epoch: int) -> _Payment:
             if paid is not None:
                 raise ValueError("unseparated collection and marketplace earnings")
             continue  # Combined UID earnings cannot be reported as lab income.
-        if (hotkey == receipt["burn_hotkey"] or amount["quoted_microusd"] != quote
-                or type(paid) is not int or paid < 0
+        if (hotkey == receipt["burn_hotkey"] or type(quote) is not int or quote <= 0
+                or amount["quoted_microusd"] != quote or type(paid) is not int or paid < 0
                 or receipt["miner_emissions_rao"].get(hotkey, 0) != paid):
             raise ValueError("settlement amount mismatch")
         result[hotkey] = (quote, paid)
@@ -60,9 +66,16 @@ def _confirmed_payment(path: Path, epoch: int) -> _Payment:
             or any(type(value) is not int or value < 0 for value in emissions.values())
             or sum(emissions.values()) != pool):
         pool = None
+    if under_review and pool is None and not receipt["ambiguous_recipient_uids"]:
+        raise ValueError("invalid native emission total")
+    gross = {}
+    if (under_review and pool is not None and not receipt["ambiguous_recipient_uids"]
+            and isinstance(receipt.get("other_mechanism_miner_rao"), dict)
+            and all(type(v) is int and v == 0 for v in receipt["other_mechanism_miner_rao"].values())):
+        gross = {hotkey: paid for hotkey, (_, paid) in result.items()}
     return _Payment(result, pool, receipt.get("closed_at"), sha256(data).hexdigest(),
                     receipt.get("state_hash"), receipt.get("boundary"), receipt.get("block_hash"),
-                    receipt.get("event_index"), marks)
+                    receipt.get("event_index"), marks, under_review, receipt["quotes_microusd"], gross)
 
 
 def _settlement_progress(directory):
@@ -87,20 +100,24 @@ def statement_payments(targets, hotkey, directory):
             return {"status": "awaiting_signature"}
         # The watcher links an immutable receipt before it advances status.json.
         try:
-            receipt = _confirmed_payment(directory / "settlements" / f"{epoch}.json", epoch)
-            quote, paid = receipt.amounts[hotkey]
-            if (receipt.pool_rao is None or receipt.quote_state != target["state_hash"] or quote != target["quote_microusd"]
+            receipt = _payment_receipt(directory / "settlements" / f"{epoch}.json", epoch)
+            if (receipt.quote_state != target["state_hash"] or receipt.quotes[hotkey] != target["quote_microusd"]
                     or not isinstance(receipt.block_hash, str) or not re.fullmatch(r"0x[0-9a-f]{64}", receipt.block_hash)
                     or type(receipt.block) is not int or receipt.block < 1
                     or type(receipt.event_index) is not int or receipt.event_index < 0
                     or datetime.fromisoformat(receipt.closed_at).utcoffset() is None):
                 raise ValueError("receipt differs from the signed target or finalized block")
-            return {
-                "status": "confirmed", "distribution_epoch": epoch + 1, "paid_alpha_rao": str(paid),
-                "marked_microusd_at_signed_price": receipt.marked_microusd.get(hotkey),
-                "block": receipt.block, "block_hash": receipt.block_hash, "event_index": receipt.event_index,
-                "closed_at": receipt.closed_at,
-            }
+            event = {"distribution_epoch": epoch + 1, "block": receipt.block, "block_hash": receipt.block_hash,
+                     "event_index": receipt.event_index, "closed_at": receipt.closed_at}
+            if receipt.under_review:
+                if hotkey in receipt.attributable_gross:
+                    event["observed_gross_alpha_rao"] = str(receipt.attributable_gross[hotkey])
+                return {"status": "under_review", **event}
+            if receipt.pool_rao is None:
+                raise ValueError("invalid finalized distribution total")
+            _, paid = receipt.amounts[hotkey]
+            return {"status": "confirmed", "paid_alpha_rao": str(paid),
+                    "marked_microusd_at_signed_price": receipt.marked_microusd.get(hotkey), **event}
         except FileNotFoundError:
             return {"status": "pending_receipt" if type(through) is int and epoch > through else "unavailable"}
         except READ_ERRORS:
@@ -123,8 +140,8 @@ def _latest_payout(progress, directory):
                 or last["distribution_epoch"] != epoch + 1
                 or last["result"] != "collection_recipients_observed"):
             raise ValueError("unconfirmed payout")
-        payment = _confirmed_payment(directory / "settlements" / f"{epoch}.json", epoch)
-        if (payment.digest != last["receipt_sha256"] or payment.pool_rao is None
+        payment = _payment_receipt(directory / "settlements" / f"{epoch}.json", epoch)
+        if (payment.under_review or payment.digest != last["receipt_sha256"] or payment.pool_rao is None
                 or datetime.fromisoformat(payment.closed_at).utcoffset() is None):
             raise ValueError("invalid payout receipt")
         return {
@@ -147,6 +164,7 @@ def public_page(rows, directory: Path):
         hotkey = row["hotkey"]
         paid = 0
         status = "confirmed"
+        reason = {}
         for key, quote in row["epochs"].items():
             epoch = int(key)
             if type(through) is not int:
@@ -156,7 +174,14 @@ def public_page(rows, directory: Path):
                 status = "pending"
                 continue
             try:
-                observed, amount = _confirmed_payment(directory / "settlements" / f"{epoch}.json", epoch).amounts[hotkey]
+                receipt = _payment_receipt(directory / "settlements" / f"{epoch}.json", epoch)
+                if receipt.under_review and receipt.quotes.get(hotkey) == quote:
+                    reason = {"payout_reason": "settlement_under_review"}
+                    status = "unavailable"
+                    break
+                if receipt.under_review:
+                    raise ValueError("inspection quote mismatch")
+                observed, amount = receipt.amounts[hotkey]
                 if observed != quote:
                     raise ValueError("settled quote mismatch")
                 paid += amount
@@ -167,7 +192,7 @@ def public_page(rows, directory: Path):
             "hotkey": hotkey, "joined_at": row["joined_at"], "last_funded_at": row["last_funded_at"],
             "funded_runs": row["funded_runs"],
             "earned_quote_microusd": str(sum(row["epochs"].values())),
-            "paid_alpha_rao": None if status == "unavailable" else str(paid), "payout_status": status,
+            "paid_alpha_rao": None if status == "unavailable" else str(paid), "payout_status": status, **reason,
         })
     return {
         "miners": miners,

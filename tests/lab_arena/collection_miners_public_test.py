@@ -150,3 +150,40 @@ def test_private_statement_binds_actual_payment_to_signed_quote(tmp_path, monkey
     ]
     assert all("paid_alpha_rao" not in v["payment"] for v in values[2:-1])
     assert "payment" not in rows[0]  # Do not alter the original signed-state projection.
+
+
+def test_real_inspection_remains_distinct_from_absent_proof_and_never_counts_as_a_lab_payment(tmp_path):
+    from lab_arena.collection_contributors import public_page, statement_payments
+
+    other = "5" + "B"*47
+    state = "sha256:"+"3"*64
+    target = {"epoch":63,"state_hash":state,"quote_microusd":50}
+    (tmp_path/"settlements").mkdir()
+    def write(path, value):
+        path.write_text(json.dumps(value)); path.chmod(0o600)
+    write(tmp_path/"status.json", {"settlement":{"through":65}})
+    def read(epoch, **extra):
+        native = {"schema":"leadpoet.collection.revealed_payment.v1", "result":"inspect", "quote_epoch":epoch,
+                  "distribution_epoch":epoch+1, "quotes_microusd":{HOTKEY:50,other:2}, "state_hash":state,
+                  "ambiguous_recipient_uids":[],"other_mechanism_miner_rao":{},"burn_hotkey":"burn",
+                  "amounts":{HOTKEY:{"quoted_microusd":50,"actual_rao":10},other:{"quoted_microusd":2,"actual_rao":0}},
+                  "miner_emissions_rao":{"burn":70,HOTKEY:10},"total_miner_rao":80,"closed_at":"2026-12-03T06:59:12Z",
+                  "block_hash":"0x"+"4"*64,"boundary":9639756,"event_index":157}
+        write(tmp_path/"settlements"/f"{epoch}.json",{**native,**extra})
+    read(63)
+    def private(epoch, hotkey=HOTKEY, price=50):
+        return statement_payments([{**target,"epoch":epoch,"quote_microusd":price}],hotkey,tmp_path)[0]["payment"]
+    result = private(63)
+    assert result["status"] == "under_review" and result["observed_gross_alpha_rao"] == "10"
+    assert result["distribution_epoch"] == 64 and result["event_index"] == 157 and "paid_alpha_rao" not in result
+    assert private(63, other, 2)["observed_gross_alpha_rao"] == "0"
+    assert private(63, price=49) == {"status":"unavailable"}
+    assert private(64) == {"status":"unavailable"} and private(66) == {"status":"pending_receipt"}
+    pub=public_page([dict(hotkey=HOTKEY,joined_at=None,last_funded_at=None,funded_runs=2,epochs={"63":50})],tmp_path)["miners"][0]
+    assert (pub["payout_status"],pub["paid_alpha_rao"],pub["payout_reason"]) == ("unavailable",None,"settlement_under_review")
+    read(64, ambiguous_recipient_uids=[{"uid":1}], miner_emissions_rao={"burn":70}, total_miner_rao=80,
+         amounts={HOTKEY:{"quoted_microusd":50,"actual_rao":0},other:{"quoted_microusd":2,"actual_rao":0}})
+    assert private(64)["status"] == "under_review" and "observed_gross_alpha_rao" not in private(64)
+    read(65, supplier_targets_microusd={HOTKEY:5},amounts={HOTKEY:{"quoted_microusd":50,"actual_rao":None},
+        other:{"quoted_microusd":2,"actual_rao":0}})
+    assert private(65)["status"] == "under_review" and "observed_gross_alpha_rao" not in private(65)

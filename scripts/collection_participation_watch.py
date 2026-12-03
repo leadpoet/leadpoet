@@ -321,7 +321,10 @@ def notices(data):
     settled_here = (settlement.get("result") == "collection_recipients_observed"
                     and settlement.get("distribution_epoch") == closed.get("epoch"))
     signals["closed miner distribution requires inspection"] = closed.get("result") == "inspect" and not settled_here
-    signals["unreconciled paid collection distribution"] = settlement.get("result") == "inspect"
+    inspections = (data.get("settlement") or {}).get("inspection_epochs") or []
+    signals["historical collection settlement proof pending"] = bool((data.get("settlement") or {}).get("repair_epochs"))
+    signals["unreconciled paid collection distribution"] = bool(inspections) or settlement.get("result") == "inspect"
+    signals["collection quote epochs under review"] = len(inspections)
     signals["finalized miner distribution paid only the designated burn hotkey"] = closed.get("result") == "burn_only"
     signals["finalized collection recipients received miner emissions"] = settled_here or closed.get("result") == "collection_recipients_observed"
     signals["catching up on unobserved closed distributions"] = bool(closed.get("epochs_to_catch_up"))

@@ -510,17 +510,20 @@ def test_hard_stop_retains_an_unsealed_private_prefix_without_a_payable_manifest
 
 
 @pytest.mark.parametrize(
-    ("mode", "batch", "timeout"),
-    [("live", "pool-" + "a" * 64, 240), ("pilot", "test", 120)],
+    ("mode", "batch", "model", "timeout"),
+    [
+        ("live", "pool-" + "a" * 64, "qwen/qwen3.8-27b", 300),
+        ("live", "pool-" + "a" * 64, "deepseek/deepseek-v4-pro-0813", 240),
+        ("pilot", "test", "qwen/qwen3.8-27b", 120),
+    ],
 )
 @pytest.mark.parametrize("header_id", ["gen-original", None, "test-secret"])
 def test_incomplete_model_response_keeps_only_its_safe_generation_id(
-    mode, batch, timeout, header_id, monkeypatch
+    mode, batch, model, timeout, header_id, monkeypatch
 ):
     from unittest.mock import Mock
 
     key = "test-secret"
-    model = "qwen/qwen3.8-27b"
     transport = Mock()
     transport.send.side_effect = broker.ProviderTransportError(
         "ReadTimeout", openrouter_generation_id=header_id, observed_body=b"partial"
@@ -540,6 +543,35 @@ def test_incomplete_model_response_keeps_only_its_safe_generation_id(
     assert call.kwargs["p_cost"] is None and call.kwargs["p_status"] == 0
     assert call.kwargs["p_hash"] == contracts.hash_bytes(b"partial").removeprefix("sha256:")
     assert call.kwargs["p_provider_id"] == ("gen-original" if header_id == "gen-original" else None)
+
+
+def test_slow_funded_qwen_reply_settles_its_original_request(monkeypatch):
+    from unittest.mock import Mock
+
+    model = "qwen/qwen3.8-27b"
+    provider = StandIn(answer="Respect the opt-out.")
+    def reply(**request):
+        if request["timeout_seconds"] < 260:
+            raise broker.ProviderTransportError("ReadTimeout", openrouter_generation_id="gen-1")
+        response = provider.send(**request)
+        body = json.loads(response.body)
+        body["choices"][0]["message"]["reasoning"] = "The contact has withdrawn consent."
+        return broker.ProviderResponse(200, {}, json.dumps(body).encode())
+
+    http = Mock()
+    http.send.side_effect = reply
+    meter = setup_broker(None, None, {"model": model, "mode": "live", "batch_id": "pool-" + "a" * 64}, http)
+    monkeypatch.setattr(meter, "_credential", lambda _provider: "test-secret")
+    ledger = Mock(side_effect=[{"status": "reserved"}, None])
+    monkeypatch.setattr(meter, "_rpc", ledger)
+    result = meter.model_call("generate-5", {"model": model, "messages": [{"role": "user", "content": "Next step?"}], "max_tokens": 8192})
+    http.send.assert_called_once()
+    assert provider.sends[0]["max_tokens"] == 8192
+    assert result["choices"][0]["message"]["reasoning"] == "The contact has withdrawn consent."
+    reserve, receipt = ledger.call_args_list
+    assert reserve.args == ("collection_reserve_call_v1", "generate-5")
+    assert receipt.args == ("collection_record_call_v1", "generate-5")
+    assert (receipt.kwargs["p_cost"], receipt.kwargs["p_status"], receipt.kwargs["p_provider_id"]) == (10, 200, "gen-1")
 
 
 @pytest.mark.parametrize(("body_ids", "headers", "expected"), [

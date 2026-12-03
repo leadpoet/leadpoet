@@ -821,6 +821,11 @@ class CollectionBroker:
             judge is None and self.job.get("mode") == "live"
             and re.fullmatch(r"pool-[0-9a-f]{64}", str(self.job.get("batch_id")))
         )
+        timeout = 120
+        if standing_generator:
+            # Long Qwen reasoning calls can still be producing billed tokens at 240s.
+            # Give the original request the vault's existing five-minute window.
+            timeout = 300 if (model, route) == ("qwen/qwen3.8-27b", "deepinfra/fp8") else 240
         result = self._call(
             request_id,
             "judge" if judge else "openrouter",
@@ -828,7 +833,7 @@ class CollectionBroker:
             contracts.canonical_json(body).encode(),
             reserve,
             model=model,
-            timeout=240 if standing_generator else 120,
+            timeout=timeout,
         )
 
         if api == "chat" and judge is None:

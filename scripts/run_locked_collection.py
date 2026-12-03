@@ -1427,9 +1427,9 @@ def run_governed_lanes(
     if not lane_ids:
         return 0
     limits = dict.fromkeys(lane_ids, args.max_jobs)
-    if lanes == 128 and refill_poll is not None and args.max_jobs > 1:
+    if lanes in (128, 256) and refill_poll is not None and args.max_jobs > 1:
         # Share one caller's burst budget. The spare can prepare during capture
-        # or admission, but PostgreSQL still allows only 128 funded leases.
+        # or admission. The database still enforces the configured funded tier.
         # Keep its scheduler cursor outside the 512 funded cursor IDs.
         spare_limit = args.max_jobs // 2
         limits[lane_ids[-1]] -= spare_limit

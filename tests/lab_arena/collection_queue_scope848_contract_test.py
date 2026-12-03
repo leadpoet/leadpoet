@@ -13,6 +13,10 @@ def test_registration_is_bounded_to_an_approved_registered_draw_set():
     assert "scope_hash := encode(sha256(convert_to(p_receipt,'UTF8')),'hex')" in SQL
     assert "FROM arena_ops.approved_scopes" in SQL
     assert "arena_ops.classify_registered_draws(receipt_doc)" in SQL
+    assert "jsonb_array_length(receipt_doc->'slots') IS DISTINCT FROM expected_slots" in SQL
+    assert "slot_fields" in SQL
+    assert "malformed_slots" in SQL
+    assert "queue scope receipt contains malformed slot tuple" in SQL
     assert "CREATE TABLE IF NOT EXISTS arena_ops.collection_queue_scope_registry" in SQL
     assert "(scope_sha256,queue_scope_receipt,scope_members)" in SQL
     assert "scope_members jsonb NOT NULL" in SQL

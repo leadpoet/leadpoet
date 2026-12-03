@@ -232,7 +232,9 @@ registers a validated receipt once with
 `arena_ops.register_collection_queue_scope_v1(p_receipt)` through the reviewed
 database-owner path. The raw receipt is stored only in the separate,
 owner-only `arena_ops.collection_queue_scope_registry`; the strict 844
-`approved_scopes` contract is unchanged. After registration,
+`approved_scopes` contract is unchanged. Registration and the raw diagnostic
+reader also require the canonical `slot_fields`, exact slot count, and six
+typed tuple fields before native identity classification. After registration,
 `collection_queue_status_v1()` includes aggregate `campaigns` rows without the
 site receiving the receipt. The site maps the approved `scope_sha256` to a
 reviewed label (for example P7–P10); arbitrary approved purpose text is not

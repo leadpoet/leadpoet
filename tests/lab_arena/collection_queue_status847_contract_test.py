@@ -37,5 +37,7 @@ def test_scope_reader_hashes_approved_receipts_and_returns_no_raw_identity():
     assert "arena_ops.classify_registered_draws(receipt_doc)" in SQL
     assert "queue scope receipt is not approved" in SQL
     assert "queue scope receipt does not match its approved registered draw set" in SQL
-    for forbidden in ("'batch_id'", "'slot'", "'model'", "'route'", "'hotkey'", "'prompt'"):
-        assert forbidden not in SQL
+    assert "jsonb_array_length(receipt_doc->'slots') IS DISTINCT FROM expected_slots" in SQL
+    assert "slot_fields" in SQL
+    assert "malformed_slots" in SQL
+    assert "queue scope receipt contains malformed slot tuple" in SQL

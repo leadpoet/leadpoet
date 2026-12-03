@@ -361,6 +361,7 @@ DECLARE
   rank0_unissued_slots bigint;
   lower_rank_unissued_slots bigint;
   invalid_slots bigint;
+  malformed_slots bigint;
   scope_held_slots bigint;
   workflow_rows jsonb;
   active_route_holds bigint;
@@ -401,9 +402,34 @@ BEGIN
   EXCEPTION WHEN others THEN
     RAISE EXCEPTION 'queue scope receipt is not valid JSON';
   END;
-  IF jsonb_typeof(receipt_doc) IS DISTINCT FROM 'object'
-     OR jsonb_typeof(receipt_doc->'slots') IS DISTINCT FROM 'array' THEN
-    RAISE EXCEPTION 'queue scope receipt has no slots array';
+  IF jsonb_typeof(receipt_doc) IS DISTINCT FROM 'object' THEN
+    RAISE EXCEPTION 'queue scope receipt shape differs';
+  END IF;
+  IF jsonb_typeof(receipt_doc->'slots') IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'queue scope receipt shape differs';
+  END IF;
+  IF jsonb_array_length(receipt_doc->'slots') IS DISTINCT FROM expected_slots
+     OR receipt_doc->>'scope' IS NULL
+     OR receipt_doc->'slot_fields' IS DISTINCT FROM
+        '["batch_id","slot","scenario_id","model","repeat","original_cap_microusd"]'::jsonb THEN
+    RAISE EXCEPTION 'queue scope receipt shape differs';
+  END IF;
+  SELECT count(*)::bigint
+    INTO malformed_slots
+    FROM jsonb_array_elements(receipt_doc->'slots') AS slot_doc(item)
+   WHERE jsonb_typeof(item) IS DISTINCT FROM 'array'
+      OR CASE WHEN jsonb_typeof(item)='array' THEN jsonb_array_length(item) ELSE NULL END IS DISTINCT FROM 6
+      OR NOT COALESCE(jsonb_typeof(item->0)='string' AND length(item->>0)>0,false)
+      OR NOT COALESCE(jsonb_typeof(item->1)='number' AND item->>1 ~ '^[0-9]+$'
+                     AND (item->>1)::numeric BETWEEN 0 AND 4095,false)
+      OR NOT COALESCE(jsonb_typeof(item->2)='string' AND length(item->>2)>0,false)
+      OR NOT COALESCE(jsonb_typeof(item->3)='string' AND length(item->>3)>0,false)
+      OR NOT COALESCE(jsonb_typeof(item->4)='number' AND item->>4 ~ '^[0-9]+$'
+                     AND (item->>4)::numeric >= 0,false)
+      OR NOT COALESCE(jsonb_typeof(item->5)='number' AND item->>5 ~ '^[0-9]+$'
+                     AND (item->>5)::numeric > 0,false);
+  IF malformed_slots<>0 THEN
+    RAISE EXCEPTION 'queue scope receipt contains malformed slot tuple';
   END IF;
 
   -- 848 stores a validated, normalized membership list at enrollment. The

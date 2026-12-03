@@ -3,6 +3,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+import time
+
+import pytest
 
 from psycopg2.extras import Json
 
@@ -93,6 +96,7 @@ def test_concurrent_claims_after_repeated_settled_losses_leave_one_probe(current
     install(p, 834)
     install(p, 834)
     install(p, 835)
+    install(p, 845)
     assert draw(p, "cooling")[0] is None
     age_losses(p, 6)
     with ThreadPoolExecutor(6) as workers:
@@ -144,6 +148,7 @@ def test_unknown_zero_and_expired_costs_do_not_suppress_draws(current):
     finish(p, "still-unpriced", None)
     finish(p, "zero", 0)
     install(p, 834)
+    install(p, 845)
     first, _ = draw(p, "free-a")
     assert first and draw(p, "free-b")[0]
     finish(p, "priced-three", 10)
@@ -159,6 +164,7 @@ def test_renewed_fingerprint_and_licensed_research_use_generator_cost_only(curre
     for i in range(3):
         finish(p, f"initial-loss-{i}", 15)
     install(p, 834)
+    install(p, 845)
     assert p.rpc("revoke", old[0], old[1], "live")["status"] == "revoked"
     grant = list(_research_enrollment(p, 5, 1, 1000000))
     grant[6] = Json(dict(grant[6].adapted, fingerprint=old[6].adapted["fingerprint"]))
@@ -210,3 +216,45 @@ def test_renewed_fingerprint_and_licensed_research_use_generator_cost_only(curre
         )
     assert licensed("probe-b")[0]
     assert licensed("still-limited-after-tool-quote")[0] is None
+
+@pytest.mark.parametrize("bounded", [False, True], ids=["original", "bounded"])
+def test_funded_claim_waiting_on_lock_sees_a_newly_completed_loss(current, bounded):
+    p = current
+    setup_grant(p)
+    install(p, 834)
+    install(p, 835)
+    if bounded:
+        install(p, 836)
+        install(p, 842)
+    install(p, 845)
+    install(p, 845)
+    finish(p, "earlier-loss-a", 20)
+    finish(p, "earlier-loss-b", 20)
+    third, token = draw(p, "third-loss")
+    assert p.reserve(third, token, "generate-1", 90) == "reserved"
+    p.record(third, token, "generate-1", 20, "gen-third-loss")
+
+    with ThreadPoolExecutor(1) as workers, closing(p.driver.connect(**p.dsn)) as blocker, blocker.cursor() as cur:
+        cur.execute("SELECT pg_backend_pid(),pg_advisory_xact_lock(hashtextextended('lab-arena-claim-control',0))")
+        blocker_pid = cur.fetchone()[0]
+        waiting = workers.submit(draw, p, "already-waiting")
+        # Wait for the native claim's actual statement and lock waiter rather than
+        # assuming the worker was scheduled in a particular amount of wall time.
+        with closing(p.driver.connect(**p.dsn)) as observer, observer.cursor() as q:
+            observer.autocommit = True
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                q.execute("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))"
+                          " AND query LIKE '%%collection_governed_claim%%')", (blocker_pid,))
+                if q.fetchone()[0]:
+                    break
+                time.sleep(0.02)
+            else:
+                pytest.fail("funded claim did not wait on the existing admission lock")
+        cur.execute("SET LOCAL ROLE lab_arena_service")
+        cur.execute("SELECT public.collection_finish_v1(%s,%s,'failed','{}',NULL,201)", (third["job_id"], token))
+        assert cur.fetchone()[0]["status"] == "failed"
+        blocker.commit()
+        assert waiting.result(timeout=8)[0] is None
+    assert draw(p, "later-same-route")[0] is None
+    assert draw(p, "different-model", B)[0] is not None

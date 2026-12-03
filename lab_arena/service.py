@@ -600,6 +600,7 @@ class S3ObjectStore:
         client: Any = None,
         region_name: Optional[str] = None,
         prefix: str = "",
+        max_pool_connections: int = 10,
     ) -> None:
         self._key_prefix = self._validate_key_prefix(prefix)
         if client is None:
@@ -611,6 +612,7 @@ class S3ObjectStore:
                 region_name=region_name,
                 config=Config(
                     signature_version="s3v4",
+                    max_pool_connections=max_pool_connections,
                     connect_timeout=OBJECT_STORE_CONNECT_TIMEOUT_SECONDS,
                     read_timeout=OBJECT_STORE_READ_TIMEOUT_SECONDS,
                     retries={

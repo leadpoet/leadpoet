@@ -30,8 +30,8 @@ from scripts.collection_review import read_file
 from scripts.run_locked_collection import load_batch, verify_live_panel
 
 
-# Small object reads may use the default ten S3 connections. Roster pages have a separate bound.
-EXPORT_READERS = 10
+# Shared across the independent case proofs. Database roster reads have a separate bound.
+EXPORT_READERS = 16
 TERMINAL = {"accepted", "failed", "rejected"}
 EXPORTABLE = {"settled", "partial_billing_pending"}
 
@@ -360,7 +360,7 @@ def _verified_groups(work, build, sources, deadline):
                     futures = []
                     for item in group:
                         # Each verifier has its own manifest cache. Both share the
-                        # original ten small-object readers and keep their own five-read window.
+                        # object readers equally while retaining separate read windows.
                         reader = ExportReads(sources.objects, sources.executor, sources.width // 2,
                                              overlap_receipts=sources.overlap_receipts, before_read=before_read)
                         futures.append(proofs.submit(build, item, reader))
@@ -446,7 +446,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             inputs[batch] = (raw, data)
 
         # Interrupted jobs are spread across many sparse batches. Feed all of
-        # their mutable pointers through the same ten readers once per tick.
+        # their mutable pointers through the same readers once per tick.
         def failed_pointer(item):
             batch, rid, name, path = item
             return batch, rid, name, _partial_pointer(objects, f"collection/{batch}/{rid}/{path}")

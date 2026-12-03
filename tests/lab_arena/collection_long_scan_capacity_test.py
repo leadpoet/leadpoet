@@ -16,6 +16,7 @@ def test_long_standing_scan_revalidates_capacity_instead_of_reusing_expired_epoc
         return epoch[0]
 
     def run_options(args, parser, raw, *, epoch_for_tick, **callbacks):
+        assert args.model_preview_lane == 1
         inputs = (object(), None, db, nullcontext)
         assert epoch_for_tick(*inputs) == 21
         assert epoch_for_tick(*inputs) == 21
@@ -36,3 +37,4 @@ def test_long_standing_scan_revalidates_capacity_instead_of_reusing_expired_epoc
     monkeypatch.setattr(worker, "poll_pool_experiments", lambda prompt, directory, database, run, **kw: run({}, before_claim=lambda: None))
     args = SimpleNamespace(prompt=tmp_path / "prompt.json", offer_directory=tmp_path, successor_first_model=None)
     assert worker.governed_tick(args, 1, clock[0] + 600, first_poll=(100000, {"batch"})) == 0
+    assert not hasattr(args, "model_preview_lane")

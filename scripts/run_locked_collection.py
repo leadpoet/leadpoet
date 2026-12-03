@@ -1249,6 +1249,7 @@ def _finite_refill_poll(database, *, clock=time.monotonic, directory=None):
 
 def governed_tick(args, lane, deadline, *, first_poll=None):
     """One authenticated experiment in this process; no shared harness module globals."""
+    args = argparse.Namespace(**{**vars(args), "model_preview_lane": lane})
     from lab_arena.collection_intake import register_signatures
 
     from lab_arena.collection_chain_access import awaiting_handshake
@@ -1938,7 +1939,11 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                     # native claim. The database retains its single funded writer.
                     lease_lock = partial(lock_pool_admission, offers, shard=shard,
                                          lanes=getattr(args, "funded_worker_lanes", 0))
-                    preview = partial(lock_pool_preview, offers, shard) if shard is not None else None
+                    preview = (
+                        partial(lock_pool_preview, offers, shard, lane=getattr(args, "model_preview_lane", None),
+                                lanes=getattr(args, "funded_worker_lanes", 0))
+                        if shard is not None else None
+                    )
                     epoch_id = (epoch_for_tick or prepare_epoch)(client, cutover, db, lock)
                     intake = GovernedIntake(db,cm,epoch_id,experiment.routes,
                         lambda: chain.current_settlement_epoch(client, cutover, batch_storage=True),

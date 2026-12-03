@@ -1100,3 +1100,65 @@ def test_standing_worker_persists_only_the_original_budget_receipt_reference(poo
         simulation(env, pool_raw(), [[]])
     assert env.jobs[0]["status"] == "failed" and env.jobs[0]["price_microusd"] == 0
     assert env.jobs[0]["quality"] == {"funding_refusal": refusal.funding_refusal}
+
+
+def test_export_overlaps_original_receipt_reads_with_the_independent_journal_proof(pool_fixture, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from lab_arena import collection_worker
+    from lab_arena.collection_journal import ExportReads, WorkflowJournal
+
+    env = pool_fixture
+    good, _ = scripts_for(env, "P9")
+    spec = simulation(env, pool_raw(repeats=1), [good])
+    job = env.jobs[0]
+    expected = xp.pool_verified_result(env.objects, job, spec)
+    paid_started, journal_started = Event(), Event()
+    origin, journal = collection_worker._paid_reply, WorkflowJournal.comparison_index
+
+    def paid(*args):
+        paid_started.set()
+        assert journal_started.wait(4)
+        return origin(*args)
+
+    def check_journal(*args, **kwargs):
+        assert paid_started.wait(4)
+        journal_started.set()
+        return journal(*args, **kwargs)
+
+    monkeypatch.setattr(collection_worker, "_paid_reply", paid)
+    monkeypatch.setattr(WorkflowJournal, "comparison_index", check_journal)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        reader = ExportReads(env.objects, pool, 4, overlap_receipts=True)
+        assert xp.pool_verified_result(reader, job, spec) == expected
+
+
+@pytest.mark.parametrize("malformed_inputs", [False, True])
+def test_failed_journal_cannot_be_replaced_by_prefetched_receipts(pool_fixture, monkeypatch, malformed_inputs):
+    from concurrent.futures import ThreadPoolExecutor
+    from lab_arena import collection_worker
+    from lab_arena.collection_journal import ExportReads, WorkflowJournal
+
+    env = pool_fixture
+    good, _ = scripts_for(env, "P9")
+    spec = simulation(env, pool_raw(repeats=1), [good])
+    if malformed_inputs:
+        read = collection_worker.read_artifact
+
+        def omit_generation_count(objects, batch, run, kind, *args):
+            value = read(objects, batch, run, kind, *args)
+            if kind == "generator":
+                value["evidence"]["generation"].pop("generated_calls")
+            return value
+
+        monkeypatch.setattr(collection_worker, "read_artifact", omit_generation_count)
+    def invalid_journal(*args, **kwargs):
+        raise ValueError("unverified original journal")
+    def invalid_receipt(*args):
+        raise ValueError("unverified original receipt")
+    monkeypatch.setattr(WorkflowJournal, "comparison_index", invalid_journal)
+    monkeypatch.setattr(collection_worker, "_paid_reply", invalid_receipt)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        reader = ExportReads(env.objects, pool, 3, overlap_receipts=True)
+        with pytest.raises(ValueError, match="unverified original journal"):
+            xp.pool_verified_result(reader, env.jobs[0], spec)

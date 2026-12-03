@@ -380,7 +380,7 @@ def _paid_reply(objects, job, index, event, message):
 
 def native_payment_evidence(objects, job, manifest, *, receipts_out=None):
     """Bind the terminal trajectory and outcome to the assigned task, funding route and original receipts."""
-    from lab_arena.collection_journal import WorkflowJournal, ordered_reads
+    from lab_arena.collection_journal import ExportReads, WorkflowJournal, prepared_reads
 
     run, batch, model = job["job_id"], job["batch_id"], job["model"]
     rule = task_payment_rule(job)
@@ -464,34 +464,51 @@ def native_payment_evidence(objects, job, manifest, *, receipts_out=None):
             or link["checkpoint_sha256"] != judge.digest(checkpoint)
         ):
             raise ValueError("continuation does not match its archived source")
-    WorkflowJournal(objects, batch, run).comparison_index(
-        complete=True,
-        model=model,
-        manifest_events=manifest["events"],
-        generator=row,
-        verify_terminal=rule == POOL_PAYMENT_RULE,
-        checkpoint=checkpoint,
-    )
-    ev = row["evidence"]
-    replies = [e for e in ev["events"] if e["kind"] == "reply"]
-    if bool(manifest.get("correction_source")) != ("native_correction" in row):
-        raise ValueError(
-            "correction prefix must be tied to its original observed source"
+    def verify_journal():
+        WorkflowJournal(objects, batch, run).comparison_index(
+            complete=True,
+            model=model,
+            manifest_events=manifest["events"],
+            generator=row,
+            verify_terminal=rule == POOL_PAYMENT_RULE,
+            checkpoint=checkpoint,
         )
-    prefix = (row.get("native_correction") or row.get("correction") or {}).get(
-        "prefix_messages", 0
-    )
-    messages = [m for m in row["messages"][prefix:] if m["role"] == "assistant"]
-    if (
-        len(replies) != len(messages)
-        or len(replies) != ev["generation"]["generated_calls"]
-    ):
-        raise ValueError("incomplete generator receipt set")
+
+    overlap = isinstance(objects, ExportReads) and objects.overlap_receipts
+    if not overlap:
+        verify_journal()
+    try:
+        ev = row["evidence"]
+        replies = [e for e in ev["events"] if e["kind"] == "reply"]
+        if bool(manifest.get("correction_source")) != ("native_correction" in row):
+            raise ValueError(
+                "correction prefix must be tied to its original observed source"
+            )
+        prefix = (row.get("native_correction") or row.get("correction") or {}).get(
+            "prefix_messages", 0
+        )
+        messages = [m for m in row["messages"][prefix:] if m["role"] == "assistant"]
+        if (
+            len(replies) != len(messages)
+            or len(replies) != ev["generation"]["generated_calls"]
+        ):
+            raise ValueError("incomplete generator receipt set")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        # Keep the serial diagnostic when both the journal and receipt inputs are invalid.
+        if overlap:
+            verify_journal()
+        raise
+
     def receipt_for_turn(turn):
         index, (event, message) = turn
         return _paid_reply(objects, job, index, event, message)
 
-    receipts = list(ordered_reads(objects, receipt_for_turn, enumerate(zip(replies, messages), 1)))
+    # Paid receipt reads do not use or modify the journal. The export can start
+    # them on its existing bounded readers while checking the transcript.
+    with prepared_reads(objects, receipt_for_turn, enumerate(zip(replies, messages), 1)) as results:
+        if overlap:
+            verify_journal()
+        receipts = list(results)
     if len({rid for rid, _, _ in receipts}) != len(receipts):
         raise ValueError("duplicate generation receipt")
     total = sum(cost for _, cost, _ in receipts)

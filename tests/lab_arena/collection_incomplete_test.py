@@ -12,17 +12,17 @@ BATCH = "pool-" + "a" * 64
 JOB = "original-job"
 
 
-def source(tmp_path, *, completed=False, answer=""):
+def source(tmp_path, *, completed=False, answer="", batch=BATCH, job=JOB):
     objects = LocalObjectStore(tmp_path)
-    prefix = f"collection/{BATCH}/{JOB}/"
+    prefix = f"collection/{batch}/{job}/"
     output = store_artifact(
         objects,
-        BATCH,
-        JOB,
+        batch,
+        job,
         "workflow-output",
         {
             "schema": "collection.private-workflow.v1",
-            "run_id": JOB,
+            "run_id": job,
             "finish": "interrupted",
             "out": {"answer": answer},
         },
@@ -34,11 +34,11 @@ def source(tmp_path, *, completed=False, answer=""):
     objects.put(prefix + "events/00000.json", last)
     ref = store_artifact(
         objects,
-        BATCH,
-        JOB,
+        batch,
+        job,
         "interruption",
         {
-            "job_id": JOB,
+            "job_id": job,
             "generator_finished": completed,
             "archived": {"workflow-output": output},
             "events": ["sha256:" + hashlib.sha256(last).hexdigest()],

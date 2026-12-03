@@ -152,3 +152,40 @@ def test_new_worker_records_only_a_failed_original_lease_and_preserves_refusal(g
     capacity(p, 202)
     publish(p, 202)
     assert p.rpc("epoch_liability", 202) == 0
+
+
+def test_recover_only_the_interrupted_running_job_and_keep_the_original_charge(gov, tmp_path):
+    from lab_arena.service import LocalObjectStore
+    from scripts.reconcile_incomplete_collection import reconcile_sealed_running
+    from tests.lab_arena.collection_incomplete_test import source
+
+    p = gov
+    install(p, 785)
+    capacity(p)
+    install(p, 825)
+    install(p, 851)
+    token = "sha256:" + digest("dropped-failure-finish")
+    stuck = claim(p, "missing-finish-response", token=token)
+    protected = claim(p, "recoverable-complete-generator", token=token)
+    live = claim(p, "genuinely-active-job", token=token)
+    all_jobs = [stuck, protected, live]
+    for job in all_jobs:
+        assert p.reserve(job, token, "original-call", 40) == "reserved"
+        p.record(job, token, "original-call", None, "gen-" + job["job_id"], status=502)
+    source(tmp_path, batch=stuck["batch_id"], job=stuck["job_id"])
+    source(tmp_path, batch=protected["batch_id"], job=protected["job_id"], completed=True)
+    before = p.sql("select jsonb_agg(to_jsonb(u) order by job_id) from collection_unsettled_standing_calls u", owner=True)
+    with closing(p.driver.connect(**p.dsn)) as connection:
+        def recover(apply):
+            return reconcile_sealed_running(connection, LocalObjectStore(tmp_path),
+                                           [j["job_id"] for j in all_jobs], apply=apply)
+        assert recover(False) == {"candidates": 3, "verified": 1, "closed": 0}
+        assert recover(True) == {"candidates": 3, "verified": 1, "closed": 1}
+        assert recover(True) == {"candidates": 2, "verified": 0, "closed": 0}
+    assert p.sql("select jsonb_agg(to_jsonb(u) order by job_id) from collection_unsettled_standing_calls u", owner=True) == before
+    assert p.sql("select status from collection_jobs where job_id=%s", (stuck["job_id"],), owner=True) == "failed"
+    assert p.sql("select count(*) from collection_jobs where status='running' and job_id=any(%s::uuid[])",
+                 ([protected["job_id"],live["job_id"]],),owner=True) == 2
+    assert p.sql("select count(*) from collection_governed_jobs where job_id=%s and incomplete_generator_sha256 is not null and finished_epoch=201",
+                 (stuck["job_id"],),owner=True) == 1
+    assert p.rpc("reward_quotes", 202)["job_count"] == 0

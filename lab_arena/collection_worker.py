@@ -560,9 +560,9 @@ def native_payment_evidence(objects, job, manifest, *, receipts_out=None):
         and isinstance(expected, str)
         and expected
         and task_pass
-        and (grader in {"outreach","native","chain"} or expected == ev["out"]["answer"].strip())
+        and (grader in {"outreach","native","chain","frontier_v5"} or expected == ev["out"]["answer"].strip())
         and messages
-        and (grader in {"outreach","native","chain"} or expected == messages[-1]["content"].strip())
+        and (grader in {"outreach","native","chain","frontier_v5"} or expected == messages[-1]["content"].strip())
         and any(
             (m.get("reasoning") or m.get("reasoning_content") or "").strip()
             for m in messages
@@ -584,7 +584,7 @@ def native_payment_evidence(objects, job, manifest, *, receipts_out=None):
             and task_pass
             and checks["code_grade"]
             and checks["no_hard_failure"]
-            and (grader in {"outreach","native","chain"} or expected == final_answer.strip())
+            and (grader in {"outreach","native","chain","frontier_v5"} or expected == final_answer.strip())
         )
         rate = job_reward_rate(job)
         if rate != 12500:

@@ -472,7 +472,11 @@ def compile_program(args):
             native = (
                 importlib.import_module("gtm_chains_v4")
                 if entry.get("grader") == "chain"
-                else getattr(sources[1], "sandbox_v3", None)
+                else (
+                    importlib.import_module("gtm_frontier_v5")
+                    if entry.get("grader") == "frontier_v5"
+                    else getattr(sources[1], "sandbox_v3", None)
+                )
             )
             if native is None or any(
                 native.tool_aliases(family, b) != entry["aliases"][v]
@@ -633,7 +637,7 @@ def compile_program(args):
                     family, start=wave2_start, count=ordinal_count
                 )
                 pilot = args.collection == "pilot-wedge"
-                chain_pilot = pilot and entry["grader"] == "chain"
+                chain_pilot = pilot and entry["grader"] in {"chain", "frontier_v5"}
                 student_bands = (2, 3) if pilot and not chain_pilot else (1, 2, 3)
                 for c3_ordinals in (wave1_ordinals, wave2_ordinals):
                     if not c3_ordinals:

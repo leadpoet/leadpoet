@@ -13,11 +13,16 @@ ALTER TABLE public.collection_governed_jobs
  CHECK (incomplete_generator_proof_epoch >= 0 AND
         ((incomplete_generator_sha256 IS NULL) = (incomplete_generator_proof_epoch IS NULL)));
 
+-- Keep the serialized claim's active-job lookup proportional to active leases.
+CREATE INDEX IF NOT EXISTS collection_live_active_liability_ids ON public.collection_jobs(job_id)
+ WHERE mode='live' AND status IN ('running','ready');
+
 DO $migration$
 DECLARE
  finish_fn regprocedure := 'public.collection_finish_v1(uuid,text,text,jsonb,text,bigint)'::regprocedure;
  liability_fn regprocedure := 'public.collection_epoch_liability_v1(bigint)'::regprocedure;
  body text; attrs jsonb; cutover bigint;
+ active_sql text := $old$SELECT j.job_id FROM public.collection_jobs j WHERE j.mode='live' AND (j.accepted_epoch=p_epoch OR j.status IN ('running','ready'))$old$;
  marker text := 'WHERE NOT EXISTS (
     SELECT FROM public.collection_jobs j
     JOIN public.collection_governed_jobs g USING (job_id)
@@ -59,6 +64,7 @@ BEGIN
  WHERE oid=liability_fn AND proowner='lab_arena_owner'::regrole AND prosecdef AND provolatile='s';
  IF strpos(body,'/* incomplete_generator_cutover */')>0 THEN RETURN; END IF;
  IF strpos(body,'/* final_nonpayable_cutover */')=0 OR cardinality(string_to_array(body,marker))<>2
+  OR cardinality(string_to_array(body,active_sql))<>2
   OR strpos(pg_get_functiondef('public.collection_apply_verified_finalization_v1()'::regprocedure),
             'j.artifact_sha256 IS DISTINCT FROM NEW.interruption_sha256')=0
  THEN RAISE EXCEPTION 'unexpected protected reward recovery or governor predecessor'; END IF;
@@ -68,12 +74,18 @@ BEGIN
  -- Exclude only the extra *historical* unresolved-call branch. The original
  -- source epoch, currently leased jobs and accepted work still enter the
  -- unchanged relevant-job union. No provider or miner spending row is touched.
+ body:=replace(body,active_sql,$active$SELECT j.job_id FROM public.collection_jobs j
+   WHERE j.mode='live' AND j.status='accepted' AND j.accepted_epoch=p_epoch
+  UNION SELECT j.job_id FROM public.collection_jobs j WHERE j.mode='live' AND j.status IN ('running','ready')$active$);
+ -- The unpaid index bounds both sides of this anti-join. Its non-null UUID
+ -- result can be hashed once; do not rescan old signed state for each call.
  EXECUTE replace(body,marker,format($liability$
- WHERE NOT EXISTS (
-    SELECT FROM public.collection_governed_jobs g JOIN public.collection_jobs j USING(job_id)
+ WHERE u.job_id NOT IN (
+    SELECT g.job_id FROM (SELECT DISTINCT job_id FROM public.collection_unsettled_standing_calls) pending
+    JOIN public.collection_governed_jobs g ON g.job_id=pending.job_id JOIN public.collection_jobs j ON j.job_id=g.job_id
     JOIN public.lab_arena_accepted_weight_states w
       ON w.network=j.network AND w.netuid=j.netuid AND w.epoch=g.finished_epoch+1
-    WHERE g.job_id=u.job_id AND p_epoch >= %s /* incomplete_generator_cutover */
+    WHERE p_epoch >= %s /* incomplete_generator_cutover */
       AND g.incomplete_generator_sha256 IS NOT NULL AND g.incomplete_generator_proof_epoch<=p_epoch AND g.finished_epoch<p_epoch
       AND g.budget_epoch<=g.finished_epoch AND j.finished_at<=w.created_at
       AND j.status='failed' AND j.price_microusd=0 AND j.accepted_epoch IS NULL AND j.artifact_sha256 IS NULL

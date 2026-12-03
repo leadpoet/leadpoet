@@ -1325,3 +1325,128 @@ def test_collection_mode_survives_native_sidecar_env_loader(tmp_path, monkeypatc
     load_scoped_environment(path)
     assert mode_from_environment()=="pilot"
     assert "UNRELATED_SECRET" not in os.environ
+
+
+STANDING_TOKEN = "f" * 64
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("updates", [
+    {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN},
+    {"LAB_ARENA_STANDING_VAULT": "0"},
+])
+def test_operator_standing_vault_preserves_every_other_env_key(encoded, apply, updates):
+    source = {"KEEP": "fixture-sensitive-value", "LAB_ARENA_MODE": "live", "LAB_ARENA_COLLECTION_MODE": "live"}
+    raw = (json.dumps(source, separators=(",", ":")) if encoded else
+           "".join(f"export {key}={entry}\n" for key, entry in source.items()))
+    client = _MemorySecrets(raw)
+    result = MODULE._configure_secret_request({
+        "secret_id": MODULE.GATEWAY_SECRET, "allowed_accounts": ["493765492819"],
+        "apply": apply, "role": "standing_vault_only", "aliases": {}, "updates": dict(updates),
+    }, client=client, account="493765492819")
+    assert result["changed_keys"] == sorted(updates)
+    assert result["applied"] is apply
+    assert STANDING_TOKEN not in json.dumps(result) and "fixture-sensitive-value" not in json.dumps(result)
+    assert client.state["versions"]["initial"] == raw
+    if not apply:
+        assert client.puts == [] and client.state["current"] == "initial"
+        return
+    assert len(client.puts) == 1
+    updated = client.state["versions"][client.state["current"]]
+    expected = {**source, **updates}
+    if encoded:
+        assert json.loads(updated) == expected
+    else:
+        assert updated == "".join(f"export {key}={entry}\n" for key, entry in expected.items())
+
+
+@pytest.mark.parametrize("extra", [
+    {"secret_id": MODULE.VALIDATOR_SECRET},
+    {"role": "gateway"},
+    {"role": "contacts_generation_only"},
+    {"role": "unknown"},
+    {"aliases": {"SOURCE": "TARGET"}},
+    {"service_key": "sb_secret_fixture"},
+    {"updates": {}},
+    {"updates": {"LAB_ARENA_STANDING_VAULT": "1"}},
+    {"updates": {"LAB_ARENA_STANDING_VAULT": "true", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN}},
+    {"updates": {"LAB_ARENA_STANDING_VAULT": "0", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN}},
+    {"updates": {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": "short"}},
+    {"updates": {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": "f" * 63 + "\n"}},
+    {"updates": {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": "f" * 60 + " x y"}},
+    {"updates": {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN, "KEEP": "changed"}},
+    {"role": "gateway", "updates": {"LAB_ARENA_MODE": "live"},
+     "aliases": {"KEEP": "LEAD_ORDER_VAULT_CALLER_TOKEN"}, "service_key": "sb_secret_fixture"},
+    {"role": "collection_mode_only", "updates": {"LAB_ARENA_COLLECTION_MODE": "live", "LAB_ARENA_STANDING_VAULT": "1"}},
+])
+def test_operator_standing_vault_rejects_scope_expansion_without_write(extra):
+    client = _MemorySecrets('{"KEEP":"same"}')
+    request = {
+        "secret_id": MODULE.GATEWAY_SECRET, "allowed_accounts": ["493765492819"],
+        "apply": True, "role": "standing_vault_only", "aliases": {},
+        "updates": {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN}, **extra,
+    }
+    with pytest.raises(MODULE.ConfigurationError, match="standing_vault_scope_invalid"):
+        MODULE._configure_secret_request(request, client=client, account="493765492819")
+    assert client.puts == []
+    assert client.state == {"current": "initial", "versions": {"initial": '{"KEEP":"same"}'}}
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_standing_vault_cli_reads_token_only_from_fd(monkeypatch, capsys, apply):
+    monkeypatch.setenv(MODULE.AUTH_ENV, "1")
+    calls = []
+    monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **authority: calls.append((request, authority)) or {"ok": True})
+    read, write = os.pipe()
+    os.write(write, (STANDING_TOKEN + "\n").encode())
+    os.close(write)
+    try:
+        assert MODULE.main([
+            "--standing-vault", "enabled", "--vault-caller-token-fd", str(read),
+            "--apply" if apply else "--check", "--allowed-account", "493765492819", "--aws-profile", "fixture-profile",
+        ]) == 0
+    finally:
+        os.close(read)
+    assert calls == [({
+        "secret_id": MODULE.GATEWAY_SECRET, "allowed_accounts": ["493765492819"],
+        "apply": apply, "role": "standing_vault_only", "aliases": {},
+        "updates": {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN},
+    }, {"profile": "fixture-profile"})]
+    assert STANDING_TOKEN not in capsys.readouterr().out
+
+
+def test_standing_vault_cli_disable_sends_only_the_flag(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **authority: calls.append(request) or {"ok": True})
+    assert MODULE.main(["--standing-vault", "disabled", "--allowed-account", "493765492819"]) == 0
+    assert calls[0]["updates"] == {"LAB_ARENA_STANDING_VAULT": "0"}
+    assert calls[0]["role"] == "standing_vault_only" and calls[0]["apply"] is False
+
+
+@pytest.mark.parametrize("options", [
+    ["--standing-vault", "enabled"],
+    ["--standing-vault", "disabled", "--vault-caller-token-fd", "0"],
+    ["--weekly-slot-decay", "enabled", "--vault-caller-token-fd", "0"],
+])
+def test_standing_vault_cli_requires_token_fd_exactly_when_enabling(monkeypatch, capsys, options):
+    monkeypatch.setattr(MODULE, "_configure_secret", lambda *a, **k: pytest.fail("unexpected remote call"))
+    assert MODULE.main(options + ["--allowed-account", "493765492819"]) == 2
+    assert "--vault-caller-token-fd" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("options", [
+    ["--standing-vault", "on"],
+    ["--standing-vault", "enabled", "--weekly-slot-decay", "enabled"],
+    ["--standing-vault", "disabled", "--collection-mode", "live"],
+])
+def test_standing_vault_cli_rejects_invalid_or_mixed_scope(options):
+    with pytest.raises(SystemExit):
+        MODULE.build_parser().parse_args(options + ["--allowed-account", "493765492819"])
+
+
+def test_standing_vault_apply_requires_existing_authorization(monkeypatch, capsys):
+    monkeypatch.delenv(MODULE.AUTH_ENV, raising=False)
+    monkeypatch.setattr(MODULE, "_configure_secret", lambda *a, **k: pytest.fail("unauthorized remote call"))
+    assert MODULE.main(["--standing-vault", "disabled", "--apply", "--allowed-account", "493765492819"]) == 2
+    assert MODULE.AUTH_ENV in capsys.readouterr().err

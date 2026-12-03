@@ -27,12 +27,14 @@
     438,
     494,
     495,
-    497
+    497,
+    498
   ],
   "transaction_version_overrides": {
     "494": 2,
     "495": 2,
-    "497": 2
+    "497": 2,
+    "498": 2
   },
   "runtime_upgrade_policy": {
     "mode": "exact_payload_invariants_v1",

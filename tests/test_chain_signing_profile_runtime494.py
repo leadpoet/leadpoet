@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 
 import pytest
+from scalecodec.base import RuntimeConfigurationObject, ScaleBytes
+from scalecodec.type_registry import load_type_registry_preset
 
 from leadpoet_canonical.hotkey_authority_v2 import (
     HotkeyAuthorityV2Error,
@@ -21,7 +23,7 @@ def _profile():
     return json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("spec", [494, 495, 497])
+@pytest.mark.parametrize("spec", [494, 495, 497, 498])
 def test_measured_finney_runtime_uses_mechanism_call_and_transaction_version_two(spec):
     profile = select_chain_signing_profile(
         _profile(),
@@ -63,6 +65,31 @@ def test_measured_finney_runtime_uses_mechanism_call_and_transaction_version_two
     assert preimage == expected
 
 
+def test_runtime_498_weight_commit_matches_finalized_metadata():
+    fixture = Path(__file__).parent / "fixtures" / "subtensor_events_spec498_block9639045.json"
+    observed = json.loads(fixture.read_bytes())
+    profile = select_chain_signing_profile(
+        _profile(), runtime_version=observed["runtime_version"], genesis_hash=observed["genesis_hash"],
+    )
+    config = RuntimeConfigurationObject()
+    config.update_type_registry(load_type_registry_preset("core"))
+    metadata = config.create_scale_object("MetadataVersioned", data=ScaleBytes(observed["metadata_hex"]))
+    metadata.decode()
+    config.add_portable_registry(metadata)
+    commitment = bytes(range(32))
+    call = config.create_scale_object("Call", metadata=metadata).encode({
+        "call_module": "SubtensorModule",
+        "call_function": "commit_timelocked_mechanism_weights",
+        "call_args": {
+            "netuid": 71, "mecid": 0, "commit": "0x" + commitment.hex(),
+            "reveal_round": 123456, "commit_reveal_version": 4,
+        },
+    })
+    assert bytes(call.data) == encode_commit_timelocked_call(
+        profile=profile, netuid=71, commitment=commitment, reveal_round=123456,
+    )
+
+
 def test_finney_runtime_493_keeps_its_measured_transaction_version():
     profile = select_chain_signing_profile(
         _profile(),
@@ -74,11 +101,12 @@ def test_finney_runtime_493_keeps_its_measured_transaction_version():
     assert profile["commit_call_index"] == "0776"
 
 
-def test_runtime_494_rejects_unmeasured_transaction_version():
+@pytest.mark.parametrize("spec", [494, 498])
+def test_measured_runtime_rejects_unmeasured_transaction_version(spec):
     with pytest.raises(HotkeyAuthorityV2Error, match="transactionVersion differs"):
         select_chain_signing_profile(
             _profile(),
-            runtime_version={"specVersion": 494, "transactionVersion": 3},
+            runtime_version={"specVersion": spec, "transactionVersion": 3},
             genesis_hash=GENESIS,
         )
 

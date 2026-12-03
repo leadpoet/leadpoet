@@ -69,3 +69,62 @@ corpus. The existing exporters produce candidates, not legal clearance or an
 automatic training job. Earlier `unconfirmed` manifests and review decisions
 remain historical evidence. Regenerate a new dataset and curation from retained
 sources under the current policy; do not edit old manifests to claim approval.
+
+## Compare exact-state recoveries against unaided retries
+
+This report measures rescue-generation yield and settled generator cost at matched
+exact states. It does not measure training value against ordinary demonstrations at
+matched training compute; that needs a separate training comparison.
+
+Freeze a private analysis plan **before** observing either outcome. Choose distinct
+native student failures, classify each by failure type, and register one specific
+batch/slot for each arm. Use the immutable native source record (student checkpoint,
+original rejected action, pre-action messages and tools) plus the original manifests
+and prompts. Split by source campaign before assigning cases. Reserve variants of a
+case for the same split. For each arm keep its model, version, route, tool/evaluator
+revision, actual visible inputs and settled charges in the private export.
+
+Example of the private plan shape (replace the batch IDs and file references with
+their actual values):
+
+    {"intervention":"expert_continuation","experiments":[{"manifest":"retry.json","prompt":"rubric.json"},{"manifest":"expert.json","prompt":"rubric.json"}],"cases":[{"source_file":"source.json","failure_type":"unsupported_claim","retry":{"batch_id":"RETRY_BATCH","slot":0,"arm_id":"retry"},"correction":{"batch_id":"EXPERT_BATCH","slot":0,"arm_id":"repair"}}]}
+
+In the normal private-export environment run:
+
+    python -m scripts.paired_recovery_report PLAN.json EXPORT_ROOT SNAPSHOT_SHA256
+
+The report joins the original native slot and source to hash-verified exported runs.
+It verifies the snapshot and opens archives for the registered batches. It checks the
+visible prefix, tool catalog, environment and original arm allowances. Source records
+must name a registered student model because C4 can also fork an expert failure. For an
+`expert_continuation` contrast, retry must use the student and correction a different
+expert. The result includes the model switch. Both arms must run under equal
+allowances, including `budget_microusd`. The native recommended per-run caps differ
+by model, so existing student and expert batches never qualify; an expert contrast
+needs batches registered with equal budgets. For `same_solver_hint`, freeze
+`corrective_hint` on each case; the verified correction trajectory must show exactly
+one extra user hint after the original checkpoint, with an identical solver and route.
+Use that design only when the approved runner actually records this intervention.
+Existing registered C4 packs provide two expert repeats per source and expert, not a
+student retry or visible-hint intervention. For those, register the two repeat slots in
+advance under `repeat_control` (first in the retry slot, second in the correction slot)
+to measure ordinary recovery variability; its incremental-repairs-per-dollar field is null.
+An ordinary whole-scenario retry cannot substitute for either exact-state branch.
+
+The plan must cover every registered source in each batch it names, and a
+`repeat_control` plan must put the earlier repeat of one registered arm in the retry
+slot and a later repeat of the same arm in the correction slot. The report refuses
+other plans, so a plan cannot keep only the sources whose outcomes looked good. The
+export carries no timestamps or plan hash, so the report cannot prove which batches
+were chosen before outcomes. Record the plan file's SHA-256 privately before reading
+results; the report prints the same digest as `plan_sha256` for comparison.
+
+When every assigned pair has two verified verdicts, the output has `status:
+"complete"` with outcomes by arm and failure type, verified correction examples and
+settled generator spend. The matched difference counts correction-only rescues minus
+retry-only rescues. Its rate divides by total correction-arm generator spend; both
+arms' totals are reported, and unsettled costs suppress the rate. If any planned run
+is missing or incomplete, the output has `status: "incomplete"` with missing and
+incomplete counts per arm and no net figure, because dropped runs can depend on the
+outcome. Use separate studies for different allowances.
+This retrospective reader does not dispatch jobs or change funding or training eligibility.

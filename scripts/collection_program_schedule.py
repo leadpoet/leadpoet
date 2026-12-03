@@ -135,7 +135,7 @@ def _pack(
     ]
     if collection == "C4" and doc["source_kind"] == "funded_failure":
         for arm in arms:
-            if arm["model"] in (programs.FAR, "mistralai/mistral-large-4-0"):
+            if arm["model"] in programs.FUNDED_RESCUE_RETRY_MODELS:
                 arm["budget_retry_tokens"] = FUNDED_RESCUE_RETRY_TOKENS
     slots = len(cases) * repeat * len(models)
     raw = dict(

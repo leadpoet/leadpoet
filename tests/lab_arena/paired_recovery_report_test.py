@@ -58,6 +58,22 @@ def test_paired_yield_and_missing_costs():
     assert partial["settled_generator_microusd"]["retry"] is None
 
 
+def test_cross_arm_report_checks_registered_later_turn_allowance():
+    plan, rows, specs = fixture()
+    for spec in specs.values():
+        spec.slots[0][1].update(max_tokens=8192, max_run_tokens=65536)
+    before = report(plan, rows, specs)
+    assert "registered_later_turn_retries" not in before
+    specs["correction-0"].slots[0][1]["budget_retry_tokens"] = 6144
+    for observations in (rows, []):
+        with pytest.raises(ValueError, match="later-turn retry allowances differ"):
+            report(plan, observations, specs)
+    specs["retry-0"].slots[0][1]["budget_retry_tokens"] = 6144
+    matched = report(plan, rows, specs)
+    assert matched.pop("registered_later_turn_retries") == [{"max_tokens": 6144, "assigned_sources": 1}]
+    assert matched == before
+
+
 def test_expert_origin_and_changed_tool_catalog_are_refused():
     plan, rows, specs = fixture()
     case = plan["cases"][0]
@@ -131,7 +147,8 @@ def test_expert_contrast_names_solver_change():
 
 
 @pytest.mark.skipif(__import__("os").name != "posix", reason="native exports require POSIX private-file permissions")
-def test_cli_reads_native_pack_and_private_snapshot(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("teacher_index", [0, 1])
+def test_cli_reads_native_pack_and_private_snapshot(tmp_path, monkeypatch, capsys, teacher_index):
     import hashlib
     import json
     import sys
@@ -164,7 +181,7 @@ def test_cli_reads_native_pack_and_private_snapshot(tmp_path, monkeypatch, capsy
     with ZipFile(archive, "w") as z:
         z.writestr("metadata.json", json.dumps({"dataset_sha256": "dataset"}))
         for index, (_, arm, repeat) in enumerate(spec.slots):
-            if arm["model"] != models[0]:
+            if arm["model"] != models[teacher_index]:
                 continue
             label = "retry" if repeat == 1 else "correction"
             case[label] = {"batch_id": spec.batch_id, "slot": index, "arm_id": arm["id"]}
@@ -190,6 +207,7 @@ def test_cli_reads_native_pack_and_private_snapshot(tmp_path, monkeypatch, capsy
     main()
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "complete"
+    assert "registered_later_turn_retries" not in out
     assert out["verified_pairs_of_runs"] == 1
     assert out["net_rescues_on_verified_pairs"] == -1
     assert out["net_rescues_per_correction_generator_dollar"] is None

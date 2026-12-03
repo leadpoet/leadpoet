@@ -166,7 +166,9 @@ def load_experiment(raw, prompt, *, for_archive=False):
     v3 = "program" in raw
     if "followups" in raw and not v3:
         raise ValueError("research follow-ups require a registered program")
-    from lab_arena.collection_programs import SCENARIO as registered_scenario, validate_program
+    from lab_arena.collection_programs import (
+        FUNDED_RESCUE_RETRY_MODELS, SCENARIO as registered_scenario, validate_program,
+    )
 
     for case in cases:
         if (
@@ -237,6 +239,7 @@ def load_experiment(raw, prompt, *, for_archive=False):
             pool and isinstance(raw.get("program"), dict)
             and raw["program"].get("collection") == "C4"
             and raw["program"].get("source_kind") == "funded_failure"
+            and model in FUNDED_RESCUE_RETRY_MODELS
             and arm["max_tokens"] > FUNDED_RESCUE_RETRY_TOKENS
             and _integer(arm["budget_retry_tokens"], FUNDED_RESCUE_RETRY_TOKENS, FUNDED_RESCUE_RETRY_TOKENS)
         ):

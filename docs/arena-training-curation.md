@@ -127,4 +127,9 @@ arms' totals are reported, and unsettled costs suppress the rate. If any planned
 is missing or incomplete, the output has `status: "incomplete"` with missing and
 incomplete counts per arm and no net figure, because dropped runs can depend on the
 outcome. Use separate studies for different allowances.
+For cross-arm comparisons, both frozen arms must grant the same optional later-turn
+retry after the ledger declines a reservation. An older manifest has no such opt-in.
+When a comparison grants it, `registered_later_turn_retries` lists the maximum
+tokens and number of assigned sources with each allowance. Actual use requires
+the recorded generation receipt. An ordinary repeat compares two slots of one frozen arm.
 This retrospective reader does not dispatch jobs or change funding or training eligibility.

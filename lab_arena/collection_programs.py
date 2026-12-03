@@ -34,6 +34,7 @@ TEACHERS = (
     CLOSE,
     "nvidia/nemotron-3.5-super-vl",
 )
+FUNDED_RESCUE_RETRY_MODELS = (FAR, "mistralai/mistral-large-4-0")
 FRONTIER_EFFORT = "frontier_effort"
 EFFORT_MEASUREMENTS = frozenset({"C5", FRONTIER_EFFORT})
 FRONTIER_EFFORT_MODELS = (FAR, "mistralai/mistral-large-4-0")

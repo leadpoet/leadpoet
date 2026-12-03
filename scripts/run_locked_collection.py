@@ -12,7 +12,7 @@ import sys
 import time
 from tempfile import NamedTemporaryFile
 from functools import partial
-from contextlib import closing, contextmanager, redirect_stdout, ExitStack
+from contextlib import closing, contextmanager, nullcontext, redirect_stdout, ExitStack
 from pathlib import Path
 from uuid import UUID, uuid5
 
@@ -1255,7 +1255,8 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
 
     from lab_arena.collection_chain_access import awaiting_handshake
 
-    if awaiting_handshake(args.offer_directory):
+    shared = getattr(args, "shard_chain_reader", None)
+    if shared is None and awaiting_handshake(args.offer_directory):
         return 0
     register_signatures()
     db, _ = evidence_stores()
@@ -1272,7 +1273,7 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
         # valuation even when the finalized epoch number has not changed.
         if tick_epoch is None or now >= check_capacity_at:
             from lab_arena.collection_governor import prepare_epoch
-            tick_epoch = prepare_epoch(client, cutover, database, lock)
+            tick_epoch = shared.prepare(database, lock) if shared else prepare_epoch(client, cutover, database, lock)
             check_capacity_at = now + 30
         return tick_epoch
 
@@ -1440,6 +1441,10 @@ def run_governed_lanes(
     stopped = set()
     if not timer_active():
         return 0
+    readers = nullcontext({})
+    if executor is None and lanes >= 256 and shard is not None:
+        from lab_arena.collection_shard_chain import shard_readers
+        readers = shard_readers(limits, args.offer_directory)
     if executor is None:
         executor = ProcessPoolExecutor(
             max_workers=len(limits), mp_context=_worker_process_context(shard),
@@ -1450,9 +1455,13 @@ def run_governed_lanes(
     # Share only the parent's finite selection on the opening wave. The native
     # preview and atomic claim still select and authorize every actual payer.
     opening_tick = partial(tick, first_poll=first_poll) if first_poll is not None else tick
-    with executor as workers:
+    with readers as endpoints, executor as workers:
+        def submit(fn, lane):
+            options = args if not endpoints else argparse.Namespace(**vars(args), shard_chain_reader=endpoints[lane])
+            return workers.submit(fn, options, lane, deadline)
+
         running = {
-            workers.submit(opening_tick, args, lane, deadline): lane for lane in limits
+            submit(opening_tick, lane): lane for lane in limits
         }
         watch_for_work = shard is not None and refill_poll is not None
         while running or watch_for_work:
@@ -1516,7 +1525,7 @@ def run_governed_lanes(
                         print(json.dumps({"status": "idle_shard_refill", "shard": args.worker_shard,
                                           "lanes": len(ready)}), flush=True)
                     for lane in ready:
-                        running[workers.submit(refill_tick, args, lane, deadline)] = lane
+                        running[submit(refill_tick, lane)] = lane
     if stopped:
         raise RuntimeError(
             "governed worker cycle had an unconfirmed operation; inspect its journal"
@@ -1891,10 +1900,14 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             if governed:
                 from lab_arena.collection_chain_access import lane_chain
                 stack.callback(db.close)
-                client = stack.enter_context(lane_chain(config, args.offer_directory))
+                shared = getattr(args, "shard_chain_reader", None)
+                client = None if shared else stack.enter_context(lane_chain(config, args.offer_directory))
             else:
+                shared = None
                 client = stack.enter_context(closing(chain.ArenaChain(config, chain.connect_substrate(config))))
             cutover = chain.load_arena_cutover()
+            current_epoch = shared.epoch if shared else partial(chain.current_settlement_epoch, client, cutover)
+            resolve_owner = shared.owner if shared else partial(resolve_finalized_owner, client)
             research = None
             protocol_out = sys.stdout.buffer
             if research_index is not None:
@@ -1955,7 +1968,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                     )
                     epoch_id = (epoch_for_tick or prepare_epoch)(client, cutover, db, lock)
                     intake = GovernedIntake(db,cm,epoch_id,experiment.routes,
-                        lambda: chain.current_settlement_epoch(client, cutover, batch_storage=True),
+                        partial(current_epoch, batch_storage=True),
                         admission_lock=lease_lock, preview_lock=preview,
                         before_claim=before_claim)
                     before_claim = None  # Rechecked inside admission after any wait.
@@ -1963,8 +1976,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                 completed = experiments.run_experiment(
                     spec=experiment, sources=sources, inputs=experiment_inputs,
                     intake=intake, database=db, objects=objects, transport=transport, pricing=price,
-                    owner_lookup=lambda hk: resolve_finalized_owner(client, hk), judge_key=judge_key,
-                    max_jobs=args.max_jobs, epoch=lambda: chain.current_settlement_epoch(client, cutover),
+                    owner_lookup=resolve_owner, judge_key=judge_key,
+                    max_jobs=args.max_jobs, epoch=current_epoch,
                     before_claim=before_claim, prepare_workflow=prepare_workflow, prompt=prompt, on_pool_settled=on_pool_settled,
                     on_pool_failure=(partial(stage_failed_pool_continuation, database=db, objects=objects,
                                              directory=args.offer_directory, inputs=args.experiment_inputs, prompt=prompt)

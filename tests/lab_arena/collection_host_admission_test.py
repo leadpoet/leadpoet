@@ -257,7 +257,7 @@ def test_shards_overlap_funded_preflights_and_serialize_each_queue(tmp_path, tie
     assert len(results) == 8 and peak == queues
 
 
-@pytest.mark.parametrize("tier, queues", [(66, 2), (128, 3), (256, 3)])
+@pytest.mark.parametrize("tier, queues", [(66, 2), (128, 3), (256, 4), (512, 4)])
 def test_model_only_preview_bound_across_all_shards(tmp_path, tier, queues):
     from scripts.prepare_collection_experiment import lock_pool_preview
 
@@ -266,7 +266,7 @@ def test_model_only_preview_bound_across_all_shards(tmp_path, tier, queues):
     full = Event()
 
     def read(lane):
-        shard = lane % 4
+        shard = lane % (8 if tier >= 256 else 4)
         with lock_pool_preview(tmp_path, shard, lane=lane, lanes=tier):
             with lock:
                 queue = lane % queues if tier >= 128 else shard % 2

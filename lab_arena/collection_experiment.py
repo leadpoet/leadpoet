@@ -1050,6 +1050,17 @@ def run_experiment(
             failure_ref = interruption["sha256"] if generator_finished else None
             if pool:
                 quality = {"funding_refusal": exc.funding_refusal} if isinstance(exc, OpenRouterBudgetRefusal) else {}
+                if not generator_finished:
+                    from lab_arena.collection_incomplete import incomplete_generator_proof
+
+                    try:
+                        proof = incomplete_generator_proof(objects, batch, run_id)
+                    except Exception:
+                        # Optional evidence: the original failure and all provider holds
+                        # still settle normally. The operator can verify the objects later.
+                        proof = None
+                    if proof == interruption["sha256"]:
+                        quality["incomplete_generator_sha256"] = proof
                 saved_failure = finish_pool_job(intake, database, job, "failed", quality, failure_ref, epoch)
             else:
                 saved_failure = intake.complete(run_id, job["lease_token"], "failed", {}, failure_ref, epoch())

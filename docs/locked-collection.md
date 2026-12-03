@@ -359,3 +359,5 @@ The same operator visit can keep frontier C1 base demonstrations and C2 brief/re
 
 For an exact, owner-approved collection window, Gavin and Pranav can use their
 existing LabOperator sign-ins after the [queue priority access setup](collection-queue-access.md).
+
+An unfinished generator can leave an unresolved provider charge. That charge continues to count against the miner’s spending limit until the original provider bill settles. Once the source epoch is signed, a verified interruption with no completed output releases its reservation against future epoch rewards. Operators can verify older interruptions with `python -m scripts.reconcile_incomplete_collection --local-port PORT --ca-file FILE` and record the verified evidence with `--apply`. Completed work and possible late completions keep their existing reward path.

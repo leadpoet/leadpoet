@@ -88,12 +88,19 @@ def _pinned_endpoint(model, route, revision, strict, open_url):
     return endpoint
 
 
-def check_teacher_catalog(model, route, revision, *, open_url=None):
-    """Read public route evidence without granting admission or contacting inference."""
+def evaluation_endpoint(model, route, revision, *, open_url=None):
+    """Resolve an exact tool-using reasoning endpoint in the strict ZDR inventory."""
     open_url = open_url or broker._DIRECT_URLOPEN
     endpoint = _pinned_endpoint(model, route, revision, _true_zdr_routes(open_url), open_url)
     if not {"tools", "reasoning"} <= set(endpoint.get("supported_parameters") or ()):
         raise CatalogError("configured_endpoint_unavailable", "teacher route lacks tools or reasoning")
+    return endpoint
+
+
+def check_teacher_catalog(model, route, revision, *, open_url=None):
+    """Read public training-route evidence without granting admission or contacting inference."""
+    open_url = open_url or broker._DIRECT_URLOPEN
+    evaluation_endpoint(model, route, revision, open_url=open_url)
     if not _distillable_revision(model, revision, open_url):
         raise CatalogError("training_permission_unavailable", "teacher revision missing from distillable catalog")
 

@@ -278,15 +278,20 @@ def _history(objects, job, manifest, row, packet, *, classify_grounding=False):
             packet["full_evidence"],
             128 * 1024 * 1024,
         )
-    from lab_arena.collection_programs import canonical_tool
-    program = manifest.get("experiment", {}).get("program")
-
     reference = _memo(
         json.loads(packet["reference_answer"])["files"]["qualification.json"]
     )
-    state = row["evidence"]["initial_state"]
     journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
     events = (json.loads(data) for data, _ in journal.read(manifest["events"]))
+    return verify_sales_history(manifest, row, reference, events, classify_grounding=classify_grounding)
+
+
+def verify_sales_history(manifest, row, reference, events, *, classify_grounding=False):
+    """Grade a synthetic P8 decision using evidence visible when the memo was written."""
+    from lab_arena.collection_programs import canonical_tool
+
+    program = manifest.get("experiment", {}).get("program")
+    state = row["evidence"]["initial_state"]
     before = None
     action = None
     seen = set()

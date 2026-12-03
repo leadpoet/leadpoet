@@ -62,9 +62,11 @@ def lock_pool_preview(directory, shard):
     return lock_pool_directory(directory / name)
 
 
-def lock_pool_admission(directory, *, shard=None):
-    """Keep epoch refresh on its original lock and bound funded preflights to two."""
-    name = ".claim-admission-1" if shard is not None and shard % 2 else ".claim-admission"
+def lock_pool_admission(directory, *, shard=None, lanes=0):
+    """Bound concurrent finalized-chain checks while PostgreSQL serializes funded claims."""
+    queues = 4 if lanes >= 128 else 2
+    index = shard % queues if shard is not None else 0
+    name = f".claim-admission-{index}" if index else ".claim-admission"
     return lock_pool_directory(directory / name)
 
 

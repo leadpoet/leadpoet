@@ -220,40 +220,41 @@ def test_workers_on_the_same_admission_queue_serialize_their_claims(tmp_path):
     assert len(results) == 8 and peaks == {False: 1, True: 1}
 
 
-def test_shards_overlap_two_funded_preflights_and_serialize_each_queue(tmp_path):
+@pytest.mark.parametrize("tier, queues", [(66, 2), (128, 4), (256, 4)])
+def test_shards_overlap_funded_preflights_and_serialize_each_queue(tmp_path, tier, queues):
     from functools import partial
 
     active = 0
     peak = 0
     active_shards = set()
     lock = Lock()
-    two = Event()
+    full = Event()
 
     def price_bound_claim(shard):
         nonlocal active, peak
         def current_epoch():
             nonlocal active, peak
             with lock:
-                assert shard % 2 not in active_shards
-                active_shards.add(shard % 2)
+                assert shard % queues not in active_shards
+                active_shards.add(shard % queues)
                 active += 1
                 peak = max(active, peak)
-                if active == 2:
-                    two.set()
+                if active == queues:
+                    full.set()
             try:
-                assert two.wait(4)
+                assert full.wait(4)
                 return 201
             finally:
                 with lock:
                     active -= 1
-                    active_shards.remove(shard % 2)
+                    active_shards.remove(shard % queues)
         obj = GovernedIntake(SimpleNamespace(), None, 201, {MODEL: "reviewed/route"}, current_epoch,
-                             admission_lock=partial(lock_pool_admission, tmp_path, shard=shard))
+                             admission_lock=partial(lock_pool_admission, tmp_path, shard=shard, lanes=tier))
         obj._rpc = lambda name, **params: {"job_id": params["job"]}
         return lease(obj, str(shard), MODEL)
     with ThreadPoolExecutor(8) as workers:
         results = list(workers.map(price_bound_claim, range(8)))
-    assert len(results) == 8 and peak == 2
+    assert len(results) == 8 and peak == queues
 
 
 def test_model_only_previews_share_two_queues_across_all_shards(tmp_path):

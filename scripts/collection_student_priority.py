@@ -27,17 +27,26 @@ FAMILIES = ("P10", "P9", "P10", "P8", "P9", "P10")
 CELLS = [(f, v) for f in FAMILIES for v in ("brief", "review")]
 
 
-def scope(path, digest, *, include_base=False):
+def read_portfolio(path, digest):
     raw = path.read_bytes()
     if sha256(raw).hexdigest() != digest:
         raise ValueError("original approved portfolio changed")
-    src = json.loads(raw)
+    return json.loads(raw)
+
+
+def scope(path, digest, *, include_base=False):
+    return _scope(read_portfolio(path, digest), include_base=include_base)
+
+
+def _scope(src, *, include_base):
+    comparisons = src.get("comparisons", {})
     batches = {}
     witnesses = {}
     for batch, (kind, family, variant, arms, ordinals) in src["packs"].items():
-        if kind != "C3" or family not in FAMILIES:
+        matched_p7 = family == "P7" and batch in comparisons and variant in ("base", "brief", "review")
+        if kind != "C3" or (family not in FAMILIES and not matched_p7):
             continue
-        if (family, variant) not in CELLS and not (include_base and variant == "base"):
+        if not matched_p7 and (family, variant) not in CELLS and not (include_base and variant == "base"):
             continue
         if arms != [[MODEL, ROUTE, CAP]]:
             raise ValueError("unexpected funded C3 arm")
@@ -100,6 +109,24 @@ def matched_base_groups(groups, batches, verified, *, mixed_controls=()):
     # when one alternate wording has eight paid grades and both outcomes.
     return {key: ops for key, ops in groups.items()
             if key[1] == "base" and len(ops) == 8 and (key[0], key[3]) in mixed_cases}
+
+
+def comparison_student_groups(groups, batches, comparisons):
+    """Keep only exact original slots whose opposite-model controls were verified."""
+    eligible = {}
+    for batch, cases in comparisons.items():
+        if batch not in batches:
+            continue
+        family, variant, ordinals = batches[batch]
+        for scenario, models in cases.items():
+            f, v, n = identity(scenario)
+            if (f, v) != (family, variant) or n not in ordinals:
+                raise ValueError("comparison differs from frozen student case")
+            key = family, variant, batch, n
+            rows = groups.get(key)
+            if rows and {r["i"] for r in rows}.issubset(models.get(MODEL, ())):
+                eligible[key] = rows
+    return eligible
 
 
 def choose(groups, limit, cycle=0, outstanding=None, *, order=CELLS):
@@ -176,7 +203,9 @@ def visit(connection, path, digest, *, apply=False, refresh_epoch=None, frontier
 
 
 def _visit(connection, path, digest, *, apply):
-    batches, witness = scope(path, digest, include_base=True)
+    portfolio = read_portfolio(path, digest)
+    batches, witness = _scope(portfolio, include_base=True)
+    comparisons = portfolio.get("comparisons", {})
     with connection, connection.cursor() as c:
         if not apply:
             c.execute("set transaction read only")
@@ -208,7 +237,12 @@ def _visit(connection, path, digest, *, apply):
             apply=apply,
             promoted=0,
         )
-        if signed < CAP or hold or (fresh and room < (CAP * rate + 9999) // 10000):
+        if comparisons:
+            c.execute("""select exists(select from lab_arena_restart_claim_control where singleton
+                         and not operator_paused and guard_commitment='')""")
+            if not c.fetchone()[0]:
+                return out | dict(gate="native claim drain")
+        if signed < CAP or hold or (fresh and not comparisons and room < (CAP * rate + 9999) // 10000):
             return out | dict(
                 gate="epoch funding or original Inkling route unavailable"
             )
@@ -229,6 +263,9 @@ def _visit(connection, path, digest, *, apply):
             (list(batches),),
         )
         groups, outstanding = make_groups(c, batches)
+        comparable = comparison_student_groups(groups, batches, comparisons)
+        # Uncompared P7 work is outside the previously approved P8-P10 priority.
+        groups = {key: rows for key, rows in groups.items() if key[0] in FAMILIES}
         if not fresh:
             # An empty finite selection returns before workers can refresh their
             # valuation. Request recovery only for verified, still-unissued work.
@@ -240,7 +277,7 @@ def _visit(connection, path, digest, *, apply):
             )
             return out | dict(
                 gate="epoch valuation expired",
-                needs_epoch_refresh=bool(groups) and bool(c.fetchone()[0]),
+                needs_epoch_refresh=bool(groups or comparable) and bool(c.fetchone()[0]),
             )
         # Reordering an existing draw does not create a lease. The actual claim checks the original
         # key and 90% epoch limit again. Leave room for C4 in the rolling, highest-priority mix.
@@ -269,6 +306,15 @@ def _visit(connection, path, digest, *, apply):
             groups = matched_base_groups(groups, batches, (row[:4] for row in verified), mixed_controls=mixed)
             order = [(family, "base") for family in FAMILIES]
         ops = choose(groups, limit, epoch, outstanding, order=order)
+        if not ops and comparable:
+            # Prioritizing an unissued signed slot creates no lease and reserves no money.
+            # Keep one wave ready across epoch boundaries. Every paid claim still checks
+            # its current valuation, key, route, spending limit and epoch governor.
+            groups = comparable
+            limit = max(limit, lanes - sum(outstanding.values()))
+            order = [(family, variant) for family in (*FAMILIES, "P7")
+                     for variant in ("base", "brief", "review")]
+            ops = choose(groups, limit, epoch, outstanding, order=order)
         if apply and ops:
             promote_original_slots(c, ops)
         by = Counter((batches[x["b"]][0] + "/" + batches[x["b"]][1]) for x in ops)

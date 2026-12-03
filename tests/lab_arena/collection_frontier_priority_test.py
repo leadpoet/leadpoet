@@ -58,3 +58,46 @@ def test_frontier_refusal_preserves_the_already_committed_student_wave(monkeypat
         frontier_catalogue=tmp_path, frontier_digest="invalid")
     assert out["rows"] == rows and out["promoted"] == 1
     assert out["frontier"] == {"status": "refused", "error": "ValueError"}
+
+
+def test_funded_opposite_controls_win_within_model_without_expanding_original_scope():
+    # Pairs with an observed mixed student group take precedence over an easier
+    # unpaired short group. Keep whole original groups and bypass a held model.
+    ordinary = pack(QWEN, ordinal=411)
+    matched = pack(QWEN, ordinal=410)
+    packs = {"a": ordinary, "b": matched, "c": pack(KIMI, ordinal=413)}
+    rows = [("a", 0, 2, CAPS[QWEN]), ("b", 0, 2, CAPS[QWEN]), ("b", 1, 2, CAPS[QWEN]),
+            ("c", 0, 1, CAPS[KIMI]), ("c", 1, 1, CAPS[KIMI])]
+    compare = {"b": {matched["cases"][0]: {QWEN: [0, 1]}}}
+    selected, _ = choose(packs, rows, {(KIMI, STANDING_ROUTES[KIMI].tag)}, 2, comparisons=compare)
+    assert {(r["b"], r["i"]) for r in selected} == {("b", 0), ("b", 1)}
+    wrong = {"b": {ordinary["cases"][0]: {QWEN: [0, 1]}}}
+    selected, _ = choose(packs, rows, {(KIMI, STANDING_ROUTES[KIMI].tag)}, 2, comparisons=wrong)
+    assert [(r["b"], r["i"]) for r in selected] == [("a", 0)]
+
+
+def test_student_comparison_fallback_only_admits_original_case_model_and_slots():
+    from scripts.collection_student_priority import MODEL, comparison_student_groups
+    rows = [{"b": "p7", "i": 8}, {"b": "p7", "i": 9}]
+    ordinary = [{"b": "p7", "i": 16}]
+    key = ("P7", "review", "p7", 415)
+    cells = {key: rows, ("P7", "review", "p7", 416): ordinary}
+    packs = {"p7": ("P7", "review", [410, 415, 416])}
+    compare = {"p7": {"P7-s30000415": {MODEL: [8, 9]}}}
+    assert comparison_student_groups(cells, packs, compare) == {key: rows}
+    compare["p7"]["P7-s30000415"][MODEL] = [8]
+    assert not comparison_student_groups(cells, packs, compare)
+
+
+def test_only_pinned_p7_comparison_batches_enter_the_student_reader(tmp_path):
+    from hashlib import sha256
+    import json
+    from scripts.collection_student_priority import CAP, MODEL, ROUTE, scope
+    original = ["C3", "P7", "review", [[MODEL, ROUTE, CAP]], [415]]
+    d = {"packs": {"selected": original, "sibling": original}, "gates": {
+        f"C3|P7|review|{MODEL}|{ROUTE}": "source-witness"
+    }, "comparisons": {"selected": {"P7-s30000415": {MODEL: [0, 1]}}}}
+    src = tmp_path / "signed-portfolio.json"
+    src.write_text(json.dumps(d))
+    batches, witnesses = scope(src, sha256(src.read_bytes()).hexdigest(), include_base=True)
+    assert set(batches) == {"selected"} and witnesses == {("P7", "review"): "source-witness"}

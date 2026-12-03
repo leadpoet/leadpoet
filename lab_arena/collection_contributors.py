@@ -6,6 +6,7 @@ from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 
 from lab_arena.store import ArenaStoreUnavailable
 from scripts.collection_review import read_file
@@ -20,6 +21,11 @@ class _Payment:
     pool_rao: int | None
     closed_at: str | None
     digest: str
+    quote_state: str | None
+    block: int | None
+    block_hash: str | None
+    event_index: int | None
+    marked_microusd: dict
 
 
 @lru_cache(maxsize=128)
@@ -32,6 +38,7 @@ def _confirmed_payment(path: Path, epoch: int) -> _Payment:
             or receipt["quote_epoch"] != epoch or receipt["distribution_epoch"] != epoch + 1):
         raise ValueError("unconfirmed collection settlement")
     result = {}
+    marks = {}
     for hotkey, quote in receipt["quotes_microusd"].items():
         amount = receipt["amounts"][hotkey]
         paid = amount["actual_rao"]
@@ -42,13 +49,63 @@ def _confirmed_payment(path: Path, epoch: int) -> _Payment:
                 or receipt["miner_emissions_rao"].get(hotkey, 0) != paid):
             raise ValueError("settlement amount mismatch")
         result[hotkey] = (quote, paid)
+        mark = amount.get("actual_microusd_at_signed_price")
+        if type(mark) is int and mark >= 0:
+            marks[hotkey] = mark
     pool = receipt.get("total_miner_rao")
     emissions = receipt["miner_emissions_rao"]
     if (type(pool) is not int or pool <= 0
             or any(type(value) is not int or value < 0 for value in emissions.values())
             or sum(emissions.values()) != pool):
         pool = None
-    return _Payment(result, pool, receipt.get("closed_at"), sha256(data).hexdigest())
+    return _Payment(result, pool, receipt.get("closed_at"), sha256(data).hexdigest(),
+                    receipt.get("state_hash"), receipt.get("boundary"), receipt.get("block_hash"),
+                    receipt.get("event_index"), marks)
+
+
+def _settlement_progress(directory):
+    try:
+        progress = json.loads(read_file(directory / "status.json", maximum=4 << 20))["settlement"]
+        return progress if isinstance(progress, dict) else {}
+    except READ_ERRORS:
+        return {}
+
+
+def statement_payments(targets, hotkey, directory):
+    """Attach only this hotkey's verified chain receipt to its corresponding target."""
+    if not targets:
+        return []
+    through = _settlement_progress(directory).get("through")
+
+    def payment(target):
+        epoch = target["epoch"]
+        if type(epoch) is not int or epoch < 0:
+            return {"status": "unavailable"}
+        if target["state_hash"] is None:
+            return {"status": "awaiting_signature"}
+        if type(through) is not int:
+            return {"status": "unavailable"}
+        if epoch > through:
+            return {"status": "pending_receipt"}
+        try:
+            receipt = _confirmed_payment(directory / "settlements" / f"{epoch}.json", epoch)
+            quote, paid = receipt.amounts[hotkey]
+            if (receipt.quote_state != target["state_hash"] or quote != target["quote_microusd"]
+                    or not isinstance(receipt.block_hash, str) or not re.fullmatch(r"0x[0-9a-f]{64}", receipt.block_hash)
+                    or type(receipt.block) is not int or receipt.block < 1
+                    or type(receipt.event_index) is not int or receipt.event_index < 0
+                    or datetime.fromisoformat(receipt.closed_at).utcoffset() is None):
+                raise ValueError("receipt differs from the signed target or finalized block")
+            return {
+                "status": "confirmed", "distribution_epoch": epoch + 1, "paid_alpha_rao": str(paid),
+                "marked_microusd_at_signed_price": receipt.marked_microusd.get(hotkey),
+                "block": receipt.block, "block_hash": receipt.block_hash, "event_index": receipt.event_index,
+                "closed_at": receipt.closed_at,
+            }
+        except READ_ERRORS:
+            return {"status": "unavailable"}
+
+    return [{**target, "payment": payment(target)} for target in targets]
 
 
 def _latest_payout(progress, directory):
@@ -81,11 +138,8 @@ def public_page(rows, directory: Path):
     if not isinstance(rows, list) or len(rows) > PAGE_SIZE + 1:
         raise ArenaStoreUnavailable("unavailable collection contributors")
 
-    try:
-        progress = json.loads(read_file(directory / "status.json", maximum=4 << 20))["settlement"]
-        through = progress["through"]
-    except READ_ERRORS:
-        progress, through = {}, None  # Quotes remain available during a watcher outage.
+    progress = _settlement_progress(directory)
+    through = progress.get("through")
 
     miners = []
     for row in rows[:PAGE_SIZE]:

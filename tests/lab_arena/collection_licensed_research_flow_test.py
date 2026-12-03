@@ -195,6 +195,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     apply(p, next(SCRIPTS.glob("834-*.sql")))
     apply(p, next(SCRIPTS.glob("835-*.sql")))
     apply(p, next(SCRIPTS.glob("835-*.sql")))
+    apply(p, next(SCRIPTS.glob("838-*.sql")))
+    apply(p, next(SCRIPTS.glob("838-*.sql")))  # The projection is safe to install twice.
     p.activate()
     assert capacity(p)
 
@@ -635,7 +637,11 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             jobs = p.rpc("batch_jobs", spec.batch_id)
             assert len(jobs) == 1
             out = tmp_path / f"research-{count}.zip"
+            personal = intake.CollectionIntake(database, None, "live").statement(model_payer.ss58_address)
+            personal_job, = (j for j in personal["jobs"] if j["job_id"] == jobs[0]["job_id"])
+            assert personal_job["quote_epoch"] == (202 if expected else None)
             if expected:
+                assert personal_job["quote_epoch"] in {t["epoch"] for t in personal["weight_targets"]}
                 assert jobs[0]["status"] == "accepted" and jobs[0]["price_microusd"] == 30+tool_target
                 if independent:
                     allocations = p.sql("SELECT jsonb_object_agg(s.miner_hotkey,s.price_microusd) FROM public.collection_jobs j CROSS JOIN LATERAL public.collection_job_payees_v1(j) s WHERE job_id=%s",

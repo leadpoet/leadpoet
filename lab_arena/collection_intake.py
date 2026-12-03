@@ -703,9 +703,13 @@ class CollectionIntake:
         statement = self._rpc("statement", hotkey=hotkey, mode=self.mode)
         if self.mode == "live":
             statement["logging_policy_notice"] = logging_policy_notice()
-            statement["weight_targets"] = self.transport.rpc(
+            from pathlib import Path
+            from lab_arena.collection_contributors import statement_payments
+
+            targets = self.transport.rpc(
                 "collection_reward_statement_v1", {"p_hotkey": hotkey}
             )
+            statement["weight_targets"] = statement_payments(targets, hotkey, Path.home() / ".local/share/leadpoet/collection/watch")
         return statement
 
     def vault_receipts(self, hotkey, body):

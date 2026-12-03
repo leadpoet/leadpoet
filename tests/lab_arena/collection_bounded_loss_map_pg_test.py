@@ -27,10 +27,12 @@ def test_frozen_maximum_preserves_eligible_keys_priority_and_loss_holds(current)
             owner=True,
         )
 
+    install(p, 835)
     original = read()
     assert original["allowed"][A][normal[6].adapted["key_id"]] == [124, 1]
     assert original["allowed"][A][reserve[6].adapted["key_id"]] == [9_000, 0]
-    install(p, 835)
+    install(p, 836)
+    install(p, 836)
     install(p, 835)
     assert read() == original == read(None)
     for maximum in (1, 123, 124, 125, 9_001):

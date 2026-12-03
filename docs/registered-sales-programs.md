@@ -55,6 +55,52 @@ approved per-run and aggregate caps. The original 1,792-slot receipt owns
 only its original draws. Keep the [Amazon license and use policy](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0-license.html)
 with the route evidence.
 
+#### Internal evaluation on Pareto Inference
+
+The Pareto arm measures how often Ergo recovers a verified fictional account
+qualification error. Its assignment is the 50-case cohort in the
+[lab freeze record](https://github.com/leadpoet/Poet-26B/blob/main/results/ergo-p8-teacher-screen-2026-12-03.json).
+The original Bedrock route in that record identifies the proposal at freeze time.
+The evaluation pins `amazon/ergo-1.0-20261201` to `pareto-inference/mxfp4`
+through OpenRouter. The public preflight checks strict zero retention, tools,
+reasoning, precision and prices. Requests permit only Pareto and disable fallback.
+
+On the private gateway, use the original cohort, source-pack directory, hash-addressed
+inputs, rubric and pinned repositories. The default command verifies all source
+grants and checkpoints, re-derives the C4 generation allowances and checks the
+public catalog. It makes zero inference calls.
+
+```sh
+python -m scripts.evaluate_pareto_ergo \
+  --cohort "$PRIVATE_COHORT" --offers "$C4_PACKS" --inputs "$INPUTS" \
+  --prompt "$PROMPT" --champion-repo "$AGENT" --poet-repo "$POET"
+```
+
+After the lab's Gate 0 and owner funding approval, supply a dedicated
+`ERGO_EVAL_OWNER_OPENROUTER_KEY` with a provider-side spending limit. Add
+`--run --case-cap-microusd "$APPROVED_CASE_CAP" --total-cap-microusd "$APPROVED_TOTAL_CAP"`.
+Each call must fit both remaining ceilings at $1 per million input tokens
+and $3 per million output tokens. Price or route drift blocks execution.
+The command creates `pareto-ergo-evaluation-v1/` beside the cohort and refuses
+a second run there. After an interruption, reconcile billing and the existing
+case records before considering any new spend. A missing summary denotes an interrupted run.
+
+The grader checks the final decision and which sources the model had seen when
+it wrote the memo. Private records contain case ordinals, bounded verdicts and
+costs. Prompts, answers and reasoning stay in memory. Keep all 50 assignments
+in the denominator. Compare case ordinals with Mini, Flash and Pro only when
+checkpoint, tools and actual allowances match. This runner covers the Pareto arm.
+Its results never enter the miner queue, reward system or training export.
+
+Commercial student training remains a separate decision. The question to
+resolve with Amazon is whether Leadpoet may train and commercially deploy a
+separate Inkling-based model on synthetic outputs from this Ergo revision
+served by Pareto through OpenRouter. Record that decision against the model
+and route before proposing training admission.
+[Amazon license](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0-license.html) ·
+[Pareto terms](https://paretoinference.com/terms) ·
+[OpenRouter routing](https://openrouter.ai/docs/guides/routing/provider-selection).
+
 ### Staging funded programs
 
 Use the approved champion repository, the private Poet repository and the production rubric. Stage a finite one-case C1 pack with the following command. Set an explicit approved per-run ceiling with `--cap-microusd`, and use `--cap-for MODEL=MICROUSD` for individual models. The ceiling must cover the broker's worst-case request reservation and the full run, not only average observed cost. The proposed automatic $0.015–$0.035 caps were not retained: the current Kimi route reserves more than $0.078 for even a minimal 8,192-token request. Each assignment reserves only its own model's ceiling; existing packs keep their signed limits.

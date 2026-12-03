@@ -1,5 +1,6 @@
 """Stake boundaries and the actual service gate, including capacity planning."""
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,17 @@ from tests.lab_arena.test_lab_arena_service_rules import _runner_claim_service, 
 
 
 HOTKEY = "5" * 48
+
+
+def test_worker_decodes_chain_rao_without_importing_the_full_sdk(monkeypatch):
+    from bittensor.utils.balance import Balance
+
+    boundary = MIN_VALIDATOR_STAKE_WEIGHT * 10**9
+    values = [0, 1, boundary - 1, boundary, boundary + 1, 2**53 + 1, 2**64 - 1]
+    expected = [Balance.from_rao(rao).tao for rao in values]
+    monkeypatch.setitem(sys.modules, "bittensor.utils.balance", None)
+
+    assert [chain._runtime_stake_tao((rao,)) for rao in values] == expected
 
 
 @pytest.mark.parametrize("offset,eligible", [(-1, False), (0, True), (1, True)])

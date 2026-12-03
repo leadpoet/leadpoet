@@ -495,12 +495,9 @@ def _runtime_stake_tao(value: Any) -> float:
     rao = _chain_int(_runtime_scalar(value), "neuron total stake")
     if rao < 0:
         raise ArenaChainError("neuron total stake must be non-negative")
-    try:
-        from bittensor.utils.balance import Balance
-
-        return float(Balance.from_rao(rao).tao)
-    except (ImportError, TypeError, ValueError, AttributeError) as exc:
-        raise ArenaChainError("neuron total stake is invalid") from exc
+    # Balance.tao uses this integer divisor. Keep its exact float result
+    # without starting the Bittensor SDK in every funded worker process.
+    return rao / 1_000_000_000
 
 
 # ---------------------------------------------------------------------------

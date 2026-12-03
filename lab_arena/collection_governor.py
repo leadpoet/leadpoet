@@ -16,10 +16,13 @@ from lab_arena.collection_rewards import emission_valuation
 def prepare_epoch(
     graph, cutover, database, directory_lock, *, value=emission_valuation
 ):
-    snapshot = chain.finalized_epoch_snapshot(graph)
+    snapshot = chain.finalized_epoch_snapshot(graph, batch_storage=True)
     epoch = snapshot.settlement_epoch_id(cutover)
     block = snapshot.last_epoch_block
-    anchor = graph.finalized_block_hash(block)
+    # The scheduler was read at this finalized head. Use its known height
+    # to verify the boundary is finalized without fetching another head.
+    head = chain.BlockRef(number=snapshot.current_block, hash=snapshot.block_hash)
+    anchor = graph.finalized_block_hash(block, head=head)
     params = {"p_epoch": epoch, "p_boundary": block, "p_hash": anchor}
 
     def refresh(valuation):

@@ -518,6 +518,10 @@ def test_registered_selection_reads_and_validates_only_its_named_immutable_manif
         store_private_json(dest, raw)
         files.append((batch, dest, raw))
     chosen, path, original = files[2]
+    def unexpected_scan(*args, **kwargs):
+        pytest.fail("a finite selection must not enumerate the whole offer directory")
+
+    monkeypatch.setattr(type(tmp_path), "glob", unexpected_scan)
     opens = []
     native = collection_review.read_file
     def read(p, *args, **kwargs):

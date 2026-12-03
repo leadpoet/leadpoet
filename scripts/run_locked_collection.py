@@ -887,21 +887,22 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         print(json.dumps({"batch": name, "status": "pool_unavailable", "reason": reason}),
               file=sys.stderr, flush=True)
 
-    paths = sorted(directory.glob("pool-*.json"))
+    paths = None
     loaded = {}
-    if selected:
-        named = [path for path in paths if path.stem in selected]
-        if len(named) == len(selected) and len(named) < len(paths):
-            try:
-                loaded = {path: json.loads(read_file(path)) for path in named}
-            except (OSError, ValueError):
-                pass  # The ordinary scan below isolates and reports malformed files.
-            # Each standalone registered pack is its own group. Series and auto-corrections
-            # still require their peers to check for superseded or conflicting seed ranges.
-            if loaded and all(isinstance(raw, dict) and raw.get("program")
-                              and not raw.get("successor_seeds") and not raw.get("auto_from_program")
-                              for raw in loaded.values()):
-                paths = named
+    if selected and all(isinstance(batch, str) and re.fullmatch(r"pool-[0-9a-f]{64}", batch)
+                        for batch in selected):
+        named = [directory / (batch + ".json") for batch in sorted(selected)]
+        try:
+            loaded = {path: json.loads(read_file(path)) for path in named}
+        except (OSError, ValueError):
+            pass  # The ordinary scan below isolates and reports missing or malformed files.
+        # Series and auto-corrections need their peers to check for conflicts or supersession.
+        if loaded and all(isinstance(raw, dict) and raw.get("program")
+                          and not raw.get("successor_seeds") and not raw.get("auto_from_program")
+                          for raw in loaded.values()):
+            paths = named
+    if paths is None:
+        paths = sorted(directory.glob("pool-*.json"))
     active = {}
     retired = False
     failures = False

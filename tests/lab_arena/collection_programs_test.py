@@ -729,6 +729,12 @@ def test_affordable_frontier_rescue_is_frozen_only_into_new_funded_c4_draws():
     ordinary["arms"][0]["budget_retry_tokens"] = 6144
     with pytest.raises(ValueError, match="budget retry"):
         xp.load_experiment(ordinary, PROMPT)
+    other_models = (v3.CLOSE, v3.FAR)
+    other = _pack(doc, [case], other_models, dict.fromkeys(other_models, 100_000))
+    assert "budget_retry_tokens" not in other["arms"][0]
+    other["arms"][0]["budget_retry_tokens"] = 6144
+    with pytest.raises(ValueError, match="budget retry"):
+        xp.load_experiment(other, PROMPT)
     for value in (0, True, 8192, 16384):
         invalid = deepcopy(current)
         invalid["arms"][0]["budget_retry_tokens"] = value

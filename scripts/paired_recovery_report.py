@@ -90,14 +90,22 @@ def report(plan, trajectories, specs):
         if registered - planned:
             raise ValueError(f"plan omits {len(registered - planned)} of {len(registered)} registered "
                              f"sources in batch {batch!r}; cover every source in each batch it names")
-    if design == "repeat_control":
-        for case in sources.values():
-            retry, correction = case["retry"], case["correction"]
+    registered_retries = Counter()
+    for case in sources.values():
+        retry, correction = case["retry"], case["correction"]
+        first = specs[retry["batch_id"]].slots[retry["slot"]]
+        second = specs[correction["batch_id"]].slots[correction["slot"]]
+        if design == "repeat_control":
             if (retry["batch_id"] != correction["batch_id"] or retry["arm_id"] != correction["arm_id"]
-                    or specs[retry["batch_id"]].slots[retry["slot"]][2]
-                    >= specs[correction["batch_id"]].slots[correction["slot"]][2]):
+                    or first[2] >= second[2]):
                 raise ValueError("repeat_control assigns the earlier repeat of one registered arm to retry "
                                  "and a later repeat of the same arm to correction")
+        else:
+            retry_tokens = first[1].get("budget_retry_tokens")
+            if retry_tokens != second[1].get("budget_retry_tokens"):
+                raise ValueError("registered later-turn retry allowances differ between paired arms")
+            if retry_tokens is not None:
+                registered_retries[retry_tokens] += 1
     for row, pair, _ in trajectories:
         key = row["batch_id"], row["slot"]
         if key not in assignments:
@@ -195,6 +203,11 @@ def report(plan, trajectories, specs):
     result = {"measures": MEASURES, "preregistration": PREREGISTRATION, "intervention": design,
               "assigned_sources": len(sources), "verified_pairs_of_runs": paired,
               "settled_generator_microusd": total_cost}
+    if registered_retries:
+        result["registered_later_turn_retries"] = [
+            {"max_tokens": tokens, "assigned_sources": count}
+            for tokens, count in sorted(registered_retries.items())
+        ]
     if paired != len(sources):
         # Dropped runs can be outcome-dependent, so a partial cohort reports counts and no net figure.
         return dict(result, status="incomplete",

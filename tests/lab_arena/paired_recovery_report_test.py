@@ -58,8 +58,14 @@ def test_paired_yield_and_missing_costs():
     assert partial["settled_generator_microusd"]["retry"] is None
 
 
-def test_cross_arm_report_checks_registered_later_turn_allowance():
+@pytest.mark.parametrize("intervention", ["same_solver_hint", "expert_continuation"])
+def test_cross_arm_report_checks_registered_later_turn_allowance(intervention):
     plan, rows, specs = fixture()
+    plan["intervention"] = intervention
+    for row, _, _ in rows:
+        if intervention == "expert_continuation" and row["experiment"]["arm"] == "correction":
+            row["messages"].pop(1)
+            row["model"] = specs[row["batch_id"]].slots[0][1]["model"] = "deepseek/deepseek-v4-pro-0813"
     for spec in specs.values():
         spec.slots[0][1].update(max_tokens=8192, max_run_tokens=65536)
     before = report(plan, rows, specs)

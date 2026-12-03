@@ -7,7 +7,7 @@ import pytest
 from lab_arena import collection_programs as programs
 from lab_arena.collection_pool import POOL_TERMS_BY_RATE, pool_target_microusd
 from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
-from scripts.prepare_prospecting_campaign import KIMI, CampaignError, _native_argv, plan_campaign
+from scripts.prepare_prospecting_campaign import KIMI, CampaignError, main, plan_campaign
 
 
 FAMILIES = ("P7", "P8", "P9", "P10")
@@ -92,64 +92,77 @@ def test_model_and_followup_dimensions_are_explicit():
     assert row["teachers"]["slots"] == 96
 
 
-def test_only_native_supported_families_and_dimensions_are_allowed():
+def test_only_native_supported_families_are_allowed():
     with pytest.raises(CampaignError, match="one of P7"):
-        plan_campaign(families=("P6",), ordinal_start=400, ordinal_count=1)
+        plan_campaign(families=("P6",), ordinal_count=1)
+
+
+def test_plan_requires_explicit_size(tmp_path):
+    path = tmp_path / "plan.json"
     with pytest.raises(SystemExit):
-        _native_argv(
-            [
-                "--family",
-                "P8",
-                "--ordinal-start",
-                "400",
-                "--ordinal-count",
-                "1",
-                "--kimi",
-                "include",
-                *PRIVATE_PATHS,
-                "--repea=4",
-            ]
-        )
+        main(["plan", "--family", "P8", "--output", str(path)])
+    assert not path.exists()
 
 
-def test_native_argv_is_a_disjoint_shard_and_pins_pilot_wedge():
-    native = _native_argv(
-        [
-            "--family",
-            "P8",
-            "--ordinal-start",
-            "400",
-            "--ordinal-count",
-            "200",
-            "--shard-index",
-            "1",
-            "--shard-count",
-            "4",
-            "--recommended-caps",
-            "--kimi",
-            "include",
-            *PRIVATE_PATHS,
-        ]
-    )
-    assert native[-6:] == [
-        "--ordinal-start",
-        "450",
-        "--ordinal-count",
-        "50",
-        "--family",
-        "P8",
-    ]
-    assert "pilot-wedge" in native
-    assert "--recommended-caps" in native
-    assert "--kimi" not in native
+@pytest.fixture
+def preview(tmp_path, capsys):
+    path = tmp_path / "plan.json"
+    assert main(["plan", "--family", "P8", "--family", "P10", "--ordinal-count", "9",
+                 "--shard-index", "1", "--shard-count", "2", "--output", str(path)]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    return path, receipt["plan_sha256"]
 
 
-def test_materialize_requires_an_explicit_kimi_decision():
+@pytest.mark.parametrize("command", ["publish", "materialize"])
+def test_publish_uses_only_the_reviewed_shard(preview, monkeypatch, command):
+    path, digest = preview
+    calls = []
+    def native(argv):
+        calls.append(argv)
+        return 0
+    monkeypatch.setattr("scripts.collection_program_schedule.cli", native)
+    assert main([command, "--plan", str(path), "--plan-sha256", digest,
+                 "--kimi", "include", *PRIVATE_PATHS]) == 0
+    assert calls == [[*PRIVATE_PATHS, "--recommended-caps", "pilot-wedge",
+                      "--ordinal-start", "404", "--ordinal-count", "5",
+                      "--family", "P8", "--family", "P10"]]
+
+
+def test_publish_refuses_changed_inputs_before_calling_native(preview, monkeypatch):
+    path, digest = preview
+    monkeypatch.setattr("scripts.collection_program_schedule.cli", lambda _: pytest.fail("published"))
+    argv = ["publish", "--plan", str(path), "--plan-sha256", digest, "--kimi", "include", *PRIVATE_PATHS]
+    for override in (["--ordinal-count", "200"], ["--family", "P9"], ["--repea=4"]):
+        with pytest.raises(SystemExit):
+            main(argv + override)
     with pytest.raises(SystemExit):
-        _native_argv(["--family", "P8", *PRIVATE_PATHS])
-    with pytest.raises(CampaignError, match="cannot drop Kimi"):
-        _native_argv(["--family", "P8", "--kimi", "exclude", *PRIVATE_PATHS])
+        main(["materialize", "--family", "P8", "--kimi", "include", *PRIVATE_PATHS])
+    with pytest.raises(SystemExit):
+        main(["publish", "--plan", str(path), "--kimi", "include", *PRIVATE_PATHS])
+    with pytest.raises(SystemExit):
+        main(["publish", "--plan", str(path), "--plan-sha256", digest, *PRIVATE_PATHS])
+    assert main(["publish", "--plan", str(path), "--plan-sha256", digest,
+                 "--kimi", "exclude", *PRIVATE_PATHS]) == 2
     assert KIMI in programs.TEACHERS
+    saved = json.loads(path.read_text())
+    saved["ordinal_range"]["materialized_count"] = 200
+    path.write_text(json.dumps(saved))
+    assert main(argv) == 2
+    path.write_text(json.dumps(plan_campaign(families=("P9",), ordinal_count=200)))
+    assert main(argv) == 2
+
+
+def test_publish_rejects_drifted_caps_and_unreadable_plans(preview, monkeypatch):
+    path, digest = preview
+    monkeypatch.setattr("scripts.collection_program_schedule.cli", lambda _: pytest.fail("published"))
+    argv = ["publish", "--plan", str(path), "--plan-sha256", digest, "--kimi", "include", *PRIVATE_PATHS]
+    monkeypatch.setitem(RECOMMENDED_CAPS_MICROUSD, KIMI, RECOMMENDED_CAPS_MICROUSD[KIMI] + 1)
+    assert main(argv) == 2
+    for invalid in ("{", "null", "{}", "[]"):
+        path.write_text(invalid)
+        assert main(argv) == 2
+    path.unlink()
+    assert main(argv) == 2
 
 
 def test_ordinals_reuse_the_registered_patterns():

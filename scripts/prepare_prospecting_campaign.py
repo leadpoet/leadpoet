@@ -2,14 +2,15 @@
 """Plan or materialize a sharded, repeatable prospecting campaign.
 
 ``plan`` is offline and reports the exact native V3 program matrix.  The
-``materialize`` command delegates to the existing ``collection_program_schedule``
+``publish`` (also called ``materialize``) takes the saved plan and its preview digest
+and delegates to the existing ``collection_program_schedule``
 publisher, which owns signed terms, private inputs, duplicate checks, slot
 ownership, and scheduler-compatible ``pool-*.json`` offers.
 
 Ordinals select surface draws, not new tasks: each registered family has a fixed
 pattern bank and ``case_pattern = ordinal % patterns``. Ordinals 400+ redraw the
 same patterns used by training (0..199), reserved development (200..399) and the
-held-out panels. ``materialize`` also requires an explicit Kimi decision because
+held-out panels. Publishing requires an explicit Kimi decision because
 the registered pilot-wedge teacher set includes Kimi.
 """
 
@@ -168,7 +169,7 @@ def plan_campaign(
     *,
     families: Sequence[str] = DEFAULT_FAMILIES,
     ordinal_start: int = MIN_CAMPAIGN_ORDINAL,
-    ordinal_count: int = 200,
+    ordinal_count: int,
     shard_index: int = 0,
     shard_count: int = 1,
     campaign_id: str = "prospecting-wedge-v1",
@@ -241,38 +242,30 @@ def _write_new(path: str | Path, value: Any) -> None:
         raise
 
 
-def _common_parser(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--family", action="append", required=True)
-    parser.add_argument("--ordinal-start", type=int, default=MIN_CAMPAIGN_ORDINAL)
-    parser.add_argument("--ordinal-count", type=int, default=200)
-    parser.add_argument("--shard-index", type=int, default=0)
-    parser.add_argument("--shard-count", type=int, default=1)
+def _reviewed_plan(path: Path, expected_digest: str) -> dict[str, Any]:
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CampaignError(f"cannot read saved plan: {path}") from exc
+    if not isinstance(saved, dict) or saved.get("schema") != SCHEMA:
+        raise CampaignError("unknown prospecting plan schema")
+    if saved.pop("plan_sha256", None) != expected_digest or _digest(saved) != expected_digest:
+        raise CampaignError("saved plan differs from the reviewed digest")
 
-
-def _materialize_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        allow_abbrev=False,
-        description="Materialize one native pilot-wedge shard with fixed dimensions",
-    )
-    _common_parser(parser)
-    parser.add_argument("--prompt", type=Path, required=True)
-    parser.add_argument("--directory", type=Path, required=True)
-    parser.add_argument("--inputs", type=Path, required=True)
-    parser.add_argument("--champion-repo", type=Path, required=True)
-    parser.add_argument("--poet-repo", type=Path, required=True)
-    parser.add_argument("--environment-file", type=Path)
-    parser.add_argument(
-        "--recommended-caps",
-        action="store_true",
-        help="Explicitly confirm the native recommended caps (the default)",
-    )
-    parser.add_argument(
-        "--kimi",
-        choices=("include", "exclude"),
-        required=True,
-        help="Required decision: the registered teacher set includes " + KIMI,
-    )
-    return parser
+    # Regenerate before handing any dimensions to the native publisher. This also
+    # catches changes to registered model sets, recommended caps and pool rates.
+    try:
+        window = saved["ordinal_range"]
+        current = plan_campaign(
+            families=saved["families"], campaign_id=saved["campaign_id"],
+            ordinal_start=window["requested_start"], ordinal_count=window["requested_count"],
+            shard_index=window["shard_index"], shard_count=window["shard_count"],
+        )
+    except (KeyError, TypeError) as exc:
+        raise CampaignError("invalid dimensions in the saved plan") from exc
+    if current["plan_sha256"] != expected_digest:
+        raise CampaignError("current campaign differs from the reviewed plan; preview it again")
+    return current
 
 
 def _plan_cli(args: argparse.Namespace) -> int:
@@ -289,27 +282,22 @@ def _plan_cli(args: argparse.Namespace) -> int:
     print(json.dumps({
         "plan_sha256": plan["plan_sha256"],
         **plan["totals"],
+        "selected_families": plan["families"],
+        "ordinal_range": plan["ordinal_range"],
         "spend_ceiling": plan["spend_ceiling"],
         "pattern_note": PATTERN_NOTE,
     }, sort_keys=True))
     return 0
 
 
-def _native_argv(argv: Sequence[str]) -> list[str]:
-    """Translate wrapper controls into one native pilot-wedge invocation."""
-
-    args = _materialize_parser().parse_args(argv)
+def _publish_cli(args: argparse.Namespace) -> int:
     if args.kimi == "exclude":
         raise CampaignError(
             f"the registered pilot-wedge program pins all six teachers, including {KIMI}; "
             "it cannot drop Kimi without a new registered program, so nothing was published"
         )
-    families = _validate_families(args.family)
-    if len(families) != len(args.family):
-        raise CampaignError("duplicate family")
-    shard_start, shard_size = _shard(
-        args.ordinal_start, args.ordinal_count, args.shard_index, args.shard_count
-    )
+    plan = _reviewed_plan(args.plan, args.plan_sha256)
+    window = plan["ordinal_range"]
     native_argv = [
         "--prompt", str(args.prompt),
         "--directory", str(args.directory),
@@ -318,43 +306,41 @@ def _native_argv(argv: Sequence[str]) -> list[str]:
         "--poet-repo", str(args.poet_repo),
         "--recommended-caps",
         "pilot-wedge",
-        "--ordinal-start", str(shard_start),
-        "--ordinal-count", str(shard_size),
+        "--ordinal-start", str(window["materialized_start"]),
+        "--ordinal-count", str(window["materialized_count"]),
     ]
     if args.environment_file:
         native_argv.extend(["--environment-file", str(args.environment_file)])
-    for family in families:
+    for family in plan["families"]:
         native_argv.extend(["--family", family])
-    return native_argv
-
-
-def _materialize_cli(argv: Sequence[str]) -> int:
-    return schedule.cli(_native_argv(argv))
+    return schedule.cli(native_argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    raw = list(sys.argv[1:] if argv is None else argv)
-    if raw and raw[0] == "materialize":
-        try:
-            return _materialize_cli(raw[1:])
-        except CampaignError as exc:
-            print(f"prepare_prospecting_campaign: {exc}", file=sys.stderr)
-            return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
-    plan = sub.add_parser("plan", help="offline matrix and slot plan")
-    _common_parser(plan)
+    plan = sub.add_parser("plan", help="preview a campaign and optionally save its plan", allow_abbrev=False)
+    plan.add_argument("--family", action="append", required=True)
+    plan.add_argument("--ordinal-start", type=int, default=MIN_CAMPAIGN_ORDINAL)
+    plan.add_argument("--ordinal-count", type=int, required=True)
+    plan.add_argument("--shard-index", type=int, default=0)
+    plan.add_argument("--shard-count", type=int, default=1)
     plan.add_argument("--campaign-id", default="prospecting-wedge-v1")
     plan.add_argument("--output", type=Path)
-    sub.add_parser(
-        "materialize",
-        help="delegate to the signed native pilot-wedge compiler and scheduler",
-    )
-    args = parser.parse_args(raw)
+    publish = sub.add_parser("publish", aliases=["materialize"], allow_abbrev=False,
+                             help="stage the saved plan using the digest printed by its preview")
+    publish.add_argument("--plan", type=Path, required=True)
+    publish.add_argument("--plan-sha256", required=True)
+    for field in ("prompt", "directory", "inputs", "champion-repo", "poet-repo"):
+        publish.add_argument("--" + field, type=Path, required=True)
+    publish.add_argument("--environment-file", type=Path)
+    publish.add_argument("--recommended-caps", action="store_true",
+                         help="Explicitly confirm the recommended caps already bound to the plan")
+    publish.add_argument("--kimi", choices=("include", "exclude"), required=True,
+                         help="Required decision: the registered teacher set includes " + KIMI)
+    args = parser.parse_args(argv)
     try:
-        if args.command == "plan":
-            return _plan_cli(args)
-        raise CampaignError("unknown campaign command")
+        return _plan_cli(args) if args.command == "plan" else _publish_cli(args)
     except CampaignError as exc:
         print(f"prepare_prospecting_campaign: {exc}", file=sys.stderr)
         return 2

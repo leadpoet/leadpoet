@@ -1,6 +1,8 @@
 """A real in-flight priority draw can hide the cheaper student work from every worker."""
 
 from contextlib import closing
+from hashlib import sha256
+import json
 from uuid import uuid4
 
 from psycopg2.extras import Json
@@ -19,7 +21,7 @@ from tests.lab_arena.collection_v3_governor_pg_test import capacity, digest
 
 
 def test_stale_empty_pool_recovers_while_the_expensive_job_is_still_running(
-    current, monkeypatch
+    current, tmp_path
 ):
     p = current
     register(p, 1, 1, 4_000_000, proof("normal", 3_500_000))
@@ -55,14 +57,12 @@ def test_stale_empty_pool_recovers_while_the_expensive_job_is_still_running(
     select(p, "higher", protected["slot"], 0, 40_000)
     for i in range(8):
         select(p, name, i, 1, priority.CAP)
-    monkeypatch.setattr(
-        priority,
-        "scope",
-        lambda _path, _digest, *, include_base: (
-            {batch: ("P9", "brief", [1])},
-            {("P9", "brief"): witness["job_id"]},
-        ),
-    )
+    # Exercise the actual pinned file and original witness reader during recovery.
+    portfolio = tmp_path / "portfolio.json"
+    document = {"packs": {batch: ["C3", "P9", "brief", [[model, priority.ROUTE, priority.CAP]], [1]]},
+                "gates": {f"C3|P9|brief|{model}|{priority.ROUTE}": witness["job_id"]}}
+    portfolio.write_text(json.dumps(document))
+    pin = sha256(portfolio.read_bytes()).hexdigest()
     p.sql(
         "update collection_epoch_capacity set validated_at=now()-interval '6 minutes'",
         owner=True,
@@ -76,26 +76,26 @@ def test_stale_empty_pool_recovers_while_the_expensive_job_is_still_running(
         assert capacity(p)
 
     with closing(p.driver.connect(**p.dsn)) as conn:
-        preview = priority.visit(conn, None, None, refresh_epoch=refresh)
+        preview = priority.visit(conn, portfolio, pin, refresh_epoch=refresh)
         assert preview["needs_epoch_refresh"] and not calls
         p.sql(
             "update lab_arena_restart_claim_control set operator_paused=true where singleton",
             owner=True,
         )
-        paused = priority.visit(conn, None, None, apply=True, refresh_epoch=refresh)
+        paused = priority.visit(conn, portfolio, pin, apply=True, refresh_epoch=refresh)
         assert not paused["needs_epoch_refresh"] and not calls
         p.sql(
             "update lab_arena_restart_claim_control set operator_paused=false where singleton",
             owner=True,
         )
         p.rpc("route_backoff", model, priority.ROUTE, 120)
-        held = priority.visit(conn, None, None, apply=True, refresh_epoch=refresh)
+        held = priority.visit(conn, portfolio, pin, apply=True, refresh_epoch=refresh)
         assert not held.get("needs_epoch_refresh") and not calls
         p.sql(
             "update collection_route_backoff set unavailable_until=now()-interval '1 second'",
             owner=True,
         )
-        restored = priority.visit(conn, None, None, apply=True, refresh_epoch=refresh)
+        restored = priority.visit(conn, portfolio, pin, apply=True, refresh_epoch=refresh)
     assert (
         restored["epoch_refresh_attempted"]
         and restored["promoted"] == 7

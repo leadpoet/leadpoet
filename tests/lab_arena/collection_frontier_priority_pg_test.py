@@ -46,3 +46,28 @@ def test_native_claim_after_mixed_refill_keeps_signed_cost_and_is_idempotent(ord
     assert actual["job_id"]
     assert p.sql("select budget_microusd from collection_jobs where job_id=%s",
                  (actual["job_id"],),owner=True) == cap
+
+
+def test_matched_frontier_priority_respects_the_native_drain(ordered, tmp_path):
+    p = ordered
+    name = "paused-frontier"
+    batch = "pool-" + digest(name)
+    metadata = pack(QWEN)
+    case = metadata["cases"][0]
+    cap = CAPS[QWEN]
+    for slot in (0, 1):
+        select(p, name, slot, 2, cap)
+    doc = tmp_path / "matched.json"
+    doc.write_text(json.dumps({"packs": {batch: metadata},
+                               "comparisons": {batch: {case: {QWEN: [0, 1]}}}}))
+    with p.driver.connect(**p.dsn) as db, db.cursor() as cur:
+        cur.execute("create table if not exists lab_arena_restart_claim_control "
+                    "(singleton boolean primary key, operator_paused boolean, guard_commitment text)")
+        cur.execute("grant select on lab_arena_restart_claim_control to lab_arena_owner")
+        cur.execute("insert into lab_arena_restart_claim_control(singleton,operator_paused,guard_commitment) "
+                    "values(true,true,'') on conflict(singleton) do update set operator_paused=true")
+    with closing(p.driver.connect(**p.dsn)) as conn:
+        result = visit(conn, doc, sha256(doc.read_bytes()).hexdigest(), apply=True)
+    assert result["gate"] == "native claim drain" and result["promoted"] == 0
+    assert p.sql("select count(*) from collection_selected_slots where batch_id=%s and work_rank=2",
+                 (batch,), owner=True) == 2

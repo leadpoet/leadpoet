@@ -1424,7 +1424,7 @@ def run_governed_lanes(
     if not lane_ids:
         return 0
     limit = args.max_jobs
-    args = argparse.Namespace(**{**vars(args), "max_jobs": 1})
+    args = argparse.Namespace(**{**vars(args), "max_jobs": 1, "funded_worker_lanes": lanes})
     deadline = clock() + 1800
     counts = dict.fromkeys(lane_ids, 0)
     stopped = set()
@@ -1934,9 +1934,10 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                     offers = args.offer_directory.resolve()
                     lock = partial(lock_pool_admission, offers)
                     shard = getattr(args, "worker_shard", None)
-                    # A second finalized-chain read can overlap the other shard's
-                    # claim. PostgreSQL still serializes every funded admission.
-                    lease_lock = partial(lock_pool_admission, offers, shard=shard)
+                    # Check finality under the shard's queue immediately before the
+                    # native claim. The database retains its single funded writer.
+                    lease_lock = partial(lock_pool_admission, offers, shard=shard,
+                                         lanes=getattr(args, "funded_worker_lanes", 0))
                     preview = partial(lock_pool_preview, offers, shard) if shard is not None else None
                     epoch_id = (epoch_for_tick or prepare_epoch)(client, cutover, db, lock)
                     intake = GovernedIntake(db,cm,epoch_id,experiment.routes,

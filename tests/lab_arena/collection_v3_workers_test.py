@@ -668,6 +668,7 @@ def test_refill_and_drain_use_global_lane_ids_in_each_shard():
     seen = []
 
     def tick(args, lane, deadline):
+        assert args.funded_worker_lanes == 66
         seen.append(lane)
         return 1
 

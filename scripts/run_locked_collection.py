@@ -1891,7 +1891,10 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             if governed:
                 from lab_arena.collection_chain_access import lane_chain
                 stack.callback(db.close)
-                client = stack.enter_context(lane_chain(config, args.offer_directory))
+                shard = getattr(args, "worker_shard", None)
+                second_slot = (getattr(args, "funded_worker_lanes", 0) >= 256
+                               and shard is not None and shard % 2 == 1)
+                client = stack.enter_context(lane_chain(config, args.offer_directory, second_slot))
             else:
                 client = stack.enter_context(closing(chain.ArenaChain(config, chain.connect_substrate(config))))
             cutover = chain.load_arena_cutover()

@@ -554,7 +554,8 @@ def test_old_selected_series_member_cannot_skip_an_unselected_newer_peer(tmp_pat
                                        unexpected, lane=0, selected={old_id}) == 0
 
 
-def test_paid_burst_refreshes_finite_routing_hint_once_for_refilled_lanes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("shard_args", [[], ["--worker-shard", "0"]])
+def test_paid_burst_refreshes_finite_routing_hint_once_for_refilled_lanes(tmp_path, monkeypatch, shard_args):
     prompt = tmp_path / "prompt.json"
     prompt.write_text(json.dumps(PROMPT))
     raw = pool_raw(repeats=1)
@@ -608,6 +609,7 @@ def test_paid_burst_refreshes_finite_routing_hint_once_for_refilled_lanes(tmp_pa
                 "--max-jobs",
                 "2",
                 "--governed-workers",
+                *shard_args,
             ]
         )
         == 0
@@ -617,6 +619,7 @@ def test_paid_burst_refreshes_finite_routing_hint_once_for_refilled_lanes(tmp_pa
             (10_000_000, {batch}),
             (1_000_000, {later}),
         ]
+    assert (tmp_path / ".shard-refill" / "selection.json").is_file() == bool(shard_args)
     assert calls.count("collection_worker_funding_v1") == 1
     assert calls.count("collection_pool_fundable_v1") == 1
     assert calls.count("collection_routable_packs_v1") == 2
@@ -939,3 +942,44 @@ def test_one_unconfirmed_lane_does_not_retire_an_independent_idle_lane():
     for lane in range(65, 72):
         assert seen.count((lane, "old")) == seen.count((lane, "new")) == 1
     assert len(seen) == 15
+
+
+def test_shard_refills_share_one_fresh_native_read_and_recover_after_expiry(tmp_path, monkeypatch):
+    from lab_arena.store import ArenaStoreUnavailable
+
+    pack = "pool-" + "a" * 64
+    other = "pool-" + "b" * 64
+    responses = iter([(40, {pack}), ArenaStoreUnavailable(
+        "unavailable", operation="rpc", resource="collection_routable_packs_v1",
+        transport_error="ReadTimeout"), (30, {other})])
+    calls = []
+
+    def read(_):
+        calls.append(True)
+        time.sleep(0.03)
+        result = next(responses)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(worker, "_pool_poll", read)
+    pollers = [worker._finite_refill_poll(None, directory=tmp_path) for _ in range(4)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(lambda poll: poll(), pollers)) == [(40, {pack})] * 4
+    assert len(calls) == 1
+    file = tmp_path / ".shard-refill" / "selection.json"
+    assert file.stat().st_mode & 0o777 == 0o600
+    os.utime(file, (time.time() - 6, time.time() - 6))
+    assert pollers[2]() == (0, set())
+    assert pollers[0]() == (0, set())
+    file.write_text('{"torn":')
+    assert pollers[3]() == (30, {other})
+    assert len(calls) == 3
+
+
+def test_unwritable_shared_refill_takes_native_path(tmp_path, monkeypatch):
+    pack = "pool-" + "3" * 64
+    (tmp_path / ".shard-refill").write_text("invalid cache directory")
+    monkeypatch.setattr(worker, "_pool_poll", lambda _: (35, {pack}))
+    poll = worker._finite_refill_poll(None, directory=tmp_path)
+    assert poll() == (35, {pack})

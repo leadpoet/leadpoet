@@ -73,16 +73,15 @@ def close_lane_chain():
 
 
 @contextmanager
-def lane_chain(config, directory, second_slot=False):
+def lane_chain(config, directory):
     from scripts.prepare_collection_experiment import lock_pool_directory
 
     global _client
     folder = Path(directory) / ".chain-admission"
-    # Large shards use at most two cold handshakes across the gateway. Every
-    # opener checks the same atomically published endpoint cooldown under its slot.
-    admission = folder / "second" if second_slot else folder
+    # Serialize opening sockets only. Finalized checks and in-flight inference
+    # remain independent. A rejected handshake prevents other lanes from hammering it.
     if _client is None:
-        with lock_pool_directory(admission):
+        with lock_pool_directory(folder):
             if chain_cooling(directory):
                 raise ChainHandshakeThrottled("sandbox chain connection is cooling down")
             try:
@@ -90,8 +89,7 @@ def lane_chain(config, directory, second_slot=False):
             except chain.ArenaChainError as exc:
                 seconds = _retry_after(exc)
                 if seconds is not None:
-                    with lock_pool_directory(folder / "cooldown-writer"):
-                        _hold(folder, seconds)
+                    _hold(folder, seconds)
                     raise ChainHandshakeThrottled("chain connection rate limited") from exc
                 raise
     try:
@@ -100,6 +98,6 @@ def lane_chain(config, directory, second_slot=False):
         close_lane_chain()
         seconds = _retry_after(exc)
         if seconds is not None:
-            with lock_pool_directory(folder / "cooldown-writer"):
+            with lock_pool_directory(folder):
                 _hold(folder, seconds)
         raise

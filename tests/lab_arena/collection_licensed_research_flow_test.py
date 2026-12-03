@@ -188,6 +188,11 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     apply(p, next(SCRIPTS.glob("822-*.sql")))  # An idempotent release may be retried.
     apply(p, next(SCRIPTS.glob("827-*.sql")))
     apply(p, next(SCRIPTS.glob("827-*.sql")))
+    with closing(p.driver.connect(**p.dsn)) as connection, connection.cursor() as cursor:
+        connection.autocommit = True
+        cursor.execute("SET ROLE rate_test_migrator")
+        cursor.execute(next(SCRIPTS.glob("833-*.sql")).read_text())
+    apply(p, next(SCRIPTS.glob("834-*.sql")))
     p.activate()
     assert capacity(p)
 

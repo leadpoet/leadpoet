@@ -39,7 +39,8 @@ def _sign_record(entry: dict, key: Ed25519PrivateKey) -> dict:
 
 
 @pytest.mark.parametrize("family", V5_FAMILIES)
-def test_v5_search_asymmetric_admission_gates_and_saturation_guard(family):
+@pytest.mark.parametrize(("tested", "minimum_search_passes"), [(200, 170), (201, 171)])
+def test_v5_search_asymmetric_admission_gates_and_saturation_guard(family, tested, minimum_search_passes):
     key = Ed25519PrivateKey.generate()
     pub = key.public_key()
 
@@ -52,11 +53,11 @@ def test_v5_search_asymmetric_admission_gates_and_saturation_guard(family):
         "independent_solver": dict(item, tested=200, matched=200),
         "teacher": dict(
             item,
-            frontier_tested=200,
-            frontier_passed=108,  # 54% frontier pass@1 in [30%, 75%]
-            search_tested=200,
-            search_passed=172,    # 86% open-search coverage (+32 pp lift >= +10 pp)
-            misses_reviewed=28,
+            frontier_tested=tested,
+            frontier_passed=150,
+            search_tested=tested,
+            search_passed=minimum_search_passes,
+            misses_reviewed=tested - minimum_search_passes,
         ),
         "lazy_policies": dict(item, failures=list(V5_FAILURES)),
         "patterns": dict(item, distinct=64),
@@ -76,15 +77,14 @@ def test_v5_search_asymmetric_admission_gates_and_saturation_guard(family):
 
     # Reject saturated frontier suites (> 75% frontier pass@1)
     saturated = deepcopy(entry)
-    saturated["evidence"]["teacher"]["frontier_passed"] = 170  # 85% > 75%
+    saturated["evidence"]["teacher"].update(frontier_passed=170, search_passed=tested, misses_reviewed=0)
     with pytest.raises(ValueError, match="sandbox admission gates did not pass"):
         v3.verify_admission(_sign_record(saturated, key), pub)
 
-    # Reject insufficient open-search lift over frontier (< +10 pp)
+    # One fewer search pass still meets the 80% coverage floor but misses the lift threshold.
     low_lift = deepcopy(entry)
-    low_lift["evidence"]["teacher"]["frontier_passed"] = 148  # 74%
-    low_lift["evidence"]["teacher"]["search_passed"] = 162    # 81% (+7 pp < +10 pp)
-    low_lift["evidence"]["teacher"]["misses_reviewed"] = 38
+    low_lift["evidence"]["teacher"].update(search_passed=minimum_search_passes - 1,
+                                          misses_reviewed=tested - minimum_search_passes + 1)
     with pytest.raises(ValueError, match="sandbox admission gates did not pass"):
         v3.verify_admission(_sign_record(low_lift, key), pub)
 

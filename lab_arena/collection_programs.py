@@ -264,9 +264,8 @@ def verify_admission(record, key):
             and teacher["search_tested"] == teacher["frontier_tested"]
             and 0.30 <= teacher["frontier_passed"] / teacher["frontier_tested"] <= 0.75
             and 0.80 <= teacher["search_passed"] / teacher["search_tested"] <= 1.0
-            and (teacher["search_passed"] / teacher["search_tested"])
-            - (teacher["frontier_passed"] / teacher["frontier_tested"])
-            >= 0.10
+            # Both arms have the same sample size. Compare the 10-point lift in counts.
+            and 10 * (teacher["search_passed"] - teacher["frontier_passed"]) >= teacher["frontier_tested"]
             and teacher["misses_reviewed"] == teacher["search_tested"] - teacher["search_passed"]
         )
     else:

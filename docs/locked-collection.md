@@ -36,6 +36,10 @@ leadpoet collection-statement --mode live --wallet-name miner
 leadpoet collection-revoke --mode live --wallet-name miner --registration-id REGISTRATION_ID
 ```
 
+The live statement shows the latest 100 jobs and up to 100 quote epochs. A job's `confirmed_miner_cost_microusd` is its known provider bill. An unresolved reservation is a hold. Join an accepted job's `quote_epoch` to `weight_targets[].epoch` to follow its reward. The epoch's `quote_microusd` is the earned target before pool scaling, and `target_microusd` is the scaled USD target when the state is signed. Withheld and forfeited work has a separate `logging_reward` entry.
+
+Each epoch includes `payment.status`. `awaiting_signature` means the target has yet to be signed. `pending_receipt` means the settlement watcher has yet to verify that quote epoch. `confirmed` gives the observed `paid_alpha_rao` as a decimal string (one billion units per ALPHA), with the distribution epoch, finalized block hash and event index. The optional `marked_microusd_at_signed_price` values that payment at the quote's signed exchange rates. It does not measure cash sale proceeds. `unavailable` means the receipt could not establish the lab-only payment, including when a single UID also earned marketplace emissions. A missing receipt does not establish a zero payment.
+
 **Check how your key was used.** For a key sealed to the attested vault:
 
 ```bash

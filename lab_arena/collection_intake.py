@@ -988,6 +988,13 @@ OPENROUTER_BUDGET_LIMITS = ("openrouter_guardrail_budget", "openrouter_workspace
 
 
 def _validate_quality(summary, *, status=None):
+    if isinstance(summary, dict) and "incomplete_generator_sha256" in summary:
+        if (status != "failed" or not SHA.fullmatch(str(summary["incomplete_generator_sha256"]))
+                or set(summary) - {"incomplete_generator_sha256", "funding_refusal"}):
+            raise IntakeError("collection_quality_invalid")
+        # The finish RPC writes the proof on the governed job and preserves the
+        # normal quality payload, including the existing funding refusal.
+        summary = {k: v for k, v in summary.items() if k != "incomplete_generator_sha256"}
     if isinstance(summary, dict) and summary.get("training_status") == "incomplete":
         reasons = ("step_limit", "output_limit", "completion_unverified") if status == "rejected" else ()
         if status == "failed":

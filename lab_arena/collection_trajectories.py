@@ -16,10 +16,21 @@ SCHEMA = "collection.trajectories.v1"
 LABEL = re.compile(r"[A-Za-z0-9_ .:-]{1,128}")
 
 
+def _verify_funding_signature(hotkey, signature, message):
+    from lab_arena import chain
+
+    # Funding envelopes sign canonical JSON. The standalone wallet verifies
+    # those same bytes without starting the SDK in the funded worker.
+    try:
+        return chain.wallet_signature_verifier(hotkey, signature, message)
+    except Exception:
+        # Retain the production verifier's handling of a backend error.
+        return chain.verify_hotkey_signature(hotkey, signature, message)
+
+
 def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending=False, subset=False):
     """Use the original signed registration of each actual job, including retries."""
     from lab_arena import collection_intake as intake
-    from lab_arena.chain import verify_hotkey_signature
 
     from lab_arena.collection_pool import (
         LIVE_RESEARCH_POOL_SCOPE, LIVE_RESEARCH_POOL_TERMS_HASH, LIVE_RESEARCH_POOL_TERMS_BY_RATE, LIVE_RESEARCH_PROVIDER_TERMS_HASH, PUBLIC_SCRAPE_SCOPE, PUBLIC_SCRAPE_TERMS_HASH,
@@ -63,7 +74,7 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
             expected_scope=SCOPE["register"],
             expected_round_id=scope_id(mode),
             now=envelope["timestamp"],
-            verify_signature=verify_hotkey_signature,
+            verify_signature=_verify_funding_signature,
         )
         body = signed["body"]
         terms_hash = body.get("terms_sha256")
@@ -84,7 +95,7 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
                 proof = tool["consent"]
                 dl = contracts.validate_signed_request(
                     proof, expected_scope=SCOPE["register"], expected_round_id=scope_id(mode),
-                    now=proof["timestamp"], verify_signature=verify_hotkey_signature,
+                    now=proof["timestamp"], verify_signature=_verify_funding_signature,
                 )
                 if (intake.standing_limit(dl["body"]) != tool["limit"]
                         or dl["body"].get("funded_provider") != "deepline"

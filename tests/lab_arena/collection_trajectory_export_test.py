@@ -444,14 +444,39 @@ def test_pool_export_rechecks_original_standing_limit_and_priority(monkeypatch):
     j = {"job_id": "run", "miner_hotkey": signer.ss58_address}
     auth = dict(j, consent=envelope, registration_id=str(UUID(hex=envelope["request_id"])), mode="live",
                 generator_calls=1, unresolved=0, miner_cost_microusd=25, spend_limit_microusd=20000, priority=0)
-    monkeypatch.setattr(chain, "verify_hotkey_signature", chain.wallet_signature_verifier)
+    def unexpected_sdk(*args):
+        pytest.fail("collection grant verification loaded the full SDK")
+
+    monkeypatch.setattr(chain, "verify_hotkey_signature", unexpected_sdk)
     def verify():
         return verified_grants(SimpleNamespace(rpc=lambda *a: [auth]), "pool-" + "1" * 64, [j],
                                mode="live", scope=POOL_SCOPE, digest=POOL_TERMS_HASH)
     assert verify()["run"]["priority"] == 0
+    auth["consent"] = {**envelope, "body": {**body, "spend_limit_microusd": 99999}}
+    with pytest.raises(contracts.ArenaContractError, match="signature"):
+        verify()
+    auth["consent"] = envelope
     auth["priority"] = 1
     with pytest.raises(ValueError, match="original enrollment body"):
         verify()
     auth.update(priority=0, spend_limit_microusd=1000)
     with pytest.raises(ValueError, match="original enrollment body"):
         verify()
+
+
+def test_collection_verification_falls_back_only_on_backend_error(monkeypatch):
+    from unittest.mock import Mock
+    from lab_arena import chain
+    from lab_arena.collection_trajectories import _verify_funding_signature
+
+    args = ("hotkey", "signature", '{"body":{}}')
+    canonical = Mock(return_value=False)
+    wallet = Mock(return_value=False)
+    monkeypatch.setattr(chain, "verify_hotkey_signature", canonical)
+    monkeypatch.setattr(chain, "wallet_signature_verifier", wallet)
+
+    assert not _verify_funding_signature(*args)
+    canonical.assert_not_called()
+    wallet.side_effect = RuntimeError("wallet verifier unavailable")
+    assert not _verify_funding_signature(*args)
+    canonical.assert_called_once_with(*args)

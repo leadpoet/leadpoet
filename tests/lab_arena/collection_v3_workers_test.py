@@ -724,6 +724,52 @@ def test_finite_lane_refreshes_a_stale_scan_and_resumes_without_starving_later_p
     assert set(seen) == batches
 
 
+def test_removed_finite_cursor_resumes_past_churning_candidates(tmp_path):
+    batches = {}
+    for i in range(18):
+        raw = pool_raw(family="P7", repeats=1)
+        raw.pop("successor_seeds")
+        raw["id"] = f"churn-{i}"
+        batch = load_experiment(raw, PROMPT).batch_id
+        store_private_json(tmp_path / (batch + ".json"), raw)
+        batches[raw["id"]] = batch
+    ordered = sorted(batches.values())
+    earlier = set(ordered[:7])
+    alternating = ordered[7:9]
+    tail = ordered[9]
+    later = set(ordered[9:])
+    database = SimpleNamespace(rpc=lambda name, params: "open")
+    claims = []
+
+    def run(raw, *, before_claim):
+        batch = batches[raw["id"]]
+        attempted.append(batch)
+        assert batch in selected
+        if batch in earlier:
+            return 0  # These previews lost their available funding to another lane.
+        before_claim()
+        claims.append(batch)
+        return 1
+
+    for cycle in range(8):
+        # One pack becomes eligible as its peer disappears between funding hints.
+        selected = earlier | {alternating[cycle % 2]} | later
+        attempted = []
+        assert worker.poll_pool_experiments(PROMPT, tmp_path, database, run, lane=0, selected=selected) == 1
+        assert len(attempted) == len(set(attempted)) <= 8
+        if tail in claims:
+            break
+    assert claims == [*alternating, tail]
+
+    # A removed cursor beyond the final group wraps to the first eligible group.
+    (tmp_path / ".last-pool-program-2").write_text(ordered[-1])
+    (tmp_path / ".last-pool-program-2").chmod(0o600)
+    selected = set(alternating) | {tail}
+    attempted = []
+    assert worker.poll_pool_experiments(PROMPT, tmp_path, database, run, lane=2, selected=selected) == 1
+    assert attempted == [alternating[0]]
+
+
 def test_even_sized_finite_selection_spreads_the_first_preview_across_lanes(tmp_path):
     batches = set()
     for i in range(16):

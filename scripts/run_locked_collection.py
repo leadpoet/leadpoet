@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 from lab_arena.collection_controls import ControlPack, PACK_SCHEMA
 import json
 import os
@@ -946,14 +947,14 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
     # A finite database hint can change while other lanes scan. Bound the
     # number of distinct packs attempted on one copy and resume from the cursor.
     finite_window = 8 if lane is not None and selected is not None else None
-    if lane and groups:
-        offset = lane % len(groups)
-        groups = groups[offset:] + groups[:offset]
+    offset = lane % len(groups) if lane and groups else 0
     if cursor.exists():
         previous = read_file(cursor, maximum=128).decode()
-        if previous in groups:
-            index = groups.index(previous) + 1
-            groups = groups[index:] + groups[:index]
+        if finite_window is not None or previous in groups:
+            # Funding hints can drop the last visited pack. Continue in sorted
+            # order from its successor even when another lane has taken it.
+            offset = bisect_right(groups, previous)
+    groups = groups[offset:] + groups[:offset]
     def remember(group):
         with NamedTemporaryFile(dir=directory, delete=False) as out:
             out.write(group.encode())

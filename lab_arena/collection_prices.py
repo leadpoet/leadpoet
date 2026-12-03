@@ -62,6 +62,42 @@ def _true_zdr_routes(open_url):
     return matches
 
 
+def _distillable_revision(model, revision, open_url):
+    permitted = _catalog("https://openrouter.ai/api/v1/models?distillable=true", open_url)
+    if not isinstance(permitted, list):
+        raise CatalogError("provider_catalog_invalid", "malformed training-permission catalog")
+    return any(isinstance(row, dict) and row.get("id") == model
+               and row.get("canonical_slug") == revision for row in permitted)
+
+
+def _pinned_endpoint(model, route, revision, strict, open_url):
+    data = _catalog("https://openrouter.ai/api/v1/models/" + model + "/endpoints", open_url)
+    if not isinstance(data, dict) or data.get("id") != model or not isinstance(data.get("endpoints"), list):
+        raise CatalogError("provider_catalog_invalid", "wrong endpoint catalog model")
+    candidates = [
+        row for row in data["endpoints"]
+        if isinstance(row, dict) and row.get("tag") == route and row.get("status") == 0
+        and row.get("model_id") == model and isinstance(row.get("name"), str)
+        and row["name"].endswith(" | " + revision)
+    ]
+    if len(candidates) != 1:
+        raise CatalogError("configured_endpoint_unavailable", "configured endpoint unavailable for " + model)
+    endpoint = candidates[0]
+    if not strict.get((model, route, endpoint["name"]), False):
+        raise CatalogError("strict_retention_unavailable", "strict zero-retention endpoint unavailable for " + model)
+    return endpoint
+
+
+def check_teacher_catalog(model, route, revision, *, open_url=None):
+    """Read public route evidence without granting admission or contacting inference."""
+    open_url = open_url or broker._DIRECT_URLOPEN
+    endpoint = _pinned_endpoint(model, route, revision, _true_zdr_routes(open_url), open_url)
+    if not {"tools", "reasoning"} <= set(endpoint.get("supported_parameters") or ()):
+        raise CatalogError("configured_endpoint_unavailable", "teacher route lacks tools or reasoning")
+    if not _distillable_revision(model, revision, open_url):
+        raise CatalogError("training_permission_unavailable", "teacher revision missing from distillable catalog")
+
+
 def endpoint_prices(routes, *, open_url=None, models=None):
     open_url = open_url or broker._DIRECT_URLOPEN
     rows = []
@@ -72,31 +108,7 @@ def endpoint_prices(routes, *, open_url=None, models=None):
         raise ValueError("no collection endpoint selected")
     strict = _true_zdr_routes(open_url)
     for model, route in selected.items():
-        url = "https://openrouter.ai/api/v1/models/" + model + "/endpoints"
-        data = _catalog(url, open_url)
-        if data["id"] != model:
-            raise CatalogError(
-                "provider_catalog_invalid", "wrong endpoint catalog model"
-            )
-        candidates = [
-            row
-            for row in data["endpoints"]
-            if row["tag"] == route
-            and row["status"] == 0
-            and row["model_id"] == model
-            and row["name"].endswith(" | " + revisions[model])
-        ]
-        if len(candidates) != 1:
-            raise CatalogError(
-                "configured_endpoint_unavailable",
-                "configured endpoint unavailable for " + model,
-            )
-        if not strict.get((model, route, candidates[0]["name"]), False):
-            raise CatalogError(
-                "strict_retention_unavailable",
-                "strict zero-retention endpoint unavailable for " + model,
-            )
-        endpoint = candidates[0]
+        endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)
         if model in HOSTED_STUDENT_ROUTES and (
             endpoint.get("quantization") != "fp4"
             or "tools" not in (endpoint.get("supported_parameters") or [])
@@ -118,11 +130,7 @@ def endpoint_prices(routes, *, open_url=None, models=None):
                         "hosted student canonical revision changed",
                     )
             else:
-                permitted = _catalog("https://openrouter.ai/api/v1/models?distillable=true", open_url)
-                if not isinstance(permitted, list) or not any(
-                    isinstance(row, dict) and row.get("id") == model and row.get("canonical_slug") == revisions[model]
-                    for row in permitted
-                ):
+                if not _distillable_revision(model, revisions[model], open_url):
                     raise CatalogError("training_permission_unavailable", "hosted student revision unavailable for distillation")
         provider = endpoint.get("provider_name")
         if not isinstance(provider, str) or not provider.strip():
@@ -130,7 +138,7 @@ def endpoint_prices(routes, *, open_url=None, models=None):
                 "provider_identity_missing", "missing provider identity for " + model
             )
         providers[model] = provider
-        pricing = candidates[0]["pricing"]
+        pricing = endpoint["pricing"]
         if not {"prompt", "completion"} <= set(pricing):
             raise CatalogError(
                 "provider_prices_incomplete", "incomplete endpoint prices"

@@ -18,6 +18,45 @@ Evaluate a resulting checkpoint and the untuned model on the same untouched work
 
 ## Starting a program
 
+### Amazon Ergo teacher screen
+
+The proposed P8 experiment compares Amazon Ergo-1.0, DeepSeek Flash, DeepSeek
+Pro and an unaided Inkling 2 Mini retry on the same verified Mini errors.
+The [lab preregistration](https://github.com/leadpoet/Poet-26B/blob/main/docs/prospecting-frontier-preregistration-2026-12-02.md#amazon-ergo-teacher-screen)
+defines the outcome, controls and training decision. Use the fictional
+account qualification task only.
+
+Run `python -m scripts.prepare_collection_experiment check-teacher-screen`
+to read public OpenRouter catalog evidence. The pin is
+`amazon/ergo-1.0-20261201` on `amazon-bedrock/us`. A nonzero exit identifies
+a blocked check. On December 3, 2026 the US endpoint appeared in the strict
+zero-retention inventory and the revision was absent from the distillable
+catalog. The check sends no inference requests.
+
+Before viewing teacher outputs, freeze the input packs and run:
+
+```sh
+python -m scripts.prepare_collection_experiment freeze-teacher-screen \
+  --batch "$P8_C4_PACK" --inputs "$INPUTS" --prompt "$PROMPT" \
+  --champion-repo "$AGENT" --poet-repo "$POET" --output "$PRIVATE_COHORT"
+```
+
+Repeat `--batch` for every prespecified input pack. The command replays the
+normal provenance checks, picks at most one verified error per pattern and
+writes up to 50 state references to a new private file. For funded failures
+it needs the usual read access to the source job and evidence store. For
+node sources it needs the trusted producer public key. Record the cohort file
+digest before comparing arms.
+
+This file is a research input. Funded release requires the lab gate, an
+eligible exact route, a verified owner-funded synthetic probe, reviewed
+worker and database admission, and a separate scoped receipt with the
+approved per-run and aggregate caps. The original 1,792-slot receipt owns
+only its original draws. Keep the [Amazon license and use policy](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0-license.html)
+with the route evidence.
+
+### Staging funded programs
+
 Use the approved champion repository, the private Poet repository and the production rubric. Stage a finite one-case C1 pack with the following command. Set an explicit approved per-run ceiling with `--cap-microusd`, and use `--cap-for MODEL=MICROUSD` for individual models. The ceiling must cover the broker's worst-case request reservation and the full run, not only average observed cost. The proposed automatic $0.015–$0.035 caps were not retained: the current Kimi route reserves more than $0.078 for even a minimal 8,192-token request. Each assignment reserves only its own model's ceiling; existing packs keep their signed limits.
 
 ```sh

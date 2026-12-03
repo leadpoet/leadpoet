@@ -11,10 +11,20 @@ from lab_arena.service import ArenaService, ServiceError
 from lab_arena.chain import wallet_signature_verifier
 
 
+def _no_vault_deployment():
+    from lead_order_vault import trust
+
+    raise trust.VaultNotConfigured("The vault is not deployed yet (empty deployment.json).")
+
+
 @pytest.mark.parametrize("priority", [None, 0, 1])
 @pytest.mark.parametrize("reward_rate_bps", [12500, 13000, 15000])
 def test_registration_authorizes_a_total_and_reuse_without_per_run_selection(monkeypatch, priority, reward_rate_bps):
+    from lead_order_vault import trust
+
     key = Keypair.create_from_uri("//StandingSandbox")
+    # This covers the KMS route, so it must not read the repository's live vault pins.
+    monkeypatch.setattr(trust, "load_deployment", _no_vault_deployment)
     for name in ("OPENROUTER_API_KEY", "OPENROUTER_MANAGEMENT_KEY"):
         monkeypatch.setenv(name, "sk-or-v1-" + "m" * 40)
     published = intake.terms("live", POOL_SCOPE, reward_rate_bps=reward_rate_bps)

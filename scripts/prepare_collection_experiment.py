@@ -194,6 +194,8 @@ def main(argv=None):
         return cli(argv)
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    from scripts.collection_teacher_screen import add_commands, teacher_screen
+    add_commands(sub)
     prepare = sub.add_parser(
         "prepare",
         help="Sign original evidence on the producing machine and stage private inputs",
@@ -273,6 +275,8 @@ def main(argv=None):
     for name in ("results", "private-key", "output"):
         feedback.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.action in {"check-teacher-screen", "freeze-teacher-screen"}:
+        return teacher_screen(args)
     if args.action == "prepare-pool":
         return prepare_pool(args)
     if args.action == "sign-feedback":

@@ -43,16 +43,16 @@ independent of those panels.
 ```bash
 python -m scripts.prepare_prospecting_campaign plan \
   --family P7 --family P8 --family P9 --family P10 \
-  --ordinal-start 400 --ordinal-count 200 \
-  --shard-index 0 --shard-count 4 \
-  --output /private/state/prospecting-shard-0.json
+  --ordinal-start 400 --ordinal-count 4 \
+  --output /private/state/prospecting-smoke.json
 ```
 
-The output is a hash-bound matrix with the materialized range, expected C3/C2
-slots, model and variant dimensions, pattern coverage, the conditional C4 policy,
-and the native slot key. It is a dry-run only. Re-running it with the same inputs produces the
-same `plan_sha256`. This digest identifies the estimate. The scheduler identifies
-actual offers with their native content hashes. Adjacent shards cover disjoint ordinals.
+This four-ordinal smoke previews 1,792 draws. Every preview requires an explicit
+`--ordinal-count`. For a larger campaign, select one shard per preview using
+`--shard-index` and `--shard-count`. The preview prints the families, ordinal
+range, planned slots, spend ceilings and `plan_sha256`. Save that digest with
+the review. The saved JSON also records model and presentation dimensions and
+the conditional C4 policy. Identical inputs produce the same plan digest.
 
 `spend_ceiling` multiplies the planned draws by the native per-run caps
 (`RECOMMENDED_CAPS_MICROUSD`). It reports the miner spend ceiling in total and
@@ -76,11 +76,9 @@ Poet repositories, the wrapper delegates to the native compiler. It writes the
 same private `pool-*.json` offers that the scheduler already consumes:
 
 ```bash
-python -m scripts.prepare_prospecting_campaign materialize \
-  --family P7 --family P8 --family P9 --family P10 \
-  --ordinal-start 400 --ordinal-count 200 \
-  --shard-index 0 --shard-count 4 \
-  --recommended-caps \
+python -m scripts.prepare_prospecting_campaign publish \
+  --plan /private/state/prospecting-smoke.json \
+  --plan-sha256 "$REVIEWED_PLAN_SHA256" \
   --kimi include \
   --prompt /private/prompt.json \
   --directory /private/pool \
@@ -95,13 +93,15 @@ must pass `--kimi include` or `--kimi exclude`. The registered pilot-wedge
 program pins all six teachers and cannot drop one, so `--kimi exclude` refuses
 and publishes nothing. A Kimi-free campaign needs its own registered program.
 
-The wrapper accepts only those private paths (plus an optional scoped
-environment file and the Kimi decision) and constructs the canonical invocation of
-`python -m scripts.prepare_collection_experiment prepare-v3 pilot-wedge`.
-It pins the campaign's registered variants, eight repeats, student route,
-recommended caps, and ordinal shard; dimension-changing native overrides are
-refused, including abbreviated flags. Pilot-wedge enables its registered C4
-follow-up behavior itself.
+Set `REVIEWED_PLAN_SHA256` to the complete `sha256:...` printed by the
+reviewed preview. Publishing reads the saved plan once, checks that digest,
+and regenerates the plan with the current campaign settings before staging
+offers. If the file, recommended caps or planned dimensions differ, generate
+and review a new preview. Earlier saved v1 plans still work when they match.
+The existing `materialize` name is an alias for `publish` and takes the same
+plan and digest. Both refuse overrides to the reviewed dimensions. The native
+publisher still validates private inputs and enables the registered C4 behavior.
+An active funded selection must include the slots before a worker can claim them.
 The existing publisher checks frozen registry and source revisions, preserves
 existing ownership, refuses equivalent funded slots, and skips already-owned
 pilot-wedge slots. This is the repeat/overlap proof; the plan does not maintain

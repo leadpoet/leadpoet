@@ -13,9 +13,7 @@ from lab_arena.collection_prices import CatalogError, endpoint_prices
 from lab_arena.collection_rewards import emission_valuation
 
 
-def prepare_epoch(
-    graph, cutover, database, directory_lock, *, value=emission_valuation
-):
+def funding_boundary(graph, cutover):
     snapshot = chain.finalized_epoch_snapshot(graph, batch_storage=True)
     epoch = snapshot.settlement_epoch_id(cutover)
     block = snapshot.last_epoch_block
@@ -23,6 +21,15 @@ def prepare_epoch(
     # to verify the boundary is finalized without fetching another head.
     head = chain.BlockRef(number=snapshot.current_block, hash=snapshot.block_hash)
     anchor = graph.finalized_block_hash(block, head=head)
+    return epoch, block, anchor
+
+
+def prepare_epoch(graph, cutover, database, directory_lock, *, value=emission_valuation):
+    epoch, block, anchor = funding_boundary(graph, cutover)
+    return register_epoch(database, directory_lock, epoch, block, anchor, lambda n: value(graph, n))
+
+
+def register_epoch(database, directory_lock, epoch, block, anchor, valuation_at):
     params = {"p_epoch": epoch, "p_boundary": block, "p_hash": anchor}
 
     def refresh(valuation):
@@ -33,7 +40,7 @@ def prepare_epoch(
     if refresh(None) is not True:
         # Parallel lanes on this host use a single fresh oracle observation.
         with directory_lock():
-            if refresh(None) is not True and refresh(value(graph, block)) is not True:
+            if refresh(None) is not True and refresh(valuation_at(block)) is not True:
                 raise ValueError("standing epoch has no measured funding capacity")
     return epoch
 

@@ -58,7 +58,10 @@ def lock_pool_directory(directory):
 
 def lock_pool_preview(directory, shard, *, lane=None, lanes=0):
     """Distribute read-only checks while retaining capacity for funding and settlement."""
-    index = lane % 3 if lanes >= 128 and lane is not None else shard % 2
+    # Even at the widest tier, reserve connections for funded claims, receipts
+    # and the gateway. The production PostgREST pool has ten connections.
+    preview_queues = 4 if lanes >= 256 else 3
+    index = lane % preview_queues if lanes >= 128 and lane is not None else shard % 2
     name = f".claim-preview-{index}" if index else ".claim-preview"
     return lock_pool_directory(directory / name)
 

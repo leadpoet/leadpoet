@@ -207,14 +207,28 @@ def test_catalog_hold_rechecks_another_model_in_the_same_frozen_program(tmp_path
 
 
 def test_epoch_source_is_native_or_cached_and_refuses_missing_measurement(monkeypatch):
-    graph = SimpleNamespace(finalized_block_hash=lambda n: "0x" + "ab" * 32)
-    snap = SimpleNamespace(last_epoch_block=900, settlement_epoch_id=lambda cut: 199)
-    monkeypatch.setattr(gov.chain, "finalized_epoch_snapshot", lambda g: snap)
+    head = gov.chain.BlockRef(number=905, hash="0x" + "dc" * 32)
+    boundary_hash = "0x" + "ab" * 32
+
+    def finalized_block_hash(number, **kwargs):
+        assert number == 900 and kwargs["head"] == head
+        return boundary_hash
+
+    graph = SimpleNamespace(finalized_block_hash=finalized_block_hash)
+    snap = SimpleNamespace(current_block=head.number, block_hash=head.hash,
+                           last_epoch_block=900, settlement_epoch_id=lambda cut: 199)
+
+    def finalized_snapshot(client, *, batch_storage=False):
+        assert client is graph and batch_storage
+        return snap
+
+    monkeypatch.setattr(gov.chain, "finalized_epoch_snapshot", finalized_snapshot)
     values = []
 
     def rpc(op, params):
         assert op == "collection_epoch_capacity_v1"
         assert params["p_epoch"] == 199 and params["p_boundary"] == 900
+        assert params["p_hash"] == boundary_hash
         if params["p_valuation"] is not None:
             values.append(params["p_valuation"])
         return bool(values)

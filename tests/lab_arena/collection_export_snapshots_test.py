@@ -3,6 +3,7 @@
 from hashlib import sha256
 import configparser
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -952,3 +953,95 @@ def test_sparse_failed_batches_use_the_same_bounded_read_pool(lab, monkeypatch):
         row = groups[batch]["P7-s1"]["members"]["failed"]
         assert row["interruption"] == sha256(sources[f"collection/{batch}/failed/interruption.json"]).hexdigest()
         assert row["quarantine"] == sha256(sources[f"collection/{batch}/failed/saved/quarantine.json"]).hexdigest()
+
+
+def test_two_independent_case_proofs_share_original_read_budget_and_publish_once(lab, monkeypatch):
+    from threading import Barrier
+
+    for case in ("P7-s1", "P7-s2", "P7-s3"):
+        lab.add(FIRST, case, case=case)
+    both = Barrier(2, timeout=3)
+    readers = {}
+    original = snapshots._pack
+
+    def check(raw, prompt, source, assets, directory, case, members, previous):
+        if case != "P7-s1":
+            readers[case] = assets
+            both.wait()
+        return original(raw, prompt, source, assets, directory, case, members, previous)
+
+    publications = []
+    monkeypatch.setattr(snapshots, "_pack", check)
+    result = snapshots.observe(
+        lab.root, lab.out, SimpleNamespace(rpc=lab.rpc), None,
+        max_groups=3, deadline=time.monotonic() + 70, begin_publication=lambda: publications.append(1),
+    )
+    left, right = readers.values()
+    assert left is not right and left.executor is right.executor
+    assert left.width + right.width == snapshots.EXPORT_READERS
+    assert publications == [1] and result["released"] == 3
+    assert result["last_group"].endswith("/P7-s3")
+
+
+def test_interrupted_pair_only_moves_cursor_past_consecutive_verified_results(lab, monkeypatch):
+    from threading import Event
+
+    for case in ("P7-s1", "P7-s2", "P7-s3"):
+        lab.add(FIRST, case, case=case)
+    earlier_done = Event()
+    started = Event()
+    original = snapshots._pack
+
+    def check(raw, prompt, source, assets, directory, case, members, previous):
+        if case == "P7-s1":
+            return original(raw, prompt, source, assets, directory, case, members, previous)
+        if case == "P7-s3":
+            started.set()
+            assert earlier_done.wait(3)
+            raise snapshots.ExportWindowExpired("bounded original read")
+        assert started.wait(3)
+        packed = original(raw, prompt, source, assets, directory, case, members, previous)
+        earlier_done.set()
+        return packed
+
+    monkeypatch.setattr(snapshots, "_pack", check)
+    result = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=lab.rpc), None,
+                               max_groups=3, deadline=time.monotonic() + 70)
+    assert result["released"] == 2 and result["last_group"].endswith("/P7-s2")
+    assert lab.index()[FIRST]["P7-s3"]["queued"]
+    monkeypatch.setattr(snapshots, "_pack", original)
+    resumed = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=lab.rpc), None, result, max_groups=3)
+    assert resumed["released"] == 3 and resumed["last_group"].endswith("/P7-s3")
+
+
+def test_proof_timeout_cancels_remaining_source_reads_before_return():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from lab_arena.collection_journal import ExportReads
+
+    started = Event()
+    stopped = Event()
+    calls = []
+    def build(item, reader):
+        if item == 0:
+            return "first"
+        if item == 1:
+            assert started.wait(2)
+            raise snapshots.ExportWindowExpired("original proof timed out")
+        started.set()
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            try:
+                reader.before_read()
+            except snapshots.ExportWindowExpired:
+                stopped.set()
+                reader.get_bounded("must-not-start", 4)
+            time.sleep(.005)
+        pytest.fail("cancelled proof kept reading")
+
+    source = SimpleNamespace(get_bounded=lambda *args: calls.append(args))
+    with ThreadPoolExecutor(10) as pool:
+        reader = ExportReads(source, pool, 10, overlap_receipts=True)
+        assert list(snapshots._verified_groups([0, 1, 2], build, reader, time.monotonic() + 30)) == [(0, "first")]
+    assert stopped.is_set() and not calls

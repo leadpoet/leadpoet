@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from functools import lru_cache
 import fcntl
 import hashlib
@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Event
 import time
 from zipfile import ZipFile
 
@@ -328,6 +329,55 @@ def _retry_possible(objects, batch, rid, member, hold, *, native):
     return True
 
 
+def _verified_groups(work, build, sources, deadline):
+    """Verify independent cases in pairs. The caller alone advances the index in order."""
+    paired = deadline is not None and len(work) > 2
+    stopped = Event()
+
+    def before_read():
+        if stopped.is_set() or time.monotonic() >= deadline:
+            raise ExportWindowExpired("private case proof stopped at its deadline")
+
+    completed = False
+    previous_seconds = None
+    width = 2 if paired else 1
+    with ThreadPoolExecutor(max_workers=width) as proofs:
+        try:
+            offset = 0
+            while offset < len(work):
+                started = time.monotonic()
+                if deadline is not None and previous_seconds is not None and deadline - started <= previous_seconds + 1:
+                    return
+                # Time the first real case before admitting any second proof.
+                count = width if completed else 1
+                group = work[offset:offset + count]
+                offset += len(group)
+                if len(group) == 1:
+                    # Retain the existing single-case signal and full read budget.
+                    item = group[0]
+                    yield item, build(item, sources)
+                else:
+                    futures = []
+                    for item in group:
+                        # Each verifier has its own manifest cache. Both share the
+                        # original ten small-object readers and keep their own five-read window.
+                        reader = ExportReads(sources.objects, sources.executor, sources.width // 2,
+                                             overlap_receipts=sources.overlap_receipts, before_read=before_read)
+                        futures.append(proofs.submit(build, item, reader))
+                    for item, future in zip(group, futures):
+                        yield item, future.result()
+                        completed = True
+                completed = True
+                previous_seconds = time.monotonic() - started
+        except ExportWindowExpired:
+            if not completed:
+                raise
+        finally:
+            # No more original reads start after the proof alarm or an error.
+            # Running bounded reads finish before the single writer publishes.
+            stopped.set()
+
+
 def observe(private_root, directory, db, objects, previous=None, *, max_groups=3, deadline=None, begin_publication=None):
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
@@ -501,30 +551,18 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             return rank, batch + "/" + case <= positions[bucket], batch, case
 
         work.sort(key=order)
-        last_pack_seconds = None
-        for priority, batch, case in work[:max_groups]:
-            started = time.monotonic()
-            # Leave room to write the atomic index before the watch deadline.
-            if deadline is not None and last_pack_seconds is not None and deadline - started <= last_pack_seconds + 1:
-                break
+        def build(item, sources):
+            _, batch, case = item
             raw, data = inputs[batch]
-            group = offers[batch][case]
-            try:
-                packed = _pack(
-                    raw, prompt, data, objects, directory / batch, case,
-                    group["members"], old.get(batch, {}).get(case, {}),
-                )
-            except ExportWindowExpired:
-                if last_pack_seconds is None:
-                    raise
-                # Publish earlier verified groups. The interrupted group retains
-                # its previous archive or queued state and is retried next time.
-                break
-            offers[batch][case] = packed
-            last_pack_seconds = time.monotonic() - started
-            cursor = batch + "/" + case
-            if priority >= 0:
-                positions["retry" if priority == 1 else "new"] = cursor
+            return _pack(raw, prompt, data, sources, directory / batch, case,
+                         offers[batch][case]["members"], old.get(batch, {}).get(case, {}))
+
+        with closing(_verified_groups(work[:max_groups], build, objects, deadline)) as verified:
+            for (priority, batch, case), packed in verified:
+                offers[batch][case] = packed
+                cursor = batch + "/" + case
+                if priority >= 0:
+                    positions["retry" if priority == 1 else "new"] = cursor
 
         if begin_publication is not None:
             begin_publication()

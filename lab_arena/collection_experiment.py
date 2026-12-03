@@ -36,6 +36,7 @@ SHA = re.compile(r"sha256:[0-9a-f]{64}")
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 DEFAULT_MAX_SLOTS = 12
 MAX_EXPERIMENT_SLOTS = 4096
+FUNDED_RESCUE_RETRY_TOKENS = 6144
 
 
 def _hash(value):
@@ -201,7 +202,7 @@ def load_experiment(raw, prompt, *, for_archive=False):
     caps = {}
     arm_names = set()
     for arm in arms:
-        if set(arm) - {"max_run_tokens"} != {
+        if set(arm) - {"max_run_tokens", "budget_retry_tokens"} != {
             "id",
             "role",
             "model",
@@ -232,6 +233,14 @@ def load_experiment(raw, prompt, *, for_archive=False):
             or (pool and (not arm["capture_reasoning"] or "max_run_tokens" not in arm))
         ):
             raise ValueError("invalid or unapproved experiment arm")
+        if "budget_retry_tokens" in arm and not (
+            pool and isinstance(raw.get("program"), dict)
+            and raw["program"].get("collection") == "C4"
+            and raw["program"].get("source_kind") == "funded_failure"
+            and arm["max_tokens"] > FUNDED_RESCUE_RETRY_TOKENS
+            and _integer(arm["budget_retry_tokens"], FUNDED_RESCUE_RETRY_TOKENS, FUNDED_RESCUE_RETRY_TOKENS)
+        ):
+            raise ValueError("invalid funded rescue budget retry")
         arm_names.add(arm["id"])
     if native_ids and any(arm["role"] == "continuation" for arm in arms):
         raise ValueError(
@@ -632,15 +641,21 @@ class ExperimentMeter:
         )
         from lab_arena.collection_broker import ReservationExceedsBudget
 
-        try:
-            result = self.broker.model_call(request_id, params)
-        except ReservationExceedsBudget:
-            # The ledger declined before any provider call. A longer arm may still
-            # afford the original turn size under the same job, key and request ID.
-            if limit <= 8192:
-                raise
-            limit = 8192
-            result = self.broker.model_call(request_id, dict(params, max_tokens=limit))
+        # Only a declined reservation proves there was no provider dispatch.
+        # Reuse the request ID and let the ledger authorize every smaller ceiling.
+        retry = self.arm.get("budget_retry_tokens") if self.calls else None
+        while True:
+            try:
+                result = self.broker.model_call(request_id, params)
+                break
+            except ReservationExceedsBudget:
+                if limit > 8192:
+                    limit = 8192
+                elif retry is not None and retry < limit:
+                    limit = retry
+                else:
+                    raise
+                params = dict(params, max_tokens=limit)
         usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
         counter = output_charge(usage, limit)
         # Unknown output is privately labelled and charged its maximum only for admission.

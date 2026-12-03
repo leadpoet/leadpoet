@@ -42,7 +42,9 @@ def _confirmed_payment(path: Path, epoch: int) -> _Payment:
     for hotkey, quote in receipt["quotes_microusd"].items():
         amount = receipt["amounts"][hotkey]
         paid = amount["actual_rao"]
-        if hotkey in receipt.get("supplier_targets_microusd", {}) and paid is None:
+        if hotkey in receipt.get("supplier_targets_microusd", {}):
+            if paid is not None:
+                raise ValueError("unseparated collection and marketplace earnings")
             continue  # Combined UID earnings cannot be reported as lab income.
         if (hotkey == receipt["burn_hotkey"] or amount["quoted_microusd"] != quote
                 or type(paid) is not int or paid < 0
@@ -83,14 +85,11 @@ def statement_payments(targets, hotkey, directory):
             return {"status": "unavailable"}
         if target["state_hash"] is None:
             return {"status": "awaiting_signature"}
-        if type(through) is not int:
-            return {"status": "unavailable"}
-        if epoch > through:
-            return {"status": "pending_receipt"}
+        # The watcher links an immutable receipt before it advances status.json.
         try:
             receipt = _confirmed_payment(directory / "settlements" / f"{epoch}.json", epoch)
             quote, paid = receipt.amounts[hotkey]
-            if (receipt.quote_state != target["state_hash"] or quote != target["quote_microusd"]
+            if (receipt.pool_rao is None or receipt.quote_state != target["state_hash"] or quote != target["quote_microusd"]
                     or not isinstance(receipt.block_hash, str) or not re.fullmatch(r"0x[0-9a-f]{64}", receipt.block_hash)
                     or type(receipt.block) is not int or receipt.block < 1
                     or type(receipt.event_index) is not int or receipt.event_index < 0
@@ -102,6 +101,8 @@ def statement_payments(targets, hotkey, directory):
                 "block": receipt.block, "block_hash": receipt.block_hash, "event_index": receipt.event_index,
                 "closed_at": receipt.closed_at,
             }
+        except FileNotFoundError:
+            return {"status": "pending_receipt" if type(through) is int and epoch > through else "unavailable"}
         except READ_ERRORS:
             return {"status": "unavailable"}
 

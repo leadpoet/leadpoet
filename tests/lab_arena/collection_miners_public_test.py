@@ -113,17 +113,17 @@ def test_private_statement_binds_actual_payment_to_signed_quote(tmp_path, monkey
     raw_payment = 9_007_199_254_740_993
     quote = 11000
     rows = [{"epoch": e, "quote_microusd": quote, "target_microusd": None if e==26 else quote,
-             "state_hash": state if e!=26 else None} for e in range(19,27)]
+             "state_hash": state if e!=26 else None} for e in range(18,28)]
     valid = {
         "schema": "leadpoet.collection.revealed_payment.v1", "result": "collection_recipients_observed",
         "quotes_microusd": {HOTKEY:quote, other:10}, "burn_hotkey":"burn",
         "amounts": {HOTKEY:{"quoted_microusd":quote, "actual_rao":raw_payment, "actual_microusd_at_signed_price":10777},
                     other:{"quoted_microusd":10,"actual_rao":100, "actual_microusd_at_signed_price":10}},
         "state_hash":state, "boundary":1_234_567, "block_hash":block_hash, "event_index":17,
-        "closed_at":"2026-12-02T12:34:56Z", "miner_emissions_rao": {HOTKEY:raw_payment,other:100},
+        "closed_at":"2026-12-02T12:34:56Z", "total_miner_rao":raw_payment+100, "miner_emissions_rao": {HOTKEY:raw_payment,other:100},
     }
     for epoch, changes in (
-        (19, {}), (20, {"state_hash": "sha256:"+"c"*64}), (21, {"result":"inspect"}),
+        (18, {"total_miner_rao":raw_payment+99}), (27, {}), (19, {}), (20, {"state_hash": "sha256:"+"c"*64}), (21, {"result":"inspect"}),
         (22, {"supplier_targets_microusd":{HOTKEY:12}, "amounts":{**valid["amounts"], HOTKEY:{
             "quoted_microusd":quote,"actual_rao":None,"actual_microusd_at_signed_price":None}}}),
         (23, {"quotes_microusd":{HOTKEY:quote+1,other:10}}),
@@ -137,14 +137,16 @@ def test_private_statement_binds_actual_payment_to_signed_quote(tmp_path, monkey
             assert name=="collection_reward_statement_v1" and params=={"p_hotkey":HOTKEY}
             return rows
     values=intake.CollectionIntake(DB(), None, "live").statement(HOTKEY)["weight_targets"]
-    assert values[0]["payment"] == {
+    assert values[0]["payment"] == {"status":"unavailable"}
+    assert values[-1]["payment"]["status"] == "confirmed"
+    assert values[1]["payment"] == {
         "status":"confirmed","distribution_epoch":20, "paid_alpha_rao":str(raw_payment),
         "marked_microusd_at_signed_price":10777,"block":1234567,"block_hash":block_hash,
         "event_index":17,"closed_at":"2026-12-02T12:34:56Z",
     }
     assert other not in json.dumps(values)
-    assert [v["payment"]["status"] for v in values[1:]] == [
+    assert [v["payment"]["status"] for v in values[2:-1]] == [
         "unavailable","unavailable","unavailable","unavailable","unavailable","pending_receipt","awaiting_signature",
     ]
-    assert all("paid_alpha_rao" not in v["payment"] for v in values[1:])
+    assert all("paid_alpha_rao" not in v["payment"] for v in values[2:-1])
     assert "payment" not in rows[0]  # Do not alter the original signed-state projection.

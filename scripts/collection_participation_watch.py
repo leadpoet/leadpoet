@@ -364,7 +364,7 @@ def save(directory, data):
 
 def export_window(state_directory, db, env, previous, window, max_groups):
     from lab_arena.service import S3ObjectStore
-    from scripts.collection_export_snapshots import ExportWindowExpired, observe
+    from scripts.collection_export_snapshots import EXPORT_READERS, ExportWindowExpired, observe
 
     def timed_out(*_):
         raise ExportWindowExpired("private export tick exceeded its time budget")
@@ -384,7 +384,10 @@ def export_window(state_directory, db, env, previous, window, max_groups):
                 raise ExportWindowExpired("no time left to publish verified export")
             signal.setitimer(signal.ITIMER_REAL, remaining)
 
-        objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
+        objects = S3ObjectStore(
+            env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""),
+            max_pool_connections=EXPORT_READERS,
+        )
         return observe(state_directory.parent / "pilot", state_directory / "exports", db, objects,
                        previous, deadline=start + proof_window, max_groups=max_groups,
                        begin_publication=begin_publication)

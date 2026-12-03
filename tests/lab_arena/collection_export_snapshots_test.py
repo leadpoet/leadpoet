@@ -1045,3 +1045,23 @@ def test_proof_timeout_cancels_remaining_source_reads_before_return():
         reader = ExportReads(source, pool, 10, overlap_receipts=True)
         assert list(snapshots._verified_groups([0, 1, 2], build, reader, time.monotonic() + 30)) == [(0, "first")]
     assert stopped.is_set() and not calls
+
+
+def test_export_transport_reuses_one_connection_per_bounded_object_reader(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import boto3
+    from lab_arena.service import S3ObjectStore
+    from scripts import collection_export_snapshots as snapshots, collection_participation_watch as watch
+
+    client = Mock()
+    monkeypatch.setattr(boto3, "client", client)
+    S3ObjectStore("normal-bucket")
+    normal = client.call_args.kwargs["config"]
+    monkeypatch.setattr(snapshots, "observe", lambda *_args, **_kwargs: "published")
+    assert watch.export_window(tmp_path, None, {"LAB_ARENA_BUCKET": "export-bucket"}, {}, 225, 250) == "published"
+    export = client.call_args.kwargs["config"]
+    assert normal.max_pool_connections == 10
+    assert export.max_pool_connections == snapshots.EXPORT_READERS == 16
+    assert (export.connect_timeout, export.read_timeout, export.retries, export.signature_version) == (
+        normal.connect_timeout, normal.read_timeout, normal.retries, normal.signature_version
+    )

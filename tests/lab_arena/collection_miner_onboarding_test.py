@@ -253,7 +253,10 @@ def test_standing_vault_cli_never_posts_raw_keys(monkeypatch):
     sent=[]
     session=SimpleNamespace(get=lambda *a,**kw: SimpleNamespace(status_code=200,json=lambda:terms),
         post=lambda *a,**kw: sent.append(kw["json"]) or SimpleNamespace(status_code=200,json=lambda:{"registration_id":str(uuid.uuid4())}))
-    # Empty repository pins must fail before opening the wallet or posting anything.
+    # Empty pins must fail before opening the wallet or posting anything, whatever the repository ships.
+    def no_vault():
+        raise trust.VaultNotConfigured("The vault is not deployed yet (empty deployment.json).")
+    monkeypatch.setattr(trust,"load_deployment",no_vault)
     assert collection_cli.run(args,lambda _:pytest.fail("unverified wallet opened"),session=session)==2
     assert not sent
     monkeypatch.setattr(trust,"load_deployment",lambda:{})

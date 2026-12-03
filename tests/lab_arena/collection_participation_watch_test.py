@@ -461,3 +461,20 @@ def test_incomplete_logging_status_cannot_report_an_empty_grace_period():
     from scripts.collection_participation_watch import logging_policy_snapshot
     with pytest.raises(ValueError, match="invalid logging enforcement readback"):
         logging_policy_snapshot(SimpleNamespace(rpc=lambda *_: {"enforcing": False}))
+
+
+def test_new_inspection_changes_event_after_an_intervening_good_settlement(tmp_path):
+    from scripts import collection_participation_watch as watch
+
+    def write(epoch, result, open_epochs):
+        watch.save(tmp_path, {"settlement": {"through": epoch, "inspection_epochs": open_epochs,
+                   "last_paid": {"quote_epoch":epoch, "distribution_epoch":epoch+1, "result":result}}})
+        return json.loads((tmp_path/"status.json").read_text())["event"]
+
+    first=write(63,"inspect",[63])
+    assert first["changes"]["unreconciled paid collection distribution"] is True
+    second=write(64,"collection_recipients_observed",[63])
+    third=write(65,"inspect",[63,65])
+    assert third["number"] > second["number"] and third["changes"]["collection quote epochs under review"]==2
+    assert "unreconciled paid collection distribution" not in third["changes"]
+    assert write(65,"inspect",[63,65])==third

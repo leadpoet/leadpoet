@@ -359,3 +359,5 @@ The same operator visit can keep frontier C1 base demonstrations and C2 brief/re
 
 For an exact, owner-approved collection window, Gavin and Pranav can use their
 existing LabOperator sign-ins after the [queue priority access setup](collection-queue-access.md).
+
+A pinned operator catalogue can also prioritize unissued student and teacher draws against a verified opposite-model control on the same sales case and presentation. The control has eight graded runs, including a pass and a failure. The catalogue identifies the original model, batch and slots. This lets the operator prepare an affordable student wave for the next epoch. The worker checks the signed grant, current epoch budget and provider route before funding each execution.

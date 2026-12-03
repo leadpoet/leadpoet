@@ -18,9 +18,10 @@ PREFETCH_BYTES = 2 * 1024 * 1024
 class ExportReads:
     """Read bounded private source objects concurrently. Keep validation in input order."""
 
-    def __init__(self, objects, executor, width, *, overlap_receipts=False):
+    def __init__(self, objects, executor, width, *, overlap_receipts=False, before_read=None):
         self.objects, self.executor, self.width = objects, executor, width
         self.overlap_receipts = overlap_receipts
+        self.before_read = before_read
         self._reader = local()
         self._documents = {}
 
@@ -32,6 +33,8 @@ class ExportReads:
             self._reader.prefetch = False
 
     def _bounded(self, method, ref, limit):
+        if self.before_read is not None:
+            self.before_read()
         # Large replies stay on the original serial path. Concurrent
         # large replies would multiply memory consumption during an export.
         if getattr(self._reader, "prefetch", False) and limit > PREFETCH_BYTES:
@@ -56,6 +59,8 @@ class ExportReads:
             key = f"collection/{batch}/{run}/{kind}-{digest[7:]}.json"
             if link.get("key", key) != key:
                 return None
+            if self.before_read is not None:
+                self.before_read()
             try:
                 value = self.objects.get_bounded(key, PREFETCH_BYTES)
             except ValueError:

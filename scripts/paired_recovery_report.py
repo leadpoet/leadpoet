@@ -14,7 +14,8 @@ import json
 from pathlib import Path
 import re
 
-from lab_arena.collection_programs import source_case
+from lab_arena.collection_programs import APPROVED_STUDENTS, source_case
+from lab_arena.collection_training_eligibility import row_training_exclusion
 from scripts.collection_review import read_file
 from scripts.freeze_sales_sandbox import packs, validate_pair
 
@@ -43,6 +44,8 @@ def report(plan, trajectories, specs):
     decisions = set()
     for case in plan["cases"]:
         record = case["source"]
+        if record["student_model"].lower() not in APPROVED_STUDENTS:
+            raise ValueError("source must be a failure from a registered student model")
         source = record["source_sha256"]
         native_case = source_case(record)
         decision = native_case["decision_sha256"]
@@ -112,7 +115,10 @@ def report(plan, trajectories, specs):
                 or row["experiment"]["arm"] != expected["arm_id"]):
             raise ValueError("trajectory differs from its assigned source or arm")
         if row.get("verified_complete") is True:
-            prefix = case["source"]["checkpoint"]["messages"]
+            checkpoint = case["source"]["checkpoint"]
+            if row["tools"] != checkpoint["tools"]:
+                raise ValueError("visible tools differ from the original student checkpoint")
+            prefix = checkpoint["messages"]
             wanted = prefix
             if arm == "correction" and design == "same_solver_hint":
                 wanted = [*prefix, {"role": "user", "content": case["corrective_hint"]}]
@@ -126,10 +132,12 @@ def report(plan, trajectories, specs):
                      row["experiment"]["reasoning_effort"], row["builder_commit"],
                      row["harness_commit"], row["split"]["manifest_sha256"],
                      budget["max_steps"], budget["max_tokens"], budget.get("max_run_tokens", budget["max_tokens"]), budget["budget_microusd"])
-        if design == "expert_continuation" and arm == "retry" and complete:
-            student_rev = case["source"].get("student_model_revision")
-            if student_rev and row["model_revision"] != student_rev:
-                raise ValueError("retry revision differs from original student")
+        if design != "repeat_control" and arm == "retry" and complete:
+            student = case["source"]
+            revision = student.get("student_model_revision")
+            if (row["model"].lower() != student["student_model"].lower()
+                    or revision and row["model_revision"] != revision):
+                raise ValueError("retry model or revision differs from the original student")
         if row["model"] != budget["model"]:
             raise ValueError("model differs from assigned arm")
         if row.get("verified_complete") is True and not all(signature):
@@ -145,7 +153,7 @@ def report(plan, trajectories, specs):
         if cost is not None and (type(cost) is not int or cost < 0):
             raise ValueError("invalid settled generator cost")
         usable = False
-        if passed is True and arm == "correction" and pair is not None and not row.get("training_exclusion"):
+        if passed is True and arm == "correction" and pair is not None and not row_training_exclusion(row):
             usable = validate_pair(row, pair) == "student"
         observations[source, arm] = signature, passed, cost, usable
 
@@ -178,7 +186,7 @@ def report(plan, trajectories, specs):
             left, right = signatures
             if left[3:] != right[3:] or (design != "expert_continuation" and left[:3] != right[:3]):
                 raise ValueError("paired solver, environment or allowances differ")
-            if design == "expert_continuation" and (left[0] != case["source"]["student_model"] or left[0] == right[0]):
+            if design == "expert_continuation" and left[0].lower() == right[0].lower():
                 raise ValueError("expert comparison needs the original student on retry and a distinct expert")
             delta = int(matched[1]) - int(matched[0])
             counts[{1: "correction_only", -1: "retry_only", 0: "ties"}[delta]] += 1
@@ -221,7 +229,7 @@ def main():
         specs[spec.batch_id] = spec
     for case in plan["cases"]:
         case["source"] = json.loads(read_file(args.plan.parent / case["source_file"]))
-    result = report(plan, packs(args.export_root, args.snapshot_sha256), specs)
+    result = report(plan, packs(args.export_root, args.snapshot_sha256, batches=specs), specs)
     print(json.dumps(dict(result, plan_sha256=sha256(raw).hexdigest(),
                           snapshot_sha256=args.snapshot_sha256), indent=2, sort_keys=True))
 

@@ -94,7 +94,9 @@ In the normal private-export environment run:
     python -m scripts.paired_recovery_report PLAN.json EXPORT_ROOT SNAPSHOT_SHA256
 
 The report joins the original native slot and source to hash-verified exported runs.
-It checks the visible prefix, environment and original arm allowances. For an
+It verifies the snapshot and opens archives for the registered batches. It checks the
+visible prefix, tool catalog, environment and original arm allowances. Source records
+must name a registered student model because C4 can also fork an expert failure. For an
 `expert_continuation` contrast, retry must use the student and correction a different
 expert. The result includes the model switch. Both arms must run under equal
 allowances, including `budget_microusd`. The native recommended per-run caps differ

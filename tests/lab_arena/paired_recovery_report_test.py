@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from lab_arena.collection_programs import source_case
+from lab_arena.collection_programs import INKLING_STUDENT, source_case
 from scripts.paired_recovery_report import report
 
 
@@ -11,26 +11,26 @@ def fixture():
     cases, rows, specs = [], [], {}
     for i in range(2):
         scenario = f"P8-s{400+i}"
-        source = {"source_sha256": f"{i:064x}", "student_model": "base", "scenario_id": scenario,
+        source = {"source_sha256": f"{i:064x}", "student_model": INKLING_STUDENT, "scenario_id": scenario,
                   "checkpoint_sha256": f"{i+2:064x}", "rejected": {"content": "released"},
-                  "checkpoint": {"messages": [{"role": "user", "content": "evidence"}]}}
+                  "checkpoint": {"tools": [], "messages": [{"role": "user", "content": "evidence"}]}}
         case = {"source": source, "failure_type": "unsupported_claim", "corrective_hint": "verify the date"}
         for arm in ["retry", "correction"]:
             key = f"{arm}-{i}"
             case[arm] = {"batch_id": key, "slot": 0, "arm_id": arm}
-            native_arm = {"id": arm, "model": "base", "budget_microusd": 200,
+            native_arm = {"id": arm, "model": INKLING_STUDENT, "budget_microusd": 200,
                           "max_steps": 8, "max_tokens": 40, "max_run_tokens": 120}
             specs[key] = SimpleNamespace(settings_hash=key, slots=[(source_case(source), native_arm, 1)])
             messages = list(source["checkpoint"]["messages"])
             if arm == "correction":
                 messages.append({"role": "user", "content": "verify the date"})
             rows.append(({"student_source_sha256": source["source_sha256"], "scenario_id": scenario,
-                          "run_id": key, "batch_id": key, "slot": 0, "model": "base",
+                          "run_id": key, "batch_id": key, "slot": 0, "model": INKLING_STUDENT,
                           "model_revision": "r", "provider_route": "native", "builder_commit": "b",
                           "harness_commit": "h", "settings_sha256": key,
                           "split": {"manifest_sha256": "s"},
                           "experiment": {"arm": arm, "reasoning_effort": "low"},
-                          "messages": messages + [{"role": "assistant", "content": "look up"}],
+                          "tools": [], "messages": messages + [{"role": "assistant", "content": "look up"}],
                           "verified_complete": True, "verified_task_pass": i == 1 or arm == "correction",
                           "miner_cost_microusd": 100}, None, "export_hash"))
         cases.append(case)
@@ -56,6 +56,30 @@ def test_paired_yield_and_missing_costs():
     assert partial["incomplete"] == {"retry": 1, "correction": 0}
     assert "net_rescues_on_verified_pairs" not in partial
     assert partial["settled_generator_microusd"]["retry"] is None
+
+
+def test_expert_origin_and_changed_tool_catalog_are_refused():
+    plan, rows, specs = fixture()
+    case = plan["cases"][0]
+    case["source"]["student_model"] = "deepseek/deepseek-v4-pro-0813"
+    for arm in ("retry", "correction"):
+        batch = case[arm]["batch_id"]
+        _, native_arm, repeat = specs[batch].slots[0]
+        specs[batch].slots[0] = (source_case(case["source"]), native_arm, repeat)
+    with pytest.raises(ValueError, match="student model"):
+        report(plan, rows, specs)
+    plan, rows, specs = fixture()
+    rows[1][0]["tools"] = [{"type": "function", "function": {"name": "look_up"}}]
+    with pytest.raises(ValueError, match="tools"):
+        report(plan, rows, specs)
+
+
+def test_hint_comparison_requires_original_student():
+    plan, rows, specs = fixture()
+    for row, _, _ in rows:
+        specs[row["batch_id"]].slots[0][1]["model"] = row["model"] = "expert"
+    with pytest.raises(ValueError, match="original student"):
+        report(plan, rows, specs)
 
 
 def test_plan_must_cover_every_source_in_each_named_batch():
@@ -156,7 +180,8 @@ def test_cli_reads_native_pack_and_private_snapshot(tmp_path, monkeypatch, capsy
     snapshots = tmp_path / "snapshots"
     snapshots.mkdir()
     digest = write(snapshots / "temp", {"schema": "collection.private-export-index.v1",
-                   "offers": {spec.batch_id: {source["scenario_id"]: group}}})
+                   "offers": {spec.batch_id: {source["scenario_id"]: group},
+                              "pool-" + "0" * 64: {"unrelated": {"released": ["outside-the-plan"]}}}})
     (snapshots / "temp").rename(snapshots / (digest + ".json"))
     plan_path = tmp_path / "plan.json"
     write(plan_path, {"intervention": "repeat_control", "cases": [case],

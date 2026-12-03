@@ -94,12 +94,16 @@ from finalized UID ownership and signs the time-locked commitment with its own
 local hotkey. The existing runtime, nonce, mortal transaction, and exact
 transaction checks still apply.
 
-Finney signing profiles list measured runtime versions and transaction version
-changes. Runtimes 494, 495 and 497 keep the `commit_timelocked_mechanism_weights` call and
-signature payload layout, with transaction version 2 and a 32-block mortality
-window. The signer still rejects any era that extends beyond the accepted
-weight state's validity. Unknown transaction versions remain rejected until
-their metadata is measured. The runtime 495 profile was measured from the parent metadata of finalized block 9,578,566. Runtime 497 was measured at finalized block 9,587,206. Both blocks contain SN71 reveals for validator UIDs 0 and 155.
+Finney runtimes 494, 495, 497 and 498 use the same
+`commit_timelocked_mechanism_weights` call and signature payload layout, with
+transaction version 2 and a 32-block mortality window. The signer rejects
+unknown transaction versions and any era that extends beyond the accepted
+weight state's validity.
+
+The fixtures for runtimes 495, 497 and 498 use finalized blocks 9,578,566,
+9,587,206 and 9,639,045, respectively. Each fixture pairs the parent block's
+runtime metadata with SN71 reveal events for validator UIDs 0 and 155 in the
+finalized block.
 
 Reward-basis v2 uses the [improvement reward slots](arena_reward_slots.md).
 The gateway and validator use the same canonical slot allocation code. Keep

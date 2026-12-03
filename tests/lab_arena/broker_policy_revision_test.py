@@ -85,3 +85,29 @@ def test_existing_hot_round_ttl_bounds_revision_staleness_without_duplicate_read
     assert s._broker_for(rid) is old and len(reads)==1
     now[0]=svc.HOT_ROUND_TTL_SECONDS+0.01
     assert s._broker_for(rid) is not old and len(reads)==2
+
+
+def test_noncanonical_policy_value_does_not_stop_reconciliation(monkeypatch):
+    # A NaN survives json.loads of the stored configuration document and then
+    # fails canonical re-encoding. The memo key must degrade, not raise: a
+    # raise here aborts the whole reconcile_provider_costs driver stage.
+    s,rows,built=harness();rid='arena-policy-cache'
+    recorded=[]
+    monkeypatch.setattr(svc.telemetry,'record',
+                        lambda stage,outcome,**kw:recorded.append((stage,outcome,kw)))
+    rows[rid]['configuration_doc']['scorer_policy']['judge_models']['role_batch_check']=OLD
+    rows[rid]['configuration_doc']['scorer_policy']['nan_threshold']=float('nan')
+    first=s._broker_for(rid)
+    assert first is not None and len(built)==1
+    assert recorded==[('broker_identity_fallback','failed',
+                       {'error_type':'ArenaContractError'})]
+    # The fallback key is still a key: an unchanged document reuses the
+    # broker, and a routing revision still rebuilds it.
+    assert s._broker_for(rid) is first
+    rows[rid]['configuration_doc']['lease_ttl_seconds']=7200
+    assert s._broker_for(rid) is not first
+
+
+def test_noncanonical_fallback_stage_name_survives_the_export_allowlist():
+    from gateway.observability.otel_bootstrap import ARENA_TASK_STAGES
+    assert 'broker_identity_fallback' in ARENA_TASK_STAGES

@@ -204,6 +204,58 @@ as `p_after_day` and `p_after_batch` until the returned page is shorter. To roll
 revoke its EXECUTE from `leadpoet_capture_reader`; the Arena readers and the key
 remain unchanged.
 
+### Collection queue health
+
+Migration `847-collection-queue-status-reader.sql` adds two aggregate-only
+reader functions for the same private capture key. Migration
+`848-register-queue-scopes.sql` adds the owner-only receipt registration path.
+The standing-pool function
+is `collection_queue_status_v1()` and returns current running, accepted,
+rejected, failed and expired-lease counts, the last start/accept times,
+one-hour activity counts, selected-slot counts when a finite selection exists,
+route-hold counts and expiry, Flash parking state, and configured worker lanes.
+It never returns batch, slot, scenario, model, route, hotkey, key, prompt or
+provider data. Worker health is explicitly `configuration_only`: this database
+does not contain a process heartbeat, so a stale start or expired lease must be
+confirmed against worker logs before remediation.
+
+No selected-slot rows means the allocator's documented unrestricted fallback
+pool; it is not reported as an empty finite campaign. The current schema has no
+durable empty-plan marker, so the reader does not guess one from zero counts.
+
+The campaign function is `collection_queue_scope_status_v1(p_receipt)`. It
+accepts only the exact approved receipt text, verifies its UTF-8 SHA-256 against
+`arena_ops.approved_scopes`, checks the approved slot count and registered draw
+classification, and returns aggregate counts plus the scope hash. Invalid,
+unapproved, mismatched or unregistered receipts fail closed. The owner
+registers a validated receipt once with
+`arena_ops.register_collection_queue_scope_v1(p_receipt)` through the reviewed
+database-owner path. The raw receipt is stored only in the separate,
+owner-only `arena_ops.collection_queue_scope_registry`; the strict 844
+`approved_scopes` contract is unchanged. After registration,
+`collection_queue_status_v1()` includes aggregate `campaigns` rows without the
+site receiving the receipt. The site maps the approved `scope_sha256` to a
+reviewed label (for example P7–P10); arbitrary approved purpose text is not
+returned. The standing-pool function must not be relabeled from ordinals or
+recent jobs.
+
+Expose only the standing aggregate route through the private renderer, with no
+query, redirect, or table access:
+
+```text
+POST /rest/v1/rpc/collection_queue_status_v1
+```
+
+Verify the capture key can execute only the standing aggregate function and the
+existing capture summaries, then call the standing route with `{}`. The site
+should use the `campaigns` array after owner registration. The raw-receipt
+scope function remains owner-only database diagnostics and is not reachable
+through the capture key or nginx.
+To roll back, remove only this allowlist route and revoke its EXECUTE
+grants; historical capture summaries and their key remain unchanged. Removing
+the 848 registry table or receipt is a separate owner-reviewed rollback and is
+not required to pause the reader.
+
 To enable the original v1 reader:
 
 1. Apply 593 through the configured repository migration helper. It is

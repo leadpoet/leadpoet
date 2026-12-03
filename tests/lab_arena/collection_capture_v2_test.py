@@ -361,3 +361,60 @@ def test_long_turn_retries_only_a_declined_reservation_at_the_original_allowance
     with pytest.raises(collection_broker.CollectionCallError, match="unknown provider outcome"):
         meter.model_call("step-2", {"model": model, "max_tokens": 16384})
     assert calls[2:] == [("step-2", 16384)]
+
+
+def test_funded_rescue_retries_a_refused_later_turn_without_replaying_a_paid_call():
+    from lab_arena import collection_broker
+    from tests.lab_arena.collection_pool_worker_test import pool_raw
+
+    arm = dict(pool_raw()["arms"][0], max_tokens=8192, budget_retry_tokens=6144)
+    model = arm["model"]
+    attempts, paid = [], []
+
+    def dispatch(request_id, body):
+        cap = body["max_tokens"]
+        attempts.append((request_id, cap))
+        if request_id == "generate-2" and cap > 6144:
+            raise collection_broker.ReservationExceedsBudget("budget_exhausted")
+        if request_id == "generate-3":
+            raise collection_broker.CollectionCallError("ambiguous dispatch")
+        paid.append(request_id)
+        return {"id": request_id, "model": model, "usage": {"completion_tokens": 83}}
+
+    meter = experiments.ExperimentMeter(SimpleNamespace(model_call=dispatch, versions={model: "rev"}), arm)
+    body = {"model": model, "max_tokens": 8192}
+    meter.model_call("generate-1", body)
+    meter.model_call("generate-2", body)
+    with pytest.raises(collection_broker.CollectionCallError, match="ambiguous dispatch"):
+        meter.model_call("generate-3", body)
+    assert attempts == [("generate-1", 8192), ("generate-2", 8192), ("generate-2", 6144), ("generate-3", 8192)]
+    assert paid == ["generate-1", "generate-2"]
+    assert [c["output_allowance"] for c in meter.calls] == [8192, 6144]
+    assert meter.remaining == arm["max_run_tokens"] - 166
+
+
+@pytest.mark.parametrize("prior_steps,retry,expected", [
+    (False, 6144, [8192]),
+    (True, None, [8192]),
+    (True, 6144, [8192, 6144]),
+])
+def test_rescue_budget_refusals_remain_bounded(prior_steps, retry, expected):
+    from lab_arena import collection_broker
+    from tests.lab_arena.collection_pool_worker_test import pool_raw
+
+    arm = dict(pool_raw()["arms"][0], max_tokens=8192)
+    if retry is not None:
+        arm["budget_retry_tokens"] = retry
+    attempted = []
+
+    def dispatch(request_id, body):
+        attempted.append(body["max_tokens"])
+        raise collection_broker.ReservationExceedsBudget("budget_exhausted")
+
+    meter = experiments.ExperimentMeter(SimpleNamespace(model_call=dispatch), arm)
+    if prior_steps:
+        meter.calls.append({"request_id": "generate-1"})
+    with pytest.raises(collection_broker.ReservationExceedsBudget):
+        meter.model_call("generate-2", {"model": arm["model"], "max_tokens": 8192})
+    assert attempted == expected
+    assert meter.remaining == arm["max_run_tokens"]

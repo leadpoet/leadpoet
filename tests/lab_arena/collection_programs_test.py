@@ -709,3 +709,28 @@ def test_mask_citation_failure_from_native_wires_and_keep_payment(citation_catal
             else:
                 assert traj["training_exclusion"] == CITATION_RULE
                 assert traj["label_turns"] == traj["no_loss_turns"]
+
+
+def test_affordable_frontier_rescue_is_frozen_only_into_new_funded_c4_draws():
+    from scripts.collection_program_schedule import slot_keys
+    models = [v3.FAR, "mistralai/mistral-large-4-0"]
+    caps = dict.fromkeys(models, 100_000)
+    case = {"scenario_id": "P10-s30000000", "source_sha256": "sha256:" + "a"*64, "decision_sha256": "sha256:" + "b"*64}
+    doc = v3.program("C4", "P10", "review", source_kind="funded_failure")
+    current = _pack(doc, [case], models, caps)
+    old = deepcopy(current)
+    for arm in old["arms"]:
+        assert arm.pop("budget_retry_tokens") == 6144
+    assert xp.load_experiment(current, PROMPT).batch_id != xp.load_experiment(old, PROMPT).batch_id
+    assert list(slot_keys(current)) == list(slot_keys(old))
+    assert all(a["budget_microusd"] == b["budget_microusd"] for a, b in zip(current["arms"], old["arms"]))
+    ordinary = _pack(v3.program("C2", "P10", "review"), [{"scenario_id":case["scenario_id"]}], models, caps)
+    assert all("budget_retry_tokens" not in arm for arm in ordinary["arms"])
+    ordinary["arms"][0]["budget_retry_tokens"] = 6144
+    with pytest.raises(ValueError, match="budget retry"):
+        xp.load_experiment(ordinary, PROMPT)
+    for value in (0, True, 8192, 16384):
+        invalid = deepcopy(current)
+        invalid["arms"][0]["budget_retry_tokens"] = value
+        with pytest.raises(ValueError, match="budget retry"):
+            xp.load_experiment(invalid, PROMPT)

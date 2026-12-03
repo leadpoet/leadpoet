@@ -616,8 +616,54 @@ def test_ban_list_is_inactive_during_notice_and_refreshes_after_cutoff(monkeypat
     assert banned() == {"5other"}
 
 
+def _undefined(code, function):
+    """The store error each transport raises for a missing function (psycopg keeps the cause)."""
+    class UndefinedFunction(Exception):
+        diag = SimpleNamespace(message_primary="function public.%s() does not exist" % function)
+
+    error = store.ArenaStoreError("missing", operation="rpc", resource=BANNED, code=code)
+    error.__cause__ = UndefinedFunction()
+    return error
+
+
+@pytest.mark.parametrize("code", ["PGRST202", "42883"])
+def test_migration_817_still_missing_after_the_effective_time_reads_as_no_ban_list(monkeypatch, code):
+    """The effective time starts miner penalties. It sets no deadline for applying 817."""
+    from datetime import datetime
+
+    boundary = datetime.fromisoformat(logging_check.ENFORCE_FROM).timestamp()
+    installed, reads = False, []
+
+    def rpc(function, params):
+        assert (function, params) == (BANNED, {})
+        reads.append(function)
+        if not installed:
+            raise _undefined(code, BANNED)
+        return [MINER_HOTKEY]
+
+    arena = store.ArenaStore(SimpleNamespace(rpc=rpc))
+    clock = Clock()
+    banned = logging_check.BannedHotkeys(arena.collection_logging_banned_hotkeys, clock=lambda: clock.now)
+    monkeypatch.setattr(logging_check.time, "time", lambda: boundary - 0.001)
+    assert banned() == frozenset() and not reads
+    # Still not applied hours after the effective time: the database has no ban list yet.
+    monkeypatch.setattr(logging_check.time, "time", lambda: boundary + 6 * 3600)
+    assert banned() == frozenset() and len(reads) == 1
+    installed = True
+    clock.now = 31.0
+    assert banned() == {MINER_HOTKEY}
+
+
+def test_a_function_missing_inside_the_installed_ban_list_is_an_error():
+    def rpc(function, params):
+        raise _undefined("42883", "collection_open_logging_findings_v1")
+
+    with pytest.raises(store.ArenaStoreError):
+        store.ArenaStore(SimpleNamespace(rpc=rpc)).collection_logging_banned_hotkeys()
+
+
 @pytest.mark.parametrize("answer", [store.ArenaStoreError("down", operation="rpc", resource=BANNED, code="57014"),
-    store.ArenaStoreError("missing", operation="rpc", resource=BANNED, code="PGRST202"), {"hotkeys": []}, [""], None])
+    {"hotkeys": []}, [""], None])
 def test_a_ban_list_that_cannot_be_read_is_an_error_not_an_empty_list(answer):
     def rpc(function, params):
         if isinstance(answer, Exception):

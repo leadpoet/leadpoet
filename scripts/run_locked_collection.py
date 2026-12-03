@@ -1530,7 +1530,10 @@ def main(argv=None):
     if args.environment_file:
         from scripts.run_lab_arena_service import load_scoped_environment
 
-        load_scoped_environment(args.environment_file)
+        if not args.preflight and (args.research_stdio or args.governed_workers):
+            load_scoped_environment(args.environment_file, vault_caller=True)
+        else:
+            load_scoped_environment(args.environment_file)
     if args.worker_shard is not None and not args.governed_workers:
         p.error("worker-shard requires governed-workers")
     if args.governed_workers and (not args.offer_directory or not args.productive_burst):

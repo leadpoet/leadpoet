@@ -366,9 +366,11 @@ def read_export_index(root, snapshot):
     return index
 
 
-def packs(root, snapshot):
+def packs(root, snapshot, *, batches=None):
     index = read_export_index(root, snapshot)
     for batch, cases in sorted(index["offers"].items()):
+        if batches is not None and batch not in batches:
+            continue
         if not POOL_ID.fullmatch(batch):
             raise ValueError("unexpected batch identity")
         for case, group in sorted(cases.items()):

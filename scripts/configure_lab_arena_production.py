@@ -430,6 +430,22 @@ def _configure_secret_request(request, *, client, account):
         value = updates["LAB_ARENA_WEEKLY_SLOT_DECAY_ENABLED"]
         if not isinstance(value, str) or value not in {"true", "false"}:
             fail("weekly_slot_decay_invalid")
+    standing_vault_keys = {"LAB_ARENA_STANDING_VAULT", "LEAD_ORDER_VAULT_CALLER_TOKEN"}
+    if (request["role"] == "standing_vault_only" or standing_vault_keys.intersection(updates)
+            or standing_vault_keys.intersection((request.get("aliases") or {}).values())):
+        flag = updates.get("LAB_ARENA_STANDING_VAULT")
+        token = updates.get("LEAD_ORDER_VAULT_CALLER_TOKEN")
+        if (
+            request["role"] != "standing_vault_only"
+            or secret_id != GATEWAY_SECRET
+            or request.get("aliases")
+            or request.get("service_key")
+            or set(updates) != ({"LAB_ARENA_STANDING_VAULT"} if flag == "0" else standing_vault_keys)
+            or flag not in {"0", "1"}
+            or (flag == "1" and (not isinstance(token, str)
+                                 or re.fullmatch(r"[A-Za-z0-9_-]{32,512}", token) is None))
+        ):
+            fail("standing_vault_scope_invalid")
     if request["role"] == "collection_mode_only" or "LAB_ARENA_COLLECTION_MODE" in updates:
         if (request["role"] != "collection_mode_only" or secret_id != GATEWAY_SECRET or
                 set(updates) != {"LAB_ARENA_COLLECTION_MODE"} or request.get("aliases") or request.get("service_key")
@@ -677,11 +693,11 @@ print(json.dumps({"ok": True, "account": account}, separators=(",", ":")))
 '''
 
 
-def _read_fd(fd: int) -> str:
+def _read_fd(fd: int, label: str = "scoped service key") -> str:
     with os.fdopen(os.dup(fd), "r", encoding="utf-8") as handle:
         value = handle.read().strip()
     if not value:
-        raise ConfigurationError("scoped service key input is empty")
+        raise ConfigurationError("%s input is empty" % label)
     return value
 
 
@@ -760,11 +776,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--reasoning-baseline-source-url", default=None, metavar="URL", help="immutable baseline commit archive URL required for reasoning activation")
     scope.add_argument("--contacts-generation", choices=("enabled", "disabled"), default=None, help="enable or disable contact ICP generation")
     scope.add_argument("--weekly-slot-decay", choices=("enabled", "disabled"), default=None, help="configure only gateway weekly slot decay; activate with the canonical gateway restart")
+    scope.add_argument("--standing-vault", choices=("enabled", "disabled"), default=None, help="configure only the gateway standing-vault flag and its existing vault caller credential; activate with the canonical gateway restart")
     authority = parser.add_mutually_exclusive_group()
     authority.add_argument("--aws-profile", default=None, help="named temporary operator profile for secret configuration or IAM guard (default: leadpoet-lab)")
     authority.add_argument("--aws-instance-role", action="store_true", help="use the host IAM role credential chain for the validator IAM guard only")
     parser.add_argument("--miner-credential-kms-key-id", default=None, help="override the miner KMS key; an empty value disables admission during staged deployment")
     parser.add_argument("--service-key-fd", type=int, help="inherited descriptor containing only the scoped service key")
+    parser.add_argument("--vault-caller-token-fd", type=int, help="inherited descriptor containing only the existing lead-order vault caller token; required by --standing-vault enabled")
     parser.add_argument("--ssh-key", type=Path, default=Path(os.getenv("LEADPOET_LAB_ARENA_SSH_KEY") or DEFAULT_SSH_KEY))
     parser.add_argument("--gateway-host", default=GATEWAY_HOST)
     parser.add_argument("--validator-host", default=VALIDATOR_HOST)
@@ -848,7 +866,12 @@ def _validate_args(args: argparse.Namespace) -> None:
         or getattr(args, "reasoning_capture_from", None) is not None
         or getattr(args, "contacts_generation", None) is not None
         or getattr(args, "weekly_slot_decay", None) is not None
+        or getattr(args, "standing_vault", None) is not None
     )
+    standing_vault = getattr(args, "standing_vault", None)
+    token_fd = getattr(args, "vault_caller_token_fd", None)
+    if (standing_vault == "enabled") != (token_fd is not None):
+        raise ConfigurationError("--vault-caller-token-fd is required by, and only accepted with, --standing-vault enabled")
     if args.validator_credential_kms_guard and accounts != {IAM_ACCOUNT}:
         raise ConfigurationError("validator IAM guard requires the exact production account")
     if args.miner_credential_kms_key_id is not None and not args.miner_credentials_only:
@@ -1000,6 +1023,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 request["updates"]["LAB_ARENA_REASONING_BASELINE_SOURCE_URL"] = (
                     args.reasoning_baseline_source_url
                 )
+            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
+            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
+            return 0
+        if args.standing_vault is not None:
+            updates = {"LAB_ARENA_STANDING_VAULT": "1" if args.standing_vault == "enabled" else "0"}
+            if args.standing_vault == "enabled":
+                updates["LEAD_ORDER_VAULT_CALLER_TOKEN"] = _read_fd(args.vault_caller_token_fd, "vault caller token")
+            request = {
+                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
+                "apply": args.apply, "role": "standing_vault_only", "aliases": {},
+                "updates": updates,
+            }
             result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
             print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
             return 0

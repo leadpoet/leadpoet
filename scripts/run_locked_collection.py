@@ -1422,19 +1422,27 @@ def run_governed_lanes(
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
     from lab_arena.collection_intake import register_signatures
 
-    lane_ids = governed_lane_ids(lanes, getattr(args, "worker_shard", None), preparing=refill_poll is not None)
+    shard = getattr(args, "worker_shard", None)
+    lane_ids = governed_lane_ids(lanes, shard, preparing=refill_poll is not None)
     if not lane_ids:
         return 0
-    limit = args.max_jobs
+    limits = dict.fromkeys(lane_ids, args.max_jobs)
+    if lanes == 128 and refill_poll is not None and args.max_jobs > 1:
+        # Share one caller's burst budget. The spare can prepare during capture
+        # or admission, but PostgreSQL still allows only 128 funded leases.
+        # Keep its scheduler cursor outside the 512 funded cursor IDs.
+        spare_limit = args.max_jobs // 2
+        limits[lane_ids[-1]] -= spare_limit
+        limits[512 + shard] = spare_limit
     args = argparse.Namespace(**{**vars(args), "max_jobs": 1, "funded_worker_lanes": lanes})
     deadline = clock() + 1800
-    counts = dict.fromkeys(lane_ids, 0)
+    counts = dict.fromkeys(limits, 0)
     stopped = set()
     if not timer_active():
         return 0
     if executor is None:
         executor = ProcessPoolExecutor(
-            max_workers=len(lane_ids), mp_context=_worker_process_context(getattr(args, "worker_shard", None)),
+            max_workers=len(limits), mp_context=_worker_process_context(shard),
             initializer=_init_collection_process
         )
     # The parent sanitizes exceptions from spawned workers against the same RPC names.
@@ -1444,16 +1452,16 @@ def run_governed_lanes(
     opening_tick = partial(tick, first_poll=first_poll) if first_poll is not None else tick
     with executor as workers:
         running = {
-            workers.submit(opening_tick, args, lane, deadline): lane for lane in lane_ids
+            workers.submit(opening_tick, args, lane, deadline): lane for lane in limits
         }
-        watch_for_work = getattr(args, "worker_shard", None) is not None and refill_poll is not None
+        watch_for_work = shard is not None and refill_poll is not None
         while running or watch_for_work:
             if running:
                 timeout = None
                 if watch_for_work and clock() < deadline:
                     busy = set(running.values())
-                    if any(lane not in busy and lane not in stopped and counts[lane] < limit
-                           for lane in lane_ids):
+                    if any(lane not in busy and lane not in stopped and counts[lane] < limits[lane]
+                           for lane in limits):
                         # A sibling can still be executing the previous wave when
                         # an idle, unleased lane becomes fundable again.
                         timeout = min(30, max(0, deadline - clock()))
@@ -1464,7 +1472,7 @@ def run_governed_lanes(
                 # shard must be able to pick up new work during its sibling's burst.
                 remaining = deadline - clock()
                 if remaining <= 0 or not timer_active() or all(
-                    lane in stopped or counts[lane] >= limit for lane in lane_ids
+                    lane in stopped or counts[lane] >= limits[lane] for lane in limits
                 ):
                     break
                 sleep(min(30, remaining))
@@ -1495,8 +1503,8 @@ def run_governed_lanes(
                 progress |= bool(count)
             if progress and clock() < deadline and timer_active():
                 busy = set(running.values())
-                ready = [lane for lane in lane_ids
-                         if lane not in busy and lane not in stopped and counts[lane] < limit]
+                ready = [lane for lane in limits
+                         if lane not in busy and lane not in stopped and counts[lane] < limits[lane]]
                 if ready:
                     refill_tick = tick
                     if refill_poll is not None:

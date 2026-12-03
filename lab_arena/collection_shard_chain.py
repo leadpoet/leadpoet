@@ -89,7 +89,9 @@ def _native_reads(directory):
             if op == "valuation":
                 return emission_valuation(graph, arg)
             if op == "epoch":
-                return chain.current_settlement_epoch(graph, cutover, batch_storage=arg)
+                # Both dispatch and completion prove the same native storage at
+                # a fresh finalized head. Its one-batch read has a native SDK fallback.
+                return chain.current_settlement_epoch(graph, cutover, batch_storage=True)
             return asdict(resolve_finalized_owner(graph, arg))
 
     return read

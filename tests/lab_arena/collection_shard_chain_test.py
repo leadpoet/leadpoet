@@ -128,3 +128,26 @@ def test_normal_wide_worker_pool_passes_private_channels_to_spawned_lanes(tmp_pa
     args = Namespace(worker_shard=6,max_jobs=1,offer_directory=tmp_path)
     assert worker.run_governed_lanes(args,256,tick=_funded_reader_tick,timer_active=lambda:True)==3
     assert calls == [("epoch",True)] * 3
+
+
+def test_dispatch_and_completion_each_use_a_fresh_native_batch(tmp_path,monkeypatch):
+    from lab_arena import collection_shard_chain as shard
+    monkeypatch.setenv('LAB_ARENA_CHAIN_ENDPOINT','wss://finney.example.test')
+    cutover=object()
+    monkeypatch.setattr(chain,'load_arena_cutover',lambda:cutover)
+    graph=object()
+    monkeypatch.setattr(shard,'lane_chain',lambda config,directory:nullcontext(graph))
+    called=[]
+    def current(g,m,*,batch_storage):
+        assert g is graph and m is cutover and batch_storage is True
+        called.append(True)
+        if len(called)==3:
+            raise chain.ArenaChainError('malformed native finalized batch')
+        return 121+len(called)
+    monkeypatch.setattr(chain,'current_settlement_epoch',current)
+    with shard.shard_readers((1,2),tmp_path) as readers:
+        assert readers[1].epoch(batch_storage=True)==122
+        assert readers[2].epoch()==123
+        with pytest.raises(chain.ArenaChainError):
+            readers[1].epoch()
+    assert len(called)==3

@@ -1,0 +1,39 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Machine credential for the reviewed queue-priority function, accessed through existing SSO.
+Resources:
+  QueueCredential:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: leadpoet/arena/queue-priority
+      Description: Machine password for arena_queue_executor. Scope is approved queue priority only.
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+  OperatorRead:
+    Type: AWS::SecretsManager::ResourcePolicy
+    Properties:
+      SecretId: !Ref QueueCredential
+      BlockPublicPolicy: true
+      ResourcePolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ReadFromNamedLabOperatorSessions
+            Effect: Allow
+            Principal:
+              AWS: arn:aws:iam::493765492819:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_LabOperator_81aa5c99f37c690f
+            Action: secretsmanager:GetSecretValue
+            Resource: !Ref QueueCredential
+            Condition:
+              StringEquals:
+                aws:userid: ['AROAXF5VXQBJ3AEOSICKV:gavin', 'AROAXF5VXQBJ3AEOSICKV:pranav']
+          - Sid: ExcludeOtherLabOperatorSessions
+            Effect: Deny
+            Principal:
+              AWS: arn:aws:iam::493765492819:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_LabOperator_81aa5c99f37c690f
+            Action: secretsmanager:GetSecretValue
+            Resource: !Ref QueueCredential
+            Condition:
+              StringNotEquals:
+                aws:userid: ['AROAXF5VXQBJ3AEOSICKV:gavin', 'AROAXF5VXQBJ3AEOSICKV:pranav']

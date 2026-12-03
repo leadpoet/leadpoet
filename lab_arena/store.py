@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import re
 import secrets
 import threading
@@ -32,6 +33,8 @@ from lab_arena.contracts import (
     validate_submission_costs,
 )
 from lab_arena.owner_admission import OwnerAdmission
+
+_LOG = logging.getLogger(__name__)
 
 WHOAMI_SCHEMA_VERSION = "leadpoet.lab_arena.whoami.v1"
 CODE_REVIEW_SCHEMA_VERSION = "leadpoet.lab_arena.code_review.v1"
@@ -539,6 +542,16 @@ def safe_store_error_metadata(value: Any) -> Dict[str, Any]:
     if isinstance(transport_error, str) and transport_error in STORE_TRANSPORT_ERRORS:
         result["transport_error"] = transport_error
     return result
+
+
+def _banned_hotkeys_function_missing(exc: "ArenaStoreError") -> bool:
+    """True only when the ban-list function itself is absent (migration 817 not applied)."""
+    code = (getattr(exc, "store_error", None) or {}).get("code")
+    if code == "PGRST202":  # PostgREST names only the requested function as missing.
+        return True
+    # Postgres 42883 also covers a function missing inside the body; only the RPC itself counts.
+    primary = getattr(getattr(exc.__cause__, "diag", None), "message_primary", None) or ""
+    return code == "42883" and "collection_logging_banned_hotkeys_v1(" in primary
 
 
 class ArenaStoreError(RuntimeError):
@@ -1732,7 +1745,15 @@ class ArenaStore:
 
     def collection_logging_banned_hotkeys(self) -> List[str]:
         """Hotkeys with an open stored-prompt finding (migration 817)."""
-        hotkeys = self._transport.rpc("collection_logging_banned_hotkeys_v1", {})
+        try:
+            hotkeys = self._transport.rpc("collection_logging_banned_hotkeys_v1", {})
+        except ArenaStoreError as exc:
+            if not _banned_hotkeys_function_missing(exc):
+                raise
+            # 817 is not applied yet, so the database has no ban list either. Migrations have
+            # no time restriction; the effective date only governs miner penalties.
+            _LOG.warning("collection_logging_banned_hotkeys_v1 is not installed; the ban list is empty")
+            return []
         if type(hotkeys) is not list or any(type(item) is not str or not item for item in hotkeys):
             raise ArenaStoreError("invalid collection logging ban list")
         return hotkeys

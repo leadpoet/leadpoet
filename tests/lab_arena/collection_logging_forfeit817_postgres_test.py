@@ -30,8 +30,11 @@ CAUGHT, HONEST, CLEARED, LATE = [Keypair.create_from_uri("//Forfeit" + name).ss5
                                  for name in ("Caught", "Honest", "Cleared", "Late")]
 
 
-def _apply(psycopg2, dsn, script):
-    """Apply a script the way the RDS migration login does: owner rights by membership, no superuser."""
+def _apply(psycopg2, dsn, script, cutoff=None):
+    """Apply a script the way the RDS migration login does: owner rights by membership, no superuser.
+
+    ``cutoff`` moves 817's effective time so a test can apply it on either side of that time.
+    """
     connection = psycopg2.connect(**dsn)
     connection.autocommit = True
     with connection.cursor() as cur:
@@ -46,7 +49,11 @@ def _apply(psycopg2, dsn, script):
             cur.execute("GRANT USAGE, CREATE ON SCHEMA public TO forfeit_test_migrator WITH GRANT OPTION")
         cur.execute("SET ROLE forfeit_test_migrator")
         (path,) = Path(__file__).parents[2].joinpath("scripts").glob(script + "-*.sql")
-        cur.execute(path.read_text())
+        sql = path.read_text()
+        if cutoff is not None:
+            assert sql.count("'2026-12-03 20:00:00+00'") == 1
+            sql = sql.replace("'2026-12-03 20:00:00+00'", "'" + cutoff + "'")
+        cur.execute(sql)
     connection.close()
 
 
@@ -131,6 +138,21 @@ def _sign(database, epoch, first_block):
     chain = SimpleNamespace(accepted_weight_epoch_scope=lambda: {
         "epoch": epoch, "genesis_hash": GENESIS, "valid_from_block": first_block, "valid_until_block": first_block + 359})
     return collection_rewards.epoch_state(store, chain, SIGNER, epoch=epoch, burn_hotkey=BURN, valuation_source=valuation)
+
+
+@pytest.mark.parametrize("applied", ["before", "after"])
+def test_815_and_817_apply_the_same_before_or_after_the_effective_time(applied):
+    """Applying the migrations has no deadline. The effective time only decides which calls can be penalized."""
+    cutoff = "2100-01-01 00:00:00+00" if applied == "before" else "2000-01-01 00:00:00+00"
+    for psycopg2, dsn in database_with_lab_arena_migration(MIGRATIONS):
+        database = (psycopg2, dsn)
+        _apply(psycopg2, dsn, "815")
+        assert _banned(database) == []  # a gateway already on this release keeps admitting without 817
+        for _ in range(2):
+            _apply(psycopg2, dsn, "817", cutoff=cutoff)
+        policy = _ask(database, "SELECT public.collection_logging_enforcement_status_v1()", role=None)
+        assert policy["enforcing"] is (applied == "after")
+        assert policy["early_forfeits"] == 0 and _banned(database) == []
 
 
 def test_reservation_cutoff_is_prospective_and_cannot_be_claimed_by_a_worker(database):

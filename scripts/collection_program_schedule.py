@@ -14,7 +14,7 @@ from hashlib import sha256
 
 from lab_arena import collection_programs as programs
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
-from lab_arena.collection_experiment import SCHEMA, NAME, _hash, load_experiment
+from lab_arena.collection_experiment import FUNDED_RESCUE_RETRY_TOKENS, SCHEMA, NAME, _hash, load_experiment
 from lab_arena.collection_generation import CAPTURE_V2
 from lab_arena.collection_intake import GENERATOR_ROUTES, STANDING_ROUTES
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
@@ -133,6 +133,10 @@ def _pack(
         )
         for i, m in enumerate(models, 1)
     ]
+    if collection == "C4" and doc["source_kind"] == "funded_failure":
+        for arm in arms:
+            if arm["model"] in (programs.FAR, "mistralai/mistral-large-4-0"):
+                arm["budget_retry_tokens"] = FUNDED_RESCUE_RETRY_TOKENS
     slots = len(cases) * repeat * len(models)
     raw = dict(
         schema=SCHEMA,

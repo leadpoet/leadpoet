@@ -56,9 +56,10 @@ def lock_pool_directory(directory):
         os.close(fd)
 
 
-def lock_pool_preview(directory, shard):
-    """Bound no-spend eligibility reads to two connections on a sharded host."""
-    name = ".claim-preview-1" if shard % 2 else ".claim-preview"
+def lock_pool_preview(directory, shard, *, lane=None, lanes=0):
+    """Distribute read-only checks while retaining capacity for funding and settlement."""
+    index = lane % 3 if lanes >= 128 and lane is not None else shard % 2
+    name = f".claim-preview-{index}" if index else ".claim-preview"
     return lock_pool_directory(directory / name)
 
 

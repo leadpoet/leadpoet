@@ -257,27 +257,29 @@ def test_shards_overlap_funded_preflights_and_serialize_each_queue(tmp_path, tie
     assert len(results) == 8 and peak == queues
 
 
-def test_model_only_previews_share_two_queues_across_all_shards(tmp_path):
+@pytest.mark.parametrize("tier, queues", [(66, 2), (128, 3), (256, 3)])
+def test_model_only_preview_bound_across_all_shards(tmp_path, tier, queues):
     from scripts.prepare_collection_experiment import lock_pool_preview
 
     active = set()
     lock = Lock()
-    both = Event()
+    full = Event()
 
-    def read(shard):
-        with lock_pool_preview(tmp_path, shard):
+    def read(lane):
+        shard = lane % 4
+        with lock_pool_preview(tmp_path, shard, lane=lane, lanes=tier):
             with lock:
-                queue = shard % 2
+                queue = lane % queues if tier >= 128 else shard % 2
                 assert queue not in active
                 active.add(queue)
-                if len(active) == 2:
-                    both.set()
+                if len(active) == queues:
+                    full.set()
             try:
-                assert both.wait(4)
+                assert full.wait(3)
             finally:
                 with lock:
                     active.remove(queue)
-        return shard
+        return lane
 
     with ThreadPoolExecutor(8) as workers:
         assert list(workers.map(read, range(8))) == list(range(8))

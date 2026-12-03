@@ -990,8 +990,11 @@ def test_unwritable_shared_refill_takes_native_path(tmp_path, monkeypatch):
     assert poll() == (35, {pack})
 
 
-@pytest.mark.parametrize("shard, limit", [(0, 1), (0, 3), (1, 3), (2, 3), (3, 3)])
-def test_watched_128_shard_prepares_the_next_draw_within_its_original_budget(shard, limit):
+@pytest.mark.parametrize("tier, shard, limit",
+    [(128, 0, 1), (256, 0, 1)]
+    + [(tier, shard, 3) for tier in (128, 256) for shard in range(tier // 32)]
+)
+def test_watched_wide_shard_prepares_the_next_draw_within_its_original_budget(tier, shard, limit):
     from collections import Counter
     from threading import Lock
 
@@ -999,14 +1002,14 @@ def test_watched_128_shard_prepares_the_next_draw_within_its_original_budget(sha
     guard = Lock()
 
     def tick(args, lane, deadline, *, first_poll):
-        assert args.max_jobs == 1 and args.funded_worker_lanes == 128
+        assert args.max_jobs == 1 and args.funded_worker_lanes == tier
         with guard:
             calls[lane] += 1
         return 1
 
     with ThreadPoolExecutor(33) as workers:
         total = worker.run_governed_lanes(
-            argparse.Namespace(max_jobs=limit, worker_shard=shard), 128, executor=workers,
+            argparse.Namespace(max_jobs=limit, worker_shard=shard), tier, executor=workers,
             tick=tick, first_poll=(1, {"frozen"}), refill_poll=lambda: (1, {"frozen"}),
             timer_active=lambda: True,
         )

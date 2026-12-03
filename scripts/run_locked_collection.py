@@ -1168,6 +1168,10 @@ def _selected_packs(database):
     single_routes = {model: route.tag for model, route in STANDING_ROUTES.items()
                      if model != REFERENCE_MODEL}
     result = database.rpc("collection_routable_packs_v1", {"p_single_routes": single_routes})
+    return _selected_pack_ids(result)
+
+
+def _selected_pack_ids(result):
     if result is None:
         return None
     if not isinstance(result, list) or not all(
@@ -1177,7 +1181,6 @@ def _selected_packs(database):
     return set(result)
 
 
-
 def _pool_poll(database):
     funds = database.rpc("collection_pool_fundable_v1", {})
     if type(funds) is not int or funds < 0:
@@ -1185,26 +1188,64 @@ def _pool_poll(database):
     return funds, _selected_packs(database) if funds else set()
 
 
-def _finite_refill_poll(database, *, clock=time.monotonic):
-    """Read advisory routing once per five seconds across the parent's finite worker pool."""
+def _shared_refill_hint(directory, read):
+    """Coalesce the advisory read across the gateway's shard parents."""
+    from scripts.collection_review import read_file
+    from scripts.prepare_collection_experiment import lock_pool_directory
+
+    folder = directory / ".shard-refill"
+    path = folder / "selection.json"
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(lock_pool_directory(folder))
+        except OSError:
+            return read()
+        try:
+            age = time.time() - path.lstat().st_mtime
+            if 0 <= age < 5:
+                funds, packs = json.loads(read_file(path, maximum=4 << 20))
+                if type(funds) is int and funds >= 0 and isinstance(packs, list) and bool(funds) == bool(packs):
+                    return funds, _selected_pack_ids(packs)
+        except (OSError, ValueError, TypeError):
+            pass
+        funds, packs = read()
+        try:
+            with NamedTemporaryFile(dir=folder, delete=False) as tmp:
+                stack.callback(Path(tmp.name).unlink, missing_ok=True)
+                tmp.write(json.dumps([funds, sorted(packs)], separators=(",", ":")).encode())
+            os.replace(tmp.name, path)
+        except OSError:
+            pass  # An optional hint file cannot prevent a successful native read.
+        return funds, packs
+
+
+def _finite_refill_poll(database, *, clock=time.monotonic, directory=None):
+    """Read advisory routing once per five seconds for finite worker refills."""
+    def read():
+        try:
+            funds, packs = _pool_poll(database)
+        except ArenaStoreError as exc:
+            if not _defer_unavailable_preclaim(exc, "coordinator"):
+                raise
+            return 0, set()
+        # Return to normal discovery on the next tick when finite selection ends.
+        return (funds, packs) if packs else (0, set())
+
+    if directory is not None:
+        return partial(_shared_refill_hint, directory, read)
+
     expires = 0
     hint = None
 
     def poll():
         nonlocal expires, hint
         if hint is None or clock() >= expires:
-            try:
-                funds, packs = _pool_poll(database)
-            except ArenaStoreError as exc:
-                if not _defer_unavailable_preclaim(exc, "coordinator"):
-                    raise
-                funds, packs = 0, set()
-            # Ending the finite selection returns control to normal discovery on the next tick.
-            hint = (funds, packs) if packs else (0, set())
+            hint = read()
             expires = clock() + 5
         return hint
 
     return poll
+
 
 def governed_tick(args, lane, deadline, *, first_poll=None):
     """One authenticated experiment in this process; no shared harness module globals."""
@@ -1573,10 +1614,11 @@ def main(argv=None):
                 if (not chain_cooling(args.offer_directory)
                     and _fundable_program(args.offer_directory, database, funds)
                     and (selected := _selected_packs(database)) != set()):
+                    shard_directory = args.offer_directory if args.worker_shard is not None else None
                     run_governed_lanes(
                         args, tier if tier is not None else database.rpc("collection_worker_lanes_v1", {}),
                         first_poll=(funds, selected) if selected else None,
-                        refill_poll=_finite_refill_poll(database) if selected else None,
+                        refill_poll=_finite_refill_poll(database, directory=shard_directory) if selected else None,
                     )
                 return 0
             def scan():

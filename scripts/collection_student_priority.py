@@ -27,7 +27,7 @@ FAMILIES = ("P10", "P9", "P10", "P8", "P9", "P10")
 CELLS = [(f, v) for f in FAMILIES for v in ("brief", "review")]
 
 
-def scope(path, digest):
+def scope(path, digest, *, include_base=False):
     raw = path.read_bytes()
     if sha256(raw).hexdigest() != digest:
         raise ValueError("original approved portfolio changed")
@@ -35,11 +35,16 @@ def scope(path, digest):
     batches = {}
     witnesses = {}
     for batch, (kind, family, variant, arms, ordinals) in src["packs"].items():
-        if kind != "C3" or (family, variant) not in CELLS:
+        if kind != "C3" or family not in FAMILIES:
+            continue
+        if (family, variant) not in CELLS and not (include_base and variant == "base"):
             continue
         if arms != [[MODEL, ROUTE, CAP]]:
             raise ValueError("unexpected funded C3 arm")
-        witness = src["gates"]["|".join([kind, family, variant, MODEL, ROUTE])]
+        gate = "|".join([kind, family, variant, MODEL, ROUTE])
+        if variant == "base" and gate not in src["gates"]:
+            continue
+        witness = src["gates"][gate]
         witnesses[family, variant] = witness
         if len(ordinals) != len(set(ordinals)) or not all(
             is_eligible_training_ordinal(n) for n in ordinals
@@ -72,7 +77,22 @@ def make_groups(rows, batches):
     return groups, outstanding
 
 
-def choose(groups, limit, cycle=0, outstanding=None):
+def matched_base_groups(groups, batches, verified):
+    """Keep original base draws whose same case has eight verified repeats under both wordings."""
+    counterparts = defaultdict(set)
+    for batch, scenario, first, last in verified:
+        family, variant, ordinals = batches[batch]
+        index, repeat = divmod(first, 8)
+        if (repeat != 0 or last != first + 7 or not 0 <= index < len(ordinals)
+                or variant not in ("brief", "review")
+                or identity(scenario) != (family, variant, ordinals[index])):
+            raise ValueError("verified control differs from the approved student case")
+        counterparts[family, ordinals[index]].add(variant)
+    return {key: ops for key, ops in groups.items()
+            if key[1] == "base" and counterparts[key[0], key[3]] == {"brief", "review"}}
+
+
+def choose(groups, limit, cycle=0, outstanding=None, *, order=CELLS):
     by_cell = defaultdict(list)
     for (family, variant, batch, ordinal), ops in groups.items():
         # A stable permutation gives coverage across packs and case patterns.
@@ -80,8 +100,8 @@ def choose(groups, limit, cycle=0, outstanding=None):
         by_cell[family, variant].append((key, batch, sorted(ops, key=lambda r: r["i"])))
     cells = {k: deque(x[2] for x in sorted(v)) for k, v in by_cell.items()}
     picks = []
-    offset = cycle % len(CELLS)
-    order = CELLS[offset:] + CELLS[:offset]
+    offset = cycle % len(order)
+    order = order[offset:] + order[:offset]
     counts = Counter(outstanding or {})
     weights = Counter(order)
     while len(picks) < limit:
@@ -146,7 +166,7 @@ def visit(connection, path, digest, *, apply=False, refresh_epoch=None, frontier
 
 
 def _visit(connection, path, digest, *, apply):
-    batches, witness = scope(path, digest)
+    batches, witness = scope(path, digest, include_base=True)
     with connection, connection.cursor() as c:
         if not apply:
             c.execute("set transaction read only")
@@ -215,7 +235,27 @@ def _visit(connection, path, digest, *, apply):
         # Reordering an existing draw does not create a lease. The actual claim checks the original
         # key and 90% epoch limit again. Leave room for C4 in the rolling, highest-priority mix.
         limit = refill_room(lanes, room, rate, sum(outstanding.values()))
-        ops = choose(groups, limit, epoch, outstanding)
+        order = CELLS
+        preferred = {key: rows for key, rows in groups.items() if key[1] != "base"}
+        if preferred:
+            groups = preferred
+        elif limit and groups:
+            # Brief and review retain priority. For the third wording, use only
+            # distinct original slots with native paid grades on the same route.
+            controls = [b for b, (_, variant, _) in batches.items() if variant in ("brief", "review")]
+            c.execute(
+                """select j.batch_id,j.scenario_id,min(j.slot),max(j.slot)
+                   from collection_jobs j join collection_governed_jobs g using(job_id)
+                   where j.batch_id=any(%s) and j.mode='live' and j.status='accepted'
+                     and j.price_microusd>0 and j.artifact_sha256 is not null
+                     and j.quality->>'training_status' in ('accepted','code_rejected')
+                     and j.model=%s and g.route=%s
+                   group by j.batch_id,j.scenario_id having count(distinct j.slot)=8""",
+                (controls, MODEL, ROUTE),
+            )
+            groups = matched_base_groups(groups, batches, c)
+            order = [(family, "base") for family in FAMILIES]
+        ops = choose(groups, limit, epoch, outstanding, order=order)
         if apply and ops:
             promote_original_slots(c, ops)
         by = Counter((batches[x["b"]][0] + "/" + batches[x["b"]][1]) for x in ops)

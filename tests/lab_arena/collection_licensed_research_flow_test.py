@@ -195,8 +195,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     apply(p, next(SCRIPTS.glob("834-*.sql")))
     apply(p, next(SCRIPTS.glob("835-*.sql")))
     apply(p, next(SCRIPTS.glob("835-*.sql")))
-    apply(p, next(SCRIPTS.glob("838-*.sql")))
-    apply(p, next(SCRIPTS.glob("838-*.sql")))  # The projection is safe to install twice.
+    apply(p, next(SCRIPTS.glob("840-*.sql")))
+    apply(p, next(SCRIPTS.glob("840-*.sql")))  # The projection is safe to install twice.
     p.activate()
     assert capacity(p)
 

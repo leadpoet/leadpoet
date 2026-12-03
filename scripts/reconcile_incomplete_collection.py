@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from uuid import UUID
 
 from psycopg2.extras import Json
 
@@ -80,11 +81,72 @@ def reconcile(db, objects, *, apply):
     return {"candidates": len(jobs), "verified": verified, "recorded": recorded}
 
 
+# The owner rechecks these same predicates on the locked row. A completed
+# generator, a normal-funded task failure, and independent research never qualify.
+STILL_RUNNING = """
+    j.network='finney' AND j.netuid=71 AND j.mode='live' AND j.status='running'
+    AND j.batch_id ~ '^pool-[0-9a-f]{64}$' AND j.deepline_key_id IS NULL
+    AND j.price_microusd=0 AND j.accepted_epoch IS NULL AND j.finished_at IS NULL
+    AND j.artifact_sha256 IS NULL AND g.finished_epoch IS NULL AND g.incomplete_generator_sha256 IS NULL
+    AND EXISTS (SELECT FROM public.collection_registrations r WHERE r.registration_id=j.registration_id
+                AND r.miner_hotkey=j.miner_hotkey AND r.mode='live' AND r.consent#>>'{body,task_scope}'='sales_sandbox')
+"""
+
+
+def reconcile_sealed_running(db, objects, job_ids, *, apply):
+    """Finish a lost failure response only when the original generator proved it had stopped."""
+    ids = sorted({str(UUID(str(job))) for job in job_ids})
+    if not ids or len(ids) > 512:
+        raise ValueError("expected between one and 512 distinct original jobs")
+    with db, db.cursor() as cur:
+        cur.execute("SET TRANSACTION READ ONLY")
+        cur.execute("SET LOCAL ROLE lab_arena_owner")
+        cur.execute(f"""SELECT j.job_id::text,j.batch_id FROM public.collection_jobs j
+                        JOIN public.collection_governed_jobs g USING(job_id)
+                        WHERE j.job_id=ANY(%s::uuid[]) AND {STILL_RUNNING}""", (ids,))
+        candidates = cur.fetchall()
+    proofs = []
+    for job, batch in candidates:
+        digest = incomplete_generator_proof(objects, batch, job)
+        if digest:
+            proofs.append(dict(job=job, batch=batch, proof=digest))
+    total = dict(candidates=len(candidates), verified=len(proofs), closed=0)
+    if not apply or not proofs:
+        return total
+    # Only a private, verified terminal interruption permits this owner operation.
+    # The service's scoped authenticated finish still owns all ordinary worker outcomes.
+    with db, db.cursor() as cur:
+        cur.execute("SET LOCAL ROLE lab_arena_owner")
+        cur.execute("SET LOCAL lock_timeout='5s'")
+        cur.execute("SET LOCAL statement_timeout='20s'")
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0))")
+        cur.execute(f"""WITH eligible AS (
+            SELECT j.job_id,x.proof,g.budget_epoch FROM public.collection_jobs j
+            JOIN public.collection_governed_jobs g USING(job_id)
+            JOIN jsonb_to_recordset(%s) AS x(job uuid,batch text,proof text) ON (j.job_id,j.batch_id)=(x.job,x.batch)
+            WHERE {STILL_RUNNING}
+            AND x.proof ~ '^sha256:[0-9a-f]{{64}}$' FOR UPDATE OF j,g
+        ), closed AS (
+            UPDATE public.collection_jobs j SET status='failed',finished_at=clock_timestamp(),quality='{{}}'
+            FROM eligible e WHERE j.job_id=e.job_id AND j.status='running'
+            RETURNING j.job_id,e.proof,e.budget_epoch
+        )
+        UPDATE public.collection_governed_jobs g SET finished_epoch=greatest(c.budget_epoch,(SELECT max(epoch) FROM public.collection_epoch_capacity)),
+            incomplete_generator_sha256=c.proof,
+            incomplete_generator_proof_epoch=greatest(c.budget_epoch,(SELECT max(epoch) FROM public.collection_epoch_capacity),
+                (SELECT max(epoch) FROM public.lab_arena_accepted_weight_states WHERE network='finney' AND netuid=71))
+        FROM closed c WHERE g.job_id=c.job_id""", (Json(proofs),))
+        total["closed"] = cur.rowcount
+    return total
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--local-port", type=int, required=True)
     parser.add_argument("--ca-file", type=Path, required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--sealed-running-job", action="append", type=UUID,
+                        help="Check an exact standing lease whose original failure response was lost")
     args = parser.parse_args()
     session = gateway_iam_session(profile="leadpoet-lab")
     objects = S3ObjectStore(
@@ -92,7 +154,10 @@ def main():
         client=session.client("s3", config=AWS_CLIENT_CONFIG),
     )
     with closing(connect(args.local_port, args.ca_file, profile="leadpoet-lab")) as db:
-        print(reconcile(db, objects, apply=args.apply))
+        if args.sealed_running_job:
+            print(reconcile_sealed_running(db, objects, args.sealed_running_job, apply=args.apply))
+        else:
+            print(reconcile(db, objects, apply=args.apply))
 
 
 if __name__ == "__main__":

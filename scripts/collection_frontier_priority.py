@@ -18,7 +18,7 @@ TEACHERS = {
 }
 
 
-def choose(packs, rows, holds, limit):
+def choose(packs, rows, holds, limit, *, comparisons=None):
     """Finish existing case/model repeat groups and balance pending draws across research cells."""
     groups = defaultdict(lambda: defaultdict(list))
     pending = Counter()
@@ -49,18 +49,23 @@ def choose(packs, rows, holds, limit):
             )
     before = sum(pending.values())
     remaining = limit - before
-    queues = {}
-    for cell, cases in groups.items():
-        # Shortest incomplete group first. Break ties with a stable permutation of distinct cases.
-        queues[cell] = sorted(cases.values(), reverse=True, key=lambda group: (
-            len(group), sha256((group[0]["scenario"] + group[0]["b"]).encode()).digest()
-        ))
+    comparisons = comparisons or {}
+
+    def rank(group):
+        first = group[0]
+        slots = comparisons.get(first["b"], {}).get(first["scenario"], {}).get(first["model"], ())
+        matched = bool(slots) and all(r["i"] in slots for r in group)
+        return (not matched, len(group), sha256((first["scenario"] + first["b"]).encode()).digest())
+
+    # Prefer complete eight-draw comparisons with verified mixed student results, then
+    # preserve the existing short-group and deterministic case ordering.
+    queues = {cell: sorted(cases.values(), key=rank, reverse=True) for cell, cases in groups.items()}
     picks = []
     while remaining > 0:
         eligible = [cell for cell, queue in queues.items() if queue and len(queue[-1]) <= remaining]
         if not eligible:
             break
-        cell = min(eligible, key=lambda key: (pending[key], key))
+        cell = min(eligible, key=lambda key: (rank(queues[key][-1])[0], pending[key], key))
         group = queues[cell].pop()
         picks.extend(group)
         pending[cell] += len(group)
@@ -73,7 +78,9 @@ def visit(connection, catalogue: Path, digest: str, *, apply=False):
     raw = catalogue.read_bytes()
     if sha256(raw).hexdigest() != digest:
         raise ValueError("approved frontier catalogue changed")
-    packs = json.loads(raw)["packs"]
+    catalog = json.loads(raw)
+    packs = catalog["packs"]
+    comparisons = catalog.get("comparisons", {})
     with connection, connection.cursor() as cursor:
         cursor.execute("set transaction isolation level repeatable read read only")
         cursor.execute("set local role lab_arena_owner")
@@ -89,7 +96,7 @@ def visit(connection, catalogue: Path, digest: str, *, apply=False):
               and not exists(select from collection_standing_route_slots t where (t.source_batch,t.slot)=(s.batch_id,s.slot))
               and not exists(select from collection_standing_route_slots t where (t.successor_batch,t.slot)=(s.batch_id,s.slot))
             """, (list(packs),))
-        chosen, before = choose(packs, cursor, holds, lanes * 4)
+        chosen, before = choose(packs, cursor, holds, lanes * 4, comparisons=comparisons)
     result = dict(lanes=lanes, previous_ready=before, proposed=len(chosen), promoted=0)
     if not apply or not chosen:
         return result
@@ -98,6 +105,11 @@ def visit(connection, catalogue: Path, digest: str, *, apply=False):
         cursor.execute("set local statement_timeout='15s'")
         cursor.execute("set local lock_timeout='8s'")
         cursor.execute("select pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0))")
+        if comparisons:
+            cursor.execute("""select exists(select from lab_arena_restart_claim_control where singleton
+                              and not operator_paused and guard_commitment='')""")
+            if not cursor.fetchone()[0]:
+                return result | dict(gate="native claim drain")
         # Work can be claimed during the read-only scan. Recheck model, original cap, case,
         # rank, transfers and current provider holds before changing any selected slot.
         candidates = [r | {"route": STANDING_ROUTES[r["model"]].tag} for r in chosen]

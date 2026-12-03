@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from hashlib import sha256
 import json
 import time
 
@@ -210,38 +211,142 @@ def verify_closed_payment(env, db, quote, distribution, validators):
             )
 
 
+def _verify_empty_quote(env, db, quote, signer):
+    """An unsigned cached count cannot close an epoch on behalf of funded jobs."""
+    from lab_arena.collection_rewards import existing_collection_state
+
+    epoch = quote["epoch"]
+    row = ArenaStore(db).get_weight_state("finney", 71, epoch)
+    if not row:
+        raise ValueError("signed settlement state missing")
+    cutover = chain.load_arena_cutover(env)
+    state = existing_collection_state(row, epoch=epoch, signer=signer,
+                                      genesis_hash=cutover.network_genesis_hash.removeprefix("0x"))
+    basis = state["reward_basis"]
+    ledger = db.rpc("collection_reward_quotes_v1", {"p_epoch": epoch})
+    if quote.get("state_hash") != state["state_hash"] or ledger != {k:v for k,v in basis.items() if k!="valuation"}:
+        raise ValueError("settlement quote differs from signed state or original jobs")
+    # A verified nonempty basis takes the ordinary full payment-verification path.
+    if basis["job_count"] == 0 and basis["job_set_sha256"] != sha256(b"").hexdigest():
+        raise ValueError("empty signed job-set digest differs")
+    return basis["job_count"] == 0
+
+
+def _read_original_settlement(directory, epoch):
+    from scripts.collection_review import read_file
+
+    receipt = json.loads(read_file(directory / "settlements" / f"{epoch}.json", maximum=4 << 20))
+    if (not isinstance(receipt, dict) or receipt.get("schema") != "leadpoet.collection.revealed_payment.v1"
+            or receipt.get("quote_epoch") != epoch or receipt.get("distribution_epoch") != epoch + 1
+            or receipt.get("result") not in ("collection_recipients_observed", "inspect")):
+        raise ValueError("stored settlement is not bound to its epoch")
+    return receipt
+
+
+def _retain_inspection(progress, receipt):
+    if receipt["result"] == "inspect":
+        progress["inspection_epochs"] = sorted(set(progress["inspection_epochs"]) | {receipt["quote_epoch"]})
+
+
+def _audit_history(directory, progress, first_paid_epoch, through):
+    """On upgrade, check old immutable files newest first. Verify missing ones through the native path."""
+    if "inspection_epochs" in progress and "inspection_backfill_next" not in progress:
+        return
+    progress.setdefault("inspection_epochs", [])
+    queue = list(progress.get("repair_epochs", []))
+    highest = progress.get("inspection_backfill_next", through)
+    stop = max(first_paid_epoch - 1, highest - 16)
+    for epoch in range(highest, stop, -1):
+        try:
+            _retain_inspection(progress, _read_original_settlement(directory, epoch))
+        except (OSError, ValueError, RecursionError):
+            if epoch not in queue:
+                queue.append(epoch)
+    if queue:
+        progress["repair_epochs"] = queue
+    if stop >= first_paid_epoch:
+        progress["inspection_backfill_next"] = stop
+    else:
+        progress.pop("inspection_backfill_next", None)
+
+
+def _settle_epoch(env, db, directory, epoch, validators, signing_key):
+    path = directory / "distributions"
+    quote = json.loads((path / f"{epoch}.json").read_bytes())
+    if (quote["epoch"] != epoch or type(quote["job_count"]) is not int or quote["job_count"] < 0):
+        raise ValueError("invalid settlement quote epoch or job count")
+    if not quote["job_count"] and _verify_empty_quote(env, db, quote, signing_key()):
+        return None
+    distribution = json.loads((path / f"{epoch+1}.json").read_bytes())
+    if distribution["epoch"] != epoch + 1:
+        raise ValueError("incorrect distribution epoch receipt")
+    receipt = verify_closed_payment(env, db, quote, distribution, validators)
+    if (receipt["result"] not in ("collection_recipients_observed", "inspect")
+            or receipt["quote_epoch"] != epoch or receipt["distribution_epoch"] != epoch + 1):
+        raise ValueError("unexpected settlement proof result or epoch")
+    digest = distributions.persist_receipt(directory / "settlements", epoch, receipt)
+    shared = receipt["quotes_microusd"].keys() & receipt.get("supplier_targets_microusd", {}).keys()
+    verified = receipt["result"] == "collection_recipients_observed" and not shared
+    return {
+        "quote_epoch": epoch, "distribution_epoch": epoch + 1, "result": receipt["result"],
+        "quoted_microusd": sum(receipt["quotes_microusd"].values()),
+        "actual_rao": sum(a["actual_rao"] for a in receipt["amounts"].values()) if verified else None,
+        "reference_target_rao": sum(a["reference_target_rao"] for a in receipt["amounts"].values()) if verified else None,
+        "receipt_sha256": digest,
+    }
+
+
+def _record_payment(progress, payment):
+    _retain_inspection(progress, payment)
+    if payment["quote_epoch"] >= (progress.get("last_paid") or {}).get("quote_epoch", -1):
+        progress["last_paid"] = payment
+
+
 def observe(env, db, directory, previous, closed_epoch, first_paid_epoch, validators):
-    """Walk existing closed receipts. Archive failures keep this reader's cursor retryable."""
+    """Walk closed epochs and repair an older gap when this tick's native proof budget is free."""
     if not first_paid_epoch or closed_epoch is None:
         return previous
     progress = dict(previous)
     through = progress.setdefault("through", first_paid_epoch - 1)
-    for epoch in range(through + 1, min(closed_epoch, through + 129)):
-        path = directory / "distributions"
-        quote = json.loads((path / f"{epoch}.json").read_bytes())
-        if quote["epoch"] != epoch:
-            raise ValueError("incorrect quote epoch receipt")
-        if quote["job_count"]:
-            distribution = json.loads((path / f"{epoch+1}.json").read_bytes())
-            if distribution["epoch"] != epoch + 1:
-                raise ValueError("incorrect distribution epoch receipt")
-            receipt = verify_closed_payment(env, db, quote, distribution, validators)
-            digest = distributions.persist_receipt(
-                directory / "settlements", epoch, receipt
-            )
-            shared = receipt["quotes_microusd"].keys() & receipt.get("supplier_targets_microusd", {}).keys()
-            progress["last_paid"] = {
-                "quote_epoch": epoch,
-                "distribution_epoch": epoch + 1,
-                "result": receipt["result"],
-                "quoted_microusd": sum(receipt["quotes_microusd"].values()),
-                "actual_rao": None if shared else sum(a["actual_rao"] for a in receipt["amounts"].values()),
-                "reference_target_rao": None if shared else sum(
-                    a["reference_target_rao"] for a in receipt["amounts"].values()
-                ),
-                "receipt_sha256": digest,
-            }
-            progress["through"] = epoch
-            break
+    _audit_history(directory, progress, first_paid_epoch, through)
+    signer = None
+
+    def signing_key():
+        nonlocal signer
+        if signer is None:
+            signer = signing.KmsSigner(env["LAB_ARENA_SIGNING_KEY_ID"], region_name="us-east-1")
+        return signer
+
+    # Bound authoritative state/ledger reads when catching up through empty epochs.
+    for epoch in range(through + 1, min(closed_epoch, through + 17)):
+        payment = _settle_epoch(env, db, directory, epoch, validators, signing_key)
         progress["through"] = epoch
+        if payment is not None:
+            _record_payment(progress, payment)
+            return progress
+
+    queue = list(progress.get("repair_epochs", []))
+    if queue:
+        epoch = queue.pop(0)
+        try:
+            try:
+                existing = _read_original_settlement(directory, epoch)
+            except FileNotFoundError:
+                payment = _settle_epoch(env, db, directory, epoch, validators, signing_key)
+                if payment is not None:
+                    _record_payment(progress, payment)
+            else:
+                _retain_inspection(progress, existing)
+        except Exception as exc:
+            # Archive/storage outages keep this exact epoch pending. Rotate it so another
+            # missing receipt can recover. An existing file is never replaced.
+            queue.append(epoch)
+            progress["repair_error"] = {"epoch": epoch, "error": type(exc).__name__}
+        else:
+            if (progress.get("repair_error") or {}).get("epoch") == epoch:
+                progress.pop("repair_error", None)
+        if queue:
+            progress["repair_epochs"] = queue
+        else:
+            progress.pop("repair_epochs", None)
     return progress

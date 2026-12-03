@@ -193,6 +193,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         cursor.execute("SET ROLE rate_test_migrator")
         cursor.execute(next(SCRIPTS.glob("833-*.sql")).read_text())
     apply(p, next(SCRIPTS.glob("834-*.sql")))
+    apply(p, next(SCRIPTS.glob("835-*.sql")))
+    apply(p, next(SCRIPTS.glob("835-*.sql")))
     p.activate()
     assert capacity(p)
 
@@ -208,6 +210,14 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         cur.execute("CREATE OR REPLACE FUNCTION public.collection_logging_enforce_from_v1()"
                     " RETURNS timestamptz LANGUAGE sql STABLE SET search_path=pg_catalog"
                     " AS %s", ("SELECT '" + cutoff + "'::timestamptz",))
+        # A failure in the unrelated Sales Sandbox balance reader must not block a
+        # signed research grant. Research wallet and epoch reads still run normally.
+        cur.execute("""
+            CREATE OR REPLACE FUNCTION public.collection_funding_limits_v1(p_priority integer DEFAULT NULL)
+            RETURNS TABLE(all_grants bigint, normal_grants bigint)
+            LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+            BEGIN RAISE EXCEPTION 'unexpected Sales Sandbox funding read'; END $$
+        """)
 
     database = store.PsycopgTransport(connect, role="lab_arena_service")
     intake.register_signatures()

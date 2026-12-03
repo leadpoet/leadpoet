@@ -58,7 +58,7 @@ def test_stale_empty_pool_recovers_while_the_expensive_job_is_still_running(
     monkeypatch.setattr(
         priority,
         "scope",
-        lambda *args: (
+        lambda _path, _digest, *, include_base: (
             {batch: ("P9", "brief", [1])},
             {("P9", "brief"): witness["job_id"]},
         ),

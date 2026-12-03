@@ -1,4 +1,4 @@
-from scripts.collection_student_priority import make_groups, choose, CAP, CELLS, scope
+from scripts.collection_student_priority import make_groups, choose, CAP, CELLS, MODEL, ROUTE, scope
 import pytest
 from collections import Counter
 
@@ -135,3 +135,42 @@ def test_no_refresh_for_preview_or_a_funding_refusal(monkeypatch):
             priority.visit(None, None, None, apply=apply, refresh_epoch=unexpected)
             == result
         )
+
+
+def test_only_complete_matched_presentations_promote_base_groups():
+    from scripts.collection_student_priority import matched_base_groups
+
+    batches = {
+        "brief": ("P10", "brief", [412, 413]),
+        "review": ("P10", "review", [412, 413]),
+        "base": ("P10", "base", [412, 413]),
+        "other": ("P9", "review", [413]),
+    }
+    groups = {("P10", "base", "base", number): [{"i": i}] for i, number in enumerate((412, 413))}
+    # Each row below represents eight distinct verified repeats in the same original pack.
+    controls = [("brief", "P10-s20000412", 0, 7), ("review", "P10-s30000412", 0, 7),
+                ("brief", "P10-s20000413", 8, 15), ("other", "P9-s30000413", 0, 7)]
+    assert set(matched_base_groups(groups, batches, controls)) == {("P10", "base", "base", 412)}
+    assert not matched_base_groups(groups, batches, controls[:1])
+    with pytest.raises(ValueError):
+        matched_base_groups(groups, batches, [("review", "P10-s30000413", 0, 7)])
+    with pytest.raises(ValueError):
+        matched_base_groups(groups, batches, [("review", "P10-s30000412", 1, 8)])
+
+
+def test_base_controls_require_their_own_canary(tmp_path):
+    import json
+    from hashlib import sha256
+
+    data = {
+        "packs": {"base": ["C3", "P10", "base", [[MODEL, ROUTE, CAP]], [412]]},
+        "gates": {},
+    }
+    path = tmp_path / "portfolio.json"
+    path.write_text(json.dumps(data))
+    assert scope(path, sha256(path.read_bytes()).hexdigest(), include_base=True) == ({}, {})
+    data["gates"][f"C3|P10|base|{MODEL}|{ROUTE}"] = "base-canary"
+    path.write_text(json.dumps(data))
+    digest = sha256(path.read_bytes()).hexdigest()
+    assert scope(path, digest) == ({}, {})
+    assert scope(path, digest, include_base=True)[1] == {("P10", "base"): "base-canary"}

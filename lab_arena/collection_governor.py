@@ -13,7 +13,8 @@ from lab_arena.collection_prices import CatalogError, endpoint_prices
 from lab_arena.collection_rewards import emission_valuation
 
 
-def funding_boundary(graph, cutover):
+def verified_funding_boundary(graph, cutover):
+    """Return the finalized head that proves this funding boundary and its epoch."""
     snapshot = chain.finalized_epoch_snapshot(graph, batch_storage=True)
     epoch = snapshot.settlement_epoch_id(cutover)
     block = snapshot.last_epoch_block
@@ -21,7 +22,11 @@ def funding_boundary(graph, cutover):
     # to verify the boundary is finalized without fetching another head.
     head = chain.BlockRef(number=snapshot.current_block, hash=snapshot.block_hash)
     anchor = graph.finalized_block_hash(block, head=head)
-    return epoch, block, anchor
+    return head, (epoch, block, anchor)
+
+
+def funding_boundary(graph, cutover):
+    return verified_funding_boundary(graph, cutover)[1]
 
 
 def prepare_epoch(graph, cutover, database, directory_lock, *, value=emission_valuation):

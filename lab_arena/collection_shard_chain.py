@@ -20,7 +20,7 @@ import time
 
 from lab_arena import chain
 from lab_arena.collection_chain_access import ChainHandshakeThrottled, close_lane_chain, lane_chain
-from lab_arena.collection_governor import funding_boundary, register_epoch
+from lab_arena.collection_governor import register_epoch, verified_funding_boundary
 from lab_arena.collection_rewards import emission_valuation
 from lab_arena.contracts import require_hotkey
 from lab_arena.owner_admission import OwnerAdmission, OwnerAdmissionError, resolve_finalized_owner
@@ -81,17 +81,22 @@ def _native_reads(directory):
     config = chain.ArenaChainConfig(os.environ["LAB_ARENA_CHAIN_ENDPOINT"], 71, "finney", 15)
     cutover = chain.load_arena_cutover()
 
+    previous_graph = previous_head = previous_boundary = None
+
     def read(op, arg):
+        nonlocal previous_graph, previous_head, previous_boundary
         # Retain the existing endpoint-wide handshake lock and Retry-After.
         with lane_chain(config, directory) as graph:
-            if op == "boundary":
-                return funding_boundary(graph, cutover)
+            if op in ("epoch", "boundary"):
+                # Reuse immutable fields only after this connection proves the
+                # same finalized height and hash. No wall-clock freshness window.
+                if graph is not previous_graph or graph.finalized_head() != previous_head:
+                    previous_graph = None
+                    previous_head, previous_boundary = verified_funding_boundary(graph, cutover)
+                    previous_graph = graph
+                return previous_boundary if op == "boundary" else previous_boundary[0]
             if op == "valuation":
                 return emission_valuation(graph, arg)
-            if op == "epoch":
-                # Both dispatch and completion prove the same native storage at
-                # a fresh finalized head. Its one-batch read has a native SDK fallback.
-                return chain.current_settlement_epoch(graph, cutover, batch_storage=True)
             return asdict(resolve_finalized_owner(graph, arg))
 
     return read

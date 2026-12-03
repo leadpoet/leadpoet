@@ -130,24 +130,50 @@ def test_normal_wide_worker_pool_passes_private_channels_to_spawned_lanes(tmp_pa
     assert calls == [("epoch",True)] * 3
 
 
-def test_dispatch_and_completion_each_use_a_fresh_native_batch(tmp_path,monkeypatch):
+def test_each_read_proves_the_current_head_and_reuses_only_its_verified_fields(tmp_path, monkeypatch):
+    from types import SimpleNamespace
     from lab_arena import collection_shard_chain as shard
-    monkeypatch.setenv('LAB_ARENA_CHAIN_ENDPOINT','wss://finney.example.test')
-    cutover=object()
-    monkeypatch.setattr(chain,'load_arena_cutover',lambda:cutover)
-    graph=object()
-    monkeypatch.setattr(shard,'lane_chain',lambda config,directory:nullcontext(graph))
-    called=[]
-    def current(g,m,*,batch_storage):
-        assert g is graph and m is cutover and batch_storage is True
-        called.append(True)
-        if len(called)==3:
-            raise chain.ArenaChainError('malformed native finalized batch')
-        return 121+len(called)
-    monkeypatch.setattr(chain,'current_settlement_epoch',current)
-    with shard.shard_readers((1,2),tmp_path) as readers:
-        assert readers[1].epoch(batch_storage=True)==122
-        assert readers[2].epoch()==123
-        with pytest.raises(chain.ArenaChainError):
-            readers[1].epoch()
-    assert len(called)==3
+
+    monkeypatch.setenv("LAB_ARENA_CHAIN_ENDPOINT", "wss://finney.example.test")
+    a, b = (chain.BlockRef(number=n, hash="0x"+c*64) for n,c in ((191,"a"), (192,"b")))
+    proof = {"head": a, "reads": 0, "snapshots": [], "fail": False, "bad_snapshot": False}
+    manifest = object()
+    monkeypatch.setattr(chain, "load_arena_cutover", lambda: manifest)
+
+    def head():
+        proof["reads"] += 1
+        if proof["fail"]:
+            raise chain.ArenaChainError("native finality unavailable")
+        return proof["head"]
+
+    graph = SimpleNamespace(finalized_head=head, finalized_block_hash=lambda number, *, head: head.hash)
+    monkeypatch.setattr(shard, "lane_chain", lambda config, folder: nullcontext(graph))
+
+    def snapshot(g, *, batch_storage):
+        assert g is graph and batch_storage
+        h = head()
+        proof["snapshots"].append(h)
+        if proof["bad_snapshot"]:
+            raise chain.ArenaChainError("malformed native storage at the new head")
+        return SimpleNamespace(current_block=h.number, block_hash=h.hash, last_epoch_block=h.number-1,
+                               settlement_epoch_id=lambda cut: {manifest: h.number-100}[cut])
+
+    monkeypatch.setattr(chain, "finalized_epoch_snapshot", snapshot)
+    monkeypatch.setattr(chain, "current_settlement_epoch", lambda g, cut, *, batch_storage:
+                        snapshot(g, batch_storage=batch_storage).settlement_epoch_id(cut))
+    read = shard._native_reads(tmp_path)
+    assert read("boundary", None) == (91, 190, a.hash)
+    assert read("epoch", True) == 91 and read("boundary", None) == (91, 190, a.hash)
+    assert proof["snapshots"] == [a] and proof["reads"] >= 3
+    proof["fail"] = True
+    with pytest.raises(chain.ArenaChainError):
+        read("epoch", False)
+    proof.update(fail=False, head=b, bad_snapshot=True)
+    with pytest.raises(chain.ArenaChainError):
+        read("epoch", False)
+    proof["bad_snapshot"] = False
+    assert read("epoch", False) == 92 and read("boundary", None) == (92, 191, b.hash)
+    assert proof["snapshots"] == [a, b, b]
+    graph = SimpleNamespace(finalized_head=head, finalized_block_hash=lambda number, *, head: head.hash)
+    assert read("epoch", True) == 92
+    assert proof["snapshots"] == [a, b, b, b]

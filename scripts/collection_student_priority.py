@@ -77,9 +77,10 @@ def make_groups(rows, batches):
     return groups, outstanding
 
 
-def matched_base_groups(groups, batches, verified):
-    """Keep original base draws whose same case has eight verified repeats under both wordings."""
+def matched_base_groups(groups, batches, verified, *, mixed_controls=()):
+    """Finish three-wording panels first, then compare intact groups with a verified mixed control."""
     counterparts = defaultdict(set)
+    mixed_cases = set()
     for batch, scenario, first, last in verified:
         family, variant, ordinals = batches[batch]
         index, repeat = divmod(first, 8)
@@ -87,9 +88,18 @@ def matched_base_groups(groups, batches, verified):
                 or variant not in ("brief", "review")
                 or identity(scenario) != (family, variant, ordinals[index])):
             raise ValueError("verified control differs from the approved student case")
-        counterparts[family, ordinals[index]].add(variant)
+        case = family, ordinals[index]
+        counterparts[case].add(variant)
+        if (batch, scenario) in mixed_controls:
+            mixed_cases.add(case)
+    complete = {key: ops for key, ops in groups.items()
+                if key[1] == "base" and counterparts[key[0], key[3]] == {"brief", "review"}}
+    if complete:
+        return complete
+    # An untouched eight-repeat base group can also produce a same-case comparison
+    # when one alternate wording has eight paid grades and both outcomes.
     return {key: ops for key, ops in groups.items()
-            if key[1] == "base" and counterparts[key[0], key[3]] == {"brief", "review"}}
+            if key[1] == "base" and len(ops) == 8 and (key[0], key[3]) in mixed_cases}
 
 
 def choose(groups, limit, cycle=0, outstanding=None, *, order=CELLS):
@@ -241,10 +251,11 @@ def _visit(connection, path, digest, *, apply):
             groups = preferred
         elif limit and groups:
             # Brief and review retain priority. For the third wording, use only
-            # distinct original slots with native paid grades on the same route.
+            # original slots with comparable native paid grades on the same model and route.
             controls = [b for b, (_, variant, _) in batches.items() if variant in ("brief", "review")]
             c.execute(
-                """select j.batch_id,j.scenario_id,min(j.slot),max(j.slot)
+                """select j.batch_id,j.scenario_id,min(j.slot),max(j.slot),
+                          count(distinct (j.quality->>'training_status'))=2
                    from collection_jobs j join collection_governed_jobs g using(job_id)
                    where j.batch_id=any(%s) and j.mode='live' and j.status='accepted'
                      and j.price_microusd>0 and j.artifact_sha256 is not null
@@ -253,7 +264,9 @@ def _visit(connection, path, digest, *, apply):
                    group by j.batch_id,j.scenario_id having count(distinct j.slot)=8""",
                 (controls, MODEL, ROUTE),
             )
-            groups = matched_base_groups(groups, batches, c)
+            verified = c.fetchall()
+            mixed = {(batch, scenario) for batch, scenario, _, _, both_outcomes in verified if both_outcomes}
+            groups = matched_base_groups(groups, batches, (row[:4] for row in verified), mixed_controls=mixed)
             order = [(family, "base") for family in FAMILIES]
         ops = choose(groups, limit, epoch, outstanding, order=order)
         if apply and ops:

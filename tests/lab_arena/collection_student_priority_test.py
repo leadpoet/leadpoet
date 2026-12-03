@@ -174,3 +174,23 @@ def test_base_controls_require_their_own_canary(tmp_path):
     digest = sha256(path.read_bytes()).hexdigest()
     assert scope(path, digest) == ({}, {})
     assert scope(path, digest, include_base=True)[1] == {("P10", "base"): "base-canary"}
+
+
+def test_secondary_wording_requires_eight_unused_draws_and_a_mixed_original_control():
+    from scripts.collection_student_priority import matched_base_groups
+
+    batches = {
+        "b": ("P10", "base", [412, 413, 414]),
+        "br": ("P10", "brief", [412, 413, 414]),
+        "rv": ("P10", "review", [414]),
+    }
+    keys = [("P10", "base", "b", n) for n in (412, 413, 414)]
+    groups = {k: [{"b": "b", "i": 8 * i + j} for j in range(size)]
+              for i, (k, size) in enumerate(zip(keys, [8, 7, 8]))}
+    brief = [("br", f"P10-s20000{n}", 8 * i, 8 * i + 7) for i, n in enumerate((412, 413, 414))]
+    mixed = {("br", "P10-s20000412"), ("br", "P10-s20000413")}
+    assert not matched_base_groups(groups, batches, brief)
+    assert matched_base_groups(groups, batches, brief, mixed_controls=mixed) == {keys[0]: groups[keys[0]]}
+    # A full three-wording case takes precedence, even without mixed results.
+    strict = brief + [("rv", "P10-s30000414", 0, 7)]
+    assert matched_base_groups(groups, batches, strict, mixed_controls=mixed) == {keys[2]: groups[keys[2]]}

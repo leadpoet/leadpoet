@@ -36,6 +36,7 @@ POET_REV = "2c9a9ab870f2e8f15a4c81615d91876a4c80c874"
 CORRECTION_CHAMPION_REV = "a9be241e0060b5ae8eefe55b79779eb6e73bd863"
 LONG_TURN_CHAMPION_REV = "99cae28fc6c705414c71aa6ea03e8134b0add4cb"
 CORRECTION_POET_REV = "d37173aca32ea59c7c5ffea46b0941726c55f30f"
+CONTACT_FEEDBACK_REV = "0e20366f4f447186310aead9d8f8acc7fd9948ef"
 
 
 COMPARISON_CAPTURE = CAPTURE_V2
@@ -167,6 +168,17 @@ def workflow_sources(
             builders = _load("collection_tasks", tasks / "trace_rows.py")
             if corrections:
                 builders.branch = _load("collection_branches", tasks / "branch_runs.py")
+            if builder_revision == CONTACT_FEEDBACK_REV:
+                feedback = _load("collection_contact_desk", tasks / "contact_desk_api.py").FinalizingContactDesk
+                original_world = builders.world
+
+                def contact_world(task):
+                    if task.get("built_by") == "sandbox.v3" and task["id"] in ("P9", "P10"):
+                        return feedback(task)
+                    return original_world(task)
+
+                # The branch verifier imports a second instance of the same pinned trace_rows.
+                builders.world = builders.branch.tr.world = contact_world
             harness = _load("collection_harness", agent / "harness.py")
             harness.source_revision = agent_revision
             builders.source_revision = builder_revision

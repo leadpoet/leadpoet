@@ -1,0 +1,263 @@
+{
+  "schema": "leadpoet.claude-ranked-campaign-inputs.v1",
+  "source_request": "outputs/claude-prospecting-evaluation-request-2026-12-04.json",
+  "runner_sha256": "db153a4c366b942c8996110e5f7956b5db1bbc7bf2ae47d2b2bfedccf78c5390",
+  "harness_commit": "eb6e0f79399c87782ad12f0c1749a2e66efb9736",
+  "action_schema_sha256": "96b4f941250690bf0e468f80cb60da01082422de56fc4129bd8fa29345f192e1",
+  "manifest_sha256": "36e5e9913ab2cf18694df467e3831c7730f37dc5ae57fb7f366846f367436808",
+  "cases_sha256": "1fb92349986bb5588f914841cda5ed26bae7f91514692a048f9584c602e1e49f",
+  "cases": [
+    {
+      "market": "Pledgeleaf",
+      "seed": 41301,
+      "lookup_budget": 517,
+      "public_brief_sha256": "9c9cf1f6ccd594cc81a0d339a82fa5191eea66943694426f730dd08c51f4e3e2",
+      "ranked_initial_messages_sha256": "c449dd839afce58fd4b60930d40974e8555c6563c07b23d51916d619fa6e5b71"
+    },
+    {
+      "market": "Pledgeleaf",
+      "seed": 41302,
+      "lookup_budget": 528,
+      "public_brief_sha256": "c34c0b692aec63448c96b8f7da8188578e7c47147e3e5ce8090d7001acb105d8",
+      "ranked_initial_messages_sha256": "3e89dbd7dbebb0d897f82d76423e117259af1669e63ab9c503f5509b3f3c660f"
+    },
+    {
+      "market": "Rayledger",
+      "seed": 41301,
+      "lookup_budget": 484,
+      "public_brief_sha256": "1b54ce099057397141fa4cd2ff14753d5360102cfae438e24e150e337f9a4e49",
+      "ranked_initial_messages_sha256": "e79dcecee4671d8b56f6cad6cb6845bb5cf35c06277dd0aa060fe1255cec27af"
+    },
+    {
+      "market": "Rayledger",
+      "seed": 41302,
+      "lookup_budget": 495,
+      "public_brief_sha256": "e8cb8f8b16a7299e2036f6709591cd5ba0bdff53cbf900543495f6289176dbed",
+      "ranked_initial_messages_sha256": "9757ee3d0c3f18abe7a71e8006b31b2eb3934c785f560d34fa390e3e290f5402"
+    },
+    {
+      "market": "Recordwren",
+      "seed": 41301,
+      "lookup_budget": 495,
+      "public_brief_sha256": "9685f36d32f6cd75593de4234d5dab2a213b3fe2d3235b99971d6ecf77a541ed",
+      "ranked_initial_messages_sha256": "5f70b8cbd4257837e336b628930e1285804e071a1b075594c14c341c421265c2"
+    },
+    {
+      "market": "Recordwren",
+      "seed": 41302,
+      "lookup_budget": 491,
+      "public_brief_sha256": "d7aa696e473712d163a0e7e7fe9dfb35e54e900acdc482b3c9414ff64f093c7a",
+      "ranked_initial_messages_sha256": "bc3ca9d113b98416733b7725dc60cd49a74b3cd1a601cb779eeec699371534d6"
+    },
+    {
+      "market": "Recordwren",
+      "seed": 41303,
+      "lookup_budget": 497,
+      "public_brief_sha256": "1c3c047baf9d9095830334e1708e4cb5670fe5c72c1955e33909dfad51f9cfb9",
+      "ranked_initial_messages_sha256": "d0ac50230d6b36935974c8cc0adb4917d0de95fec927ea0c574b8ed2b8375a9a"
+    },
+    {
+      "market": "Rigproof",
+      "seed": 41301,
+      "lookup_budget": 524,
+      "public_brief_sha256": "d0ace68e56481661c8818424fafa5c69143888404f9b4b062ed1f8804eaa8af7",
+      "ranked_initial_messages_sha256": "097103c3372fb32e1b41df71fe73c7df8912a417a0989e59686edd23c6411e42"
+    },
+    {
+      "market": "Rigproof",
+      "seed": 41302,
+      "lookup_budget": 495,
+      "public_brief_sha256": "5402dc241b485076956c276c8d604e3024b99ffbe97b3b95be1879eaf3883777",
+      "ranked_initial_messages_sha256": "fab6bd335a02f0975752e747e8c3f8ed3e407ec43f3ca223712f56c436e35f79"
+    },
+    {
+      "market": "Rosterkin",
+      "seed": 41301,
+      "lookup_budget": 484,
+      "public_brief_sha256": "08ff49a9aecf08c73c5aa094fb76729382797fa168bfd51c4b561680c4111ab7",
+      "ranked_initial_messages_sha256": "0f6ff9202f065116dee52e1baba6c75f762329bccd5bc5a38cf6edcbc90b495b"
+    },
+    {
+      "market": "Rosterkin",
+      "seed": 41302,
+      "lookup_budget": 497,
+      "public_brief_sha256": "a86ea8bb214a6f8436cdda2616d942409592642d1a03223debafbca39d1fa588",
+      "ranked_initial_messages_sha256": "85be9aebf0fd386046c250d91e4f899279f51cfec47fe065b7f8996d6bf51ca6"
+    },
+    {
+      "market": "Rosterkin",
+      "seed": 41303,
+      "lookup_budget": 486,
+      "public_brief_sha256": "ad2ae996fc16c172ca7a172745f4a979372db2efff5e6f8fa3422c1103fa8341",
+      "ranked_initial_messages_sha256": "a8d1d064380287d84a81b7c30550c3c944f7a21e268c2ad71bfb572b82af34a5"
+    },
+    {
+      "market": "Rowclock",
+      "seed": 41301,
+      "lookup_budget": 488,
+      "public_brief_sha256": "f1578ea25d7de51d3803636bda419e79e23a2fab5ba51049f0a143b50a625090",
+      "ranked_initial_messages_sha256": "dc8ac0dfdd11d8fc9d17115c515569567eaa65abb5d04dd461a1dc960b775bb4"
+    },
+    {
+      "market": "Rowclock",
+      "seed": 41302,
+      "lookup_budget": 519,
+      "public_brief_sha256": "545de5d3bd7df206ac8a4273a5a7e6f1f94226ede8fa7779ef39536579a18166",
+      "ranked_initial_messages_sha256": "7d9ea8141bad61e7929d80aede8802df93be80bb58f3487f8427810b175ca4b3"
+    },
+    {
+      "market": "Scopewren",
+      "seed": 41301,
+      "lookup_budget": 515,
+      "public_brief_sha256": "e52837310e2ad225c914f9cef62bc07a563175679e762e40497a7c7c54ca77f7",
+      "ranked_initial_messages_sha256": "e57bc705420c4d1e9eaa45ba187f593b850491af03e0d083fa8889889fde8d96"
+    },
+    {
+      "market": "Scopewren",
+      "seed": 41302,
+      "lookup_budget": 510,
+      "public_brief_sha256": "0fb5ee72114e4d49e57df41d5f1fd033f5a8f5eef5836e62c11f90252e26be8d",
+      "ranked_initial_messages_sha256": "23d94952bfd94d36b02489b09e83b3806db9e028ec60a0207f4312263d696821"
+    },
+    {
+      "market": "Scopewren",
+      "seed": 41303,
+      "lookup_budget": 497,
+      "public_brief_sha256": "196a62227384853ff8a9819a1c8fa7cb96d20a49d61451ef44c2ecbc765dcf32",
+      "ranked_initial_messages_sha256": "f294b933c39ce937aca8e52478a8ca04ecb6c182a1f22f9e0e855257e5d4ed87"
+    },
+    {
+      "market": "Snipshelf",
+      "seed": 41301,
+      "lookup_budget": 484,
+      "public_brief_sha256": "abf9131ff0789a8299f857c8b1563ac01a1aaef37eac11f49059045d27b8b3d9",
+      "ranked_initial_messages_sha256": "4c82c85fdc4b970c79bb545a4485bd2b5803c39d01c0ac9f1ad0211b4879b659"
+    },
+    {
+      "market": "Snipshelf",
+      "seed": 41302,
+      "lookup_budget": 499,
+      "public_brief_sha256": "253d3860f79e9d23a2d1e84b9c064761e0533f98cfc3e9feca26447323d0b453",
+      "ranked_initial_messages_sha256": "070c112cbc08d500669b4466aefa429f7a5574ab3550094e81de8d063a0e59c6"
+    },
+    {
+      "market": "Soloslip",
+      "seed": 41301,
+      "lookup_budget": 508,
+      "public_brief_sha256": "6d5e4f4f0f3bbf2546f0ce3a73094aefba7383e6001128decebafc9247672231",
+      "ranked_initial_messages_sha256": "7231449ab2c876d5cb6dbbded1d94cff7698129772b5d74267edc4890d0f2cde"
+    },
+    {
+      "market": "Soloslip",
+      "seed": 41302,
+      "lookup_budget": 537,
+      "public_brief_sha256": "a232ef159996f9dd6684ee0dfe6b66169d0979c4e84b6bcfe6674969f476c8b9",
+      "ranked_initial_messages_sha256": "f4e8ff10357b2ea69977085957c28d569f82012aa98e84cd7ee5c713c5c56aeb"
+    },
+    {
+      "market": "Soloslip",
+      "seed": 41303,
+      "lookup_budget": 530,
+      "public_brief_sha256": "7e2ee61b9c162f9bb62086999ceeb5ce07523ef32d3bee3e728fadfe2f0f5db8",
+      "ranked_initial_messages_sha256": "0a8790855effd0a13213c57cd00717689b8afa735bac8f2f5450584542beb3a2"
+    },
+    {
+      "market": "Stetmark",
+      "seed": 41301,
+      "lookup_budget": 499,
+      "public_brief_sha256": "126914fa2646fb95cc6ceb195110d4d2e76be2d993b44e08bfe86a5fbaf7fb22",
+      "ranked_initial_messages_sha256": "8370a6c60e142af6da80fab501777376727602f24b781a585ccc57271ea1193f"
+    },
+    {
+      "market": "Stetmark",
+      "seed": 41302,
+      "lookup_budget": 488,
+      "public_brief_sha256": "1141d6638578b177fda5d4ff23ea21852607a4cb0180a836f89e7e5d5b06257f",
+      "ranked_initial_messages_sha256": "ed7fd59ef1d75d1ac7e2f636d3e500632fe873ff08455929c5439bcb3a1bcc77"
+    },
+    {
+      "market": "Stetmark",
+      "seed": 41303,
+      "lookup_budget": 524,
+      "public_brief_sha256": "b4fbdc6f7b9bace5758b50a958238ab1fd442e8b60d21530e6f9e3a6f96032a1",
+      "ranked_initial_messages_sha256": "6636c85964ba2fe2da063e6aeae05645279ae30c8d9f4d0b1b7923af51de83f1"
+    },
+    {
+      "market": "Trekloom",
+      "seed": 41301,
+      "lookup_budget": 519,
+      "public_brief_sha256": "31750c389957705346a082e981650789a0b826cdccb2a8456b22791e7a385484",
+      "ranked_initial_messages_sha256": "1b303919e084aa1441946e845229af06cba319c3cccb1b1aeae3e8c09f7de6ea"
+    },
+    {
+      "market": "Trekloom",
+      "seed": 41302,
+      "lookup_budget": 502,
+      "public_brief_sha256": "318db3600fc9da48c935c9714a2e55e1ad833206e3e524f3fcf17f9c9cc9063b",
+      "ranked_initial_messages_sha256": "075681ee645e5f06f8c0be99d711367753c54b4cd87d1e3bbd3dad7b0a5462dc"
+    },
+    {
+      "market": "Trekloom",
+      "seed": 41303,
+      "lookup_budget": 495,
+      "public_brief_sha256": "c7fbcb2e0da97e8f0d1220979f6ab9930f7848080948694fec5d86f772936de3",
+      "ranked_initial_messages_sha256": "685d13a5537bd4f196b91f85c4ded4485988aa904e43db03ccb6aea78da63f02"
+    },
+    {
+      "market": "Weekchime",
+      "seed": 41301,
+      "lookup_budget": 486,
+      "public_brief_sha256": "0b83a202cb8bdd372f193f5e1aab97cf784464b49bf768857a52fd11e168d56f",
+      "ranked_initial_messages_sha256": "d619fa062fc576d0a5d25c164315459289cfab2ab03f284fd13a446f9a938c2e"
+    },
+    {
+      "market": "Weekchime",
+      "seed": 41302,
+      "lookup_budget": 497,
+      "public_brief_sha256": "5be6383143eb3ccc6fffb3383155c1f14ac596e5a59183d60587617ad96b74de",
+      "ranked_initial_messages_sha256": "6feab226ec5b5317c6a1a0b592ab78ee685d7d9c8bcb21a71636ac308680ef1f"
+    },
+    {
+      "market": "Wheelclock",
+      "seed": 41301,
+      "lookup_budget": 488,
+      "public_brief_sha256": "1e45130151cbc50bcb88f040cadd598f6a3a6e3e8f8cf9f57202db65893bb53b",
+      "ranked_initial_messages_sha256": "96385514141361fa9a4c6d4ed32a33fafadbe46c098e1ab339d35b4e6d64210a"
+    },
+    {
+      "market": "Wheelclock",
+      "seed": 41302,
+      "lookup_budget": 486,
+      "public_brief_sha256": "9d6171814424a48667f6051430ff2907fbb927cedf547baca77704ab0ed4c20a",
+      "ranked_initial_messages_sha256": "6430a38e9a60fb4b842b16c4f7e7716da0dfdaab6e10ba085a3fa843cb6a87c7"
+    },
+    {
+      "market": "Wheelclock",
+      "seed": 41303,
+      "lookup_budget": 508,
+      "public_brief_sha256": "5a55bb043b567be5dab9c95a14b82bab6ec0307d8c46e922c05f84a1daaf7410",
+      "ranked_initial_messages_sha256": "351e72ad68d7899d07b0a8eea8ccb6ebced8becd1076b41965bfe2e7f9fec028"
+    },
+    {
+      "market": "Yardfinch",
+      "seed": 41301,
+      "lookup_budget": 502,
+      "public_brief_sha256": "7c541cd10afb5824e349297d06fbb14df2c632b2d08628995a09ba4fa3ddb0fa",
+      "ranked_initial_messages_sha256": "281709707aa3a934649795350e16ea18ad225750282eed015efcae787acbe815"
+    },
+    {
+      "market": "Yardfinch",
+      "seed": 41302,
+      "lookup_budget": 499,
+      "public_brief_sha256": "5e4954817c1b13a4b7cce948863d99f3bdf62fdd233c17259c4dba10be8b56cf",
+      "ranked_initial_messages_sha256": "a0c0bcf87a10d1fe98350ac00d8015acd07ceeb1fa8ede613e7d3a9820b35fed"
+    },
+    {
+      "market": "Yardfinch",
+      "seed": 41303,
+      "lookup_budget": 502,
+      "public_brief_sha256": "730d2c29dec8cc0f9ee11361d35c3faf9ae51ba3c8e22856b673637587310f13",
+      "ranked_initial_messages_sha256": "ee0daea3dd66e52c01c6d79c8ebad81284f3977267edd425bf428f42df879b70"
+    }
+  ]
+}

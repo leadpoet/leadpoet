@@ -1,5 +1,7 @@
 # Miner-funded ICP decision comparison
 
+The [matched frontier prospecting evaluation](ranked-prospecting-evaluation.md) covers the separate 20-lead multi-turn workflow.
+
 This SN71 study tests whether Inkling 2 Mini and TypeSafe Jev respond correctly to one change in a buyer rule or a lead record. The 24 synthetic pairs cover a changed rule, a decisive fact, missing evidence with and without a research source, a change in source availability, and an irrelevant fact. Both arms receive identical evidence and four possible actions. No tools contact prospects. The qualification target comes from the synthetic case definition.
 
 Mini uses OpenRouter chat on PrimeIntellect Flex. Jev uses the Decisions API on TypeSafe ZDR. Each request pins a single endpoint and price ceiling, disables fallback and requires zero retention. Each of the 96 one-call jobs has a 500 micro-USD ceiling. The signed sales-sandbox grant funds inference. Its original rate and the epoch reward limits govern miner compensation. Actual provider charges, including failed or unresolved calls, remain in the native ledger.

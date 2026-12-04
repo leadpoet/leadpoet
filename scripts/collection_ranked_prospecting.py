@@ -1,0 +1,83 @@
+"""Preview the two disjoint queue scopes for the frozen December 4 comparison."""
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+
+from lab_arena.collection_ranked_spec import plan
+
+
+def _write_new(path, value):
+    """Write a receipt without importing the production campaign builder."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    try:
+        with target.open("xb") as stream:
+            stream.write(payload)
+    except FileExistsError as exc:
+        raise ValueError(f"refusing to overwrite existing output: {target}") from exc
+
+
+def preview(scope):
+    if scope not in ("canary", "remainder"):
+        raise ValueError("unknown ranked campaign scope")
+    _, batch_id, all_slots = plan()
+    slots = all_slots[:2] if scope == "canary" else all_slots[2:]
+    receipt = {
+        "scope": "ranked-prospecting-20261204-" + scope,
+        "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
+        "slots": slots,
+    }
+    encoded = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
+    return receipt, {"batch": batch_id, "scope": scope, "selected_slots": len(slots),
+                     "maximum_inference_microusd": sum(row[-1] for row in slots),
+                     "scope_sha256": sha256(encoded).hexdigest()}
+
+
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    preview_cmd = commands.add_parser("plan")
+    preview_cmd.add_argument("--scope", choices=["canary", "remainder"], required=True)
+    preview_cmd.add_argument("--receipt", type=Path, help="save the native priority receipt to a new path")
+    stage = commands.add_parser("stage")
+    stage.add_argument("--batch", required=True)
+    stage.add_argument("--directory", type=Path, required=True, help="private worker offers directory")
+    report = commands.add_parser("report")
+    report.add_argument("--experiment-inputs", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if args.command == "stage":
+        from lab_arena import collection_ranked_campaign as native
+        from lab_arena.collection_ranked_worker import installed_harness
+        from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
+        manifest, batch, slots = plan()
+        if args.batch != batch:
+            parser.error("supplied batch differs from the frozen ranked campaign")
+        harness = installed_harness(args.directory.parent / "experiment-inputs")
+        for case in manifest["cases"]:
+            native.load_case(harness, case["market"], case["seed"])
+        with lock_pool_directory(args.directory):
+            store_private_json(args.directory / (batch + ".json"), manifest)
+        print(json.dumps({"batch": batch, "staged": True, "slots": len(slots)}))
+        return 0
+    if args.command == "report":
+        from lab_arena.collection_ranked_spec import batch_id
+        from lab_arena.collection_ranked_worker import installed_harness, report_jobs
+        from scripts.run_locked_collection import evidence_stores
+        harness = installed_harness(args.experiment_inputs)
+        database, objects = evidence_stores()
+        jobs = database.rpc("collection_batch_jobs_v1", {"p_batch": batch_id()})
+        print(json.dumps(report_jobs(harness, jobs, objects), sort_keys=True))
+        return 0
+    receipt, result = preview(args.scope)
+    if args.receipt:
+        _write_new(args.receipt, receipt)
+        if sha256(args.receipt.read_bytes()).hexdigest() != result["scope_sha256"]:
+            raise ValueError("priority receipt bytes changed")
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())

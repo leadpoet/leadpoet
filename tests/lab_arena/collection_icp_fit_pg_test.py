@@ -1,7 +1,6 @@
 """Exercise the finite study through the installed native allocator and vault RPCs."""
 from datetime import datetime, timezone
 from hashlib import sha256
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -9,31 +8,16 @@ from psycopg2.extras import Json
 
 from lab_arena.collection_icp_fit import SOURCE
 from lead_order_vault import icp_fit as study
-from tests.lab_arena.queue_priority_operator_postgres_test import priority_database, _create_operator_role
+from tests.lab_arena.collection_exhausted_pack_preview_pg_test import admitted, current, db, pool
+from tests.lab_arena.collection_logging_forfeit817_postgres_test import _sign as publish_epoch
+from tests.lab_arena.collection_ordered_fallback_pg_test import install, select
+from tests.lab_arena.collection_v3_governor_pg_test import A, capacity, claim as draw
 
 
-def test_governed_icp_claim_dispatch_and_settlement(priority_database):
-    p = priority_database
-    scripts = Path(__file__).resolve().parents[2] / "scripts"
-    _create_operator_role(p)
-    # Match the deployed 855 allocator, including the concurrent index migrations.
-    migrations = (774, 776, 777, 778, 779, 780, 782, 783, 786, 787, 788, 789, 790, 791, 792,
-                  793, 794, 795, 797, 798, 803, 804, 805, 806, 807, 808, 809, 810, 775, 799, 800,
-                  811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 822, 823, 827, 828, 830,
-                  833, 824, 826, 829, 831, 834, 835, 836, 837, 853, 843, 854, 855, 859)
-    with p.driver.connect(**p.dsn) as conn:
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            cur.execute("set role rate_test_migrator")
-            for number in migrations:
-                cur.execute(next(scripts.glob(f"{number}-*.sql")).read_text(encoding="utf-8"))
-            cur.execute("reset role")
-            # Synthetic fixture stands in for an already finalized chain cutover.
-            cur.execute("set session_replication_role=replica")
-            cur.execute("insert into collection_reward_cutover(network,netuid,first_epoch,pilot_evidence) values('finney',71,101,'{}')")
-            cur.execute("set session_replication_role=origin")
-    p.sql("insert into collection_pool_activation(singleton) values(true)", owner=True)
-    p.sql("insert into collection_epoch_capacity values(201,72360,%s,10000000,'{}',now())", ("0x"+"3"*64,), owner=True)
+@pytest.mark.parametrize("after_rate_cutover", [False, True], ids=["enrollment-open", "full-epoch-funded"])
+def test_governed_icp_claim_dispatch_and_settlement(admitted, after_rate_cutover):
+    p = admitted
+    active_epoch = 205 if after_rate_cutover else 201
     rid, key, hk = str(uuid4()), str(uuid4()), "5" + "A"*47
     token, sealed = "sha256:" + "1"*64, "lov1.fixture"
     envelope_hash = sha256(sealed.encode()).hexdigest()
@@ -45,7 +29,7 @@ def test_governed_icp_claim_dispatch_and_settlement(priority_database):
         return p.sql("select public.collection_" + name + "_v1(" + ",".join(["%s"]*len(args)) + ")", args)
     def claim(expected, *, routes=study.ROUTES, batch=pack, cases=bank, cap=study.CAP):
         return rpc("governed_claim", str(uuid4()), token, batch, "live", SOURCE, Json(cases), Json(models),
-                   Json(dict.fromkeys(models, 0)), Json(dict.fromkeys(models, cap)), terms, expected, 201, Json(routes))
+                   Json(dict.fromkeys(models, 0)), Json(dict.fromkeys(models, cap)), terms, expected, active_epoch, Json(routes))
     def enroll(secret, grant, keyid, hotkey):
         from lab_arena.collection_pool import POOL_TERMS_BY_RATE
         body = {"task_scope":"sales_sandbox", "terms_sha256":POOL_TERMS_BY_RATE[13000][1], "credentials_sha256":"sha256:"+"3"*64,
@@ -60,10 +44,22 @@ def test_governed_icp_claim_dispatch_and_settlement(priority_database):
         assert result.get("status") == "enrolled", result
 
     enroll("legacy-fixture", str(uuid4()), str(uuid4()), "5"+"B"*47)
-    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
-        cur.execute("set role rate_test_migrator")
-        for number in (860,861,861):
-            cur.execute(next(scripts.glob(f"{number}-*.sql")).read_text(encoding="utf-8"))
+    if after_rate_cutover:
+        # Use the actual 860 gate: three closed funded epochs, their bills, a
+        # verified 1.30x grant, and an affordable selected native draw.
+        for epoch in (201, 202, 203):
+            assert capacity(p, epoch=epoch)
+            old_job = draw(p, "cutover-source-" + str(epoch), cost=200, models=(A, A), token=token, epoch=epoch)
+            assert p.reserve(old_job, token, "gen", 80) == "reserved"
+            p.record(old_job, token, "gen", 30, "gen-" + old_job["job_id"])
+            assert p.finish(old_job, token, passed=False, epoch=epoch)["status"] == "accepted"
+            publish_epoch((p.driver,p.dsn), epoch + 1, (epoch + 1)*360)
+        assert capacity(p, epoch=active_epoch)
+        select(p, "cutover-source-203", 1, 0, 200)
+        install(p, 860)
+        p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (old_job["batch_id"],), owner=True)
+    install(p, 861)
+    install(p, 862)
     assert p.sql("select count(*) from collection_selected_slots where batch_id=%s", (pack,), owner=True) == 0
     assert claim(None, cases=bank[::-1])["error"] == "batch_changed"
     assert claim(None, cap=501)["error"] == "batch_changed"
@@ -98,6 +94,6 @@ def test_governed_icp_claim_dispatch_and_settlement(priority_database):
     rpc("record_vault_call", jid, token, req, response_hash, gen, 9, 200, Json(proof))
     quality = {"training_status":"evaluation_only","payment_rule":"verified_actual_cost_v1"}
     with pytest.raises(p.driver.Error, match="verified complete pool work required"):
-        rpc("finish", jid,token,"accepted",Json({**quality,"training_status":"accepted"}),"sha256:"+"a"*64,201)
-    assert rpc("finish", jid,token,"accepted",Json(quality),"sha256:"+"a"*64,201)["status"] == "accepted"
+        rpc("finish", jid,token,"accepted",Json({**quality,"training_status":"accepted"}),"sha256:"+"a"*64,active_epoch)
+    assert rpc("finish", jid,token,"accepted",Json(quality),"sha256:"+"a"*64,active_epoch)["status"] == "accepted"
     assert claim(None) is None

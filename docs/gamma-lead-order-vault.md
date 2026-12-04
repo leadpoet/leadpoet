@@ -152,9 +152,24 @@ key. Compare it with what Leadpoet reports now and then.
    (`https://app.safe.global/transactions/queue?safe=base:0x1CdeB07437b4ABE4c5D7714641f6d3b319F37aA1`)
    and the Safe transaction hash to compare before signing. This is the one
    step that grants a build the keys, so it stays a signed, manual step.
-   Then commit the update in Phala.
-4. Run `cli verify`. It reads the approval of its `compose_hash` from Base
-   and prints `app_owner`, which must be the Safe.
+4. Before committing the update, run `python scripts/deploy_lead_order_vault.py
+   stage-next --app-compose app-compose.json --image-digest <digest>`. It runs
+   the same workload checks as `compose-hash` and adds the build to
+   `next_compose_hashes` in `deployment.json`. Merge that, then deploy it to
+   the gateway and the collection runner. They then accept the updated vault
+   as soon as it boots, after the full boot verification and the Base
+   approval check, so sealed-key collection does not stop. A boot whose TLS
+   key is not pinned (every restart and update) is checked with the
+   dstack verifier, which runs from the pinned image with `--pull=never`, so
+   the gateway host must already have `trust.VERIFIER_IMAGE`. Miners need a
+   local `dstack-verifier` or that image for the same check until step 5
+   pins the new boot. Then commit the update in Phala.
+5. Run `cli verify`. It reads the approval of its `compose_hash` from Base
+   and prints `app_owner`, which must be the Safe. Then run `activate` with
+   the prepared `app-compose.json` and the release digest. It pins the new
+   build and boot and clears `next_compose_hashes`; run `stage-next` again
+   for any other build still waiting. Merge that and deploy it the same
+   way.
 
 First deploy only: make the GHCR package public so Phala can pull it, and
 fill `deployment.json` (the TLS passthrough url ending `-8080s.<gateway

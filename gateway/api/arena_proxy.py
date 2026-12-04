@@ -447,6 +447,10 @@ async def _proxy_request(arena_path: str, request: Request, *, testnet: bool = F
         for name in _FORWARDED_REQUEST_HEADERS
         if name in request.headers
     }
+    if not testnet and request.method == "POST" and arena_path == "v1/collection/vault/consume":
+        proof = request.headers.get("x-sn71-standing-reservation")
+        if proof is not None:
+            request_headers["x-sn71-standing-reservation"] = proof
     if observation_verification:
         request_headers["if-match"] = request.headers["if-match"]
     try:

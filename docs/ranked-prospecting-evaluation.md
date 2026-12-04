@@ -15,6 +15,8 @@ Each Sonnet job is capped at $3.89 and each Opus job at $7.77. A fully used rost
 
 ## Operator procedure
 
+After both original canaries, migration 865 releases the selected remainder in groups of ten cases per model. The owner can inspect each arm's hold reason, pending jobs and next probe time. [Release policy and readback](synthetic-icp-comparison.md#automatic-release-of-selected-cases)
+
 1. Generate both receipts locally. Their slot sets are disjoint. Compare both hashes and ceilings with the table.
 
    ```sh

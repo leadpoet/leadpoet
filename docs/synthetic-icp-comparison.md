@@ -6,6 +6,22 @@ This SN71 study tests whether Inkling 2 Mini and TypeSafe Jev respond correctly 
 
 Mini uses OpenRouter chat on PrimeIntellect Flex. Jev uses the Decisions API on TypeSafe ZDR. Each request pins a single endpoint and price ceiling, disables fallback and requires zero retention. Each of the 96 one-call jobs has a 500 micro-USD ceiling. The signed sales-sandbox grant funds inference. Its original rate and the epoch reward limits govern miner compensation. Actual provider charges, including failed or unresolved calls, remain in the native ledger.
 
+## Automatic release of selected cases
+
+Migration 865 adds a claim-time release check to the frozen ICP and ranked prospecting studies. Each arm advances through groups of ten distinct cases in frozen order. The operator still selects the funded slots. Running jobs drain before the next group opens. A verified result counts even when the model chooses the wrong sales action. Keep every interruption in the original denominator when reporting coverage.
+
+Three interruptions of the same kind among the last ten completed cases on one arm pause that arm. Ten consecutive interruptions also pause it. Workers finish outstanding jobs, wait 15 minutes from their last completion, then may claim one fresh case from the signed selection. A verified result resumes the arm. A failed probe leaves it held for review. A terminal case with an unresolved charge holds the arm until reconciliation. The gate never reissues a previously claimed slot. The ranked study also requires both original canaries to pass its existing operational checks.
+
+Before and during a rollout, read the owner-only decision for each model. Compare the returned counts with the private study report. An empty selection has no available slots. The existing funding and route checks still apply to every slot shown.
+
+```sql
+SELECT model, reason, failure_kind, measured, interrupted, pending, probe_after,
+       cardinality(eligible_slots) AS eligible
+FROM public.collection_evaluation_release_v1(:'batch_id');
+```
+
+`no_dispatch` means the ledger has no vault dispatch for the interrupted case. `http_429`, for example, identifies a recorded HTTP response. `post_dispatch_failure` groups interruptions after dispatch when the ledger provides no specific HTTP error. Use the original job evidence to diagnose the cause. For `probe_failed_review`, review the evidence and fund a corrected, versioned study through the usual approval process.
+
 ## Run a bounded comparison
 
 1. Preview the pack offline. Generate each receipt once to a new path in an owner-controlled directory. Keep its exact bytes, including the final newline.

@@ -28,6 +28,34 @@ from lead_order_vault import envelope, privacy, trust
 from lead_order_vault.envelope import CALLER_HEADER, CHECK_TIMEOUT_SECONDS as _VAULT_PROBE_SECONDS
 from lead_order_vault.tools import HOSTS
 
+
+def prepare_provider_inference(job, lease_hash, request_id, sealed_key, consent, wire, liability, *,
+                               registration=None, timeout_seconds, max_response_bytes):
+    """Build the exact request to reserve on an existing funded lease before dispatch."""
+    from lead_order_vault import provider_inference as inference
+
+    policy = inference.POLICIES[consent["provider"]]
+    grant = {
+        "namespace": inference.NAMESPACE, "purpose": inference.PURPOSE,
+        "job": job["job_id"], "lease": lease_hash, "request": request_id,
+        "workflow": job["batch_id"], "model": job["model"], "miner_hotkey": job["miner_hotkey"],
+        "provider": policy.provider, "route": policy.path,
+        "task_scope": consent["task_scope"], "region": consent["region"], "opt_in": consent["opt_in"],
+        "consent_sha256": inference.consent_sha256(consent),
+        "registration_hash": inference.consent_sha256(registration) if registration is not None else None,
+        "envelope_hash": "sha256:" + hashlib.sha256(sealed_key.encode()).hexdigest(),
+        "request_hash": "sha256:" + hashlib.sha256(wire).hexdigest(), "liability": dict(liability),
+    }
+    request = {
+        "envelope": sealed_key, "consent": consent, "grant": grant,
+        "body_b64": base64.b64encode(wire).decode("ascii"),
+        "timeout_seconds": timeout_seconds, "max_response_bytes": max_response_bytes,
+    }
+    if registration is not None:
+        request["registration"] = registration
+    return request
+
+
 # Time for the vault itself on top of the provider's own timeout.
 VAULT_OVERHEAD_SECONDS = 15.0
 # A check probes the runtime key, the management key, then the workspace's
@@ -225,6 +253,39 @@ class VaultClient:
 
     def call(self, document: Mapping[str, Any], timeout: float) -> Dict[str, Any]:
         return self._post("/v1/call", document, timeout + VAULT_OVERHEAD_SECONDS)
+
+    def provider_inference(self, document: Mapping[str, Any]) -> Dict[str, Any]:
+        """Dispatch one leased inference request and authenticate its exact response."""
+        from lead_order_vault import provider_inference as inference
+        grant = document["grant"]
+        timeout = float(document.get("timeout_seconds", 30)) + envelope.STANDING_CONSUME_TIMEOUT_SECONDS
+        result = self._post("/v1/provider-inference", document, timeout + VAULT_OVERHEAD_SECONDS)
+        try:
+            receipt = trust.verify_signed(self._identity, result["receipt"])
+            wire = base64.b64decode(document["body_b64"], validate=True)
+            expected = {
+                **inference.receipt_fields({**grant, "consent": document["consent"]}),
+                "boot_id": self._identity["boot_id"],
+                "provider": grant["provider"], "host": inference.POLICIES[grant["provider"]].host,
+                "path": grant["route"], "method": inference.METHOD, "miner_hotkey": grant["miner_hotkey"],
+                "inference_namespace": inference.NAMESPACE, "inference_purpose": inference.PURPOSE,
+                "inference_job": grant["job"], "inference_request": grant["request"],
+                "inference_workflow": grant["workflow"], "inference_model": grant["model"],
+                "inference_region": grant["region"], "inference_consent_sha256": grant["consent_sha256"],
+                "inference_envelope_sha256": "sha256:" + hashlib.sha256(document["envelope"].encode()).hexdigest(),
+                "request_sha256": hashlib.sha256(wire).hexdigest(),
+            }
+            if any(receipt.get(key) != value for key, value in expected.items()):
+                raise ValueError
+            if receipt.get("outcome") != "response":
+                raise VaultUnavailable("provider_inference_incomplete", forwarded=None)
+            if (result.get("status") != receipt.get("response_status") or
+                    hashlib.sha256(base64.b64decode(result["body_b64"], validate=True)).hexdigest()
+                    != receipt.get("response_sha256")):
+                raise ValueError
+        except (trust.TrustError, ValueError, KeyError, TypeError):
+            raise VaultUnavailable("provider_inference_receipt_invalid", forwarded=None) from None
+        return result
 
 
 def _headers(pairs: Any) -> Dict[str, str]:

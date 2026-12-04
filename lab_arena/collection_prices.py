@@ -107,6 +107,7 @@ def check_teacher_catalog(model, route, revision, *, open_url=None):
 
 def endpoint_prices(routes, *, open_url=None, models=None):
     from lead_order_vault import icp_fit
+    from lab_arena import ranked_campaign
     open_url = open_url or broker._DIRECT_URLOPEN
     rows = []
     providers = {}
@@ -117,6 +118,12 @@ def endpoint_prices(routes, *, open_url=None, models=None):
     strict = _true_zdr_routes(open_url)
     for model, route in selected.items():
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)
+        if routes == ranked_campaign.ROUTES:
+            # _pinned_endpoint joined this exact endpoint to the separate strict ZDR inventory.
+            try:
+                ranked_campaign.validate_catalog(model, endpoint)
+            except ValueError as exc:
+                raise CatalogError("configured_endpoint_unavailable", str(exc)) from exc
         student_training = model in HOSTED_STUDENT_ROUTES and routes != icp_fit.ROUTES
         if student_training and (
             endpoint.get("quantization") != "fp4"
@@ -148,6 +155,10 @@ def endpoint_prices(routes, *, open_url=None, models=None):
             )
         providers[model] = provider
         pricing = endpoint["pricing"]
+        if routes == ranked_campaign.ROUTES:
+            # Reserve the frozen wire ceilings even when a provider reduces its tariff.
+            pricing = {**pricing, **{k: str(Decimal(v) / (1 if k == "request" else 1_000_000))
+                                    for k, v in ranked_campaign.provider_policy(model)["max_price"].items()}}
         if routes == icp_fit.ROUTES:
             # The vault reserves the exact wire ceiling, even when a public price drops.
             limits = icp_fit.LIMITS[model]

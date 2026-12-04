@@ -55,6 +55,7 @@ _FINGERPRINT_TAG = b"leadpoet.lead_order_vault.key.v1\x00"
 MAX_SECRET_BYTES = 1024
 MAX_ENVELOPE_CHARS = 4096
 _HOTKEY_CHARS = frozenset("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
+_DECISIONMODELS_ENROLLMENT_RE = re.compile(r"^decisionmodels-enrollment:[0-9a-f]{64}$")
 
 
 class EnvelopeError(ValueError):
@@ -93,13 +94,20 @@ def reservation_mac(token: bytes, claim: Mapping) -> str:
 
 
 def _check_header(header: Header) -> None:
-    if header.provider not in PROVIDERS:
+    decisionmodels_enrollment = (
+        header.provider == "decisionmodels"
+        and isinstance(header.purpose, str)
+        and _DECISIONMODELS_ENROLLMENT_RE.fullmatch(header.purpose) is not None
+    )
+    if header.provider not in PROVIDERS and not decisionmodels_enrollment:
         raise EnvelopeError("provider_invalid")
+    if header.provider == "decisionmodels" and not decisionmodels_enrollment:
+        raise EnvelopeError("purpose_invalid")
     standing = isinstance(header.purpose, str) and re.fullmatch(
         r"standing-(?:runtime|management|paid):[0-9a-f]{64}", header.purpose
     )
     research_paid = header.provider == "deepline" and standing and header.purpose.startswith("standing-paid:")
-    if (header.purpose not in PURPOSES and not standing) or (
+    if (not decisionmodels_enrollment and header.purpose not in PURPOSES and not standing) or (
             (header.purpose == "management" or standing) and header.provider != "openrouter" and not research_paid):
         raise EnvelopeError("purpose_invalid")
     if not (40 <= len(header.miner_hotkey) <= 64) or not set(header.miner_hotkey) <= _HOTKEY_CHARS:

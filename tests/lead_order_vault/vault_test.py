@@ -1051,6 +1051,52 @@ def test_jev_standing_call_signs_the_original_decision_and_refuses_a_changed_pro
     assert forwarded == [study.DECISIONS]
 
 
+def test_evaluation_standing_receipt_binds_the_next_transcript_prefix():
+    wire = canonical({
+        "model": "future/provider-model",
+        "messages": [
+            {"role": "system", "content": "generic policy"},
+            {"role": "user", "content": "opaque fixture"},
+        ],
+        "max_tokens": 256,
+        "usage": {"include": True},
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "result", "strict": True,
+                "schema": {"type": "object", "properties": {}, "additionalProperties": False},
+            },
+        },
+        "provider": {
+            "only": ["provider/route"], "zdr": True, "allow_fallbacks": False,
+            "data_collection": "deny", "require_parameters": True,
+            "max_price": {"prompt": 0.001, "completion": 0.002, "request": 0.25},
+        },
+    })
+    response = canonical({
+        "choices": [{"message": {"role": "assistant", "content": '{"calls":[]}'}}],
+    })
+
+    def upstream(method, host, target, headers, body, timeout, maximum):
+        if host == "gateway.subnet71.com":
+            claim = json.loads(body)
+            return UpstreamResponse(200, [], canonical({**claim, "authorized": True}))
+        assert host == "openrouter.ai"
+        return UpstreamResponse(200, [("content-type", "application/json")], response)
+
+    vault = _vault(upstream)
+    sealed = _seal(OPENROUTER_KEY, purpose=env.standing_purpose("paid", "sha256:" + "f" * 64))
+    scope = {
+        "namespace": "evaluation", "purpose": "evaluation_chat_v1",
+        "job": "job-1", "lease": "lease", "request": "eval-0",
+    }
+    request = _call("https://openrouter.ai/api/v1/chat/completions", sealed,
+                    body_b64=base64.b64encode(wire).decode())
+    receipt = _check_receipt(vault.call(request, standing=scope)["receipt"])
+    assert receipt["transcript_prefix_sha256"].startswith("sha256:")
+    assert receipt["assistant_content_sha256"].startswith("sha256:")
+
+
 def test_generation_read_back_is_allowed_with_only_an_id():
     provider = FakeProvider()
     request = _call(url="https://openrouter.ai/api/v1/generation?id=gen-abc_123", method="GET")

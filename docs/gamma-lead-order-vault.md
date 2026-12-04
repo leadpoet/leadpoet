@@ -19,6 +19,8 @@ vault checks request shapes, not names, and almost never changes.
 
 Each update is a new build plus one public approval on Base.
 
+The [miner-funded inference guide](provider-inference.md) describes the consent and funding needed to reuse a sealed key across experiments and the release status of each provider.
+
 ## Why it can be trusted
 
 - Phala's KMS releases the vault's private keys only to builds approved on
@@ -28,8 +30,7 @@ Each update is a new build plus one public approval on Base.
   `lead_order_vault/deployment.json`, then read Base themselves: the KMS
   contract must hold that root key and list the app, and the app must have
   approved the build the vault reports.
-- The code is `lead_order_vault/envelope.py`, `tools.py` and `vault.py`, about 1,100 lines,
-  with `cryptography` as the only dependency.
+- The [vault image definition](../lead_order_vault/Dockerfile) lists every module included in the measured build.
 
 ## Rules in the vault
 

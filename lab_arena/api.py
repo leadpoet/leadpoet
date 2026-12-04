@@ -410,7 +410,8 @@ def create_app(service: ArenaService) -> FastAPI:
         document = await _read_json(
             request,
             limits=contracts.StrictLimits(
-                max_depth=3, max_list_items=0, max_object_keys=20, max_string_bytes=256, max_total_bytes=4096
+                max_depth=4, max_list_items=63, max_object_keys=24,
+                max_string_bytes=65536, max_total_bytes=1048576
             ),
         )
         try:
@@ -421,7 +422,10 @@ def create_app(service: ArenaService) -> FastAPI:
 
     @app.post("/arena/v1/collection/{operation}")
     async def collection_request(operation: str, request: Request) -> Any:
-        if operation not in ("register", "statement", "revoke", "receipts"):
+        if operation not in (
+            "register", "statement", "revoke", "receipts",
+            "decisionmodels_register", "decisionmodels_statement", "decisionmodels_revoke",
+        ):
             raise HTTPException(status_code=404, detail="Not Found")
         document = await _read_json(request, limits=contracts.StrictLimits(
             max_depth=5, max_list_items=0, max_object_keys=12, max_string_bytes=4096, max_total_bytes=22528))

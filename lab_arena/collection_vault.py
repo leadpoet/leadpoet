@@ -8,6 +8,8 @@ from functools import lru_cache
 import hmac
 import logging
 import os
+import re
+import threading
 import time
 
 from lab_arena import broker, contracts, store
@@ -30,6 +32,43 @@ def enabled():
     return os.environ.get("LAB_ARENA_STANDING_VAULT") == "1"
 
 
+_EVALUATION_HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_RANKED_IMPORT_LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _ranked_harness(path):
+    from lab_arena import collection_ranked_campaign as native
+    return native.load_harness(path)
+
+
+def _ranked_wire_hash(case, model, history):
+    from lab_arena import collection_ranked_campaign as native, ranked_campaign
+    path = os.getenv("LAB_ARENA_RANKED_HARNESS")
+    if not path:
+        raise ValueError("ranked_gateway_fixture_unavailable")
+    with _RANKED_IMPORT_LOCK:
+        harness = _ranked_harness(path)
+    fixture = native.load_case(harness, case.market, case.seed)
+    actions = iter(history)
+
+    class AtRequestedTurn(Exception):
+        pass
+
+    def replay(body):
+        content = next(actions, None)
+        if content is None:
+            raise AtRequestedTurn(ranked_campaign.digest(body))
+        return {"model": model, "choices": [{"finish_reason": "stop", "message": {
+            "role": "assistant", "content": content}}], "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+
+    try:
+        native.run_case(fixture, model, replay)
+    except AtRequestedTurn as result:
+        return result.args[0]
+    raise ValueError("ranked_evaluation_already_terminal")
+
+
 @lru_cache(maxsize=1)
 def client():
     if not enabled() or not os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN"):
@@ -47,6 +86,9 @@ def route_prices(model, route, minute):
     from lead_order_vault import icp_fit
     if icp_fit.ROUTES.get(model) == route:
         return endpoint_prices(icp_fit.ROUTES, models=[model])["models"][model]
+    from lab_arena import ranked_campaign
+    if ranked_campaign.ROUTES.get(model) == route:
+        return endpoint_prices(ranked_campaign.ROUTES, models=[model])["models"][model]
 
     if model in HOSTED_STUDENT_ROUTES:
         routes = {
@@ -113,6 +155,23 @@ def consume(database, document, caller):
         )
     ):
         raise ValueError("standing_vault_unauthorized")
+    if document.get("namespace") == "provider_inference":
+        from lead_order_vault import provider_inference
+        provider = document.get("provider")
+        if provider == "decisionmodels":
+            raise ValueError("decisionmodels_provider_proof_required")
+        if (provider != "openrouter" or document.get("purpose") != provider_inference.PURPOSE
+                or document.get("opt_in") is not True or document.get("method") != "POST"
+                or document.get("route") != provider_inference.POLICIES["openrouter"].path
+                or not isinstance(document.get("request_hash"), str)
+                or not _EVALUATION_HASH_RE.fullmatch(document["request_hash"])):
+            raise ValueError("provider_inference_scope_invalid")
+        result = database.rpc("collection_consume_provider_inference_v1", {"p_claim": document})
+        if (not isinstance(result, dict) or result.get("authorized") is not True
+                or result.get("request_hash") != document["request_hash"][7:]
+                or result.get("boot") != document.get("boot")):
+            raise ValueError("provider_inference_reservation_unavailable")
+        return {**document, "authorized": True}
     if document.get("readback") is True:
         if set(document) != {
             "readback",
@@ -136,6 +195,11 @@ def consume(database, document, caller):
         if ok is not True:
             raise ValueError("standing_vault_readback_unavailable")
         return {"authorized": True}
+    from lead_order_vault.vault import EVALUATION_NAMESPACE, EVALUATION_PURPOSE
+    evaluation = document.get("namespace") == EVALUATION_NAMESPACE
+    eval_request = re.fullmatch(r"eval-(?:[0-9]|[1-5][0-9]|6[0-3])", str(document.get("request")))
+    if evaluation != bool(eval_request):
+        raise ValueError("standing_vault_invalid_evaluation_scope")
     research_responses = document.get("research_responses") is True
     if "tool" in document or research_responses:
         from lab_arena.collection_research_capture import ResearchGrant
@@ -162,7 +226,22 @@ def consume(database, document, caller):
         if not result or result.get("authorized") is not True:
             raise ValueError("standing_vault_reservation_unavailable")
         return result
-    if set(document) - ({"research_responses"} if research_responses else set()) != {
+    extra = (
+        {
+            "namespace",
+            "purpose",
+            "response_schema_sha256",
+            "initial_messages_sha256",
+            "assistant_history",
+            "previous_transcript_prefix_sha256",
+            "previous_assistant_content_sha256",
+        }
+        if evaluation
+        else set()
+    )
+    if research_responses:
+        extra.add("research_responses")
+    if set(document) - extra != {
         "job",
         "lease",
         "request",
@@ -178,6 +257,39 @@ def consume(database, document, caller):
     }:
         raise ValueError("standing_vault_invalid")
     model, route = document["model"], document["route"]
+    if evaluation:
+        from lab_arena import ranked_campaign, ranked_cases
+        from lab_arena.collection_ranked_spec import batch_id
+        matched = [case for case in ranked_cases.cases() if
+                   document.get("initial_messages_sha256") == "sha256:" + case.ranked_initial_messages_sha256]
+        if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
+                or len(matched) != 1
+                or model not in ranked_campaign.ROUTES or ranked_campaign.ROUTES[model] != route
+                or document.get("response_schema_sha256") != "sha256:" + ranked_cases.ACTION_SCHEMA_SHA256
+                or document["tokens"] != ranked_campaign.MAX_OUTPUT_TOKENS
+                or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
+            raise ValueError("standing_vault_invalid_evaluation_policy")
+        turn = int(document["request"][5:])
+        previous_fields = (
+            "previous_transcript_prefix_sha256",
+            "previous_assistant_content_sha256",
+        )
+        if turn == 0:
+            if any(field in document for field in previous_fields):
+                raise ValueError("standing_vault_invalid_evaluation_prefix")
+        elif any(
+            not isinstance(document.get(field), str)
+            or _EVALUATION_HASH_RE.fullmatch(document[field]) is None
+            for field in previous_fields
+        ):
+            raise ValueError("standing_vault_invalid_evaluation_prefix")
+        batch = batch_id()
+        scenario = f"RP-s{matched[0].ordinal}"
+        history = document.get("assistant_history")
+        if (not isinstance(history, list) or len(history) != turn
+                or any(not isinstance(content, str) for content in history)
+                or _ranked_wire_hash(matched[0], model, history) != document["request_hash"]):
+            raise ValueError("standing_vault_invalid_evaluation_wire")
     from lead_order_vault import icp_fit
     measurement = isinstance(document["request"], str) and document["request"].startswith("icp-")
     if measurement:
@@ -188,7 +300,7 @@ def consume(database, document, caller):
                 or document["wire_bytes"] != len(icp_fit.encoded(icp_fit.request(model, cid)))):
             raise ValueError("standing_vault_invalid_icp_request")
     if (
-        (not measurement and model not in STANDING_ROUTES)
+        (not measurement and not evaluation and model not in STANDING_ROUTES)
         or not isinstance(route, str)
         or type(document["tokens"]) is not int
         or not 1 <= document["tokens"] <= (32768 if research_responses else 16384)
@@ -197,7 +309,7 @@ def consume(database, document, caller):
     ):
         raise ValueError("standing_vault_invalid_policy")
     # The claim binds the exact route; restrict the catalog lookup to the approved production routes too.
-    if not measurement and route != STANDING_ROUTES[model].tag:
+    if not measurement and not evaluation and route != STANDING_ROUTES[model].tag:
         from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
 
         if model != REFERENCE_MODEL or route != REFERENCE_ROUTE:
@@ -234,10 +346,29 @@ def consume(database, document, caller):
         raise ValueError("standing_vault_charge_exceeds_maximum")
     if research_responses and model != approved["model"]:
         raise ValueError("research model differs")
+    rpc = "collection_consume_vault_call_v1"
+    if research_responses:
+        rpc = "collection_consume_research_request_v1"
+    elif evaluation:
+        rpc = "collection_consume_evaluation_request_v1"
     result = database.rpc(
-        "collection_consume_research_request_v1" if research_responses else "collection_consume_vault_call_v1",
+        rpc,
         {
             **(grant_binding if research_responses else {}),
+            **(
+                {
+                    "p_batch": batch,
+                    "p_scenario": scenario,
+                    "p_previous_transcript_prefix_sha256": document.get(
+                        "previous_transcript_prefix_sha256"
+                    ),
+                    "p_previous_assistant_content_sha256": document.get(
+                        "previous_assistant_content_sha256"
+                    ),
+                }
+                if evaluation
+                else {}
+            ),
             "p_job": document["job"],
             "p_lease": document["lease"],
             "p_request": document["request"],
@@ -252,6 +383,21 @@ def consume(database, document, caller):
     )
     if not result or result.get("authorized") is not True:
         raise ValueError("standing_vault_reservation_unavailable")
+    if evaluation:
+        if (result.get("request_hash") != document["request_hash"] or result.get("boot") != document["boot"]):
+            raise ValueError("standing_vault_invalid_evaluation_receipt")
+        return {
+            **result,
+            **{
+                field: document[field]
+                for field in (
+                    "namespace", "purpose", "job", "lease", "request", "model", "route", "limits",
+                    "tokens", "response_schema_sha256", "initial_messages_sha256",
+                    "previous_transcript_prefix_sha256", "previous_assistant_content_sha256",
+                )
+                if field in document
+            },
+        }
     return result
 
 
@@ -306,6 +452,16 @@ store.FUNCTION_SIGNATURES.update(
 )
 
 
+store.FUNCTION_SIGNATURES["collection_consume_evaluation_request_v1"] = (
+    *store.FUNCTION_SIGNATURES["collection_consume_vault_call_v1"],
+    ("p_batch", "text"),
+    ("p_scenario", "text"),
+    ("p_previous_transcript_prefix_sha256", "text"),
+    ("p_previous_assistant_content_sha256", "text"),
+)
+store.FUNCTION_SIGNATURES["collection_consume_provider_inference_v1"] = (("p_claim", "jsonb"),)
+
+
 class StandingRequest:
     """A single paid request and its optional, receipt-bound free generation lookup."""
 
@@ -313,6 +469,9 @@ class StandingRequest:
         self.gate = gate
         self.vault = vault
         self.scope = {"job": job, "lease": lease_hash, "request": request}
+        if request.startswith("eval-"):
+            from lead_order_vault.vault import EVALUATION_NAMESPACE, EVALUATION_PURPOSE
+            self.scope.update(namespace=EVALUATION_NAMESPACE, purpose=EVALUATION_PURPOSE)
         self.receipt = None
         self.credit = None
 

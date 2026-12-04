@@ -247,7 +247,7 @@ def test_standing_vault_cli_never_posts_raw_keys(monkeypatch):
     key = Keypair.create_from_uri("//VaultCliTest")
     terms = intake.terms("live",intake.POOL_SCOPE,reward_rate_bps=13000)
     args = miner_cli.build_parser().parse_args(["collection-register","--mode","live","--spend-limit-usd","0.30",
-        "--accept-terms",terms["terms_sha256"],"--attested-vault"])
+        "--accept-terms",terms["terms_sha256"],"--attested-vault", "--inference-model", "*"])
     monkeypatch.setenv("OPENROUTER_API_KEY",OPENROUTER_KEY)
     monkeypatch.setenv("OPENROUTER_MANAGEMENT_KEY",MANAGEMENT_KEY)
     sent=[]
@@ -267,6 +267,31 @@ def test_standing_vault_cli_never_posts_raw_keys(monkeypatch):
     raw,header=envelope.open_envelope(sent[0]["credentials"]["envelope"],ENCRYPTION)
     assert raw==OPENROUTER_KEY and header.miner_hotkey==key.ss58_address
     assert header.purpose==envelope.standing_purpose("paid",contracts.document_hash(sent[0]["authorization"]))
+    signed = sent[0]["authorization"]
+    consent = signed["body"]["provider_inference_consent"]
+    assert consent["model"] == "*" and consent["task_scope"] == intake.POOL_SCOPE
+    assert signed["body"]["provider_inference_consent_sha256"] == contracts.document_hash(consent)
+
+    # The exact sealed key and original signed registration are reusable across
+    # two distinct OpenRouter workflows without creating a second key store.
+    from tests.lead_order_vault.provider_inference_test import Provider, _document, _vault
+
+    upstream = Provider()
+    vault = _vault(upstream)
+    vault._standing_decision = lambda claim: {"authorized": True, **claim}
+    for model, workflow, shape in (
+        ("anthropic/claude-sonnet", "lead_qualification", 1),
+        ("openai/gpt-4.1", "account_research", 2),
+    ):
+        request = _document(
+            "openrouter", model, workflow, shape,
+            envelope=sent[0]["credentials"]["envelope"], consent=consent,
+        )
+        request["registration"] = signed
+        request["grant"]["miner_hotkey"] = signed["hotkey"]
+        request["grant"]["registration_hash"] = contracts.document_hash(signed)
+        assert vault.provider_inference_call(request)["status"] == 200
+    assert len(upstream.requests) == 2
 
 
 def test_miner_reads_every_page_and_accepts_only_receipts_the_verified_vault_signed(monkeypatch, capsys):

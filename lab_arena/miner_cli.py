@@ -8,6 +8,7 @@ import os
 import sys
 
 from lab_arena import collection_cli
+from lab_arena import decisionmodels_cli, decisionmodels_keys
 from lab_arena.miner_submit import (
     MinerSubmissionError,
     read_submission_review,
@@ -67,6 +68,25 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--round-id", required=True)
     review.add_argument("--submission-id", required=True)
     _common_arguments(review)
+    dm_register = commands.add_parser(
+        "decisionmodels-register", help="opt in an encrypted Decision Models key for a pending research enrollment",
+    )
+    _common_arguments(dm_register)
+    dm_register.add_argument("--mode", choices=("live",), default="live")
+    dm_register.add_argument("--model", default=decisionmodels_keys.MODEL,
+                             help="permitted model ID, or '*' to opt in to any model on the EU inference endpoint")
+    dm_register.add_argument("--spend-limit-usd", required=True, help="maximum future provider spend; no calls are activated by enrollment")
+    dm_revoke = commands.add_parser(
+        "decisionmodels-revoke", help="revoke a Decision Models enrollment",
+    )
+    _common_arguments(dm_revoke)
+    dm_revoke.add_argument("--mode", choices=("pilot", "live"), default="live")
+    dm_revoke.add_argument("--submission-id", required=True)
+    dm_statement = commands.add_parser(
+        "decisionmodels-statement", help="show Decision Models enrollment status without ciphertext",
+    )
+    _common_arguments(dm_statement)
+    dm_statement.add_argument("--mode", choices=("pilot", "live"), default="live")
     return parser
 
 
@@ -160,4 +180,10 @@ def main(argv=None) -> int:
             return 2
         print(json.dumps(dict(result), sort_keys=True))
         return 0
+    if args.command == "decisionmodels-register":
+        return decisionmodels_cli.register(args, _keypair(args))
+    if args.command == "decisionmodels-revoke":
+        return decisionmodels_cli.revoke(args, _keypair(args))
+    if args.command == "decisionmodels-statement":
+        return decisionmodels_cli.statement(args, _keypair(args))
     return 2

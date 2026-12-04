@@ -36,7 +36,6 @@ SHA = re.compile(r"sha256:[0-9a-f]{64}")
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 DEFAULT_MAX_SLOTS = 12
 MAX_EXPERIMENT_SLOTS = 4096
-FUNDED_RESCUE_RETRY_TOKENS = 6144
 
 
 def _hash(value):
@@ -186,7 +185,8 @@ def load_experiment(raw, prompt, *, for_archive=False):
     if "followups" in raw and not v3:
         raise ValueError("research follow-ups require a registered program")
     from lab_arena.collection_programs import (
-        permits_budget_fallback, SCENARIO as registered_scenario, validate_program,
+        LATER_TURN_RETRY_TOKENS, SCENARIO as registered_scenario,
+        allows_later_turn_budget_retry, validate_program,
     )
 
     for case in cases:
@@ -256,11 +256,10 @@ def load_experiment(raw, prompt, *, for_archive=False):
             raise ValueError("invalid or unapproved experiment arm")
         if "budget_retry_tokens" in arm and not (
             pool and isinstance(raw.get("program"), dict)
-            and permits_budget_fallback(raw["program"], model)
-            and arm["max_tokens"] > FUNDED_RESCUE_RETRY_TOKENS
-            and _integer(arm["budget_retry_tokens"], FUNDED_RESCUE_RETRY_TOKENS, FUNDED_RESCUE_RETRY_TOKENS)
+            and allows_later_turn_budget_retry(raw["program"], arm)
+            and _integer(arm["budget_retry_tokens"], LATER_TURN_RETRY_TOKENS, LATER_TURN_RETRY_TOKENS)
         ):
-            raise ValueError("invalid funded budget retry")
+            raise ValueError("invalid later-turn budget retry")
         arm_names.add(arm["id"])
     if native_ids and any(arm["role"] == "continuation" for arm in arms):
         raise ValueError(
@@ -537,7 +536,8 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
         if database is not None and not is_retired_program(doc):
             require_registered(database, doc)
         if doc["collection"]=="C5":
-            verify_selection(read(doc["selection_sha256"]),spec.raw)
+            verify_selection(read(doc["selection_sha256"]), spec.raw, prompt=prompt,
+                             offers=directory.parent / "offers")
         elif doc["collection"] == "frontier_effort":
             from lab_arena.collection_frontier_effort import verify
             verify(read(doc["selection_sha256"]), spec.raw, prompt)

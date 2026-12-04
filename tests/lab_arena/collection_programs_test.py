@@ -126,6 +126,23 @@ def test_finite_compiler_balances_cases_and_resumes_original_canary(tmp_path):
     with pytest.raises(ValueError, match="exact untuned"):
         v3.hosted_student_route()
 
+    args.pack_count = 1
+    args.mistral_budget_fallback = True
+    args.collection = "pilot-wedge"
+    with pytest.raises(ValueError, match="matched C1/C2 Mistral"):
+        compile_program(args)
+    args.collection = "C2"
+    with pytest.raises(ValueError, match="Mistral draw|matched C1/C2 Mistral"):
+        compile_program(args)
+    args.teacher_cohort = "remaining"
+    (fresh,) = compile_program(args)
+    assert compile_program(args) == [fresh]
+    saved = json.loads((d / (fresh["batch"] + ".json")).read_bytes())
+    assert next(a for a in saved["arms"] if a["model"] == v3.MISTRAL_LARGE)["budget_retry_tokens"] == 6144
+    args.start_pack = 1000
+    with pytest.raises(ValueError, match="Mistral draw|matched C1/C2 Mistral"):
+        compile_program(args)
+
 
 @pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
 def test_signed_student_pass_failure_import_and_bulk_correction(
@@ -357,6 +374,7 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
         v3.TEACHERS,
         dict.fromkeys(v3.TEACHERS, 100000),
         repeats=repeats,
+        mistral_budget_fallback=(repeats == 8),
     )
     raw["followups"] = ["C4", "C5"]
     spec = xp.load_experiment(raw, PROMPT)
@@ -410,6 +428,27 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
     (c5,) = [r for r in staged.values() if r["program"]["collection"] == "C5"]
     assert c5["routes"][v3.FAR] == "coreweave/fp8"
     assert {arm["repeats"] for arm in c5["arms"]} == {repeats}
+    parent_retries = {a["model"]: a.get("budget_retry_tokens") for a in raw["arms"]}
+    assert {a["model"]: a.get("budget_retry_tokens") for a in c5["arms"]} == parent_retries
+    if repeats == 8:
+        mismatched = deepcopy(c5)
+        next(a for a in mismatched["arms"] if a["model"] == v3.MISTRAL_LARGE).pop("budget_retry_tokens")
+        proof = json.loads((env.inputs / (c5["program"]["selection_sha256"][7:] + ".json")).read_bytes())
+        with pytest.raises(ValueError, match="limits must match"):
+            v3.verify_selection(proof, mismatched, prompt=PROMPT)
+        # Removing the embedded manifest cannot bypass the actual source retained alongside the inputs.
+        with pytest.raises(ValueError, match="limits must match"):
+            v3.verify_selection({k:v for k,v in proof.items() if k != "source_manifest"},
+                                mismatched, prompt=PROMPT, offers=offers)
+        # Changing the high budget makes a different intervention, even when both rows say 6144.
+        raised_cap = deepcopy(c5)
+        next(a for a in raised_cap["arms"] if a["model"] == v3.MISTRAL_LARGE)["budget_microusd"] += 1
+        with pytest.raises(ValueError, match="limits must match"):
+            v3.verify_selection(proof, raised_cap, prompt=PROMPT)
+        forged_parent = deepcopy(proof)
+        forged_parent["source_manifest"]["question"] += " forged"
+        with pytest.raises(ValueError, match="source manifest differs"):
+            v3.verify_selection(forged_parent, c5, prompt=PROMPT)
     spec5 = simulation(env, c5, [yes, bad])
     out = tmp_path / "map.zip"
     m = write_dataset(
@@ -742,6 +781,76 @@ def test_affordable_frontier_rescue_is_frozen_only_into_new_funded_c4_draws():
             xp.load_experiment(invalid, PROMPT)
 
 
+@pytest.mark.parametrize("collection,variant,band", [("C1", "base", 1), ("C2", "brief", 2)])
+def test_mistral_expert_later_turn_retry_is_frozen_into_new_standard_draws(collection, variant, band):
+    from scripts.collection_program_schedule import slot_keys
+
+    model = "mistralai/mistral-large-4-0"
+    doc = v3.program(collection, "P10", variant)
+    cases = [{"scenario_id": f"P10-s{band * v3.BAND}"}]
+    caps = dict.fromkeys(v3.TEACHERS, 65_000)
+    current = _pack(doc, cases, v3.TEACHERS, caps, mistral_budget_fallback=True)
+    old = _pack(doc, cases, v3.TEACHERS, caps)
+    for arm in current["arms"]:
+        if arm["model"] == model:
+            assert arm["max_tokens"] == 8192
+            assert arm["budget_retry_tokens"] == 6144
+        else:
+            assert "budget_retry_tokens" not in arm
+    assert xp.load_experiment(current, PROMPT).batch_id != xp.load_experiment(old, PROMPT).batch_id
+    assert list(slot_keys(current)) == list(slot_keys(old))
+    assert current["budget_microusd"] == old["budget_microusd"]
+
+    long_turn = _pack(doc, cases, v3.TEACHERS, caps, long_turn_models=[model], mistral_budget_fallback=True)
+    arm = next(arm for arm in long_turn["arms"] if arm["model"] == model)
+    assert "budget_retry_tokens" not in arm
+    arm["budget_retry_tokens"] = 6144
+    with pytest.raises(ValueError, match="budget retry"):
+        xp.load_experiment(long_turn, PROMPT)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_mistral_finishes_an_affordable_later_call_at_the_same_job_cap(enabled):
+    from lab_arena.broker import max_openrouter_cost_microusd
+    from lab_arena.collection_broker import ReservationExceedsBudget
+
+    model = v3.MISTRAL_LARGE
+    raw = _pack(v3.program("C1", "P10", "base"), [{"scenario_id": "P10-s10000000"}],
+                v3.TEACHERS, dict.fromkeys(v3.TEACHERS, 65_000), mistral_budget_fallback=enabled)
+    spec = xp.load_experiment(raw, PROMPT)
+    arm = next(arm for arm in spec.raw["arms"] if arm["model"] == model)
+    # Synthetic tariff: $5 per million output tokens. First turn uses $0.030 of $0.065.
+    pricing = {"models": {model: {"prompt": "0", "completion": "0.000005",
+                                  "internal_reasoning": "0", "request": "0", "web_search": "0"}}}
+    remaining = arm["budget_microusd"]
+    attempted, dispatched = [], []
+
+    def dispatch(request, body):
+        nonlocal remaining
+        limit = body["max_tokens"]
+        reserve = max_openrouter_cost_microusd(pricing, model, body, max_output_tokens=limit)
+        attempted.append((request, limit))
+        if reserve > remaining:
+            raise ReservationExceedsBudget("budget_exhausted")
+        dispatched.append(request)
+        used = 6000 if request == "first" else 50
+        remaining -= used * 5
+        return {"id": request, "model": model, "usage": {"completion_tokens": used}}
+
+    meter = xp.ExperimentMeter(SimpleNamespace(model_call=dispatch, versions={model: "fixture"}), arm)
+    body = {"model": model, "max_tokens": 8192}
+    meter.model_call("first", body)
+    if enabled:
+        meter.model_call("later", body)
+        assert attempted == [("first", 8192), ("later", 8192), ("later", 6144)]
+        assert dispatched == ["first", "later"] and remaining == 34_750
+    else:
+        with pytest.raises(ReservationExceedsBudget):
+            meter.model_call("later", body)
+        assert attempted == [("first", 8192), ("later", 8192)]
+        assert dispatched == ["first"] and remaining == 35_000
+
+
 @pytest.mark.parametrize(("collection", "variant", "band"), [("C1", "base", 1), ("C2", "brief", 2), ("C2", "review", 3)])
 def test_future_matched_teacher_can_use_affordable_turn_without_rebuying_old_slots(collection, variant, band):
     from scripts.collection_program_schedule import slot_keys
@@ -757,3 +866,43 @@ def test_future_matched_teacher_can_use_affordable_turn_without_rebuying_old_slo
     arm, = [a for a in new["arms"] if a["model"] == teacher]
     assert arm.pop("budget_retry_tokens") == 6144
     assert new == old
+
+
+@pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
+@pytest.mark.parametrize("collection,variant,band", [("C1","base",1), ("C2","brief",2), ("C2","review",3)])
+def test_existing_mistral_opt_in_receipt_and_legacy_cache_reexport(pool_fixture, collection, variant, band, tmp_path):
+    from lab_arena.collection_workflow import build_scenario, read_artifact
+    from copy import deepcopy
+
+    env = pool_fixture
+    family = "P9"
+    sid = f"{family}-s{band * v3.BAND + 601}"
+    raw = _pack(v3.program(collection, family, variant), [{"scenario_id": sid}], v3.TEACHERS,
+                dict.fromkeys(v3.TEACHERS, 65_000), mistral_budget_fallback=True)
+    idx = next(i for i,a in enumerate(raw["arms"]) if a["model"] == v3.MISTRAL_LARGE)
+    raw["arms"].insert(0, raw["arms"].pop(idx))
+    task = build_scenario(env.sources[1], sid)
+    ref = env.sources[1].perfect(task)
+    spec = simulation(env, raw, [[*ref["calls"], ref["answer"]]])
+    job, = env.jobs
+    manifest = read_artifact(env.objects, spec.batch_id, job["job_id"], "manifest",
+                             {"sha256":job["artifact_sha256"]}, 16 << 20)
+    assert "budget_retry_tokens" not in manifest["experiment"]
+    assert manifest["experiment"]["settings_sha256"] == spec.settings_hash
+    def export(name, previous=None):
+        path = tmp_path / f"{name}.zip"
+        read_prior = (lambda _: previous) if previous is not None else None
+        write_dataset(spec, env.db, env.objects, path, full_trajectories=True, publish=False, prompt=PROMPT,
+                      only_jobs={job["job_id"]}, _prior_source_free_row=read_prior)
+        with ZipFile(path) as archive:
+            return json.loads(archive.read(f"trajectories/{job['job_id']}.jsonl"))
+    original = export("original")
+    assert original["experiment"]["budget_retry_tokens"] == 6144 and original["verified_task_pass"]
+    legacy = deepcopy(original)
+    del legacy["experiment"]["budget_retry_tokens"]
+    assert export("legacy", legacy) == original and "budget_retry_tokens" not in legacy["experiment"]
+    assert export("new", original) == original
+    forged = deepcopy(original)
+    forged["experiment"]["budget_retry_tokens"] = 512
+    with pytest.raises(ValueError,match="prior native trajectory"):
+        export("forged", forged)

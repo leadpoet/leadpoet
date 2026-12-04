@@ -4318,9 +4318,13 @@ class Broker:
         self._judge_models = tuple(str(model) for model in (
             self._judge_model_roles.values() if isinstance(judge_models, Mapping) else judge_models
         ))
-        for model in self._judge_models:
-            if model not in self._price_table["models"]:
-                raise ArenaContractError("judge model %s is missing from the price table" % model)
+        # Pricing is enforced where a call is actually dispatched
+        # (``_openrouter_parameters`` refuses any model the table does not
+        # price), so an unpriced judge model can never reach the provider.
+        # Refusing construction here instead would also take out the paths
+        # that never dispatch a judge call -- above all cost reconciliation
+        # for closed rounds, which must keep settling long after the live
+        # catalogue has dropped a model the frozen policy pinned.
         self._transport = transport
         self._capture_request = capture_request
         self._clock = clock

@@ -6596,8 +6596,11 @@ def test_price_table_parsing_and_validation():
         br.validate_price_table(dict(table, models={}))
     with pytest.raises(contracts.ArenaContractError):
         br.validate_price_table(dict(table, extra="x"))
-    with pytest.raises(contracts.ArenaContractError):
-        br.Broker(store=FakeLedgerStore(), key_for=lambda provider: HOST_KEYS[provider], price_table=table, judge_models=["anthropic/claude-3.5-haiku"], transport=FakeTransport())
+    # A judge model the live catalogue no longer prices must not refuse construction --
+    # a closed round still has to settle its costs -- but it can never be dispatched.
+    unpriced_judge = br.Broker(store=FakeLedgerStore(), key_for=lambda provider: HOST_KEYS[provider], price_table=table, judge_models=["anthropic/claude-3.5-haiku"], transport=FakeTransport())
+    with pytest.raises(br.BrokerError, match="model_not_allowed"):
+        unpriced_judge._openrouter_parameters({"model": "anthropic/claude-3.5-haiku", "messages": [{"role": "user", "content": "judge"}]}, kind="score")
     cost = br.max_openrouter_cost_microusd(price_table(), "anthropic/claude-3.5-haiku", {"messages": [{"role": "user", "content": "hi"}]}, max_output_tokens=100)
     assert cost > 0
     parsed = br.parse_broker_document({"status": 200, "headers": {"content-type": "application/json"}, "body_b64": base64.b64encode(b"{}").decode(), "call": {"a": 1}})

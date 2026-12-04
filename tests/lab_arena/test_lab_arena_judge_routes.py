@@ -111,8 +111,10 @@ def test_plain_quotas_and_priced_model_access_keep_judge_models_private_to_scori
     assert executed["model"] == "openai/gpt-4o-mini"
     with pytest.raises(br.BrokerError):
         broker._openrouter_parameters({"model": "openai/gpt-4o-mini", "messages": []}, kind="score")
-    with pytest.raises(contracts.ArenaContractError):
-        br.Broker(store=None, key_for=lambda provider: "host-key", price_table=table, judge_models=["perplexity/sonar"], transport=None)
+    # An unpriced judge model builds (closed rounds must keep settling) and still cannot dispatch.
+    unpriced_judge = br.Broker(store=None, key_for=lambda provider: "host-key", price_table=table, judge_models=["perplexity/sonar"], transport=None)
+    with pytest.raises(br.BrokerError, match="model_not_allowed"):
+        unpriced_judge._openrouter_parameters({"model": "perplexity/sonar", "messages": [{"role": "user", "content": "judge"}]}, kind="score")
     context = br.RunContext(run_id="r", assignment_id="a", icp_position=0, lease_token_hash=contracts.document_hash("l"), miner_hotkey="5" + "a" * 47, submission_id="s", stage=1)
     assert context.kind == "execute" and br.RunContext(**{**context.__dict__, "kind": "score"}).kind == "score"
 

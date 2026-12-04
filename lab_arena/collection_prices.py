@@ -1,7 +1,7 @@
 """Get the actual selected endpoint's cap inputs for each collection model."""
 
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 from urllib.request import Request
 from urllib.error import HTTPError, URLError
@@ -106,6 +106,7 @@ def check_teacher_catalog(model, route, revision, *, open_url=None):
 
 
 def endpoint_prices(routes, *, open_url=None, models=None):
+    from lead_order_vault import icp_fit
     open_url = open_url or broker._DIRECT_URLOPEN
     rows = []
     providers = {}
@@ -116,12 +117,13 @@ def endpoint_prices(routes, *, open_url=None, models=None):
     strict = _true_zdr_routes(open_url)
     for model, route in selected.items():
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)
-        if model in HOSTED_STUDENT_ROUTES and (
+        student_training = model in HOSTED_STUDENT_ROUTES and routes != icp_fit.ROUTES
+        if student_training and (
             endpoint.get("quantization") != "fp4"
             or "tools" not in (endpoint.get("supported_parameters") or [])
         ):
             raise CatalogError("configured_endpoint_unavailable", "hosted student precision or tool support changed")
-        if model in HOSTED_STUDENT_ROUTES:
+        if student_training:
             if model in DIRECT_LICENSE_HOSTED_STUDENTS:
                 models_catalog = _catalog(
                     "https://openrouter.ai/api/v1/models", open_url
@@ -146,6 +148,23 @@ def endpoint_prices(routes, *, open_url=None, models=None):
             )
         providers[model] = provider
         pricing = endpoint["pricing"]
+        if routes == icp_fit.ROUTES:
+            # The vault reserves the exact wire ceiling, even when a public price drops.
+            limits = icp_fit.LIMITS[model]
+            ceilings = {k: Decimal(str(v)) / (1 if k == "request" else 1_000_000) for k, v in limits.items()}
+            try:
+                if not isinstance(pricing, dict) or pricing.get("overrides") or not {"prompt", "completion"} <= pricing.keys():
+                    raise ValueError
+                for key, value in pricing.items():
+                    if key == "overrides":
+                        continue
+                    price = Decimal(str(value))
+                    ceiling = ceilings["prompt"] if key == "input_cache_read" else ceilings.get(key, 0)
+                    if not price.is_finite() or not 0 <= price <= ceiling:
+                        raise ValueError
+            except (InvalidOperation, ValueError):
+                raise CatalogError("configured_price_changed", "ICP route differs from its frozen tariff") from None
+            pricing = {k: str(v) for k, v in ceilings.items()}
         if not {"prompt", "completion"} <= set(pricing):
             raise CatalogError(
                 "provider_prices_incomplete", "incomplete endpoint prices"

@@ -43,6 +43,9 @@ def route_prices(model, route, minute):
     # Only a bounded roster of approved models may reach this public catalog lookup.
     from lab_arena.collection_broker import VERSIONS
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
+    from lead_order_vault import icp_fit
+    if icp_fit.ROUTES.get(model) == route:
+        return endpoint_prices(icp_fit.ROUTES, models=[model])["models"][model]
 
     if model in HOSTED_STUDENT_ROUTES:
         routes = {
@@ -174,8 +177,17 @@ def consume(database, document, caller):
     }:
         raise ValueError("standing_vault_invalid")
     model, route = document["model"], document["route"]
+    from lead_order_vault import icp_fit
+    measurement = isinstance(document["request"], str) and document["request"].startswith("icp-")
+    if measurement:
+        cid = document["request"].removeprefix("icp-")
+        if (research_responses or cid not in icp_fit.cases() or model not in icp_fit.ROUTES or route != icp_fit.ROUTES[model]
+                or icp_fit.request_hashes().get((model, cid)) != document["request_hash"]
+                or document["tokens"] != icp_fit.TOKENS[model] or document["limits"] != icp_fit.LIMITS[model]
+                or document["wire_bytes"] != len(icp_fit.encoded(icp_fit.request(model, cid)))):
+            raise ValueError("standing_vault_invalid_icp_request")
     if (
-        model not in STANDING_ROUTES
+        (not measurement and model not in STANDING_ROUTES)
         or not isinstance(route, str)
         or type(document["tokens"]) is not int
         or not 1 <= document["tokens"] <= (32768 if research_responses else 16384)
@@ -184,7 +196,7 @@ def consume(database, document, caller):
     ):
         raise ValueError("standing_vault_invalid_policy")
     # The claim binds the exact route; restrict the catalog lookup to the approved production routes too.
-    if route != STANDING_ROUTES[model].tag:
+    if not measurement and route != STANDING_ROUTES[model].tag:
         from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
 
         if model != REFERENCE_MODEL or route != REFERENCE_ROUTE:

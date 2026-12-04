@@ -985,6 +985,34 @@ def test_the_real_upstream_bounds_total_time_and_size():
         listener.close()
 
 
+def test_jev_standing_call_signs_the_original_decision_and_refuses_a_changed_prompt():
+    from lead_order_vault import icp_fit as study
+    cid = "ICP-s2"
+    wire = study.encoded(study.request(study.JEV, cid))
+    response = study.encoded({"id":"gen-dec-fixture", "model":study.REVISIONS[study.JEV],
+                              "answers":{"action":{"type":"choice","choice":"reject"}}, "provider":"TypeSafe",
+                              "usage":{"cost":0.000009}})
+    forwarded = []
+    def upstream(method, host, target, headers, body, timeout, maximum):
+        if host == "gateway.subnet71.com":
+            claim = json.loads(body)
+            assert claim["request_hash"] == hashlib.sha256(wire).hexdigest()
+            return UpstreamResponse(200, [], study.encoded(dict(authorized=True, request_hash=claim["request_hash"], boot=claim["boot"])))
+        assert (method,host,target,body) == ("POST","openrouter.ai",study.DECISIONS,wire)
+        forwarded.append(target)
+        return UpstreamResponse(200, [], response)
+    vault = _vault(upstream)
+    sealed = _seal(OPENROUTER_KEY, purpose=env.standing_purpose("paid","sha256:"+"f"*64))
+    scope = {"job":"job-1","request":"icp-"+cid,"lease":"lease"}
+    request = _call("https://openrouter.ai"+study.DECISIONS, sealed, body_b64=base64.b64encode(wire).decode())
+    receipt = _check_receipt(vault.call(request, standing=scope)["receipt"])
+    assert (receipt["generation_id"],receipt["standing_request"],receipt["response_sha256"]) == (
+        "gen-dec-fixture",scope["request"],hashlib.sha256(response).hexdigest())
+    with pytest.raises(VaultError):
+        vault.call(dict(request,body_b64=base64.b64encode(wire+b" ").decode()),standing=scope)
+    assert forwarded == [study.DECISIONS]
+
+
 def test_generation_read_back_is_allowed_with_only_an_id():
     provider = FakeProvider()
     request = _call(url="https://openrouter.ai/api/v1/generation?id=gen-abc_123", method="GET")

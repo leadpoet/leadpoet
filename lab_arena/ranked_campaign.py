@@ -1,9 +1,7 @@
 """Pinned OpenRouter routes and wire format for the matched December 4 evaluations."""
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
-import json
-
-from lab_arena import ranked_cases
+from lab_arena import contracts, ranked_cases
 
 
 SONNET = "anthropic/claude-sonnet-5.5"
@@ -46,9 +44,12 @@ def validate_catalog(model, endpoint):
         raise ValueError("ranked endpoint price is invalid") from exc
 
 
+def wire_bytes(value):
+    return contracts.canonical_json(value).encode("utf-8")
+
+
 def digest(value):
-    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-                             allow_nan=False).encode("utf-8")).hexdigest()
+    return sha256(wire_bytes(value)).hexdigest()
 
 
 def build_request(fixture, model, messages, response_format):

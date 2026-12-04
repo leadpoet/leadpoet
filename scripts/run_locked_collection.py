@@ -1758,7 +1758,9 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     from lab_arena import collection_experiment as experiments
     from lab_arena import collection_research_pool
     from lead_order_vault import icp_fit
-    measurement = raw.get("schema") == icp_fit.SCHEMA
+    from lab_arena import collection_ranked_spec
+    ranked = raw.get("schema") == collection_ranked_spec.SCHEMA
+    measurement = ranked or raw.get("schema") == icp_fit.SCHEMA
     research_spec = None
     experiment = None
     if raw.get("schema") == collection_research_pool.SCHEMA:
@@ -1849,7 +1851,11 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             raise ValueError(
                 "research requires one authenticated validator relay per invocation"
             )
-    if measurement:
+    if ranked:
+        from lab_arena import collection_ranked_worker, ranked_cases
+        agent = builder = ranked_cases.HARNESS_COMMIT
+        harness = collection_ranked_worker.installed_harness(args.experiment_inputs)
+    elif measurement:
         from lab_arena import collection_icp_fit
         agent = builder = collection_icp_fit.SOURCE
     else:
@@ -1991,7 +1997,11 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                 if measurement:
                     from lab_arena import collection_vault
                     if not governed or not collection_vault.enabled() or args.max_jobs != 1:
-                        raise ValueError("ICP jobs require a governed attested single-slot worker")
+                        raise ValueError("evaluation jobs require a governed attested single-slot worker")
+                    if ranked:
+                        return collection_ranked_worker.execute(experiment, harness, intake, db, objects, transport,
+                                                               price, resolve_owner, current_epoch, before_claim,
+                                                               on_pool_settled)
                     return collection_icp_fit.run(experiment, intake, db, objects, transport, price,
                                                   resolve_owner, current_epoch, before_claim, on_pool_settled)
                 completed = experiments.run_experiment(

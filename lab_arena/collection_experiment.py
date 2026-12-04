@@ -102,6 +102,9 @@ def pool_program_id(raw):
 
 
 def load_experiment(raw, prompt, *, for_archive=False):
+    from lab_arena import collection_ranked_spec
+    if raw.get("schema") == collection_ranked_spec.SCHEMA:
+        return collection_ranked_spec.load(raw)
     from lead_order_vault import icp_fit
     if raw.get("schema") == icp_fit.SCHEMA:
         from lab_arena.collection_icp_fit import load

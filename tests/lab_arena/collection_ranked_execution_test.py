@@ -1,0 +1,150 @@
+"""Exercise the production worker, replay, settlement and gateway admission without provider calls."""
+import json
+import os
+from hashlib import sha256
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import pytest
+
+from lab_arena import collection_ranked_spec as spec
+from lab_arena import collection_ranked_worker as worker
+from lab_arena import collection_vault as gateway
+from lab_arena import ranked_campaign, ranked_cases
+from lead_order_vault import envelope
+
+
+class Objects(dict):
+    def put(self, key, value):
+        self[key] = value
+
+    def get_bounded(self, key, maximum):
+        value = self[key]
+        assert len(value) <= maximum
+        return value
+
+
+def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch):
+    monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
+    token = "unit-test-only-gateway-authentication"
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
+    monkeypatch.setattr(gateway, "route_prices", lambda *args: {"internal_reasoning": "0"})
+    case = ranked_cases.cases()[0]
+    model = ranked_campaign.SONNET
+    doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request="eval-1",
+               job="job", lease="lease", boot="boot", envelope_hash="b" * 64, hotkey="miner",
+               request_hash="a" * 64, model=model, route=ranked_campaign.ROUTES[model],
+               limits=ranked_campaign.provider_policy(model)["max_price"], tokens=4096,
+               initial_messages_sha256="sha256:" + case.ranked_initial_messages_sha256,
+               response_schema_sha256="sha256:" + ranked_cases.ACTION_SCHEMA_SHA256, wire_bytes=512)
+    calls = []
+
+    def rpc(name, args):
+        calls.append((name, args))
+        return dict(authorized=True, request_hash=args["p_hash"], boot=args["p_boot"])
+
+    def consume(document, db=rpc):
+        return gateway.consume(SimpleNamespace(rpc=db), document, envelope.reservation_mac(token.encode(), document))
+
+    accepted = consume(doc)
+    name, args = calls[0]
+    assert name == "collection_consume_evaluation_request_v1"
+    assert (args["p_batch"], args["p_scenario"], args["p_model"]) == (spec.batch_id(), "RP-s1", model)
+    assert args["p_minimum"] > 0
+    assert all(accepted[field] == doc[field] for field in ("request_hash", "limits", "initial_messages_sha256"))
+    for change in [dict(request="eval-64"), dict(model="other"), dict(initial_messages_sha256="unassigned"),
+                   dict(response_schema_sha256="different"), dict(namespace="training")]:
+        with pytest.raises(ValueError):
+            consume(dict(doc, **change))
+    assert len(calls) == 1
+    with pytest.raises(ValueError, match="receipt"):
+        consume(doc, lambda *args: dict(authorized=True, request_hash="wrong", boot="boot"))
+
+
+@pytest.mark.parametrize("failure", [None, "uncertain", "wrong_rate", "duplicate_generation"])
+def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monkeypatch, failure):
+    experiment = spec.load(spec.plan()[0])
+    case, arm, _ = experiment.slots[0]
+    model = arm["model"]
+    job = dict(job_id="job-1", lease_token="lease", slot=0, mode="live", batch_id=experiment.batch_id,
+               model=model, scenario_id=case["scenario_id"], harness_commit=ranked_cases.HARNESS_COMMIT,
+               price_microusd=0, budget_microusd=arm["budget_microusd"], reward_rate_bps=13000,
+               miner_hotkey="miner", owner_coldkey="owner")
+    if failure == "wrong_rate":
+        job["reward_rate_bps"] = 12500
+    completed = []
+    intake = SimpleNamespace(claim_pool=lambda *args, **kw: job, complete=lambda *args: completed.append(args))
+    objects = Objects()
+    monkeypatch.setattr(worker.native, "load_case", lambda *args: case)
+
+    def native_loop(fixture, model, call):
+        # A small stateful loop exercises production replay independently of the protected fixture checkout.
+        first = call({"model": model, "messages": ["start"]})
+        second = call({"model": model, "messages": ["start", first["action"]]})
+        return {"finish": "submitted", "counts": {"requests": 2}, "accepted": second["accepted"], "violations": []}
+
+    def routed(broker, index, body, timeout):
+        assert 0 < timeout <= 100
+        response = {"action": "verify"} if index == 0 else {"accepted": 3}
+        wire, raw = ranked_campaign.wire_bytes(body), json.dumps(response).encode()
+        broker.record_exchange(f"eval-{index}", sha256(wire).hexdigest(), sha256(raw).hexdigest(),
+                               200, 25, "gen-" + str(0 if failure == "duplicate_generation" else index), wire, raw)
+        return response
+
+    def usage(adapter):
+        return {"providers": {"openrouter": {"used": 2, "inflight": 0}}, "settled_microusd": 50,
+                "reserved_or_uncertain_microusd": 25 if failure == "uncertain" else 0, "inflight_calls": 0}
+
+    monkeypatch.setattr(worker.native, "run_case", native_loop)
+    monkeypatch.setattr(worker.CollectionBroker, "ranked_evaluation_call", routed)
+    monkeypatch.setattr(worker.CollectionBroker, "usage", usage)
+    args = (experiment, None, intake, None, objects, None, {}, lambda _: SimpleNamespace(coldkey="owner"), lambda: 1)
+    if failure:
+        with pytest.raises(ValueError):
+            worker.execute(*args)
+        assert len(completed) == 1 and completed[0][2] == "failed"
+        return
+    assert worker.execute(*args) == 1
+    assert len(completed) == 1 and completed[0][2] == "accepted"
+    assert completed[0][3]["training_status"] == "evaluation_only"
+    report = worker.report_jobs(None, [dict(job, status="accepted", artifact_sha256=completed[0][4])], objects)
+    result = report["models"][model]
+    assert (result["accepted_leads"], result["lead_slots_graded"], result["settled_microusd_on_verified"]) == (3, 20, 50)
+
+
+@pytest.mark.skipif(not os.getenv("LEADPOET_RANKED_HARNESS"), reason="requires the pinned Poet checkout")
+def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch):
+    from lead_order_vault.vault import Vault
+    harness = worker.native.load_harness(os.environ["LEADPOET_RANKED_HARNESS"])
+    first = ranked_cases.cases()[0]
+    fixture = worker.native.load_case(harness, first.market, first.seed)
+    token = "unit-test-only-gateway-authentication"
+    monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
+    monkeypatch.setattr(gateway, "route_prices", lambda *args: {"internal_reasoning": "0"})
+    paid = []
+
+    def consume(name, args):
+        assert name == "collection_consume_evaluation_request_v1"
+        assert (args["p_batch"], args["p_scenario"]) == (spec.batch_id(), "RP-s1")
+        paid.append(args["p_request"])
+        return dict(authorized=True, request_hash=args["p_hash"], boot=args["p_boot"], observe_credit=True)
+
+    vault = object.__new__(Vault)
+    vault.boot_id = "boot1"
+    vault._standing_decision = lambda doc: gateway.consume(SimpleNamespace(rpc=consume), doc,
+                                                           envelope.reservation_mac(token.encode(), doc))
+
+    def recorded_provider(body):
+        scope = {"namespace": "evaluation", "purpose": "evaluation_chat_v1", "job": "job1",
+                 "lease": "lease", "request": "eval-" + str(len(paid))}
+        header = SimpleNamespace(provider="openrouter", miner_hotkey="miner")
+        assert vault._authorize_standing(scope, "POST", urlsplit("/api/v1/chat/completions"),
+                                         ranked_campaign.wire_bytes(body), "sealed", header)
+        action = {"name": "list_directory", "arguments": {}} if len(paid) == 1 else {"name": "submit", "arguments": {"slots": []}}
+        return {"model": body["model"], "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+                "choices": [{"finish_reason": "stop", "message": {"role": "assistant",
+                              "content": json.dumps({"calls": [action]})}}]}
+
+    grade = worker.native.run_case(fixture, ranked_campaign.SONNET, recorded_provider)
+    assert grade["finish"] == "submitted" and paid == ["eval-0", "eval-1"]

@@ -1,5 +1,7 @@
 from hashlib import sha256
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -38,3 +40,33 @@ def test_operator_preview_writes_native_receipt_once(tmp_path, capsys):
     with pytest.raises(ValueError, match="overwrite"):
         cli(argv)
     assert receipt_path.read_bytes() == raw
+
+
+def test_dataset_writer_refuses_ranked_results_before_any_reads(tmp_path):
+    from lab_arena.collection_ranked_spec import load
+    from lab_arena.collection_experiment_export import write_dataset
+    with pytest.raises(ValueError, match="evaluation-only"):
+        write_dataset(load(plan()[0]), None, None, tmp_path, full_trajectories=True)
+
+
+@pytest.mark.skipif(os.name != "posix" or not os.getenv("LEADPOET_RANKED_HARNESS"),
+                    reason="requires the pinned fixture checkout on a Linux worker")
+def test_stage_verifies_all_cases_and_schedules_pack_through_the_existing_selector(tmp_path):
+    from lab_arena import ranked_cases
+    from scripts.run_locked_collection import _fundable_program
+    fixture = Path(os.environ["LEADPOET_RANKED_HARNESS"]).resolve()
+    install = tmp_path / "experiment-inputs" / "ranked-prospecting"
+    install.mkdir(parents=True)
+    (install / ranked_cases.HARNESS_COMMIT).symlink_to(fixture.parents[1], target_is_directory=True)
+    offers = tmp_path / "offers"
+    manifest, batch, _ = plan()
+    for _ in range(2):
+        assert cli(["stage", "--batch", batch, "--directory", str(offers)]) == 0
+    assert json.loads((offers / (batch + ".json")).read_bytes()) == manifest
+
+    class Database:
+        def rpc(self, name, args):
+            assert name == "collection_pool_pack_state_v1" and args == {"p_batch": batch, "p_slots": 72}
+            return "open"
+
+    assert _fundable_program(offers, Database(), 7_770_000)

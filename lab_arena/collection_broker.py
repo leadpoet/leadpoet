@@ -88,6 +88,9 @@ def batch_versions(routes):
     from lead_order_vault import icp_fit
     if routes == icp_fit.ROUTES:
         return dict(icp_fit.REVISIONS)
+    from lab_arena import ranked_campaign
+    if routes == ranked_campaign.ROUTES:
+        return dict(ranked_campaign.REVISIONS)
     if set(routes) == set(VERSIONS):
         return VERSIONS
     base = set(GENERATOR_ROUTES) | QUALIFICATION_JUDGES.keys()
@@ -462,6 +465,8 @@ class CollectionBroker:
         secret = self._credential(provider)
         if request_id.startswith("icp-") and (not secret or not secret.startswith("lov1.")):
             raise CollectionCallError("synthetic ICP measurement requires an attested miner key")
+        if request_id.startswith("eval-") and (provider != "openrouter" or not secret or not secret.startswith("lov1.")):
+            raise CollectionCallError("evaluation requires an attested miner key")
         if not secret or secret.encode() in content:
             raise CollectionCallError("invalid provider credential binding")
         transport = self.transport
@@ -600,6 +605,8 @@ class CollectionBroker:
                 or selected[0]["provider"] != self.pricing["endpoint_providers"][model]
                 or body.get("provider") not in (None, selected[0]["provider"])
             )
+            if request_id.startswith("eval-") and not identity_mismatch:
+                identity_mismatch = selected[0].get("tag", self.routes[model]) != self.routes[model]
             if url == "https://openrouter.ai/api/alpha/decisions" and scoped is not None:
                 from lead_order_vault import icp_fit
                 # Decisions returns a dated model plus provider in the signed original.
@@ -757,6 +764,21 @@ class CollectionBroker:
             raise CollectionCallError("ICP reservation exceeds the frozen job cap")
         return self._call("icp-" + cid, "openrouter", "https://openrouter.ai" + path,
                           icp_fit.encoded(body), reserve, model=model)
+
+    def ranked_evaluation_call(self, turn, body, timeout):
+        from lab_arena import ranked_campaign, collection_ranked_spec
+        model = self.job["model"]
+        if (self.job.get("mode") != "live" or self.job.get("batch_id") != collection_ranked_spec.batch_id()
+                or self.routes != ranked_campaign.ROUTES or type(turn) is not int or not 0 <= turn < ranked_campaign.MAX_TURNS
+                or body.get("model") != model or body.get("provider") != ranked_campaign.provider_policy(model)
+                or self.job["budget_microusd"] != ranked_campaign.CAPS_MICROUSD[model]
+                or body.get("max_tokens") != ranked_campaign.MAX_OUTPUT_TOKENS):
+            raise CollectionCallError("request differs from the ranked evaluation lease")
+        wire = ranked_campaign.wire_bytes(body)
+        reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body,
+                                                       max_output_tokens=body["max_tokens"])
+        return self._call(f"eval-{turn}", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
+                          wire, reserve, model=model, timeout=timeout)
 
     def model_call(self, request_id, parameters, *, judge=None, api="chat"):
         model = self.job["model"] if judge is None else judge

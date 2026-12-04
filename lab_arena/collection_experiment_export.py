@@ -289,6 +289,8 @@ def write_dataset(
     spec, database, objects, dest, *, qualification=None, full_trajectories=False,
     corrections_only=False, only_jobs=None, publish=True, prompt=None, _prior_source_free_row=None,
 ):
+    if spec.raw.get("use") == "evaluation_only":
+        raise ValueError("evaluation-only results cannot be exported as a training dataset")
     from scripts.collection_batch import read_artifact
     from lab_arena.collection_intake import (
         require_correction_grant,

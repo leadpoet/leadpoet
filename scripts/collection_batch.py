@@ -553,6 +553,9 @@ def main(argv=None):
 
     from lab_arena import collection_research_pool
     from lead_order_vault import icp_fit
+    from lab_arena import collection_ranked_spec
+    if raw.get("schema") == collection_ranked_spec.SCHEMA:
+        p.error("ranked prospecting results are evaluation only")
     if raw.get("schema") == icp_fit.SCHEMA:
         p.error("ICP comparison results are evaluation only; use prepare_collection_experiment icp-fit report")
     if raw.get("schema") == collection_research_pool.SCHEMA:

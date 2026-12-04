@@ -4,6 +4,8 @@ Measure how many of 20 requested leads Sonnet and Opus can submit correctly on e
 
 The source is Poet-26B commit `eb6e0f79399c87782ad12f0c1749a2e66efb9736`. Only the case identities and hashes belong in Git. The governed worker reconstructs the inputs from protected fixtures and keeps the original exchanges in private evidence storage. Results have evaluation-only status. [Case manifest](../lab_arena/ranked_cases.json)
 
+Offline validation replayed the 1,904 archived Mini calls and 1,232 archived Qwen calls with the new adapter. All 72 campaign scores and all original request digests matched after restoring each local model's original decoding and model fields. The verified baselines are Mini 26/720 and Qwen 18/720. A Claude score requires new provider calls.
+
 | Scope | Jobs | Maximum inference cost | SHA-256 of queue receipt |
 | --- | ---: | ---: | --- |
 | First matched pair | 2 | $11.66 | `27a527b826147dbe2ed613b192f85f89e30b0f880a9c7f00876a5094cdce8266` |

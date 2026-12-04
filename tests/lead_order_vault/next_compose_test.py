@@ -6,7 +6,8 @@ import pytest
 
 from lead_order_vault import envelope as env, trust
 from lead_order_vault.vault import Vault, make_handler, tls_server_context
-from tests.lead_order_vault.deployment_test import CA, _verified_report
+from scripts import deploy_lead_order_vault as cli
+from tests.lead_order_vault.deployment_test import CA, DIGEST, _compose, _verified_report
 from tests.lead_order_vault.vault_test import (
     COMPOSE_HASH, DEPLOYMENT, ENCRYPTION, RECEIPTS, TOKEN, FakeProvider, _base, _boot_deployment, _check_receipt,
     _identity, _send, _serving, _tls_vault)
@@ -16,8 +17,10 @@ OTHER = "5b" * 32
 
 
 def _pins(**changes):
-    return dict(DEPLOYMENT, compose_hash=COMPOSE_HASH, os_image_hash=trust.PRODUCTION_OS, kms_ca_public_key=CA,
-                verified_tls_spki_sha256="cd" * 32, kms_contract=trust.chain.BASE_KMS, chain="base", **changes)
+    pins = dict(DEPLOYMENT, compose_hash=COMPOSE_HASH, os_image_hash=trust.PRODUCTION_OS, kms_ca_public_key=CA,
+                verified_tls_spki_sha256="cd" * 32, kms_contract=trust.chain.BASE_KMS, chain="base")
+    pins.update(changes)
+    return pins
 
 
 def _written(tmp_path, deployment):
@@ -26,10 +29,15 @@ def _written(tmp_path, deployment):
     return path
 
 
-def test_the_shipped_deployment_loads_with_its_reviewed_next_builds():
+# f2db0ce let a gateway permit alone authorize Decision Models spend on a miner's
+# sealed key (fixed by the Decision Models refusal in 0228f11). Never trust it.
+UNCAPPED_DECISIONMODELS_BUILD = "8d8ada6bd006c392cc29dd84ecf87cc0678e3b5a8f3bdb4dcdb6be4f0201e1d0"
+
+
+def test_the_shipped_deployment_loads_and_never_trusts_the_uncapped_build():
     deployment = trust.load_deployment()
     assert deployment["compose_hash"] in trust.reviewed_compose_hashes(deployment)
-    assert trust.reviewed_compose_hashes(deployment) >= set(deployment.get("next_compose_hashes", []))
+    assert UNCAPPED_DECISIONMODELS_BUILD not in trust.reviewed_compose_hashes(deployment)
 
 
 def test_a_deployment_without_next_builds_trusts_only_its_active_build(tmp_path):
@@ -41,7 +49,7 @@ def test_a_deployment_without_next_builds_trusts_only_its_active_build(tmp_path)
 
 @pytest.mark.parametrize("following", [
     None, NEXT, [NEXT, NEXT], [COMPOSE_HASH], ["0x" + NEXT], [NEXT.upper()], [NEXT[:-2]], [1],
-    ["%02x" % n * 32 for n in range(5)],
+    ["%02x" % n * 32 for n in range(5)], [{}], [["a"]],
 ])
 def test_a_malformed_next_build_list_is_refused(tmp_path, following):
     with pytest.raises(trust.TrustError, match="next_compose_hashes"):
@@ -110,3 +118,54 @@ def test_a_listed_next_build_still_needs_base_approval(monkeypatch):
         identity, _ = trust.connect(deployment)
         with pytest.raises(trust.TrustError, match="compose_hash_not_approved"):
             trust.on_chain(deployment, identity, "rpc")
+
+
+@pytest.mark.parametrize("compose,verified", [(COMPOSE_HASH, False), (NEXT, True)])
+def test_the_pinned_tls_key_skips_boot_verification_only_for_the_active_build(monkeypatch, compose, verified):
+    # Not reachable with a real vault, which makes a new TLS key on every boot;
+    # the pinned key still never vouches for a build it was not verified with.
+    vault, tls = _restarted_vault(compose)
+    calls = []
+    monkeypatch.setattr(trust, "verify_boot", lambda *args: calls.append(args[1]["compose_hash"]))
+    with _serving(make_handler(vault), tls) as (_, url):
+        trust.connect(dict(_boot_deployment(url, tls[1]), next_compose_hashes=[NEXT]))
+    assert calls == ([compose] if verified else [])
+
+
+def _staged(tmp_path, **pins):
+    app = tmp_path / "app.json"
+    _compose(app)
+    return app, _written(tmp_path, _pins(**pins))
+
+
+def test_stage_next_lists_a_checked_build_once(tmp_path):
+    app, path = _staged(tmp_path)
+    measured = cli.compute_compose_hash(app, image_digest=DIGEST)["sha256"]
+    for _ in range(2):
+        out = cli.stage_next(app_compose=app, image_digest=DIGEST, output_path=path)
+        assert out["next_compose_hashes"] == [measured]
+    assert trust.reviewed_compose_hashes(trust.load_deployment(path)) == {COMPOSE_HASH, measured}
+
+
+@pytest.mark.parametrize("pins,message", [
+    ({"kms_ca_public_key": "05" * 65}, "different KMS"),
+    ({"next_compose_hashes": ["%02x" % n * 32 for n in range(1, 5)]}, "too many"),
+])
+def test_stage_next_refuses_without_writing(tmp_path, pins, message):
+    app, path = _staged(tmp_path, **pins)
+    before = path.read_bytes()
+    with pytest.raises(cli.DeploymentConfigError, match=message):
+        cli.stage_next(app_compose=app, image_digest=DIGEST, output_path=path)
+    assert path.read_bytes() == before
+
+
+def test_stage_next_refuses_the_active_build_and_unreviewed_workloads(tmp_path):
+    app, path = _staged(tmp_path)
+    active = cli.compute_compose_hash(app, image_digest=DIGEST)["sha256"]
+    path.write_text(json.dumps(_pins(compose_hash=active)))
+    with pytest.raises(cli.DeploymentConfigError, match="already the active build"):
+        cli.stage_next(app_compose=app, image_digest=DIGEST, output_path=path)
+    document = json.loads(app.read_text())
+    app.write_text(json.dumps(dict(document, public_logs=True)))
+    with pytest.raises(cli.DeploymentConfigError, match="differs from the reviewed vault workload"):
+        cli.stage_next(app_compose=app, image_digest=DIGEST, output_path=path)

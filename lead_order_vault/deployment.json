@@ -6,7 +6,6 @@
   "kms_contract": "0x2f83172a49584c017f2b256f0fb2dca14126ba9c",
   "kms_root_public_key": "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721",
   "next_compose_hashes": [
-    "8d8ada6bd006c392cc29dd84ecf87cc0678e3b5a8f3bdb4dcdb6be4f0201e1d0",
     "979197898799eef9f874a415e13e844253e88f00114d4f8f29d6ce5f109e4b3d"
   ],
   "os_image_hash": "4771a29e03e93f0e2d5e37174cd8bb1112942c9689deb36b16c5df9e183d8623",

@@ -1065,3 +1065,33 @@ def test_export_transport_reuses_one_connection_per_bounded_object_reader(tmp_pa
     assert (export.connect_timeout, export.read_timeout, export.retries, export.signature_version) == (
         normal.connect_timeout, normal.read_timeout, normal.retries, normal.signature_version
     )
+
+
+@pytest.mark.parametrize("prior_pass", [1, 3])
+@pytest.mark.parametrize("defer_one_tick", [False, True])
+def test_settled_diagnostic_bill_restores_published_paid_sibling_first(lab, prior_pass, defer_one_tick):
+    db = SimpleNamespace(rpc=lab.rpc)
+    case = "P7-s9"
+    lab.add(FIRST, "paid", case=case)
+    lab.add(FIRST, "interrupted", case=case, status="failed")
+    initial = lab.tick()
+    previous = lab.index()
+    group = previous[FIRST][case]
+    assert set(group["released"]) == {"paid", "interrupted"}
+    # Read an existing private snapshot in the standing diagnostic format.
+    group["members"]["interrupted"]["state"] = "partial_billing_pending"
+    group["members"]["interrupted"]["evidence_sha256"] = "previous-billing-evidence"
+    digest = snapshots._save(lab.out, {"schema": "collection.private-export-index.v1", "offers": previous})
+    state = dict(initial, snapshot=digest, group_positions={"new": "", "retry": ""}, last_group="")
+    lab.add(FIRST, "new", case="P7-s1")
+    if defer_one_tick:
+        state = snapshots.observe(lab.root, lab.out, db, None, state, max_groups=0)
+        assert lab.index()[FIRST][case]["queued"] and not lab.index()[FIRST][case].get("file")
+    state["pass"] = prior_pass
+    current = snapshots.observe(lab.root, lab.out, db, None, state, max_groups=1)
+    rebuilt = lab.index()[FIRST][case]
+    assert set(rebuilt.get("released", [])) == {"paid", "interrupted"}
+    assert rebuilt["members"]["interrupted"]["state"] == "settled"
+    assert lab.builds[-1] == ["interrupted", "paid"]
+    assert lab.index()[FIRST]["P7-s1"]["queued"]
+    assert lab.tick(current)["released"] == 3

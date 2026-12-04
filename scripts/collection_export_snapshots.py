@@ -378,6 +378,22 @@ def _verified_groups(work, build, sources, deadline):
             stopped.set()
 
 
+def _needs_billing_recheck(previous, members):
+    """A late bill can invalidate an archive that also contains unchanged paid rows."""
+    if previous.get("billing_recheck"):
+        return True
+    before = previous.get("members", {})
+    released = previous.get("released", ())
+    return any(
+        before.get(rid, {}).get("state") == "partial_billing_pending"
+        and members.get(rid, {}).get("state") == "settled"
+        for rid in released
+    ) and any(
+        members.get(rid, {}).get("job_status") == "accepted" and members[rid] == before.get(rid)
+        for rid in released
+    )
+
+
 def observe(private_root, directory, db, objects, previous=None, *, max_groups=3, deadline=None, begin_publication=None):
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
@@ -527,6 +543,11 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     priority = 1 if upgrade_only else 0
                     if version == 4 and prior_group.get("export_version") != version:
                         priority = -1  # Newly usable signed student corrections precede ordinary backfill.
+                    if _needs_billing_recheck(prior_group, members):
+                        # Rebuild with the original evidence. A deferred tick can
+                        # retain this priority without linking the stale ZIP.
+                        groups[case]["billing_recheck"] = True
+                        priority = -2
                     work.append((priority, batch, case))
                 elif any(
                     _retry_possible(objects, batch, rid, member, prior_group.get("held", {}).get(rid),
@@ -548,7 +569,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             priority, batch, case = item
             bucket = "retry" if priority == 1 else "new"
             rank = int(priority <= 0) if pass_number % 4 == 0 else priority
-            return rank, batch + "/" + case <= positions[bucket], batch, case
+            return rank, priority != -2, batch + "/" + case <= positions[bucket], batch, case
 
         work.sort(key=order)
         def build(item, sources):

@@ -147,6 +147,32 @@ def test_viewer_coverage_and_partial_runs_do_not_become_native_labels():
         assert training_status(dict(base, **{field: False})) is None
 
 
+def _assert_atomic_cutover_rechecks_credit(p, activation, reserve_key):
+    """A balance update arriving after a good preview must stop actual activation."""
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+
+    with ThreadPoolExecutor(max_workers=1) as workers, p.driver.connect(**p.dsn) as changing:
+        with changing.cursor() as cur:
+            cur.execute("SELECT pg_backend_pid()")
+            pid=cur.fetchone()[0]
+            cur.execute("UPDATE collection_provider_credit SET key_room=0 WHERE key_id=%s", (reserve_key,))
+        work=workers.submit(apply,p,activation)
+        with p.driver.connect(**p.dsn) as observer, observer.cursor() as c:
+            observer.autocommit=True
+            until=time.monotonic()+4
+            while time.monotonic()<until:
+                c.execute("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid)))",(pid,))
+                if c.fetchone()[0]: break
+                time.sleep(.02)
+            else:
+                pytest.fail("activation did not wait for a concurrent balance change")
+        changing.commit()
+        with pytest.raises(Exception,match="usable 700, required 1000"):
+            work.result(timeout=8)
+    p.sql("UPDATE collection_provider_credit SET key_room=NULL WHERE key_id=%s",(reserve_key,),owner=True)
+
+
 @pytest.mark.parametrize("rate", [13000, 15000])
 @pytest.mark.parametrize("enforcing", [False, True], ids=["notice", "enforcing"])
 @pytest.mark.parametrize(("independent","public_html"), [(False, False), (True, False), (True, True)])
@@ -203,38 +229,72 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     apply(p, next(SCRIPTS.glob("840-*.sql")))
     apply(p, next(SCRIPTS.glob("840-*.sql")))  # The projection is safe to install twice.
     p.activate()
-    assert capacity(p)
+    active_epoch = 205 if rate==13000 else 201
+    if rate == 15000:
+        assert capacity(p)
     if rate == 13000:
         from psycopg2.extras import Json
         from tests.lab_arena.collection_provider_credit_pg_test import proof
         from lab_arena.collection_pool import POOL_TERMS_BY_RATE
-        def sandbox(n, terms):
-            record = list(p.enrollment(n, 1, 1_000_000, alter={"terms_sha256":POOL_TERMS_BY_RATE[terms][1]}))
-            record[6] = Json(dict(record[6].adapted,provider_credit=proof("real-" + str(n),1_000_000)))
+        def sandbox(n, terms, *, priority=1, wallet=None, room=1_000_000):
+            record = list(p.enrollment(n, priority, 1_000_000, alter={"terms_sha256":POOL_TERMS_BY_RATE[terms][1]}))
+            record[6] = Json(dict(record[6].adapted,provider_credit=proof(wallet or ("real-" + str(n)),room)))
             assert p.rpc("register",*record)["status"]=="enrolled"
             return record
         from tests.lab_arena.collection_v3_governor_pg_test import claim, A
         from tests.lab_arena.collection_standing_pool_pg_test import digest
         token = "sha256:"+digest("old-rate-lease")
         old = sandbox(11,15000)
-        assigned = claim(p,"legacy-finishes-later",cost=1000,models=(A,),token=token)
+        from tests.lab_arena.collection_bounded_invoice_reads_pg_test import install_index
+        from tests.lab_arena.collection_logging_forfeit817_postgres_test import _sign as publish_epoch
+        apply(p,next(SCRIPTS.glob("824-*.sql")));install_index(p)
+        for n in (829,831,856):
+            apply(p,next(SCRIPTS.glob(f"{n}-*.sql")))
+        for epoch in (201,202,203):
+            assert capacity(p,epoch=epoch)
+            example = claim(p,"verified-history-"+str(epoch),cost=2000,models=(A,)*2,token=token,epoch=epoch)
+            assert example and p.reserve(example,token,"paid",1000)=="reserved"
+            p.record(example,token,"paid",1000,"gen-history-"+str(epoch))
+            assert p.finish(example,token,passed=False,epoch=epoch)["status"]=="accepted"
+            publish_epoch((p.driver,p.dsn),epoch+1,(epoch+1)*360)
+        assert capacity(p,epoch=active_epoch)
+        assigned = claim(p,"legacy-finishes-later",cost=200,models=(A,)*2,token=token,epoch=active_epoch)
         assert assigned["registration_id"]==old[0] and assigned["reward_rate_bps"]==15000
         prepare = next(SCRIPTS.glob("859-*.sql")); activate = next(SCRIPTS.glob("860-*.sql"))
         apply(p,prepare);apply(p,prepare)
-        with pytest.raises(Exception,match="no provider-confirmed 13000"):
+        with pytest.raises(Exception,match="insufficient 13000 full-epoch funding"):
             apply(p,activate)
-        new = sandbox(12,13000)
+        new = sandbox(12,13000,wallet="shared",room=700)
+        shared = sandbox(13,13000,priority=0,wallet="shared",room=700)
+        # A real funded signer still needs a currently approved draw to support.
+        with pytest.raises(Exception,match="insufficient 13000 full-epoch funding"):
+            apply(p,activate)
+        p.sql("INSERT INTO public.collection_selected_slots(batch_id,slot,work_rank,draw_cap) VALUES(%s,1,0,200)",
+              (assigned["batch_id"],),owner=True)
+        # $700 micro-USD in one billed wallet cannot cover a $1,000-micro epoch twice.
+        with pytest.raises(Exception,match="usable 700, required 1000"):
+            apply(p,activate)
+        reserve = sandbox(14,13000,priority=0,wallet="independent",room=400)
+        readiness = activate.read_text().split("CREATE TEMP VIEW rate_cutover_readiness AS\n",1)[1].split(";",1)[0]
+        values = p.sql("SELECT to_jsonb(checked) FROM (" + readiness.replace("%","%%") + ") checked",owner=True)
+        assert (values["source_epochs"],values["required_microusd"])==([201,202,203],1000)
+        assert (values["provider_wallets"], values["usable_microusd"], values["normal_microusd"],
+                values["reserve_marginal_microusd"], values["cheapest_draw_microusd"]) == (2,1100,700,400,200)
+        if not independent and not enforcing:
+            _assert_atomic_cutover_rechecks_credit(p,activate,reserve[6].adapted["key_id"])
         apply(p,activate);apply(p,activate)
         apply(p,prepare)  # A delayed prepare receipt must never reopen an old-rate grant.
-        after = claim(p,"new-assignment",cost=1000,models=(A,),token=token)
+        p.sql("DELETE FROM public.collection_selected_slots WHERE batch_id=%s",(assigned["batch_id"],),owner=True)
+        after = claim(p,"new-assignment",cost=200,models=(A,),token=token,epoch=active_epoch)
         assert after["registration_id"]==new[0] and after["reward_rate_bps"]==13000
         for job, target in ((assigned,152),(after,132)):
             assert p.reserve(job,token,"gen",200)=="reserved"
             p.record(job,token,"gen",101,"gen-"+job["job_id"])
-            assert p.finish(job,token,passed=False,epoch=200)["status"]=="accepted"
+            assert p.finish(job,token,passed=False,epoch=active_epoch)["status"]=="accepted"
             assert p.rpc("batch_jobs",job["batch_id"])[0]["price_microusd"]== target
-        assert p.rpc("revoke",new[0],new[1],"live")["status"] == "revoked"
-        assert claim(p,"no-fallback-to-stale-signer",cost=1000,models=(A,),token=token) is None
+        for enrolled in (new,shared,reserve):
+            assert p.rpc("revoke",enrolled[0],enrolled[1],"live")["status"] == "revoked"
+        assert claim(p,"no-fallback-to-stale-signer",cost=1000,models=(A,),token=token,epoch=active_epoch) is None
         assert p.sql("select revoked_at is null from public.collection_registrations where registration_id=%s",(old[0],),owner=True)
 
 
@@ -651,7 +711,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 objects=objects,
             )
             governed = GovernedIntake(
-                database, None, 201, spec.routes, lambda: 201, research_registration=None if independent else rid,
+                database, None, active_epoch, spec.routes, lambda: active_epoch, research_registration=None if independent else rid,
                 independent_research=independent, required_research_tariff=raw.get("required_research_tariff")
             )
             pricing = {"models": {MODEL: price}, "endpoint_providers": {MODEL: "DeepInfra"}}
@@ -666,7 +726,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                     None,
                     lambda _: pricing,
                     lambda hk: SimpleNamespace(coldkey=hk),
-                    lambda: 201,
+                    lambda: active_epoch,
                 )
 
             if count == 4 and enforcing:
@@ -684,7 +744,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             out = tmp_path / f"research-{count}.zip"
             personal = intake.CollectionIntake(database, None, "live").statement(model_payer.ss58_address)
             personal_job, = (j for j in personal["jobs"] if j["job_id"] == jobs[0]["job_id"])
-            assert personal_job["quote_epoch"] == (202 if expected else None)
+            assert personal_job["quote_epoch"] == (active_epoch+1 if expected else None)
             if expected:
                 assert personal_job["quote_epoch"] in {t["epoch"] for t in personal["weight_targets"]}
                 assert jobs[0]["status"] == "accepted" and jobs[0]["price_microusd"] == model_target+tool_target
@@ -787,7 +847,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         # Use the real native economic cutover on this disposable chain fixture. One
         # miner's open logging finding must not erase the other key's settled costs.
         from tests.lab_arena.collection_logging_forfeit817_postgres_test import _sign
-        epoch = 202
+        epoch = active_epoch+1
         before = p.rpc("reward_quotes", epoch)
         assert before["quotes_microusd"][normal_tool.ss58_address] == tool_target * (2 if enforcing else 3)
         assert before["quotes_microusd"][reserve_model.ss58_address] == model_target
@@ -795,9 +855,9 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             assert miner.ss58_address not in before["quotes_microusd"]
         else:
             assert before["quotes_microusd"][miner.ss58_address] == 2*model_target
-        signed_state = _sign((p.driver, p.dsn), epoch, 410)
+        signed_state = _sign((p.driver, p.dsn), epoch, epoch*360)
         assert before == p.rpc("reward_quotes", epoch)
-        assert _sign((p.driver, p.dsn), epoch, 410) == signed_state
+        assert _sign((p.driver, p.dsn), epoch, epoch*360) == signed_state
         if enforcing:
             recorded = p.sql("SELECT coalesce(sum(price_microusd),0) FROM public.collection_forfeited_jobs WHERE miner_hotkey=%s AND epoch=%s", (miner.ss58_address,epoch),owner=True)
             assert recorded == model_target

@@ -740,3 +740,20 @@ def test_affordable_frontier_rescue_is_frozen_only_into_new_funded_c4_draws():
         invalid["arms"][0]["budget_retry_tokens"] = value
         with pytest.raises(ValueError, match="budget retry"):
             xp.load_experiment(invalid, PROMPT)
+
+
+@pytest.mark.parametrize(("collection", "variant", "band"), [("C1", "base", 1), ("C2", "brief", 2), ("C2", "review", 3)])
+def test_future_matched_teacher_can_use_affordable_turn_without_rebuying_old_slots(collection, variant, band):
+    from scripts.collection_program_schedule import slot_keys
+
+    teacher = "mistralai/mistral-large-4-0"
+    doc = v3.program(collection, "P9", variant)
+    cases = [{"scenario_id": f"P9-s{band*v3.BAND+601}"}]
+    caps = dict.fromkeys(v3.TEACHERS, 65_000)
+    old = _pack(doc, cases, v3.TEACHERS, caps)
+    new = _pack(doc, cases, v3.TEACHERS, caps, mistral_budget_fallback=True)
+    assert xp.load_experiment(new, PROMPT).batch_id != xp.load_experiment(old, PROMPT).batch_id
+    assert list(slot_keys(new)) == list(slot_keys(old))
+    arm, = [a for a in new["arms"] if a["model"] == teacher]
+    assert arm.pop("budget_retry_tokens") == 6144
+    assert new == old

@@ -167,7 +167,7 @@ def load_experiment(raw, prompt, *, for_archive=False):
     if "followups" in raw and not v3:
         raise ValueError("research follow-ups require a registered program")
     from lab_arena.collection_programs import (
-        FUNDED_RESCUE_RETRY_MODELS, SCENARIO as registered_scenario, validate_program,
+        permits_budget_fallback, SCENARIO as registered_scenario, validate_program,
     )
 
     for case in cases:
@@ -237,13 +237,11 @@ def load_experiment(raw, prompt, *, for_archive=False):
             raise ValueError("invalid or unapproved experiment arm")
         if "budget_retry_tokens" in arm and not (
             pool and isinstance(raw.get("program"), dict)
-            and raw["program"].get("collection") == "C4"
-            and raw["program"].get("source_kind") == "funded_failure"
-            and model in FUNDED_RESCUE_RETRY_MODELS
+            and permits_budget_fallback(raw["program"], model)
             and arm["max_tokens"] > FUNDED_RESCUE_RETRY_TOKENS
             and _integer(arm["budget_retry_tokens"], FUNDED_RESCUE_RETRY_TOKENS, FUNDED_RESCUE_RETRY_TOKENS)
         ):
-            raise ValueError("invalid funded rescue budget retry")
+            raise ValueError("invalid funded budget retry")
         arm_names.add(arm["id"])
     if native_ids and any(arm["role"] == "continuation" for arm in arms):
         raise ValueError(

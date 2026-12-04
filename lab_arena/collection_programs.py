@@ -640,6 +640,14 @@ def verify_selection(proof, raw, *, prompt=None, offers=None):
             raise ValueError("calibration source manifest differs from the frozen original")
         if {a["model"]: a.get("budget_retry_tokens") for a in parent["arms"]} != retry_by_model:
             raise ValueError("high-effort limits must match the original baseline")
+        if any(retry_by_model.values()):
+            controls = {a["model"]: a for a in parent["arms"]}
+            for arm in raw["arms"]:
+                low = controls[arm["model"]]
+                if any(low.get(field) != arm.get(field) for field in (
+                    "budget_microusd", "max_steps", "max_tokens", "max_run_tokens", "repeats", "capture_reasoning",
+                )):
+                    raise ValueError("high-effort limits must match the original baseline")
     g = index[batch][sid]
     filename = g["dataset_sha256"].removeprefix("sha256:") + ".zip"
     if g["file"] != filename or not re.fullmatch(r"[0-9a-f]{64}\.zip", filename):

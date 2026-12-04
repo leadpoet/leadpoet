@@ -440,6 +440,11 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
         with pytest.raises(ValueError, match="limits must match"):
             v3.verify_selection({k:v for k,v in proof.items() if k != "source_manifest"},
                                 mismatched, prompt=PROMPT, offers=offers)
+        # Changing the high budget makes a different intervention, even when both rows say 6144.
+        raised_cap = deepcopy(c5)
+        next(a for a in raised_cap["arms"] if a["model"] == v3.MISTRAL_LARGE)["budget_microusd"] += 1
+        with pytest.raises(ValueError, match="limits must match"):
+            v3.verify_selection(proof, raised_cap, prompt=PROMPT)
         forged_parent = deepcopy(proof)
         forged_parent["source_manifest"]["question"] += " forged"
         with pytest.raises(ValueError, match="source manifest differs"):

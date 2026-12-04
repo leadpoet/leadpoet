@@ -23,6 +23,38 @@ from lab_arena.store import ArenaStoreUnavailable
 
 MAX_JSON_BODY_BYTES = 1_048_576
 
+# ``collection_vault.consume`` names every refusal with its own ValueError. The
+# route used to collapse all of them into one 403, which told a funder it was
+# not authorized when the vault store was merely unreachable, and -- because
+# only ``ServiceError`` reaches ``telemetry.note_denial`` -- left the refusal
+# unnamed, so a run of them counted as zero denials. The message is echoed back
+# only when it is one of these known literals, so an unexpected ValueError from
+# deeper in the stack cannot put arbitrary text in a response.
+VAULT_REFUSAL_CODES = frozenset({
+    "standing_vault_unavailable",
+    "standing_vault_unauthorized",
+    "standing_vault_invalid_readback",
+    "standing_vault_readback_unavailable",
+    "research funding holder differs",
+    "standing_vault_invalid_research",
+    "research request outside approved grant",
+    "standing_vault_reservation_unavailable",
+    "standing_vault_invalid",
+    "standing_vault_invalid_policy",
+    "standing_vault_invalid_route",
+    "standing_vault_missing_price",
+    "standing_vault_invalid_price",
+    "standing_vault_charge_exceeds_maximum",
+    "research model differs",
+})
+# The store or the vault deployment was unreachable. That is retryable and must
+# not be served as an authorization verdict: a caller that reads 403 stops.
+VAULT_UNAVAILABLE_CODES = frozenset({
+    "standing_vault_unavailable",
+    "standing_vault_readback_unavailable",
+    "standing_vault_reservation_unavailable",
+})
+
 # Provider calls hold their worker for the whole upstream model call, so they
 # are bounded separately from every other route.
 PROVIDER_WORKER_LIMIT = 32
@@ -415,8 +447,13 @@ def create_app(service: ArenaService) -> FastAPI:
         )
         try:
             result = await run_in_threadpool(service.consume_standing_vault, document, caller)
-        except (ValueError, KeyError, TypeError):
-            raise HTTPException(status_code=403, detail="standing_vault_not_authorized") from None
+        except (ValueError, KeyError, TypeError) as exc:
+            code = str(exc) if isinstance(exc, ValueError) else ""
+            if code not in VAULT_REFUSAL_CODES:
+                code = "standing_vault_not_authorized"
+            telemetry.note_denial(code, error=exc)
+            status = 503 if code in VAULT_UNAVAILABLE_CODES else 403
+            raise HTTPException(status_code=status, detail=code) from None
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
     @app.post("/arena/v1/collection/{operation}")

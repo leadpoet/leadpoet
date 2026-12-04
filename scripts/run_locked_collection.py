@@ -1160,6 +1160,15 @@ class LaneDraining(Exception):
     pass
 
 
+def _vault_gate(args):
+    from scripts.prepare_collection_experiment import lock_pool_vault_request
+
+    lane = getattr(args, "model_preview_lane", None)
+    if lane is None or getattr(args, "worker_shard", None) is None:
+        return None
+    return partial(lock_pool_vault_request, args.offer_directory, lane)
+
+
 def _selected_packs(database):
     from lab_arena.collection_broker import REFERENCE_MODEL
     from lab_arena.collection_intake import STANDING_ROUTES
@@ -1945,7 +1954,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                 epoch = lambda: chain.current_settlement_epoch(client, cutover)
                 lock = partial(lock_pool_admission, (args.offer_directory or args.batch.parent).resolve())
                 epoch_id = prepare_epoch(client, cutover, db, lock)
-                intake = GovernedIntake(db, cm, epoch_id, research_spec.routes, epoch, admission_lock=lock,
+                intake = GovernedIntake(db, cm, epoch_id, research_spec.routes, epoch, admission_lock=lock, vault_gate=_vault_gate(args),
                                         research_registration=raw["registration_id"],
                                         independent_research="payer_selection" in raw,
                                         required_research_tariff=raw.get("required_research_tariff"))
@@ -1975,7 +1984,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                     epoch_id = (epoch_for_tick or prepare_epoch)(client, cutover, db, lock)
                     intake = GovernedIntake(db,cm,epoch_id,experiment.routes,
                         partial(current_epoch, batch_storage=True),
-                        admission_lock=lease_lock, preview_lock=preview,
+                        admission_lock=lease_lock, preview_lock=preview, vault_gate=_vault_gate(args),
                         before_claim=before_claim)
                     before_claim = None  # Rechecked inside admission after any wait.
                     price = intake.prices

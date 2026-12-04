@@ -172,25 +172,56 @@ _IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca
 _TRUE = (1).to_bytes(32, "big")
 
 
-def _rpc(url: str, method: str, params: list):
-    request = urllib.request.Request(url, headers={"content-type": "application/json", "User-Agent": "leadpoet-lead-order-vault/1"}, data=json.dumps(
-        {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode("ascii"))
+def _rpc_document(url, document):
+    request = urllib.request.Request(url, headers={"content-type": "application/json", "User-Agent": "leadpoet-lead-order-vault/1"},
+                                     data=json.dumps(document).encode("ascii"))
     with urllib.request.urlopen(request, timeout=30) as response:
-        reply = json.loads(response.read(1 << 20))
-    if "error" in reply:  # includes a contract call that reverted
+        return json.loads(response.read(1 << 20))
+
+
+def _rpc(url: str, method: str, params: list):
+    reply = _rpc_document(url, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    if "error" in reply:
         raise ChainError("rpc_error")
     return reply["result"]
 
 
-def _call(url: str, contract: bytes, signature: str, argument: bytes = b"") -> bytes:
+def _batch_results(url, reads):
+    # JSON-RPC batch responses can arrive in any order. Bind every result to one request.
+    names = list(reads)
+    requests = [{"jsonrpc": "2.0", "id": i, "method": method, "params": params}
+                for i, (method, params) in enumerate(reads.values(), start=1)]
+    replies = _rpc_document(url, requests)
+    if not isinstance(replies, list) or len(replies) != len(names):
+        raise ChainError("incomplete_rpc_batch")
+    answers = {}
+    for reply in replies:
+        if not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0":
+            raise ChainError("invalid_rpc_batch")
+        request_id = reply.get("id")
+        if type(request_id) is not int or not 1 <= request_id <= len(names) or names[request_id - 1] in answers:
+            raise ChainError("invalid_rpc_batch_id")
+        if ("result" in reply) == ("error" in reply):
+            raise ChainError("invalid_rpc_batch_result")
+        answers[names[request_id - 1]] = reply
+    return answers
+
+
+def _contract_read(contract: bytes, signature: str, argument: bytes = b""):
     data = keccak256(signature.encode("ascii"))[:4] + argument
-    return bytes.fromhex(_rpc(url, "eth_call", [{"to": "0x" + contract.hex(), "data": "0x" + data.hex()},
-                                                "latest"]).removeprefix("0x"))
+    return "eth_call", [{"to": "0x" + contract.hex(), "data": "0x" + data.hex()}, "latest"]
+
+
+def _call(url: str, contract: bytes, signature: str, argument: bytes = b"") -> bytes:
+    return bytes.fromhex(_rpc(url, *_contract_read(contract, signature, argument)).removeprefix("0x"))
 
 
 def kms_public_keys(rpc_url: str, kms: bytes) -> tuple[str, str]:
     """Read the root signing key and the CA identity measured in dstack's key-provider event."""
-    data = _call(rpc_url, kms, "kmsInfo()")
+    return _decode_kms_public_keys(_call(rpc_url, kms, "kmsInfo()"))
+
+
+def _decode_kms_public_keys(data: bytes) -> tuple[str, str]:
     keys = []
     for index in (0, 1):
         offset = int.from_bytes(data[32 * index:32 * (index + 1)], "big")
@@ -202,7 +233,7 @@ def kms_public_keys(rpc_url: str, kms: bytes) -> tuple[str, str]:
 
 
 def on_chain(*, rpc_url: str, chain: str, kms_contract_hex: str, app_id_hex: str,
-             kms_root_public_key_hex: str, compose_hash_hex: str, kms_ca_public_key_hex=None) -> str:
+             kms_root_public_key_hex: str, compose_hash_hex: str, kms_ca_public_key_hex=None, batch: bool = False) -> str:
     """Read the chain itself, never ``deployment.json``, and return the app's owner.
 
     Raise ``ChainError`` unless the KMS contract holds this root key and has
@@ -210,35 +241,64 @@ def on_chain(*, rpc_url: str, chain: str, kms_contract_hex: str, app_id_hex: str
     """
 
     try:
-        if int(_rpc(rpc_url, "eth_chainId", []), 16) != CHAIN_IDS.get(chain):
-            raise ChainError("wrong_chain")
         kms, app = (bytes.fromhex(value.removeprefix("0x")) for value in (kms_contract_hex, app_id_hex))
         compose_hash = bytes.fromhex(compose_hash_hex.removeprefix("0x"))
         if len(kms) != 20 or len(app) != 20 or len(compose_hash) != 32:
             raise ChainError("address_invalid")
-        root, ca = kms_public_keys(rpc_url, kms)
+        reads = {
+            "chain": ("eth_chainId", []),
+            "keys": _contract_read(kms, "kmsInfo()"),
+            "registered": _contract_read(kms, "registeredApps(address)", app.rjust(32, b"\0")),
+            "epoch": _contract_read(kms, "currentAppEpoch(address)", app.rjust(32, b"\0")),
+            "allowed": _contract_read(app, "allowedComposeHashes(bytes32)", compose_hash),
+            "owner": _contract_read(app, "owner()"),
+        }
+        answers = _batch_results(rpc_url, reads) if batch else None
+
+        def value(name):
+            if answers is None:
+                return _rpc(rpc_url, *reads[name])
+            reply = answers[name]
+            if "error" in reply:
+                # Only a real EVM revert can select the known pre-epoch KMS path.
+                error = reply["error"]
+                if name == "epoch" and isinstance(error, dict) and (
+                    error.get("code") == 3 or "execution reverted" in str(error.get("message", "")).lower()
+                ):
+                    raise ChainError("rpc_error")
+                raise ChainError("batch_read_failed")
+            return reply["result"]
+
+        def read_bytes(name):
+            return bytes.fromhex(value(name).removeprefix("0x"))
+
+        if int(value("chain"), 16) != CHAIN_IDS.get(chain):
+            raise ChainError("wrong_chain")
+        root, ca = _decode_kms_public_keys(read_bytes("keys"))
         if root != _compressed(bytes.fromhex(kms_root_public_key_hex.removeprefix("0x"))).hex():
             raise ChainError("kms_root_mismatch")
         if kms_ca_public_key_hex is not None and ca != kms_ca_public_key_hex:
             raise ChainError("kms_ca_mismatch")
-        if _call(rpc_url, kms, "registeredApps(address)", app.rjust(32, b"\0")) != _TRUE:
+        if read_bytes("registered") != _TRUE:
             raise ChainError("app_not_registered")
         # allowedComposeHashes holds epoch 0 only. Once an owner advances the
         # app's epoch, approvals live elsewhere and epoch-0 keys are retired,
         # so this check refuses rather than read the wrong list. A KMS from
         # before epochs has no currentAppEpoch and is epoch 0.
         try:
-            epoch = _call(rpc_url, kms, "currentAppEpoch(address)", app.rjust(32, b"\0"))
-        except ChainError:
+            epoch = read_bytes("epoch")
+        except ChainError as error:
+            if batch and str(error) != "rpc_error":
+                raise
             implementation = _rpc(rpc_url, "eth_getStorageAt", [kms_contract_hex, _IMPLEMENTATION_SLOT, "latest"])
             if kms_contract_hex.lower() != BASE_KMS or implementation.lower() != _LEGACY_BASE_KMS_IMPLEMENTATION:
                 raise ChainError("app_epoch_unverified") from None
             epoch = bytes(32)
         if epoch != bytes(32):
             raise ChainError("app_epoch_unsupported")
-        if _call(rpc_url, app, "allowedComposeHashes(bytes32)", compose_hash) != _TRUE:
+        if read_bytes("allowed") != _TRUE:
             raise ChainError("compose_hash_not_approved")
-        owner = _call(rpc_url, app, "owner()")
+        owner = read_bytes("owner")
     except ChainError:
         raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, http.client.HTTPException):

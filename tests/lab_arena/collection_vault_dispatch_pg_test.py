@@ -47,7 +47,7 @@ from tests.lab_arena.collection_v3_governor_pg_test import (
 )
 
 
-def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
+def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path):
     migrate(pool)
     install_governor(pool)
     with pool.driver.connect(**pool.dsn) as conn, conn.cursor() as q:
@@ -105,7 +105,16 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setattr(funding, "route_prices", lambda m, r, minute: price)
-    _base(monkeypatch)
+    from functools import partial
+    from lead_order_vault import chain as base_chain
+    from scripts.prepare_collection_experiment import lock_pool_vault_request
+
+    _base(monkeypatch, epoch=0)
+    def public_reads(url, requests):
+        assert len(requests) == 6
+        return [{"id": item["id"], "jsonrpc": "2.0", "result": base_chain._rpc(url, item["method"], item["params"])}
+                for item in reversed(requests)]
+    monkeypatch.setattr(base_chain, "_rpc_document", public_reads)
     private_owner = "Private provider account identity"
     network = _openrouter_provider(
         current={
@@ -218,7 +227,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
 
     vault, tls = _tls_vault(upstream)
     with _serving(make_handler(vault), tls) as (_, url):
-        client = VaultClient(_boot_deployment(url, tls[1]), TOKEN)
+        client = VaultClient(_boot_deployment(url, tls[1]), TOKEN, batch_owner_reads=True)
         monkeypatch.setattr(funding, "client", lambda: client)
         sealed = seal_funding(
             signed,
@@ -240,6 +249,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
                 )
 
         entry = intake.CollectionIntake(database, NoPlaintext(), "live")
+        entry.vault_gate = partial(lock_pool_vault_request, tmp_path, 0)
         response = entry.register(signed, miner.ss58_address, sealed)
         assert response["status"] == "enrolled"
         # This previously signed grant is grandfathered after prospective 130% activation.

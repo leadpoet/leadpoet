@@ -48,6 +48,13 @@ FAMILY = re.compile(r"P[1-9][0-9]{0,3}")
 SCENARIO = re.compile(r"(P[1-9][0-9]{0,3})-s([1-9][0-9]{0,7})")
 
 
+def permits_budget_fallback(program, model):
+    if program.get("collection") == "C4":
+        return program.get("source_kind") == "funded_failure" and model in FUNDED_RESCUE_RETRY_MODELS
+    return (program.get("collection") in ("C1", "C2") and program.get("sandbox") in ("P8", "P9", "P10")
+            and model == "mistralai/mistral-large-4-0")
+
+
 def is_eligible_training_ordinal(ordinal) -> bool:
     """Training ordinals exclude 200..399, which are sealed for A15 fit/pick dev selection."""
     return (

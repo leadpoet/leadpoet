@@ -113,6 +113,7 @@ def _pack(
     receipts=None,
     reference_route=REFERENCE_ROUTE,
     long_turn_models=(),
+    mistral_budget_fallback=False,
 ):
     collection = doc["collection"]
     role = {"C3": "student", "C4": "continuation"}.get(collection, "expert")
@@ -133,9 +134,9 @@ def _pack(
         )
         for i, m in enumerate(models, 1)
     ]
-    if collection == "C4" and doc["source_kind"] == "funded_failure":
+    if collection == "C4" or mistral_budget_fallback:
         for arm in arms:
-            if arm["model"] in programs.FUNDED_RESCUE_RETRY_MODELS:
+            if programs.permits_budget_fallback(doc, arm["model"]):
                 arm["budget_retry_tokens"] = FUNDED_RESCUE_RETRY_TOKENS
     slots = len(cases) * repeat * len(models)
     raw = dict(
@@ -418,10 +419,15 @@ def compile_program(args):
         raise ValueError("custom repeat count must be 4 or 8 on C1 or C2 programs")
     ordinal_start = getattr(args, "ordinal_start", 0)
     ordinal_count = getattr(args, "ordinal_count", 200)
+    fallback = getattr(args, "mistral_budget_fallback", False)
+    if fallback and (args.collection not in ("C1", "C2") or set(args.family) - {"P8", "P9", "P10"}
+                     or (args.collection == "C2" and "mistralai/mistral-large-4-0" not in _c2_models(teacher_cohort))):
+        raise ValueError("Mistral budget fallback requires a matched C1/C2 Mistral teacher pack on P8, P9 or P10")
     make_pack = partial(
         _pack,
         reference_route=getattr(args, "reference_route", REFERENCE_ROUTE),
         long_turn_models=getattr(args, "long_turn_model", ()),
+        mistral_budget_fallback=fallback,
     )
     if args.environment_file:
         load_scoped_environment(args.environment_file)
@@ -811,6 +817,8 @@ def cli(argv):
     )
     parser.add_argument("--ordinal-start", type=int, default=0)
     parser.add_argument("--ordinal-count", type=int, default=200)
+    parser.add_argument("--mistral-budget-fallback", action="store_true",
+                        help="Freeze an affordable 6144-token fallback in new matched Mistral C1/C2 comparisons")
     parser.add_argument(
         "--ordinal-parity",
         choices=("default", "even", "odd", "all"),

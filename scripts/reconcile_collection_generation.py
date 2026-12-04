@@ -99,7 +99,12 @@ def reconcile(db, vault, http, job, request):
         receipt = db.rpc("collection_vault_billing_receipt_v1", original)
         if not receipt:
             return {"status": "unresolved", "reason": "no_attested_original_generation"}
-        scoped = collection_vault.StandingRequest(collection_vault.client(), original["p_job"], None, request)
+        try:
+            client = collection_vault.client()
+        except (ValueError, collection_vault.trust.TrustError):
+            # The original bill stays open. Other funding accounts can still reconcile.
+            return {"status": "unresolved", "reason": "standing_vault_unavailable"}
+        scoped = collection_vault.StandingRequest(client, original["p_job"], None, request)
         scoped.receipt = receipt
         secret, http = stored, collection_vault.VaultTransport(scoped)
     else:
@@ -215,7 +220,7 @@ def main(argv=None):
     if bool(args.job) != bool(args.request):
         p.error("--request is required with --job only")
     os.umask(0o077)
-    load_scoped_environment(args.environment_file)
+    load_scoped_environment(args.environment_file, vault_caller=True)
     from lab_arena.collection_intake import live_finney_arena
 
     if not live_finney_arena():

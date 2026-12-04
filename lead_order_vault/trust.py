@@ -37,6 +37,13 @@ _DEPLOYMENT_FIELDS = ("url", "app_id", "kms_root_public_key", "kms_contract", "c
 
 
 _PIN_FIELDS = ("compose_hash", "os_image_hash", "verified_tls_spki_sha256")
+# Builds already reviewed for the next vault update. Listing one lets miners and
+# the gateway accept the updated vault as soon as it boots, after the same full
+# boot verification and Base approval check, instead of refusing it until a new
+# release pins it. ``activate`` writes a deployment without this list, so it
+# lasts only until the update is promoted.
+_NEXT_FIELD = "next_compose_hashes"
+_MAX_NEXT = 4
 # Phala Cloud's non-dev Intel TDX dstack 0.6.5 OS reference manifest.
 VERIFIER_IMAGE = ("ghcr.io/dstack-tee/dstack-verifier:0.6.5"
                   "@sha256:a8f4d606ec53bbbf05bb128d618de1de8fbe2f0b8679d326b34710260a290ca4")
@@ -70,7 +77,21 @@ def load_deployment(path: Path = DEPLOYMENT_FILE) -> Mapping:
             or deployment["os_image_hash"] != PRODUCTION_OS
             or not re.fullmatch(r"(?:[0-9a-f]{2})+", str(deployment.get("kms_ca_public_key", "")))):
         raise TrustError("deployment.json lacks reviewed TDX, Base KMS and boot pins; activate it first")
+    following = deployment.get(_NEXT_FIELD, [])
+    if (not isinstance(following, list) or len(following) > _MAX_NEXT or len(set(following)) != len(following)
+            or not all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in following)
+            or deployment["compose_hash"] in following):
+        raise TrustError("deployment.json next_compose_hashes must list distinct reviewed builds")
     return deployment
+
+
+def reviewed_compose_hashes(deployment: Mapping) -> frozenset:
+    """The active build and any reviewed next build ``deployment`` trusts."""
+    return frozenset([deployment["compose_hash"], *deployment.get(_NEXT_FIELD, ())])
+
+
+def _reported_compose(identity: Mapping) -> str:
+    return str(identity.get("compose_hash") or "").lower().removeprefix("0x")
 
 
 def tls_context(certificate_pem: Optional[str]) -> ssl.SSLContext:
@@ -171,7 +192,8 @@ def require_boot_report(deployment: Mapping, identity: Mapping, result: Mapping)
             or details.get("os_image_is_dev") is True
             or details.get("report_data") != boot_report_data(identity)
             or app.get("app_id") != deployment["app_id"]
-            or app.get("compose_hash") != deployment["compose_hash"]
+            or app.get("compose_hash") not in reviewed_compose_hashes(deployment)
+            or app.get("compose_hash") != _reported_compose(identity)
             or app.get("os_image_hash") != PRODUCTION_OS
             or details.get("key_provider") != {"name": "kms", "id": deployment["kms_ca_public_key"]}):
         raise TrustError("TDX verification differs from the reviewed boot, build, app or Base KMS")
@@ -180,7 +202,7 @@ def require_boot_report(deployment: Mapping, identity: Mapping, result: Mapping)
 def connect(deployment: Mapping) -> Tuple[Mapping, str]:
     identity, pem = connect_identity(deployment)
     spki = identity["tls"]["document"]["spki_sha256"]
-    if (not deployment.get("compose_hash") or identity.get("compose_hash", "").lower().removeprefix("0x") != deployment["compose_hash"]
+    if (not deployment.get("compose_hash") or _reported_compose(identity) not in reviewed_compose_hashes(deployment)
             or deployment.get("os_image_hash") != PRODUCTION_OS or not deployment.get("kms_ca_public_key")):
         raise TrustError("vault build differs from its reviewed TDX deployment")
     if spki != deployment.get("verified_tls_spki_sha256"):

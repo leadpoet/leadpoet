@@ -152,9 +152,18 @@ key. Compare it with what Leadpoet reports now and then.
    (`https://app.safe.global/transactions/queue?safe=base:0x1CdeB07437b4ABE4c5D7714641f6d3b319F37aA1`)
    and the Safe transaction hash to compare before signing. This is the one
    step that grants a build the keys, so it stays a signed, manual step.
-   Then commit the update in Phala.
-4. Run `cli verify`. It reads the approval of its `compose_hash` from Base
-   and prints `app_owner`, which must be the Safe.
+4. Before committing the update, add the compose hash (64 hex, no `0x`) to
+   `next_compose_hashes` in `deployment.json`, merge, and restart the
+   gateway on that commit. Miners and the gateway then accept the updated
+   vault as soon as it boots, after the full boot verification and the Base
+   approval check, so sealed-key collection does not stop. The verifier
+   runs from the pinned image with `--pull=never`, so the gateway host must
+   already have `trust.VERIFIER_IMAGE`. Then commit the update in Phala.
+5. Run `cli verify`. It reads the approval of its `compose_hash` from Base
+   and prints `app_owner`, which must be the Safe. Then run `activate` with
+   the prepared `app-compose.json` and the release digest. It pins the new
+   build and boot and drops `next_compose_hashes`. Merge that and restart
+   the gateway again.
 
 First deploy only: make the GHCR package public so Phala can pull it, and
 fill `deployment.json` (the TLS passthrough url ending `-8080s.<gateway

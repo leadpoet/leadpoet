@@ -426,15 +426,27 @@ class CollectionBroker:
         result = self._rpc(rpc, request_id, **arguments)
         if result["status"] != "route_backoff" or provider != "openrouter":
             return result, timeout
-        wait = result.get("retry_after_seconds")
-        if type(wait) is not int or not 0 < wait < until - time.monotonic():
-            return result, timeout
-        time.sleep(wait)
-        remaining = until - time.monotonic()
-        if remaining < 1:
-            return result, timeout
-        # The same RPC rechecks the original lease, revocation, route and caps.
-        return self._rpc(rpc, request_id, **arguments), remaining
+        later_standing_turn = (
+            re.fullmatch(r"generate-(?:[2-9]|[1-9][0-9]+)", request_id) is not None
+            and self.job.get("mode") == "live"
+            and re.fullmatch(r"pool-[0-9a-f]{64}", str(self.job.get("batch_id"))) is not None
+        )
+        remaining = timeout
+        while result["status"] == "route_backoff":
+            wait = result.get("retry_after_seconds")
+            available = until - time.monotonic()
+            if type(wait) is not int or not 0 < wait < available:
+                break
+            time.sleep(wait)
+            remaining = until - time.monotonic()
+            if remaining < 1:
+                break
+            # A sibling may extend the hold while this original turn sleeps.
+            # A hold has no reservation. An ambiguous or admitted result exits here.
+            result = self._rpc(rpc, request_id, **arguments)
+            if not later_standing_turn:
+                break
+        return result, remaining
 
     @staticmethod
     def _queue_logging_read(watch, request_id, generation_id, transport, secret, scoped):

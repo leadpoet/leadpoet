@@ -90,14 +90,14 @@ def test_native_route_hold_returns_delay_without_reserving(gov):
     assert p.rpc("reserve_call", *args)["status"] == "already_reserved"
 
 
-def test_a_deferred_local_reservation_dispatches_once(monkeypatch):
+@pytest.mark.parametrize(("request_id", "holds"), [("same-id", 1), ("generate-2", 2)])
+def test_a_deferred_local_reservation_dispatches_once(monkeypatch, request_id, holds):
     broker = object.__new__(cb.CollectionBroker)
     broker.intake = None
+    broker.job = {"mode": "live", "batch_id": "pool-" + "a" * 64}
     broker._rpc = Mock(
-        side_effect=[
-            {"status": "route_backoff", "retry_after_seconds": 1},
-            {"status": "reserved"},
-        ]
+        side_effect=[{"status": "route_backoff", "retry_after_seconds": 1}] * holds
+        + [{"status": "reserved"}]
     )
     broker._credential = lambda _: "example-test-credential"
 
@@ -109,7 +109,7 @@ def test_a_deferred_local_reservation_dispatches_once(monkeypatch):
     monkeypatch.setattr(cb.time, "sleep", Mock())
     with pytest.raises(Sent):
         broker._call(
-            "same-id",
+            request_id,
             "openrouter",
             "https://openrouter.ai/api/v1/chat/completions",
             b"{}",
@@ -117,3 +117,63 @@ def test_a_deferred_local_reservation_dispatches_once(monkeypatch):
         )
     assert broker.transport.send.call_count == 1
     assert broker.transport.send.call_args.kwargs["body"] == b"{}"
+
+
+def test_later_standing_turn_survives_a_renewed_predispatch_hold(gov, monkeypatch):
+    from types import SimpleNamespace
+    from tests.lab_arena.collection_ordered_fallback_pg_test import install
+
+    p = gov
+    install(p, 784)
+    assert capacity(p)
+    token = "sha256:" + digest("extended-hold")
+    job = claim(p, "extended-hold", token=token)
+    assert p.reserve(job, token, "generate-1", 10) == "reserved"
+    p.record(job, token, "generate-1", 5, "gen-original-before-throttle")
+    rpc_args = job["job_id"], token, "generate-2", "openrouter", digest("next"), 10
+    clock = [1000.0]
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+        # Advance the disposable database past the first hold, then simulate
+        # a sibling reporting one more throttle before this job wakes.
+        p.sql("update public.collection_route_backoff set unavailable_until=now()-interval '1 second'", owner=True)
+        if len(waits) == 1:
+            p.rpc("route_backoff", job["model"], "coreweave/fp8", 30)
+
+    broker = object.__new__(cb.CollectionBroker)
+    broker.job = job
+
+    def reserve(name, request, **params):
+        assert (name, request, params) == ("collection_reserve_call_v1", "generate-2",
+            {"p_provider": "openrouter", "p_hash": rpc_args[4], "p_amount": rpc_args[5]})
+        return p.rpc("reserve_call", *rpc_args)
+
+    broker._rpc = reserve
+    monkeypatch.setattr(cb, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    p.rpc("route_backoff", job["model"], "coreweave/fp8", 30)
+    decision, remaining = broker._reserve_for_call("generate-2", "openrouter", 10, rpc_args[4], 240)
+    assert decision["status"] == "reserved"
+    assert len(waits) == 2 and remaining == 240 - sum(waits)
+    assert p.rpc("reserve_call", *rpc_args)["status"] == "already_reserved"
+    assert p.sql("select count(*) from collection_calls where job_id=%s", (job["job_id"],), owner=True) == 2
+
+
+def test_later_standing_turn_never_exceeds_its_original_wait(monkeypatch):
+    from types import SimpleNamespace
+
+    broker = object.__new__(cb.CollectionBroker)
+    broker.job = {"mode": "live", "batch_id": "pool-" + "a" * 64}
+    hold = {"status": "route_backoff", "retry_after_seconds": 30}
+    broker._rpc = Mock(return_value=hold)
+    clock, waits = [100.0], []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(cb, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    decision, _ = broker._reserve_for_call("generate-10", "openrouter", 5, "hash", 80)
+    assert decision == hold and waits == [30, 30] and broker._rpc.call_count == 3

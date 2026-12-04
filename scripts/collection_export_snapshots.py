@@ -423,8 +423,12 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         offers = {}
         awaiting_reader = 0
         awaiting_jobs = 0
+        from lead_order_vault import icp_fit
         for path, roster in _manifest_rosters(manifests, old, db, reads):
             raw = json.loads(read_file(path))
+            if path.stem == icp_fit.batch_id() and raw.get("schema") == icp_fit.SCHEMA:
+                load_experiment(raw, prompt)  # Verify the frozen identity before excluding evaluation evidence.
+                continue
             try:
                 experiment = load_experiment(raw, prompt, for_archive=True) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
             except UnknownSandboxRevision:

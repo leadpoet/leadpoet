@@ -1,0 +1,31 @@
+# Miner-funded ICP decision comparison
+
+This SN71 study tests whether Inkling 2 Mini and TypeSafe Jev respond correctly to one change in a buyer rule or a lead record. The 24 synthetic pairs cover a changed rule, a decisive fact, missing evidence with and without a research source, a change in source availability, and an irrelevant fact. Both arms receive identical evidence and four possible actions. No tools contact prospects. The qualification target comes from the synthetic case definition.
+
+Mini uses OpenRouter chat on PrimeIntellect Flex. Jev uses the Decisions API on TypeSafe ZDR. Each request pins a single endpoint and price ceiling, disables fallback and requires zero retention. Each of the 96 one-call jobs has a 500 micro-USD ceiling. The signed sales-sandbox grant funds inference. Its original rate and the epoch reward limits govern miner compensation. Actual provider charges, including failed or unresolved calls, remain in the native ledger.
+
+## Run a bounded comparison
+
+1. Preview the pack offline. Generate each receipt once to a new path in an owner-controlled directory. Keep its exact bytes, including the final newline.
+
+   ```sh
+   python -m scripts.prepare_collection_experiment icp-fit plan --canary --receipt "$PRIVATE/icp-canary.json"
+   python -m scripts.prepare_collection_experiment icp-fit plan --receipt "$PRIVATE/icp-full.json"
+   ```
+
+   | Scope | Slots | Maximum provider spend | Receipt SHA-256 |
+   | --- | ---: | ---: | --- |
+   | Canary, first pair on both models | 4 | $0.002 | `d6f1549a7f6abba35dd3bb5bea410645d73ac5bf59e73cd4566eba90d2eb8dcc` |
+   | Full study, including the canary | 96 | $0.048 | `f6b5d5f29663d177737196ff0b9ee6a6212d0a3d829bd4253adcd570100f51ab` |
+
+2. Use the normal releases for the worker, gateway, and measured vault. Verify the new vault image and attestation through its existing deployment procedure. Apply migration 861 through the reviewed migration process. It registers the immutable roster. An operator must still select eligible slots. The existing pool, finalized epoch, release controls, strict public route catalogs and attested miner funding must all be available.
+3. Stage the pack in the governed standing worker's existing private Linux offers directory.
+
+   ```sh
+   python -m scripts.prepare_collection_experiment icp-fit stage --batch pool-e1230b4a3b15ef6dbf9646881e33235e67ed1b9161f7d46541c4609034b3183d --directory "$OFFERS"
+   ```
+
+4. Upon approval for the canary, the database owner admits the four-slot digest, slot count and ceiling to `arena_ops.approved_scopes`. Register the receipt using `arena_ops.register_collection_queue_scope_v1`. The queue operator previews `arena_ops.prioritize_registered_draws(receipt, false)` and then applies the reviewed result with `true`. Pass receipt bytes as a bound text parameter. Check for four verified original exchanges including the Jev response's dated model, provider, native generation ID and actual charge. Resolve any discrepancy before approving the full digest through the same procedure. Previously issued slots keep their original identity.
+5. Run `python -m scripts.prepare_collection_experiment icp-fit report` under the existing private evidence-reader configuration. Review both-correct counts per edit, false submissions, missed submissions, completed latency and settled cost. A missing score or a failed call with uncertain billing leaves full cost per correct decision unavailable. Exporters skip this evaluation pack.
+
+These four rule families support a diagnostic for decision sensitivity. A sales-platform pilot still needs blinded human-reviewed leads, precision at the buyer's actual pursuit capacity, and full workflow cost per accepted lead. The customer benchmark belongs in the private lab panel. [Lab pilot PR](https://github.com/leadpoet/Poet-26B/pull/93) · [OpenRouter Decisions request contract](https://github.com/OpenRouterTeam/typescript-sdk/blob/main/src/models/decisionsrequest.ts)

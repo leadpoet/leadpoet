@@ -489,9 +489,10 @@ class Vault:
             if self._standing_decision(claim).get("authorized") is not True:
                 raise VaultError("standing_readback_unavailable", 403)
             return
+        from lead_order_vault import icp_fit
         if (
             method != "POST"
-            or (header.provider == "openrouter" and parts.path not in ("/api/v1/chat/completions", "/api/v1/responses"))
+            or (header.provider == "openrouter" and parts.path not in (icp_fit.CHAT, "/api/v1/responses", icp_fit.DECISIONS))
             or parts.query
             or set(scope) != fields
             or not all(isinstance(scope[k], str) and 0 < len(scope[k]) <= 160 for k in fields)
@@ -515,6 +516,17 @@ class Vault:
                     raise ValueError
                 return False
             policy = parsed["provider"]
+            if parts.path == icp_fit.DECISIONS or scope["request"].startswith("icp-"):
+                model = parsed["model"]
+                case_id = scope["request"].removeprefix("icp-")
+                if scope["request"] != "icp-" + case_id:
+                    raise ValueError
+                icp_fit.check_wire(model, case_id, parts.path, body)
+                answer = self._standing_decision(dict(common, model=model, route=icp_fit.ROUTES[model],
+                    limits=policy["max_price"], tokens=icp_fit.TOKENS[model], wire_bytes=len(body)))
+                if answer.get("authorized") is not True or answer.get("request_hash") != digest or answer.get("boot") != self.boot_id:
+                    raise ValueError
+                return answer.get("observe_credit") is True
             tools = parsed.get("tools", [])
             responses = parts.path == "/api/v1/responses"
             common_fields = {"model", "tools", "reasoning", "provider", "tool_choice", "parallel_tool_calls"}

@@ -85,6 +85,9 @@ def approved_reference_route(model, tag, batch, mode):
 
 
 def batch_versions(routes):
+    from lead_order_vault import icp_fit
+    if routes == icp_fit.ROUTES:
+        return dict(icp_fit.REVISIONS)
     if set(routes) == set(VERSIONS):
         return VERSIONS
     base = set(GENERATOR_ROUTES) | QUALIFICATION_JUDGES.keys()
@@ -445,6 +448,8 @@ class CollectionBroker:
         self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None
     ):
         secret = self._credential(provider)
+        if request_id.startswith("icp-") and (not secret or not secret.startswith("lov1.")):
+            raise CollectionCallError("synthetic ICP measurement requires an attested miner key")
         if not secret or secret.encode() in content:
             raise CollectionCallError("invalid provider credential binding")
         transport = self.transport
@@ -582,6 +587,19 @@ class CollectionBroker:
                 or selected[0]["provider"] != self.pricing["endpoint_providers"][model]
                 or body.get("provider") not in (None, selected[0]["provider"])
             )
+            if url == "https://openrouter.ai/api/alpha/decisions" and scoped is not None:
+                from lead_order_vault import icp_fit
+                # Decisions returns a dated model plus provider in the signed original.
+                # The vault accepted only the exact no-fallback, single-endpoint request.
+                identity_mismatch = (
+                    self.job["batch_id"] != icp_fit.batch_id() or model != icp_fit.JEV
+                    or body.get("model") != icp_fit.REVISIONS[model]
+                    or body.get("provider") != self.pricing["endpoint_providers"][model]
+                    or (metadata is not None and (len(selected) != 1
+                        or selected[0].get("model") != self.versions[model]
+                        or selected[0].get("provider") != body["provider"]
+                        or selected[0].get("tag", icp_fit.ROUTES[model]) != icp_fit.ROUTES[model]))
+                )
         exchange_saved = False
         exchange_error = False
         if (provider == "openrouter" and response.status == 200
@@ -712,6 +730,20 @@ class CollectionBroker:
                 response.body,
             )
         return body
+
+    def icp_decision(self):
+        from lead_order_vault import icp_fit
+        job = self.job
+        if job.get("batch_id") != icp_fit.batch_id() or job.get("mode") != "live" or self.routes != icp_fit.ROUTES:
+            raise CollectionCallError("wrong ICP assignment")
+        model, cid = job["model"], job["scenario_id"]
+        body = icp_fit.request(model, cid)
+        path = icp_fit.DECISIONS if model == icp_fit.JEV else icp_fit.CHAT
+        reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body, max_output_tokens=icp_fit.TOKENS[model])
+        if reserve > icp_fit.CAP:
+            raise CollectionCallError("ICP reservation exceeds the frozen job cap")
+        return self._call("icp-" + cid, "openrouter", "https://openrouter.ai" + path,
+                          icp_fit.encoded(body), reserve, model=model)
 
     def model_call(self, request_id, parameters, *, judge=None, api="chat"):
         model = self.job["model"] if judge is None else judge

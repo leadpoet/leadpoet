@@ -1,5 +1,7 @@
 # Locked SN71 collection
 
+For the finite miner-funded Jev and Inkling Mini qualification study, see the [synthetic ICP comparison](synthetic-icp-comparison.md).
+
 Miners enroll an OpenRouter funding key for operator-run synthetic sales workflows. The initial harness is the reviewed source in [sales-agent PR 7](https://github.com/leadpoet/leadpoet-sales-agent/pull/7). The host freezes the source revision, scenario pack, generator schedule, rubric, tags, judge versions and routes. The assigned generator handles every model step, including Tyche child sessions.
 
 ## Enrollment

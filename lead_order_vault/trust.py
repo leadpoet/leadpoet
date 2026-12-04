@@ -78,9 +78,9 @@ def load_deployment(path: Path = DEPLOYMENT_FILE) -> Mapping:
             or not re.fullmatch(r"(?:[0-9a-f]{2})+", str(deployment.get("kms_ca_public_key", "")))):
         raise TrustError("deployment.json lacks reviewed TDX, Base KMS and boot pins; activate it first")
     following = deployment.get(_NEXT_FIELD, [])
-    if (not isinstance(following, list) or len(following) > _MAX_NEXT or len(set(following)) != len(following)
+    if (not isinstance(following, list) or len(following) > _MAX_NEXT
             or not all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in following)
-            or deployment["compose_hash"] in following):
+            or len(set(following)) != len(following) or deployment["compose_hash"] in following):
         raise TrustError("deployment.json next_compose_hashes must list distinct reviewed builds")
     return deployment
 
@@ -205,9 +205,10 @@ def connect(deployment: Mapping) -> Tuple[Mapping, str]:
     if (not deployment.get("compose_hash") or _reported_compose(identity) not in reviewed_compose_hashes(deployment)
             or deployment.get("os_image_hash") != PRODUCTION_OS or not deployment.get("kms_ca_public_key")):
         raise TrustError("vault build differs from its reviewed TDX deployment")
-    if spki != deployment.get("verified_tls_spki_sha256"):
+    if spki != deployment.get("verified_tls_spki_sha256") or _reported_compose(identity) != deployment["compose_hash"]:
         # A new boot needs its own proof. The live TLS handshake proves possession of
         # an already verified key without a hardware-verifier install on each miner.
+        # That key was pinned with the active build, so a next build always needs it.
         verify_boot(deployment, identity, pem)
     return identity, pem
 

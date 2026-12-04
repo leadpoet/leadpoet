@@ -1,0 +1,140 @@
+"""Exercise the operator command against signed PostgreSQL and private objects."""
+
+from datetime import timedelta
+import json
+
+from psycopg2.extras import Json
+
+from scripts import reconcile_cooldown_reimbursements as cli
+from tests.lab_arena.collection_incomplete_test import source
+from tests.lab_arena.collection_logging_forfeit817_postgres_test import _sign as publish_epoch
+from tests.lab_arena.collection_ordered_fallback_pg_test import install, select
+from tests.lab_arena.collection_v3_governor_pg_test import A, capacity, claim, digest
+from tests.lab_arena.ranked_evaluation_vault_postgres_test import (  # noqa: F401
+    BATCH,
+    current,
+    db,
+    pool,
+    ranked_pool,
+)
+
+
+def _job_window(pool, job_id):
+    with pool.driver.connect(**pool.dsn) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT created_at FROM public.collection_jobs WHERE job_id=%s",
+            (job_id,),
+        )
+        since = cursor.fetchone()[0]
+    return since, since + timedelta(minutes=5)
+
+
+def _run_main(monkeypatch, pool, objects, args):
+    class Session:
+        def client(self, *_args, **_kwargs):
+            return object()
+
+    monkeypatch.setattr(cli, "gateway_iam_session", lambda profile: Session())
+    monkeypatch.setattr(cli, "S3ObjectStore", lambda *_args, **_kwargs: objects)
+    monkeypatch.setattr(
+        cli,
+        "connect",
+        lambda _port, _ca, profile: pool.driver.connect(**pool.dsn),
+    )
+    cli.main(args)
+
+
+def test_cli_reconciles_real_13000_job_with_local_objects(
+    ranked_pool, tmp_path, monkeypatch, capsys
+):
+    pool = ranked_pool
+    for migration in (785, 825, 851):
+        install(pool, migration)
+    # Ranked evaluation's selected slots are a separate experiment. Remove
+    # them, then draw an ordinary sandbox pack using the real 1.30x grant.
+    pool.sql(
+        "DELETE FROM collection_selected_slots WHERE batch_id=%s",
+        (BATCH,),
+        owner=True,
+    )
+    token = "sha256:" + digest("reconcile-cli-13000")
+    select(pool, "cli-reimbursement", 0, 1, 600)
+    job = claim(pool, "cli-reimbursement", cost=600, models=(A, A), token=token, epoch=205)
+    assert job and job["reward_rate_bps"] == 13000
+
+    objects, _, ref = source(
+        tmp_path, batch=job["batch_id"], job=job["job_id"], cause="CollectionCallError"
+    )
+    proof = ref["sha256"]
+
+    assert pool.reserve(job, token, "e2e-paid", 150) == "reserved"
+    pool.record(job, token, "e2e-paid", 100, "provider-success", status=200)
+    assert pool.reserve(job, token, "e2e-429", 250) == "reserved"
+    pool.record(job, token, "e2e-429", 200, "provider-429", status=429)
+    assert pool.rpc(
+        "finish",
+        job["job_id"],
+        token,
+        "failed",
+        Json({"incomplete_generator_sha256": proof}),
+        None,
+        205,
+    )["status"] == "failed"
+
+    # Publish the signed close for the job's original epoch before releasing
+    # its old hold.  This is the same governor gate used by production RPCs.
+    assert capacity(pool, epoch=206)
+    publish_epoch((pool.driver, pool.dsn), 206, 206 * 360)
+    install(pool, 866)
+
+    since, until = _job_window(pool, job["job_id"])
+    common = [
+        "--since",
+        since.isoformat().replace("+00:00", "Z"),
+        "--until",
+        until.isoformat().replace("+00:00", "Z"),
+        "--local-port",
+        "0",
+        "--ca-file",
+        str(tmp_path / "unused-ca.pem"),
+        "--aws-profile",
+        "leadpoet-admin",
+        "--workers",
+        "1",
+    ]
+    _run_main(monkeypatch, pool, objects, common)
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["candidates"] == 1
+    assert preview["verified"] == 1
+    assert preview["database"] == {
+        "amount_microusd": 390,
+        "eligible": 1,
+        "known_microusd": 300,
+        "recorded": 0,
+        "reimbursed": 0,
+        "skipped": 0,
+        "unpriced_calls": 0,
+        "already_recorded": 0,
+    }
+
+    _run_main(monkeypatch, pool, objects, common + ["--apply"])
+    applied = json.loads(capsys.readouterr().out)
+    assert applied["recorded"] == 2
+    assert pool.sql(
+        "SELECT sum(cost_microusd) FROM public.collection_interrupted_reimbursements "
+        "WHERE job_id=%s",
+        (job["job_id"],),
+        owner=True,
+    ) == 300
+    assert pool.sql(
+        "SELECT sum(reward_microusd) FROM public.collection_interrupted_reimbursements "
+        "WHERE job_id=%s",
+        (job["job_id"],),
+        owner=True,
+    ) == 390
+
+    _run_main(monkeypatch, pool, objects, common)
+    replay = json.loads(capsys.readouterr().out)
+    assert replay["recorded"] == 0
+    assert replay["database"]["amount_microusd"] == 0
+    assert replay["database"]["already_recorded"] == 1

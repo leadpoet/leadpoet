@@ -8,6 +8,20 @@ from lab_arena.collection_workflow import read_artifact
 
 
 def incomplete_generator_proof(objects, batch, job_id):
+    proof = _verified_interruption(objects, batch, job_id)
+    return proof[0] if proof else None
+
+
+def cooldown_interruption_cause(objects, batch, job_id, expected_digest):
+    """Verify the original interruption; a generic call error also needs a ledger 429."""
+    proof = _verified_interruption(objects, batch, job_id)
+    if not proof or proof[0] != expected_digest:
+        return None
+    cause = proof[1]
+    return cause if cause in ("CollectionRouteBackoff", "CollectionCallError") else None
+
+
+def _verified_interruption(objects, batch, job_id):
     prefix = f"collection/{batch}/{job_id}/"
     pointer = objects.get_optional_bounded(prefix + "interruption.json", 8192)
     if not pointer:
@@ -71,4 +85,4 @@ def incomplete_generator_proof(objects, batch, job_id):
         is not None
     ):
         return None
-    return ref["sha256"]
+    return ref["sha256"], interruption["cause"]

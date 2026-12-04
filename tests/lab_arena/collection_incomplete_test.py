@@ -3,7 +3,10 @@ import json
 
 import pytest
 
-from lab_arena.collection_incomplete import incomplete_generator_proof
+from lab_arena.collection_incomplete import (
+    cooldown_interruption_cause,
+    incomplete_generator_proof,
+)
 from lab_arena.collection_intake import IntakeError, _validate_quality
 from lab_arena.collection_workflow import store_artifact
 from lab_arena.service import LocalObjectStore
@@ -12,7 +15,10 @@ BATCH = "pool-" + "a" * 64
 JOB = "original-job"
 
 
-def source(tmp_path, *, completed=False, answer="", batch=BATCH, job=JOB):
+def source(
+    tmp_path, *, completed=False, answer="", batch=BATCH, job=JOB,
+    cause="CollectionCallError",
+):
     objects = LocalObjectStore(tmp_path)
     prefix = f"collection/{batch}/{job}/"
     output = store_artifact(
@@ -29,7 +35,7 @@ def source(tmp_path, *, completed=False, answer="", batch=BATCH, job=JOB):
     )
     objects.put(prefix + "saved/workflow-output.json", json.dumps(output).encode())
     last = json.dumps(
-        {"index": 0, "kind": "interrupted", "error_type": "CollectionCallError"}
+        {"index": 0, "kind": "interrupted", "error_type": cause}
     ).encode()
     objects.put(prefix + "events/00000.json", last)
     ref = store_artifact(
@@ -42,7 +48,7 @@ def source(tmp_path, *, completed=False, answer="", batch=BATCH, job=JOB):
             "generator_finished": completed,
             "archived": {"workflow-output": output},
             "events": ["sha256:" + hashlib.sha256(last).hexdigest()],
-            "cause": "CollectionCallError",
+            "cause": cause,
         },
     )
     objects.put(prefix + "interruption.json", json.dumps(ref).encode())
@@ -89,3 +95,15 @@ def test_a_later_detached_journal_event_keeps_the_hold(tmp_path):
     objects, prefix, _ = source(tmp_path)
     objects.put(prefix + "events/00001.json", b'{"index":1,"kind":"finish"}')
     assert incomplete_generator_proof(objects, BATCH, JOB) is None
+
+
+@pytest.mark.parametrize(
+    "cause,expected",
+    [("CollectionRouteBackoff", "CollectionRouteBackoff"),
+     ("CollectionCallError", "CollectionCallError"), ("TimeoutError", None)],
+)
+def test_reimbursement_requires_original_cause_and_pinned_proof(tmp_path, cause, expected):
+    objects, _, ref = source(tmp_path, cause=cause)
+    assert cooldown_interruption_cause(objects, BATCH, JOB, ref["sha256"]) == expected
+    assert cooldown_interruption_cause(objects, BATCH, JOB, "sha256:" + "0" * 64) is None
+    assert incomplete_generator_proof(objects, BATCH, JOB) == ref["sha256"]

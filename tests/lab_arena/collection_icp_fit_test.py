@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from lab_arena import broker, collection_icp_fit as measure, collection_vault as gateway
-from lab_arena.collection_broker import CollectionBroker, CollectionCallError
+from lab_arena.collection_broker import CollectionCallError
 from lead_order_vault import envelope, icp_fit as study
 from lead_order_vault.vault import Vault, VaultError
 
@@ -17,6 +17,21 @@ def job_for(slot):
     return dict(slot=slot, batch_id=study.batch_id(), mode="live", harness_commit=measure.SOURCE,
                 scenario_id=f"ICP-s{slot//2+1}", model=list(study.ROUTES)[slot%2], budget_microusd=500,
                 price_microusd=0, job_id=f"job-{slot}", miner_hotkey="hotkey", owner_coldkey="owner", lease_token="test")
+
+
+@pytest.mark.parametrize("canary,count", [(False,96),(True,4)])
+def test_operator_receipt_covers_exact_paired_slots(tmp_path, capsys, canary, count):
+    from scripts.collection_icp_fit import cli
+    path = tmp_path / "scope.json"
+    args = ["plan","--receipt",str(path)] + (["--canary"] if canary else [])
+    assert cli(args) == 0
+    plan = json.loads(capsys.readouterr().out)
+    raw = path.read_bytes()
+    assert sha256(raw).hexdigest() == plan["scope_sha256"]
+    slots = json.loads(raw)["slots"]
+    assert plan["selected_cap_microusd"] == sum(row[-1] for row in slots) == count*study.CAP
+    assert [row[1] for row in slots] == list(range(count))
+    assert len({tuple(row) for row in slots}) == count
 
 
 def test_single_edit_pairs_and_frozen_manifest():

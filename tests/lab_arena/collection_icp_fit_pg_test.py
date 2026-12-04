@@ -1,4 +1,5 @@
 """Exercise the finite study through the installed native allocator and vault RPCs."""
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
@@ -19,7 +20,7 @@ def test_governed_icp_claim_dispatch_and_settlement(priority_database):
     migrations = (774, 776, 777, 778, 779, 780, 782, 783, 786, 787, 788, 789, 790, 791, 792,
                   793, 794, 795, 797, 798, 803, 804, 805, 806, 807, 808, 809, 810, 775, 799, 800,
                   811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 822, 823, 827, 828, 830,
-                  833, 824, 826, 829, 831, 834, 835, 836, 837, 853, 843, 854, 855, 861, 861)
+                  833, 824, 826, 829, 831, 834, 835, 836, 837, 853, 843, 854, 855, 859)
     with p.driver.connect(**p.dsn) as conn:
         conn.autocommit = True
         with conn.cursor() as cur:
@@ -47,14 +48,22 @@ def test_governed_icp_claim_dispatch_and_settlement(priority_database):
                    Json(dict.fromkeys(models, 0)), Json(dict.fromkeys(models, cap)), terms, expected, 201, Json(routes))
     def enroll(secret, grant, keyid, hotkey):
         from lab_arena.collection_pool import POOL_TERMS_BY_RATE
-        body = {"task_scope":"sales_sandbox", "terms_sha256":POOL_TERMS_BY_RATE[15000][1], "credentials_sha256":"sha256:"+"3"*64,
+        body = {"task_scope":"sales_sandbox", "terms_sha256":POOL_TERMS_BY_RATE[13000][1], "credentials_sha256":"sha256:"+"3"*64,
                 "spend_limit_microusd":10000, "priority":1}
         consent = {"round_id":"finney:71:locked-collection:live", "hotkey":hotkey,
                    "scope":"lab_arena.collection.register.v1", "body":body}
-        creds = {"key_id":keyid, "fingerprint":"sha256:"+sha256(keyid.encode()).hexdigest(), "ciphertext_b64":secret}
+        account = sha256(keyid.encode()).hexdigest()
+        creds = {"key_id":keyid, "fingerprint":"sha256:"+account, "ciphertext_b64":secret,
+                 "provider_credit":{"account":account, "account_room":10000, "key_room":None,
+                                    "observed_at":datetime.now(timezone.utc).isoformat()}}
         result = rpc("register", grant, hotkey, hotkey, "live", Json(consent), 10000, Json(creds), None)
         assert result.get("status") == "enrolled", result
 
+    enroll("legacy-fixture", str(uuid4()), str(uuid4()), "5"+"B"*47)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("set role rate_test_migrator")
+        for number in (860,861,861):
+            cur.execute(next(scripts.glob(f"{number}-*.sql")).read_text(encoding="utf-8"))
     assert p.sql("select count(*) from collection_selected_slots where batch_id=%s", (pack,), owner=True) == 0
     assert claim(None, cases=bank[::-1])["error"] == "batch_changed"
     assert claim(None, cap=501)["error"] == "batch_changed"
@@ -63,13 +72,12 @@ def test_governed_icp_claim_dispatch_and_settlement(priority_database):
     assert claim("*")["error"] == "invalid_icp_measurement"
     assert claim(study.JEV) is None
     p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,1,0,500)", (pack,), owner=True)
-    enroll("legacy-fixture", str(uuid4()), str(uuid4()), "5"+"B"*47)
     assert claim(None) is None
     enroll(sealed, rid, key, hk)
     assert claim(None) == {"model":study.JEV}
     assert claim(study.MINI) is None
     job = claim(study.JEV)
-    assert (job["slot"],job["registration_id"],job["budget_microusd"]) == (1,rid,500)
+    assert (job["slot"],job["registration_id"],job["budget_microusd"],job["reward_rate_bps"]) == (1,rid,500,13000)
     jid = job["job_id"]
     req = "icp-ICP-s1"
     body_hash = study.request_hashes()[study.JEV, "ICP-s1"]

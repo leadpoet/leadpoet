@@ -115,6 +115,17 @@ def lab(tmp_path, monkeypatch):
     return SimpleNamespace(**locals())
 
 
+def test_icp_evaluation_evidence_stays_out_of_training_snapshot(lab):
+    from lead_order_vault import icp_fit
+
+    batch = icp_fit.batch_id()
+    private(lab.root / "paid/offers" / (batch + ".json"), icp_fit.manifest())
+    lab.add(FIRST, "funded")
+    lab.tick()
+    assert FIRST in lab.index() and batch not in lab.index()
+    assert batch not in lab.reads
+
+
 def test_staggered_registry_release_keeps_verified_siblings_available(lab, monkeypatch):
     from lab_arena import collection_programs
     from scripts.collection_participation_watch import notices

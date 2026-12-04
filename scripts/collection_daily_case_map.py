@@ -154,6 +154,13 @@ def report(root, manifest_dir, db, snapshot):
         "coverage": coverage,
         "capture": dict(metrics["capture"]),
         "arm_recipe_examples": recipes,
+        "arm_recipe_scope": {
+            "source": "released_gateway_trajectories",
+            "comparison": ["P9", "P10"],
+            "includes_signed_student_inputs": False,
+            "includes_signed_restatements": False,
+            "materialized_counts": "delivery.json:comparisons[comparison].counts",
+        },
         "released": released,
         "cases": [dict(zip(columns, key), **c) for key, c in sorted(counts.items())],
     }

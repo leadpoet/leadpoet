@@ -19,7 +19,7 @@ from lead_order_vault.standing_credit import PLAIN_HTML_TARIFF
 from lab_arena.collection_research_capture import INDEPENDENT_PAYERS
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
-    LIVE_RESEARCH_POOL_TERMS_HASH,
+    RESEARCH_BATCH_RATE,
     POOL_PAYMENT_RULE,
     pool_target_microusd,
 )
@@ -52,7 +52,7 @@ def load_research_pack(raw, prompt):
         or raw["schema"] != SCHEMA
         or raw["mode"] != "live"
         or raw["task_scope"] != LIVE_RESEARCH_POOL_SCOPE
-        or raw["terms_sha256"] != LIVE_RESEARCH_POOL_TERMS_HASH
+        or raw["terms_sha256"] not in RESEARCH_BATCH_RATE
         or raw["payment_rule"] != POOL_PAYMENT_RULE
         or raw["model"] not in GENERATOR_ROUTES
         or not RESEARCH_SCENARIO.fullmatch(raw["scenario_id"])
@@ -134,7 +134,7 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
             or job.get("model") != spec.raw["model"]
             or job.get("scenario_id") != spec.raw["scenario_id"]
             or job.get("mode") != "live"
-            or job.get("reward_rate_bps") != 15000
+            or job.get("reward_rate_bps") != RESEARCH_BATCH_RATE[spec.raw["terms_sha256"]]
             or not job.get("deepline_key_id")
         ):
             raise ValueError("licensed registration differs from governed assignment")
@@ -144,7 +144,7 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
             [job],
             mode="live",
             scope=LIVE_RESEARCH_POOL_SCOPE,
-            digest=LIVE_RESEARCH_POOL_TERMS_HASH,
+            digest=spec.raw["terms_sha256"],
             subset=True,
         )
         tool_funder = authorization[rid].get("deepline_funder")
@@ -160,7 +160,7 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
         if public_tariff:
             job = {**job, "required_research_tariff": public_tariff, "task_scope": LIVE_RESEARCH_POOL_SCOPE}
         row, packet = research(
-            dict(job, task_scope=LIVE_RESEARCH_POOL_SCOPE, terms_sha256=LIVE_RESEARCH_POOL_TERMS_HASH),
+            dict(job, task_scope=LIVE_RESEARCH_POOL_SCOPE, terms_sha256=spec.raw["terms_sha256"]),
             CollectionBroker(intake, database, transport, dict(job, task_scope=LIVE_RESEARCH_POOL_SCOPE), pricing, routes=spec.routes),
         )
         if (
@@ -217,7 +217,7 @@ def export_research_pack(spec, database, objects, output):
         or job["model"] != spec.raw["model"]
         or job["scenario_id"] != spec.raw["scenario_id"]
         or job["harness_commit"] != CHAMPION_REV
-        or job.get("reward_rate_bps") != 15000
+        or job.get("reward_rate_bps") != RESEARCH_BATCH_RATE[spec.raw["terms_sha256"]]
     ):
         raise ValueError("research job is incomplete or differs from the frozen pack")
     auth = verified_grants(
@@ -226,7 +226,7 @@ def export_research_pack(spec, database, objects, output):
         jobs,
         mode="live",
         scope=LIVE_RESEARCH_POOL_SCOPE,
-        digest=LIVE_RESEARCH_POOL_TERMS_HASH,
+        digest=spec.raw["terms_sha256"],
     )[rid]
     if bool(auth.get("deepline_funder")) != ("payer_selection" in spec.raw):
         raise ValueError("signed Deepline grant differs from the frozen pack")
@@ -257,7 +257,7 @@ def export_research_pack(spec, database, objects, output):
         or license_doc["batch_id"] != batch
         or license_doc.get("payer_selection") != spec.raw.get("payer_selection")
         or ("payer_selection" not in spec.raw and license_doc["registration_id"] != auth["registration_id"])
-        or license_doc["terms_sha256"] != LIVE_RESEARCH_POOL_TERMS_HASH
+        or license_doc["terms_sha256"] != spec.raw["terms_sha256"]
         or contracts.document_hash(license_doc) != evidence["grant_sha256"]
     ):
         raise ValueError("research label or original license changed")
@@ -276,7 +276,7 @@ def export_research_pack(spec, database, objects, output):
         "training_status": label,
         "source_manifest_sha256": job["artifact_sha256"],
         "settings_sha256": spec.settings_hash,
-        "terms_sha256": LIVE_RESEARCH_POOL_TERMS_HASH,
+        "terms_sha256": spec.raw["terms_sha256"],
         "grant_sha256": evidence["grant_sha256"],
         "cost_microusd": auth["miner_cost_microusd"],
         "price_microusd": job["price_microusd"],

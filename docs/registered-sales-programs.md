@@ -16,6 +16,8 @@ For a registered V4 chain family, the preset schedules C3 across all three train
 
 Evaluate a resulting checkpoint and the untuned model on the same untouched workflows and tool budgets. Record the paired native pass differences and run the same tasks with the frontier comparator. Track citation support, per-contact opt-out violations, routing, latency and cost. The brief/review training grades and the number of released traces describe collection. Customer pilot decisions require observed held-out outcomes. See the [Poet pilot evaluation plan](https://github.com/leadpoet/Poet-26B/blob/main/docs/pilot-ready-execution-plan.md).
 
+The daily case map counts prospective arm recipes from released gateway trajectories for the P9/P10 comparison. A zero there can coexist with signed student or restatement examples in the completed training download. For materialized counts, read `delivery.json` in the student's current `qwen-training.tar.gz` or `inkling-training.tar.gz`. Match `inputs.snapshot` to the case-map snapshot, then select the comparison and its `counts`. Each entry carries its example count and recipe digest.
+
 ## Starting a program
 
 ### Amazon Ergo teacher screen
@@ -144,7 +146,7 @@ For a new standing experiment, `prepare-pool --max-generated-tokens 16384` pins 
 
 For new registered packs, `--reference-route deepinfra/fp8` selects the other already approved DeepSeek Pro endpoint at program creation. `--long-turn-model MODEL` applies the reviewed longer allowance only to that model. The same flags on `reconcile-v3` apply to newly purchased C4 corrections. Previously staged slots remain immutable. C5 continues using the routes and limits of the C1 runs it compares.
 
-For a funded canary on fresh cases, add `--mistral-budget-retry` to `prepare-v3 C1` or `prepare-v3 C2 --teacher-cohort remaining` once the workers, exporter and follow-up compiler support it. After a successful Mistral turn, if the ledger declines an 8,192-token reservation before dispatch, the worker may request 6,144 tokens under the same job and key limits. An ambiguous provider outcome ends the call. Both high-effort comparisons inherit their C1 baseline's setting.
+For a funded canary on fresh cases, add `--mistral-budget-fallback` (alias `--mistral-budget-retry`) to `prepare-v3 C1` or `prepare-v3 C2 --teacher-cohort remaining` once the workers, exporter and follow-up compiler support it. After a successful Mistral turn, if the ledger declines an 8,192-token reservation before dispatch, the worker may request 6,144 tokens under the same job and key limits. An ambiguous provider outcome ends the call. C5 and frontier-effort comparisons inherit their C1 baseline's setting. The export records the authorized fallback separately from the actual per-turn allowance in the provider request. Previously issued opt-ins retain their original manifests.
 
 Compare with standard draws on fresh cases matched by workflow, case pattern, route and repeat count. Check the reservation failure rate, verified task passes per assigned draw, output truncations and total settled cost per verified pass before expanding.
 

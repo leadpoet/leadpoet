@@ -54,7 +54,8 @@ def allows_later_turn_budget_retry(program, arm):
     """Only these draw types may freeze the smaller reservation into their manifest."""
     collection = program.get("collection")
     if collection in ("C1", "C2") or collection in EFFORT_MEASUREMENTS:
-        return arm["model"] == MISTRAL_LARGE and arm["max_tokens"] == 8192
+        return (program.get("sandbox") in ("P8", "P9", "P10")
+                and arm["model"] == MISTRAL_LARGE and arm["max_tokens"] == 8192)
     return (
         collection == "C4"
         and program.get("source_kind") == "funded_failure"
@@ -523,20 +524,16 @@ def require_registered(database, doc):
         raise ValueError("database and pinned sandbox registry do not match")
 
 
-def run_metadata(raw, scenario, *, arm=None):
+def run_metadata(raw, scenario):
     if "program" not in raw:
         return {}
     family, _, ordinal = identity(scenario)
-    metadata = {
+    return {
         "program": raw["program"],
         **({"route_parent":raw["route_parent"], "reference_route":raw["routes"][FAR]} if "route_parent" in raw else {}),
         "ordinal": ordinal,
         "case_pattern": ordinal % program_entry(raw["program"])["patterns"],
     }
-    # Existing funded C4 archives predate this comparison metadata.
-    if arm and "budget_retry_tokens" in arm and raw["program"]["collection"] != "C4":
-        metadata["budget_retry_tokens"] = arm["budget_retry_tokens"]
-    return metadata
 
 
 def canonical_tool(doc, name):
@@ -577,7 +574,7 @@ def producer_partition(builders, family, seed):
     )
 
 
-def verify_selection(proof, raw):
+def verify_selection(proof, raw, *, prompt=None, offers=None):
     """Rebind a high-effort purchase to complete low-effort results from the private watcher."""
     from zipfile import ZipFile
     from hashlib import sha256
@@ -586,7 +583,7 @@ def verify_selection(proof, raw):
     (sid,) = (c["scenario_id"] for c in raw["cases"])
     if (
         not isinstance(proof, dict)
-        or set(proof) != {"schema", "snapshot", "scenario_id", "observations"}
+        or set(proof) - {"source_manifest"} != {"schema", "snapshot", "scenario_id", "observations"}
         or proof["schema"] != "collection.pass-rate-selection.v1"
         or proof["scenario_id"] != sid
         or not re.fullmatch(r"[0-9a-f]{64}", str(proof["snapshot"]))
@@ -626,6 +623,23 @@ def verify_selection(proof, raw):
     if len(batches) != 1:
         raise ValueError("case was mixed across multiple baseline programs")
     batch = batches.pop()
+    # Some valid C1 archives predate explicit allowance metadata. Bind the
+    # existing comparison to its original manifest before interpreting a missing field.
+    if not isinstance(batch, str) or not re.fullmatch(r"pool-[0-9a-f]{64}", batch):
+        raise ValueError("invalid calibration source batch")
+    parent = proof.get("source_manifest")
+    if parent is None and offers is not None:
+        path = offers / (batch + ".json")
+        if path.is_file():
+            parent = json.loads(read_file(path))
+    if parent is not None:
+        from lab_arena.collection_experiment import load_experiment
+
+        source = load_experiment(parent, prompt, for_archive=True)
+        if source.batch_id != batch or parent["program"]["collection"] != "C1":
+            raise ValueError("calibration source manifest differs from the frozen original")
+        if {a["model"]: a.get("budget_retry_tokens") for a in parent["arms"]} != retry_by_model:
+            raise ValueError("high-effort limits must match the original baseline")
     g = index[batch][sid]
     filename = g["dataset_sha256"].removeprefix("sha256:") + ".zip"
     if g["file"] != filename or not re.fullmatch(r"[0-9a-f]{64}\.zip", filename):
@@ -647,7 +661,8 @@ def verify_selection(proof, raw):
                 or r["scenario_id"] != sid
                 or r["experiment"]["repeat"] != obs["repeat"]
                 or r["experiment"]["reasoning_effort"] != "low"
-                or r["experiment"].get("budget_retry_tokens") != retry_by_model[obs["model"]]
+                or r["experiment"].get("budget_retry_tokens", retry_by_model[obs["model"]] if parent is not None else None)
+                != retry_by_model[obs["model"]]
                 or r["provider_route"] != raw["routes"][obs["model"]]
                 or r["experiment"]["program"]
                 != program("C1", raw["program"]["sandbox"], "base", registry_sha256=raw["program"]["registry_sha256"])

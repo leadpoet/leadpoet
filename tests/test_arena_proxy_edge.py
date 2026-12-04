@@ -311,3 +311,27 @@ def test_edge_cli_rejects_ports_outside_dedicated_allocation(monkeypatch, old_po
     with pytest.raises(SystemExit) as error:
         edge.main()
     assert error.value.code == 2
+
+
+@pytest.mark.parametrize(("method", "path", "forwarded"), [
+    ("POST", "/arena/v1/collection/vault/consume", True),
+    ("GET", "/arena/v1/collection/vault/consume", False),
+    ("POST", "/testnet/arena/v1/collection/vault/consume", False),
+    ("POST", "/arena/v1/collection/statement", False),
+])
+def test_standing_reservation_proof_is_scoped_to_mainnet_vault_callback(monkeypatch, method, path, forwarded):
+    monkeypatch.setenv("LAB_ARENA_TESTNET_ENABLED", "true")
+    monkeypatch.setenv("LAB_ARENA_MODE", "live")
+
+    async def sidecar(method, path, *, query, body, headers, **routing):
+        assert ("x-sn71-standing-reservation" in headers) is forwarded
+        if forwarded:
+            assert headers["x-sn71-standing-reservation"] == "signed-test-proof"
+        assert "authorization" not in headers
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(arena_proxy, "_request_sidecar", sidecar)
+    response = TestClient(create_app()).request(method, path, headers={
+        "x-sn71-standing-reservation": "signed-test-proof", "authorization": "private-test-header",
+    })
+    assert response.status_code == 200

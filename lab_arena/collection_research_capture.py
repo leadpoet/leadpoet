@@ -159,10 +159,10 @@ class ResearchGrant:
 
     def bind(self, job, case, objects):
         self.active()
-        from lab_arena.collection_pool import LIVE_RESEARCH_POOL_SCOPE, LIVE_RESEARCH_POOL_TERMS_HASH
+        from lab_arena.collection_pool import LIVE_RESEARCH_POOL_SCOPE, LIVE_RESEARCH_GRANT_HASHES
 
         standing = job.get("task_scope") == LIVE_RESEARCH_POOL_SCOPE and (
-            job.get("terms_sha256") == LIVE_RESEARCH_POOL_TERMS_HASH
+            job.get("terms_sha256") in LIVE_RESEARCH_GRANT_HASHES
             and job.get("mode") == "live" and re.fullmatch(r"pool-[a-f0-9]{64}", job["batch_id"])
         )
         if (

@@ -72,6 +72,15 @@ def test_training_counts_use_arm_recipes_and_distinct_scenarios(monkeypatch):
     )
     result = report.report(None, None, None, "hash")
     assert result["arm_recipe_examples"]["A7"] == 2
+    # A zero in the case map does not imply an empty signed student download.
+    assert result["arm_recipe_scope"] == {
+        "source": "released_gateway_trajectories",
+        "comparison": ["P9", "P10"],
+        "includes_signed_student_inputs": False,
+        "includes_signed_restatements": False,
+        "materialized_counts": "delivery.json:comparisons[comparison].counts",
+    }
+
     assert result["coverage"] == [
         {
             "sandbox": "P9",

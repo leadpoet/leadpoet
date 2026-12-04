@@ -113,7 +113,7 @@ def _pack(
     receipts=None,
     reference_route=REFERENCE_ROUTE,
     long_turn_models=(),
-    mistral_budget_retry=False,
+    mistral_budget_fallback=False,
 ):
     collection = doc["collection"]
     role = {"C3": "student", "C4": "continuation"}.get(collection, "expert")
@@ -134,7 +134,7 @@ def _pack(
         )
         for i, m in enumerate(models, 1)
     ]
-    if collection == "C4" or (mistral_budget_retry and collection in ("C1", "C2")):
+    if collection == "C4" or mistral_budget_fallback:
         for arm in arms:
             if programs.allows_later_turn_budget_retry(doc, arm):
                 arm["budget_retry_tokens"] = programs.LATER_TURN_RETRY_TOKENS
@@ -405,9 +405,6 @@ def compile_program(args):
     ):
         raise ValueError("student model selection requires a hosted C3 program")
     teacher_cohort = getattr(args, "teacher_cohort", "default") or "default"
-    mistral_budget_retry = getattr(args, "mistral_budget_retry", False)
-    if mistral_budget_retry and args.collection not in ("C1", "C2"):
-        raise ValueError("the Mistral budget retry canary requires a direct C1 or C2 program")
     if teacher_cohort != "default" and args.collection != "C2":
         raise ValueError("teacher cohort selection applies only to C2")
     ordinal_parity = getattr(args, "ordinal_parity", "default") or "default"
@@ -422,11 +419,15 @@ def compile_program(args):
         raise ValueError("custom repeat count must be 4 or 8 on C1 or C2 programs")
     ordinal_start = getattr(args, "ordinal_start", 0)
     ordinal_count = getattr(args, "ordinal_count", 200)
+    fallback = getattr(args, "mistral_budget_fallback", False)
+    if fallback and (args.collection not in ("C1", "C2") or set(args.family) - {"P8", "P9", "P10"}
+                     or (args.collection == "C2" and "mistralai/mistral-large-4-0" not in _c2_models(teacher_cohort))):
+        raise ValueError("Mistral budget fallback requires a matched C1/C2 Mistral teacher pack on P8, P9 or P10")
     make_pack = partial(
         _pack,
         reference_route=getattr(args, "reference_route", REFERENCE_ROUTE),
         long_turn_models=getattr(args, "long_turn_model", ()),
-        mistral_budget_retry=mistral_budget_retry,
+        mistral_budget_fallback=fallback,
     )
     if args.environment_file:
         load_scoped_environment(args.environment_file)
@@ -774,7 +775,7 @@ def compile_program(args):
             args.start_pack + args.pack_count if args.pack_count is not None else None
         )
     ]
-    if mistral_budget_retry and not any(
+    if fallback and not any(
         "budget_retry_tokens" in arm
         for pack in kept for arm in pack["arms"]
     ):
@@ -821,6 +822,8 @@ def cli(argv):
     )
     parser.add_argument("--ordinal-start", type=int, default=0)
     parser.add_argument("--ordinal-count", type=int, default=200)
+    parser.add_argument("--mistral-budget-fallback", "--mistral-budget-retry", action="store_true",
+                        help="Freeze an affordable 6144-token fallback in new matched Mistral C1/C2 comparisons")
     parser.add_argument(
         "--ordinal-parity",
         choices=("default", "even", "odd", "all"),
@@ -839,10 +842,6 @@ def cli(argv):
         help="Override C1/C2 repeat count (use 8 on fresh waves to populate S3 reward groups)",
     )
     parser.add_argument("--start-pack", type=int, default=0)
-    parser.add_argument(
-        "--mistral-budget-retry", action="store_true",
-        help="Allow a 6144-token retry after a later 8192-token reservation refusal on new C1/C2 Mistral draws",
-    )
     parser.add_argument("--pack-count", type=int)
     parser.add_argument("--followups", action="store_true")
     parser.add_argument(
@@ -1123,6 +1122,8 @@ def stage_followups(
                         "scenario_id": sid,
                         "observations": observations,
                     }
+                    if any("budget_retry_tokens" in a for a in raw["arms"]):
+                        proof["source_manifest"] = raw
                     ref = _hash(proof)
                     source_objects[ref] = proof
                     sweep = _pack(

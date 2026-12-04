@@ -120,7 +120,9 @@ def test_sales_sandbox_constants_byte_identical_and_live_research_terms():
         svc.collection_terms("live_gtm_research")
 
 
-def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypatch, capsys):
+@pytest.mark.parametrize("rate", [13000, 15000])
+def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypatch, capsys, rate):
+    signed_hash = pool_mod.LIVE_RESEARCH_POOL_TERMS_BY_RATE[rate][1]
     wallet_kp = Keypair.create_from_mnemonic(Keypair.generate_mnemonic())
     or_runtime = "sk-or-v1-" + "a" * 64
     or_mgmt = "sk-or-v1-" + "b" * 64
@@ -199,6 +201,8 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
 
     class FakeTransport:
         def rpc(self, name, params):
+            if name == "collection_pool_reward_rate_bps_v1":
+                return rate
             if name == "collection_vault_protocol_v1":
                 return "native-reservation-v1"
             if name == "collection_register_v1":
@@ -247,7 +251,7 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
                     "mode": params["p_mode"],
                     "scenario_id": params["p_scenarios"][0],
                     "model": params["p_models"][0],
-                    "reward_rate_bps": 15000,
+                    "reward_rate_bps": rate,
                     "deepline_key_id": stored_keys["deepline"]["key_id"],
                 }
             raise AssertionError(f"unexpected RPC {name}")
@@ -260,7 +264,7 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
             assert url.endswith("/arena/v1/collection/terms?task_scope=live_gtm_research")
             return SimpleNamespace(
                 status_code=200,
-                json=lambda: intake.terms("live", "live_gtm_research"),
+                json=lambda: intake.terms("live", "live_gtm_research", reward_rate_bps=rate),
             )
 
         def post(self, url, json=None, timeout=65, allow_redirects=False):
@@ -304,7 +308,7 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
             "--deepline-key",
             dl_key,
             "--accept-terms",
-            pool_mod.LIVE_RESEARCH_POOL_TERMS_HASH,
+            signed_hash,
         ]
     )
     assert collection_cli.run(reg_args, lambda _: wallet_kp, session=FakeSession()) == 0
@@ -329,7 +333,7 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
             "--deepline-key",
             dl_key,
             "--accept-terms",
-            pool_mod.LIVE_RESEARCH_POOL_TERMS_HASH,
+            signed_hash,
         ]
     )
     assert collection_cli.run(topup_args, lambda _: wallet_kp, session=FakeSession()) == 0
@@ -346,7 +350,7 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
             "id": "live-gtm-pack-1",
             "mode": "live",
             "task_scope": "live_gtm_research",
-            "terms_sha256": pool_mod.LIVE_RESEARCH_POOL_TERMS_HASH,
+            "terms_sha256": signed_hash,
             "payment_rule": pool_mod.POOL_PAYMENT_RULE,
         },
         slots=[
@@ -359,7 +363,7 @@ def test_live_gtm_research_cli_register_topup_phala_auto_seal_and_claim(monkeypa
     )
     leased = intake_svc.claim_pool(research_exp, "a" * 40)
     assert leased["scenario_id"] == "research-b2b-saas-icp-01"
-    assert leased["reward_rate_bps"] == 15000
+    assert leased["reward_rate_bps"] == rate
     assert leased["deepline_key_id"] == stored_keys["deepline"]["key_id"]
     assert intake_svc.credential(leased["job_id"], leased["lease_token"], "openrouter").startswith("lov1.")
     assert intake_svc.credential(leased["job_id"], leased["lease_token"], "deepline").startswith("lov1.")

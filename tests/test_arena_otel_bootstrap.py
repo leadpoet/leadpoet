@@ -1199,3 +1199,109 @@ def test_a_broken_recorder_never_breaks_a_provider_call():
         telemetry.note_denial("lease_token_invalid")
     finally:
         telemetry.install_recorder(None)
+
+
+def test_standing_vault_success_names_the_reserved_charge():
+    """An authorised reservation is as visible as a refused one."""
+    exp = InMemorySpanExporter()
+    app = FastAPI()
+    recorder = configure_arena_otel(app, span_exporter=exp)
+
+    @app.post("/arena/v1/collection/vault/consume")
+    def _consume():
+        recorder.note_charge(4321)
+        return JSONResponse(status_code=200, content={"authorized": True})
+
+    @app.post("/arena/v1/collection/vault/readback")
+    def _readback():
+        return JSONResponse(status_code=200, content={"authorized": True})
+
+    with TestClient(app) as client:
+        assert client.post("/arena/v1/collection/vault/consume").status_code == 200
+        assert client.post("/arena/v1/collection/vault/readback").status_code == 200
+
+    charged, free = exp.get_finished_spans()
+    assert charged.attributes["arena.charge_microusd"] == 4321
+    assert charged.attributes["arena.denial"] == "-"
+    # A request that reserved nothing carries no amount at all.
+    assert "arena.charge_microusd" not in free.attributes
+
+
+def test_reserved_charge_does_not_leak_into_the_next_request():
+    exp = InMemorySpanExporter()
+    app = FastAPI()
+    recorder = configure_arena_otel(app, span_exporter=exp)
+
+    @app.post("/arena/v1/collection/vault/consume")
+    def _consume(charge: int = 0):
+        if charge:
+            recorder.note_charge(charge)
+        return JSONResponse(status_code=200, content={"authorized": bool(charge)})
+
+    with TestClient(app) as client:
+        client.post("/arena/v1/collection/vault/consume?charge=77")
+        client.post("/arena/v1/collection/vault/consume")
+
+    charged, uncharged = exp.get_finished_spans()
+    assert charged.attributes["arena.charge_microusd"] == 77
+    assert "arena.charge_microusd" not in uncharged.attributes
+
+
+@pytest.mark.parametrize("amount", [0, -1, 10_000_000_001])
+def test_out_of_range_charge_is_never_exported(amount):
+    exp = InMemorySpanExporter()
+    app = FastAPI()
+    recorder = configure_arena_otel(app, span_exporter=exp)
+
+    @app.post("/arena/v1/collection/vault/consume")
+    def _consume():
+        recorder.note_charge(amount)
+        return JSONResponse(status_code=200, content={"authorized": True})
+
+    with TestClient(app) as client:
+        assert client.post("/arena/v1/collection/vault/consume").status_code == 200
+
+    (span,) = exp.get_finished_spans()
+    assert "arena.charge_microusd" not in span.attributes
+
+
+def test_a_charge_on_any_other_route_drops_the_span():
+    """Only the reserving route may name an amount; the guard fails closed."""
+    from opentelemetry.context import Context
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.trace import SpanKind
+
+    from gateway.observability.otel_bootstrap import _validating_exporter
+
+    route = "/arena/v1/collection/vault/consume"
+    other = "/arena/v1/current"
+    exp = InMemorySpanExporter()
+    resource = {"service.name": ARENA_SERVICE_NAME}
+    provider = TracerProvider(resource=Resource(resource))
+    provider.add_span_processor(SimpleSpanProcessor(_validating_exporter(
+        exp, allowed_routes=lambda: {route, other}, expected_resource=resource,
+        scopes={ARENA_HTTP_SCOPE: "arena_http"},
+    )))
+    tracer = provider.get_tracer(ARENA_HTTP_SCOPE)
+
+    def emit(path, charge):
+        span = tracer.start_span(
+            "POST " + path, kind=SpanKind.SERVER, context=Context()
+        )
+        for key, value in {
+            "http.request.method": "POST", "http.route": path,
+            "http.response.status_code": 200, "arena.denial": "-",
+            "duration_ms": 1.0, "arena.charge_microusd": charge,
+        }.items():
+            span.set_attribute(key, value)
+        span.end()
+
+    emit(route, 4321)
+    emit(other, 4321)
+    emit(route, "4321")
+
+    (span,) = exp.get_finished_spans()
+    assert span.attributes["http.route"] == route
+    assert span.attributes["arena.charge_microusd"] == 4321

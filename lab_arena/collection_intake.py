@@ -86,7 +86,10 @@ SYNTHETIC_SCENARIO = re.compile(
 )
 SCOPE = {
     op: "lab_arena.collection." + op + ".v1"
-    for op in ("register", "revoke", "statement", "receipts")
+    for op in (
+        "register", "revoke", "statement", "receipts",
+        "decisionmodels_register", "decisionmodels_revoke", "decisionmodels_statement",
+    )
 }
 CORRECTION_SCOPE = "synthetic_corrections"
 # Keep historical consent identifiable without upgrading its permissions.

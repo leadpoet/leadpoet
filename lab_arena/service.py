@@ -2849,11 +2849,83 @@ class ArenaService:
 
         return consume(self._store._transport, document, caller)
 
+    def _validated_collection_request(self, operation: str, envelope: Mapping[str, Any], mode: str) -> Dict[str, Any]:
+        """Validate every signed collection request through one gateway seam."""
+
+        from lab_arena import collection_intake as collection
+
+        if operation not in collection.SCOPE or not isinstance(envelope, Mapping):
+            raise ServiceError("collection_request_invalid", 400)
+        try:
+            return contracts.validate_signed_request(
+                envelope,
+                expected_scope=collection.SCOPE[operation],
+                now=int(self.now().timestamp()),
+                verify_signature=self._config.verify_signature,
+                expected_round_id=collection.scope_id(mode),
+            )
+        except ArenaSignatureError:
+            raise ServiceError("signature_invalid", 401) from None
+        except ArenaContractError:
+            raise ServiceError("collection_request_invalid", 400) from None
+
     def handle_collection_request(self, operation: str, request: Any) -> Dict[str, Any]:
         from lab_arena import collection_intake as collection
+        from lab_arena import decisionmodels_keys
+        from lab_arena.decisionmodels_store import DecisionModelsStore
+        from lead_order_vault import envelope as vault_envelope
         mode = self.collection_mode()
         if mode == "off":
             raise ServiceError("collection_inactive", 404)
+        if operation.startswith("decisionmodels_"):
+            if mode != "live":
+                raise ServiceError("collection_inactive", 404)
+            signed = self._validated_collection_request(operation, request, "live")
+            hotkey = signed["hotkey"]
+            if operation == "decisionmodels_register":
+                self._enforce_submission_request_limit(hotkey)
+                if hotkey in self._config.banned_hotkeys_source() or hotkey in (
+                    self._config.defaults.baseline_hotkey, self._config.accepted_burn_hotkey,
+                ):
+                    raise ServiceError("collection_ineligible_hotkey", 403)
+                try:
+                    resolve_finalized_owner(self._config.chain, hotkey)
+                except OwnerAdmissionError as exc:
+                    raise ServiceError(exc.code, 403 if exc.code == "hotkey_unregistered" else 503) from None
+            dm_store = DecisionModelsStore(self._store._transport)
+            try:
+                if operation == "decisionmodels_register":
+                    enrollment = decisionmodels_keys.validate_enrollment(
+                        hotkey, signed["body"], read_header=vault_envelope.read_header,
+                    )
+                    result = dm_store.register(enrollment.public_request(signed))
+                    if result.get("status") not in {"registered", "exists"}:
+                        raise ServiceError("decisionmodels_enrollment_not_stored", 409)
+                    return decisionmodels_keys.public_record({
+                        **result,
+                        "status": result.get("status_detail", decisionmodels_keys.PENDING_PROVIDER_PROOF),
+                    })
+                if operation == "decisionmodels_revoke":
+                    body = signed["body"]
+                    if set(body) != {"submission_id"}:
+                        raise ServiceError("collection_request_invalid", 400)
+                    result = dm_store.revoke(submission_id=body["submission_id"], hotkey=hotkey)
+                    if result.get("status") == "unknown":
+                        raise ServiceError("decisionmodels_submission_unknown", 404)
+                    return {"status": "revoked", "submission_id": body["submission_id"]}
+                if operation == "decisionmodels_statement":
+                    if signed["body"]:
+                        raise ServiceError("collection_request_invalid", 400)
+                    return {"enrollments": [decisionmodels_keys.public_record(row) for row in dm_store.statement(hotkey)]}
+                raise ServiceError("collection_request_invalid", 400)
+            except decisionmodels_keys.DecisionModelsKeyError as exc:
+                raise ServiceError(str(exc), 422) from None
+            except ArenaStoreError as exc:
+                if (getattr(exc, "store_error", None) or {}).get("code") == "23505":
+                    raise ServiceError("decisionmodels_submission_conflict", 409) from None
+                if (getattr(exc, "store_error", None) or {}).get("code") == "42501":
+                    raise ServiceError("decisionmodels_submission_not_owned", 403) from None
+                raise
         register = operation == "register"
         if operation not in collection.SCOPE or (register and (
             not isinstance(request, dict) or set(request) != {"authorization", "credentials"}
@@ -2863,15 +2935,7 @@ class ArenaService:
         # Historical funders retain private access to the grant they signed after the mode changes.
         if not register and isinstance(envelope, dict):
             mode = next((m for m in ("pilot", "live") if envelope.get("round_id") == collection.scope_id(m)), mode)
-        try:
-            signed = contracts.validate_signed_request(
-                envelope, expected_scope=collection.SCOPE[operation], now=int(self.now().timestamp()),
-                verify_signature=self._config.verify_signature, expected_round_id=collection.scope_id(mode),
-            )
-        except ArenaSignatureError:
-            raise ServiceError("signature_invalid", 401) from None
-        except ArenaContractError:
-            raise ServiceError("collection_request_invalid", 400) from None
+        signed = self._validated_collection_request(operation, envelope, mode)
         hk = signed["hotkey"]
         intake = collection.CollectionIntake(self._store._transport, self._config.credential_manager, mode)
         try:

@@ -415,7 +415,8 @@ def create_app(service: ArenaService) -> FastAPI:
         )
         try:
             result = await run_in_threadpool(service.consume_standing_vault, document, caller)
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError) as exc:
+            telemetry.note_denial(collection_vault.denial_code(exc))
             raise HTTPException(status_code=403, detail="standing_vault_not_authorized") from None
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 

@@ -30,6 +30,8 @@ The same seam carries five other kinds of observation, all equally bounded:
 - ``record_gate`` — one wait on the shared provider concurrency gate, emitted
   only when a call actually waited, timed out, was cancelled, or found no
   capacity. An uncontended call emits nothing.
+- ``note_charge`` — the micro-USD a standing vault reservation authorised on
+  the current request, so an authorised charge is as visible as a refused one.
 - ``note_denial`` — the refusal code the sidecar produced while serving the
   current request, so a 4xx stops being anonymous. Only the literal prefix
   before the first ":" is ever exported.
@@ -130,6 +132,23 @@ def note_denial(code: str, *, error: Optional[BaseException] = None) -> None:
     try:
         metadata = _store_error_metadata(error)
         recorder.note_denial(code, **({"store_error": metadata} if metadata else {}))
+    except BaseException:
+        pass
+
+
+def note_charge(microusd: int) -> None:
+    """Name the micro-USD the current request reserved against the vault.
+
+    The symmetric partner of ``note_denial``: a refused reservation already
+    says why, an authorised one said nothing at all, so a 200 on the standing
+    vault route could not be told apart from a free readback. Only the integer
+    amount is carried — never the model, route, hotkey, job, or request.
+    """
+    recorder = _recorder
+    if recorder is None:
+        return
+    try:
+        recorder.note_charge(int(microusd))
     except BaseException:
         pass
 
@@ -333,6 +352,7 @@ __all__ = [
     "NO_TOOL",
     "StageResult",
     "install_recorder",
+    "note_charge",
     "note_denial",
     "record",
     "record_gate",

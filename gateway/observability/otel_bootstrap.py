@@ -759,8 +759,21 @@ ARENA_HTTP_ATTRIBUTE_TYPES: Dict[str, tuple] = {
 }
 
 ARENA_HTTP_ATTRIBUTE_ALLOWLIST = (
-    frozenset(ARENA_HTTP_ATTRIBUTE_TYPES) | frozenset({"arena.round_id"})
+    frozenset(ARENA_HTTP_ATTRIBUTE_TYPES)
+    | frozenset({"arena.round_id", "arena.charge_microusd"})
 )
+
+# The standing vault authorises a real OpenRouter charge against the lead-order
+# ledger on every success, and the reserved amount was the one fact the request
+# span could not carry: a 200 looked exactly like a free readback. This optional
+# integer names the micro-USD the sidecar reserved, and nothing else — no model,
+# route, hotkey, job, or request content. It is admitted on the one route that
+# reserves, so no other handler can attach a number to its span.
+ARENA_VAULT_CONSUME_ROUTE = "/arena/v1/collection/vault/consume"
+# A fail-closed export ceiling, not the funding policy. The charge cap itself is
+# ``lab_arena.collection_intake.MAX_MICROUSD``, enforced before the reservation;
+# this bound only stops an out-of-range value reaching an exporter.
+ARENA_CHARGE_MAX_MICROUSD = 10_000_000_000
 
 # A registered public round route can name the requested round. The concrete
 # path, query, headers, and other path parameters remain private.
@@ -1177,9 +1190,12 @@ def _validating_exporter(
         if attributes is None:
             return "store_error"
         has_round_id = "arena.round_id" in attributes
+        has_charge = "arena.charge_microusd" in attributes
         expected_types = ARENA_HTTP_ATTRIBUTE_TYPES
         if has_round_id:
             expected_types = {**expected_types, "arena.round_id": (str,)}
+        if has_charge:
+            expected_types = {**expected_types, "arena.charge_microusd": (int,)}
         if not _attributes_conform(attributes, expected_types):
             return "attributes"
         if has_round_id and (
@@ -1187,6 +1203,12 @@ def _validating_exporter(
             or not _canonical_http_round_id(attributes["arena.round_id"])
         ):
             return "round_id"
+        if has_charge and (
+            attributes["http.route"] != ARENA_VAULT_CONSUME_ROUTE
+            or type(attributes["arena.charge_microusd"]) is not int
+            or not 1 <= attributes["arena.charge_microusd"] <= ARENA_CHARGE_MAX_MICROUSD
+        ):
+            return "charge"
         denial = attributes["arena.denial"]
         if denial != ARENA_NO_DENIAL and (
             not _ARENA_DENIAL_RE.fullmatch(denial)
@@ -1196,7 +1218,9 @@ def _validating_exporter(
         trimmed = {
             key: value
             for key, value in attributes.items()
-            if key not in ("arena.denial", "arena.round_id")
+            if key not in (
+                "arena.denial", "arena.round_id", "arena.charge_microusd",
+            )
         }
         return _http_violation(span, trimmed)
 
@@ -1700,6 +1724,9 @@ class ArenaTelemetry:
         # A worker thread receives a copy of the request context. Sharing one
         # mutable value lets a sync route report its denial back to ASGI.
         self._denial = contextvars.ContextVar("arena_denial", default=None)
+        # Per-request reserved charge, same single-request lifetime as the
+        # refusal code above.
+        self._charge = contextvars.ContextVar("arena_charge", default=None)
 
     def flush(self, *, timeout_millis: int = 1000) -> None:
         """Flush queued spans within a bounded graceful-shutdown window."""
@@ -1730,6 +1757,47 @@ class ArenaTelemetry:
             self._denial.set([ARENA_NO_DENIAL, {}])
         except BaseException:
             pass
+
+    # -- reserved charge -------------------------------------------------
+
+    def note_charge(self, microusd: int) -> None:
+        """Record the micro-USD this request reserved against the vault.
+
+        A sync route runs on a worker thread holding a COPY of the request
+        context, so this mutates the shared list the ASGI layer installed
+        rather than rebinding the variable — the same reason ``note_denial``
+        does. Rebinding would be invisible to the span.
+        """
+        try:
+            state = self._charge.get()
+            if state is None:
+                state = [None]
+                self._charge.set(state)
+            state[0] = int(microusd)
+        except BaseException:
+            pass
+
+    def reset_charge(self) -> None:
+        try:
+            self._charge.set([None])
+        except BaseException:
+            pass
+
+    def reset_request(self) -> None:
+        """Clear every per-request note before the next request is served."""
+        self.reset_denial()
+        self.reset_charge()
+
+    def take_charge(self) -> Optional[int]:
+        """Return this request's reserved micro-USD, or None if it reserved none."""
+        try:
+            state = self._charge.get()
+            value = state[0] if state is not None else None
+        except BaseException:
+            return None
+        if type(value) is not int or not 1 <= value <= ARENA_CHARGE_MAX_MICROUSD:
+            return None
+        return value
 
     def take_denial(self) -> str:
         """Return the refusal code's exported form, or the fixed no-denial mark.
@@ -2171,6 +2239,9 @@ def configure_arena_otel(
                     span.set_attribute("arena.round_id", round_id)
                 denial = telemetry.take_denial()
                 span.set_attribute("arena.denial", denial)
+                charge = telemetry.take_charge()
+                if charge is not None and route == ARENA_VAULT_CONSUME_ROUTE:
+                    span.set_attribute("arena.charge_microusd", charge)
                 if int(status_code) == 503 and denial == "arena_store_unavailable":
                     for key, value in telemetry.take_store_error().items():
                         span.set_attribute("arena.store_" + key, value)
@@ -2184,7 +2255,7 @@ def configure_arena_otel(
             app.add_middleware(
                 _GatewayOtelMiddleware,
                 emit=_emit,
-                on_request_start=telemetry.reset_denial,
+                on_request_start=telemetry.reset_request,
             )
 
         return telemetry

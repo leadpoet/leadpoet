@@ -5,7 +5,7 @@ Once the new vault build is approved, a new model, campaign, prompt or output sc
 | Provider | Miner enrollment | Permitted operation | Funding |
 | --- | --- | --- | --- |
 | OpenRouter | `leadpoet collection-register --attested-vault --spend-limit-usd 5 --inference-model '*'` | Text chat completions at `openrouter.ai/api/v1/chat/completions` | The existing subnet reservation, revocation and provider-bill checks apply. |
-| DecisionModels | `leadpoet decisionmodels-register --spend-limit-usd 5 --model '*'` | EU decisions at `api.decisionmodels.io/v1/systemone` | Enrollments stay pending until the gateway can independently verify payer ownership and settled call cost. |
+| DecisionModels | `leadpoet decisionmodels-register --spend-limit-usd 5 --model '*'` | None yet. The vault validates EU decision requests for `api.decisionmodels.io/v1/systemone`, then refuses them with `decisionmodels_vault_spend_cap_required`. | Enrollments stay pending. Funding needs a measured release that enforces the miner's total and per-call charge inside the vault, plus gateway proof of payer ownership and settled call cost. |
 
 OpenRouter supports text, structured responses, sampling controls and client-side function calls. An experiment can declare new functions and return their results on the same build. The worker executes those functions. Use a dedicated funding key with paid account-default plugins disabled, since OpenRouter can apply those settings to every request. [Client tool protocol](https://openrouter.ai/docs/guides/features/tool-calling) · [OpenRouter plugin defaults](https://openrouter.ai/docs/guides/features/plugins/overview)
 

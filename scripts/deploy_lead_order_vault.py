@@ -172,6 +172,30 @@ def deployment_status(path: Path = DEFAULT_DEPLOYMENT_FILE, *, verify_live=False
     return report
 
 
+def stage_next(*, app_compose: Path, image_digest: str, output_path=DEFAULT_DEPLOYMENT_FILE) -> dict[str, object]:
+    """List a prepared build in ``next_compose_hashes`` so clients accept it on boot.
+
+    The build passes the same workload and KMS checks as ``activate``. Base must
+    still approve it, and its boot is still verified in full before any use.
+    """
+    measured = compute_compose_hash(app_compose, image_digest=image_digest)
+    deployment = dict(trust.load_deployment(output_path))
+    if measured["kms_ca_public_key"] != deployment["kms_ca_public_key"]:
+        raise DeploymentConfigError("prepared workload uses a different KMS than the active deployment")
+    if measured["sha256"] == deployment["compose_hash"]:
+        raise DeploymentConfigError("prepared workload is already the active build")
+    following = list(deployment.get("next_compose_hashes", []))
+    if measured["sha256"] not in following:
+        following.append(measured["sha256"])
+    if len(following) > trust._MAX_NEXT:
+        raise DeploymentConfigError("too many next builds are staged; promote or remove one first")
+    deployment["next_compose_hashes"] = following
+    atomic_write_deployment(output_path, deployment)
+    return {"staged": measured["compose_hash"], "pinned_image": measured["pinned_image"],
+            "next_compose_hashes": list(trust.load_deployment(output_path)["next_compose_hashes"]),
+            "deployment_file": str(output_path)}
+
+
 def activate_deployment(*, url: str, app_id: str, kms_contract: str, chain_name: str = "base",
                         kms_root_public_key=None, output_path=DEFAULT_DEPLOYMENT_FILE,
                         verify_live=True, rpc_url=trust.BASE_RPC, expected_compose_hash=None,
@@ -261,6 +285,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preview identifiers offline, without writing a deployment",
     )
 
+    stage = sub.add_parser(
+        "stage-next",
+        help="Add a prepared, reviewed build to next_compose_hashes before committing it in Phala",
+    )
+    stage.add_argument("--app-compose", required=True, type=Path, help="Exact serialized app-compose Phala prepared")
+    stage.add_argument("--image-digest", required=True, help="OCI digest from the reproducible vault release")
+    stage.add_argument("--deployment", type=Path, default=DEFAULT_DEPLOYMENT_FILE,
+                       help="Path to deployment.json (default: lead_order_vault/deployment.json)")
+
     status = sub.add_parser(
         "status",
         help="Report whether lead_order_vault/deployment.json is active or unconfigured",
@@ -298,6 +331,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                 expected_compose_hash=args.expected_compose_hash, app_compose=args.app_compose,
                 image_digest=args.image_digest,
             )
+        elif args.command == "stage-next":
+            report = stage_next(app_compose=args.app_compose, image_digest=args.image_digest,
+                                output_path=args.deployment)
         else:
             report = deployment_status(args.deployment, verify_live=args.verify_live, rpc_url=args.rpc)
     except (DeploymentConfigError, trust.TrustError, chain.ChainError, OSError, ValueError) as exc:

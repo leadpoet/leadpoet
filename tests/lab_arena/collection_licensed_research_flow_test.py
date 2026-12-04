@@ -165,6 +165,8 @@ def _assert_atomic_cutover_rechecks_credit(p, activation, reserve_key, *, expire
             observer.autocommit=True
             until=time.monotonic()+4
             while time.monotonic()<until:
+                # The observer transaction can predate the new activation backend.
+                c.execute("SELECT pg_stat_clear_snapshot()")
                 c.execute("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid)))",(pid,))
                 if c.fetchone()[0]: break
                 time.sleep(.02)

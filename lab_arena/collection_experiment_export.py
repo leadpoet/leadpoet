@@ -392,19 +392,14 @@ def write_dataset(
                 source_ids.append([rid, job.get("artifact_sha256")])
                 if not trained:
                     z.writestr(f"{rid}/job.json", judge._json(job))
-                from lab_arena.collection_programs import run_metadata
-                meta = {
-                    **run_metadata(spec.raw, case["scenario_id"]),
-                    "id": spec.raw["id"],
-                    "arm": arm["id"],
-                    "settings_sha256": spec.settings_hash,
-                    "repeat": repeat,
-                    "role": arm["role"],
-                    "capture_reasoning": arm["capture_reasoning"],
-                    "reasoning_effort": arm["reasoning_effort"],
-                }
-
+                from lab_arena.collection_experiment import experiment_metadata
+                meta = experiment_metadata(spec, case, arm, repeat)
                 program = spec.raw.get("program")
+                # Frozen run metadata predates the optional comparison field.
+                # Enrich only the projection from the verified per-arm policy.
+                export_meta = meta
+                if "budget_retry_tokens" in arm and program and program["collection"] != "C4":
+                    export_meta = {**meta, "budget_retry_tokens": arm["budget_retry_tokens"]}
                 exclusion = training_exclusion(program, case["scenario_id"])
                 if arm["role"] == "continuation" and citation_desk(program):
                     exclusion = CITATION_RULE
@@ -418,7 +413,7 @@ def write_dataset(
                         if (prior["run_id"] != rid or prior["scenario_id"] != job["scenario_id"]
                                 or prior["manifest_sha256"] != job["artifact_sha256"]
                                 or prior["settings_sha256"] != spec.settings_hash
-                                or prior["experiment"] != meta or prior.get("capture_hold")
+                                or prior["experiment"] not in (meta, export_meta) or prior.get("capture_hold")
                                 or prior["partial"] or not prior["verified_complete"]):
                             raise ValueError("prior native trajectory differs from its verified assignment")
                         if split is None:
@@ -426,7 +421,7 @@ def write_dataset(
                         verify_split(prior["split"], split)
                         stats["finished_runs"] += 1
                         stats["code_passed"] += all(prior["checks"].values())
-                        full.write(prior)
+                        full.write(dict(prior, experiment=export_meta))
                         continue
 
                 native = None
@@ -444,7 +439,7 @@ def write_dataset(
                         route=spec.routes[job["model"]],
                         split=stamp,
                         terms_sha256=grants[rid]["consent"]["body"]["terms_sha256"] if pooled else spec.raw["terms_sha256"],
-                        experiment=meta,
+                        experiment=export_meta,
                         source=student,
                         **kwargs,
                     )

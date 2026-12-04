@@ -26,18 +26,20 @@ INKLING_STUDENT_REVISION = "ed40e7da625f594fc9c4990f5f66be24873c22d7"
 STUDENT = QWEN_STUDENT
 CLOSE = "qwen/qwen3.8-27b"
 FAR = "deepseek/deepseek-v4-pro-0813"
+MISTRAL_LARGE = "mistralai/mistral-large-4-0"
 TEACHERS = (
     "moonshotai/kimi-k3.1-pro",
     FAR,
     "deepseek/deepseek-v4.1-flash-1017",
-    "mistralai/mistral-large-4-0",
+    MISTRAL_LARGE,
     CLOSE,
     "nvidia/nemotron-3.5-super-vl",
 )
-FUNDED_RESCUE_RETRY_MODELS = (FAR, "mistralai/mistral-large-4-0")
+FUNDED_RESCUE_RETRY_MODELS = (FAR, MISTRAL_LARGE)
+LATER_TURN_RETRY_TOKENS = 6144
 FRONTIER_EFFORT = "frontier_effort"
 EFFORT_MEASUREMENTS = frozenset({"C5", FRONTIER_EFFORT})
-FRONTIER_EFFORT_MODELS = (FAR, "mistralai/mistral-large-4-0")
+FRONTIER_EFFORT_MODELS = (FAR, MISTRAL_LARGE)
 REMAINING_TEACHERS = tuple(m for m in TEACHERS if m not in {CLOSE, FAR})
 VARIANTS = {1: "base", 2: "brief", 3: "review"}
 BAND = 10_000_000
@@ -48,11 +50,18 @@ FAMILY = re.compile(r"P[1-9][0-9]{0,3}")
 SCENARIO = re.compile(r"(P[1-9][0-9]{0,3})-s([1-9][0-9]{0,7})")
 
 
-def permits_budget_fallback(program, model):
-    if program.get("collection") == "C4":
-        return program.get("source_kind") == "funded_failure" and model in FUNDED_RESCUE_RETRY_MODELS
-    return (program.get("collection") in ("C1", "C2") and program.get("sandbox") in ("P8", "P9", "P10")
-            and model == "mistralai/mistral-large-4-0")
+def allows_later_turn_budget_retry(program, arm):
+    """Only these draw types may freeze the smaller reservation into their manifest."""
+    collection = program.get("collection")
+    if collection in ("C1", "C2") or collection in EFFORT_MEASUREMENTS:
+        return (program.get("sandbox") in ("P8", "P9", "P10")
+                and arm["model"] == MISTRAL_LARGE and arm["max_tokens"] == 8192)
+    return (
+        collection == "C4"
+        and program.get("source_kind") == "funded_failure"
+        and arm["model"] in FUNDED_RESCUE_RETRY_MODELS
+        and arm["max_tokens"] > LATER_TURN_RETRY_TOKENS
+    )
 
 
 def is_eligible_training_ordinal(ordinal) -> bool:
@@ -565,7 +574,7 @@ def producer_partition(builders, family, seed):
     )
 
 
-def verify_selection(proof, raw):
+def verify_selection(proof, raw, *, prompt=None, offers=None):
     """Rebind a high-effort purchase to complete low-effort results from the private watcher."""
     from zipfile import ZipFile
     from hashlib import sha256
@@ -574,13 +583,14 @@ def verify_selection(proof, raw):
     (sid,) = (c["scenario_id"] for c in raw["cases"])
     if (
         not isinstance(proof, dict)
-        or set(proof) != {"schema", "snapshot", "scenario_id", "observations"}
+        or set(proof) - {"source_manifest"} != {"schema", "snapshot", "scenario_id", "observations"}
         or proof["schema"] != "collection.pass-rate-selection.v1"
         or proof["scenario_id"] != sid
         or not re.fullmatch(r"[0-9a-f]{64}", str(proof["snapshot"]))
     ):
         raise ValueError("invalid pass-rate selection")
     observations = proof["observations"]
+    retry_by_model = {arm["model"]: arm.get("budget_retry_tokens") for arm in raw["arms"]}
     repeat_counts = {a["repeats"] for a in raw["arms"]}
     if len(repeat_counts) != 1 or not repeat_counts <= {4, 8}:
         raise ValueError("invalid high-effort repeat count")
@@ -613,6 +623,31 @@ def verify_selection(proof, raw):
     if len(batches) != 1:
         raise ValueError("case was mixed across multiple baseline programs")
     batch = batches.pop()
+    # Some valid C1 archives predate explicit allowance metadata. Bind the
+    # existing comparison to its original manifest before interpreting a missing field.
+    if not isinstance(batch, str) or not re.fullmatch(r"pool-[0-9a-f]{64}", batch):
+        raise ValueError("invalid calibration source batch")
+    parent = proof.get("source_manifest")
+    if parent is None and offers is not None:
+        path = offers / (batch + ".json")
+        if path.is_file():
+            parent = json.loads(read_file(path))
+    if parent is not None:
+        from lab_arena.collection_experiment import load_experiment
+
+        source = load_experiment(parent, prompt, for_archive=True)
+        if source.batch_id != batch or parent["program"]["collection"] != "C1":
+            raise ValueError("calibration source manifest differs from the frozen original")
+        if {a["model"]: a.get("budget_retry_tokens") for a in parent["arms"]} != retry_by_model:
+            raise ValueError("high-effort limits must match the original baseline")
+        if any(retry_by_model.values()):
+            controls = {a["model"]: a for a in parent["arms"]}
+            for arm in raw["arms"]:
+                low = controls[arm["model"]]
+                if any(low.get(field) != arm.get(field) for field in (
+                    "budget_microusd", "max_steps", "max_tokens", "max_run_tokens", "repeats", "capture_reasoning",
+                )):
+                    raise ValueError("high-effort limits must match the original baseline")
     g = index[batch][sid]
     filename = g["dataset_sha256"].removeprefix("sha256:") + ".zip"
     if g["file"] != filename or not re.fullmatch(r"[0-9a-f]{64}\.zip", filename):
@@ -627,13 +662,18 @@ def verify_selection(proof, raw):
                 raise ValueError("calibration row was not released")
             blob = archive.read("trajectories/" + rid + ".jsonl")
             r = json.loads(blob)
+            expected_retry = retry_by_model[obs["model"]]
+            # A legacy export can omit the field only if we verified its frozen low-arm settings.
+            recorded_retry = r["experiment"].get("budget_retry_tokens", expected_retry if parent is not None else None)
             if (
                 "sha256:" + sha256(blob).hexdigest() != obs["row_sha256"]
                 or r["model"] != obs["model"]
+                or (parent is not None and (r["batch_id"] != batch or r["settings_sha256"] != source.settings_hash))
                 or r["run_id"] != rid
                 or r["scenario_id"] != sid
                 or r["experiment"]["repeat"] != obs["repeat"]
                 or r["experiment"]["reasoning_effort"] != "low"
+                or recorded_retry != expected_retry
                 or r["provider_route"] != raw["routes"][obs["model"]]
                 or r["experiment"]["program"]
                 != program("C1", raw["program"]["sandbox"], "base", registry_sha256=raw["program"]["registry_sha256"])

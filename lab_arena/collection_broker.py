@@ -10,7 +10,7 @@ from functools import partial
 from urllib.parse import urlencode
 from decimal import Decimal
 
-from lab_arena import broker, collection_logging, contracts, operations, provider_costs, store
+from lab_arena import broker, collection_logging, collection_openrouter_log, contracts, operations, provider_costs, store
 from lab_arena.collection_judge import QUALIFICATION_JUDGES, JudgeUnavailable, model_family
 from lab_arena.collection_intake import (
     DIRECT_LICENSE_HOSTED_STUDENTS,
@@ -507,6 +507,16 @@ class CollectionBroker:
             elif admitted["logging_enforced"] is True and watch is None and hasattr(self.intake, "logging_watch"):
                 # A route wait or an in-progress reservation can span the cutoff.
                 watch = self.intake.logging_watch(self.job, reservation_active=True)
+        openrouter_post = provider in {"openrouter", "judge"}
+        started_ms = time.time_ns() // 1_000_000 if openrouter_post else None
+
+        def record_post(ended_ms, status, outcome, **fields):
+            collection_openrouter_log.record(
+                model=model, route=self.routes.get(model), payer="judge" if provider == "judge" else "miner",
+                started_ms=started_ms if scoped is None else scoped.post_started_ms,
+                ended_ms=ended_ms, status=status, outcome=outcome, **fields,
+            )
+
         try:
             response = transport.send(
                 method="POST",
@@ -520,6 +530,9 @@ class CollectionBroker:
                 timeout_seconds=timeout,
             )
         except broker.ProviderTransportError as exc:
+            if openrouter_post:
+                outcome = "not_forwarded" if getattr(exc, "forwarded", None) is False else "transport_error"
+                record_post(time.time_ns() // 1_000_000, exc.observed_status, outcome)
             # A provider can send the generation ID before interrupting the body.
             # Keep it for an exact billing lookup without treating the run as complete.
             receipt_id = exc.deepline_job_id if provider == "deepline" else exc.openrouter_generation_id
@@ -542,13 +555,17 @@ class CollectionBroker:
             raise CollectionCallError(
                 "provider transport failed; reservation retained" if cost is None else "provider transport failed after billing"
             ) from None
+        ended_ms = time.time_ns() // 1_000_000 if openrouter_post else None
         try:
             body = json.loads(response.body)
             if not isinstance(body, dict):
                 body = {}
         except (ValueError, UnicodeError, RecursionError):
             body = {}
-        if provider in {"judge", "openrouter"}:
+        contains_credential = broker._response_contains_credential(response, secret)
+        if openrouter_post:
+            outcome = "withheld" if contains_credential or response.internal_provenance is not None else "response"
+            record_post(ended_ms, response.status, outcome, body=body, headers=response.headers)
             cost = provider_costs.openrouter_cost(body)
             cost = None if cost is None else cost.microusd
             _, upstream_id = broker._openrouter_generation_identity(
@@ -587,7 +604,6 @@ class CollectionBroker:
             or secret in upstream_id
         ):
             upstream_id = None
-        contains_credential = broker._response_contains_credential(response, secret)
         identity_mismatch = False
         if response.status == 200 and not contains_credential and model:
             metadata = body.get("openrouter_metadata")

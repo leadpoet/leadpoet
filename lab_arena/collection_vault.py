@@ -467,6 +467,7 @@ class StandingRequest:
 
     def __init__(self, vault, job, lease_hash, request, *, gate=None):
         self.gate = gate
+        self.post_started_ms = None
         self.vault = vault
         self.scope = {"job": job, "lease": lease_hash, "request": request}
         if request.startswith("eval-"):
@@ -497,6 +498,8 @@ class StandingRequest:
                     # below must retain the original, possibly dispatched status.
                     raise VaultUnavailable("standing_vault_queue_timeout", forwarded=False) from None
                 document = dict(document, timeout_seconds=timeout)
+            if document["method"] == "POST":
+                self.post_started_ms = time.time_ns() // 1_000_000
             result = self.vault.standing_call(document, scope, timeout)
         if document["method"] == "POST":
             self.receipt = result["receipt"]

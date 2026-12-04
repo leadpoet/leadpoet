@@ -204,6 +204,26 @@ as `p_after_day` and `p_after_batch` until the returned page is shorter. To roll
 revoke its EXECUTE from `leadpoet_capture_reader`; the Arena readers and the key
 remain unchanged.
 
+### OpenRouter throttling during collection
+
+On the worker host, run this from the deployed runner directory to compare HTTP
+429s per response at different levels of parallelism on each model and route.
+
+```sh
+journalctl -u 'leadpoet-collection-shard@*.service' -u leadpoet-collection-pilot.service \
+  --since '1 hour ago' -o cat | python3 -m scripts.summarize_collection_throttles
+```
+
+Each private `collection_openrouter_post` event includes the client start and end
+times. For sealed calls the start is after local queue admission. Overlap is
+estimated from completed intervals across workers. Calls still running at the
+end of the window and missing journal records can lower the estimate.
+Compare rates within a route using the response count in each bucket.
+The report counts in-flight spending refusals (402) separately. A 429 with
+`limit_source=unknown` means the response supplied no recognized source.
+Inspect the event for an available error type, provider code, retry delay, or
+numeric limit headers. [OpenRouter's guide to rate limits](https://openrouter.ai/docs/api_reference/limits)
+
 ### Collection queue health
 
 Migration `847-collection-queue-status-reader.sql` adds two aggregate-only

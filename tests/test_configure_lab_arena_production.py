@@ -547,6 +547,122 @@ def _run_request_with_fake_client(tmp_path, raw, *, expect_success=True, return_
     return client.state["versions"][client.state["current"]]
 
 
+def _ranked_harness_request(*, apply=True, updates=None, **overrides):
+    request = {
+        "secret_id": MODULE.GATEWAY_SECRET,
+        "allowed_accounts": ["493765492819"],
+        "apply": apply,
+        "role": "ranked_harness_only",
+        "aliases": {},
+        "updates": {MODULE.RANKED_HARNESS_KEY: MODULE.RANKED_HARNESS_PATH},
+    }
+    if updates is not None:
+        request["updates"] = updates
+    request.update(overrides)
+    return request
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("apply", [False, True])
+def test_operator_ranked_harness_preserves_unrelated_values(encoded, apply):
+    source = {
+        "KEEP": "fixture-sensitive-value",
+        "LAB_ARENA_MODE": "live",
+        MODULE.RANKED_HARNESS_KEY: "/old/pinned/harness",
+    }
+    raw = (json.dumps(source, separators=(",", ":")) if encoded else
+           "".join(f"export {key}={entry}\n" for key, entry in source.items()))
+    client = _MemorySecrets(raw)
+    result = MODULE._configure_secret_request(
+        _ranked_harness_request(apply=apply), client=client, account="493765492819"
+    )
+    assert result["changed_keys"] == [MODULE.RANKED_HARNESS_KEY]
+    assert result["applied"] is apply
+    assert client.state["versions"]["initial"] == raw
+    if not apply:
+        assert client.puts == [] and client.state["current"] == "initial"
+        return
+    assert len(client.puts) == 1
+    updated = client.state["versions"][client.state["current"]]
+    expected = {**source, MODULE.RANKED_HARNESS_KEY: MODULE.RANKED_HARNESS_PATH}
+    if encoded:
+        assert json.loads(updated) == expected
+    else:
+        assert updated == "".join(f"export {key}={entry}\n" for key, entry in expected.items())
+    assert "fixture-sensitive-value" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("override, expected", [
+    ({"secret_id": MODULE.VALIDATOR_SECRET}, "ranked_harness_scope_invalid"),
+    ({"updates": {"WRONG_KEY": MODULE.RANKED_HARNESS_PATH}}, "ranked_harness_scope_invalid"),
+    ({"updates": {MODULE.RANKED_HARNESS_KEY: "/tmp/not-pinned"}}, "ranked_harness_path_invalid"),
+    ({"updates": {MODULE.RANKED_HARNESS_KEY: MODULE.RANKED_HARNESS_PATH, "KEEP": "changed"}}, "ranked_harness_scope_invalid"),
+    ({"aliases": {"SOURCE": MODULE.RANKED_HARNESS_KEY}}, "ranked_harness_scope_invalid"),
+    ({"service_key": "sb_secret_forbidden"}, "ranked_harness_scope_invalid"),
+    ({"role": "gateway"}, "ranked_harness_scope_invalid"),
+])
+def test_operator_ranked_harness_rejects_scope_expansion_without_write(override, expected):
+    raw = json.dumps({"KEEP": "same"})
+    client = _MemorySecrets(raw)
+    with pytest.raises(MODULE.ConfigurationError, match=expected):
+        MODULE._configure_secret_request(
+            _ranked_harness_request(**override), client=client, account="493765492819"
+        )
+    assert client.puts == []
+    assert client.state == {"current": "initial", "versions": {"initial": raw}}
+
+
+def test_operator_rejects_unknown_secret_role_without_write():
+    raw = json.dumps({"KEEP": "same"})
+    client = _MemorySecrets(raw)
+    with pytest.raises(MODULE.ConfigurationError, match="secret_role_invalid"):
+        MODULE._configure_secret_request(
+            _ranked_harness_request(role="unknown", updates={"UNRESTRICTED": "value"}),
+            client=client,
+            account="493765492819",
+        )
+    assert client.puts == []
+
+
+def test_ranked_harness_cli_routes_only_pinned_gateway_key(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(
+        MODULE,
+        "_configure_secret",
+        lambda request, **authority: calls.append((request, authority)) or {"ok": True},
+    )
+    assert MODULE.main([
+        "--ranked-harness", "--check", "--allowed-account", "493765492819",
+        "--aws-profile", "fixture-profile",
+    ]) == 0
+    assert calls == [({
+        "secret_id": MODULE.GATEWAY_SECRET,
+        "allowed_accounts": ["493765492819"],
+        "apply": False,
+        "role": "ranked_harness_only",
+        "aliases": {},
+        "updates": {MODULE.RANKED_HARNESS_KEY: MODULE.RANKED_HARNESS_PATH},
+    }, {"profile": "fixture-profile"})]
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_ranked_harness_apply_keeps_authorization_gate(monkeypatch, capsys):
+    monkeypatch.delenv(MODULE.AUTH_ENV, raising=False)
+    monkeypatch.setattr(MODULE, "_configure_secret", lambda *args, **kwargs: pytest.fail("unauthorized remote call"))
+    assert MODULE.main([
+        "--ranked-harness", "--apply", "--allowed-account", "493765492819",
+    ]) == 2
+    assert MODULE.AUTH_ENV in capsys.readouterr().err
+
+
+def test_ranked_harness_scope_is_mutually_exclusive():
+    with pytest.raises(SystemExit):
+        MODULE.build_parser().parse_args([
+            "--ranked-harness", "--collection-mode", "pilot",
+            "--allowed-account", "493765492819",
+        ])
+
+
 def test_operator_fake_aws_preserves_space_values_and_identical_unrelated_duplicates(tmp_path):
     raw = "SSH_CLIENT=10.0.0.1 123 22\nREPEAT=same\nREPEAT=same\nOPENROUTER_API_KEY=or\nSCRAPINGDOG_API_KEY=sd\nDEEPLINE_API_KEY=deep\nSUPABASE_URL=https://db.example\nSUPABASE_ANON_KEY=anon\n"
     updated = _run_request_with_fake_client(tmp_path, raw)

@@ -474,6 +474,7 @@ class CollectionBroker:
                 self.job["job_id"],
                 store.hash_lease_token(self.job["lease_token"]),
                 request_id,
+                gate=getattr(self.intake, "vault_gate", None),
             )
             transport = collection_vault.VaultTransport(scoped)
         # Before paying for another call, read whether the miner's workspace

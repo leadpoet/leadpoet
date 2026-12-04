@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from decimal import Decimal
 from functools import lru_cache
 import hmac
@@ -34,7 +35,7 @@ def client():
     if not enabled() or not os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN"):
         raise ValueError("standing_vault_unavailable")
     return VaultClient(
-        trust.load_deployment(), os.environ["LEAD_ORDER_VAULT_CALLER_TOKEN"]
+        trust.load_deployment(), os.environ["LEAD_ORDER_VAULT_CALLER_TOKEN"], batch_owner_reads=True
     )
 
 
@@ -308,7 +309,8 @@ store.FUNCTION_SIGNATURES.update(
 class StandingRequest:
     """A single paid request and its optional, receipt-bound free generation lookup."""
 
-    def __init__(self, vault, job, lease_hash, request):
+    def __init__(self, vault, job, lease_hash, request, *, gate=None):
+        self.gate = gate
         self.vault = vault
         self.scope = {"job": job, "lease": lease_hash, "request": request}
         self.receipt = None
@@ -327,7 +329,16 @@ class StandingRequest:
             }
         else:
             scope = self.scope
-        result = self.vault.standing_call(document, scope, timeout)
+        with ExitStack() as stack:
+            if self.gate is not None:
+                try:
+                    timeout = stack.enter_context(self.gate(timeout))
+                except TimeoutError:
+                    # The queue was never entered. A timeout from actual I/O
+                    # below must retain the original, possibly dispatched status.
+                    raise VaultUnavailable("standing_vault_queue_timeout", forwarded=False) from None
+                document = dict(document, timeout_seconds=timeout)
+            result = self.vault.standing_call(document, scope, timeout)
         if document["method"] == "POST":
             self.receipt = result["receipt"]
             self.credit = result.get("standing_credit")

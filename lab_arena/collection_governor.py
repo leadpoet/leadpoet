@@ -79,7 +79,7 @@ def retry_after_seconds(header):
 class GovernedIntake(CollectionIntake):
     _credential_reader = "working_credential"
 
-    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, preview_lock=None, before_claim=None, research_registration=None, independent_research=False, required_research_tariff=None):
+    def __init__(self, database, credentials, epoch, routes, current_epoch, *, admission_lock=nullcontext, preview_lock=None, before_claim=None, research_registration=None, independent_research=False, required_research_tariff=None, vault_gate=None):
         super().__init__(database, credentials, "live")
         self.epoch = epoch
         self.routes = routes
@@ -87,6 +87,7 @@ class GovernedIntake(CollectionIntake):
         self.admission_lock = admission_lock
         self.preview_lock = preview_lock if preview_lock is not None else admission_lock
         self.before_claim = before_claim
+        self.vault_gate = vault_gate
         self.research_registration = research_registration
         self.independent_research = independent_research
         self.required_research_tariff = required_research_tariff

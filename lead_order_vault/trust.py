@@ -211,7 +211,7 @@ def verified_identity(deployment: Mapping, identity: Any) -> Mapping:
     return identity
 
 
-def on_chain(deployment: Mapping, identity: Mapping, rpc_url: str) -> str:
+def on_chain(deployment: Mapping, identity: Mapping, rpc_url: str, *, batch: bool = False) -> str:
     """The app's owner on Base, once Base confirms what ``deployment.json`` and the vault claim."""
 
     try:
@@ -219,7 +219,7 @@ def on_chain(deployment: Mapping, identity: Mapping, rpc_url: str) -> str:
                               kms_contract_hex=str(deployment["kms_contract"]), app_id_hex=str(deployment["app_id"]),
                               kms_root_public_key_hex=str(deployment["kms_root_public_key"]),
                               compose_hash_hex=str(identity.get("compose_hash") or ""),
-                              kms_ca_public_key_hex=deployment.get("kms_ca_public_key"))
+                              kms_ca_public_key_hex=deployment.get("kms_ca_public_key"), batch=batch)
     except chain.ChainError as error:
         raise TrustError("Base does not confirm the vault (%s)." % error) from None
 

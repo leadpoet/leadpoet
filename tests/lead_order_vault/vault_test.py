@@ -272,6 +272,44 @@ def test_trust_reads_base_itself(monkeypatch, epoch):
     assert trust.on_chain(DEPLOYMENT, _identity(compose_hash=COMPOSE_HASH), "rpc") == "0x" + "99" * 20
 
 
+@pytest.mark.parametrize("fault", [None, "duplicate", "missing", "wrong_network", "revoked", "epoch",
+                                  "wrong_root", "wrong_build", "noninteger_id", "throttled_epoch", "legacy"])
+def test_standing_owner_reads_one_complete_independent_base_batch(monkeypatch, fault):
+    import io
+
+    _base(monkeypatch, registered=fault != "revoked", approved=fault != "wrong_build",
+          root=_compressed(_key(0x6666)) if fault == "wrong_root" else None,
+          chain_id=1 if fault == "wrong_network" else 8453, epoch=1 if fault == "epoch" else 0)
+    source = chain._rpc
+    seen = []
+    def respond(request, timeout):
+        doc = json.loads(request.data)
+        seen.append(doc)
+        assert isinstance(doc, list) and len(doc) == 6
+        replies = [{"id": x["id"], "jsonrpc": "2.0", "result": source("base", x["method"], x["params"])}
+                   for x in reversed(doc)]
+        if fault == "missing":
+            replies.pop()
+        elif fault == "duplicate":
+            replies[-1] = replies[0]
+        elif fault == "noninteger_id":
+            replies[-1]["id"] = True
+        elif fault in ("throttled_epoch", "legacy"):
+            epoch_reply = next(r for r in replies if r["id"] == 4)
+            del epoch_reply["result"]
+            epoch_reply["error"] = ({"code": -32005, "message": "rate limited"} if fault == "throttled_epoch"
+                                   else {"code": 3, "message": "execution reverted"})
+        return io.BytesIO(json.dumps(replies).encode())
+
+    monkeypatch.setattr(chain.urllib.request, "urlopen", respond)
+    if fault not in (None, "legacy"):
+        with pytest.raises(trust.TrustError):
+            trust.on_chain(DEPLOYMENT, _identity(compose_hash=COMPOSE_HASH), "https://example.test", batch=True)
+    else:
+        assert trust.on_chain(DEPLOYMENT, _identity(compose_hash=COMPOSE_HASH), "https://example.test", batch=True) == "0x" + "99" * 20
+    assert len(seen) == 1
+
+
 @pytest.mark.parametrize("changes,reason", [
     ({"root": _compressed(_key(0x6666))}, "kms_root_mismatch"),  # deployment.json names another KMS root
     ({"registered": False}, "app_not_registered"),

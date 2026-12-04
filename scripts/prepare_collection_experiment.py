@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import sys
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -44,16 +45,35 @@ def store_private_json(path, value):
 
 
 @contextmanager
-def lock_pool_directory(directory):
+def lock_pool_directory(directory, *, timeout=None):
     import fcntl
 
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        if timeout is None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+            return
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("standing vault request queue")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(min(0.1, remaining))
+        yield remaining
     finally:
         os.close(fd)
+
+
+def lock_pool_vault_request(directory, lane, timeout):
+    # The measured vault accepts 128 connections. Leave 16 available for its
+    # other callers, including enrollment, ownership proofs and billing reads.
+    return lock_pool_directory(directory / f".vault-request-{lane % 112}", timeout=timeout)
 
 
 def lock_pool_preview(directory, shard, *, lane=None, lanes=0):

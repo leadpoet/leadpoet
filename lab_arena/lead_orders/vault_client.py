@@ -77,7 +77,8 @@ class VaultTransportError(ProviderTransportError):
 class VaultClient:
     """``deployment`` comes from ``trust.load_deployment``: url, app id, KMS root."""
 
-    def __init__(self, deployment: Mapping[str, Any], caller_token: str) -> None:
+    def __init__(self, deployment: Mapping[str, Any], caller_token: str, *, batch_owner_reads=False) -> None:
+        self._batch_owner_reads = batch_owner_reads
         self._url = str(deployment["url"]).rstrip("/")
         self._deployment = deployment
         self._token = caller_token
@@ -97,7 +98,10 @@ class VaultClient:
                 return self._client
         try:
             identity, certificate = trust.connect(self._deployment)
-            trust.on_chain(self._deployment, identity, trust.BASE_RPC)
+            if self._batch_owner_reads:
+                trust.on_chain(self._deployment, identity, trust.BASE_RPC, batch=True)
+            else:
+                trust.on_chain(self._deployment, identity, trust.BASE_RPC)
         except (trust.TrustError, OSError, ValueError, KeyError, TypeError):
             raise VaultUnavailable("vault_unverified", forwarded=False) from None
         fresh = httpx.Client(verify=trust.tls_context(certificate), follow_redirects=False, trust_env=False)

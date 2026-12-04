@@ -241,6 +241,7 @@ def source_diagnostic(error_code: str) -> Dict[str, Any]:
 
 def provider_response_observation(
     document: Any, *, raw_http_status: int, effective_http_status: Optional[int] = None,
+    known_sources=OPENROUTER_LIMIT_SOURCES,
 ) -> Dict[str, Any]:
     """Retain fixed provider observations without granting retry or cost authority."""
 
@@ -258,7 +259,7 @@ def provider_response_observation(
     source = metadata.get("limit_source") if isinstance(metadata, Mapping) else None
     if (error["code"] in (402, 429)
         and error["code"] in (raw_http_status, effective_http_status)
-        and isinstance(source, str) and source in OPENROUTER_LIMIT_SOURCES):
+        and isinstance(source, str) and source in known_sources):
         result["provider_limit_source"] = source
     return result
 

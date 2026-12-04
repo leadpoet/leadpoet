@@ -147,7 +147,7 @@ def test_viewer_coverage_and_partial_runs_do_not_become_native_labels():
         assert training_status(dict(base, **{field: False})) is None
 
 
-def _assert_atomic_cutover_rechecks_credit(p, activation, reserve_key):
+def _assert_atomic_cutover_rechecks_credit(p, activation, reserve_key, *, expire):
     """A balance update arriving after a good preview must stop actual activation."""
     from concurrent.futures import ThreadPoolExecutor
     import time
@@ -156,7 +156,10 @@ def _assert_atomic_cutover_rechecks_credit(p, activation, reserve_key):
         with changing.cursor() as cur:
             cur.execute("SELECT pg_backend_pid()")
             pid=cur.fetchone()[0]
-            cur.execute("UPDATE collection_provider_credit SET key_room=0 WHERE key_id=%s", (reserve_key,))
+            if expire:
+                cur.execute("UPDATE collection_provider_credit SET observed_at=clock_timestamp()-interval '14 minutes 57 seconds' WHERE key_id=%s", (reserve_key,))
+            else:
+                cur.execute("UPDATE collection_provider_credit SET key_room=0 WHERE key_id=%s", (reserve_key,))
         work=workers.submit(apply,p,activation)
         with p.driver.connect(**p.dsn) as observer, observer.cursor() as c:
             observer.autocommit=True
@@ -167,10 +170,12 @@ def _assert_atomic_cutover_rechecks_credit(p, activation, reserve_key):
                 time.sleep(.02)
             else:
                 pytest.fail("activation did not wait for a concurrent balance change")
+        if expire:
+            time.sleep(3.1)  # The witnessed observation expires while its provider row is locked.
         changing.commit()
         with pytest.raises(Exception,match="usable 700, required 1000"):
             work.result(timeout=8)
-    p.sql("UPDATE collection_provider_credit SET key_room=NULL WHERE key_id=%s",(reserve_key,),owner=True)
+    p.sql("UPDATE collection_provider_credit SET observed_at=clock_timestamp(),key_room=NULL WHERE key_id=%s",(reserve_key,),owner=True)
 
 
 @pytest.mark.parametrize("rate", [13000, 15000])
@@ -281,7 +286,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         assert (values["provider_wallets"], values["usable_microusd"], values["normal_microusd"],
                 values["reserve_marginal_microusd"], values["cheapest_draw_microusd"]) == (2,1100,700,400,200)
         if not independent and not enforcing:
-            _assert_atomic_cutover_rechecks_credit(p,activate,reserve[6].adapted["key_id"])
+            for expire in (False, True):
+                _assert_atomic_cutover_rechecks_credit(p,activate,reserve[6].adapted["key_id"],expire=expire)
         apply(p,activate);apply(p,activate)
         apply(p,prepare)  # A delayed prepare receipt must never reopen an old-rate grant.
         p.sql("DELETE FROM public.collection_selected_slots WHERE batch_id=%s",(assigned["batch_id"],),owner=True)

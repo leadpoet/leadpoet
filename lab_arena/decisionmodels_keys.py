@@ -31,6 +31,7 @@ REVOKED = "revoked"
 _HOTKEY_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{46,48}$")
 _ENVELOPE_RE = re.compile(r"^lov1\.[A-Za-z0-9_-]{32,4095}$")
 _SHA_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_MODEL_SCOPE = re.compile(r"(?:\*|[a-z0-9][a-z0-9._-]{0,79})")
 
 
 class DecisionModelsKeyError(ValueError):
@@ -89,6 +90,7 @@ def consent_document(
     submission_id: str,
     miner_hotkey: str,
     spend_limit_microusd: int,
+    model: str = MODEL,
     opt_in: bool = True,
 ) -> dict[str, Any]:
     """Build consent metadata used to bind a non-callable vault purpose."""
@@ -97,6 +99,8 @@ def consent_document(
     hotkey = _hotkey(miner_hotkey)
     if opt_in is not True:
         raise DecisionModelsKeyError("explicit_opt_in_required")
+    if not isinstance(model, str) or not _MODEL_SCOPE.fullmatch(model):
+        raise DecisionModelsKeyError("decisionmodels_model_scope_invalid")
     if type(spend_limit_microusd) is not int or not 1 <= spend_limit_microusd <= 10_000_000_000:
         raise DecisionModelsKeyError("spend_limit_invalid")
     return {
@@ -104,7 +108,7 @@ def consent_document(
         "submission_id": sid,
         "miner_hotkey": hotkey,
         "provider": PROVIDER,
-        "model": MODEL,
+        "model": model,
         "region": REGION,
         "task_scope": TASK_SCOPE,
         "opt_in": True,
@@ -163,7 +167,7 @@ class Enrollment:
             "submission_id": self.submission_id,
             "miner_hotkey": self.miner_hotkey,
             "provider": PROVIDER,
-            "model": MODEL,
+            "model": self.consent["model"],
             "region": REGION,
             "task_scope": TASK_SCOPE,
             "consent": consent,
@@ -214,7 +218,7 @@ def validate_enrollment(
     miner_hotkey = _hotkey(hotkey)
     submission_id = _submission_id(payload["submission_id"])
     envelope = _envelope(payload["envelope"])
-    if payload["provider"] != PROVIDER or payload["model"] != MODEL or payload["region"] != REGION:
+    if payload["provider"] != PROVIDER or payload["region"] != REGION:
         raise DecisionModelsKeyError("decisionmodels_scope_invalid")
     if payload["task_scope"] != TASK_SCOPE or payload["opt_in"] is not True:
         raise DecisionModelsKeyError("explicit_opt_in_required")
@@ -236,6 +240,7 @@ def validate_enrollment(
         submission_id=submission_id,
         miner_hotkey=miner_hotkey,
         spend_limit_microusd=cap,
+        model=payload["model"],
     )
     consent_hash = consent_sha256(consent)
     if provider != PROVIDER or purpose != enrollment_purpose(consent_hash) or header_hotkey != miner_hotkey:
@@ -265,7 +270,7 @@ def public_record(row: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "submission_id": row.get("submission_id"),
         "provider": PROVIDER,
-        "model": MODEL,
+        "model": row.get("model", MODEL),
         "region": REGION,
         "task_scope": TASK_SCOPE,
         "miner_hotkey": row.get("miner_hotkey"),

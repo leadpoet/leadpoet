@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS public.collection_decisionmodels_keys (
   sequence BIGSERIAL NOT NULL UNIQUE,
   miner_hotkey TEXT NOT NULL CHECK(miner_hotkey ~ '^[1-9A-HJ-NP-Za-km-z]+$' AND length(miner_hotkey) BETWEEN 46 AND 48),
   provider TEXT NOT NULL CHECK(provider='decisionmodels'),
-  model TEXT NOT NULL CHECK(model='reax-1.3'),
+  model TEXT NOT NULL CHECK(model='*' OR model ~ '^[a-z0-9][a-z0-9._-]{0,79}$'),
   region TEXT NOT NULL CHECK(region='eu'),
   task_scope TEXT NOT NULL CHECK(task_scope='live_gtm_research'),
   consent JSONB NOT NULL CHECK(jsonb_typeof(consent)='object'),
@@ -60,7 +60,8 @@ CREATE OR REPLACE FUNCTION public.collection_decisionmodels_register_v1(
 RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $register864$
 DECLARE prior public.collection_decisionmodels_keys;
 BEGIN
- IF p_provider IS DISTINCT FROM 'decisionmodels' OR p_model IS DISTINCT FROM 'reax-1.3' OR p_region IS DISTINCT FROM 'eu'
+ IF p_provider IS DISTINCT FROM 'decisionmodels' OR p_model IS NULL
+    OR (p_model<>'*' AND p_model !~ '^[a-z0-9][a-z0-9._-]{0,79}$') OR p_region IS DISTINCT FROM 'eu'
     OR p_task_scope IS DISTINCT FROM 'live_gtm_research'
     OR p_hotkey IS NULL OR p_hotkey !~ '^[1-9A-HJ-NP-Za-km-z]+$'
     OR length(p_hotkey) NOT BETWEEN 46 AND 48

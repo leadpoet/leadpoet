@@ -66,14 +66,13 @@ def register(args, keypair, *, session=requests) -> int:
     submission_id = str(uuid.uuid4())
     try:
         cap = decisionmodels_keys.spend_limit_microusd(args.spend_limit_usd)
+        consent = decisionmodels_keys.consent_document(
+            submission_id=submission_id, miner_hotkey=keypair.ss58_address,
+            spend_limit_microusd=cap, model=getattr(args, "model", decisionmodels_keys.MODEL),
+        )
     except decisionmodels_keys.DecisionModelsKeyError:
-        print("Decision Models spending limit is invalid")
+        print("Decision Models spending limit or model scope is invalid")
         return 2
-    consent = decisionmodels_keys.consent_document(
-        submission_id=submission_id,
-        miner_hotkey=keypair.ss58_address,
-        spend_limit_microusd=cap,
-    )
     consent_hash = decisionmodels_keys.consent_sha256(consent)
     try:
         from lead_order_vault import trust
@@ -100,7 +99,7 @@ def register(args, keypair, *, session=requests) -> int:
     body = {
         "submission_id": submission_id,
         "provider": decisionmodels_keys.PROVIDER,
-        "model": decisionmodels_keys.MODEL,
+        "model": consent["model"],
         "region": decisionmodels_keys.REGION,
         "task_scope": decisionmodels_keys.TASK_SCOPE,
         "opt_in": True,

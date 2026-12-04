@@ -2903,6 +2903,7 @@ class ArenaService:
                         raise ServiceError("decisionmodels_enrollment_not_stored", 409)
                     return decisionmodels_keys.public_record({
                         **result,
+                        "model": enrollment.consent["model"],
                         "status": result.get("status_detail", decisionmodels_keys.PENDING_PROVIDER_PROOF),
                     })
                 if operation == "decisionmodels_revoke":

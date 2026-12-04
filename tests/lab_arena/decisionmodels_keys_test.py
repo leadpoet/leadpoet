@@ -82,6 +82,17 @@ def test_public_record_omits_ciphertext_and_exposes_pending_status():
     assert ENVELOPE not in json.dumps(public)
 
 
+@pytest.mark.parametrize("allowed_model", ["future-test-model", "*"])
+def test_model_permission_is_signed_and_cannot_be_widened(allowed_model):
+    consent = dm.consent_document(submission_id=SUBMISSION, miner_hotkey=HOTKEY,
+                                  spend_limit_microusd=400_000, model=allowed_model)
+    header = {**_header(ENVELOPE), "purpose": dm.enrollment_purpose(dm.consent_sha256(consent))}
+    enrollment = dm.validate_enrollment(HOTKEY, {**_payload(), "model": allowed_model}, read_header=lambda _: header)
+    assert enrollment.public_request()["model"] == allowed_model
+    with pytest.raises(dm.DecisionModelsKeyError, match="mismatch"):
+        dm.validate_enrollment(HOTKEY, {**_payload(), "model": allowed_model}, read_header=_header)
+
+
 def test_signed_consent_provenance_reconstructs_from_single_ciphertext():
     enrollment = dm.validate_enrollment(HOTKEY, _payload(), read_header=_header)
     signed = {

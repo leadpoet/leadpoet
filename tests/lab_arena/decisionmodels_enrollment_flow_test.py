@@ -50,7 +50,7 @@ def test_miner_lifecycle_with_original_signature_and_encrypted_storage(database,
     monkeypatch.setattr(trust, "on_chain", lambda *args, **kwargs: "test-owner")
     secret = "fixture-only-nonfunctional-DecisionModels-token"
     monkeypatch.setattr(cli.getpass, "getpass", lambda prompt: secret)
-    args = SimpleNamespace(api_base_url="https://testserver", mode="live", spend_limit_usd="1")
+    args = SimpleNamespace(api_base_url="https://testserver", mode="live", spend_limit_usd="1", model="*")
     class Session:
         def post(self, url, json, timeout, allow_redirects):
             assert allow_redirects is False and timeout > 0
@@ -61,7 +61,7 @@ def test_miner_lifecycle_with_original_signature_and_encrypted_storage(database,
             assert cli.register(args, miner, session=session) == 0
             result = json.loads(capsys.readouterr().out)
             args.submission_id = result["submission_id"]
-            assert result["status"] == "pending_provider_proof"
+            assert (result["status"], result["model"]) == ("pending_provider_proof", "*")
             assert cli.statement(args, other, session=session) == 0
             assert json.loads(capsys.readouterr().out)["enrollments"] == []
             assert cli.revoke(args, other, session=session) != 0
@@ -76,6 +76,7 @@ def test_miner_lifecycle_with_original_signature_and_encrypted_storage(database,
             assert cli.statement(args, miner, session=session) == 0
             statement = capsys.readouterr().out
             assert "lov1." not in statement and secret not in statement
-            assert json.loads(statement)["enrollments"][0]["status"] == "revoked"
+            row = json.loads(statement)["enrollments"][0]
+            assert (row["status"], row["model"]) == ("revoked", "*")
     finally:
         database_transport.close()

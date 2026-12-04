@@ -2817,13 +2817,13 @@ class ArenaService:
             ):
                 activated = self._store._transport.rpc("collection_pool_active_v1", {})
                 if activated is True:
+                    rate = collection_intake.active_pool_reward_rate(self._store._transport)
                     if task_scope == collection_intake.LIVE_RESEARCH_POOL_SCOPE:
                         return collection_intake.terms(
                             mode,
                             collection_intake.LIVE_RESEARCH_POOL_SCOPE,
-                            reward_rate_bps=15000, funded_provider=funded_provider, source_profile=source_profile,
+                            reward_rate_bps=rate, funded_provider=funded_provider, source_profile=source_profile,
                         )
-                    rate = collection_intake.active_pool_reward_rate(self._store._transport)
                     return collection_intake.terms(mode, collection_intake.POOL_SCOPE, reward_rate_bps=rate)
                 if activated is not False:
                     raise ArenaStoreUnavailable("collection pool readiness unavailable")

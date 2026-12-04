@@ -8,7 +8,7 @@ from email.utils import parsedate_to_datetime
 
 from lab_arena import chain
 from lab_arena.collection_intake import CollectionIntake
-from lab_arena.collection_pool import LIVE_RESEARCH_POOL_TERMS_HASH
+from lab_arena.collection_pool import LIVE_RESEARCH_GRANT_HASHES
 from lab_arena.collection_prices import CatalogError, endpoint_prices
 from lab_arena.collection_rewards import emission_valuation
 
@@ -123,7 +123,7 @@ class GovernedIntake(CollectionIntake):
         if not params["batch"].startswith("pool-"):
             raise ValueError("governor only admits standing collection")
         routes = {m: self.routes[m] for m in set(params["models"])}
-        if params["terms_hash"] == LIVE_RESEARCH_POOL_TERMS_HASH:
+        if params["terms_hash"] in LIVE_RESEARCH_GRANT_HASHES:
             routes["_research_registration"] = self.research_registration
             if self.independent_research:
                 self._refresh_research_provider_room()

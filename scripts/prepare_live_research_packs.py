@@ -14,7 +14,7 @@ from lab_arena.collection_judge import digest
 from lab_arena.collection_research import FrozenResearchCases
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
-    LIVE_RESEARCH_POOL_TERMS_HASH,
+    LIVE_RESEARCH_POOL_TERMS_BY_RATE,
     POOL_PAYMENT_RULE,
 )
 from lab_arena.collection_research_capture import INDEPENDENT_PAYERS, PUBLIC_COMPANY_GRANT, REQUIRED_APPROVALS, ResearchGrant
@@ -142,7 +142,7 @@ def compile_live_research_packs(
                 "mode": "live",
                 "task_scope": LIVE_RESEARCH_POOL_SCOPE,
                 "payment_rule": POOL_PAYMENT_RULE,
-                "terms_sha256": LIVE_RESEARCH_POOL_TERMS_HASH,
+                "terms_sha256": LIVE_RESEARCH_POOL_TERMS_BY_RATE[13000][1],
                 "registration_id": registration_id,
                 "scenario_id": scenario_id,
                 "model": model,
@@ -163,7 +163,7 @@ def compile_live_research_packs(
                 "registration_id": registration_id,
                 "miner_hotkey": miner_hotkey,
                 "owner_coldkey": owner_coldkey,
-                "terms_sha256": LIVE_RESEARCH_POOL_TERMS_HASH,
+                "terms_sha256": LIVE_RESEARCH_POOL_TERMS_BY_RATE[13000][1],
                 "scenario_id": scenario_id,
                 "icp_sha256": lic["icp_sha256"],
                 "model": model,

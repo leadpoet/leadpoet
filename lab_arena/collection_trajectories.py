@@ -33,7 +33,7 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
     from lab_arena import collection_intake as intake
 
     from lab_arena.collection_pool import (
-        LIVE_RESEARCH_POOL_SCOPE, LIVE_RESEARCH_POOL_TERMS_HASH, LIVE_RESEARCH_POOL_TERMS_BY_RATE, LIVE_RESEARCH_PROVIDER_TERMS_HASH, PUBLIC_SCRAPE_SCOPE, PUBLIC_SCRAPE_TERMS_HASH,
+        LIVE_RESEARCH_POOL_SCOPE, RESEARCH_BATCH_RATE, LIVE_RESEARCH_POOL_TERMS_BY_RATE, research_terms_by_rate,
         POOL_TERMS_HASH, POOL_TERMS_BY_RATE, STANDING_POOL_SCOPES, job_reward_rate,
     )
     pool = mode == "live" and scope in STANDING_POOL_SCOPES and re.fullmatch(r"pool-[0-9a-f]{64}", batch)
@@ -41,7 +41,7 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
         raise ValueError("standing release requires a live pool experiment")
     permitted = {POOL_TERMS_HASH} if pool else {intake.SYNTHETIC_TRAINING_TERMS_HASH}
     if scope == LIVE_RESEARCH_POOL_SCOPE and pool:
-        permitted = {LIVE_RESEARCH_POOL_TERMS_HASH}
+        permitted = set(RESEARCH_BATCH_RATE)
     if mode == "live" and scope == intake.TASK_SCOPE and intake.PAID_OFFER_ID.fullmatch(batch):
         permitted = {intake.PAID_WORKFLOW_TERMS_HASH}
     if scope == intake.CORRECTION_SCOPE:
@@ -87,7 +87,7 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
             signed_rate = next((value for value, (_, signed_hash) in rates.items()
                                 if terms_hash == signed_hash), None)
             if scope == LIVE_RESEARCH_POOL_SCOPE and body.get("funded_provider") == "openrouter":
-                if terms_hash != LIVE_RESEARCH_PROVIDER_TERMS_HASH:
+                if rate != RESEARCH_BATCH_RATE[digest] or terms_hash != research_terms_by_rate("openrouter")[rate][1]:
                     raise ValueError("wrong independent OpenRouter grant")
                 tool = auth.get("deepline_funder")
                 if not isinstance(tool, dict):
@@ -99,11 +99,11 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
                 )
                 if (intake.standing_limit(dl["body"]) != tool["limit"]
                         or dl["body"].get("funded_provider") != "deepline"
-                        or dl["body"].get("terms_sha256") != (PUBLIC_SCRAPE_TERMS_HASH if dl["body"].get("source_profile") == PUBLIC_SCRAPE_SCOPE else LIVE_RESEARCH_PROVIDER_TERMS_HASH)
+                        or dl["body"].get("terms_sha256") != research_terms_by_rate("deepline", dl["body"].get("source_profile"))[rate][1]
                         or dl["hotkey"] != tool["miner_hotkey"]
                         or str(UUID(hex=dl["request_id"])) != tool["registration_id"]):
                     raise ValueError("invalid independent Deepline grant")
-                signed_rate = 15000
+                signed_rate = rate
             elif "deepline_funder" in auth or "funded_provider" in body:
                 raise ValueError("unexpected separate funding grant")
             if signed_rate is None or rate < signed_rate:

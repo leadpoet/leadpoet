@@ -61,6 +61,21 @@ class Experiment:
         return self.raw["mode"] == "pilot"
 
 
+def experiment_metadata(spec, case, arm, repeat):
+    from lab_arena.collection_programs import run_metadata
+
+    return {
+        **run_metadata(spec.raw, case["scenario_id"]),
+        "id": spec.raw["id"],
+        "arm": arm["id"],
+        "settings_sha256": spec.settings_hash,
+        "repeat": repeat,
+        "role": arm["role"],
+        "capture_reasoning": arm["capture_reasoning"],
+        "reasoning_effort": arm["reasoning_effort"],
+    }
+
+
 def source_revisions(raw=None):
     from lab_arena.collection_workflow import (
         CORRECTION_CHAMPION_REV,
@@ -699,12 +714,24 @@ class ExperimentMeter:
         return result
 
 
+def _settlement_read(read, *args):
+    """Read the same settlement input once more on a transient infrastructure error."""
+    from lab_arena.chain import ArenaChainError
+    from lab_arena.store import ArenaStoreUnavailable
+
+    try:
+        return read(*args)
+    except (ArenaChainError, ArenaStoreUnavailable):
+        return read(*args)
+
+
 def finish_pool_job(intake, database, job, status, quality, artifact, epoch):
     # A lost HTTP response or epoch-boundary race never warrants a second model
     # call. Check for the immutable original completion before retrying settlement.
     args = (job["job_id"], job["lease_token"], status, quality, artifact)
+    current_epoch = _settlement_read(epoch)
     try:
-        return intake.complete(*args, epoch())
+        return intake.complete(*args, current_epoch)
     except Exception as exc:
         if status == "failed":
             if isinstance(exc, IntakeError):
@@ -712,7 +739,7 @@ def finish_pool_job(intake, database, job, status, quality, artifact, epoch):
             # A partial run can have no manifest. Confirm the original lease with
             # the idempotent finish RPC, including when the first reply was lost.
             return intake.complete(*args, epoch())
-        rows = database.rpc("collection_batch_jobs_v1", {"p_batch": job["batch_id"]})
+        rows = _settlement_read(database.rpc, "collection_batch_jobs_v1", {"p_batch": job["batch_id"]})
         prior = next((j for j in rows if j["job_id"] == job["job_id"]), {})
         if prior.get("status") == status and prior.get("artifact_sha256") == artifact:
             return prior
@@ -827,17 +854,7 @@ def run_experiment(
         run_id = job["job_id"]
         case, arm, repeat = spec.slots[job["slot"]]
         batch = spec.batch_id
-        from lab_arena.collection_programs import run_metadata
-        meta = {
-            **run_metadata(spec.raw, case["scenario_id"]),
-            "id": spec.raw["id"],
-            "arm": arm["id"],
-            "settings_sha256": spec.settings_hash,
-            "repeat": repeat,
-            "role": arm["role"],
-            "capture_reasoning": arm["capture_reasoning"],
-            "reasoning_effort": arm["reasoning_effort"],
-        }
+        meta = experiment_metadata(spec, case, arm, repeat)
         meter = None
         generator_finished = False
         journal = WorkflowJournal(objects, batch, run_id)
@@ -972,7 +989,7 @@ def run_experiment(
                     manifest["uses_checkpoint_evidence"] = True
                 journal.finish("completed")
                 evidence = native_payment_evidence(objects, job, manifest)
-                usage = adapter.usage()
+                usage = _settlement_read(adapter.usage)
                 if (
                     usage["settled_microusd"] != evidence["cost_microusd"]
                     or usage["inflight_calls"]

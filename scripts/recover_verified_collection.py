@@ -10,6 +10,7 @@ from uuid import UUID
 from lab_arena.collection_experiment import (
     CAPTURE_V2,
     SCHEMA,
+    experiment_metadata,
     load_experiment,
     source_revisions,
 )
@@ -47,14 +48,14 @@ def replay(db, objects, job_id, prompt):
     with db.cursor() as cur:
         cur.execute(
             """SELECT batch_id,miner_hotkey,model,scenario_id,harness_commit,reward_rate_bps,
-                       artifact_sha256,price_microusd FROM public.collection_jobs
-                       WHERE job_id=%s AND mode='live' AND status='failed' AND accepted_epoch IS NULL""",
+                       artifact_sha256,price_microusd,slot FROM public.collection_jobs
+                       WHERE job_id=%s AND network='finney' AND netuid=71 AND mode='live' AND status='failed' AND accepted_epoch IS NULL""",
             (job_id,),
         )
         data = cur.fetchone()
     if not data:
         raise ValueError("original job is not a failed, unpaid assignment")
-    batch, hotkey, model, scenario, agent, rate, source, price = data
+    batch, hotkey, model, scenario, agent, rate, source, price, slot = data
     if not source or price or not batch.startswith("pool-"):
         raise ValueError("original job lacks a finished standing artifact")
     job = dict(
@@ -65,7 +66,7 @@ def replay(db, objects, job_id, prompt):
         scenario_id=scenario,
         harness_commit=agent,
         mode="live",
-        reward_rate_bps=rate,
+        **({"reward_rate_bps": rate} if rate is not None else {}),
     )
     ref = json.loads(
         objects.get_bounded(f"collection/{batch}/{job_id}/interruption.json", 8192)
@@ -76,22 +77,23 @@ def replay(db, objects, job_id, prompt):
     if (
         failure["job_id"] != job_id
         or failure.get("generator_finished") is not True
-        or failure.get("cause") not in ("ArenaStoreError", "ArenaStoreUnavailable")
+        or failure.get("cause") not in ("ArenaStoreError", "ArenaStoreUnavailable", "ArenaChainError")
     ):
         raise ValueError(
-            "source is not a finished generator interrupted during storage"
+            "source is not a finished generator interrupted by an infrastructure failure"
         )
     archive = failure["archived"]
     raw = read_artifact(
         objects, batch, job_id, "settings", archive["settings"], 2 << 20
     )
-    spec = load_experiment(raw, prompt)
-    if (
-        spec.batch_id != batch
-        or failure["experiment"]["role"] != "expert"
-        or raw.get("payment_rule") != POOL_PAYMENT_RULE
-    ):
-        raise ValueError("unsupported funding or recovery role")
+    spec = load_experiment(raw, prompt, for_archive=True)
+    if spec.batch_id != batch or raw.get("payment_rule") != POOL_PAYMENT_RULE or not 0 <= slot < len(spec.slots):
+        raise ValueError("incorrect original standing assignment")
+    case, arm, repeat = spec.slots[slot]
+    expected_meta = experiment_metadata(spec, case, arm, repeat)
+    if (failure["experiment"] != expected_meta or case["scenario_id"] != scenario
+            or arm["model"] != model or source_revisions(raw)[0] != agent):
+        raise ValueError("interruption does not match its frozen slot")
     grant = verified_grants(
         FundingConsent(db),
         batch,
@@ -131,8 +133,28 @@ def replay(db, objects, job_id, prompt):
         capture_version=CAPTURE_V2,
         judge_policy=asdict(spec.policy),
     )
+    for field, kind, expected in (
+        ("student_source", "student-source", case.get("source_sha256")),
+        ("producer_attestation", "producer-attestation", raw.get("provenance_sha256") if case.get("source_sha256") else None),
+    ):
+        ref = archive.get(kind)
+        if (ref or {}).get("sha256") != expected:
+            raise ValueError("correction provenance differs from its frozen source")
+        if ref is not None:
+            read_artifact(objects, batch, job_id, kind, ref, 128 << 20)
+            manifest[field] = ref
+    if arm["role"] == "continuation" and scenario.startswith("P8-"):
+        manifest["uses_checkpoint_evidence"] = True
     receipts = []
     proof = native_payment_evidence(objects, job, manifest, receipts_out=receipts)
+    if "native-verification" in archive:
+        recorded = read_artifact(objects, batch, job_id, "native-verification", archive["native-verification"], 4 << 20)
+        if recorded != proof:
+            raise ValueError("replayed verification differs from its original")
+    if "manifest" in archive:
+        original_manifest = read_artifact(objects, batch, job_id, "manifest", archive["manifest"], 2 << 20)
+        if original_manifest != {**manifest, "verification": archive.get("native-verification")}:
+            raise ValueError("replayed manifest differs from its original")
     if proof["complete_verified"] is not True or not receipts:
         raise ValueError("native replay did not verify a complete trajectory")
     with db.cursor() as cur:

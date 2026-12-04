@@ -512,7 +512,8 @@ class CollectionBroker:
 
         def record_post(ended_ms, status, outcome, **fields):
             collection_openrouter_log.record(
-                model=model, route=self.routes.get(model), payer="judge" if provider == "judge" else "miner",
+                model=model or "unknown", route=getattr(self, "routes", {}).get(model) or "unknown",
+                payer="judge" if provider == "judge" else "miner",
                 started_ms=started_ms if scoped is None else scoped.post_started_ms,
                 ended_ms=ended_ms, status=status, outcome=outcome, **fields,
             )

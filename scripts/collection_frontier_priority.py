@@ -7,6 +7,7 @@ from pathlib import Path
 
 from psycopg2.extras import Json
 
+from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
 from lab_arena.collection_intake import STANDING_ROUTES
 from lab_arena.collection_programs import identity, is_eligible_training_ordinal
 from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
@@ -39,7 +40,10 @@ def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None):
                 or (collection, variant) not in {("C1", "base"), ("C2", "brief"), ("C2", "review")}
                 or not is_eligible_training_ordinal(ordinal)):
             raise ValueError("changed frozen training case")
-        if cap != budget or cap != RECOMMENDED_CAPS_MICROUSD[model] or route != STANDING_ROUTES[model].tag:
+        if cap != budget or cap != RECOMMENDED_CAPS_MICROUSD[model]:
+            continue
+        scoped_reference = doc.get("comparison_slots_only") and (model, route) == (REFERENCE_MODEL, REFERENCE_ROUTE)
+        if route != STANDING_ROUTES[model].tag and not scoped_reference:
             continue
         cell = (collection, family, variant, model)
         if rank == 0:
@@ -48,7 +52,7 @@ def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None):
             if doc.get("comparison_slots_only") and slot not in comparisons.get(batch, {}).get(scenario, {}).get(model, ()):
                 continue
             groups[cell][batch, scenario].append(
-                dict(b=batch, i=slot, prior=rank, cap=cap, model=model, scenario=scenario)
+                dict(b=batch, i=slot, prior=rank, cap=cap, model=model, scenario=scenario, route=route)
             )
     before = sum(pending.values())
     remaining = limit - before
@@ -145,7 +149,6 @@ def visit(connection, catalogue: Path, digest: str, *, apply=False):
                 return result | dict(gate="native claim drain")
         # Work can be claimed during the read-only scan. Recheck model, original cap, case,
         # rank, transfers and current provider holds before changing any selected slot.
-        candidates = [r | {"route": STANDING_ROUTES[r["model"]].tag} for r in chosen]
         cursor.execute("""
             with x as (select * from jsonb_to_recordset(%s::jsonb)
                 as t(b text,i int,prior int,cap bigint,model text,scenario text,route text))
@@ -158,7 +161,7 @@ def visit(connection, catalogue: Path, digest: str, *, apply=False):
                              and h.unavailable_until>statement_timestamp())
               and not exists(select from collection_standing_route_slots t where (t.source_batch,t.slot)=(x.b,x.i)
                              or (t.successor_batch,t.slot)=(x.b,x.i))
-            """, (Json(candidates),))
+            """, (Json(chosen),))
         matches = set(cursor.fetchall())
         selected = [r for r in chosen if (r["b"], r["i"]) in matches]
         if selected:

@@ -79,3 +79,43 @@ def test_matched_frontier_priority_respects_the_native_drain(ordered, tmp_path):
     assert result["gate"] == "native claim drain" and result["promoted"] == 0
     assert p.sql("select count(*) from collection_selected_slots where batch_id=%s and work_rank=2",
                  (batch,), owner=True) == 2
+
+
+def test_named_reference_draw_keeps_its_original_route_in_the_claim(ordered, tmp_path):
+    from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
+
+    p = ordered
+    register(p, 1, 1, 5_000_000, proof("original-reference-wallet", 5_000_000))
+    name, model = "named-reference-frontier", REFERENCE_MODEL
+    batch = "pool-" + digest(name)
+    doc = pack(model)
+    doc["comparison_slots_only"] = True
+    for arm in doc["pattern"]:
+        arm[2] = REFERENCE_ROUTE
+    cap, case = CAPS[model], doc["cases"][0]
+    for slot in (0, 1):
+        select(p, name, slot, 2, cap)
+
+    def claim(expected):
+        return p.rpc("governed_claim", str(uuid4()), "sha256:" + digest(str(uuid4())), batch, "live",
+                     p.harness, Json([case] * 2), Json([model] * 2), Json({model: 0}), Json({model: cap}),
+                     POOL_TERMS_HASH, expected, 201, Json({model: REFERENCE_ROUTE}))
+
+    assert claim(None) == {"model": model}
+    with p.driver.connect(**p.dsn) as db, db.cursor() as c:
+        c.execute("create table if not exists lab_arena_restart_claim_control "
+                  "(singleton boolean primary key, operator_paused boolean, guard_commitment text)")
+        c.execute("grant select on lab_arena_restart_claim_control to lab_arena_owner")
+        c.execute("insert into lab_arena_restart_claim_control(singleton,operator_paused,guard_commitment) "
+                  "values(true,false,'') on conflict(singleton) do update set operator_paused=false")
+    file = tmp_path / "case.json"
+    file.write_text(json.dumps({"packs": {batch: doc}, "comparisons": {batch: {case: {model: [0, 1]}}}}))
+    # A default-route hold must not block this independently frozen endpoint.
+    p.rpc("route_backoff", model, STANDING_ROUTES[model].tag, 60)
+    with closing(p.driver.connect(**p.dsn)) as conn:
+        result = visit(conn, file, sha256(file.read_bytes()).hexdigest(), apply=True)
+    assert result["promoted"] == 2
+    job = claim(model)
+    assert job["budget_microusd"] == cap
+    assert p.sql("select route from collection_governed_jobs where job_id=%s",
+                 (job["job_id"],), owner=True) == REFERENCE_ROUTE

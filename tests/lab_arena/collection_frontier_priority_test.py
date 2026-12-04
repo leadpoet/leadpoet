@@ -138,3 +138,24 @@ def test_frozen_study_can_select_only_its_named_model_slots():
         ("study", 1), ("routine", 0)
     ]
     assert [r["b"] for r in choose(packs, rows, set(), 16)[0]] == ["routine"]
+
+
+def test_named_comparison_uses_its_original_qualified_reference_route():
+    from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
+
+    doc = pack(REFERENCE_MODEL)
+    for arm in doc["pattern"]:
+        arm[2] = REFERENCE_ROUTE
+    rows = [("paired", i, 2, CAPS[REFERENCE_MODEL]) for i in (0, 1)]
+    comparisons = {"paired": {doc["cases"][0]: {REFERENCE_MODEL: [0, 1]}}}
+    def check(held):
+        return choose({"paired": doc}, rows, held, 4, comparisons=comparisons)[0]
+
+    assert not check(set())
+    doc["comparison_slots_only"] = True
+    picks = check({(REFERENCE_MODEL, STANDING_ROUTES[REFERENCE_MODEL].tag)})
+    assert [(r["i"], r["route"]) for r in picks] == [(0, REFERENCE_ROUTE), (1, REFERENCE_ROUTE)]
+    assert not check({(REFERENCE_MODEL, REFERENCE_ROUTE)})
+    for arm in doc["pattern"]:
+        arm[2] = "unqualified/route"
+    assert not check(set())

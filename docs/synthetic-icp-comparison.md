@@ -4,6 +4,8 @@ This SN71 study tests whether Inkling 2 Mini and TypeSafe Jev respond correctly 
 
 Mini uses OpenRouter chat on PrimeIntellect Flex. Jev uses the Decisions API on TypeSafe ZDR. Each request pins a single endpoint and price ceiling, disables fallback and requires zero retention. Each of the 96 one-call jobs has a 500 micro-USD ceiling. The signed sales-sandbox grant funds inference. Its original rate and the epoch reward limits govern miner compensation. Actual provider charges, including failed or unresolved calls, remain in the native ledger.
 
+The [Decision Models funding proposal](decision-models-funding.md) describes how to evaluate REAX against these same cases before offering miners a new funding option.
+
 ## Run a bounded comparison
 
 1. Preview the pack offline. Generate each receipt once to a new path in an owner-controlled directory. Keep its exact bytes, including the final newline.

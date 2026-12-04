@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import argparse
 import base64
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -48,14 +49,16 @@ def store_private_json(path, value):
 def lock_pool_directory(directory, *, timeout=None):
     import fcntl
 
+    if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
+        raise TimeoutError("standing vault request queue")
+    deadline = None if timeout is None else time.monotonic() + timeout
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        if timeout is None:
+        if deadline is None:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
             return
-        deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -65,6 +68,9 @@ def lock_pool_directory(directory, *, timeout=None):
                 break
             except BlockingIOError:
                 time.sleep(min(0.1, remaining))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("standing vault request queue")
         yield remaining
     finally:
         os.close(fd)

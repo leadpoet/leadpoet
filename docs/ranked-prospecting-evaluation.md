@@ -23,7 +23,7 @@ Each Sonnet job is capped at $3.89 and each Opus job at $7.77. A fully used rost
    ```
 
 2. Release the reviewed gateway, worker and matching attested vault. Apply the reviewed database migration through the existing owner process. Only a change to the measured vault's credential handling, permitted egress or request protocol requires its reproducible build and Safe signatures. The case bank, model revisions and prices live outside the measured vault. Verify the deployed identity before accepting keys or dispatching. [Vault release procedure](gamma-lead-order-vault.md#releasing)
-3. Install the pinned Poet checkout under the worker's private `experiment-inputs/ranked-prospecting/<commit>/` directory next to its offers directory. Use the exact source bytes. Stage the pack after all 36 initial inputs validate.
+3. Install the pinned Poet checkout under the worker's private `experiment-inputs/ranked-prospecting/<commit>/` directory next to its offers directory. Mount the same read-only checkout at the gateway and set `LAB_ARENA_RANKED_HARNESS` to its `harness/campaign-fixtures` directory. The gateway replays the previous model actions in the pinned simulator and checks the complete next request before authorizing a charge. Stage the pack after all 36 initial inputs validate.
 
    ```sh
    python -m scripts.prepare_collection_experiment ranked-prospecting stage --batch pool-cdee88411edaf34cfb9253409c5296d564935aeaf0d4bd493682514521a6c8aa --directory "$OFFERS"
@@ -33,3 +33,7 @@ Each Sonnet job is capped at $3.89 and each Opus job at $7.77. A fully used rost
 5. Read the scorecard with `python -m scripts.prepare_collection_experiment ranked-prospecting report --experiment-inputs "$EXPERIMENT_INPUTS"`. Compare verified accepted leads, violations and settled cost on matched completed cases. Incomplete runs reduce coverage. Report both completed coverage and the original denominator before using results to choose a training experiment.
 
 DecisionModels REAX uses its own provider credential and discrete decision API. Its earlier ICP evaluation and these multi-turn Claude campaigns answer different questions. DecisionModels keys require separate miner consent. The provider's public inference credential alone cannot verify the account funding source or the settled cost of an individual call. [DecisionModels API reference](https://decisionmodels.io/docs/api/reference) · [DecisionModels ICP pilot](https://github.com/leadpoet/leadpoet/pull/1656)
+
+After the gateway release and migration 864, miners can run `leadpoet decisionmodels-register --spend-limit-usd 5` with their wallet and hotkey options. The example sets a $5 ceiling. The CLI verifies the vault identity, prompts privately for the key and sends the encrypted envelope with signed consent for REAX 1.3 in the EU. The miner can check it with `leadpoet decisionmodels-statement` and withdraw consent with `leadpoet decisionmodels-revoke --submission-id <uuid>`. A pending enrollment authorizes zero paid calls. The $420 Claude budget has a separate scope.
+
+Use `--model MODEL_ID` to restrict enrollment to another model, or explicitly pass `--model '*'` to allow future models on the same EU inference endpoint under the same research scope and spending ceiling. The chosen scope appears on the miner's statement. Each funded experiment still needs its own authorized jobs.

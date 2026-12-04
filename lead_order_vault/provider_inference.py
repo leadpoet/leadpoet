@@ -1,0 +1,550 @@
+"""The narrowly scoped provider-inference operation for the measured vault.
+
+This is intentionally not a general HTTP proxy.  A caller supplies a
+provider-scoped, miner-opted-in grant and a sealed key; the measured image
+selects the provider, method and path from this table.  The gateway still
+authorizes the exact request before the key is opened.  A grant can change
+the model, workflow and output shape without changing this module, but it
+cannot change the egress authority.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
+from typing import Any, Mapping
+
+from . import envelope as env
+from .tools import TOOLS
+
+
+NAMESPACE = "provider_inference"
+PURPOSE = "provider_inference_v1"
+METHOD = "POST"
+MAX_BODY_BYTES = 1024 * 1024
+MAX_TIMEOUT_SECONDS = 300.0
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+MAX_OPENROUTER_TOKENS = 16_384
+MAX_AUTHORIZED_CALL_MICROUSD = 10_000_000_000
+_SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
+_TEXT = re.compile(r"^[^\x00\r\n]{1,160}$")
+_HOTKEY = re.compile(r"^[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]{40,64}$")
+_REGIONS = frozenset({"eu", "global"})
+_MODEL = re.compile(r"^[^\x00\r\n]{1,160}$")
+_CONSENT_SCOPES = {
+    "openrouter": "leadpoet.provider_inference.v1",
+    "decisionmodels": "leadpoet.decisionmodels_key.v1",
+}
+_PERMIT_SCHEMA = "leadpoet.provider_cost_permit.v1"
+_OPENROUTER_PRICE_COMPONENTS = frozenset(("prompt", "completion", "request"))
+_OPENROUTER_MAX_TOKEN_PRICE = Decimal("1000")
+_OPENROUTER_REQUEST_PRICE = Decimal("0")
+
+
+@dataclass(frozen=True)
+class ProviderPolicy:
+    provider: str
+    host: str
+    path: str
+    envelope_kind: str
+
+
+# Only operations already reviewed for the provider's inference endpoint are
+# admitted.  OpenRouter's Responses route is deliberately absent until the
+# existing client and privacy checks support it. Decision Models is admitted
+# only through its consent-bound enrollment and still relies on gateway proof
+# before a pending enrollment can run.
+POLICIES = {
+    "openrouter": ProviderPolicy(
+        "openrouter", TOOLS["openrouter"].host, "/api/v1/chat/completions", "standing-paid"
+    ),
+    "decisionmodels": ProviderPolicy(
+        "decisionmodels", "api.decisionmodels.io", "/v1/systemone", "decisionmodels-enrollment"
+    ),
+}
+
+
+class InferenceError(ValueError):
+    """Safe request validation failure; never includes a key or prompt."""
+
+
+def _sha256(value: bytes) -> str:
+    return "sha256:" + hashlib.sha256(value).hexdigest()
+
+
+def _text(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not _TEXT.fullmatch(value):
+        raise InferenceError(field + "_invalid")
+    return value
+
+
+def _hash(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not _SHA256.fullmatch(value):
+        raise InferenceError(field + "_invalid")
+    return value
+
+
+def consent_document(*, provider: str, model: str, region: str, task_scope: str,
+                     miner_hotkey: str, spend_limit_microusd: int) -> dict[str, Any]:
+    """Build the non-secret opt-in recorded in a normal collection registration."""
+
+    if provider not in _CONSENT_SCOPES or not _MODEL.fullmatch(model):
+        raise InferenceError("consent_invalid")
+    if region not in _REGIONS or not _TEXT.fullmatch(task_scope):
+        raise InferenceError("consent_invalid")
+    if not _HOTKEY.fullmatch(miner_hotkey):
+        raise InferenceError("consent_invalid")
+    if type(spend_limit_microusd) is not int or not 1 <= spend_limit_microusd <= MAX_AUTHORIZED_CALL_MICROUSD:
+        raise InferenceError("consent_invalid")
+    return {
+        "scope": _CONSENT_SCOPES[provider],
+        "miner_hotkey": miner_hotkey,
+        "provider": provider,
+        "model": model,
+        "region": region,
+        "task_scope": task_scope,
+        "opt_in": True,
+        "spend_limit_microusd": spend_limit_microusd,
+    }
+
+
+def consent_sha256(consent: Mapping[str, Any]) -> str:
+    return _sha256(env.canonical(consent))
+
+
+def _decimal(value: Any, field: str) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise InferenceError(field + "_invalid")
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        raise InferenceError(field + "_invalid") from None
+    if not result.is_finite() or result < 0:
+        raise InferenceError(field + "_invalid")
+    return result
+
+
+def _micro_ceiling(value: Decimal) -> int:
+    return int(value.to_integral_value(rounding=ROUND_CEILING))
+
+
+def _strict_response_format(value: Any) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, dict) or set(value) != {"type", "json_schema"} or value["type"] != "json_schema":
+        return False
+    schema = value["json_schema"]
+    return (
+        isinstance(schema, dict)
+        and set(schema) == {"name", "strict", "schema"}
+        and isinstance(schema["name"], str)
+        and 1 <= len(schema["name"]) <= 64
+        and schema["strict"] is True
+        and isinstance(schema["schema"], dict)
+    )
+
+
+def _decode_body(value: Any) -> bytes:
+    if not isinstance(value, str):
+        raise InferenceError("body_invalid")
+    try:
+        body = base64.b64decode(value, validate=True)
+    except (ValueError, TypeError):
+        raise InferenceError("body_invalid") from None
+    if not 1 <= len(body) <= MAX_BODY_BYTES:
+        raise InferenceError("body_invalid")
+    return body
+
+
+def _parse_json(body: bytes) -> dict[str, Any]:
+    try:
+        document = json.loads(body)
+    except (ValueError, UnicodeError, RecursionError):
+        raise InferenceError("body_json_invalid") from None
+    if not isinstance(document, dict) or not isinstance(document.get("model"), str):
+        raise InferenceError("body_shape_invalid")
+    _text(document["model"], "model")
+    if document.get("provider") is not None:
+        policy = document["provider"]
+        if not isinstance(policy, dict) or set(policy) - {
+            "only", "zdr", "allow_fallbacks", "data_collection", "require_parameters", "max_price"
+        }:
+            raise InferenceError("provider_policy_invalid")
+        if (
+            not isinstance(policy.get("only"), list)
+            or len(policy["only"]) != 1
+            or not isinstance(policy["only"][0], str)
+            or not policy["only"][0]
+            or policy.get("zdr") is not True
+            or policy.get("allow_fallbacks") is not False
+            or policy.get("data_collection") != "deny"
+            or policy.get("require_parameters") is not True
+        ):
+            raise InferenceError("provider_policy_invalid")
+        prices = policy.get("max_price")
+        if not isinstance(prices, dict) or set(prices) != _OPENROUTER_PRICE_COMPONENTS:
+            raise InferenceError("provider_price_invalid")
+        prompt = _decimal(prices["prompt"], "provider_prompt_price")
+        completion = _decimal(prices["completion"], "provider_completion_price")
+        request = _decimal(prices["request"], "provider_request_price")
+        if (prompt > _OPENROUTER_MAX_TOKEN_PRICE
+                or completion > _OPENROUTER_MAX_TOKEN_PRICE
+                or request != _OPENROUTER_REQUEST_PRICE):
+            raise InferenceError("provider_price_invalid")
+    return document
+
+
+def _validate_openrouter_body(body: bytes, document: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the bounded tariff and liability for one text-only chat call."""
+
+    allowed = {"model", "messages", "max_tokens", "provider", "response_format"}
+    if set(document) - allowed or not {"model", "messages", "max_tokens", "provider"} <= set(document):
+        raise InferenceError("openrouter_wire_invalid")
+    max_tokens = document["max_tokens"]
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= MAX_OPENROUTER_TOKENS:
+        raise InferenceError("max_tokens_invalid")
+    messages = document["messages"]
+    if not isinstance(messages, list) or not 1 <= len(messages) <= 128:
+        raise InferenceError("messages_invalid")
+    for message in messages:
+        if (
+            not isinstance(message, dict)
+            or set(message) != {"role", "content"}
+            or message["role"] not in {"system", "user", "assistant"}
+            or not isinstance(message["content"], str)
+            or not message["content"]
+        ):
+            raise InferenceError("messages_invalid")
+    if not _strict_response_format(document.get("response_format")):
+        raise InferenceError("response_format_invalid")
+    policy = document["provider"]
+    if not isinstance(policy, dict):
+        raise InferenceError("provider_policy_invalid")
+    prices = policy["max_price"]
+    prompt = _decimal(prices["prompt"], "provider_prompt_price")
+    completion = _decimal(prices["completion"], "provider_completion_price")
+    # Every UTF-8 byte is conservatively counted as one prompt token.  This is
+    # intentionally an overestimate; it gives an enforceable liability bound
+    # without a tokenizer or a provider-side fallback price.
+    liability = max(1, _micro_ceiling(prompt * len(body)) + _micro_ceiling(completion * max_tokens))
+    return {
+        "max_tokens": max_tokens,
+        "prompt_price": str(prompt),
+        "completion_price": str(completion),
+        "request_price": "0",
+        "liability_microusd": liability,
+        "provider_route": policy["only"][0],
+    }
+
+
+def _validate_decisionmodels_body(document: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the dormant provider permit limited to the reviewed SystemOne shape."""
+
+    if set(document) != {"model", "state", "questions"}:
+        raise InferenceError("decisionmodels_wire_invalid")
+    if not isinstance(document["state"], (str, dict)) or not document["state"]:
+        raise InferenceError("decisionmodels_state_invalid")
+    if not isinstance(document["questions"], dict) or not document["questions"]:
+        raise InferenceError("decisionmodels_questions_invalid")
+    return {"liability_microusd": None, "provider_route": "/v1/systemone"}
+
+
+def _validate_permit(permit: Any, provider: str, model: str, region: str, total: int) -> tuple[int, str]:
+    if provider != "decisionmodels":
+        if permit is not None:
+            raise InferenceError("provider_permit_invalid")
+        return 0, ""
+    if not isinstance(permit, dict) or set(permit) != {
+        "schema", "provider", "model", "region", "max_call_microusd", "proof_sha256"
+    }:
+        raise InferenceError("provider_permit_invalid")
+    if permit["schema"] != _PERMIT_SCHEMA or permit["provider"] != provider or permit["region"] != region:
+        raise InferenceError("provider_permit_invalid")
+    if permit["model"] not in {"*", model}:
+        raise InferenceError("provider_permit_invalid")
+    max_call = permit["max_call_microusd"]
+    if isinstance(max_call, bool) or not isinstance(max_call, int) or not 1 <= max_call <= min(total, MAX_AUTHORIZED_CALL_MICROUSD):
+        raise InferenceError("provider_permit_invalid")
+    proof = _hash(permit["proof_sha256"], "provider_permit_proof")
+    # The gateway must independently verify this proof.  The vault binds its
+    # exact permit and hash into the admission MAC, but never invents proof.
+    return max_call, _sha256(env.canonical(permit))
+
+
+def parse_document(document: Mapping[str, Any]) -> tuple[
+    str, dict[str, Any], dict[str, Any], bytes, dict[str, Any], float, int
+]:
+    """Validate the transport-independent inference request.
+
+    The outer request has no URL or caller headers.  This keeps the measured
+    operation from becoming a user-controlled proxy.
+    """
+
+    if not isinstance(document, Mapping) or set(document) - {
+        "envelope", "consent", "grant", "registration", "body_b64", "timeout_seconds", "max_response_bytes"
+    } or not {"envelope", "consent", "grant", "body_b64"} <= set(document):
+        raise InferenceError("request_invalid")
+    envelope = document["envelope"]
+    grant = document["grant"]
+    consent = document["consent"]
+    if not isinstance(envelope, str) or not envelope.startswith(env.PREFIX):
+        raise InferenceError("envelope_invalid")
+    if not isinstance(consent, dict):
+        raise InferenceError("consent_invalid")
+    if not isinstance(grant, dict):
+        raise InferenceError("grant_invalid")
+    if "registration" in document and not isinstance(document["registration"], dict):
+        raise InferenceError("registration_invalid")
+    body = _decode_body(document["body_b64"])
+    parsed = _parse_json(body)
+    if "timeout_seconds" not in document or "max_response_bytes" not in document:
+        raise InferenceError("explicit_limits_required")
+    timeout = document["timeout_seconds"]
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= MAX_TIMEOUT_SECONDS:
+        raise InferenceError("timeout_invalid")
+    max_bytes = document["max_response_bytes"]
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not 0 < max_bytes <= MAX_RESPONSE_BYTES:
+        raise InferenceError("max_response_bytes_invalid")
+    return envelope, consent, grant, body, parsed, float(timeout), max_bytes
+
+
+def _validate_openrouter_registration(
+    registration: Mapping[str, Any] | None,
+    *,
+    registration_hash: str,
+    consent: Mapping[str, Any],
+    consent_hash: str,
+    miner_hotkey: str,
+    grant: Mapping[str, Any],
+) -> None:
+    """Require the exact signed live registration behind a standing-paid seal."""
+
+    if not isinstance(registration, Mapping) or set(registration) != {
+        "schema_version", "scope", "round_id", "hotkey", "timestamp", "request_id", "body", "signature"
+    }:
+        raise InferenceError("registration_invalid")
+    if (
+        registration["schema_version"] != "leadpoet.lab_arena.signed_request.v1"
+        or registration["scope"] != "lab_arena.collection.register.v1"
+        or registration["hotkey"] != miner_hotkey
+        or not isinstance(registration["body"], Mapping)
+    ):
+        raise InferenceError("registration_scope_invalid")
+    if registration_hash != _sha256(env.canonical(registration)):
+        raise InferenceError("registration_hash_mismatch")
+    body = registration["body"]
+    consent_in_body = body.get("provider_inference_consent")
+    if (
+        body.get("task_scope") != grant["task_scope"]
+        or body.get("task_scope") != "sales_sandbox"
+        or body.get("spend_limit_microusd") != consent.get("spend_limit_microusd")
+        or body.get("provider_inference_consent_sha256") != consent_hash
+        or consent_in_body != dict(consent)
+        or not isinstance(body.get("credentials_sha256"), str)
+        or not _SHA256.fullmatch(body["credentials_sha256"])
+        or not isinstance(body.get("terms_sha256"), str)
+        or not _SHA256.fullmatch(body["terms_sha256"])
+    ):
+        raise InferenceError("registration_scope_invalid")
+    if set(consent) != {
+        "scope", "miner_hotkey", "provider", "model", "region", "task_scope",
+        "opt_in", "spend_limit_microusd",
+    } or consent.get("provider") != "openrouter" or consent.get("region") != "global":
+        raise InferenceError("consent_scope_invalid")
+
+
+def validate_grant(
+    grant: Mapping[str, Any],
+    *,
+    envelope: str,
+    consent: Mapping[str, Any],
+    header: Any,
+    body: bytes,
+    parsed: Mapping[str, Any],
+    boot_id: str,
+    registration: Mapping[str, Any] | None = None,
+    timeout: float | None = None,
+    max_bytes: int | None = None,
+) -> tuple[ProviderPolicy, dict[str, Any]]:
+    """Bind the gateway decision inputs to this exact sealed key/wire."""
+
+    fields = {
+        "namespace", "purpose", "job", "lease", "request", "provider", "route",
+        "model", "workflow", "task_scope", "region", "consent_sha256", "envelope_hash",
+        "request_hash", "miner_hotkey", "opt_in", "liability", "registration_hash",
+    }
+    if not isinstance(grant, Mapping) or set(grant) != fields:
+        raise InferenceError("grant_invalid")
+    if grant["namespace"] != NAMESPACE or grant["purpose"] != PURPOSE:
+        raise InferenceError("grant_scope_invalid")
+    provider = grant["provider"]
+    policy = POLICIES.get(provider)
+    if policy is None or grant["route"] != policy.path:
+        raise InferenceError("provider_route_invalid")
+    for field in ("job", "lease", "request", "model", "workflow", "task_scope"):
+        _text(grant[field], field)
+    if grant["region"] not in _REGIONS:
+        raise InferenceError("region_invalid")
+    if grant["opt_in"] is not True:
+        raise InferenceError("explicit_opt_in_required")
+    consent_hash = _hash(grant["consent_sha256"], "consent_hash")
+    registration_hash = grant["registration_hash"]
+    if provider == "openrouter":
+        registration_hash = _hash(registration_hash, "registration_hash")
+    elif registration_hash is not None:
+        raise InferenceError("registration_hash_invalid")
+    envelope_hash = _hash(grant["envelope_hash"], "envelope_hash")
+    request_hash = _hash(grant["request_hash"], "request_hash")
+    digest = _sha256(body)
+    if request_hash != digest or envelope_hash != _sha256(envelope.encode("utf-8")):
+        raise InferenceError("request_binding_invalid")
+    total = consent.get("spend_limit_microusd") if isinstance(consent, Mapping) else None
+    if isinstance(total, bool) or not isinstance(total, int) or not 1 <= total <= MAX_AUTHORIZED_CALL_MICROUSD:
+        raise InferenceError("consent_budget_invalid")
+    liability = grant["liability"]
+    if not isinstance(liability, dict) or "max_charge_microusd" not in liability:
+        raise InferenceError("liability_invalid")
+    max_call = liability["max_charge_microusd"]
+    if isinstance(max_call, bool) or not isinstance(max_call, int) or not 1 <= max_call <= min(total, MAX_AUTHORIZED_CALL_MICROUSD):
+        raise InferenceError("max_call_invalid")
+    miner_hotkey = grant["miner_hotkey"]
+    if not isinstance(miner_hotkey, str) or not _HOTKEY.fullmatch(miner_hotkey):
+        raise InferenceError("miner_hotkey_invalid")
+    consent_fields = {
+        "scope", "miner_hotkey", "provider", "model", "region", "task_scope",
+        "opt_in", "spend_limit_microusd",
+    }
+    if provider == "decisionmodels":
+        consent_fields.add("submission_id")
+    if set(consent) != consent_fields or consent.get("opt_in") is not True:
+        raise InferenceError("consent_invalid")
+    if consent_hash != consent_sha256(consent):
+        raise InferenceError("consent_hash_mismatch")
+    if (
+        consent.get("provider") != provider
+        or consent.get("miner_hotkey") != miner_hotkey
+        or consent.get("region") != grant["region"]
+        or consent.get("task_scope") != grant["task_scope"]
+        or provider == "decisionmodels" and not isinstance(consent.get("submission_id"), str)
+        or type(consent.get("spend_limit_microusd")) is not int
+        or consent["spend_limit_microusd"] <= 0
+    ):
+        raise InferenceError("consent_scope_invalid")
+    if consent.get("scope") != _CONSENT_SCOPES[provider]:
+        raise InferenceError("consent_scope_invalid")
+    consent_model = consent.get("model")
+    if not isinstance(consent_model, str) or (consent_model != "*" and consent_model != grant["model"]):
+        raise InferenceError("consent_model_invalid")
+    if provider == "decisionmodels" and (
+        grant["region"] != "eu" or grant["task_scope"] != "live_gtm_research"
+    ):
+        raise InferenceError("decisionmodels_scope_invalid")
+    if getattr(header, "provider", None) != provider or getattr(header, "miner_hotkey", None) != miner_hotkey:
+        raise InferenceError("envelope_mismatch")
+    purpose = getattr(header, "purpose", None)
+    if not isinstance(purpose, str) or not purpose.startswith(policy.envelope_kind + ":"):
+        raise InferenceError("envelope_purpose_invalid")
+    suffix = purpose.split(":", 1)[1]
+    if provider == "decisionmodels":
+        if grant.get("registration_hash") is not None or consent_hash != "sha256:" + suffix:
+            raise InferenceError("consent_envelope_mismatch")
+    elif registration_hash != "sha256:" + suffix:
+        raise InferenceError("registration_envelope_mismatch")
+    if parsed.get("model") != grant["model"]:
+        raise InferenceError("model_mismatch")
+    if provider == "openrouter":
+        _validate_openrouter_registration(
+            registration,
+            registration_hash=registration_hash,
+            consent=consent,
+            consent_hash=consent_hash,
+            miner_hotkey=miner_hotkey,
+            grant=grant,
+        )
+        wire = _validate_openrouter_body(body, parsed)
+        if max_call < wire["liability_microusd"]:
+            raise InferenceError("max_call_below_liability")
+        if (
+            set(liability) != {"max_charge_microusd", "provider_route"}
+            or liability["provider_route"] != wire["provider_route"]
+        ):
+            raise InferenceError("provider_permit_invalid")
+    else:
+        _validate_decisionmodels_body(parsed)
+        if set(liability) != {"max_charge_microusd", "provider_permit"}:
+            raise InferenceError("provider_permit_invalid")
+        permit_max, _permit_hash = _validate_permit(
+            liability["provider_permit"], provider, grant["model"], grant["region"], total
+        )
+        if max_call != permit_max:
+            raise InferenceError("provider_permit_liability_mismatch")
+    claim = dict(grant)
+    claim.update({
+        "method": METHOD,
+        "boot": boot_id,
+        "consent": dict(consent),
+    })
+    return policy, claim
+
+
+def forwarded_headers(policy: ProviderPolicy, secret: str, region: str) -> dict[str, str]:
+    """Construct only provider authentication and fixed protocol headers."""
+
+    headers = {
+        "authorization": "Bearer " + secret,
+        "content-type": "application/json",
+        "accept": "application/json",
+        "user-agent": "leadpoet-lead-order-vault/1",
+    }
+    if policy.provider == "decisionmodels":
+        headers["s1-region"] = region
+    return headers
+
+
+def receipt_fields(claim: Mapping[str, Any]) -> dict[str, Any]:
+    """Return non-secret liability facts that the vault must sign in its receipt."""
+
+    liability = claim.get("liability")
+    provider = claim.get("provider")
+    if not isinstance(liability, Mapping) or provider not in POLICIES:
+        raise InferenceError("liability_invalid")
+    maximum = liability["max_charge_microusd"]
+    if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= MAX_AUTHORIZED_CALL_MICROUSD:
+        raise InferenceError("liability_invalid")
+    if provider == "openrouter":
+        if set(liability) != {"max_charge_microusd", "provider_route"}:
+            raise InferenceError("liability_invalid")
+        route = _text(liability["provider_route"], "provider_route")
+        return {"inference_liability": {"max_charge_microusd": maximum, "provider_route": route}}
+    if provider == "decisionmodels":
+        if set(liability) != {"max_charge_microusd", "provider_permit"}:
+            raise InferenceError("liability_invalid")
+        consent = claim.get("consent")
+        if not isinstance(consent, Mapping) or not isinstance(claim.get("model"), str) or not isinstance(claim.get("region"), str):
+            raise InferenceError("provider_permit_invalid")
+        total = consent.get("spend_limit_microusd")
+        if isinstance(total, bool) or not isinstance(total, int) or total <= 0:
+            raise InferenceError("provider_permit_invalid")
+        permit_max, permit_hash = _validate_permit(
+            liability["provider_permit"], provider, claim["model"], claim["region"],
+            total,
+        )
+        if permit_max != maximum:
+            raise InferenceError("provider_permit_liability_mismatch")
+        return {
+            "inference_liability": {"max_charge_microusd": maximum},
+            "inference_provider_permit_sha256": permit_hash,
+        }
+    raise InferenceError("liability_invalid")
+
+
+__all__ = [
+    "InferenceError", "MAX_AUTHORIZED_CALL_MICROUSD", "MAX_BODY_BYTES", "MAX_OPENROUTER_TOKENS",
+    "MAX_RESPONSE_BYTES", "MAX_TIMEOUT_SECONDS", "METHOD", "NAMESPACE", "POLICIES", "PURPOSE",
+    "ProviderPolicy", "consent_document", "consent_sha256", "forwarded_headers", "parse_document",
+    "receipt_fields", "validate_grant",
+]

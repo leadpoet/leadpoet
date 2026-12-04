@@ -57,7 +57,7 @@ CREATE OR REPLACE FUNCTION public.collection_decisionmodels_register_v1(
  p_submission_id UUID,p_hotkey TEXT,p_provider TEXT,p_model TEXT,p_region TEXT,
  p_task_scope TEXT,p_consent JSONB,p_consent_sha256 TEXT,p_envelope TEXT,
  p_spend_limit_microusd BIGINT)
-RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $register864$
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $register864$
 DECLARE prior public.collection_decisionmodels_keys;
 BEGIN
  IF p_provider IS DISTINCT FROM 'decisionmodels' OR p_model IS NULL
@@ -91,6 +91,7 @@ BEGIN
     OR p_spend_limit_microusd IS NULL OR p_spend_limit_microusd NOT BETWEEN 1 AND 10000000000 THEN
   RAISE EXCEPTION 'decisionmodels enrollment invalid' USING ERRCODE='22023';
  END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended('decisionmodels-enrollment:'||p_submission_id::text,0));
  SELECT * INTO prior FROM public.collection_decisionmodels_keys WHERE submission_id=p_submission_id;
  IF prior.submission_id IS NOT NULL THEN
   IF prior.miner_hotkey=p_hotkey AND prior.consent=p_consent AND prior.consent_sha256=p_consent_sha256
@@ -114,9 +115,10 @@ END;
 $register864$;
 
 CREATE OR REPLACE FUNCTION public.collection_decisionmodels_revoke_v1(p_submission_id UUID,p_hotkey TEXT)
-RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $revoke864$
+RETURNS JSONB LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $revoke864$
 DECLARE owner TEXT;
 BEGIN
+ PERFORM pg_advisory_xact_lock(hashtextextended('decisionmodels-enrollment:'||p_submission_id::text,0));
  SELECT miner_hotkey INTO owner FROM public.collection_decisionmodels_keys WHERE submission_id=p_submission_id;
  IF owner IS NULL THEN RETURN jsonb_build_object('status','unknown'); END IF;
  IF owner<>p_hotkey THEN RAISE EXCEPTION 'decisionmodels submission is not owned by hotkey' USING ERRCODE='42501'; END IF;
@@ -127,7 +129,7 @@ END;
 $revoke864$;
 
 CREATE OR REPLACE FUNCTION public.collection_decisionmodels_statement_v1(p_hotkey TEXT)
-RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $statement864$
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $statement864$
  SELECT coalesce(jsonb_agg(jsonb_build_object(
    'submission_id',k.submission_id,'miner_hotkey',k.miner_hotkey,'provider',k.provider,
    'model',k.model,'region',k.region,'task_scope',k.task_scope,

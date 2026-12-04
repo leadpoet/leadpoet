@@ -429,6 +429,13 @@ def standing_limit(body):
         else POOL_GRANT_HASHES
     )
     optional = {"replaces_registration_id"}
+    inference_opt_in = "provider_inference_consent" in body or "provider_inference_consent_sha256" in body
+    if inference_opt_in:
+        if not {
+            "provider_inference_consent", "provider_inference_consent_sha256"
+        } <= set(body):
+            raise IntakeError("collection_consent_invalid")
+        optional.update({"provider_inference_consent", "provider_inference_consent_sha256"})
     if "funded_provider" in body:
         if body.get("task_scope") != LIVE_RESEARCH_POOL_SCOPE or body["funded_provider"] not in RESEARCH_PROVIDERS:
             raise IntakeError("collection_consent_invalid")
@@ -445,6 +452,30 @@ def standing_limit(body):
         raise IntakeError("collection_consent_invalid")
     if "replaces_registration_id" in body:
         _uuid(body["replaces_registration_id"])
+    if inference_opt_in:
+        consent = body["provider_inference_consent"]
+        if not isinstance(consent, dict) or set(consent) != {
+            "scope", "miner_hotkey", "provider", "model", "region", "task_scope",
+            "opt_in", "spend_limit_microusd",
+        }:
+            raise IntakeError("collection_consent_invalid")
+        try:
+            contracts.require_hotkey(consent["miner_hotkey"], "provider_inference_consent.miner_hotkey")
+        except (contracts.ArenaContractError, TypeError):
+            raise IntakeError("collection_consent_invalid") from None
+        if (
+            consent["scope"] != "leadpoet.provider_inference.v1"
+            or consent["provider"] != "openrouter"
+            or not isinstance(consent["model"], str)
+            or (consent["model"] != "*" and not re.fullmatch(r"[^\x00\r\n]{1,160}", consent["model"]))
+            or consent["region"] != "global"
+            or consent["task_scope"] != POOL_SCOPE
+            or consent["opt_in"] is not True
+            or type(consent["spend_limit_microusd"]) is not int
+            or consent["spend_limit_microusd"] != body["spend_limit_microusd"]
+            or body["provider_inference_consent_sha256"] != contracts.document_hash(consent)
+        ):
+            raise IntakeError("collection_consent_invalid")
     return _micros(body["spend_limit_microusd"], 1)
 
 
@@ -560,6 +591,12 @@ class CollectionIntake:
             and set(credentials) == sealed_fields
             and credentials.get("provider") == ("deepline" if funded == "deepline" else "openrouter")
         )
+        if "provider_inference_consent" in body and (
+            not sealed
+            or body["provider_inference_consent"].get("miner_hotkey") != hk
+            or body["provider_inference_consent"].get("provider") != "openrouter"
+        ):
+            raise IntakeError("collection_attested_research_credentials_required", 422)
         if research and not sealed:
             raise IntakeError("collection_attested_research_credentials_required", 422)
         if (

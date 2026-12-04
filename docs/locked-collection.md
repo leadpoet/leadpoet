@@ -6,6 +6,8 @@ Miners enroll an OpenRouter funding key for operator-run synthetic sales workflo
 
 ## Enrollment
 
+For optional consent covering future OpenRouter models and workflows or a DecisionModels EU credential, see [miner-funded provider inference](provider-inference.md).
+
 1. Use your registered Finney SN71 hotkey and the [miner CLI](../README.md#install-and-register). If you already installed the miner runtime, update the checkout and run `python -m pip install --no-deps -e .` in its environment.
 2. Create a dedicated, funded [OpenRouter API key](https://openrouter.ai/settings/keys) and a [read-only management key](https://openrouter.ai/blog/announcements/scoped-management-keys/) in the same workspace. Disable prompt and output logging, sharing and external trace broadcast. Only the encrypted runtime key is stored. The management key verifies that you control it.
 3. Set the **total** amount of OpenRouter spending you authorize for the sales sandbox. The CLI shows the terms, prompts privately for the keys and asks you to sign with your miner hotkey.

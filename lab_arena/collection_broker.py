@@ -597,8 +597,9 @@ class CollectionBroker:
                 row for row in (available if isinstance(available, list) else ())
                 if isinstance(row, dict) and row.get("selected") is True
             ]
+            response_models = (model, self.versions[model]) if request_id.startswith("eval-") else (model,)
             identity_mismatch = (
-                body.get("model") != model
+                body.get("model") not in response_models
                 or len(selected) != 1
                 or selected[0].get("model") != self.versions[model]
                 or not selected[0].get("provider")

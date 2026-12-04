@@ -268,7 +268,7 @@ def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str,
         if time.monotonic() >= stop:
             finish, error = "time_limit", ""
             break
-        if not isinstance(reply, Mapping) or reply.get("model") != model:
+        if not isinstance(reply, Mapping) or reply.get("model") not in (model, contract.REVISIONS[model]):
             raise RankedCampaignError("provider returned a different model or fallback")
         try:
             message = case.harness.run._message(dict(reply))

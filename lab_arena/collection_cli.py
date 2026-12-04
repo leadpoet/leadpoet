@@ -126,6 +126,10 @@ def add_commands(commands, common_options):
             )
             if action == "register":
                 parser.add_argument(
+                    "--inference-model", metavar="MODEL_OR_STAR",
+                    help="opt into the fixed OpenRouter provider-inference path (live sales sandbox only)",
+                )
+                parser.add_argument(
                     "--replace-active",
                     action="store_true",
                     help="atomically replace one active standing grant after validating the new funding key and cap",
@@ -325,8 +329,19 @@ def run(args, wallet, *, session=requests):
         if (private_vault or legacy_kms or replace_active) and not standing:
             raise MinerSubmissionError("collection_pool_options_invalid")
         task_scope = requested_scope or (POOL_SCOPE if standing else TASK_SCOPE)
+        inference_model = getattr(args, "inference_model", None)
         funded = getattr(args, "fund_provider", None)
         public_scrapes = getattr(args, "public_company_scrapes", False)
+        if inference_model is not None and (
+            action != "register"
+            or not standing
+            or args.mode != "live"
+            or task_scope != POOL_SCOPE
+            or funded is not None
+            or public_scrapes
+            or legacy_kms
+        ):
+            raise MinerSubmissionError("collection_pool_options_invalid")
         if public_scrapes and funded != "deepline":
             raise MinerSubmissionError("collection_pool_options_invalid")
         research_offers = research_terms_by_rate(funded, PUBLIC_SCRAPE_SCOPE if public_scrapes else None)
@@ -435,6 +450,8 @@ def run(args, wallet, *, session=requests):
                         private_vault = True
                 if task_scope == LIVE_RESEARCH_POOL_SCOPE and not private_vault:
                     raise MinerSubmissionError("collection_attested_research_credentials_required")
+                if inference_model is not None and not private_vault:
+                    raise MinerSubmissionError("collection_attested_research_credentials_required")
                 if private_vault:
                     from lead_order_vault import trust
 
@@ -506,6 +523,23 @@ def run(args, wallet, *, session=requests):
             except (KeyFileError, PasswordError, WalletError, OSError):
                 print("Cannot open the signing hotkey. Check --wallet-name, --hotkey-name and --wallet-path.", file=sys.stderr)
                 return 2
+            if inference_model is not None:
+                from lead_order_vault import provider_inference
+
+                try:
+                    body["provider_inference_consent"] = provider_inference.consent_document(
+                        provider="openrouter",
+                        model=inference_model,
+                        region="global",
+                        task_scope=POOL_SCOPE,
+                        miner_hotkey=keypair.ss58_address,
+                        spend_limit_microusd=body["spend_limit_microusd"],
+                    )
+                except provider_inference.InferenceError:
+                    raise MinerSubmissionError("collection_pool_options_invalid") from None
+                body["provider_inference_consent_sha256"] = provider_inference.consent_sha256(
+                    body["provider_inference_consent"]
+                )
             if action == "register" and replace_active:
                 import uuid
 

@@ -19,6 +19,8 @@ vault checks request shapes, not names, and almost never changes.
 
 Each update is a new build plus one public approval on Base.
 
+The [miner-funded inference guide](provider-inference.md) describes the consent and funding needed to reuse a sealed key across experiments and the release status of each provider.
+
 ## Why it can be trusted
 
 - Phala's KMS releases the vault's private keys only to builds approved on

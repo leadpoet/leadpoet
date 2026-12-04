@@ -1,0 +1,282 @@
+"""Generic evaluation-only vault admission stays separate from paid collection."""
+
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+import hashlib
+import json
+
+import pytest
+
+from lead_order_vault.envelope import canonical
+from lead_order_vault.vault import Vault, VaultError, _evaluation_response_binding
+
+
+SCOPE = {
+    "namespace": "evaluation",
+    "purpose": "evaluation_chat_v1",
+    "job": "eval-job-1",
+    "lease": "eval-lease-1",
+    "request": "eval-0",
+}
+
+
+def wire():
+    return {
+        "model": "future/provider-model",
+        "messages": [
+            {"role": "system", "content": "generic policy"},
+            {"role": "user", "content": "opaque fixture"},
+        ],
+        "max_tokens": 256,
+        "usage": {"include": True},
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "result",
+                "strict": True,
+                "schema": {"type": "object", "properties": {}, "additionalProperties": False},
+            },
+        },
+        "provider": {
+            "only": ["provider/route"],
+            "zdr": True,
+            "allow_fallbacks": False,
+            "data_collection": "deny",
+            "require_parameters": True,
+            "max_price": {"prompt": 0.001, "completion": 0.002, "request": 0.25},
+        },
+    }
+
+
+def _vault(answer):
+    claims = []
+
+    def decide(claim):
+        claims.append(claim)
+        return answer(claim) if callable(answer) else answer
+
+    vault = object.__new__(Vault)
+    vault.boot_id = "boot-evaluation"
+    vault._standing_decision = decide
+    return vault, claims
+
+
+def _authorize(vault, scope=SCOPE, payload=None, path="/api/v1/chat/completions"):
+    body = canonical(payload or wire())
+    header = SimpleNamespace(provider="openrouter", miner_hotkey="miner-evaluation")
+    return Vault._authorize_standing(vault, scope, "POST", urlsplit(path), body, "sealed-envelope", header)
+
+
+def test_evaluation_chat_requires_exact_gateway_binding_and_never_credits():
+    def ack(claim):
+        return {
+            "authorized": True,
+            "namespace": "evaluation",
+            "purpose": claim["purpose"],
+            "job": claim["job"],
+            "lease": claim["lease"],
+            "request": claim["request"],
+            "request_hash": claim["request_hash"],
+            "boot": claim["boot"],
+            "model": claim["model"],
+            "route": claim["route"],
+            "limits": claim["limits"],
+            "tokens": claim["tokens"],
+            "response_schema_sha256": claim["response_schema_sha256"],
+            "initial_messages_sha256": claim["initial_messages_sha256"],
+        }
+
+    vault, claims = _vault(ack)
+    assert _authorize(vault) is False
+    assert len(claims) == 1
+    assert claims[0]["namespace"] == "evaluation"
+    assert claims[0]["purpose"] == "evaluation_chat_v1"
+    assert claims[0]["model"] == "future/provider-model"
+    assert claims[0]["route"] == "provider/route"
+    assert claims[0]["wire_bytes"] > 0
+    assert claims[0]["initial_messages_sha256"].startswith("sha256:")
+
+
+def test_evaluation_chat_returns_only_explicit_gateway_observe_credit():
+    def ack(claim):
+        return {
+            "authorized": True,
+            "namespace": "evaluation",
+            "purpose": claim["purpose"],
+            "job": claim["job"],
+            "lease": claim["lease"],
+            "request": claim["request"],
+            "request_hash": claim["request_hash"],
+            "boot": claim["boot"],
+            "model": claim["model"],
+            "route": claim["route"],
+            "limits": claim["limits"],
+            "tokens": claim["tokens"],
+            "response_schema_sha256": claim["response_schema_sha256"],
+            "initial_messages_sha256": claim["initial_messages_sha256"],
+            "observe_credit": True,
+        }
+
+    vault, _ = _vault(ack)
+    assert _authorize(vault) is True
+
+
+def test_evaluation_chat_binds_paired_transcript_to_request_number():
+    payload = wire()
+    payload["messages"] += [
+        {"role": "assistant", "content": '{"calls":[{"arguments":{},"name":"directory"}]}'},
+        {"role": "user", "content": '{"tool_results":[{"name":"directory","result":{}}],"turns_remaining":63}'},
+    ]
+    scope = {**SCOPE, "request": "eval-1"}
+
+    def ack(claim):
+        return {
+            "authorized": True,
+            "namespace": claim["namespace"],
+            "purpose": claim["purpose"],
+            "job": claim["job"],
+            "lease": claim["lease"],
+            "request": claim["request"],
+            "request_hash": claim["request_hash"],
+            "boot": claim["boot"],
+            "model": claim["model"],
+            "route": claim["route"],
+            "limits": claim["limits"],
+            "tokens": claim["tokens"],
+            "response_schema_sha256": claim["response_schema_sha256"],
+            "initial_messages_sha256": claim["initial_messages_sha256"],
+                "previous_transcript_prefix_sha256": claim["previous_transcript_prefix_sha256"],
+                "previous_assistant_content_sha256": claim["previous_assistant_content_sha256"],
+        }
+
+    vault, claims = _vault(ack)
+    assert _authorize(vault, scope=scope, payload=payload)["observe_credit"] is False
+    assert claims[0]["initial_messages_sha256"].startswith("sha256:")
+    assert claims[0]["previous_transcript_prefix_sha256"].startswith("sha256:")
+    assert claims[0]["previous_assistant_content_sha256"].startswith("sha256:")
+
+
+def test_evaluation_gateway_receives_only_original_visible_assistant_history():
+    payload = wire()
+    payload["messages"] += [
+        {"role": "assistant", "content": '{"calls":[{"arguments":{},"name":"directory"}]}'},
+        {"role": "user", "content": '{"tool_results":[{"name":"directory","result":{}}],"turns_remaining":63}'},
+    ]
+    scope = {**SCOPE, "request": "eval-1"}
+    vault, claims = _vault(lambda claim: {**claim, "authorized": True})
+    assert isinstance(_authorize(vault, scope=scope, payload=payload), dict)
+
+    assert claims[0]["assistant_history"] == [payload["messages"][-2]["content"]]
+    assert "tool_results" not in json.dumps(claims[0])
+
+
+def test_evaluation_receipt_binding_changes_for_visible_assistant_mutation():
+    messages = wire()["messages"]
+    response = b'{"choices":[{"message":{"role":"assistant","content":"{\\"calls\\":[]}"}}]}'
+    binding = _evaluation_response_binding(messages, response)
+    assert binding["transcript_prefix_sha256"].startswith("sha256:")
+    assert binding["assistant_content_sha256"].startswith("sha256:")
+    mutated = response.replace(b"calls", b"other")
+    assert _evaluation_response_binding(messages, mutated)["assistant_content_sha256"] != binding[
+        "assistant_content_sha256"
+    ]
+
+
+def test_evaluation_hashes_use_utf8_canonical_messages_and_schema():
+    payload = wire()
+    payload["messages"][1]["content"] = "café"
+
+    def ack(claim):
+        return {"authorized": True, **{key: claim[key] for key in (
+            "namespace", "purpose", "job", "lease", "request", "request_hash",
+            "boot", "model", "route", "limits", "tokens", "response_schema_sha256",
+            "initial_messages_sha256")}}
+
+    vault, claims = _vault(ack)
+    assert _authorize(vault, payload=payload) is False
+    expected_messages = json.dumps(
+        payload["messages"][:2], ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode("utf-8")
+    expected_schema = json.dumps(
+        payload["response_format"], ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode("utf-8")
+    assert claims[0]["initial_messages_sha256"] == "sha256:" + hashlib.sha256(expected_messages).hexdigest()
+    assert claims[0]["response_schema_sha256"] == "sha256:" + hashlib.sha256(expected_schema).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda body: body["provider"].update(allow_fallbacks=True),
+        lambda body: body["provider"].update(only=["provider/route", "fallback"]),
+        lambda body: body["provider"].update(data_collection="allow"),
+        lambda body: body["provider"].update(require_parameters=False),
+        lambda body: body["provider"].update(enforce_distillable_text=True),
+        lambda body: body["provider"].pop("max_price"),
+        lambda body: body.update(tools=[]),
+        lambda body: body.update(reasoning={"effort": "high"}),
+        lambda body: body["response_format"]["json_schema"].update(strict=False),
+        lambda body: body.update(max_tokens=8193),
+    ],
+)
+def test_evaluation_chat_rejects_unsafe_usage(change):
+    payload = wire()
+    change(payload)
+    vault, claims = _vault({"authorized": True})
+    with pytest.raises(VaultError, match="evaluation_reservation_unavailable|evaluation_request_invalid"):
+        _authorize(vault, payload=payload)
+    assert claims == []
+
+
+@pytest.mark.parametrize("field", ["job", "lease", "request", "purpose", "model", "route", "limits", "tokens", "initial_messages_sha256"])
+def test_evaluation_chat_rejects_missing_gateway_ack(field):
+    def ack(claim):
+        answer = {
+            "authorized": True,
+            "namespace": "evaluation",
+            "purpose": claim["purpose"],
+            "job": claim["job"],
+            "lease": claim["lease"],
+            "request": claim["request"],
+            "request_hash": claim["request_hash"],
+            "boot": claim["boot"],
+            "model": claim["model"],
+            "route": claim["route"],
+            "limits": claim["limits"],
+            "tokens": claim["tokens"],
+            "response_schema_sha256": claim["response_schema_sha256"],
+            "initial_messages_sha256": claim["initial_messages_sha256"],
+        }
+        answer.pop(field)
+        return answer
+
+    vault, claims = _vault(ack)
+    with pytest.raises(VaultError, match="evaluation_reservation_unavailable"):
+        _authorize(vault)
+    assert len(claims) == 1
+
+
+def test_legacy_standing_chat_shape_remains_unchanged():
+    payload = wire()
+    payload.pop("response_format")
+    payload["provider"]["only"] = ["provider/route"]
+    payload["provider"].pop("require_parameters")
+    payload["provider"]["enforce_distillable_text"] = True
+    claim_response = {"authorized": True}
+
+    def ack(claim):
+        return {**claim_response, "request_hash": claim["request_hash"], "boot": claim["boot"]}
+
+    vault, claims = _vault(ack)
+    legacy_scope = {"job": "legacy-job", "lease": "legacy-lease", "request": "legacy-request"}
+    assert _authorize(vault, scope=legacy_scope, payload=payload) is False
+    assert "purpose" not in claims[0]
+
+
+@pytest.mark.parametrize("request_id", ["job-1", "eval-", "eval-64", "eval-" + "x" * 64])
+def test_evaluation_request_id_is_reserved(request_id):
+    vault, claims = _vault({"authorized": True})
+    scope = {**SCOPE, "request": request_id}
+    with pytest.raises(VaultError, match="evaluation_request_invalid"):
+        _authorize(vault, scope=scope)
+    assert claims == []

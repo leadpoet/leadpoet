@@ -410,7 +410,8 @@ def create_app(service: ArenaService) -> FastAPI:
         document = await _read_json(
             request,
             limits=contracts.StrictLimits(
-                max_depth=3, max_list_items=0, max_object_keys=20, max_string_bytes=256, max_total_bytes=4096
+                max_depth=4, max_list_items=63, max_object_keys=24,
+                max_string_bytes=65536, max_total_bytes=1048576
             ),
         )
         try:

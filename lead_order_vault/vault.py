@@ -65,6 +65,7 @@ from cryptography.x509.oid import NameOID
 
 from . import envelope as env
 from . import privacy
+from . import provider_inference
 from . import standing_credit
 from .tools import HOSTS, TOOLS, Tool
 from .envelope import (CALLER_HEADER, CHECK_TIMEOUT_SECONDS, ENCRYPTION_DOMAIN, IDENTITY_SCHEMA,
@@ -103,12 +104,90 @@ _DIRECT_LICENSE_STUDENT_ROUTES = frozenset(
     {("thinkingmachines/inkling-2-mini", "primeintellect/fp4")}
 )
 
+# Evaluation is a generic, non-training namespace.  It deliberately contains
+# no model, campaign, or case allowlist; the gateway acknowledgement binds the
+# exact model and route for each request.
+EVALUATION_NAMESPACE = "evaluation"
+EVALUATION_PURPOSE = "evaluation_chat_v1"
+MAX_EVALUATION_OUTPUT_TOKENS = 8192
+MAX_EVALUATION_REQUEST_PRICE_USD = 10.0
+MAX_EVALUATION_MESSAGES = 128
+MAX_EVALUATION_TURNS = MAX_EVALUATION_MESSAGES // 2
+_EVALUATION_SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
 
 class VaultError(Exception):
     def __init__(self, code: str, status: int = 400) -> None:
         super().__init__(code)
         self.code = code
         self.status = status
+
+
+def _evaluation_canonical(value) -> bytes:
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
+
+
+def _evaluation_sha256(value: bytes) -> str:
+    return "sha256:" + hashlib.sha256(value).hexdigest()
+
+
+def _evaluation_text_sha256(value: str) -> str:
+    return _evaluation_sha256(value.encode("utf-8"))
+
+
+def _evaluation_visible_assistant(body: bytes):
+    """Return the only visible assistant message from a paid chat response."""
+
+    try:
+        document = json.loads(body)
+        choices = document.get("choices")
+        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+            return None
+        if choices[0].get("finish_reason", "stop") != "stop":
+            return None
+        message = choices[0].get("message")
+        if (
+            not isinstance(message, dict)
+            or message.get("role") != "assistant"
+            or not isinstance(message.get("content"), str)
+        ):
+            return None
+        return {"role": "assistant", "content": message["content"]}
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        return None
+
+
+def _evaluation_response_binding(messages, body: bytes):
+    """Hash the exact transcript that the next native turn must submit."""
+
+    assistant = _evaluation_visible_assistant(body)
+    if assistant is None:
+        return None
+    try:
+        transcript = list(messages) + [assistant]
+        return {
+            "transcript_prefix_sha256": _evaluation_sha256(_evaluation_canonical(transcript)),
+            "assistant_content_sha256": _evaluation_text_sha256(assistant["content"]),
+        }
+    except (TypeError, ValueError, UnicodeError, RecursionError, OverflowError):
+        return None
+
+
+def _evaluation_request_binding(messages, turn: int):
+    """Validate and hash the prior native transcript in a follow-up wire."""
+
+    if turn == 0:
+        return {}
+    if turn < 1 or turn >= MAX_EVALUATION_TURNS or len(messages) != 2 + turn * 2:
+        raise ValueError
+    return {
+        "previous_transcript_prefix_sha256": _evaluation_sha256(
+            _evaluation_canonical(messages[:-1])
+        ),
+        "previous_assistant_content_sha256": _evaluation_text_sha256(messages[-2]["content"]),
+    }
 
 
 class UpstreamError(Exception):
@@ -448,9 +527,137 @@ class Vault:
         result = self.call(document["request"], standing=document["standing"], private=private)
         return {**result, **private}
 
+    def _authorize_evaluation_chat(self, scope, method, parts, body, sealed, header):
+        fields = {"namespace", "purpose", "job", "lease", "request"}
+        if (
+            method != "POST"
+            or header.provider != "openrouter"
+            or parts.path != "/api/v1/chat/completions"
+            or parts.query
+            or set(scope) != fields
+            or scope.get("namespace") != EVALUATION_NAMESPACE
+            or scope.get("purpose") != EVALUATION_PURPOSE
+            or any(not isinstance(scope[key], str) or not 0 < len(scope[key]) <= 160
+                   for key in ("job", "lease"))
+            or not isinstance(scope.get("request"), str)
+            or not re.fullmatch(r"eval-(?:[0-9]|[1-5][0-9]|6[0-3])", scope["request"])
+        ):
+            raise VaultError("evaluation_request_invalid")
+        try:
+            parsed = json.loads(body)
+            allowed = {"model", "messages", "max_tokens", "usage", "provider", "response_format"}
+            if (
+                not isinstance(parsed, dict)
+                or set(parsed) - allowed
+                or not isinstance(parsed.get("model"), str)
+                or not 1 <= len(parsed["model"]) <= 256
+                or not isinstance(parsed.get("messages"), list)
+                or len(parsed["messages"]) < 2
+                or len(parsed["messages"]) > MAX_EVALUATION_MESSAGES
+                or any(not isinstance(message, dict)
+                       or set(message) - {"role", "content"}
+                       or message.get("role") not in {"system", "user", "assistant"}
+                       or not isinstance(message.get("content"), str)
+                       for message in parsed["messages"])
+                or parsed["messages"][0].get("role") != "system"
+                or parsed["messages"][1].get("role") != "user"
+                or (len(parsed["messages"]) - 2) % 2
+                or any(parsed["messages"][index].get("role")
+                       != ("assistant" if index % 2 == 0 else "user")
+                       for index in range(2, len(parsed["messages"])))
+                or int(scope["request"][5:]) != (len(parsed["messages"]) - 2) // 2
+                or parsed.get("usage") != {"include": True}
+                or not isinstance(parsed.get("max_tokens"), int)
+                or isinstance(parsed["max_tokens"], bool)
+                or not 1 <= parsed["max_tokens"] <= MAX_EVALUATION_OUTPUT_TOKENS
+                or not self._evaluation_response_format(parsed.get("response_format"))
+            ):
+                raise ValueError
+            policy = parsed.get("provider")
+            if (
+                not isinstance(policy, dict)
+                or set(policy) - {"only", "zdr", "allow_fallbacks", "data_collection",
+                                  "max_price", "require_parameters"}
+                or not isinstance(policy.get("only"), list)
+                or len(policy["only"]) != 1
+                or not isinstance(policy["only"][0], str)
+                or policy.get("zdr") is not True
+                or policy.get("allow_fallbacks") is not False
+                or policy.get("data_collection") != "deny"
+                or policy.get("require_parameters") is not True
+                or not self._evaluation_prices(policy.get("max_price"))
+            ):
+                raise ValueError
+            digest = hashlib.sha256(body).hexdigest()
+            # The evaluation roster pins UTF-8 JSON, matching the runner's
+            # manifest hash. Keep the legacy envelope canonicalization
+            # unchanged for every other standing route.
+            initial_messages_sha256 = _evaluation_sha256(
+                _evaluation_canonical(parsed["messages"][:2])
+            )
+            response_schema = _evaluation_sha256(
+                _evaluation_canonical(parsed["response_format"])
+            )
+            request_binding = _evaluation_request_binding(
+                parsed["messages"], int(scope["request"][5:])
+            )
+            claim = dict(scope, boot=self.boot_id, hotkey=header.miner_hotkey,
+                         request_hash=digest, envelope_hash=hashlib.sha256(sealed.encode()).hexdigest(),
+                         model=parsed["model"], route=policy["only"][0], wire_bytes=len(body),
+                         purpose=EVALUATION_PURPOSE, limits=policy["max_price"],
+                         tokens=parsed["max_tokens"], response_schema_sha256=response_schema,
+                         initial_messages_sha256=initial_messages_sha256, **request_binding)
+            # The gateway reconstructs the complete wire using its pinned simulator.
+            # Only model-visible assistant content travels to the fixed gateway.
+            claim["assistant_history"] = [message["content"] for message in parsed["messages"][2::2]]
+            answer = self._standing_decision(claim)
+            expected = {
+                "authorized": True, "namespace": EVALUATION_NAMESPACE,
+                "purpose": EVALUATION_PURPOSE, "job": scope["job"],
+                "lease": scope["lease"], "request": scope["request"],
+                "request_hash": digest, "boot": self.boot_id,
+                "model": parsed["model"], "route": policy["only"][0],
+                "limits": policy["max_price"], "tokens": parsed["max_tokens"],
+                "response_schema_sha256": response_schema,
+                "initial_messages_sha256": initial_messages_sha256,
+            }
+            expected.update(request_binding)
+            if not isinstance(answer, Mapping) or any(answer.get(key) != value for key, value in expected.items()):
+                raise ValueError
+            if request_binding:
+                return {"observe_credit": answer.get("observe_credit") is True, **request_binding}
+            return answer.get("observe_credit") is True
+        except (ValueError, TypeError, KeyError, UnicodeError, RecursionError, OverflowError):
+            raise VaultError("evaluation_reservation_unavailable", 403) from None
+
+    @staticmethod
+    def _evaluation_prices(prices) -> bool:
+        if not isinstance(prices, dict) or set(prices) != {"prompt", "completion", "request"}:
+            return False
+        if any(isinstance(value, bool) or not isinstance(value, (int, float))
+               or not math.isfinite(value) or value < 0 for value in prices.values()):
+            return False
+        return prices["request"] <= MAX_EVALUATION_REQUEST_PRICE_USD
+
+    @staticmethod
+    def _evaluation_response_format(value) -> bool:
+        if not isinstance(value, dict) or set(value) != {"type", "json_schema"} or value["type"] != "json_schema":
+            return False
+        schema = value["json_schema"]
+        return (
+            isinstance(schema, dict)
+            and set(schema) == {"name", "strict", "schema"}
+            and isinstance(schema["name"], str)
+            and 1 <= len(schema["name"]) <= 64
+            and schema["strict"] is True
+            and isinstance(schema["schema"], dict)
+        )
+
     def _authorize_standing(self, scope, method, parts, body, sealed, header):
         if not isinstance(scope, dict):
             raise VaultError("standing_request_invalid")
+        if scope.get("namespace") == EVALUATION_NAMESPACE:
+            return self._authorize_evaluation_chat(scope, method, parts, body, sealed, header)
         fields = {"job", "lease", "request"}
         if method == "GET":
             if set(scope) != {"job", "request", "original_receipt"}:
@@ -630,18 +837,88 @@ class Vault:
         except (UpstreamError, ValueError, TypeError, UnicodeError, RecursionError):
             raise VaultError("standing_reservation_unavailable", 403) from None
 
-    def call(self, request: Mapping, *, standing=None, private=None) -> Mapping:
+    def provider_inference_call(self, document: Mapping) -> Mapping:
+        """Run one provider-scoped, miner-consented inference request.
+
+        This deliberately has no URL or arbitrary-header input.  The grant
+        and sealed envelope bind the provider, model, workflow and exact wire
+        hash; the measured policy binds the egress host and path.
+        """
+
+        try:
+            envelope, consent, grant, body, parsed, timeout, max_bytes = provider_inference.parse_document(document)
+            header, _ = env.read_header(envelope)
+            policy, claim = provider_inference.validate_grant(
+                grant,
+                envelope=envelope,
+                consent=consent,
+                header=header,
+                body=body,
+                parsed=parsed,
+                boot_id=self.boot_id,
+                timeout=timeout,
+                max_bytes=max_bytes,
+                registration=document.get("registration"),
+            )
+        except (provider_inference.InferenceError, env.EnvelopeError) as error:
+            raise VaultError(str(error) or "inference_request_invalid", 403) from None
+
+        try:
+            answer = self._standing_decision(claim)
+        except VaultError:
+            raise VaultError("inference_authorization_unavailable", 403) from None
+        if not isinstance(answer, Mapping) or answer.get("authorized") is not True or answer != {**claim, "authorized": True}:
+            raise VaultError("inference_not_authorized", 403)
+        request = {
+            "method": provider_inference.METHOD,
+            "url": "https://" + policy.host + policy.path,
+            "headers": {
+                "authorization": "Bearer " + envelope,
+                "content-type": "application/json",
+            },
+            "body_b64": document["body_b64"],
+            "timeout_seconds": timeout,
+            "max_response_bytes": max_bytes,
+        }
+        # Normal call processing performs key placement, bounded upstream I/O,
+        # response scrubbing and signed receipt creation. This flag is private
+        # to this measured route and cannot be set through the HTTP document.
+        return self.call(request, _provider_inference={"claim": claim, "envelope": envelope, "policy": policy})
+
+    def call(self, request: Mapping, *, standing=None, private=None, _provider_inference=None) -> Mapping:
         """Forward one provider request with the miner's key in place of its envelope."""
 
-        method, parts, headers, body, timeout, max_bytes = _parse_call(request, standing=standing is not None)
-        provider = HOSTS[parts.hostname]
+        inference_policy = _provider_inference.get("policy") if isinstance(_provider_inference, Mapping) else None
+        method, parts, headers, body, timeout, max_bytes = _parse_call(
+            request, standing=standing is not None, inference_policy=inference_policy
+        )
+        provider = inference_policy.provider if inference_policy is not None else HOSTS[parts.hostname]
         sealed = headers.pop("authorization", "")
         if not sealed.startswith("Bearer " + env.PREFIX):
             raise VaultError("credential_missing")
         credit_due = False
+        evaluation_binding = None
         try:
             envelope = sealed[len("Bearer ") :]
-            if standing is None:
+            if _provider_inference is not None:
+                if (
+                    not isinstance(_provider_inference, Mapping)
+                    or _provider_inference.get("envelope") != envelope
+                    or not isinstance(_provider_inference.get("claim"), Mapping)
+                    or _provider_inference["claim"].get("provider") != provider
+                    or _provider_inference["claim"].get("route") != parts.path
+                    or method != provider_inference.METHOD
+                ):
+                    raise VaultError("inference_scope_mismatch", 403)
+                header, _ = env.read_header(envelope)
+                if (
+                    header.provider != provider
+                    or inference_policy is None
+                    or not header.purpose.startswith(inference_policy.envelope_kind + ":")
+                ):
+                    raise VaultError("inference_scope_mismatch", 403)
+                secret, header = env.open_envelope(envelope, self._encryption_key)
+            elif standing is None:
                 secret, header = self._open(envelope, provider, "runtime")
             else:
                 header, _ = env.read_header(envelope)
@@ -651,22 +928,40 @@ class Vault:
                     or header.provider != provider
                 ):
                     raise VaultError("standing_scope_mismatch")
-                credit_due = self._authorize_standing(standing, method, parts, body, envelope, header)
+                authorization = self._authorize_standing(standing, method, parts, body, envelope, header)
+                if isinstance(authorization, Mapping):
+                    evaluation_binding = authorization
+                    credit_due = authorization.get("observe_credit") is True
+                elif standing.get("namespace") == EVALUATION_NAMESPACE:
+                    evaluation_binding = {"observe_credit": authorization is True}
+                    credit_due = authorization is True
+                else:
+                    credit_due = authorization
                 secret, header = self._open(envelope, provider, header.purpose)
-        except env.EnvelopeError as error:
-            raise VaultError("standing_scope_mismatch") from None
+        except env.EnvelopeError:
+            raise VaultError(
+                "inference_scope_mismatch" if _provider_inference is not None else "standing_scope_mismatch",
+                403 if _provider_inference is not None else 400,
+            ) from None
         except VaultError as error:
-            if standing is not None or error.code in ("request_invalid", "provider_mismatch"):
+            if _provider_inference is not None or standing is not None or error.code in ("request_invalid", "provider_mismatch"):
                 raise
             # The key cannot be used. Answer like the provider would, so the
             # broker retires this key and moves on; nothing was sent or billed.
             return _refusal(401, "vault_key_unusable", None)
         key_fingerprint = env.fingerprint(provider, secret)
         target = parts.path + ("?" + parts.query if parts.query else "")
+        claim = _provider_inference["claim"] if _provider_inference is not None else None
         # The receipt hashes the target before the key is placed in it.
-        if standing is not None and provider == "openrouter" and method == "POST":
+        if (standing is not None or _provider_inference is not None) and provider == "openrouter" and method == "POST":
             headers["x-openrouter-metadata"] = "enabled"
-        outbound, keyed_target = TOOLS[provider].place(secret, headers, target)
+        if inference_policy is not None and provider == "decisionmodels":
+            outbound = provider_inference.forwarded_headers(inference_policy, secret, claim["region"])
+            keyed_target = target
+            receipt_headers = {key: value for key, value in outbound.items() if key.lower() != "authorization"}
+        else:
+            outbound, keyed_target = TOOLS[provider].place(secret, headers, target)
+            receipt_headers = headers
         key_sequence, at = self._count(key_fingerprint)
         # Per key only: a global count would show each miner everyone's volume.
         receipt = {"schema": RECEIPT_SCHEMA, "boot_id": self.boot_id,
@@ -676,8 +971,25 @@ class Vault:
                    "target_sha256": hashlib.sha256(target.encode("ascii")).hexdigest(),
                    # The miner's key is not in this hash: the forwarded
                    # headers as sent, with authorization left out.
-                   "headers_sha256": hashlib.sha256(canonical(headers)).hexdigest(),
+                   "headers_sha256": hashlib.sha256(canonical(receipt_headers)).hexdigest(),
                    "request_sha256": hashlib.sha256(body).hexdigest()}
+        if _provider_inference is not None:
+            receipt.update(
+                **provider_inference.receipt_fields(claim),
+                inference_namespace=provider_inference.NAMESPACE,
+                inference_purpose=provider_inference.PURPOSE,
+                inference_job=claim["job"],
+                inference_request=claim["request"],
+                inference_workflow=claim["workflow"],
+                inference_model=claim["model"],
+                inference_region=claim["region"],
+                inference_consent_sha256=claim["consent_sha256"],
+                inference_envelope_sha256=claim["envelope_hash"],
+            )
+        if _provider_inference is not None and provider == "openrouter":
+            # The native payer ledger settles from the same verified receipt fields.
+            receipt.update(standing_job=claim["job"], standing_request=claim["request"],
+                           standing_envelope=hashlib.sha256(envelope.encode()).hexdigest())
         if standing is not None:
             receipt.update(
                 standing_job=standing["job"],
@@ -740,6 +1052,14 @@ class Vault:
         _record_standing_generation(receipt,response_headers,response.body)
         receipt.update(outcome="response", response_status=response.status,
                        response_sha256=hashlib.sha256(response.body).hexdigest())
+        if evaluation_binding is not None and response.status == 200:
+            try:
+                request_messages = json.loads(body)["messages"]
+                binding = _evaluation_response_binding(request_messages, response.body)
+            except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+                binding = None
+            if binding is not None:
+                receipt.update(binding)
         return {"status": response.status, "headers": response_headers,
                 "body_b64": base64.b64encode(response.body).decode("ascii"), "receipt": self._signed(receipt)}
 
@@ -892,7 +1212,7 @@ def _refusal(status: int, code: str, receipt: Optional[Mapping], headers=()) -> 
             "receipt": receipt}
 
 
-def _parse_call(request: Mapping, *, standing=False):
+def _parse_call(request: Mapping, *, standing=False, inference_policy=None):
     allowed = {"method", "url", "headers", "body_b64", "timeout_seconds", "max_response_bytes"}
     if not isinstance(request, Mapping) or not set(request) <= allowed or not {"method", "url", "headers"} <= set(request):
         raise VaultError("request_invalid")
@@ -907,17 +1227,25 @@ def _parse_call(request: Mapping, *, standing=False):
         port = parts.port
     except ValueError:
         raise VaultError("url_invalid") from None
-    if (parts.scheme != "https" or parts.hostname not in HOSTS or port not in (None, 443)
+    expected_host = inference_policy.host if inference_policy is not None else None
+    if (parts.scheme != "https"
+            or (parts.hostname not in HOSTS if inference_policy is None else parts.hostname != expected_host)
+            or port not in (None, 443)
             or parts.username is not None or parts.password is not None or parts.fragment
             or parts.netloc.lower() not in (parts.hostname, parts.hostname + ":443")):
         raise VaultError("host_not_allowed")
-    provider = HOSTS[parts.hostname]
+    provider = inference_policy.provider if inference_policy is not None else HOSTS[parts.hostname]
+    if inference_policy is not None and (standing or method != "POST" or parts.path != inference_policy.path or parts.query):
+        raise VaultError("path_not_allowed")
     if provider == "openrouter" and parts.path == privacy.CONTENT_PATH and not standing:
         raise VaultError("path_not_allowed")
     exact_lookup = (standing and provider == "deepline" and method == "GET"
                     and parts.path == "/api/v2/billing/usage" and re.fullmatch(r"request_id=[A-Za-z0-9._~%:-]{1,600}", parts.query))
     research_model = standing and provider == "openrouter" and method == "POST" and parts.path == "/api/v1/responses" and not parts.query
-    if (not (exact_lookup or research_model) and not TOOLS[provider].route(method, parts.path, parts.query)) or TOOLS[provider].caller_sets_key(parts.query):
+    if inference_policy is None and (
+        (not (exact_lookup or research_model) and not TOOLS[provider].route(method, parts.path, parts.query))
+        or TOOLS[provider].caller_sets_key(parts.query)
+    ):
         raise VaultError("path_not_allowed")
     raw_headers = request["headers"]
     if not isinstance(raw_headers, Mapping) or len(raw_headers) > 64:
@@ -1006,6 +1334,7 @@ def make_handler(vault: Vault):
                 "/v1/call": vault.call,
                 "/v1/check": vault.check,
                 "/v1/standing/call": vault.standing_call,
+                "/v1/provider-inference": vault.provider_inference_call,
             }
             route = routes.get(urlsplit(self.path).path)
 

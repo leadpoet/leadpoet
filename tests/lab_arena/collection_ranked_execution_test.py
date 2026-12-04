@@ -29,6 +29,7 @@ def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch):
     token = "unit-test-only-gateway-authentication"
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
     monkeypatch.setattr(gateway, "route_prices", lambda *args: {"internal_reasoning": "0"})
+    monkeypatch.setattr(gateway, "_ranked_wire_hash", lambda *args: "a" * 64)
     case = ranked_cases.cases()[0]
     model = ranked_campaign.SONNET
     doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request="eval-1",
@@ -36,7 +37,9 @@ def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch):
                request_hash="a" * 64, model=model, route=ranked_campaign.ROUTES[model],
                limits=ranked_campaign.provider_policy(model)["max_price"], tokens=4096,
                initial_messages_sha256="sha256:" + case.ranked_initial_messages_sha256,
-               response_schema_sha256="sha256:" + ranked_cases.ACTION_SCHEMA_SHA256, wire_bytes=512)
+               response_schema_sha256="sha256:" + ranked_cases.ACTION_SCHEMA_SHA256, wire_bytes=512,
+               assistant_history=["visible previous action"], previous_transcript_prefix_sha256="sha256:" + "c" * 64,
+               previous_assistant_content_sha256="sha256:" + "d" * 64)
     calls = []
 
     def rpc(name, args):
@@ -50,10 +53,13 @@ def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch):
     name, args = calls[0]
     assert name == "collection_consume_evaluation_request_v1"
     assert (args["p_batch"], args["p_scenario"], args["p_model"]) == (spec.batch_id(), "RP-s1", model)
+    assert args["p_previous_transcript_prefix_sha256"] == doc["previous_transcript_prefix_sha256"]
+    assert args["p_previous_assistant_content_sha256"] == doc["previous_assistant_content_sha256"]
     assert args["p_minimum"] > 0
     assert all(accepted[field] == doc[field] for field in ("request_hash", "limits", "initial_messages_sha256"))
     for change in [dict(request="eval-64"), dict(model="other"), dict(initial_messages_sha256="unassigned"),
-                   dict(response_schema_sha256="different"), dict(namespace="training")]:
+                   dict(response_schema_sha256="different"), dict(namespace="training"), dict(assistant_history=[]),
+                   dict(request_hash="f" * 64)]:
         with pytest.raises(ValueError):
             consume(dict(doc, **change))
     assert len(calls) == 1
@@ -116,6 +122,7 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
 def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch):
     from lead_order_vault.vault import Vault
     harness = worker.native.load_harness(os.environ["LEADPOET_RANKED_HARNESS"])
+    monkeypatch.setenv("LAB_ARENA_RANKED_HARNESS", os.environ["LEADPOET_RANKED_HARNESS"])
     first = ranked_cases.cases()[0]
     fixture = worker.native.load_case(harness, first.market, first.seed)
     token = "unit-test-only-gateway-authentication"
@@ -139,6 +146,16 @@ def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch):
         scope = {"namespace": "evaluation", "purpose": "evaluation_chat_v1", "job": "job1",
                  "lease": "lease", "request": "eval-" + str(len(paid))}
         header = SimpleNamespace(provider="openrouter", miner_hotkey="miner")
+        if len(paid) == 1:
+            edited = json.loads(ranked_campaign.wire_bytes(body))
+            wrapper = json.loads(edited["messages"][-1]["content"])
+            wrapper["tool_results"][0]["result"]["extra"] = "out-of-scope test input"
+            edited["messages"][-1]["content"] = json.dumps(wrapper, sort_keys=True, separators=(",", ":"))
+            from lead_order_vault.vault import VaultError
+            with pytest.raises(VaultError, match="evaluation_reservation_unavailable"):
+                vault._authorize_standing(scope, "POST", urlsplit("/api/v1/chat/completions"),
+                                          ranked_campaign.wire_bytes(edited), "sealed", header)
+            assert paid == ["eval-0"]
         assert vault._authorize_standing(scope, "POST", urlsplit("/api/v1/chat/completions"),
                                          ranked_campaign.wire_bytes(body), "sealed", header)
         action = {"name": "list_directory", "arguments": {}} if len(paid) == 1 else {"name": "submit", "arguments": {"slots": []}}

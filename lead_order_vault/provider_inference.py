@@ -58,9 +58,9 @@ class ProviderPolicy:
 
 # Only operations already reviewed for the provider's inference endpoint are
 # admitted.  OpenRouter's Responses route is deliberately absent until the
-# existing client and privacy checks support it. Decision Models is admitted
-# only through its consent-bound enrollment and still relies on gateway proof
-# before a pending enrollment can run.
+# existing client and privacy checks support it. Decision Models requests are
+# validated against their consent-bound enrollment and then refused: see
+# DECISIONMODELS_REFUSAL.
 POLICIES = {
     "openrouter": ProviderPolicy(
         "openrouter", TOOLS["openrouter"].host, "/api/v1/chat/completions", "standing-paid"
@@ -69,6 +69,17 @@ POLICIES = {
         "decisionmodels", "api.decisionmodels.io", "/v1/systemone", "decisionmodels-enrollment"
     ),
 }
+
+
+# This build cannot bound a Decision Models key's spend by itself.  The
+# provider takes no per-request price ceiling, the vault pins no tariff, and
+# the vault keeps no ledger of the miner's signed total. A gateway permit
+# would therefore be the only limit, so even a fully validated request is
+# refused before the gateway is asked, the key is opened or anything is sent.
+# Enrollment and revocation are unaffected. A measured release that enforces
+# the total and the per-call charge inside the vault must replace this refusal
+# before Decision Models enrollments can be funded.
+DECISIONMODELS_REFUSAL = "decisionmodels_vault_spend_cap_required"
 
 
 class InferenceError(ValueError):
@@ -581,6 +592,7 @@ def validate_grant(
         )
         if max_call != permit_max:
             raise InferenceError("provider_permit_liability_mismatch")
+        raise InferenceError(DECISIONMODELS_REFUSAL)
     claim = dict(grant)
     claim.update({
         "method": METHOD,
@@ -642,7 +654,7 @@ def receipt_fields(claim: Mapping[str, Any]) -> dict[str, Any]:
 
 
 __all__ = [
-    "InferenceError", "MAX_AUTHORIZED_CALL_MICROUSD", "MAX_BODY_BYTES", "MAX_OPENROUTER_TOKENS",
+    "DECISIONMODELS_REFUSAL", "InferenceError", "MAX_AUTHORIZED_CALL_MICROUSD", "MAX_BODY_BYTES", "MAX_OPENROUTER_TOKENS",
     "MAX_RESPONSE_BYTES", "MAX_TIMEOUT_SECONDS", "METHOD", "NAMESPACE", "POLICIES", "PURPOSE",
     "ProviderPolicy", "consent_document", "consent_sha256", "forwarded_headers", "parse_document",
     "receipt_fields", "validate_grant",

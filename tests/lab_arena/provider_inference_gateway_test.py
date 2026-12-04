@@ -9,6 +9,7 @@ import pytest
 from lab_arena.api import create_app
 from lab_arena.lead_orders.vault_client import VaultClient, VaultUnavailable, prepare_provider_inference
 from lab_arena.service import ArenaService
+from lead_order_vault import envelope as env, provider_inference
 from lead_order_vault.vault import UpstreamResponse, VaultError
 from tests.lead_order_vault.provider_inference_test import Provider, TOKEN, _document, _vault
 from tests.lab_arena.provider_inference_authority_postgres_test import provider_pool, current, db, pool  # noqa: F401
@@ -22,15 +23,31 @@ def test_pending_decisionmodels_cannot_reach_egress_through_actual_gateway(monke
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
     with TestClient(create_app(service)) as client:
+        gateway_calls = []
+
         def send(method, host, path, headers, body, timeout, maximum):
             if host == "gateway.subnet71.com":
+                gateway_calls.append(path)
                 response = client.request(method, path, headers=headers, content=body)
-                assert response.status_code == 403
-                return UpstreamResponse(403, [], response.content)
+                return UpstreamResponse(response.status_code, [], response.content)
             return provider(method, host, path, headers, body, timeout, maximum)
         vault._upstream = send
-        with pytest.raises(VaultError, match="authorization_unavailable|not_authorized"):
+        # The measured vault refuses before it asks the gateway.
+        with pytest.raises(VaultError, match=provider_inference.DECISIONMODELS_REFUSAL):
             vault.provider_inference_call(_document("decisionmodels", "reax-1.3", "qualification", 1))
+        assert gateway_calls == []
+        # The actual gateway independently refuses the same claim.
+        request = _document("decisionmodels", "reax-1.3", "qualification", 1)
+        claim = dict(request["grant"], method="POST", boot=vault.boot_id, consent=request["consent"])
+        response = client.post(
+            "/arena/v1/collection/vault/consume",
+            headers={
+                "x-sn71-standing-reservation": env.reservation_mac(TOKEN.encode(), claim),
+                "content-type": "application/json",
+            },
+            content=env.canonical(claim),
+        )
+        assert response.status_code == 403
     assert provider.requests == []
 
 

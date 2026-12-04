@@ -179,7 +179,7 @@ def _document(provider: str, model: str, workflow: str, shape: int, *, envelope=
     return result
 
 
-@pytest.mark.parametrize("provider", ["openrouter", "decisionmodels"])
+@pytest.mark.parametrize("provider", ["openrouter"])
 def test_two_provider_workflows_use_one_enrolled_seal_and_the_same_measured_build(provider):
     upstream = Provider()
     vault = _vault(upstream)
@@ -233,13 +233,59 @@ def test_gateway_denial_stops_before_opening_or_forwarding():
     assert upstream.requests == []
 
 
-def test_pending_decisionmodels_enrollment_is_denied_by_the_gateway_before_forwarding():
+@pytest.mark.parametrize("model,workflow,shape", [
+    ("reax-1.3", "lead_qualification", 1),
+    ("s1-pro-2", "account_research", 2),
+])
+def test_vault_refuses_valid_decisionmodels_calls_even_when_the_gateway_authorizes(
+    model, workflow, shape, monkeypatch
+):
+    """A gateway permit alone must never spend a Decision Models key."""
+
     upstream = Provider()
     vault = _vault(upstream)
-    vault._standing_decision = lambda claim: {"authorized": False, **claim}
-    with pytest.raises(VaultError, match="inference_not_authorized"):
-        vault.provider_inference_call(_document("decisionmodels", "reax-1.3", "account_research", 1))
-    assert upstream.requests == []
+    consulted = []
+
+    def authorize(claim):
+        consulted.append(claim)
+        return {"authorized": True, **claim}
+
+    vault._standing_decision = authorize
+    opened = []
+    real_open = env.open_envelope
+    monkeypatch.setattr(env, "open_envelope", lambda *args: opened.append(args) or real_open(*args))
+    with pytest.raises(VaultError, match=provider_inference.DECISIONMODELS_REFUSAL) as raised:
+        vault.provider_inference_call(_document("decisionmodels", model, workflow, shape))
+    assert raised.value.status == 403
+    assert consulted == [] and opened == [] and upstream.requests == []
+
+
+def test_decisionmodels_refusal_is_the_validated_outcome_not_a_shortcut():
+    """Malformed Decision Models requests still fail on their own checks first."""
+
+    request = _document("decisionmodels", "reax-1.3", "account_research", 1)
+    header, _ = env.read_header(request["envelope"])
+    body = base64.b64decode(request["body_b64"])
+    with pytest.raises(provider_inference.InferenceError, match=provider_inference.DECISIONMODELS_REFUSAL):
+        provider_inference.validate_grant(
+            request["grant"], envelope=request["envelope"], consent=request["consent"], header=header,
+            body=body, parsed=json.loads(body), boot_id="boot-1",
+        )
+    bad = dict(request["grant"], region="global")
+    with pytest.raises(provider_inference.InferenceError, match="consent_scope_invalid"):
+        provider_inference.validate_grant(
+            bad, envelope=request["envelope"], consent=request["consent"], header=header,
+            body=body, parsed=json.loads(body), boot_id="boot-1",
+        )
+
+
+def test_openrouter_provider_inference_is_unaffected_by_the_decisionmodels_refusal():
+    upstream = Provider()
+    vault = _vault(upstream)
+    vault._standing_decision = lambda claim: {"authorized": True, **claim}
+    result = vault.provider_inference_call(_document("openrouter", "anthropic/claude-sonnet", "qualification", 1))
+    assert result["status"] == 200
+    assert [request[1] for request in upstream.requests] == ["openrouter.ai"]
 
 
 def test_decisionmodels_host_is_not_a_generic_raw_vault_call_target():

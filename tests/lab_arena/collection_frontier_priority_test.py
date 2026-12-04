@@ -101,3 +101,40 @@ def test_only_pinned_p7_comparison_batches_enter_the_student_reader(tmp_path):
     src.write_text(json.dumps(d))
     batches, witnesses = scope(src, sha256(src.read_bytes()).hexdigest(), include_base=True)
     assert set(batches) == {"selected"} and witnesses == {("P7", "review"): "source-witness"}
+
+
+def test_slow_model_cannot_consume_the_runway_for_a_funded_fast_model():
+    packs = {"slow": pack(KIMI), "fast": pack(QWEN), "next": pack(QWEN, ordinal=412)}
+    rows = [(batch, i, 0 if batch == "slow" else 2, CAPS[doc["pattern"][0][0]])
+            for batch, doc in packs.items() for i in (0, 1)]
+    assert choose(packs, rows, set(), 2)[0] == []
+    need = {QWEN: 3, KIMI: 1}
+    chosen, before = choose(packs, rows, set(), 2, funded_starts=need)
+    assert before == 2 and len(chosen) == 2
+    assert all(r["model"] == QWEN for r in chosen)
+    assert len({r["b"] for r in chosen}) == 1
+    ready = {(r["b"], r["i"]) for r in chosen}
+    updated = [(b, i, 0 if (b, i) in ready else rank, cap) for b, i, rank, cap in rows]
+    assert not choose(packs, updated, set(), 2, funded_starts=need)[0]
+    held = {(QWEN, STANDING_ROUTES[QWEN].tag)}
+    assert not choose(packs, rows, held, 2, funded_starts=need)[0]
+
+
+def test_depleted_queue_can_resume_even_when_it_suppressed_recent_funded_starts():
+    packs = {"s1": pack(KIMI), "s2": pack(KIMI), "fast": pack(QWEN)}
+    rows = [(batch, i, 2 if batch == "fast" else 0, CAPS[doc["pattern"][0][0]])
+            for batch, doc in packs.items() for i in (0, 1)]
+    picks, before = choose(packs, rows, set(), 4, funded_starts={QWEN: 1, KIMI: 4})
+    assert before == 4 and [(r["b"], r["i"]) for r in picks] == [("fast", 0), ("fast", 1)]
+
+
+def test_frozen_study_can_select_only_its_named_model_slots():
+    scope = pack(QWEN)
+    scope["comparison_slots_only"] = True
+    packs = {"study": scope, "routine": pack(KIMI)}
+    rows = [("study", i, 2, CAPS[QWEN]) for i in (0, 1)] + [("routine", 0, 2, CAPS[KIMI])]
+    comparison = {"study": {scope["cases"][0]: {QWEN: [1]}}}
+    assert [(r["b"], r["i"]) for r in choose(packs, rows, set(), 16, comparisons=comparison)[0]] == [
+        ("study", 1), ("routine", 0)
+    ]
+    assert [r["b"] for r in choose(packs, rows, set(), 16)[0]] == ["routine"]

@@ -18,10 +18,11 @@ TEACHERS = {
 }
 
 
-def choose(packs, rows, holds, limit, *, comparisons=None):
+def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None):
     """Finish existing case/model repeat groups and balance pending draws across research cells."""
     groups = defaultdict(lambda: defaultdict(list))
     pending = Counter()
+    comparisons = comparisons or {}
     for batch, slot, rank, cap in rows:
         doc = packs[batch]
         pattern = doc["pattern"]
@@ -44,12 +45,13 @@ def choose(packs, rows, holds, limit, *, comparisons=None):
         if rank == 0:
             pending[cell] += 1
         elif rank in (1, 2):
+            if doc.get("comparison_slots_only") and slot not in comparisons.get(batch, {}).get(scenario, {}).get(model, ()):
+                continue
             groups[cell][batch, scenario].append(
                 dict(b=batch, i=slot, prior=rank, cap=cap, model=model, scenario=scenario)
             )
     before = sum(pending.values())
     remaining = limit - before
-    comparisons = comparisons or {}
 
     def rank(group):
         first = group[0]
@@ -60,15 +62,32 @@ def choose(packs, rows, holds, limit, *, comparisons=None):
     # Prefer complete eight-draw comparisons with verified mixed student results, then
     # preserve the existing short-group and deterministic case ordering.
     queues = {cell: sorted(cases.values(), key=rank, reverse=True) for cell, cases in groups.items()}
+    # Fast routes can run out while slow routes still occupy the aggregate queue.
+    # Keep enough original draws per model for the observed writer backup interval.
+    model_ready = Counter()
+    for cell, count in pending.items():
+        model_ready[cell[-1]] += count
+    funded_starts = funded_starts or {}
+    # An empty route queue also suppresses its recent starts. Reserve its share
+    # of the normal queue once it has demonstrated paid demand.
+    available = {cell[-1] for cell in pending.keys() | groups.keys()}
+    share = limit // max(len(available), 1)
+    targets = {model: max(count, share) for model, count in funded_starts.items() if count > 0}
     picks = []
-    while remaining > 0:
+    while True:
         eligible = [cell for cell, queue in queues.items() if queue and len(queue[-1]) <= remaining]
+        if not eligible:
+            eligible = [
+                cell for cell, queue in queues.items()
+                if queue and len(queue[-1]) <= targets.get(cell[-1], 0) - model_ready[cell[-1]]
+            ]
         if not eligible:
             break
         cell = min(eligible, key=lambda key: (rank(queues[key][-1])[0], pending[key], key))
         group = queues[cell].pop()
         picks.extend(group)
         pending[cell] += len(group)
+        model_ready[cell[-1]] += len(group)
         remaining -= len(group)
     return picks, before
 
@@ -89,6 +108,18 @@ def visit(connection, catalogue: Path, digest: str, *, apply=False):
         lanes = cursor.fetchone()[0]
         cursor.execute("select model,route from collection_route_backoff where unavailable_until>now()")
         holds = set(cursor.fetchall())
+        # Count a job once even if it made several calls. Reservations, free
+        # calls and operator-funded judging do not establish miner-funded demand.
+        cursor.execute("""
+            select j.model,count(*) from collection_jobs j
+            where j.batch_id=any(%s) and j.mode='live' and j.network='finney' and j.netuid=71
+              and j.created_at>=statement_timestamp()-interval '30 minutes'
+              and exists(select from collection_calls a join collection_call_receipts r using(job_id,request_id)
+                         where a.job_id=j.job_id and a.provider='openrouter'
+                           and a.key_id=j.openrouter_key_id and r.cost_microusd>0)
+            group by j.model
+            """, (list(packs),))
+        funded_starts = dict(cursor.fetchall())
         cursor.execute("""
             select s.batch_id,s.slot,s.work_rank,s.draw_cap from collection_selected_slots s
             where s.batch_id=any(%s) and s.work_rank in (0,1,2)
@@ -96,8 +127,10 @@ def visit(connection, catalogue: Path, digest: str, *, apply=False):
               and not exists(select from collection_standing_route_slots t where (t.source_batch,t.slot)=(s.batch_id,s.slot))
               and not exists(select from collection_standing_route_slots t where (t.successor_batch,t.slot)=(s.batch_id,s.slot))
             """, (list(packs),))
-        chosen, before = choose(packs, cursor, holds, lanes * 4, comparisons=comparisons)
-    result = dict(lanes=lanes, previous_ready=before, proposed=len(chosen), promoted=0)
+        chosen, before = choose(
+            packs, cursor, holds, lanes * 4, comparisons=comparisons, funded_starts=funded_starts
+        )
+    result = dict(lanes=lanes, previous_ready=before, proposed=len(chosen), promoted=0, funded_starts_30m=funded_starts)
     if not apply or not chosen:
         return result
     with connection, connection.cursor() as cursor:

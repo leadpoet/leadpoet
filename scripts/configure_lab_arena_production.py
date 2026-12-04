@@ -31,6 +31,12 @@ GATEWAY_HOST = "ec2-user@52.91.135.79"
 VALIDATOR_HOST = "ec2-user@leadpoet-validator-ssm"
 GATEWAY_SECRET = "leadpoet/prod/gateway/env"
 VALIDATOR_SECRET = "leadpoet/prod/validator/env"
+RANKED_HARNESS_KEY = "LAB_ARENA_RANKED_HARNESS"
+RANKED_HARNESS_PATH = (
+    "/home/ec2-user/.local/share/leadpoet/collection/pilot/paid/"
+    "experiment-inputs/ranked-prospecting/"
+    "eb6e0f79399c87782ad12f0c1749a2e66efb9736/harness/campaign-fixtures"
+)
 DEFAULT_SSH_KEY = Path.home() / ".ssh" / "leadpoet-2026-07-28.pem"
 AUTH_ENV = "LEADPOET_LAB_ARENA_PRODUCTION_APPLY"
 KNOWN_ACCOUNTS = frozenset({"187445349696", "493765492819"})
@@ -44,6 +50,14 @@ LAB_ARENA_CREDENTIAL_KMS_KEY_ARN = (
 )
 LAB_ARENA_CREDENTIAL_KMS_PURPOSE = "leadpoet_lab_arena_miner_runtime_credential"
 LAB_ARENA_CREDENTIAL_DENY_SID = "DenyLabArenaMinerCredentialDecrypt"
+SECRET_ROLES = frozenset({
+    "weekly_slot_decay_only", "standing_vault_only", "collection_mode_only",
+    "correction_terms_only", "openrouter_concurrency_only", "scorer_image_only",
+    "benchmark_disclosure_only", "contacts_from_only", "company_quality_from_only",
+    "intent_details_from_only", "company_judgment_from_only", "signal_judgment_from_only",
+    "reasoning_capture_from_only", "contacts_generation_only", "gateway",
+    "miner_credentials", "testnet_proxy", "validator", "ranked_harness_only",
+})
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _DIGEST_REFERENCE_RE = re.compile(
     r"(?=.{1,512}\Z)(?=[^\s\x00-\x1f\x7f]+\Z)[^/@\s]+/[^@\s]+@sha256:[0-9a-f]{64}\Z"
@@ -416,6 +430,19 @@ def _configure_secret_request(request, *, client, account):
             values[key] = raw_value
 
     updates = dict(request["updates"])
+    if (request["role"] == "ranked_harness_only"
+            or RANKED_HARNESS_KEY in updates
+            or RANKED_HARNESS_KEY in (request.get("aliases") or {}).values()):
+        if (
+            request["role"] != "ranked_harness_only"
+            or secret_id != GATEWAY_SECRET
+            or set(updates) != {RANKED_HARNESS_KEY}
+            or request.get("aliases")
+            or request.get("service_key")
+        ):
+            fail("ranked_harness_scope_invalid")
+        if updates[RANKED_HARNESS_KEY] != RANKED_HARNESS_PATH:
+            fail("ranked_harness_path_invalid")
     if (request["role"] == "weekly_slot_decay_only"
             or "LAB_ARENA_WEEKLY_SLOT_DECAY_ENABLED" in updates
             or "LAB_ARENA_WEEKLY_SLOT_DECAY_ENABLED" in (request.get("aliases") or {}).values()):
@@ -572,6 +599,8 @@ def _configure_secret_request(request, *, client, account):
         if not service_key.startswith("sb_secret_") or any(ch.isspace() for ch in service_key):
             fail("service_key_malformed")
         updates["LAB_ARENA_SERVICE_KEY"] = service_key
+    if request["role"] not in SECRET_ROLES:
+        fail("secret_role_invalid")
 
     for key in updates:
         if occurrences.get(key, 0) > 1:
@@ -763,6 +792,7 @@ def build_parser() -> argparse.ArgumentParser:
     scope.add_argument("--miner-credentials-only", action="store_true", help="inspect or configure only the gateway Arena miner KMS key")
     scope.add_argument("--testnet-proxy", choices=("enabled", "disabled"), default=None, help="configure only the fixed testnet gateway route; does not start a service or change mainnet")
     scope.add_argument("--scorer-image-only", action="store_true", help="configure only the gateway scorer image")
+    scope.add_argument("--ranked-harness", action="store_true", help="configure only the pinned ranked prospecting harness")
     scope.add_argument("--openrouter-max-concurrency", type=int, choices=range(1, 201), default=None, help="configure only the gateway OpenRouter shared concurrency; activate with the canonical gateway restart")
     scope.add_argument("--validator-credential-kms-guard", action="store_true", help="check or add the exact validator deny using temporary AWS operator authority")
     scope.add_argument("--benchmark-disclosure-from", default=None, metavar="TIMESTAMP", help="set or clear the future benchmark disclosure timestamp")
@@ -855,6 +885,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         or getattr(args, "live_correction_terms", None) is not None
         or args.testnet_proxy is not None
         or args.scorer_image_only
+        or args.ranked_harness
         or args.openrouter_max_concurrency is not None
         or args.validator_credential_kms_guard
         or args.benchmark_disclosure_from is not None
@@ -912,6 +943,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
                 "apply": args.apply, "role": "scorer_image_only", "aliases": {},
                 "updates": {"LAB_ARENA_SCORER_IMAGE": args.scorer_image},
+            }
+            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
+            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
+            return 0
+        if args.ranked_harness:
+            request = {
+                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
+                "apply": args.apply, "role": "ranked_harness_only", "aliases": {},
+                "updates": {RANKED_HARNESS_KEY: RANKED_HARNESS_PATH},
             }
             result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
             print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))

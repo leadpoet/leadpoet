@@ -22,6 +22,7 @@ def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None):
     """Finish existing case/model repeat groups and balance pending draws across research cells."""
     groups = defaultdict(lambda: defaultdict(list))
     pending = Counter()
+    comparisons = comparisons or {}
     for batch, slot, rank, cap in rows:
         doc = packs[batch]
         pattern = doc["pattern"]
@@ -44,12 +45,13 @@ def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None):
         if rank == 0:
             pending[cell] += 1
         elif rank in (1, 2):
+            if doc.get("comparison_slots_only") and slot not in comparisons.get(batch, {}).get(scenario, {}).get(model, ()):
+                continue
             groups[cell][batch, scenario].append(
                 dict(b=batch, i=slot, prior=rank, cap=cap, model=model, scenario=scenario)
             )
     before = sum(pending.values())
     remaining = limit - before
-    comparisons = comparisons or {}
 
     def rank(group):
         first = group[0]

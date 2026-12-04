@@ -126,3 +126,15 @@ def test_depleted_queue_can_resume_even_when_it_suppressed_recent_funded_starts(
             for batch, doc in packs.items() for i in (0, 1)]
     picks, before = choose(packs, rows, set(), 4, funded_starts={QWEN: 1, KIMI: 4})
     assert before == 4 and [(r["b"], r["i"]) for r in picks] == [("fast", 0), ("fast", 1)]
+
+
+def test_frozen_study_can_select_only_its_named_model_slots():
+    scope = pack(QWEN)
+    scope["comparison_slots_only"] = True
+    packs = {"study": scope, "routine": pack(KIMI)}
+    rows = [("study", i, 2, CAPS[QWEN]) for i in (0, 1)] + [("routine", 0, 2, CAPS[KIMI])]
+    comparison = {"study": {scope["cases"][0]: {QWEN: [1]}}}
+    assert [(r["b"], r["i"]) for r in choose(packs, rows, set(), 16, comparisons=comparison)[0]] == [
+        ("study", 1), ("routine", 0)
+    ]
+    assert [r["b"] for r in choose(packs, rows, set(), 16)[0]] == ["routine"]

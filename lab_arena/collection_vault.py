@@ -184,6 +184,40 @@ def _check_training_claim(document):
         raise ValueError("training_liability_too_low")
 
 
+# Every refusal from consume() answers the caller with one fixed 403. These are the
+# codes behind it, recorded on the span so an episode can be told apart from the
+# next one without changing what the caller is told.
+DENIAL_CODES = frozenset({
+    "standing_vault_unauthorized",
+    "standing_vault_invalid_readback",
+    "standing_vault_readback_unavailable",
+    "standing_vault_invalid_research",
+    "standing_vault_invalid",
+    "standing_vault_invalid_policy",
+    "standing_vault_invalid_route",
+    "standing_vault_missing_price",
+    "standing_vault_invalid_price",
+    "standing_vault_charge_exceeds_maximum",
+    "standing_vault_reservation_unavailable",
+    "research funding holder differs",
+    "research request outside approved grant",
+    "research model differs",
+})
+_DENIAL_LABELS = {
+    "research funding holder differs": "standing_vault_research_holder_differs",
+    "research request outside approved grant": "standing_vault_research_outside_grant",
+    "research model differs": "standing_vault_research_model_differs",
+}
+
+
+def denial_code(error):
+    """Name one consume() refusal for telemetry, from a closed vocabulary."""
+    message = str(error) if isinstance(error, ValueError) else ""
+    if message not in DENIAL_CODES:
+        return "standing_vault_refused"
+    return _DENIAL_LABELS.get(message, message)
+
+
 def consume(database, document, caller):
     token = os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")
     if (

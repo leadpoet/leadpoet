@@ -77,3 +77,32 @@ def test_transient_claim_queue_does_not_cost_an_entire_refill_cycle(ordered, tmp
     assert result["promoted"] == 0
     assert result["eligible_groups"] == 0 and result["rows"] == []
     assert checks == ["4s"]
+
+
+def test_queue_planning_across_enrollment_and_assignment_cutovers(tmp_path, ordered):
+    """A newly published offer can coexist with older, still-assignable grants."""
+    from contextlib import closing
+    from hashlib import sha256
+    from scripts.collection_student_priority import visit
+
+    p = ordered
+    for version in (791, 793, 807):
+        install(p, version)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cursor:
+        cursor.execute("select registration_id::text, miner_hotkey from public.collection_registrations "
+                       "where revoked_at is null and consent#>>'{body,task_scope}' = 'sales_sandbox'")
+        (old,) = cursor.fetchall()
+    # Only the offer changes in phase one. The old signed funding remains live.
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cursor:
+        cursor.execute("create or replace function public.collection_pool_reward_rate_bps_v1() returns integer "
+                       "language sql immutable set search_path=pg_catalog as 'select 13000'")
+    scope = b'{"packs":{},"gates":{}}'
+    path = tmp_path / "empty.json"
+    path.write_bytes(scope)
+    with closing(p.driver.connect(**p.dsn)) as conn:
+        mixed = visit(conn, path, sha256(scope).hexdigest())
+        assert mixed["reservation_rate_bps"] == 15000 and mixed["promoted"] == 0
+        # Removing the last available high-rate source leaves the lower planning rate.
+        assert p.rpc("revoke", old[0], old[1], "live")["status"] == "revoked"
+        low = visit(conn, path, sha256(scope).hexdigest())
+        assert low["reservation_rate_bps"] == 13000 and low["promoted"] == 0

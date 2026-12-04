@@ -17,6 +17,7 @@ from lab_arena.collection_programs import (
     is_eligible_training_ordinal,
 )
 from lab_arena.collection_intake import STANDING_ROUTES
+from lab_arena.collection_pool import POOL_TERMS_BY_RATE
 from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
 
 MODEL = INKLING_STUDENT
@@ -172,6 +173,23 @@ def promote_original_slots(c, ops):
         raise ValueError("selected slot changed during promotion")
 
 
+def queue_reservation_rate(cursor, offered_rate):
+    """Budget the queue for the highest rate the current allocator can assign."""
+    if offered_rate == 15000:
+        return offered_rate
+    if offered_rate != 13000:
+        raise ValueError("unexpected standing reward rate")
+    cursor.execute(
+        """select exists(
+             select from public.collection_funding_candidates_v1(NULL) f
+             join public.collection_keys k using(key_id)
+             join public.collection_registrations r using(registration_id)
+             where r.consent#>>'{body,terms_sha256}'=%s)""",
+        (POOL_TERMS_BY_RATE[15000][1],),
+    )
+    return 15000 if cursor.fetchone()[0] else offered_rate
+
+
 def refill_room(lanes, room, rate, pending):
     target_per_draw = (CAP * rate + 9999) // 10000
     # At the measured peak a five-minute operator visit consumes three draws per lane.
@@ -227,13 +245,13 @@ def _visit(connection, path, digest, *, apply):
             (MODEL, ROUTE),
         )
         epoch, room, fresh, signed, lanes, rate, hold = c.fetchone()
-        if rate != 15000:
-            raise ValueError("unexpected standing reward rate")
+        rate = queue_reservation_rate(c, rate)
         out = dict(
             at=datetime.now(timezone.utc).isoformat(),
             epoch=epoch,
             room=room,
             lanes=lanes,
+            reservation_rate_bps=rate,
             apply=apply,
             promoted=0,
         )

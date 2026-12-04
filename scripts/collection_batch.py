@@ -552,6 +552,9 @@ def main(argv=None):
     from lab_arena.collection_experiment_export import record_feedback, write_dataset
 
     from lab_arena import collection_research_pool
+    from lead_order_vault import icp_fit
+    if raw.get("schema") == icp_fit.SCHEMA:
+        p.error("ICP comparison results are evaluation only; use prepare_collection_experiment icp-fit report")
     if raw.get("schema") == collection_research_pool.SCHEMA:
         if args.action != "export":
             p.error("licensed research supports export of independently verified completed jobs")

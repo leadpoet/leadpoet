@@ -88,6 +88,10 @@ def pool_program_id(raw):
 
 
 def load_experiment(raw, prompt, *, for_archive=False):
+    from lead_order_vault import icp_fit
+    if raw.get("schema") == icp_fit.SCHEMA:
+        from lab_arena.collection_icp_fit import load
+        return load(raw)
     from lab_arena.collection_claims import protocol_of
 
     protocol_of(raw)

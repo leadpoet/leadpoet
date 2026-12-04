@@ -120,9 +120,12 @@ def test_icp_evaluation_evidence_stays_out_of_training_snapshot(lab):
 
     batch = icp_fit.batch_id()
     private(lab.root / "paid/offers" / (batch + ".json"), icp_fit.manifest())
-    lab.add(FIRST, "funded")
-    lab.tick()
-    assert FIRST in lab.index() and batch not in lab.index()
+    lab.jobs[batch] = []
+    lab.add(batch, "verified-jev-decision", case="ICP-s1", status="accepted")
+    lab.add(FIRST, "ordinary-training-job", status="running")
+    state = lab.tick()
+    assert state["pending"] == 1 and state["released"] == 0
+    assert set(lab.index()) == {FIRST}
     assert batch not in lab.reads
 
 

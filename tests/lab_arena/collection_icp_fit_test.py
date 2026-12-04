@@ -34,6 +34,19 @@ def test_operator_receipt_covers_exact_paired_slots(tmp_path, capsys, canary, co
     assert len({tuple(row) for row in slots}) == count
 
 
+def test_staged_pack_reaches_normal_worker_preflight(tmp_path):
+    pytest.importorskip("fcntl")  # The standing worker and its directory locks run on Linux.
+    from scripts import prepare_collection_experiment, run_locked_collection
+    offers = tmp_path / "offers"
+    batch = study.batch_id()
+    args = ["icp-fit","stage","--batch",batch,"--directory",str(offers)]
+    assert prepare_collection_experiment.main(args) == 0
+    assert prepare_collection_experiment.main(args) == 0
+    prompt = tmp_path / "prompt.json"
+    prompt.write_text("{}")
+    assert run_locked_collection.main(["--batch",str(offers / (batch+".json")),"--prompt",str(prompt),"--preflight"]) == 0
+
+
 def test_single_edit_pairs_and_frozen_manifest():
     bank = study.cases()
     assert len(bank) == 48 and len(study.request_hashes()) == 96

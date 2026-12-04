@@ -31,7 +31,12 @@ class _Payment:
     attributable_gross: dict
 
 
-@lru_cache(maxsize=128)
+# Every public page re-walks each miner's whole epoch history in ascending order, so this
+# cache is read as a sequential scan over the settled range. An LRU smaller than that range
+# is the worst case for the policy - it evicts each entry just before the next page needs it
+# - so size it well past the number of settlement epochs the collection will accumulate.
+# Entries are the parsed per-epoch amounts, not the receipt bytes, which are discarded.
+@lru_cache(maxsize=1024)
 def _payment_receipt(path: Path, epoch: int) -> _Payment:
     # The settlement watcher publishes each epoch file exactly once by atomic link.
     data = read_file(path, maximum=4 << 20)
@@ -191,6 +196,15 @@ def public_page(rows, directory: Path):
     progress = _settlement_progress(directory)
     through = progress.get("through")
 
+    settled: dict = {}
+
+    def settlement(epoch: int) -> _Payment:
+        """Read each settled epoch at most once per page, whatever the shared cache holds."""
+        payment = settled.get(epoch)
+        if payment is None:
+            payment = settled[epoch] = _payment_receipt(directory / "settlements" / f"{epoch}.json", epoch)
+        return payment
+
     miners = []
     for row in rows[:PAGE_SIZE]:
         hotkey = row["hotkey"]
@@ -206,7 +220,7 @@ def public_page(rows, directory: Path):
                 status = "pending"
                 continue
             try:
-                receipt = _payment_receipt(directory / "settlements" / f"{epoch}.json", epoch)
+                receipt = settlement(epoch)
                 resolved = receipt.under_review and _resolved_gross(directory, epoch, receipt, hotkey)
                 if resolved and receipt.quotes.get(hotkey) == quote:
                     paid += resolved[0]

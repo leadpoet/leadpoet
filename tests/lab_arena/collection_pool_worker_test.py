@@ -1162,3 +1162,109 @@ def test_failed_journal_cannot_be_replaced_by_prefetched_receipts(pool_fixture, 
         reader = ExportReads(env.objects, pool, 3, overlap_receipts=True)
         with pytest.raises(ValueError, match="unverified original journal"):
             xp.pool_verified_result(reader, env.jobs[0], spec)
+
+
+def test_completed_model_run_survives_unavailable_usage_read(pool_fixture, monkeypatch):
+    from lab_arena import collection_broker
+    from lab_arena.store import ArenaStoreUnavailable
+
+    env = pool_fixture
+    original = collection_broker.CollectionBroker
+    reads = []
+
+    def broker(*args, **kwargs):
+        adapter = original(*args, **kwargs)
+        usage = adapter.usage
+        def read():
+            reads.append(1)
+            if len(reads) == 1:
+                raise ArenaStoreUnavailable("original usage read is unavailable")
+            return usage()
+        adapter.usage = read
+        return adapter
+
+    monkeypatch.setattr(collection_broker, "CollectionBroker", broker)
+    _, wrong = scripts_for(env, "P9")
+    simulation(env, pool_raw(repeats=1), [wrong])
+    job, = env.jobs
+    assert len(reads) == 2
+    assert job["status"] == "accepted" and job["quality"]["training_status"] == "code_rejected"
+    assert env.run_costs[job["job_id"]] == len(wrong)
+    assert job["price_microusd"] == (len(wrong) * 10 * 12500 + 9999) // 10000
+
+
+def test_transient_epoch_read_and_lost_receipt_readback_keep_the_same_completion():
+    from lab_arena.chain import ArenaChainError
+    from lab_arena.store import ArenaStoreUnavailable
+
+    job = {"job_id": "original", "lease_token": "lease", "batch_id": "pool"}
+    epoch_reads, readbacks, submissions = [], [], []
+
+    def epoch():
+        epoch_reads.append(1)
+        if len(epoch_reads) == 1:
+            raise ArenaChainError("chain read failed")
+        return 200
+
+    def submit(*args):
+        submissions.append(args)
+        raise ArenaStoreUnavailable("lost response")
+
+    def readback(*args):
+        readbacks.append(1)
+        if len(readbacks) == 1:
+            raise ArenaStoreUnavailable("read unavailable")
+        return [{**job, "status": "accepted", "artifact_sha256": "original-manifest"}]
+
+    receipt = xp.finish_pool_job(SimpleNamespace(complete=submit), SimpleNamespace(rpc=readback), job,
+                                 "accepted", {}, "original-manifest", epoch)
+    assert receipt["artifact_sha256"] == "original-manifest"
+    assert len(epoch_reads) == len(readbacks) == 2 and len(submissions) == 1
+
+
+def test_replay_uses_original_signed_slot_and_receipts(pool_fixture, monkeypatch):
+    from unittest.mock import MagicMock
+    from lab_arena.chain import ArenaChainError
+    from lab_arena.collection_workflow import read_artifact
+    from scripts.recover_verified_collection import replay
+
+    env = pool_fixture
+    complete = env.intake.complete
+
+    def outage(rid, token, status, *rest):
+        if status == "accepted":
+            raise ArenaChainError("chain unavailable")
+        return complete(rid, token, status, *rest)
+
+    monkeypatch.setattr(env.intake, "complete", outage)
+    good, _ = scripts_for(env, "P9")
+    with pytest.raises(RuntimeError, match="ArenaChainError"):
+        simulation(env, pool_raw(repeats=2), [good])
+    job, = env.jobs
+    batch, run = job["batch_id"], job["job_id"]
+    assert job["status"] == "failed" and job["price_microusd"] == 0
+    pointer = json.loads(env.objects.get_bounded(f"collection/{batch}/{run}/interruption.json", 8192))
+    failure = read_artifact(env.objects, batch, run, "interruption", pointer, 8 << 20)
+    bills = []
+    for k, ref in failure["archived"].items():
+        if k.startswith("wire-generate-"):
+            wire = read_artifact(env.objects, batch, run, k, ref, 8 << 20)
+            bills.append((k[5:], wire["request_sha256"], wire["response_sha256"],
+                          wire["provider_generation_id"], wire["miner_cost_microusd"], wire["http_status"]))
+    target = (sum(x[4] for x in bills) * 12500 + 9999) // 10000
+
+    def ledger(slot, originals):
+        conn = MagicMock()
+        cur = conn.cursor.return_value.__enter__.return_value
+        state = (batch, job["miner_hotkey"], job["model"], job["scenario_id"],
+                 job["harness_commit"], None, pointer["sha256"], 0, slot)
+        cur.fetchone.side_effect = [state, ([env.grants[run]],), (target,)]
+        cur.fetchall.return_value = originals
+        return conn
+
+    _, _, _, proof, earned = replay(ledger(0, bills), env.objects, run, PROMPT)
+    assert proof["complete_verified"] and earned == target
+    with pytest.raises(ValueError, match="frozen slot"):
+        replay(ledger(1, bills), env.objects, run, PROMPT)
+    with pytest.raises(ValueError, match="bill or signed entitlement"):
+        replay(ledger(0, bills[:-1]), env.objects, run, PROMPT)

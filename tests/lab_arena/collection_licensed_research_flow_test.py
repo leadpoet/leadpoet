@@ -147,9 +147,10 @@ def test_viewer_coverage_and_partial_runs_do_not_become_native_labels():
         assert training_status(dict(base, **{field: False})) is None
 
 
+@pytest.mark.parametrize("rate", [13000, 15000])
 @pytest.mark.parametrize("enforcing", [False, True], ids=["notice", "enforcing"])
 @pytest.mark.parametrize(("independent","public_html"), [(False, False), (True, False), (True, True)])
-def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tmp_path, monkeypatch, enforcing, independent, public_html):
+def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tmp_path, monkeypatch, enforcing, independent, public_html, rate):
     p = pool
     migrate(p)
     install_governor(p)
@@ -192,13 +193,50 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         connection.autocommit = True
         cursor.execute("SET ROLE rate_test_migrator")
         cursor.execute(next(SCRIPTS.glob("833-*.sql")).read_text())
+    for n in (823, 828, 830):
+        apply(p, next(SCRIPTS.glob(f"{n}-*.sql")))
     apply(p, next(SCRIPTS.glob("834-*.sql")))
     apply(p, next(SCRIPTS.glob("835-*.sql")))
     apply(p, next(SCRIPTS.glob("835-*.sql")))
+    for n in (836, 837, 842, 845):
+        apply(p, next(SCRIPTS.glob(f"{n}-*.sql")))
     apply(p, next(SCRIPTS.glob("840-*.sql")))
     apply(p, next(SCRIPTS.glob("840-*.sql")))  # The projection is safe to install twice.
     p.activate()
     assert capacity(p)
+    if rate == 13000:
+        from psycopg2.extras import Json
+        from tests.lab_arena.collection_provider_credit_pg_test import proof
+        from lab_arena.collection_pool import POOL_TERMS_BY_RATE
+        def sandbox(n, terms):
+            record = list(p.enrollment(n, 1, 1_000_000, alter={"terms_sha256":POOL_TERMS_BY_RATE[terms][1]}))
+            record[6] = Json(dict(record[6].adapted,provider_credit=proof("real-" + str(n),1_000_000)))
+            assert p.rpc("register",*record)["status"]=="enrolled"
+            return record
+        from tests.lab_arena.collection_v3_governor_pg_test import claim, A
+        from tests.lab_arena.collection_standing_pool_pg_test import digest
+        token = "sha256:"+digest("old-rate-lease")
+        old = sandbox(11,15000)
+        assigned = claim(p,"legacy-finishes-later",cost=1000,models=(A,),token=token)
+        assert assigned["registration_id"]==old[0] and assigned["reward_rate_bps"]==15000
+        prepare = next(SCRIPTS.glob("859-*.sql")); activate = next(SCRIPTS.glob("860-*.sql"))
+        apply(p,prepare);apply(p,prepare)
+        with pytest.raises(Exception,match="no provider-confirmed 13000"):
+            apply(p,activate)
+        new = sandbox(12,13000)
+        apply(p,activate);apply(p,activate)
+        apply(p,prepare)  # A delayed prepare receipt must never reopen an old-rate grant.
+        after = claim(p,"new-assignment",cost=1000,models=(A,),token=token)
+        assert after["registration_id"]==new[0] and after["reward_rate_bps"]==13000
+        for job, target in ((assigned,152),(after,132)):
+            assert p.reserve(job,token,"gen",200)=="reserved"
+            p.record(job,token,"gen",101,"gen-"+job["job_id"])
+            assert p.finish(job,token,passed=False,epoch=200)["status"]=="accepted"
+            assert p.rpc("batch_jobs",job["batch_id"])[0]["price_microusd"]== target
+        assert p.rpc("revoke",new[0],new[1],"live")["status"] == "revoked"
+        assert claim(p,"no-fallback-to-stale-signer",cost=1000,models=(A,),token=token) is None
+        assert p.sql("select revoked_at is null from public.collection_registrations where registration_id=%s",(old[0],),owner=True)
+
 
     def connect():
         conn = p.driver.connect(**p.dsn)
@@ -230,9 +268,11 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         "openrouter_management_key": MANAGEMENT_KEY,
         "deepline_api_key": DL,
     }
-    from lab_arena.collection_pool import LIVE_RESEARCH_PROVIDER_TERMS_HASH, PUBLIC_SCRAPE_SCOPE, PUBLIC_SCRAPE_TERMS_HASH
+    from lab_arena.collection_pool import research_terms_by_rate, PUBLIC_SCRAPE_SCOPE
+    joint_terms = research_terms_by_rate()[rate][1]
+    model_terms = research_terms_by_rate("openrouter")[rate][1]
     from lead_order_vault import standing_credit
-    tool_terms = PUBLIC_SCRAPE_TERMS_HASH if public_html else LIVE_RESEARCH_PROVIDER_TERMS_HASH
+    tool_terms = research_terms_by_rate("deepline", PUBLIC_SCRAPE_SCOPE if public_html else None)[rate][1]
     profile = {"source_profile": PUBLIC_SCRAPE_SCOPE} if public_html else {}
     tool_miner = Keypair.create_from_uri("//LicensedDeeplineFixture")
     tool_keys = {"deepline_api_key": DL}
@@ -257,7 +297,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             "task_scope": LIVE_RESEARCH_POOL_SCOPE,
             "spend_limit_microusd": 100000,
             "priority": 1,
-            "terms_sha256": LIVE_RESEARCH_PROVIDER_TERMS_HASH if independent else LIVE_RESEARCH_POOL_TERMS_HASH,
+            "terms_sha256": model_terms if independent else joint_terms,
             **({"funded_provider": "openrouter"} if independent else {}),
             "credentials_sha256": contracts.document_hash(keys),
         },
@@ -307,8 +347,13 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         plain_price = {"unit":"call","currency":"USD","summary":standing_credit.FIRECRAWL_BASE_SUMMARY}
         catalog = frozen(row("firecrawl_scrape",provider="firecrawl",inputSchema=schema,pricing=plain_price))
     tool_name = tool_call["tool"]
-    tool_cost = 2000 if public_html else 3
-    tool_target = (tool_cost*3+1)//2
+    tool_cost = 2000 if public_html else (4 if rate == 13000 else 3)
+    per_turn_cost = 11 if rate == 13000 else 10
+    model_cost = 2 * per_turn_cost
+    model_target = (model_cost * rate + 9999) // 10000
+    tool_target = ((model_cost + tool_cost) * rate + 9999) // 10000 - model_target
+    if rate == 13000 and not public_html:
+        assert (model_target, tool_target) == (29, 5)  # Independent round-ups would incorrectly pay 29 + 6.
     posts = []
     bill_gets = []
     exact_bill = []
@@ -388,7 +433,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 id=f"gen-licensed-{len(posts)}",
                 model=MODEL,
                 provider="DeepInfra",
-                usage={"cost": 0.00001},
+                usage={"cost": per_turn_cost / 1000000},
                 openrouter_metadata={
                     "endpoints": {
                         "available": [{"selected": True, "model": VERSIONS[MODEL], "provider": "DeepInfra"}]
@@ -450,7 +495,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 scope=intake.SCOPE["register"], round_id=intake.scope_id("live"),
                 hotkey=actor.ss58_address, timestamp=1,
                 body={"task_scope":LIVE_RESEARCH_POOL_SCOPE, "spend_limit_microusd":limit,
-                      "priority":priority, "terms_sha256":tool_terms if provider=="deepline" else LIVE_RESEARCH_PROVIDER_TERMS_HASH,
+                      "priority":priority, "terms_sha256":tool_terms if provider=="deepline" else model_terms,
                       **(profile if provider=="deepline" else {}),
                       "funded_provider":provider, "credentials_sha256":contracts.document_hash(material)},
                 sign_message=lambda message: actor.sign(message.encode()).hex(),
@@ -490,7 +535,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 age = "6 minutes" if count == 1 else "16 minutes"
                 p.sql("UPDATE public.collection_provider_credit SET checked_at=checked_at-%s::interval, observed_at=observed_at-%s::interval",
                       (age,age), owner=True)
-            raw = dict(pack(rid), seed=str(count))
+            raw = dict(pack(rid), seed=str(count), terms_sha256=joint_terms)
             if tool_funder:
                 raw.update(payer_selection="signed-provider-grants-v1", registration_id=None)
             if public_html:
@@ -520,7 +565,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 "registration_id": rid,
                 "owner_coldkey": miner.ss58_address,
                 "miner_hotkey": miner.ss58_address,
-                "terms_sha256": LIVE_RESEARCH_POOL_TERMS_HASH,
+                "terms_sha256": joint_terms,
                 "scenario_id": SID,
                 "model": MODEL,
                 "batch_id": spec.batch_id,
@@ -642,12 +687,12 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             assert personal_job["quote_epoch"] == (202 if expected else None)
             if expected:
                 assert personal_job["quote_epoch"] in {t["epoch"] for t in personal["weight_targets"]}
-                assert jobs[0]["status"] == "accepted" and jobs[0]["price_microusd"] == 30+tool_target
+                assert jobs[0]["status"] == "accepted" and jobs[0]["price_microusd"] == model_target+tool_target
                 if independent:
                     allocations = p.sql("SELECT jsonb_object_agg(s.miner_hotkey,s.price_microusd) FROM public.collection_jobs j CROSS JOIN LATERAL public.collection_job_payees_v1(j) s WHERE job_id=%s",
                                         (jobs[0]["job_id"],), owner=True)
-                    assert allocations == {model_payer.ss58_address: 30, tool_payer.ss58_address: tool_target}
-                    for payer,own_cost,own_target in ((model_payer,20,30),(tool_payer,tool_cost,tool_target)):
+                    assert allocations == {model_payer.ss58_address: model_target, tool_payer.ss58_address: tool_target}
+                    for payer,own_cost,own_target in ((model_payer,model_cost,model_target),(tool_payer,tool_cost,tool_target)):
                         statement = intake.CollectionIntake(database,None,"live").statement(payer.ss58_address)
                         personal, = [row for row in statement["jobs"] if row["job_id"]==jobs[0]["job_id"]]
                         assert personal["confirmed_miner_cost_microusd"]==own_cost and personal["price_microusd"]==own_target
@@ -656,10 +701,10 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                         assert {row["provider"]for row in own}==({"openrouter"} if payer is model_payer else {"deepline"})
                 meta = export_research_pack(spec, database, objects, out)
                 assert (
-                    meta["rows"] == 2 and meta["training_status"] == expected and meta["cost_microusd"] == 20+tool_cost
+                    meta["rows"] == 2 and meta["training_status"] == expected and meta["cost_microusd"] == model_cost+tool_cost
                 )
                 if independent:
-                    assert {k:v["settled_microusd"]for k,v in meta["funding"].items()}=={"openrouter":20,"deepline":tool_cost}
+                    assert {k:v["settled_microusd"]for k,v in meta["funding"].items()}=={"openrouter":model_cost,"deepline":tool_cost}
                     assert len({f["registration_id"] for f in meta["funding"].values()})==2
                 with ZipFile(out) as archive:
                     member = "positive.jsonl" if expected == "accepted" else "negative.jsonl"
@@ -728,7 +773,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 assert receipt["document"]["method"] == "POST"
                 assert receipt["document"]["generation_id"] == generated[-1]
                 assert p.sql("select cost_microusd from public.collection_call_receipts where job_id=%s",
-                             (job,), owner=True) == 10
+                             (job,), owner=True) == per_turn_cost
                 from lab_arena.collection_cli import audit_vault_receipts
                 entry = intake.CollectionIntake(database, None, "live")
                 rows = entry.vault_receipts(miner.ss58_address, {"since": 0})["receipts"]
@@ -745,17 +790,17 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         epoch = 202
         before = p.rpc("reward_quotes", epoch)
         assert before["quotes_microusd"][normal_tool.ss58_address] == tool_target * (2 if enforcing else 3)
-        assert before["quotes_microusd"][reserve_model.ss58_address] == 30
+        assert before["quotes_microusd"][reserve_model.ss58_address] == model_target
         if enforcing:
             assert miner.ss58_address not in before["quotes_microusd"]
         else:
-            assert before["quotes_microusd"][miner.ss58_address] == 60
+            assert before["quotes_microusd"][miner.ss58_address] == 2*model_target
         signed_state = _sign((p.driver, p.dsn), epoch, 410)
         assert before == p.rpc("reward_quotes", epoch)
         assert _sign((p.driver, p.dsn), epoch, 410) == signed_state
         if enforcing:
             recorded = p.sql("SELECT coalesce(sum(price_microusd),0) FROM public.collection_forfeited_jobs WHERE miner_hotkey=%s AND epoch=%s", (miner.ss58_address,epoch),owner=True)
-            assert recorded == 30
+            assert recorded == model_target
             assert p.sql("SELECT count(*) FROM public.collection_forfeited_jobs WHERE miner_hotkey=%s",(normal_tool.ss58_address,),owner=True)==0
     assert len(posts) == (12 if enforcing else 14)
     assert sorted(content_reads) == (sorted(generated) if enforcing else [])

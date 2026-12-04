@@ -17,8 +17,8 @@ from lab_arena.collection_intake import (
 )
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
-    LIVE_RESEARCH_POOL_TERMS_BY_RATE,
-    LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH, PUBLIC_SCRAPE_SCOPE, PUBLIC_SCRAPE_TERMS, PUBLIC_SCRAPE_TERMS_HASH,
+    research_terms_by_rate,
+    PUBLIC_SCRAPE_SCOPE,
     POOL_SCOPE,
     POOL_TERMS_BY_RATE,
     STANDING_POOL_SCOPES,
@@ -329,8 +329,8 @@ def run(args, wallet, *, session=requests):
         public_scrapes = getattr(args, "public_company_scrapes", False)
         if public_scrapes and funded != "deepline":
             raise MinerSubmissionError("collection_pool_options_invalid")
-        scoped_text, scoped_hash = ((PUBLIC_SCRAPE_TERMS, PUBLIC_SCRAPE_TERMS_HASH) if public_scrapes else
-                                    (LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH))
+        research_offers = research_terms_by_rate(funded, PUBLIC_SCRAPE_SCOPE if public_scrapes else None)
+
         if funded is not None and (task_scope != LIVE_RESEARCH_POOL_SCOPE
                                    or funded == "openrouter" and getattr(args, "deepline_key", None)):
             raise MinerSubmissionError("collection_pool_options_invalid")
@@ -369,7 +369,7 @@ def run(args, wallet, *, session=requests):
                     raise MinerSubmissionError("collection_slot_opt_in_unavailable")
                 if standing:
                     terms_table = (
-                        LIVE_RESEARCH_POOL_TERMS_BY_RATE
+                        research_offers
                         if task_scope == LIVE_RESEARCH_POOL_SCOPE
                         else POOL_TERMS_BY_RATE
                     )
@@ -379,7 +379,6 @@ def run(args, wallet, *, session=requests):
                     else:
                         raise MinerSubmissionError("collection_terms_changed")
                     if funded:
-                        text, expected = scoped_text, scoped_hash
                         if published.get("funded_provider") != funded or published.get("providers") != [funded]:
                             raise MinerSubmissionError("collection_terms_changed")
                 elif published.get("task_scope") in STANDING_POOL_SCOPES:
@@ -576,9 +575,11 @@ def run(args, wallet, *, session=requests):
         if not 200 <= response.status_code < 300:
             return _report_http_failure(response)
         result = response.json()
-        if action == "terms" and funded and (result.get("terms_sha256") != scoped_hash
-                or result.get("terms") != scoped_text or result.get("funded_provider") != funded):
-            raise MinerSubmissionError("collection_terms_changed")
+        if action == "terms" and funded:
+            offers = {f"{rate / 10000:.2f}": offer for rate, offer in research_offers.items()}
+            if (offers.get(result.get("reward_multiplier")) != (result.get("terms"), result.get("terms_sha256"))
+                    or result.get("funded_provider") != funded or result.get("source_profile") != (PUBLIC_SCRAPE_SCOPE if public_scrapes else None)):
+                raise MinerSubmissionError("collection_terms_changed")
         if action == "register" or action == "revoke":
             import uuid
 

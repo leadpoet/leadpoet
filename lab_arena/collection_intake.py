@@ -29,7 +29,7 @@ from lab_arena.collection_pool import (
     POOL_TERMS_HASH,
     STANDING_POOL_SCOPES,
     require_reward_rate,
-    standing_terms_for_scope,
+    standing_terms_for_scope, research_terms_by_rate,
 )
 from lab_arena import collection_logging, contracts, store
 from lab_arena.credentials import OPENROUTER_FUNDING_FIELDS
@@ -302,10 +302,10 @@ def terms(mode, task_scope=TASK_SCOPE, *, reward_rate_bps=None, funded_provider=
         if task_scope == LIVE_RESEARCH_POOL_SCOPE:
             doc["providers"] = list(RESEARCH_PROVIDERS)
             if funded_provider is not None:
-                doc.update(funded_provider=funded_provider, providers=[funded_provider], terms=LIVE_RESEARCH_PROVIDER_TERMS,
-                           terms_sha256=LIVE_RESEARCH_PROVIDER_TERMS_HASH)
+                text, digest = research_terms_by_rate(funded_provider, source_profile)[rate]
+                doc.update(funded_provider=funded_provider, providers=[funded_provider], terms=text, terms_sha256=digest)
                 if source_profile:
-                    doc.update(source_profile=source_profile, terms=PUBLIC_SCRAPE_TERMS, terms_sha256=PUBLIC_SCRAPE_TERMS_HASH)
+                    doc["source_profile"] = source_profile
         return doc
     if task_scope not in (TASK_SCOPE, CORRECTION_SCOPE) or mode not in ("pilot", "live"):
         raise IntakeError("collection_scope_unavailable", 422)
@@ -430,12 +430,11 @@ def standing_limit(body):
         if body.get("task_scope") != LIVE_RESEARCH_POOL_SCOPE or body["funded_provider"] not in RESEARCH_PROVIDERS:
             raise IntakeError("collection_consent_invalid")
         optional.add("funded_provider")
-        allowed_hashes = {LIVE_RESEARCH_PROVIDER_TERMS_HASH}
         if "source_profile" in body:
             if body["funded_provider"] != "deepline" or body["source_profile"] != PUBLIC_SCRAPE_SCOPE:
                 raise IntakeError("collection_consent_invalid")
             optional.add("source_profile")
-            allowed_hashes = {PUBLIC_SCRAPE_TERMS_HASH}
+        allowed_hashes = {digest for _, digest in research_terms_by_rate(body["funded_provider"], body.get("source_profile")).values()}
     if (set(body) - optional != {"credentials_sha256", "terms_sha256", "task_scope", "spend_limit_microusd", "priority"}
             or body["task_scope"] not in STANDING_POOL_SCOPES or not isinstance(body["terms_sha256"], str)
             or body["terms_sha256"] not in allowed_hashes
@@ -528,7 +527,7 @@ class CollectionIntake:
             if body["task_scope"] == POOL_SCOPE:
                 published = terms(self.mode, POOL_SCOPE, reward_rate_bps=active_pool_reward_rate(self.transport))
             elif body["task_scope"] == LIVE_RESEARCH_POOL_SCOPE:
-                published = terms(self.mode, LIVE_RESEARCH_POOL_SCOPE, reward_rate_bps=15000, funded_provider=body.get("funded_provider"), source_profile=body.get("source_profile"))
+                published = terms(self.mode, LIVE_RESEARCH_POOL_SCOPE, reward_rate_bps=active_pool_reward_rate(self.transport), funded_provider=body.get("funded_provider"), source_profile=body.get("source_profile"))
             else:
                 published = terms(self.mode, body["task_scope"])
             if self.mode == "live" and body["task_scope"] == TASK_SCOPE and "offer_id" in body:
@@ -537,15 +536,14 @@ class CollectionIntake:
         # was lost across the uplift. A keyless register RPC can only acknowledge
         # an existing identical signed envelope (including its credential digest).
         replay_only = (
-            self.mode == "live" and body["task_scope"] == POOL_SCOPE
-            and body["terms_sha256"] in POOL_GRANT_HASHES
+            self.mode == "live" and body["task_scope"] in STANDING_POOL_SCOPES
             and body["terms_sha256"] != published["terms_sha256"]
         )
         research = task_scope == LIVE_RESEARCH_POOL_SCOPE
         funded = body.get("funded_provider") if research else None
         if funded:
-            needed_hash = PUBLIC_SCRAPE_TERMS_HASH if body.get("source_profile") == PUBLIC_SCRAPE_SCOPE else LIVE_RESEARCH_PROVIDER_TERMS_HASH
-            if (published.get("terms_sha256") != needed_hash or published.get("source_profile") != body.get("source_profile")
+            allowed_offers = research_terms_by_rate(funded, body.get("source_profile")).values()
+            if ((published.get("terms"), published.get("terms_sha256")) not in allowed_offers or published.get("source_profile") != body.get("source_profile")
                     or published.get("funded_provider") != funded or published.get("providers") != [funded]):
                 raise IntakeError("collection_consent_invalid")
         sealed_fields = {"provider", "envelope", "management_envelope"}
@@ -834,7 +832,7 @@ class CollectionIntake:
             self.mode != "live"
             or experiment.raw.get("mode") != "live"
             or experiment.raw.get("task_scope") != LIVE_RESEARCH_POOL_SCOPE
-            or experiment.raw.get("terms_sha256") != LIVE_RESEARCH_POOL_TERMS_HASH
+            or experiment.raw.get("terms_sha256") not in LIVE_RESEARCH_GRANT_HASHES
             or experiment.raw.get("payment_rule") != POOL_PAYMENT_RULE
             or not re.fullmatch(r"pool-[0-9a-f]{64}", experiment.batch_id)
             or not experiment.slots
@@ -847,7 +845,7 @@ class CollectionIntake:
         ):
             raise IntakeError("collection_scenarios_invalid")
         return self._claim_slots(
-            experiment, harness_commit, LIVE_RESEARCH_POOL_TERMS_HASH, 0, expected_model
+            experiment, harness_commit, experiment.raw["terms_sha256"], 0, expected_model
         )
 
     def claim_pool(self, experiment, harness_commit, *, expected_model="*"):

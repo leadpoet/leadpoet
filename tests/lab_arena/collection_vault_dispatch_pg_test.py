@@ -6,6 +6,7 @@ from uuid import uuid4
 from types import SimpleNamespace
 import json
 
+import httpx
 import pytest
 from psycopg2.extras import Json
 from fastapi.testclient import TestClient
@@ -128,7 +129,18 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch):
 
     service = object.__new__(ArenaService)
     service._store = SimpleNamespace(_transport=database)
-    gateway = TestClient(create_app(service))
+    from gateway.api import arena_proxy
+    from scripts.run_arena_proxy_edge import create_app as create_edge
+
+    sidecar = create_app(service)
+
+    async def forward(method, path, *, query, body, headers):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=sidecar), base_url="http://sidecar") as client:
+            return await client.request(method, "/arena/" + path, content=body, headers=headers)
+
+    monkeypatch.setenv("LAB_ARENA_MODE", "live")
+    monkeypatch.setattr(arena_proxy, "_request_sidecar", forward)
+    gateway = TestClient(create_edge())
     assert (
         gateway.post("/arena/v1/collection/vault/consume", json={}).status_code == 403
     )

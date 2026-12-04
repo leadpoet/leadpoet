@@ -128,9 +128,31 @@ PUBLIC_SCRAPE_TERMS = (
 )
 PUBLIC_SCRAPE_TERMS_HASH = contracts.hash_bytes(PUBLIC_SCRAPE_TERMS.encode())
 LIVE_RESEARCH_POOL_TERMS_HASH = contracts.hash_bytes(LIVE_RESEARCH_POOL_TERMS_150.encode())
-LIVE_RESEARCH_POOL_TERMS_BY_RATE = {
-    15000: (LIVE_RESEARCH_POOL_TERMS_150, LIVE_RESEARCH_POOL_TERMS_HASH),
-}
+
+
+def _research_terms_by_rate(original):
+    lower = original.replace("1.50 times", "1.30 times")
+    return {15000: (original, contracts.hash_bytes(original.encode())), 13000: (lower, contracts.hash_bytes(lower.encode()))}
+
+
+LIVE_RESEARCH_POOL_TERMS_BY_RATE = _research_terms_by_rate(LIVE_RESEARCH_POOL_TERMS_150)
+LIVE_RESEARCH_PROVIDER_TERMS_BY_RATE = _research_terms_by_rate(LIVE_RESEARCH_PROVIDER_TERMS)
+PUBLIC_SCRAPE_TERMS_BY_RATE = _research_terms_by_rate(PUBLIC_SCRAPE_TERMS)
+RESEARCH_BATCH_RATE = {digest: rate for rate, (_, digest) in LIVE_RESEARCH_POOL_TERMS_BY_RATE.items()}
+
+
+def research_terms_by_rate(funded_provider=None, source_profile=None):
+    if source_profile:
+        if funded_provider != "deepline" or source_profile != PUBLIC_SCRAPE_SCOPE:
+            raise ValueError("invalid research source profile")
+        return PUBLIC_SCRAPE_TERMS_BY_RATE
+    if funded_provider is not None:
+        if funded_provider not in ("openrouter", "deepline"):
+            raise ValueError("invalid research provider")
+        return LIVE_RESEARCH_PROVIDER_TERMS_BY_RATE
+    return LIVE_RESEARCH_POOL_TERMS_BY_RATE
+
+
 LIVE_RESEARCH_GRANT_HASHES = frozenset(
     digest for _, digest in LIVE_RESEARCH_POOL_TERMS_BY_RATE.values()
 )

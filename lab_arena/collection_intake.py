@@ -986,6 +986,8 @@ OPENROUTER_BUDGET_LIMITS = ("openrouter_guardrail_budget", "openrouter_workspace
 
 
 def _validate_quality(summary, *, status=None):
+    if summary == {"payment_rule": POOL_PAYMENT_RULE, "training_status": "evaluation_only"} and status == "accepted":
+        return  # The DB restricts this verdict to the exact ICP batch and original paid receipt.
     if isinstance(summary, dict) and "incomplete_generator_sha256" in summary:
         if (status != "failed" or not SHA.fullmatch(str(summary["incomplete_generator_sha256"]))
                 or set(summary) - {"incomplete_generator_sha256", "funding_refusal"}):

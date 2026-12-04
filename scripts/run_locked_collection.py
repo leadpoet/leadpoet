@@ -1748,6 +1748,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     prompt = json.loads(args.prompt.read_text())
     from lab_arena import collection_experiment as experiments
     from lab_arena import collection_research_pool
+    from lead_order_vault import icp_fit
+    measurement = raw.get("schema") == icp_fit.SCHEMA
     research_spec = None
     experiment = None
     if raw.get("schema") == collection_research_pool.SCHEMA:
@@ -1756,7 +1758,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             p.error("licensed research requires its own bounded private worker")
         policy = research_spec.policy
         scenarios = [raw["scenario_id"]]
-    elif raw.get("schema") == experiments.SCHEMA:
+    elif measurement or raw.get("schema") == experiments.SCHEMA:
         if args.research_stdio or args.rejudge_ready or args.claim_pack or args.control_pack or args.research_case_index:
             p.error("correction experiments require synthetic inputs only")
         experiment = experiments.load_experiment(raw, prompt)
@@ -1798,7 +1800,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         print(json.dumps({"job": job_id, "status": "verified"}))
         return 0
     standing = bool(experiment and experiment.batch_id.startswith("pool-"))
-    if not args.champion_repo or not args.poet_repo:
+    if not measurement and (not args.champion_repo or not args.poet_repo):
         p.error("running generators requires --champion-repo and --poet-repo")
     if args.pilot_only and (
         raw["mode"] != "pilot" or not policy.pilot or not policy.qualification
@@ -1838,9 +1840,11 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             raise ValueError(
                 "research requires one authenticated validator relay per invocation"
             )
-    agent, builder = (
-        experiments.source_revisions(raw) if experiment else comparison_revisions(raw)
-    )
+    if measurement:
+        from lab_arena import collection_icp_fit
+        agent = builder = collection_icp_fit.SOURCE
+    else:
+        agent, builder = experiments.source_revisions(raw) if experiment else comparison_revisions(raw)
     source_args = (
         {"corrections": True, "builder_revision": builder}
         if experiment or "capture_version" in raw
@@ -1855,7 +1859,9 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             return pinned, inputs
 
         prepare_workflow = None
-        if history_database is not None and standing and args.governed_workers and args.max_jobs == 1 and not args.preflight:
+        if measurement:
+            sources = experiment_inputs = None
+        elif history_database is not None and standing and args.governed_workers and args.max_jobs == 1 and not args.preflight:
             sources, experiment_inputs, prepare_workflow = experiments.candidate_workflow(experiment, history_database, load_workflow)
         else:
             sources, experiment_inputs = load_workflow()
@@ -1973,6 +1979,12 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                         before_claim=before_claim)
                     before_claim = None  # Rechecked inside admission after any wait.
                     price = intake.prices
+                if measurement:
+                    from lab_arena import collection_vault
+                    if not governed or not collection_vault.enabled() or args.max_jobs != 1:
+                        raise ValueError("ICP jobs require a governed attested single-slot worker")
+                    return collection_icp_fit.run(experiment, intake, db, objects, transport, price,
+                                                  resolve_owner, current_epoch, before_claim, on_pool_settled)
                 completed = experiments.run_experiment(
                     spec=experiment, sources=sources, inputs=experiment_inputs,
                     intake=intake, database=db, objects=objects, transport=transport, pricing=price,

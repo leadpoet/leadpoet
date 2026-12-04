@@ -14,7 +14,7 @@ from hashlib import sha256
 
 from lab_arena import collection_programs as programs
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
-from lab_arena.collection_experiment import FUNDED_RESCUE_RETRY_TOKENS, SCHEMA, NAME, _hash, load_experiment
+from lab_arena.collection_experiment import SCHEMA, NAME, _hash, load_experiment
 from lab_arena.collection_generation import CAPTURE_V2
 from lab_arena.collection_intake import GENERATOR_ROUTES, STANDING_ROUTES
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
@@ -134,10 +134,10 @@ def _pack(
         )
         for i, m in enumerate(models, 1)
     ]
-    if collection == "C4" or mistral_budget_fallback:
+    if collection == "C4" or (mistral_budget_fallback and collection in ("C1", "C2")):
         for arm in arms:
-            if programs.permits_budget_fallback(doc, arm["model"]):
-                arm["budget_retry_tokens"] = FUNDED_RESCUE_RETRY_TOKENS
+            if programs.allows_later_turn_budget_retry(doc, arm):
+                arm["budget_retry_tokens"] = programs.LATER_TURN_RETRY_TOKENS
     slots = len(cases) * repeat * len(models)
     raw = dict(
         schema=SCHEMA,
@@ -775,6 +775,11 @@ def compile_program(args):
             args.start_pack + args.pack_count if args.pack_count is not None else None
         )
     ]
+    if fallback and not any(
+        "budget_retry_tokens" in arm
+        for pack in kept for arm in pack["arms"]
+    ):
+        raise ValueError("selected packs have no standard C1/C2 Mistral draw for the budget retry")
     return publish(kept, prompt, args.directory, (args.inputs, objects),
                    skip_owned_cases=args.collection in ("scale-overnight", "pilot-wedge"))
 
@@ -817,7 +822,7 @@ def cli(argv):
     )
     parser.add_argument("--ordinal-start", type=int, default=0)
     parser.add_argument("--ordinal-count", type=int, default=200)
-    parser.add_argument("--mistral-budget-fallback", action="store_true",
+    parser.add_argument("--mistral-budget-fallback", "--mistral-budget-retry", action="store_true",
                         help="Freeze an affordable 6144-token fallback in new matched Mistral C1/C2 comparisons")
     parser.add_argument(
         "--ordinal-parity",
@@ -1117,6 +1122,8 @@ def stage_followups(
                         "scenario_id": sid,
                         "observations": observations,
                     }
+                    if any("budget_retry_tokens" in a for a in raw["arms"]):
+                        proof["source_manifest"] = raw
                     ref = _hash(proof)
                     source_objects[ref] = proof
                     sweep = _pack(
@@ -1127,8 +1134,10 @@ def stage_followups(
                     # Reproduce the baseline limits and routes; effort is the variable in C5.
                     baseline = {a["model"]: a for a in raw["arms"]}
                     for arm in sweep["arms"]:
-                        for field in ("max_steps", "max_tokens", "max_run_tokens"):
-                            arm[field] = baseline[arm["model"]][field]
+                        source_arm = baseline[arm["model"]]
+                        for field in ("max_steps", "max_tokens", "max_run_tokens", "budget_retry_tokens"):
+                            if field in source_arm:
+                                arm[field] = source_arm[field]
                     packs.append(sweep)
                     prior_maps[family].add(sid)
             published = (

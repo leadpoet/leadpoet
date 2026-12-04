@@ -104,7 +104,7 @@ def _verified_report(pins, identity):
 ])
 def test_boot_measurement_and_endpoint_binding(where, field, value):
     pins = dict(DEPLOYMENT, compose_hash=COMPOSE_HASH, kms_ca_public_key=CA)
-    identity = {"tls": {"document": {"spki_sha256": SPKI}}}
+    identity = {"compose_hash": COMPOSE_HASH, "tls": {"document": {"spki_sha256": SPKI}}}
     result = _verified_report(pins, identity)
     trust.require_boot_report(pins, identity, result)
     obj = {"root": result, "details": result["details"], **result["details"]}[where]

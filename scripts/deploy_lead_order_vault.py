@@ -163,10 +163,12 @@ def deployment_status(path: Path = DEFAULT_DEPLOYMENT_FILE, *, verify_live=False
             "url": None,
         }
     report = {"active": True, "status": "configured", "deployment_file": str(target),
-              "url": loaded["url"], "app_id": loaded["app_id"], "compose_hash": loaded["compose_hash"]}
+              "url": loaded["url"], "app_id": loaded["app_id"], "compose_hash": loaded["compose_hash"],
+              "next_compose_hashes": list(loaded.get("next_compose_hashes", []))}
     if verify_live:
         identity, _ = trust.connect(loaded)
-        report.update(verified_live=True, app_owner=trust.on_chain(loaded, identity, rpc_url))
+        report.update(verified_live=True, live_compose_hash=identity.get("compose_hash"),
+                      app_owner=trust.on_chain(loaded, identity, rpc_url))
     return report
 
 

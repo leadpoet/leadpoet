@@ -36,6 +36,13 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/v"
           "$RUNNER_TEMP/v/bin/pip" install --require-hashes --only-binary=:all: --no-deps -r lead_order_vault/requirements-verify.txt
+      - name: Pull the pinned boot verifier
+        if: steps.deployed.outputs.yes
+        # A vault boot whose TLS key is not the pinned one (any restart or
+        # update) needs the full dstack verifier, which trust.py runs with
+        # --pull=never.
+        run: |
+          docker pull "$("$RUNNER_TEMP/v/bin/python" -c 'from lead_order_vault import trust; print(trust.VERIFIER_IMAGE)')"
       - name: Verify the live vault
         if: steps.deployed.outputs.yes
         run: |

@@ -654,15 +654,18 @@ def verify_selection(proof, raw, *, prompt=None, offers=None):
                 raise ValueError("calibration row was not released")
             blob = archive.read("trajectories/" + rid + ".jsonl")
             r = json.loads(blob)
+            expected_retry = retry_by_model[obs["model"]]
+            # A legacy export can omit the field only if we verified its frozen low-arm settings.
+            recorded_retry = r["experiment"].get("budget_retry_tokens", expected_retry if parent is not None else None)
             if (
                 "sha256:" + sha256(blob).hexdigest() != obs["row_sha256"]
                 or r["model"] != obs["model"]
+                or (parent is not None and (r["batch_id"] != batch or r["settings_sha256"] != source.settings_hash))
                 or r["run_id"] != rid
                 or r["scenario_id"] != sid
                 or r["experiment"]["repeat"] != obs["repeat"]
                 or r["experiment"]["reasoning_effort"] != "low"
-                or r["experiment"].get("budget_retry_tokens", retry_by_model[obs["model"]] if parent is not None else None)
-                != retry_by_model[obs["model"]]
+                or recorded_retry != expected_retry
                 or r["provider_route"] != raw["routes"][obs["model"]]
                 or r["experiment"]["program"]
                 != program("C1", raw["program"]["sandbox"], "base", registry_sha256=raw["program"]["registry_sha256"])

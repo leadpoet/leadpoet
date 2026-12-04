@@ -436,6 +436,14 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
         proof = json.loads((env.inputs / (c5["program"]["selection_sha256"][7:] + ".json")).read_bytes())
         with pytest.raises(ValueError, match="limits must match"):
             v3.verify_selection(proof, mismatched, prompt=PROMPT)
+        # Removing the embedded manifest cannot bypass the actual source retained alongside the inputs.
+        with pytest.raises(ValueError, match="limits must match"):
+            v3.verify_selection({k:v for k,v in proof.items() if k != "source_manifest"},
+                                mismatched, prompt=PROMPT, offers=offers)
+        forged_parent = deepcopy(proof)
+        forged_parent["source_manifest"]["question"] += " forged"
+        with pytest.raises(ValueError, match="source manifest differs"):
+            v3.verify_selection(forged_parent, c5, prompt=PROMPT)
     spec5 = simulation(env, c5, [yes, bad])
     out = tmp_path / "map.zip"
     m = write_dataset(
@@ -876,19 +884,20 @@ def test_existing_mistral_opt_in_receipt_and_legacy_cache_reexport(pool_fixture,
                              {"sha256":job["artifact_sha256"]}, 16 << 20)
     assert "budget_retry_tokens" not in manifest["experiment"]
     assert manifest["experiment"]["settings_sha256"] == spec.settings_hash
-    def export(*, previous=None):
-        path=tmp_path/f"reexport-{len(list(tmp_path.glob('reexport-*.zip')))}.zip"
-        write_dataset(spec,env.db,env.objects,path,full_trajectories=True,publish=False,prompt=PROMPT,only_jobs={job["job_id"]},
-                      _prior_source_free_row=(lambda _: previous) if previous is not None else None)
+    def export(name, previous=None):
+        path = tmp_path / f"{name}.zip"
+        read_prior = (lambda _: previous) if previous is not None else None
+        write_dataset(spec, env.db, env.objects, path, full_trajectories=True, publish=False, prompt=PROMPT,
+                      only_jobs={job["job_id"]}, _prior_source_free_row=read_prior)
         with ZipFile(path) as archive:
             return json.loads(archive.read(f"trajectories/{job['job_id']}.jsonl"))
-    original = export()
+    original = export("original")
     assert original["experiment"]["budget_retry_tokens"] == 6144 and original["verified_task_pass"]
     legacy = deepcopy(original)
     del legacy["experiment"]["budget_retry_tokens"]
-    assert export(previous=legacy) == original and "budget_retry_tokens" not in legacy["experiment"]
-    assert export(previous=original) == original
+    assert export("legacy", legacy) == original and "budget_retry_tokens" not in legacy["experiment"]
+    assert export("new", original) == original
     forged = deepcopy(original)
-    forged["experiment"]["budget_retry_tokens"]=512
+    forged["experiment"]["budget_retry_tokens"] = 512
     with pytest.raises(ValueError,match="prior native trajectory"):
-        export(previous=forged)
+        export("forged", forged)

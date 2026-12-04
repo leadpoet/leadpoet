@@ -134,7 +134,7 @@ def _pack(
         )
         for i, m in enumerate(models, 1)
     ]
-    if collection == "C4" or mistral_budget_fallback:
+    if collection == "C4" or (mistral_budget_fallback and collection in ("C1", "C2")):
         for arm in arms:
             if programs.allows_later_turn_budget_retry(doc, arm):
                 arm["budget_retry_tokens"] = programs.LATER_TURN_RETRY_TOKENS

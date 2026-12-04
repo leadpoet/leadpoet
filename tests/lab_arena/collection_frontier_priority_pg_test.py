@@ -27,8 +27,9 @@ def test_native_claim_after_mixed_refill_keeps_signed_cost_and_is_idempotent(ord
     pin = sha256(doc.read_bytes()).hexdigest()
     for slot in (0, 1):
         select(p, name, slot, 2, cap)
+    lease = "sha256:" + digest(str(uuid4()))
     def claim(expected):
-        return p.rpc("governed_claim",str(uuid4()),"sha256:"+digest(str(uuid4())), batch,
+        return p.rpc("governed_claim",str(uuid4()),lease, batch,
                      "live",p.harness,Json([case]*2),Json([QWEN]*2),Json({QWEN:0}),Json({QWEN:cap}),
                      POOL_TERMS_HASH,expected,201,Json({QWEN:STANDING_ROUTES[QWEN].tag}))
 
@@ -46,6 +47,13 @@ def test_native_claim_after_mixed_refill_keeps_signed_cost_and_is_idempotent(ord
     assert actual["job_id"]
     assert p.sql("select budget_microusd from collection_jobs where job_id=%s",
                  (actual["job_id"],),owner=True) == cap
+    with closing(p.driver.connect(**p.dsn)) as conn:
+        assert p.reserve(actual, lease, "pending", 10) == "reserved"
+        assert visit(conn, doc, pin)["funded_starts_30m"] == {}
+        for req, cost in (("free", 0), ("paid-a", 1), ("paid-b", 2)):
+            assert p.reserve(actual, lease, req, 10) == "reserved"
+            p.record(actual, lease, req, cost, "gen-" + req)
+            assert visit(conn, doc, pin)["funded_starts_30m"] == ({QWEN: 1} if cost else {})
 
 
 def test_matched_frontier_priority_respects_the_native_drain(ordered, tmp_path):

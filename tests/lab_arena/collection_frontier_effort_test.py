@@ -43,10 +43,11 @@ def test_single_case_frontier_diagnostic_has_separate_masked_identity():
         )
 
 
-def source(tmp_path, mutation=None):
+def source(tmp_path, mutation=None, *, mistral_budget_retry=False):
     family, case = "P10", {"scenario_id": "P10-s10000530"}
     original = _pack(
-        pg.program("C1", family, "base"), [case], pg.TEACHERS, CAPS, repeats=8
+        pg.program("C1", family, "base"), [case], pg.TEACHERS, CAPS, repeats=8,
+        mistral_budget_retry=mistral_budget_retry,
     )
     original["followups"] = ["C4", "C5"]
     parent = xp.load_experiment(original, PROMPT)
@@ -146,12 +147,19 @@ def source(tmp_path, mutation=None):
     return proof, high
 
 
-def test_hash_bound_within_model_panel_and_purchase_collisions(tmp_path):
-    proof, high = source(tmp_path)
+@pytest.mark.parametrize("mistral_budget_retry", [False, True])
+def test_hash_bound_within_model_panel_and_purchase_collisions(tmp_path, mistral_budget_retry):
+    proof, high = source(tmp_path, mistral_budget_retry=mistral_budget_retry)
+    xp.load_experiment(high, PROMPT)
     assert effort.verify(proof, high, PROMPT, tmp_path) == dict.fromkeys(
         pg.FRONTIER_EFFORT_MODELS, 3
     )
     effort.reject_prior_purchase(high, [proof["parent"], high])
+    if mistral_budget_retry:
+        changed = deepcopy(high)
+        next(a for a in changed["arms"] if a["model"] == pg.MISTRAL_LARGE).pop("budget_retry_tokens")
+        with pytest.raises(ValueError, match="limits must match"):
+            effort.verify(proof, changed, PROMPT, tmp_path)
     for other in (
         dict(high, id="another-offer"),
         {"scenario_ids": [high["cases"][0]["scenario_id"]]},

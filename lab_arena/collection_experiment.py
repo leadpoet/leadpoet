@@ -36,7 +36,6 @@ SHA = re.compile(r"sha256:[0-9a-f]{64}")
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 DEFAULT_MAX_SLOTS = 12
 MAX_EXPERIMENT_SLOTS = 4096
-FUNDED_RESCUE_RETRY_TOKENS = 6144
 
 
 def _hash(value):
@@ -167,7 +166,8 @@ def load_experiment(raw, prompt, *, for_archive=False):
     if "followups" in raw and not v3:
         raise ValueError("research follow-ups require a registered program")
     from lab_arena.collection_programs import (
-        FUNDED_RESCUE_RETRY_MODELS, SCENARIO as registered_scenario, validate_program,
+        LATER_TURN_RETRY_TOKENS, SCENARIO as registered_scenario,
+        allows_later_turn_budget_retry, validate_program,
     )
 
     for case in cases:
@@ -237,13 +237,10 @@ def load_experiment(raw, prompt, *, for_archive=False):
             raise ValueError("invalid or unapproved experiment arm")
         if "budget_retry_tokens" in arm and not (
             pool and isinstance(raw.get("program"), dict)
-            and raw["program"].get("collection") == "C4"
-            and raw["program"].get("source_kind") == "funded_failure"
-            and model in FUNDED_RESCUE_RETRY_MODELS
-            and arm["max_tokens"] > FUNDED_RESCUE_RETRY_TOKENS
-            and _integer(arm["budget_retry_tokens"], FUNDED_RESCUE_RETRY_TOKENS, FUNDED_RESCUE_RETRY_TOKENS)
+            and allows_later_turn_budget_retry(raw["program"], arm)
+            and _integer(arm["budget_retry_tokens"], LATER_TURN_RETRY_TOKENS, LATER_TURN_RETRY_TOKENS)
         ):
-            raise ValueError("invalid funded rescue budget retry")
+            raise ValueError("invalid later-turn budget retry")
         arm_names.add(arm["id"])
     if native_ids and any(arm["role"] == "continuation" for arm in arms):
         raise ValueError(
@@ -829,7 +826,7 @@ def run_experiment(
         batch = spec.batch_id
         from lab_arena.collection_programs import run_metadata
         meta = {
-            **run_metadata(spec.raw, case["scenario_id"]),
+            **run_metadata(spec.raw, case["scenario_id"], arm=arm),
             "id": spec.raw["id"],
             "arm": arm["id"],
             "settings_sha256": spec.settings_hash,

@@ -14,7 +14,7 @@ from hashlib import sha256
 
 from lab_arena import collection_programs as programs
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
-from lab_arena.collection_experiment import FUNDED_RESCUE_RETRY_TOKENS, SCHEMA, NAME, _hash, load_experiment
+from lab_arena.collection_experiment import SCHEMA, NAME, _hash, load_experiment
 from lab_arena.collection_generation import CAPTURE_V2
 from lab_arena.collection_intake import GENERATOR_ROUTES, STANDING_ROUTES
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
@@ -113,6 +113,7 @@ def _pack(
     receipts=None,
     reference_route=REFERENCE_ROUTE,
     long_turn_models=(),
+    mistral_budget_retry=False,
 ):
     collection = doc["collection"]
     role = {"C3": "student", "C4": "continuation"}.get(collection, "expert")
@@ -133,10 +134,10 @@ def _pack(
         )
         for i, m in enumerate(models, 1)
     ]
-    if collection == "C4" and doc["source_kind"] == "funded_failure":
+    if collection == "C4" or (mistral_budget_retry and collection in ("C1", "C2")):
         for arm in arms:
-            if arm["model"] in programs.FUNDED_RESCUE_RETRY_MODELS:
-                arm["budget_retry_tokens"] = FUNDED_RESCUE_RETRY_TOKENS
+            if programs.allows_later_turn_budget_retry(doc, arm):
+                arm["budget_retry_tokens"] = programs.LATER_TURN_RETRY_TOKENS
     slots = len(cases) * repeat * len(models)
     raw = dict(
         schema=SCHEMA,
@@ -404,6 +405,9 @@ def compile_program(args):
     ):
         raise ValueError("student model selection requires a hosted C3 program")
     teacher_cohort = getattr(args, "teacher_cohort", "default") or "default"
+    mistral_budget_retry = getattr(args, "mistral_budget_retry", False)
+    if mistral_budget_retry and args.collection not in ("C1", "C2"):
+        raise ValueError("the Mistral budget retry canary requires a direct C1 or C2 program")
     if teacher_cohort != "default" and args.collection != "C2":
         raise ValueError("teacher cohort selection applies only to C2")
     ordinal_parity = getattr(args, "ordinal_parity", "default") or "default"
@@ -422,6 +426,7 @@ def compile_program(args):
         _pack,
         reference_route=getattr(args, "reference_route", REFERENCE_ROUTE),
         long_turn_models=getattr(args, "long_turn_model", ()),
+        mistral_budget_retry=mistral_budget_retry,
     )
     if args.environment_file:
         load_scoped_environment(args.environment_file)
@@ -769,6 +774,11 @@ def compile_program(args):
             args.start_pack + args.pack_count if args.pack_count is not None else None
         )
     ]
+    if mistral_budget_retry and not any(
+        "budget_retry_tokens" in arm
+        for pack in kept for arm in pack["arms"]
+    ):
+        raise ValueError("selected packs have no standard C1/C2 Mistral draw for the budget retry")
     return publish(kept, prompt, args.directory, (args.inputs, objects),
                    skip_owned_cases=args.collection in ("scale-overnight", "pilot-wedge"))
 
@@ -829,6 +839,10 @@ def cli(argv):
         help="Override C1/C2 repeat count (use 8 on fresh waves to populate S3 reward groups)",
     )
     parser.add_argument("--start-pack", type=int, default=0)
+    parser.add_argument(
+        "--mistral-budget-retry", action="store_true",
+        help="Allow a 6144-token retry after a later 8192-token reservation refusal on new C1/C2 Mistral draws",
+    )
     parser.add_argument("--pack-count", type=int)
     parser.add_argument("--followups", action="store_true")
     parser.add_argument(
@@ -1119,8 +1133,10 @@ def stage_followups(
                     # Reproduce the baseline limits and routes; effort is the variable in C5.
                     baseline = {a["model"]: a for a in raw["arms"]}
                     for arm in sweep["arms"]:
-                        for field in ("max_steps", "max_tokens", "max_run_tokens"):
-                            arm[field] = baseline[arm["model"]][field]
+                        source_arm = baseline[arm["model"]]
+                        for field in ("max_steps", "max_tokens", "max_run_tokens", "budget_retry_tokens"):
+                            if field in source_arm:
+                                arm[field] = source_arm[field]
                     packs.append(sweep)
                     prior_maps[family].add(sid)
             published = (

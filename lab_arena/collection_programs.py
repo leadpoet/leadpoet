@@ -26,18 +26,20 @@ INKLING_STUDENT_REVISION = "ed40e7da625f594fc9c4990f5f66be24873c22d7"
 STUDENT = QWEN_STUDENT
 CLOSE = "qwen/qwen3.8-27b"
 FAR = "deepseek/deepseek-v4-pro-0813"
+MISTRAL_LARGE = "mistralai/mistral-large-4-0"
 TEACHERS = (
     "moonshotai/kimi-k3.1-pro",
     FAR,
     "deepseek/deepseek-v4.1-flash-1017",
-    "mistralai/mistral-large-4-0",
+    MISTRAL_LARGE,
     CLOSE,
     "nvidia/nemotron-3.5-super-vl",
 )
-FUNDED_RESCUE_RETRY_MODELS = (FAR, "mistralai/mistral-large-4-0")
+FUNDED_RESCUE_RETRY_MODELS = (FAR, MISTRAL_LARGE)
+LATER_TURN_RETRY_TOKENS = 6144
 FRONTIER_EFFORT = "frontier_effort"
 EFFORT_MEASUREMENTS = frozenset({"C5", FRONTIER_EFFORT})
-FRONTIER_EFFORT_MODELS = (FAR, "mistralai/mistral-large-4-0")
+FRONTIER_EFFORT_MODELS = (FAR, MISTRAL_LARGE)
 REMAINING_TEACHERS = tuple(m for m in TEACHERS if m not in {CLOSE, FAR})
 VARIANTS = {1: "base", 2: "brief", 3: "review"}
 BAND = 10_000_000
@@ -46,6 +48,19 @@ SOURCES_PER_ORDINAL = {"funded_failure": 3, "node_student": 4}
 SHA = re.compile(r"sha256:[a-f0-9]{64}")
 FAMILY = re.compile(r"P[1-9][0-9]{0,3}")
 SCENARIO = re.compile(r"(P[1-9][0-9]{0,3})-s([1-9][0-9]{0,7})")
+
+
+def allows_later_turn_budget_retry(program, arm):
+    """Only these draw types may freeze the smaller reservation into their manifest."""
+    collection = program.get("collection")
+    if collection in ("C1", "C2") or collection in EFFORT_MEASUREMENTS:
+        return arm["model"] == MISTRAL_LARGE and arm["max_tokens"] == 8192
+    return (
+        collection == "C4"
+        and program.get("source_kind") == "funded_failure"
+        and arm["model"] in FUNDED_RESCUE_RETRY_MODELS
+        and arm["max_tokens"] > LATER_TURN_RETRY_TOKENS
+    )
 
 
 def is_eligible_training_ordinal(ordinal) -> bool:
@@ -508,16 +523,20 @@ def require_registered(database, doc):
         raise ValueError("database and pinned sandbox registry do not match")
 
 
-def run_metadata(raw, scenario):
+def run_metadata(raw, scenario, *, arm=None):
     if "program" not in raw:
         return {}
     family, _, ordinal = identity(scenario)
-    return {
+    metadata = {
         "program": raw["program"],
         **({"route_parent":raw["route_parent"], "reference_route":raw["routes"][FAR]} if "route_parent" in raw else {}),
         "ordinal": ordinal,
         "case_pattern": ordinal % program_entry(raw["program"])["patterns"],
     }
+    # Existing funded C4 archives predate this comparison metadata.
+    if arm and "budget_retry_tokens" in arm and raw["program"]["collection"] != "C4":
+        metadata["budget_retry_tokens"] = arm["budget_retry_tokens"]
+    return metadata
 
 
 def canonical_tool(doc, name):
@@ -574,6 +593,7 @@ def verify_selection(proof, raw):
     ):
         raise ValueError("invalid pass-rate selection")
     observations = proof["observations"]
+    retry_by_model = {arm["model"]: arm.get("budget_retry_tokens") for arm in raw["arms"]}
     repeat_counts = {a["repeats"] for a in raw["arms"]}
     if len(repeat_counts) != 1 or not repeat_counts <= {4, 8}:
         raise ValueError("invalid high-effort repeat count")
@@ -627,6 +647,7 @@ def verify_selection(proof, raw):
                 or r["scenario_id"] != sid
                 or r["experiment"]["repeat"] != obs["repeat"]
                 or r["experiment"]["reasoning_effort"] != "low"
+                or r["experiment"].get("budget_retry_tokens") != retry_by_model[obs["model"]]
                 or r["provider_route"] != raw["routes"][obs["model"]]
                 or r["experiment"]["program"]
                 != program("C1", raw["program"]["sandbox"], "base", registry_sha256=raw["program"]["registry_sha256"])

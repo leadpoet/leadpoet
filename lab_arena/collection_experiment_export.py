@@ -394,7 +394,7 @@ def write_dataset(
                     z.writestr(f"{rid}/job.json", judge._json(job))
                 from lab_arena.collection_programs import run_metadata
                 meta = {
-                    **run_metadata(spec.raw, case["scenario_id"]),
+                    **run_metadata(spec.raw, case["scenario_id"], arm=arm),
                     "id": spec.raw["id"],
                     "arm": arm["id"],
                     "settings_sha256": spec.settings_hash,

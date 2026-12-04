@@ -126,6 +126,23 @@ def test_finite_compiler_balances_cases_and_resumes_original_canary(tmp_path):
     with pytest.raises(ValueError, match="exact untuned"):
         v3.hosted_student_route()
 
+    args.pack_count = 1
+    args.mistral_budget_retry = True
+    args.collection = "pilot-wedge"
+    with pytest.raises(ValueError, match="direct C1 or C2"):
+        compile_program(args)
+    args.collection = "C2"
+    with pytest.raises(ValueError, match="no standard C1/C2 Mistral draw"):
+        compile_program(args)
+    args.teacher_cohort = "remaining"
+    (fresh,) = compile_program(args)
+    assert compile_program(args) == [fresh]
+    saved = json.loads((d / (fresh["batch"] + ".json")).read_bytes())
+    assert next(a for a in saved["arms"] if a["model"] == v3.MISTRAL_LARGE)["budget_retry_tokens"] == 6144
+    args.start_pack = 1000
+    with pytest.raises(ValueError, match="no standard C1/C2 Mistral draw"):
+        compile_program(args)
+
 
 @pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
 def test_signed_student_pass_failure_import_and_bulk_correction(
@@ -357,6 +374,7 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
         v3.TEACHERS,
         dict.fromkeys(v3.TEACHERS, 100000),
         repeats=repeats,
+        mistral_budget_retry=(repeats == 8),
     )
     raw["followups"] = ["C4", "C5"]
     spec = xp.load_experiment(raw, PROMPT)
@@ -410,6 +428,14 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
     (c5,) = [r for r in staged.values() if r["program"]["collection"] == "C5"]
     assert c5["routes"][v3.FAR] == "coreweave/fp8"
     assert {arm["repeats"] for arm in c5["arms"]} == {repeats}
+    parent_retries = {a["model"]: a.get("budget_retry_tokens") for a in raw["arms"]}
+    assert {a["model"]: a.get("budget_retry_tokens") for a in c5["arms"]} == parent_retries
+    if repeats == 8:
+        mismatched = deepcopy(c5)
+        next(a for a in mismatched["arms"] if a["model"] == v3.MISTRAL_LARGE).pop("budget_retry_tokens")
+        proof = json.loads((env.inputs / (c5["program"]["selection_sha256"][7:] + ".json")).read_bytes())
+        with pytest.raises(ValueError, match="calibration row"):
+            v3.verify_selection(proof, mismatched)
     spec5 = simulation(env, c5, [yes, bad])
     out = tmp_path / "map.zip"
     m = write_dataset(
@@ -740,3 +766,73 @@ def test_affordable_frontier_rescue_is_frozen_only_into_new_funded_c4_draws():
         invalid["arms"][0]["budget_retry_tokens"] = value
         with pytest.raises(ValueError, match="budget retry"):
             xp.load_experiment(invalid, PROMPT)
+
+
+@pytest.mark.parametrize("collection,variant,band", [("C1", "base", 1), ("C2", "brief", 2)])
+def test_mistral_expert_later_turn_retry_is_frozen_into_new_standard_draws(collection, variant, band):
+    from scripts.collection_program_schedule import slot_keys
+
+    model = "mistralai/mistral-large-4-0"
+    doc = v3.program(collection, "P10", variant)
+    cases = [{"scenario_id": f"P10-s{band * v3.BAND}"}]
+    caps = dict.fromkeys(v3.TEACHERS, 65_000)
+    current = _pack(doc, cases, v3.TEACHERS, caps, mistral_budget_retry=True)
+    old = _pack(doc, cases, v3.TEACHERS, caps)
+    for arm in current["arms"]:
+        if arm["model"] == model:
+            assert arm["max_tokens"] == 8192
+            assert arm["budget_retry_tokens"] == 6144
+        else:
+            assert "budget_retry_tokens" not in arm
+    assert xp.load_experiment(current, PROMPT).batch_id != xp.load_experiment(old, PROMPT).batch_id
+    assert list(slot_keys(current)) == list(slot_keys(old))
+    assert current["budget_microusd"] == old["budget_microusd"]
+
+    long_turn = _pack(doc, cases, v3.TEACHERS, caps, long_turn_models=[model], mistral_budget_retry=True)
+    arm = next(arm for arm in long_turn["arms"] if arm["model"] == model)
+    assert "budget_retry_tokens" not in arm
+    arm["budget_retry_tokens"] = 6144
+    with pytest.raises(ValueError, match="budget retry"):
+        xp.load_experiment(long_turn, PROMPT)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_mistral_finishes_an_affordable_later_call_at_the_same_job_cap(enabled):
+    from lab_arena.broker import max_openrouter_cost_microusd
+    from lab_arena.collection_broker import ReservationExceedsBudget
+
+    model = v3.MISTRAL_LARGE
+    raw = _pack(v3.program("C1", "P10", "base"), [{"scenario_id": "P10-s10000000"}],
+                v3.TEACHERS, dict.fromkeys(v3.TEACHERS, 65_000), mistral_budget_retry=enabled)
+    spec = xp.load_experiment(raw, PROMPT)
+    arm = next(arm for arm in spec.raw["arms"] if arm["model"] == model)
+    # Synthetic tariff: $5 per million output tokens. First turn uses $0.030 of $0.065.
+    pricing = {"models": {model: {"prompt": "0", "completion": "0.000005",
+                                  "internal_reasoning": "0", "request": "0", "web_search": "0"}}}
+    remaining = arm["budget_microusd"]
+    attempted, dispatched = [], []
+
+    def dispatch(request, body):
+        nonlocal remaining
+        limit = body["max_tokens"]
+        reserve = max_openrouter_cost_microusd(pricing, model, body, max_output_tokens=limit)
+        attempted.append((request, limit))
+        if reserve > remaining:
+            raise ReservationExceedsBudget("budget_exhausted")
+        dispatched.append(request)
+        used = 6000 if request == "first" else 50
+        remaining -= used * 5
+        return {"id": request, "model": model, "usage": {"completion_tokens": used}}
+
+    meter = xp.ExperimentMeter(SimpleNamespace(model_call=dispatch, versions={model: "fixture"}), arm)
+    body = {"model": model, "max_tokens": 8192}
+    meter.model_call("first", body)
+    if enabled:
+        meter.model_call("later", body)
+        assert attempted == [("first", 8192), ("later", 8192), ("later", 6144)]
+        assert dispatched == ["first", "later"] and remaining == 34_750
+    else:
+        with pytest.raises(ReservationExceedsBudget):
+            meter.model_call("later", body)
+        assert attempted == [("first", 8192), ("later", 8192)]
+        assert dispatched == ["first"] and remaining == 35_000

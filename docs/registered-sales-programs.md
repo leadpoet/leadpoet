@@ -16,6 +16,8 @@ For a registered V4 chain family, the preset schedules C3 across all three train
 
 Evaluate a resulting checkpoint and the untuned model on the same untouched workflows and tool budgets. Record the paired native pass differences and run the same tasks with the frontier comparator. Track citation support, per-contact opt-out violations, routing, latency and cost. The brief/review training grades and the number of released traces describe collection. Customer pilot decisions require observed held-out outcomes. See the [Poet pilot evaluation plan](https://github.com/leadpoet/Poet-26B/blob/main/docs/pilot-ready-execution-plan.md).
 
+The daily case map counts prospective arm recipes from released gateway trajectories for the P9/P10 comparison. A zero there can coexist with signed student or restatement examples in the completed training download. For materialized counts, read `delivery.json` in the student's current `qwen-training.tar.gz` or `inkling-training.tar.gz`. Match `inputs.snapshot` to the case-map snapshot, then select the comparison and its `counts`. Each entry carries its example count and recipe digest.
+
 ## Starting a program
 
 ### Amazon Ergo teacher screen

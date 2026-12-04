@@ -1,19 +1,9 @@
 """Preview or apply verified miner-cost reimbursement for route interruptions.
 
-The command is deliberately bounded. It reads only failed standing-pool jobs
-created in the supplied UTC window, verifies each private interruption object
-and asks the owner-only database RPC to apply the idempotent reimbursement.
-The RPC rechecks provider receipts, the route cooldown and the closed-epoch
-guards. This command never changes a job to accepted and never emits object
-contents or job identifiers.
-
-Preview:
-
-    python -m scripts.reconcile_cooldown_reimbursements --since 2026-12-04T17:40:00Z
-
-Apply only after reviewing the preview:
-
-    python -m scripts.reconcile_cooldown_reimbursements --since 2026-12-04T17:40:00Z --until 2026-12-04T17:45:00Z --apply
+Read failed standing-pool jobs in a bounded UTC assignment window, verify the
+original private interruption, and preview the new reward targets. Supply
+--apply to record eligible receipts under the original signed rate. See
+docs/locked-collection.md for the owner connection and backfill example.
 """
 
 import argparse
@@ -177,13 +167,16 @@ def record_reimbursements(db, proofs, *, apply):
         "skipped",
         "eligible",
         "known_microusd",
+        "awaiting_open_epoch",
+        "deferred_jobs",
+        "deferred_target_microusd",
         "amount_microusd",
         "unpriced_calls",
     }
     public_result = {
         key: value
         for key, value in result.items()
-        if key in allowed and type(value) in (int, bool)
+        if key in allowed and type(value) is int
     }
     return recorded, public_result
 
@@ -192,7 +185,7 @@ def reconcile(db, objects, since, until, *, apply, workers=6):
     since, until = window(since, until)
     candidates_count = verified_count = recorded = 0
     causes = Counter()
-    rpc_results = []
+    totals = Counter()
     for rows in candidate_pages(db, since, until):
         candidates_count += len(rows)
         proofs = verify(objects, rows, workers)
@@ -203,8 +196,7 @@ def reconcile(db, objects, since, until, *, apply, workers=6):
                 db, proofs, apply=apply
             )
             recorded += page_recorded if apply else 0
-            if rpc_result is not None:
-                rpc_results.append(rpc_result)
+            totals.update(rpc_result)
     result = {
         "since": since.isoformat().replace("+00:00", "Z"),
         "until": until.isoformat().replace("+00:00", "Z"),
@@ -213,25 +205,9 @@ def reconcile(db, objects, since, until, *, apply, workers=6):
         "by_cause": dict(sorted(causes.items())),
         "recorded": recorded,
     }
-    if rpc_results:
-        result["database"] = aggregate_rpc_results(rpc_results)
+    if totals:
+        result["database"] = dict(totals)
     return result
-
-
-def aggregate_rpc_results(results):
-    """Keep only numeric, non-private fields from page-level RPC results."""
-
-    merged = {}
-    for result in results:
-        if not isinstance(result, dict):
-            continue
-        for key, value in result.items():
-            if type(value) in (int, bool):
-                if type(value) is bool:
-                    merged[key] = merged.get(key, False) or value
-                else:
-                    merged[key] = merged.get(key, 0) + value
-    return merged
 
 
 def build_parser():

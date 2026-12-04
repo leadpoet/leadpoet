@@ -381,12 +381,12 @@ An unfinished generator can leave an unresolved provider charge. That charge con
 
 When a provider rate limit or the collection worker's route cooldown interrupts a standing Sales Sandbox job, verified usage on the miner's key earns the rate signed at assignment. At the current 1.30× rate, $1.00 in eligible provider charges adds $1.30 to the miner's reward target. Historical assignments keep their original rate. The job remains failed in experiment results. Reimbursement goes into an open reward epoch and follows the usual emission allocation.
 
-For the December 4 Kimi incident, preview the UTC assignment window through the existing owner connection:
+Apply migrations 866 and 867 in order before recording any credits. The first adds receipt-backed reward adjustments. The second exposes them in miner statements and the public contribution totals. An operator with the existing database-owner role can preview the December 4 Kimi assignment window:
 
 ```shell
 python -m scripts.reconcile_cooldown_reimbursements --since 2026-12-04T17:40:00Z --until 2026-12-04T17:45:00Z --local-port PORT --ca-file FILE
 ```
 
-Compare the preview's verified charges and reward target with the private incident ledger. Add `--apply` to record the eligible receipts. Recheck the same window after late bills settle. Each provider charge can contribute once.
+Compare the preview's verified charges and reward target with the private incident ledger. Add `--apply` to record eligible receipts. Each page rechecks available funding when it runs. Revisit the same window when unpriced bills settle or a later epoch has room for a deferred target. Each provider charge can contribute once.
 
 A pinned operator catalogue can also prioritize unissued student and teacher draws against a verified opposite-model control on the same sales case and presentation. The control has eight graded runs, including a pass and a failure. The catalogue identifies the original model, batch and slots. This lets the operator prepare an affordable student wave for the next epoch. The worker checks the signed grant, current epoch budget and provider route before funding each execution.

@@ -1,10 +1,8 @@
 -- Reimburse settled provider usage from a verified route interruption.
 --
--- The job remains failed.  This is a receipt-level adjustment, not a second
--- accepted-job path: the owner proves the private interruption, while this
--- migration proves the immutable job, funding key, provider receipt, route
--- hold and open epoch budget.  Unknown receipts remain held and can be added
--- by a later owner reconciliation in a later open epoch.
+-- The owner verifies the pinned private interruption. The open epoch credits
+-- settled miner-funded receipts at the job's signed rate. Subsequent billing
+-- reads can add further receipts while the original job stays failed.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='5s';
@@ -24,7 +22,7 @@ CREATE TABLE IF NOT EXISTS public.collection_interrupted_reimbursements (
  interruption_sha256 text NOT NULL CHECK(interruption_sha256 ~ '^sha256:[0-9a-f]{64}$'),
  cause text NOT NULL CHECK(cause IN ('CollectionRouteBackoff','CollectionCallError')),
  cost_microusd bigint NOT NULL CHECK(cost_microusd>0),
- reward_microusd bigint NOT NULL CHECK(reward_microusd>=0),
+ reward_microusd bigint NOT NULL CHECK(reward_microusd>0),
  reward_rate_bps integer NOT NULL CHECK(reward_rate_bps BETWEEN 10000 AND 20000),
  recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  PRIMARY KEY(job_id,request_id),
@@ -32,8 +30,6 @@ CREATE TABLE IF NOT EXISTS public.collection_interrupted_reimbursements (
 );
 CREATE INDEX IF NOT EXISTS collection_interrupted_reimbursements_epoch
  ON public.collection_interrupted_reimbursements(source_epoch,miner_hotkey);
-CREATE INDEX IF NOT EXISTS collection_interrupted_reimbursements_job
- ON public.collection_interrupted_reimbursements(job_id);
 ALTER TABLE public.collection_interrupted_reimbursements OWNER TO lab_arena_owner;
 ALTER TABLE public.collection_interrupted_reimbursements ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.collection_interrupted_reimbursements
@@ -81,39 +77,17 @@ END $liability$;
 
 -- Owner-only admission.  p_apply=false performs all the same checks without
 -- writing, so the bounded operator command has a safe preview mode.
-CREATE OR REPLACE FUNCTION public.collection_reimbursement_receipts_v1(p_job uuid)
-RETURNS TABLE(request_id text,created_at timestamptz,cost_microusd bigint)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $receipts$
- SELECT c.request_id,c.created_at,r.cost_microusd
- FROM public.collection_calls c
- JOIN public.collection_call_receipts r USING(job_id,request_id)
- JOIN public.collection_jobs j USING(job_id)
- JOIN public.collection_keys k ON k.key_id=c.key_id
- WHERE c.job_id=p_job AND c.provider='openrouter' AND c.key_id=j.openrouter_key_id
-   AND k.registration_id=j.registration_id AND k.miner_hotkey=j.miner_hotkey
-   AND r.cost_microusd>0 AND r.provider_id IS NOT NULL AND r.http_status IN (200,429)
-   AND r.cost_microusd<=c.reserved_microusd
-   AND NOT EXISTS(SELECT FROM public.collection_interrupted_reimbursements prior
-                  WHERE prior.job_id=c.job_id AND prior.request_id=c.request_id)
-   AND NOT EXISTS(SELECT FROM public.collection_call_receipts other
-                  WHERE other.provider_id=r.provider_id
-                    AND (other.job_id,other.request_id)<>(r.job_id,r.request_id))
-$receipts$;
-ALTER FUNCTION public.collection_reimbursement_receipts_v1(uuid) OWNER TO lab_arena_owner;
-REVOKE ALL ON FUNCTION public.collection_reimbursement_receipts_v1(uuid)
- FROM PUBLIC,anon,authenticated,service_role,lab_arena_service;
-
 CREATE OR REPLACE FUNCTION public.collection_reimburse_verified_interruption_v1(
- p_proofs jsonb, p_apply boolean DEFAULT true)
+ p_proofs jsonb, p_apply boolean DEFAULT false)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
 DECLARE
  item jsonb; j public.collection_jobs; g public.collection_governed_jobs;
  job uuid; proof text; batch text; cause text; source_epoch bigint;
  target bigint; known bigint:=0; amount bigint:=0; recorded integer:=0;
  already integer:=0; eligible integer:=0; skipped integer:=0; pending integer:=0;
- inserted bigint; rate integer; job_known bigint; job_amount bigint; job_pending integer;
- prior_cost bigint; prior_reward bigint; prior_known bigint; prior_amount bigint;
- projected bigint; baseline_liability bigint;
+ rate integer; job_known bigint; job_amount bigint; job_pending integer;
+ prior_cost bigint; prior_reward bigint; projected bigint; fresh_receipts jsonb;
+ deferred_jobs integer:=0; deferred_target bigint:=0;
 BEGIN
  IF jsonb_typeof(p_proofs) IS DISTINCT FROM 'array'
     OR jsonb_array_length(p_proofs)>256 THEN
@@ -128,8 +102,6 @@ BEGIN
    GROUP BY duplicate_jobs.job HAVING count(*)>1
  ) THEN RAISE EXCEPTION 'duplicate interruption proof job'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
- PERFORM pg_advisory_xact_lock(hashtextextended('collection_reward_epoch:reimburse',0));
- PERFORM pg_advisory_xact_lock(hashtextextended('collection_logging_findings',0));
  -- A compensation is quoted in the next state for the latest open source
  -- epoch.  The previous quote must already be signed before a failed job can
  -- release its old hold.
@@ -142,11 +114,17 @@ BEGIN
    AND NOT EXISTS(SELECT FROM public.lab_arena_accepted_weight_states w
                   WHERE w.network='finney' AND w.netuid=71 AND w.epoch>c.epoch);
  IF source_epoch IS NULL THEN
-  RETURN jsonb_build_object('eligible',0,'recorded',0,'reimbursed',0,'skipped',jsonb_array_length(p_proofs));
+  RETURN jsonb_build_object('eligible',0,'recorded',0,'reimbursed',0,'awaiting_open_epoch',jsonb_array_length(p_proofs));
  END IF;
- PERFORM pg_advisory_xact_lock(hashtextextended('collection_reward_epoch:'||source_epoch::text,0));
- baseline_liability:=public.collection_epoch_liability_v1(source_epoch);
- projected:=baseline_liability;
+ -- The signer locks the quote epoch, one later than its funding source.
+ -- A signature that won this lock closes admission even if the first read
+ -- observed the epoch open.
+ PERFORM pg_advisory_xact_lock(hashtextextended('collection_reward_epoch:'||(source_epoch+1)::text,0));
+ IF EXISTS(SELECT FROM public.lab_arena_accepted_weight_states w
+           WHERE w.network='finney' AND w.netuid=71 AND w.epoch>=source_epoch+1) THEN
+  RETURN jsonb_build_object('eligible',0,'recorded',0,'reimbursed',0,'awaiting_open_epoch',jsonb_array_length(p_proofs));
+ END IF;
+ projected:=public.collection_epoch_liability_v1(source_epoch);
 
  FOR item IN SELECT value FROM jsonb_array_elements(p_proofs) LOOP
   BEGIN
@@ -162,7 +140,8 @@ BEGIN
       OR j.batch_id IS DISTINCT FROM batch OR j.batch_id !~ '^pool-[0-9a-f]{64}$'
       OR j.status<>'failed' OR j.price_microusd<>0 OR j.accepted_epoch IS NOT NULL
       OR j.artifact_sha256 IS NOT NULL OR j.deepline_key_id IS NOT NULL
-      OR j.quality IS DISTINCT FROM '{}'::jsonb OR g.finished_epoch IS NULL
+      OR j.quality IS DISTINCT FROM '{}'::jsonb OR j.finished_at IS NULL OR g.finished_epoch IS NULL
+      OR g.budget_epoch>g.finished_epoch
       OR g.finished_epoch>=source_epoch
       OR g.budget_epoch>=source_epoch
       OR g.incomplete_generator_sha256 IS DISTINCT FROM proof
@@ -175,7 +154,7 @@ BEGIN
                       AND r.consent#>>'{body,task_scope}'='sales_sandbox')
       OR NOT EXISTS(SELECT FROM public.lab_arena_accepted_weight_states closed
                     WHERE closed.network='finney' AND closed.netuid=71
-                      AND closed.epoch=g.finished_epoch+1
+                      AND closed.epoch=g.finished_epoch+1 AND j.finished_at<=closed.created_at
                       AND closed.state_doc#>>'{reward_basis,schema_version}'=
                           'leadpoet.collection.fixed_run_quotes.v1'
                       AND closed.state_doc#>>'{reward_basis,source_epoch}'=g.finished_epoch::text
@@ -207,55 +186,49 @@ BEGIN
    WHERE r.job_id=j.job_id;
    SELECT coalesce(count(*),0) INTO job_pending
    FROM public.collection_calls c LEFT JOIN public.collection_call_receipts r USING(job_id,request_id)
-   WHERE c.job_id=j.job_id AND c.provider='openrouter'
-     AND (r.cost_microusd IS NULL OR r.provider_id IS NULL OR r.http_status NOT IN (200,429));
-   SELECT coalesce(sum(receipts.cost_microusd),0)
-    INTO job_known
-   FROM public.collection_reimbursement_receipts_v1(j.job_id) receipts;
-   job_amount:=greatest(ceil((prior_cost+job_known)::numeric*rate/10000)::bigint-prior_reward,0);
-   IF NOT p_apply AND projected+job_amount>target THEN
-    skipped:=skipped+1; CONTINUE;
-   END IF;
-   known:=known+job_known; amount:=amount+job_amount; pending:=pending+job_pending;
+   WHERE c.job_id=j.job_id AND c.provider='openrouter' AND c.key_id=j.openrouter_key_id
+     AND r.cost_microusd IS NULL;
+   -- Snapshot eligible receipts once. A late invoice can only enter a later
+   -- reconciliation. Preview and apply use this same set and capacity check.
+   SELECT coalesce(sum(r.cost_microusd),0),
+          jsonb_agg(jsonb_build_array(c.request_id,r.cost_microusd) ORDER BY c.created_at,c.request_id)
+    INTO job_known,fresh_receipts
+   FROM public.collection_calls c JOIN public.collection_call_receipts r USING(job_id,request_id)
+   JOIN public.collection_keys k ON k.key_id=c.key_id
+   WHERE c.job_id=j.job_id AND c.provider='openrouter' AND c.key_id=j.openrouter_key_id
+     AND k.registration_id=j.registration_id AND k.miner_hotkey=j.miner_hotkey
+     AND r.cost_microusd>0 AND r.provider_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'
+     AND r.cost_microusd<=c.reserved_microusd
+     AND NOT EXISTS(SELECT FROM public.collection_interrupted_reimbursements prior
+                    WHERE prior.job_id=c.job_id AND prior.request_id=c.request_id)
+     AND NOT EXISTS(SELECT FROM public.collection_call_receipts other
+                    WHERE other.provider_id=r.provider_id
+                      AND (other.job_id,other.request_id)<>(r.job_id,r.request_id));
+   pending:=pending+job_pending;
    IF job_known=0 THEN
-    IF prior_cost>0 THEN already:=already+1; eligible:=eligible+1;
+    IF prior_cost>0 THEN already:=already+1;
     ELSE skipped:=skipped+1; END IF;
     CONTINUE;
    END IF;
-   eligible:=eligible+1;
+   job_amount:=ceil((prior_cost+job_known)::numeric*rate/10000)::bigint-prior_reward;
+   IF projected+job_amount>target THEN
+    deferred_jobs:=deferred_jobs+1; deferred_target:=deferred_target+job_amount; CONTINUE;
+   END IF;
+   projected:=projected+job_amount;
+   known:=known+job_known; amount:=amount+job_amount; eligible:=eligible+1;
    IF p_apply THEN
     WITH ordered AS (
-      SELECT receipts.*,
-        sum(receipts.cost_microusd) OVER(ORDER BY receipts.created_at,receipts.request_id
-          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) cumulative_cost
-      FROM public.collection_reimbursement_receipts_v1(j.job_id) receipts
-    ), deltas AS (
-      SELECT o.*,
-        coalesce(lag(o.cumulative_cost) OVER(ORDER BY o.created_at,o.request_id),0) prior_new_cost
-      FROM ordered o
+      SELECT value->>0 AS request_id,(value->>1)::bigint AS cost,
+             prior_cost+sum((value->>1)::bigint) OVER (ORDER BY ordinal) AS cumulative
+      FROM jsonb_array_elements(fresh_receipts) WITH ORDINALITY AS bills(value,ordinal)
     )
-    /* ordered is already the single paid-receipt qualification path. */
     INSERT INTO public.collection_interrupted_reimbursements
       (job_id,request_id,source_epoch,miner_hotkey,interruption_sha256,cause,
        cost_microusd,reward_microusd,reward_rate_bps)
-    SELECT j.job_id,d.request_id,source_epoch,j.miner_hotkey,proof,cause,
-           d.cost_microusd,
-           greatest(
-             ceil((prior_cost+d.cumulative_cost)::numeric*rate/10000)::bigint
-             - CASE WHEN d.prior_new_cost=0 THEN prior_reward
-                    ELSE ceil((prior_cost+d.prior_new_cost)::numeric*rate/10000)::bigint END,
-             0),rate
-    FROM deltas d
-    ON CONFLICT(job_id,request_id) DO NOTHING;
-    GET DIAGNOSTICS inserted=ROW_COUNT;
-    recorded:=recorded+inserted;
-    IF inserted=0 THEN already:=already+1; END IF;
-    IF public.collection_epoch_liability_v1(source_epoch)>target THEN
-      RAISE EXCEPTION 'reimbursement exceeds open epoch budget';
-    END IF;
-   ELSE
-    -- Preview reports the amount but never mutates the append-only ledger.
-    projected:=projected+job_amount;
+    SELECT j.job_id,o.request_id,source_epoch,j.miner_hotkey,proof,cause,o.cost,
+           ceil(o.cumulative*rate/10000)-ceil((o.cumulative-o.cost)*rate/10000),rate
+    FROM ordered o;
+    recorded:=recorded+jsonb_array_length(fresh_receipts);
    END IF;
   EXCEPTION WHEN no_data_found OR invalid_text_representation THEN
    skipped:=skipped+1;
@@ -263,7 +236,9 @@ BEGIN
  END LOOP;
  RETURN jsonb_build_object('eligible',eligible,'recorded',recorded,'reimbursed',recorded,
    'already_recorded',already,'skipped',skipped,'known_microusd',known,
-   'amount_microusd',amount,'unpriced_calls',pending,'source_epoch',source_epoch);
+   'amount_microusd',amount,'unpriced_calls',pending,'source_epoch',source_epoch)
+   || CASE WHEN deferred_jobs>0 THEN jsonb_build_object('deferred_jobs',deferred_jobs,
+      'deferred_target_microusd',deferred_target) ELSE '{}'::jsonb END;
 END $fn$;
 ALTER FUNCTION public.collection_reimburse_verified_interruption_v1(jsonb,boolean) OWNER TO lab_arena_owner;
 REVOKE ALL ON FUNCTION public.collection_reimburse_verified_interruption_v1(jsonb,boolean)

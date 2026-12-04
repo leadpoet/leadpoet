@@ -223,3 +223,37 @@ def test_missing_receipt_uses_verified_cursor_when_watcher_read_fails(tmp_path):
     assert payments() == [{"status": "unavailable"}, {"status": "unavailable"}]
     status_file.write_text(json.dumps({"read_errors": status["read_errors"]}))
     assert payments() == [{"status": "unavailable"}, {"status": "unavailable"}]
+
+
+def test_one_page_reads_each_settled_epoch_once(tmp_path):
+    """A page re-walks the same epochs for every miner; it must not re-resolve them per miner."""
+    from lab_arena.collection_contributors import _payment_receipt, public_page
+
+    def save(path, value):
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+
+    watch = tmp_path
+    (watch / "settlements").mkdir()
+    save(watch / "status.json", {"settlement": {"through": 8}})
+    hotkeys = ["5" + chr(letter) * 47 for letter in (65, 66, 67)]
+    quotes = {hotkey: 11000 for hotkey in hotkeys}
+    amounts = {hotkey: {"quoted_microusd": 11000, "actual_rao": 7} for hotkey in hotkeys}
+    for epoch in (7, 8):
+        save(watch / "settlements" / f"{epoch}.json", {
+            "schema": "leadpoet.collection.revealed_payment.v1",
+            "result": "collection_recipients_observed", "quote_epoch": epoch,
+            "distribution_epoch": epoch + 1, "quotes_microusd": quotes, "burn_hotkey": "burn",
+            "amounts": amounts, "miner_emissions_rao": {hotkey: 7 for hotkey in hotkeys}})
+
+    rows = [dict(hotkey=hotkey, joined_at="2026-11-26T00:00:00Z", last_funded_at=None,
+                 funded_runs=2, epochs={"7": 11000, "8": 11000}) for hotkey in hotkeys]
+
+    _payment_receipt.cache_clear()
+    page = public_page(rows, watch)
+
+    assert [miner["payout_status"] for miner in page["miners"]] == ["confirmed"] * 3
+    assert [miner["paid_alpha_rao"] for miner in page["miners"]] == ["14"] * 3
+    # Three miners over two shared epochs: two resolutions, not six.
+    assert _payment_receipt.cache_info().misses == 2
+    assert _payment_receipt.cache_info().hits == 0

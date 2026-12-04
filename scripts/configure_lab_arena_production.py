@@ -431,7 +431,8 @@ def _configure_secret_request(request, *, client, account):
 
     updates = dict(request["updates"])
     if (request["role"] == "ranked_harness_only"
-            or RANKED_HARNESS_KEY in updates):
+            or RANKED_HARNESS_KEY in updates
+            or RANKED_HARNESS_KEY in (request.get("aliases") or {}).values()):
         if (
             request["role"] != "ranked_harness_only"
             or secret_id != GATEWAY_SECRET

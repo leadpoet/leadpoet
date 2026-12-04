@@ -600,6 +600,9 @@ def test_operator_ranked_harness_preserves_unrelated_values(encoded, apply):
     ({"aliases": {"SOURCE": MODULE.RANKED_HARNESS_KEY}}, "ranked_harness_scope_invalid"),
     ({"service_key": "sb_secret_forbidden"}, "ranked_harness_scope_invalid"),
     ({"role": "gateway"}, "ranked_harness_scope_invalid"),
+    ({"role": "gateway", "updates": {"LAB_ARENA_MODE": "live"},
+      "aliases": {"KEEP": MODULE.RANKED_HARNESS_KEY}, "service_key": "sb_secret_fixture"},
+     "ranked_harness_scope_invalid"),
 ])
 def test_operator_ranked_harness_rejects_scope_expansion_without_write(override, expected):
     raw = json.dumps({"KEEP": "same"})

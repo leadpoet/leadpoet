@@ -1,6 +1,7 @@
 """Prepare a synthetic experiment from a frozen task or an authenticated student checkpoint."""
 
 from contextlib import contextmanager
+from itertools import count
 import argparse
 import base64
 import json
@@ -45,15 +46,19 @@ def store_private_json(path, value):
                 raise ValueError("a different frozen experiment already exists at this path")
 
 
+def _open_lock_directory(directory):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+
+
 @contextmanager
-def lock_pool_directory(directory, *, timeout=None):
+def lock_pool_directory(directory, *, timeout=None, alternate_directories=None):
     import fcntl
 
     if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
         raise TimeoutError("standing vault request queue")
     deadline = None if timeout is None else time.monotonic() + timeout
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    fd = _open_lock_directory(directory)
     try:
         if deadline is None:
             fcntl.flock(fd, fcntl.LOCK_EX)
@@ -68,6 +73,10 @@ def lock_pool_directory(directory, *, timeout=None):
                 break
             except BlockingIOError:
                 time.sleep(min(0.1, remaining))
+                if alternate_directories is not None and time.monotonic() < deadline:
+                    replacement = _open_lock_directory(next(alternate_directories))
+                    os.close(fd)
+                    fd = replacement
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("standing vault request queue")
@@ -79,7 +88,10 @@ def lock_pool_directory(directory, *, timeout=None):
 def lock_pool_vault_request(directory, lane, timeout):
     # The measured vault accepts 128 connections. Leave 16 available for its
     # other callers, including enrollment, ownership proofs and billing reads.
-    return lock_pool_directory(directory / f".vault-request-{lane % 112}", timeout=timeout)
+    # Start at the usual lane. Stride 37 visits all 112 permits and spreads
+    # waiters past adjacent busy lanes at the existing polling interval.
+    slots = (directory / f".vault-request-{index % 112}" for index in count(lane, 37))
+    return lock_pool_directory(next(slots), timeout=timeout, alternate_directories=slots)
 
 
 def lock_pool_preview(directory, shard, *, lane=None, lanes=0):

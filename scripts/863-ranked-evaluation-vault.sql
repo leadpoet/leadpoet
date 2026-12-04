@@ -173,6 +173,46 @@ $guard$,pack)||marker);
  END IF;
 END $allocator$;
 
+-- Admit the provider-inference consent as one explicit OpenRouter shape at
+-- enrollment. Legacy sales-sandbox grants remain byte-for-byte governed by
+-- their existing allowlist; no other task scope or provider is widened.
+DO $provider_registration$
+DECLARE reg regprocedure:='public.collection_register_v1(uuid,text,text,text,jsonb,bigint,jsonb,jsonb)'::regprocedure;
+BEGIN
+ PERFORM pg_temp.ranked_patch(reg,
+ $old$AND (p_consent->'body')-ARRAY['terms_sha256','task_scope','credentials_sha256','priority','spend_limit_microusd','replaces_registration_id']='{}'::jsonb
+      AND p_consent#>>'{body,terms_sha256}'='sha256:ad3c7fc141272eb55170f846c3d1437d11e407be7335614df00b9b4233ae554d'$old$,
+ $new$AND (
+       (p_consent->'body')-ARRAY['terms_sha256','task_scope','credentials_sha256','priority','spend_limit_microusd','replaces_registration_id']='{}'::jsonb
+       OR (
+        (p_consent->'body')-ARRAY['terms_sha256','task_scope','credentials_sha256','priority','spend_limit_microusd','replaces_registration_id','provider_inference_consent_sha256','provider_inference_consent']='{}'::jsonb
+        AND p_consent->'body' ?& ARRAY['provider_inference_consent_sha256','provider_inference_consent']
+        AND p_consent#>>'{body,provider_inference_consent_sha256}' ~ '^sha256:[a-f0-9]{64}$'
+        AND jsonb_typeof(p_consent#>'{body,provider_inference_consent}')='object'
+        AND (p_consent#>'{body,provider_inference_consent}')-ARRAY['scope','miner_hotkey','provider','model','region','task_scope','opt_in','spend_limit_microusd']='{}'::jsonb
+        AND p_consent#>'{body,provider_inference_consent}' ?& ARRAY['scope','miner_hotkey','provider','model','region','task_scope','opt_in','spend_limit_microusd']
+        AND p_openrouter->>'ciphertext_b64' LIKE 'lov1.%'
+        AND p_consent#>>'{body,provider_inference_consent_sha256}'=(
+          SELECT 'sha256:'||encode(extensions.digest(convert_to(
+            '{'||string_agg(to_json(key)::text||':'||value::text,',' ORDER BY key COLLATE "C")||'}','UTF8'),'sha256'),'hex')
+          FROM jsonb_each(CASE WHEN jsonb_typeof(p_consent#>'{body,provider_inference_consent}')='object'
+            THEN p_consent#>'{body,provider_inference_consent}' ELSE '{}'::jsonb END))
+        AND p_consent#>>'{body,provider_inference_consent,scope}'='leadpoet.provider_inference.v1'
+        AND p_consent#>>'{body,provider_inference_consent,miner_hotkey}'=p_hotkey
+        AND p_consent#>>'{body,provider_inference_consent,provider}'='openrouter'
+        AND jsonb_typeof(p_consent#>'{body,provider_inference_consent,model}')='string'
+        AND p_consent#>>'{body,provider_inference_consent,model}' ~ '^(\*|[A-Za-z0-9][A-Za-z0-9._/-]{0,159})$'
+        AND p_consent#>>'{body,provider_inference_consent,region}'='global'
+        AND p_consent#>>'{body,provider_inference_consent,task_scope}'='sales_sandbox'
+        AND p_consent#>'{body,provider_inference_consent,opt_in}'='true'::jsonb
+        AND jsonb_typeof(p_consent#>'{body,provider_inference_consent,spend_limit_microusd}')='number'
+        AND p_consent#>>'{body,provider_inference_consent,spend_limit_microusd}'=p_cap::text
+       )
+      )
+      AND p_consent#>>'{body,terms_sha256}'='sha256:ad3c7fc141272eb55170f846c3d1437d11e407be7335614df00b9b4233ae554d'$new$,
+ 1);
+END $provider_registration$;
+
 -- Keep a single implementation for the atomic reservation and key validation.
 -- Only owner-controlled admission functions can invoke the inner dispatcher.
 DO $dispatch$
@@ -356,8 +396,8 @@ BEGIN
     OR p_claim->>'route' IS DISTINCT FROM '/api/v1/chat/completions'
     OR p_claim->>'opt_in' IS DISTINCT FROM 'true'
     OR p_claim->>'workflow' IS NULL
-    OR p_claim->>'task_scope' IS NULL
-    OR p_claim->>'region' NOT IN ('eu','global')
+     OR p_claim->>'task_scope' IS DISTINCT FROM 'sales_sandbox'
+     OR p_claim->>'region' IS DISTINCT FROM 'global'
     OR p_claim->>'request' IS NULL
     OR p_claim->>'request' !~ '^inference-[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
     OR p_claim->>'miner_hotkey' IS NULL
@@ -383,13 +423,15 @@ BEGIN
  END;
  IF v_job_id IS NULL OR v_boot IS NULL OR v_max_charge<1 THEN RETURN NULL; END IF;
 
- -- The registration's signed public metadata is part of the gateway claim;
- -- a hash alone cannot authorize a different scope or model.
+ -- Registration rows store the signed consent JSON, not a separate consent
+ -- digest column. The measured gateway independently binds consent_sha256 to
+ -- that canonical consent; this exact hash plus full public metadata check
+ -- prevents SQL from accepting a different scope, model, or payer.
  IF p_claim->'consent'->>'provider' IS DISTINCT FROM 'openrouter'
     OR p_claim->'consent'->>'miner_hotkey' IS DISTINCT FROM p_claim->>'miner_hotkey'
     OR p_claim->'consent'->>'task_scope' IS DISTINCT FROM p_claim->>'task_scope'
      OR p_claim->'consent'->>'model' NOT IN (p_claim->>'model','*')
-     OR p_claim->'consent'->>'region' NOT IN (p_claim->>'region','*')
+     OR p_claim->'consent'->>'region' IS DISTINCT FROM 'global'
     OR (p_claim->'consent'->>'opt_in') IS DISTINCT FROM 'true'
  THEN RETURN NULL; END IF;
 

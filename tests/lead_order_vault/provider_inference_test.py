@@ -289,6 +289,14 @@ def test_openrouter_requires_the_exact_signed_registration_not_only_consent():
     assert upstream.requests == []
 
 
+def test_openrouter_artificial_provider_inference_envelope_is_retired():
+    with pytest.raises(env.EnvelopeError, match="purpose_invalid"):
+        env.seal(
+            "sk-or-v1-" + "a" * 64,
+            env.Header("openrouter", "provider-inference:" + "a" * 64, HOTKEY, VAULT_KEY),
+        )
+
+
 def _rebind(request, body):
     request["body_b64"] = base64.b64encode(body).decode()
     request["grant"]["request_hash"] = "sha256:" + hashlib.sha256(body).hexdigest()
@@ -322,7 +330,7 @@ def test_openrouter_rejects_remote_billed_addons_and_ambiguous_limits():
     vault._standing_decision = lambda claim: {"authorized": True, **claim}
     request = _document("openrouter", "model-a", "qualification", 1)
     body = json.loads(base64.b64decode(request["body_b64"]))
-    body["tools"] = []
+    body["plugins"] = [{"id": "web"}]
     _rebind(request, json.dumps(body, sort_keys=True, separators=(",", ":")).encode())
     with pytest.raises(VaultError, match="openrouter_wire_invalid"):
         vault.provider_inference_call(request)
@@ -330,6 +338,74 @@ def test_openrouter_rejects_remote_billed_addons_and_ambiguous_limits():
     del request["max_response_bytes"]
     with pytest.raises(VaultError, match="explicit_limits_required"):
         vault.provider_inference_call(request)
+    assert upstream.requests == []
+
+
+def test_openrouter_accepts_deterministic_client_function_turn_without_executing_it():
+    upstream = Provider()
+    vault = _vault(upstream)
+    vault._standing_decision = lambda claim: {"authorized": True, **claim}
+    request = _document("openrouter", "model-a", "qualification", 1)
+    body = json.loads(base64.b64decode(request["body_b64"]))
+    body.update({
+        "temperature": 0,
+        "top_p": 1,
+        "seed": 7,
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "lookup_account",
+                "description": "Look up the account in the local campaign fixture.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"account_id": {"type": "string"}},
+                    "required": ["account_id"],
+                    "additionalProperties": False,
+                },
+            },
+        }],
+        "messages": [
+            {"role": "user", "content": "Find the account details."},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call_lookup_1",
+                    "type": "function",
+                    "function": {"name": "lookup_account", "arguments": '{"account_id":"acct-1"}'},
+                }],
+            },
+            {"role": "tool", "tool_call_id": "call_lookup_1", "content": '{"industry":"software"}'},
+        ],
+    })
+    _rebind(request, json.dumps(body, sort_keys=True, separators=(",", ":")).encode())
+    result = vault.provider_inference_call(request)
+    assert result["status"] == 200
+    assert len(upstream.requests) == 1
+    sent = json.loads(upstream.requests[0][4])
+    assert sent["temperature"] == 0
+    assert sent["tools"][0]["type"] == "function"
+    assert sent["messages"][-1]["role"] == "tool"
+
+
+def test_openrouter_rejects_remote_tools_and_model_shortcuts():
+    upstream = Provider()
+    vault = _vault(upstream)
+    vault._standing_decision = lambda claim: {"authorized": True, **claim}
+
+    request = _document("openrouter", "model-a", "qualification", 1)
+    body = json.loads(base64.b64decode(request["body_b64"]))
+    body["tools"] = [{"type": "openrouter:web_search", "parameters": {}}]
+    _rebind(request, json.dumps(body, sort_keys=True, separators=(",", ":")).encode())
+    with pytest.raises(VaultError, match="openrouter_tools_invalid"):
+        vault.provider_inference_call(request)
+
+    for shortcut in ("openai/gpt-4o:online", "@preset/sales-research"):
+        request = _document("openrouter", shortcut, "qualification", 1)
+        body = json.loads(base64.b64decode(request["body_b64"]))
+        _rebind(request, json.dumps(body, sort_keys=True, separators=(",", ":")).encode())
+        with pytest.raises(VaultError, match="openrouter_model_invalid"):
+            vault.provider_inference_call(request)
     assert upstream.requests == []
 
 

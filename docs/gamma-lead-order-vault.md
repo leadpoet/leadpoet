@@ -30,8 +30,7 @@ The [miner-funded inference guide](provider-inference.md) describes the consent 
   `lead_order_vault/deployment.json`, then read Base themselves: the KMS
   contract must hold that root key and list the app, and the app must have
   approved the build the vault reports.
-- The code is `lead_order_vault/envelope.py`, `tools.py` and `vault.py`, about 1,100 lines,
-  with `cryptography` as the only dependency.
+- The [vault image definition](../lead_order_vault/Dockerfile) lists every module included in the measured build.
 
 ## Rules in the vault
 

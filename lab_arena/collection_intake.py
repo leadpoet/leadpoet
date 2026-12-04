@@ -453,28 +453,22 @@ def standing_limit(body):
     if "replaces_registration_id" in body:
         _uuid(body["replaces_registration_id"])
     if inference_opt_in:
+        from lead_order_vault import provider_inference
+
         consent = body["provider_inference_consent"]
-        if not isinstance(consent, dict) or set(consent) != {
-            "scope", "miner_hotkey", "provider", "model", "region", "task_scope",
-            "opt_in", "spend_limit_microusd",
-        }:
+        if not isinstance(consent, dict) or body["task_scope"] != POOL_SCOPE:
             raise IntakeError("collection_consent_invalid")
         try:
             contracts.require_hotkey(consent["miner_hotkey"], "provider_inference_consent.miner_hotkey")
-        except (contracts.ArenaContractError, TypeError):
+            expected = provider_inference.consent_document(
+                provider="openrouter", model=consent["model"], region="global", task_scope=POOL_SCOPE,
+                miner_hotkey=consent["miner_hotkey"], spend_limit_microusd=body["spend_limit_microusd"],
+            )
+        except (contracts.ArenaContractError, provider_inference.InferenceError, KeyError, TypeError):
             raise IntakeError("collection_consent_invalid") from None
-        if (
-            consent["scope"] != "leadpoet.provider_inference.v1"
-            or consent["provider"] != "openrouter"
-            or not isinstance(consent["model"], str)
-            or (consent["model"] != "*" and not re.fullmatch(r"[^\x00\r\n]{1,160}", consent["model"]))
-            or consent["region"] != "global"
-            or consent["task_scope"] != POOL_SCOPE
-            or consent["opt_in"] is not True
-            or type(consent["spend_limit_microusd"]) is not int
-            or consent["spend_limit_microusd"] != body["spend_limit_microusd"]
-            or body["provider_inference_consent_sha256"] != contracts.document_hash(consent)
-        ):
+        consent_hash = provider_inference.consent_sha256(expected)
+        if (provider_inference.consent_sha256(consent) != consent_hash
+                or body["provider_inference_consent_sha256"] != consent_hash):
             raise IntakeError("collection_consent_invalid")
     return _micros(body["spend_limit_microusd"], 1)
 

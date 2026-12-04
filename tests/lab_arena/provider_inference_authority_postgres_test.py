@@ -1,6 +1,7 @@
 """Native authority tests for the opt-in provider-inference reservation path."""
 
 import json
+from pathlib import Path
 from uuid import uuid4
 
 from psycopg2.extras import Json
@@ -24,13 +25,6 @@ def _enroll(p, index):
         index, 0, 20_000_000,
         alter={"terms_sha256": POOL_TERMS_BY_RATE[13000][1]},
     ))
-    args[6] = Json(dict(
-        args[6].adapted,
-        ciphertext_b64=SEALED,
-        provider_credit=proof("provider-inference-" + str(index), 20_000_000),
-    ))
-    result = p.rpc("register", *args)
-    assert result.get("status") == "enrolled", result
     metadata = {
         "scope": CONSENT_SCOPE,
         "miner_hotkey": args[1],
@@ -42,14 +36,21 @@ def _enroll(p, index):
         "spend_limit_microusd": 20_000_000,
     }
     consent_hash = "sha256:" + digest(json.dumps(metadata, sort_keys=True, separators=(",", ":")))
-    p.sql(
-        "UPDATE collection_registrations SET consent = "
-        "jsonb_set(jsonb_set(consent,'{body,provider_inference_consent_sha256}',"
-        "to_jsonb(%s::text),true),'{body,provider_inference_consent}',%s::jsonb,true) "
-        "WHERE registration_id=%s",
-        (consent_hash, json.dumps(metadata, sort_keys=True, separators=(",", ":")), args[0]),
-        owner=True,
+    consent = dict(args[4].adapted)
+    body = dict(consent["body"])
+    body.update(
+        provider_inference_consent_sha256=consent_hash,
+        provider_inference_consent=metadata,
     )
+    consent["body"] = body
+    args[4] = Json(consent)
+    args[6] = Json(dict(
+        args[6].adapted,
+        ciphertext_b64=SEALED,
+        provider_credit=proof("provider-inference-" + str(index), 20_000_000),
+    ))
+    result = p.rpc("register", *args)
+    assert result.get("status") == "enrolled", result
     # Isolate this disposable native test from the historical grants installed
     # by the predecessor chain; production never revokes unrelated enrollments.
     p.sql(
@@ -125,6 +126,12 @@ def test_provider_inference_requires_opt_in_cap_and_native_reservation(provider_
     assert p.reserve(job, token, over_cap["request"], 1) == "reserved"
     assert p.rpc("consume_provider_inference", Json(over_cap)) is None
 
+    wrong_route = _claim(
+        job, token, metadata, consent_hash, "inference-wrong-route",
+        route="/v1/responses",
+    )
+    assert p.rpc("consume_provider_inference", Json(wrong_route)) is None
+
     positive = _claim(job, token, metadata, consent_hash, "inference-positive")
     assert p.reserve(job, token, positive["request"], 80) == "reserved"
     result = p.rpc("consume_provider_inference", Json(positive))
@@ -159,6 +166,67 @@ def test_provider_inference_requires_live_lease_and_preserves_legacy_boundary(pr
     )
     assert not p.sql(
         "SELECT has_function_privilege('public', "
+        "'public.collection_consume_provider_inference_v1(jsonb)', 'EXECUTE')",
+        owner=True,
+    )
+
+
+def test_registration_rejects_partial_opt_in_preserves_legacy_and_reapplies(provider_pool):
+    p = provider_pool
+    partial = list(p.enrollment(
+        10, 0, 20_000_000,
+        alter={
+            "terms_sha256": POOL_TERMS_BY_RATE[13000][1],
+            "provider_inference_consent_sha256": "sha256:" + digest("partial"),
+        },
+    ))
+    partial[6] = Json(dict(
+        partial[6].adapted,
+        ciphertext_b64=SEALED,
+        provider_credit=proof("partial-provider-inference", 20_000_000),
+    ))
+    assert p.rpc("register", *partial) == {"error": "collection_consent_invalid"}
+
+    mismatch = list(p.enrollment(
+        11, 0, 20_000_000,
+        alter={"terms_sha256": POOL_TERMS_BY_RATE[13000][1]},
+    ))
+    mismatched_metadata = {
+        "scope": CONSENT_SCOPE,
+        "miner_hotkey": "5" + "B" * 47,
+        "provider": "openrouter",
+        "model": A,
+        "region": "global",
+        "task_scope": "sales_sandbox",
+        "opt_in": True,
+        "spend_limit_microusd": 20_000_000,
+    }
+    body = dict(mismatch[4].adapted["body"])
+    body.update(
+        provider_inference_consent_sha256="sha256:" + digest("mismatch"),
+        provider_inference_consent=mismatched_metadata,
+    )
+    mismatch[4] = Json(dict(mismatch[4].adapted, body=body))
+    mismatch[6] = Json(dict(
+        mismatch[6].adapted,
+        ciphertext_b64=SEALED,
+        provider_credit=proof("mismatched-provider-inference", 20_000_000),
+    ))
+    assert p.rpc("register", *mismatch) == {"error": "collection_consent_invalid"}
+
+    legacy = p.enrollment(12, 1, 20_000_000, alter={"terms_sha256": POOL_TERMS_BY_RATE[13000][1]})
+    assert p.rpc("register", *legacy)["status"] == "enrolled"
+    assert p.sql(
+        "SELECT bool_and(NOT (consent->'body' ? 'provider_inference_consent')) "
+        "FROM collection_registrations WHERE consent#>>'{body,terms_sha256}'=%s",
+        (POOL_TERMS_BY_RATE[13000][1],), owner=True,
+    )
+
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("SET ROLE rate_test_migrator")
+        cur.execute((Path(__file__).parents[2] / "scripts/863-ranked-evaluation-vault.sql").read_text())
+    assert p.sql(
+        "SELECT has_function_privilege('lab_arena_service', "
         "'public.collection_consume_provider_inference_v1(jsonb)', 'EXECUTE')",
         owner=True,
     )

@@ -856,8 +856,6 @@ class Vault:
                 body=body,
                 parsed=parsed,
                 boot_id=self.boot_id,
-                timeout=timeout,
-                max_bytes=max_bytes,
                 registration=document.get("registration"),
             )
         except (provider_inference.InferenceError, env.EnvelopeError) as error:

@@ -34,7 +34,10 @@ _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 _TEXT = re.compile(r"^[^\x00\r\n]{1,160}$")
 _HOTKEY = re.compile(r"^[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]{40,64}$")
 _REGIONS = frozenset({"eu", "global"})
-_MODEL = re.compile(r"^[^\x00\r\n]{1,160}$")
+_MODEL = re.compile(r"(?:\*|[A-Za-z0-9][A-Za-z0-9._/-]{0,159})")
+_TOOL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
+_TOOL_ID = re.compile(r"^[^\x00\r\n]{1,128}$")
+_TOOL_TEXT = re.compile(r"^[^\x00\r\n]{1,1024}$")
 _CONSENT_SCOPES = {
     "openrouter": "leadpoet.provider_inference.v1",
     "decisionmodels": "leadpoet.decisionmodels_key.v1",
@@ -92,7 +95,7 @@ def consent_document(*, provider: str, model: str, region: str, task_scope: str,
                      miner_hotkey: str, spend_limit_microusd: int) -> dict[str, Any]:
     """Build the non-secret opt-in recorded in a normal collection registration."""
 
-    if provider not in _CONSENT_SCOPES or not _MODEL.fullmatch(model):
+    if provider not in _CONSENT_SCOPES or not isinstance(model, str) or not _MODEL.fullmatch(model):
         raise InferenceError("consent_invalid")
     if region not in _REGIONS or not _TEXT.fullmatch(task_scope):
         raise InferenceError("consent_invalid")
@@ -198,27 +201,134 @@ def _parse_json(body: bytes) -> dict[str, Any]:
     return document
 
 
-def _validate_openrouter_body(body: bytes, document: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the bounded tariff and liability for one text-only chat call."""
+def _validate_openrouter_tool(tool: Any) -> str:
+    """Validate a declaration for a client-executed function, never a plugin."""
 
-    allowed = {"model", "messages", "max_tokens", "provider", "response_format"}
+    if not isinstance(tool, dict) or set(tool) != {"type", "function"} or tool["type"] != "function":
+        raise InferenceError("openrouter_tools_invalid")
+    function = tool["function"]
+    if not isinstance(function, dict) or set(function) - {"name", "description", "parameters"}:
+        raise InferenceError("openrouter_tools_invalid")
+    name = function.get("name")
+    if not isinstance(name, str) or not _TOOL_NAME.fullmatch(name):
+        raise InferenceError("openrouter_tools_invalid")
+    description = function.get("description")
+    if description is not None and (not isinstance(description, str) or not _TOOL_TEXT.fullmatch(description)):
+        raise InferenceError("openrouter_tools_invalid")
+    parameters = function.get("parameters")
+    if not isinstance(parameters, dict) or parameters.get("type") != "object":
+        raise InferenceError("openrouter_tools_invalid")
+    if set(parameters) - {"type", "properties", "required", "additionalProperties", "description"}:
+        raise InferenceError("openrouter_tools_invalid")
+    properties = parameters.get("properties", {})
+    if not isinstance(properties, dict) or len(properties) > 64:
+        raise InferenceError("openrouter_tools_invalid")
+    required = parameters.get("required", [])
+    if not isinstance(required, list) or len(required) > len(properties) or any(
+        not isinstance(item, str) or item not in properties for item in required
+    ):
+        raise InferenceError("openrouter_tools_invalid")
+    if "additionalProperties" in parameters and not isinstance(parameters["additionalProperties"], bool):
+        raise InferenceError("openrouter_tools_invalid")
+    if "description" in parameters and (
+        not isinstance(parameters["description"], str) or not _TOOL_TEXT.fullmatch(parameters["description"])
+    ):
+        raise InferenceError("openrouter_tools_invalid")
+    return name
+
+
+def _validate_openrouter_messages(messages: Any, tool_names: set[str]) -> None:
+    if not isinstance(messages, list) or not 1 <= len(messages) <= 128:
+        raise InferenceError("messages_invalid")
+    declared_calls: set[str] = set()
+    for message in messages:
+        if not isinstance(message, dict) or "role" not in message:
+            raise InferenceError("messages_invalid")
+        role = message["role"]
+        if role in {"system", "user"}:
+            if set(message) != {"role", "content"} or not isinstance(message["content"], str) or not message["content"]:
+                raise InferenceError("messages_invalid")
+            continue
+        if role == "assistant":
+            if set(message) - {"role", "content", "tool_calls"} or "content" not in message:
+                raise InferenceError("messages_invalid")
+            content = message["content"]
+            if content is not None and (not isinstance(content, str) or not content):
+                raise InferenceError("messages_invalid")
+            calls = message.get("tool_calls")
+            if calls is None:
+                if content is None:
+                    raise InferenceError("messages_invalid")
+                continue
+            if not isinstance(calls, list) or not 1 <= len(calls) <= 16:
+                raise InferenceError("messages_invalid")
+            for call in calls:
+                if not isinstance(call, dict) or set(call) != {"id", "type", "function"} or call["type"] != "function":
+                    raise InferenceError("messages_invalid")
+                call_id = call["id"]
+                function = call["function"]
+                if not isinstance(call_id, str) or not _TOOL_ID.fullmatch(call_id) or call_id in declared_calls:
+                    raise InferenceError("messages_invalid")
+                if not isinstance(function, dict) or set(function) != {"name", "arguments"}:
+                    raise InferenceError("messages_invalid")
+                if function["name"] not in tool_names or not isinstance(function["arguments"], str):
+                    raise InferenceError("messages_invalid")
+                if len(function["arguments"].encode("utf-8")) > 64 * 1024:
+                    raise InferenceError("messages_invalid")
+                declared_calls.add(call_id)
+            continue
+        if role == "tool":
+            if set(message) != {"role", "tool_call_id", "content"}:
+                raise InferenceError("messages_invalid")
+            if (
+                not isinstance(message["tool_call_id"], str)
+                or message["tool_call_id"] not in declared_calls
+                or not isinstance(message["content"], str)
+                or not message["content"]
+            ):
+                raise InferenceError("messages_invalid")
+            continue
+        raise InferenceError("messages_invalid")
+
+
+def _validate_openrouter_body(body: bytes, document: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the bounded tariff and liability for one client-tool chat call."""
+
+    allowed = {
+        "model", "messages", "max_tokens", "provider", "response_format", "temperature", "top_p", "seed", "tools"
+    }
     if set(document) - allowed or not {"model", "messages", "max_tokens", "provider"} <= set(document):
         raise InferenceError("openrouter_wire_invalid")
+    model = document["model"]
+    if not _MODEL.fullmatch(model) or model.lower() in {"*", "auto", "openrouter/auto"}:
+        raise InferenceError("openrouter_model_invalid")
     max_tokens = document["max_tokens"]
     if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= MAX_OPENROUTER_TOKENS:
         raise InferenceError("max_tokens_invalid")
-    messages = document["messages"]
-    if not isinstance(messages, list) or not 1 <= len(messages) <= 128:
-        raise InferenceError("messages_invalid")
-    for message in messages:
-        if (
-            not isinstance(message, dict)
-            or set(message) != {"role", "content"}
-            or message["role"] not in {"system", "user", "assistant"}
-            or not isinstance(message["content"], str)
-            or not message["content"]
-        ):
-            raise InferenceError("messages_invalid")
+    for key, low, high in (("temperature", Decimal("0"), Decimal("2")), ("top_p", Decimal("0"), Decimal("1"))):
+        if key in document:
+            if isinstance(document[key], bool) or not isinstance(document[key], (int, float)):
+                raise InferenceError(key + "_invalid")
+            value = _decimal(document[key], key)
+            if not low <= value <= high:
+                raise InferenceError(key + "_invalid")
+    if "seed" in document and (
+        isinstance(document["seed"], bool)
+        or not isinstance(document["seed"], int)
+        or not 0 <= document["seed"] <= 2_147_483_647
+    ):
+        raise InferenceError("seed_invalid")
+    tools = document.get("tools")
+    tool_names: set[str] = set()
+    if tools is not None:
+        if not isinstance(tools, list) or not 1 <= len(tools) <= 16:
+            raise InferenceError("openrouter_tools_invalid")
+        for tool in tools:
+            name = _validate_openrouter_tool(tool)
+            if name in tool_names:
+                raise InferenceError("openrouter_tools_invalid")
+            tool_names.add(name)
+    _validate_openrouter_messages(document["messages"], tool_names)
     if not _strict_response_format(document.get("response_format")):
         raise InferenceError("response_format_invalid")
     policy = document["provider"]
@@ -232,16 +342,12 @@ def _validate_openrouter_body(body: bytes, document: Mapping[str, Any]) -> dict[
     # without a tokenizer or a provider-side fallback price.
     liability = max(1, _micro_ceiling(prompt * len(body)) + _micro_ceiling(completion * max_tokens))
     return {
-        "max_tokens": max_tokens,
-        "prompt_price": str(prompt),
-        "completion_price": str(completion),
-        "request_price": "0",
         "liability_microusd": liability,
         "provider_route": policy["only"][0],
     }
 
 
-def _validate_decisionmodels_body(document: Mapping[str, Any]) -> dict[str, Any]:
+def _validate_decisionmodels_body(document: Mapping[str, Any]) -> None:
     """Keep the dormant provider permit limited to the reviewed SystemOne shape."""
 
     if set(document) != {"model", "state", "questions"}:
@@ -250,14 +356,9 @@ def _validate_decisionmodels_body(document: Mapping[str, Any]) -> dict[str, Any]
         raise InferenceError("decisionmodels_state_invalid")
     if not isinstance(document["questions"], dict) or not document["questions"]:
         raise InferenceError("decisionmodels_questions_invalid")
-    return {"liability_microusd": None, "provider_route": "/v1/systemone"}
 
 
 def _validate_permit(permit: Any, provider: str, model: str, region: str, total: int) -> tuple[int, str]:
-    if provider != "decisionmodels":
-        if permit is not None:
-            raise InferenceError("provider_permit_invalid")
-        return 0, ""
     if not isinstance(permit, dict) or set(permit) != {
         "schema", "provider", "model", "region", "max_call_microusd", "proof_sha256"
     }:
@@ -269,7 +370,7 @@ def _validate_permit(permit: Any, provider: str, model: str, region: str, total:
     max_call = permit["max_call_microusd"]
     if isinstance(max_call, bool) or not isinstance(max_call, int) or not 1 <= max_call <= min(total, MAX_AUTHORIZED_CALL_MICROUSD):
         raise InferenceError("provider_permit_invalid")
-    proof = _hash(permit["proof_sha256"], "provider_permit_proof")
+    _hash(permit["proof_sha256"], "provider_permit_proof")
     # The gateway must independently verify this proof.  The vault binds its
     # exact permit and hash into the admission MAC, but never invents proof.
     return max_call, _sha256(env.canonical(permit))
@@ -367,8 +468,6 @@ def validate_grant(
     parsed: Mapping[str, Any],
     boot_id: str,
     registration: Mapping[str, Any] | None = None,
-    timeout: float | None = None,
-    max_bytes: int | None = None,
 ) -> tuple[ProviderPolicy, dict[str, Any]]:
     """Bind the gateway decision inputs to this exact sealed key/wire."""
 
@@ -477,7 +576,7 @@ def validate_grant(
         _validate_decisionmodels_body(parsed)
         if set(liability) != {"max_charge_microusd", "provider_permit"}:
             raise InferenceError("provider_permit_invalid")
-        permit_max, _permit_hash = _validate_permit(
+        permit_max, _ = _validate_permit(
             liability["provider_permit"], provider, grant["model"], grant["region"], total
         )
         if max_call != permit_max:
@@ -512,7 +611,7 @@ def receipt_fields(claim: Mapping[str, Any]) -> dict[str, Any]:
     provider = claim.get("provider")
     if not isinstance(liability, Mapping) or provider not in POLICIES:
         raise InferenceError("liability_invalid")
-    maximum = liability["max_charge_microusd"]
+    maximum = liability.get("max_charge_microusd")
     if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= MAX_AUTHORIZED_CALL_MICROUSD:
         raise InferenceError("liability_invalid")
     if provider == "openrouter":

@@ -239,6 +239,43 @@ def test_later_offer_keeps_the_original_approval_and_denies_an_unknown_offer(lab
     assert json.loads((lab.out / "current.json").read_bytes())["snapshot"] == s2["snapshot"]
 
 
+@pytest.mark.parametrize("operation", ["next_tick", "repeat_publication"])
+def test_exporter_rereads_indexes_in_the_trainer_size_range(lab, monkeypatch, operation):
+    from os import fstat
+    from scripts import collection_review
+    from scripts.freeze_sales_sandbox import read_export_index
+
+    initial = lab.tick()
+    digest = initial["snapshot"]
+    path = lab.out / "snapshots" / (digest + ".json")
+    inode = path.stat().st_ino
+
+    def large_index(fd):
+        info = fstat(fd)
+        if info.st_ino != inode:
+            return info
+        # Exercise the real file-size check without allocating 65 MiB in every CI run.
+        return SimpleNamespace(st_size=65 << 20, st_uid=info.st_uid, st_mode=info.st_mode)
+
+    monkeypatch.setattr(collection_review.os, "fstat", large_index)
+    data = read_export_index(lab.out, digest)
+    if operation == "next_tick":
+        assert lab.tick(initial)["snapshot"] == digest
+    else:
+        assert snapshots._save(lab.out, data) == digest
+
+
+def test_oversize_publication_keeps_the_last_readable_pointer(lab, monkeypatch):
+    initial = lab.tick()
+    digest = initial["snapshot"]
+    current_size = (lab.out / "snapshots" / (digest + ".json")).stat().st_size
+    monkeypatch.setattr(snapshots, "MAX_PRIVATE_FILE_BYTES", current_size, raising=False)
+    lab.add(FIRST, "new-paid-draw")
+    with pytest.raises(ValueError, match="index exceeds"):
+        lab.tick(initial)
+    assert json.loads((lab.out / "current.json").read_bytes()) == {"snapshot": digest}
+
+
 def test_exported_sales_memo_replays_sources_and_keeps_revision_separate(tmp_path, monkeypatch):
     import os
     from lab_arena import collection_intake, collection_judge, collection_trajectories

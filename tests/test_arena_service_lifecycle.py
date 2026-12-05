@@ -56,13 +56,19 @@ def test_arena_startup_failure_emits_version_without_started_event(
     monkeypatch.setattr(lab_arena.wiring, "build_service_from_environment", fail_startup)
     with pytest.raises(NameError, match="contracts"):
         entrypoint.main(["--check-only"])
-    assert spans == [("service_preflight", "failed", {"source_sha": "a" * 40})]
+    assert spans == [
+        ("service_preflight", "failed",
+         {"source_sha": "a" * 40, "error_type": "NameError"}),
+    ]
     assert [stage["status"] for stage in stages] == ["failed"]
     assert stages[0]["candidate_sha"] == "a" * 40
     assert stages[0]["physical_role"] == "arena-combined"
     output = capsys.readouterr().out
     assert "event=preflight outcome=failed" in output
     assert "source_sha=" + "a" * 40 in output
+    assert "error_type=NameError" in output
+    # The class name only — never the message, which can quote a value.
+    assert "contracts is not defined" not in output
     assert "do-not-export-secret" not in output
 
 
@@ -85,8 +91,8 @@ def test_arena_clean_exit_emits_start_and_stop_with_version(
     monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=run))
     assert entrypoint.main(["--no-driver"]) == 0
     assert spans == [
-        ("service_startup", "ok", {"source_sha": "a" * 40}),
-        ("service_shutdown", "ok", {"source_sha": "a" * 40}),
+        ("service_startup", "ok", {"source_sha": "a" * 40, "error_type": "-"}),
+        ("service_shutdown", "ok", {"source_sha": "a" * 40, "error_type": "-"}),
     ]
     assert [stage["status"] for stage in stages] == ["ready", "completed"]
     assert {stage["candidate_sha"] for stage in stages} == {"a" * 40}
@@ -117,6 +123,8 @@ def test_arena_server_error_emits_one_failed_shutdown(
     assert [(stage, outcome) for stage, outcome, _ in spans] == [
         ("service_startup", "ok"), ("service_shutdown", "failed")
     ]
+    assert spans[0][2]["error_type"] == "-"
+    assert spans[1][2]["error_type"] == "RuntimeError"
 
 
 @pytest.mark.parametrize("no_driver", [False, True])
@@ -279,6 +287,7 @@ def test_split_process_failure_identifies_exact_role_and_invocation(
     assert contexts[0]["physical_role"] == role
     assert contexts[0]["restart_invocation_id"] == "gateway-1792000000-1234"
     assert spans[0][2]["source_sha"] == "a" * 40
+    assert spans[0][2]["error_type"] == "RuntimeError"
     assert stages[0]["physical_role"] == role
 
 
@@ -315,3 +324,16 @@ def test_arena_flush_uses_bounded_provider_flush_and_is_fail_open(
         ArenaTelemetry(None, flush_spans=lambda timeout: (_ for _ in ()).throw(RuntimeError("export failed"))),
     )
     telemetry.flush(timeout_millis=750)
+
+
+def test_lifecycle_error_type_rejects_a_name_the_exporter_would_drop() -> None:
+    """An over-long class name must degrade to no-reason, not lose the span.
+
+    ``gateway.observability.otel_bootstrap`` drops a task span whose
+    ``arena.error_type`` fails its shape check. For a lifecycle span that
+    would discard the only record that the process failed to come up.
+    """
+    long_name = "E" + "x" * 64
+    oversized = type(long_name, (RuntimeError,), {})
+    assert entrypoint._lifecycle_error_type(oversized()) == telemetry.NO_ERROR
+    assert entrypoint._lifecycle_error_type(RuntimeError()) == "RuntimeError"

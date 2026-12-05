@@ -162,7 +162,25 @@ def load_otel_environment(path: Path) -> None:
             os.environ.setdefault(name, value)
 
 
-def _record_service_lifecycle(event: str, outcome: str, *, physical_role: str) -> None:
+def _lifecycle_error_type(exc: BaseException) -> str:
+    """An exception CLASS name, shape-checked exactly as the exporter will.
+
+    ``gateway.observability.otel_bootstrap`` drops a whole task span whose
+    ``arena.error_type`` fails ``^[A-Za-z_][A-Za-z0-9_]{0,63}$``. Returning the
+    no-error sentinel for an unusual name keeps a lifecycle span exported with
+    no reason, which is strictly better than losing the span itself.
+    """
+    try:
+        name = type(exc).__name__
+    except BaseException:
+        return telemetry.NO_ERROR
+    return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name) else telemetry.NO_ERROR
+
+
+def _record_service_lifecycle(
+    event: str, outcome: str, *, physical_role: str,
+    error_type: str = telemetry.NO_ERROR,
+) -> None:
     """Report the actual Arena process transition through existing telemetry."""
     source_sha = SOURCE_METADATA.get("validator_source_commit", "")
     if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
@@ -174,13 +192,17 @@ def _record_service_lifecycle(event: str, outcome: str, *, physical_role: str) -
         print(
             "ARENA_SERVICE_LIFECYCLE "
             f"event={event} outcome={outcome} source_sha={source_sha} "
+            f"error_type={error_type} "
             f"physical_role={physical_role} invocation_id={invocation_id}",
             flush=True,
         )
     except BaseException:
         pass
     try:
-        telemetry.record(f"service_{event}", outcome, source_sha=source_sha)
+        telemetry.record(
+            f"service_{event}", outcome,
+            source_sha=source_sha, error_type=error_type,
+        )
     except BaseException:
         pass
     try:
@@ -236,12 +258,12 @@ def main(argv=None) -> int:
         service, app = build_service_from_environment(mode)
         _install_arena_telemetry(app)
         checks = service.startup_checks()
-    except BaseException:
+    except BaseException as exc:
         if "app" not in locals():
             _install_arena_telemetry(None)
         _record_service_lifecycle(
             "preflight" if args.check_only else "startup", "failed",
-            physical_role=physical_role,
+            physical_role=physical_role, error_type=_lifecycle_error_type(exc),
         )
         raise
     print("lab arena service identity", {k: v for k, v in checks.items() if k != "database_identity"}, "role", checks["database_identity"].get("current_user"))
@@ -324,18 +346,23 @@ def main(argv=None) -> int:
     # --no-driver and exactly one scheduler process runs with --driver-only.
     if args.driver_only:
         shutdown_outcome = "ok"
+        shutdown_error_type = telemetry.NO_ERROR
         try:
             driver()
         except KeyboardInterrupt:
             stop.set()
-        except BaseException:
+        except BaseException as exc:
             shutdown_outcome = "failed"
+            shutdown_error_type = _lifecycle_error_type(exc)
             raise
         finally:
             stop.set()
             if review_thread is not None:
                 review_thread.join()
-            _record_service_lifecycle("shutdown", shutdown_outcome, physical_role=physical_role)
+            _record_service_lifecycle(
+                "shutdown", shutdown_outcome, physical_role=physical_role,
+                error_type=shutdown_error_type,
+            )
         return 0
     driver_thread = None
     if not args.no_driver:
@@ -347,11 +374,14 @@ def main(argv=None) -> int:
 
     shutdown_recorded = False
 
-    def record_shutdown(outcome: str) -> None:
+    def record_shutdown(outcome: str, error_type: str = telemetry.NO_ERROR) -> None:
         nonlocal shutdown_recorded
         if not shutdown_recorded:
             shutdown_recorded = True
-            _record_service_lifecycle("shutdown", outcome, physical_role=physical_role)
+            _record_service_lifecycle(
+                "shutdown", outcome, physical_role=physical_role,
+                error_type=error_type,
+            )
 
     # Uvicorn restores and re-raises SIGTERM after the ASGI shutdown event.
     # The outer wrapper cannot observe that signal before process exit.
@@ -359,8 +389,8 @@ def main(argv=None) -> int:
 
     try:
         uvicorn.run(app, host=args.host, port=int(args.port), log_level="info")
-    except BaseException:
-        record_shutdown("failed")
+    except BaseException as exc:
+        record_shutdown("failed", _lifecycle_error_type(exc))
         raise
     else:
         record_shutdown("ok")

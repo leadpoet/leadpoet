@@ -1,4 +1,4 @@
-"""Refill the native standing queue from a pinned catalogue of already-selected C1/C2 draws."""
+"""Refill the standing queue from pinned, already-selected demonstrations and corrections."""
 
 from collections import Counter, defaultdict
 from hashlib import sha256
@@ -7,8 +7,11 @@ from pathlib import Path
 
 from psycopg2.extras import Json
 
+from scripts.collection_review import read_file
+
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
 from lab_arena.collection_intake import STANDING_ROUTES
+from lab_arena import collection_programs as programs
 from lab_arena.collection_programs import identity, is_eligible_training_ordinal
 from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
 from scripts.collection_student_priority import promote_original_slots
@@ -19,11 +22,13 @@ TEACHERS = {
 }
 
 
-def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None):
+def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None, attempted=()):
     """Finish existing case/model repeat groups and balance pending draws across research cells."""
     groups = defaultdict(lambda: defaultdict(list))
     pending = Counter()
     comparisons = comparisons or {}
+    seen_mistakes = set(attempted)
+    rescues = defaultdict(list)
     for batch, slot, rank, cap in rows:
         doc = packs[batch]
         pattern = doc["pattern"]
@@ -37,15 +42,28 @@ def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None):
         collection = doc["collection"]
         if ((family, variant) != (doc["family"], doc["variant"])
                 or family not in {"P7", "P8", "P9", "P10"}
-                or (collection, variant) not in {("C1", "base"), ("C2", "brief"), ("C2", "review")}
+                or (collection != "C4" and (collection, variant) not in {("C1", "base"), ("C2", "brief"), ("C2", "review")})
                 or not is_eligible_training_ordinal(ordinal)):
             raise ValueError("changed frozen training case")
-        if cap != budget or cap != RECOMMENDED_CAPS_MICROUSD[model]:
+        if cap != budget or not 0 < budget <= RECOMMENDED_CAPS_MICROUSD[model]:
+            continue
+        if collection != "C4" and cap != RECOMMENDED_CAPS_MICROUSD[model]:
             continue
         scoped_reference = doc.get("comparison_slots_only") and (model, route) == (REFERENCE_MODEL, REFERENCE_ROUTE)
         if route != STANDING_ROUTES[model].tag and not scoped_reference:
             continue
         cell = (collection, family, variant, model)
+        if collection == "C4":
+            mistake = doc["mistakes"].get(scenario)
+            if not mistake:
+                continue
+            if rank == 0:
+                seen_mistakes.add(mistake)
+                pending[cell] += 1
+            elif rank in (1, 2):
+                rescues[mistake].append(dict(b=batch, i=slot, prior=rank, cap=cap,
+                                             model=model, scenario=scenario, route=route))
+            continue
         if rank == 0:
             pending[cell] += 1
         elif rank in (1, 2):
@@ -78,6 +96,13 @@ def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None):
     share = limit // max(len(available), 1)
     targets = {model: max(count, share) for model, count in funded_starts.items() if count > 0}
     picks = []
+    for mistake in sorted(rescues.keys() - seen_mistakes):
+        if remaining <= 0:
+            break
+        item = min(rescues[mistake], key=lambda r: (model_ready[r["model"]], r["i"], r["b"]))
+        picks.append(item)
+        model_ready[item["model"]] += 1
+        remaining -= 1
     while True:
         eligible = [cell for cell, queue in queues.items() if queue and len(queue[-1]) <= remaining]
         if not eligible:
@@ -124,6 +149,12 @@ def visit(connection, catalogue: Path, digest: str, *, apply=False):
             group by j.model
             """, (list(packs),))
         funded_starts = dict(cursor.fetchall())
+        rescue_batches = [b for b, doc in packs.items() if doc["collection"] == "C4"]
+        attempted = set()
+        if rescue_batches:
+            cursor.execute("select distinct batch_id,scenario_id from collection_jobs where batch_id=any(%s)",
+                           (rescue_batches,))
+            attempted = {packs[b]["mistakes"].get(sid) for b, sid in cursor}
         cursor.execute("""
             select s.batch_id,s.slot,s.work_rank,s.draw_cap from collection_selected_slots s
             where s.batch_id=any(%s) and s.work_rank in (0,1,2)
@@ -132,7 +163,7 @@ def visit(connection, catalogue: Path, digest: str, *, apply=False):
               and not exists(select from collection_standing_route_slots t where (t.successor_batch,t.slot)=(s.batch_id,s.slot))
             """, (list(packs),))
         chosen, before = choose(
-            packs, cursor, holds, lanes * 4, comparisons=comparisons, funded_starts=funded_starts
+            packs, cursor, holds, lanes * 4, comparisons=comparisons, funded_starts=funded_starts, attempted=attempted
         )
     result = dict(lanes=lanes, previous_ready=before, proposed=len(chosen), promoted=0, funded_starts_30m=funded_starts)
     if not apply or not chosen:
@@ -164,16 +195,42 @@ def visit(connection, catalogue: Path, digest: str, *, apply=False):
             """, (Json(chosen),))
         matches = set(cursor.fetchall())
         selected = [r for r in chosen if (r["b"], r["i"]) in matches]
+        if rescue_batches and any(r["b"] in rescue_batches for r in selected):
+            cursor.execute("""
+                select b.batch_id,b.scenario_ids->>s.slot from collection_selected_slots s
+                join collection_batches b using(batch_id)
+                where b.batch_id=any(%s) and s.work_rank=0
+                union select j.batch_id,j.scenario_id from collection_jobs j where j.batch_id=any(%s)
+                """, (rescue_batches, rescue_batches))
+            busy = {packs[b]["mistakes"].get(sid) for b, sid in cursor}
+            selected = [r for r in selected if r["b"] not in rescue_batches
+                        or packs[r["b"]]["mistakes"][r["scenario"]] not in busy]
         if selected:
             promote_original_slots(cursor, selected)
         return result | dict(promoted=len(selected), rows=selected)
 
 
-def catalogue(directory, prompt, batch_ids):
+def _released_mistakes(packs, export_root):
+    if export_root is None:
+        return set()
+    pointer = json.loads(read_file(export_root / "current.json"))["snapshot"]
+    if not programs.SHA.fullmatch("sha256:" + pointer):
+        raise ValueError("invalid export pointer")
+    raw = read_file(export_root / "snapshots" / (pointer + ".json"), maximum=128 << 20)
+    if sha256(raw).hexdigest() != pointer:
+        raise ValueError("correction export index changed")
+    offers = json.loads(raw)["offers"]
+    return {decision for batch, doc in packs.items() for sid, decision in doc.get("mistakes", {}).items()
+            if (group := offers.get(batch, {}).get(sid, {})).get("file")
+            and not group.get("training_exclusion") and group.get("inkling_decision_sha256") == decision
+            and (set(group.get("inkling_pair_runs", ())) & (set(group.get("released", ()))
+                    - set(group.get("diagnostic_runs", {}))))}
+
+
+def catalogue(directory, prompt, batch_ids, *, correction_inputs=None, correction_exports=None):
     """Compile the operator's selected batch IDs with the same manifest validator as the worker."""
     from lab_arena.collection_experiment import load_experiment
     from lab_arena.collection_programs import program as current_program
-    from scripts.collection_review import read_file
 
     packs = {}
     for batch in sorted(set(batch_ids)):
@@ -187,13 +244,32 @@ def catalogue(directory, prompt, batch_ids):
         raw = json.loads(read_file(path))
         doc = raw.get("program") or {}
         kind, family, variant = (doc.get(key) for key in ("collection", "sandbox", "variant"))
-        if family not in {"P7", "P8", "P9", "P10"} or (kind, variant) not in {
+        if family not in {"P7", "P8", "P9", "P10"}:
+            continue
+        if kind != "C4" and (kind, variant) not in {
             ("C1", "base"), ("C2", "brief"), ("C2", "review")
         }:
             continue
         if not any(a["model"] in TEACHERS for a in raw["arms"]):
             continue
-        if doc != current_program(kind, family, variant):
+        mistakes = {}
+        if kind == "C4":
+            if correction_inputs is None or doc.get("source_kind") not in {"funded_failure", "node_student"}:
+                continue
+            if doc != current_program(kind, family, variant, source_kind=doc["source_kind"]):
+                continue
+            for case in raw["cases"]:
+                ref = case["source_sha256"]
+                if not programs.SHA.fullmatch(ref):
+                    raise ValueError("invalid private correction source")
+                source = json.loads(read_file(correction_inputs / (ref[7:] + ".json")))
+                if programs.source_case(source) != case:
+                    raise ValueError("correction source differs from the signed case")
+                if source["student_model"].lower() == programs.INKLING_STUDENT:
+                    mistakes[case["scenario_id"]] = case["decision_sha256"]
+            if not mistakes:
+                continue
+        elif doc != current_program(kind, family, variant):
             continue
         spec = load_experiment(raw, prompt)
         if spec.batch_id != batch:
@@ -209,4 +285,17 @@ def catalogue(directory, prompt, batch_ids):
         ):
             raise ValueError("unsupported case/model repeat order")
         packs[batch] = dict(collection=kind, family=family, variant=variant, cases=cases, pattern=pattern)
+        if kind == "C4":
+            packs[batch]["mistakes"] = mistakes
+    # Bootstrap with a single original decision. Expand only from an indexed
+    # usable pair in the currently published export of the pinned catalogue.
+    decisions = {d for doc in packs.values() for d in doc.get("mistakes", {}).values()}
+    released = _released_mistakes(packs, correction_exports) if decisions else set()
+    allowed = decisions - released if released else set(sorted(decisions)[:1])
+    for batch in list(packs):
+        doc = packs[batch]
+        if doc["collection"] == "C4":
+            doc["mistakes"] = {sid: d for sid, d in doc["mistakes"].items() if d in allowed}
+            if not doc["mistakes"]:
+                del packs[batch]
     return {"packs": packs}

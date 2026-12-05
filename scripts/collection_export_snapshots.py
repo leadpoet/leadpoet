@@ -216,6 +216,7 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
                 ):
                     raise ValueError("previous private archive differs from verified rows")
         diagnostic = {}
+        pair_runs = None
         with ZipFile(target) as z:
             if z.testzip() or json.loads(z.read("metadata.json")) != meta:
                 raise ValueError("invalid stored private trajectory archive")
@@ -229,6 +230,13 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
                     held[rid] = row["capture_hold"]
                 elif reason := row_training_exclusion(row):
                     diagnostic[rid] = reason
+            if (raw.get("program") or {}).get("collection") == "C4":
+                case = next(item for item in raw["cases"] if item["scenario_id"] == scenario)
+                pair_runs = _inkling_pair_runs(z, {"released": sorted(ready - held.keys()),
+                                                   "diagnostic_runs": diagnostic}, case)
+        if pair_runs is not None:
+            result["inkling_pair_runs"] = pair_runs
+            result["inkling_decision_sha256"] = case["decision_sha256"]
         if citation_desk(raw.get("program")):
             result["label_review"] = CITATION_REVIEW
         if diagnostic:
@@ -256,6 +264,33 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
             preference_pairs=meta["preference_pairs"],
         )
     return result
+
+
+def _inkling_pair_runs(archive, group, case):
+    """An exact-state repair must survive both the pair writer and training exclusions."""
+    from lab_arena.collection_programs import INKLING_STUDENT
+    runs = []
+    files = set(archive.namelist())
+    for rid in group.get("released", ()):
+        path = f"pairs/{rid}.jsonl"
+        if rid in group.get("diagnostic_runs", {}) or path not in files:
+            continue
+        pair = json.loads(archive.read(path))
+        if pair["run_id"] != rid or pair["scenario_id"] != case["scenario_id"] or pair["source_sha256"] != case["source_sha256"]:
+            raise ValueError("archived correction does not bind the frozen mistake")
+        if pair["student_model"].lower() == INKLING_STUDENT:
+            runs.append(rid)
+    return runs
+
+
+def _index_inkling_pairs(directory, group, case):
+    with (directory / group["file"]).open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != group["archive_sha256"]:
+            raise ValueError("correction archive hash mismatch")
+        stream.seek(0)
+        with ZipFile(stream) as archive:
+            return dict(group, inkling_pair_runs=_inkling_pair_runs(archive, group, case),
+                        inkling_decision_sha256=case["decision_sha256"])
 
 
 def _review_citation_pack(directory, case, group):
@@ -650,6 +685,27 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     groups[case] = dict(group, training_exclusion=reason)
                 elif citation_desk(manifest_program):
                     groups[case] = _review_citation_pack(directory / batch, case, group)
+        # Bound historical archive reads per pass. New releases are indexed in _pack.
+        mistakes = set()
+        unchecked = 0
+        reads = 0
+        for batch, groups in offers.items():
+            raw = inputs[batch][0]
+            if (raw.get("program") or {}).get("collection") != "C4":
+                continue
+            cases = {case["scenario_id"]: case for case in raw["cases"]}
+            for sid, group in groups.items():
+                if not group.get("file") or group.get("training_exclusion"):
+                    continue
+                if "inkling_pair_runs" not in group:
+                    if reads >= 1 or (deadline is not None and time.monotonic() >= deadline):
+                        unchecked += 1
+                        continue
+                    group = groups[sid] = _index_inkling_pairs(directory / batch, group, cases[sid])
+                    reads += 1
+                eligible_runs = set(group["released"]) - set(group.get("diagnostic_runs", {}))
+                if eligible_runs.intersection(group["inkling_pair_runs"]):
+                    mistakes.add(cases[sid]["decision_sha256"])
         manifest = {"schema": "collection.private-export-index.v1", "offers": offers}
         digest = _save(directory, manifest) if offers != old or old_digest is None else old_digest
         counts = Counter()
@@ -668,4 +724,6 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         if awaiting_reader:
             counts["awaiting_registry_reader"] = awaiting_reader
             counts["awaiting_registry_jobs"] = awaiting_jobs
-        return {"snapshot": digest, "last_group": cursor, "group_positions": positions, "pass": pass_number, **counts}
+        return {"snapshot": digest, "last_group": cursor, "group_positions": positions, "pass": pass_number,
+                "distinct_usable_inkling_mistakes": len(mistakes),
+                "correction_archives_unchecked": unchecked, **counts}

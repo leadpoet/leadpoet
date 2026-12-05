@@ -115,6 +115,33 @@ def lab(tmp_path, monkeypatch):
     return SimpleNamespace(**locals())
 
 
+def test_single_inkling_correction_without_repeat_preferences_is_counted_and_backfilled(lab, monkeypatch):
+    from lab_arena.collection_programs import INKLING_STUDENT
+    case = {"scenario_id": "P7-s1", "decision_sha256": "sha256:" + "a" * 64,
+            "source_sha256": "sha256:" + "b" * 64}
+    private(lab.root / "paid/batch.json", {"id": FIRST, "split_manifest": {}, "cases": [case],
+                                           "program": {"collection": "C4"}})
+    lab.add(FIRST, "repair")
+
+    def build(raw, prompt, db, objects, path, **kwargs):
+        meta = lab.build(raw, prompt, db, objects, path, **kwargs)
+        assert meta["preference_pairs"] == 0
+        with ZipFile(path, "a") as archive:
+            archive.writestr("pairs/repair.jsonl", json.dumps(dict(case, run_id="repair", student_model=INKLING_STUDENT)))
+        return meta
+
+    monkeypatch.setattr(snapshots, "write_exports", build)
+    state = lab.tick()
+    assert state["distinct_usable_inkling_mistakes"] == 1
+    offers = lab.index()
+    group = offers[FIRST]["P7-s1"]
+    assert group.pop("inkling_pair_runs") == ["repair"]
+    group.pop("inkling_decision_sha256")
+    snapshots._save(lab.out, {"schema": "collection.private-export-index.v1", "offers": offers})
+    assert lab.tick()["distinct_usable_inkling_mistakes"] == 1
+    assert lab.index()[FIRST]["P7-s1"]["inkling_pair_runs"] == ["repair"]
+
+
 def test_icp_evaluation_evidence_stays_out_of_training_snapshot(lab):
     from lead_order_vault import icp_fit
 

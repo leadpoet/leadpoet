@@ -401,3 +401,12 @@ Keep the cursor private on the existing owner operator and use its approved AWS 
 The gateway watcher and all validators keep their current database permissions.
 
 A pinned operator catalogue can also prioritize unissued student and teacher draws against a verified opposite-model control on the same sales case and presentation. The control has eight graded runs, including a pass and a failure. The catalogue identifies the original model, batch and slots. This lets the operator prepare an affordable student wave for the next epoch. The worker checks the signed grant, current epoch budget and provider route before funding each execution.
+
+
+### Distinct Inkling corrections before repeated comparisons
+
+Use the existing student-priority refill and supply a pinned frontier catalogue containing the already-selected C4 batches as well as the ordinary C1/C2 draws. Build it with `collection_frontier_priority.catalogue(offers, prompt, batch_ids, correction_inputs=inputs, correction_exports=exports)`. The inputs directory is the existing private `paid/experiment-inputs`; the exports directory owns the publisher's `current.json`. Callers without the new arguments keep their existing catalogue behavior.
+
+Start with one reviewed training-split lookup mistake from the current Inkling rollout. Include its batch in the pinned catalogue across visits. The catalogue checks the stored source against its content address and original decision. The bootstrap catalogue promotes at most one distinct mistake. Once the published snapshot links an eligible Inkling preference pair to that decision, rebuild the catalogue with the original batch and new distinct mistakes. Already released mistakes, previously attempted cases and queued siblings receive no additional correction promotion. The native rank, caps, route holds, payments and leases still govern dispatch.
+
+The existing participation monitor's `exports.distinct_usable_inkling_mistakes` counts distinct original decisions with a published, training-eligible Inkling repair. `exports.correction_archives_unchecked` counts historical candidate archives awaiting indexing. While positive, the distinct total is a lower bound. A successful job without a usable pair adds zero. Private indexed groups retain the original decision digest and the linked run IDs so the trainer can verify one complete handoff before scaling.

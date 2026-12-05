@@ -787,7 +787,8 @@ class CollectionBroker:
         from lab_arena import ranked_campaign, collection_ranked_spec
         model = self.job["model"]
         if (self.job.get("mode") != "live" or self.job.get("batch_id") not in (
-                collection_ranked_spec.batch_id(), collection_ranked_spec.batch_id(True))
+                collection_ranked_spec.batch_id(), collection_ranked_spec.batch_id(True),
+                collection_ranked_spec.batch_id(bounded_actions=True))
                 or self.routes != ranked_campaign.ROUTES or type(turn) is not int or not 0 <= turn < ranked_campaign.MAX_TURNS
                 or body.get("model") != model or body.get("provider") != ranked_campaign.provider_policy(model)
                 or self.job["budget_microusd"] != ranked_campaign.CAPS_MICROUSD[model]

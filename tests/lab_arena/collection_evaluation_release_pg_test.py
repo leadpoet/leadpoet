@@ -20,6 +20,23 @@ def state(p, batch, model):
     )
 
 
+def test_bounded_prompt_gets_two_separate_leases(ranked_pool):
+    from lab_arena.collection_ranked_spec import batch_id
+    p = ranked_pool
+    for migration in (865, 868, 870, 870):
+        install(p, migration)
+    batch = batch_id(bounded_actions=True)
+    assert p.sql("select count(*) from collection_selected_slots where batch_id=%s", (batch,), owner=True) == 0
+    token = "sha256:" + "e" * 64
+    for slot, (model, cap) in enumerate(((SONNET, 3_890_000), (OPUS, 7_770_000))):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (batch, slot, cap), owner=True)
+        job = _claim(p, token, model, batch=batch)
+        assert (job["batch_id"], job["slot"]) == (batch, slot)
+        _settle_original(p, job, token, model.split("/")[1], continuation=True, expected_batch=batch)
+    assert state(p, batch, SONNET)["measured"] == 1
+
+
 def test_public_action_pair_has_separate_release_and_billing(ranked_pool):
     from lab_arena.collection_ranked_spec import batch_id
     p = ranked_pool

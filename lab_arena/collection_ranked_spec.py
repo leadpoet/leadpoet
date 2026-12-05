@@ -13,9 +13,9 @@ SCHEMA = "collection.ranked-prospecting-evaluation.v1"
 PUBLIC_ACTION_POLICY = "grade_public_actions_v2"
 
 
-def plan(*, public_actions=False):
+def plan(*, public_actions=False, bounded_actions=False):
     models = (route.SONNET, route.OPUS)
-    cases = bank.cases()
+    cases = bank.cases(bounded_actions)
     manifest = {
         "schema": SCHEMA,
         "mode": "live",
@@ -34,7 +34,9 @@ def plan(*, public_actions=False):
                   "budget_microusd": route.CAPS_MICROUSD[model]} for model in models],
         "cases": [dict(asdict(case), scenario_id=f"RP-s{case.ordinal}") for case in cases],
     }
-    if public_actions:
+    if bounded_actions:
+        manifest["settings"]["prompt_policy"] = "bounded_actions_v3"
+    if public_actions or bounded_actions:
         manifest["settings"]["response_policy"] = PUBLIC_ACTION_POLICY
     blob = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                       allow_nan=False).encode()
@@ -48,9 +50,9 @@ def plan(*, public_actions=False):
     return manifest, batch_id, slots
 
 
-@lru_cache(maxsize=2)
-def batch_id(public_actions=False):
-    return plan(public_actions=public_actions)[1]
+@lru_cache(maxsize=4)
+def batch_id(public_actions=False, *, bounded_actions=False):
+    return plan(public_actions=public_actions, bounded_actions=bounded_actions)[1]
 
 
 def load(raw):
@@ -58,7 +60,8 @@ def load(raw):
     from lab_arena.collection_judge import BatchPolicy
     settings = raw.get("settings")
     public_actions = isinstance(settings, dict) and settings.get("response_policy") == PUBLIC_ACTION_POLICY
-    manifest, batch, _ = plan(public_actions=public_actions)
+    bounded = isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
+    manifest, batch, _ = plan(public_actions=public_actions, bounded_actions=bounded)
     if raw != manifest:
         raise ValueError("ranked offer differs from the frozen experiment")
     identity = batch.removeprefix("pool-")

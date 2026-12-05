@@ -50,7 +50,7 @@ def _ranked_wire_hash(case, model, history):
         raise ValueError("ranked_gateway_fixture_unavailable")
     with _RANKED_IMPORT_LOCK:
         harness = _ranked_harness(path)
-    fixture = native.load_case(harness, case.market, case.seed)
+    fixture = native.load_case(harness, case.market, case.seed, bounded_actions=case in native.ranked_cases.cases(True))
     actions = iter(history)
 
     class AtRequestedTurn(Exception):
@@ -260,7 +260,7 @@ def consume(database, document, caller):
     model, route = document["model"], document["route"]
     if evaluation:
         from lab_arena import ranked_campaign, ranked_cases
-        matched = [case for case in ranked_cases.cases() if
+        matched = [case for case in ranked_cases.cases() + ranked_cases.cases(True) if
                    document.get("initial_messages_sha256") == "sha256:" + case.ranked_initial_messages_sha256]
         if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                 or len(matched) != 1
@@ -349,11 +349,17 @@ def consume(database, document, caller):
     if research_responses:
         rpc = "collection_consume_research_request_v1"
     elif evaluation:
+        # Old prompt variants share the lease-resolved RPC. Bind the new prompt
+        # to its own immutable batch before consuming any reservation.
         rpc = "collection_consume_evaluation_request_v2"
+        if matched[0] in ranked_cases.cases(True):
+            from lab_arena.collection_ranked_spec import batch_id
+            rpc = "collection_consume_evaluation_request_v1"
+            grant_binding = {"p_batch": batch_id(bounded_actions=True)}
     result = database.rpc(
         rpc,
         {
-            **(grant_binding if research_responses else {}),
+            **(grant_binding if research_responses or rpc == "collection_consume_evaluation_request_v1" else {}),
             **(
                 {
                     "p_scenario": scenario,

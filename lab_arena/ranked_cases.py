@@ -4,7 +4,7 @@ No prompts, tool payloads, trajectories, credentials, or vault state are
 loaded by this module. Receipt and mutation checks belong in offline tests.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -64,9 +64,15 @@ def _load() -> tuple[RankedCase, ...]:
 
 
 _CASES = _load()
+_bounded_hashes = json.loads(Path(__file__).with_name("ranked_bounded_inputs.json").read_bytes())
+if hashlib.sha256(json.dumps(_bounded_hashes, separators=(",", ":")).encode()).hexdigest() != (
+        "c7a412610936923f623d37eb7c6b4a671cd8733124ee519bceaa43522d114697"):
+    raise ValueError("bounded-action input hashes changed")
+_BOUNDED_CASES = tuple(replace(case, ranked_initial_messages_sha256=value)
+                       for case, value in zip(_CASES, _bounded_hashes, strict=True))
 
 
-def cases() -> tuple[RankedCase, ...]:
+def cases(bounded_actions=False) -> tuple[RankedCase, ...]:
     """Return the immutable 1-based roster in frozen source order."""
 
-    return _CASES
+    return _BOUNDED_CASES if bounded_actions else _CASES

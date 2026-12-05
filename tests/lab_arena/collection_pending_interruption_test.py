@@ -56,3 +56,21 @@ def test_failed_original_read_cannot_advance_a_pending_visit(tmp_path, monkeypat
     with pytest.raises(OSError):
         cli.pending_visit(None, None, start, start + timedelta(hours=1), state, apply=True, workers=1)
     assert not state.exists()
+
+
+def test_pending_scans_never_widen_one_query_and_revisit_after_a_full_sweep(tmp_path, monkeypatch):
+    start = datetime(2026, 12, 4, tzinfo=timezone.utc)
+    stop = start + timedelta(days=10)
+    observed = []
+
+    def page(db, left, right, cursor, limit, pending):
+        observed.append((left, right))
+        return []
+
+    monkeypatch.setattr(cli, "candidate_page", page)
+    state = tmp_path / "sweep.json"
+    assert not cli.pending_visit(None, None, start, stop, state, apply=True, workers=1)["sweep_complete"]
+    assert cli.pending_visit(None, None, start, stop + timedelta(days=1), state, apply=True, workers=1)["sweep_complete"]
+    cli.pending_visit(None, None, start, stop + timedelta(days=1), state, apply=True, workers=1)
+    assert observed == [(start, start + cli.MAX_WINDOW), (start + cli.MAX_WINDOW, stop),
+                        (start, start + cli.MAX_WINDOW)]

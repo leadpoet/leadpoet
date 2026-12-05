@@ -310,7 +310,11 @@ def main(argv=None):
         else:
             import fcntl
             with args.pending_state.with_suffix(".lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    print(json.dumps({"status": "pending_visit_active"}))
+                    return
                 result = pending_visit(db, objects, since, until, args.pending_state,
                                        apply=args.apply, workers=args.workers)
         print(json.dumps(result, sort_keys=True), flush=True)

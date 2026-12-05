@@ -1191,6 +1191,42 @@ def _selected_pack_ids(result):
     return set(result)
 
 
+def _startup_selection(directory, database):
+    """The advisory pack selection at a burst start, read by one shard at a time.
+
+    Every shard starts together after a release. The read takes seconds, so
+    concurrent reads outlast the store timeout and the shards fail and retry
+    in step. A selection another shard read in the last five seconds is
+    reused. A shard that cannot read it starts no work this burst.
+    """
+    from scripts.collection_review import read_file
+    from scripts.prepare_collection_experiment import lock_pool_directory
+
+    folder = directory / ".shard-startup"
+    path = folder / "selection.json"
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(lock_pool_directory(folder))
+            if 0 <= time.time() - path.lstat().st_mtime < 5:
+                return _selected_pack_ids(json.loads(read_file(path, maximum=4 << 20)))
+        except (OSError, ValueError, TypeError):
+            pass
+        try:
+            selected = _selected_packs(database)
+        except ArenaStoreError as exc:
+            if not _defer_unavailable_preclaim(exc, "startup"):
+                raise
+            return set()
+        try:
+            with NamedTemporaryFile(dir=folder, delete=False) as tmp:
+                stack.callback(Path(tmp.name).unlink, missing_ok=True)
+                tmp.write(json.dumps(None if selected is None else sorted(selected)).encode())
+            os.replace(tmp.name, path)
+        except OSError:
+            pass  # An optional hint file cannot prevent a successful native read.
+        return selected
+
+
 def _pool_poll(database):
     funds = database.rpc("collection_pool_fundable_v1", {})
     if type(funds) is not int or funds < 0:
@@ -1641,7 +1677,7 @@ def main(argv=None):
                 from lab_arena.collection_chain_access import chain_cooling
                 if (not chain_cooling(args.offer_directory)
                     and _fundable_program(args.offer_directory, database, funds)
-                    and (selected := _selected_packs(database)) != set()):
+                    and (selected := _startup_selection(args.offer_directory, database)) != set()):
                     shard_directory = args.offer_directory if args.worker_shard is not None else None
                     run_governed_lanes(
                         args, tier if tier is not None else database.rpc("collection_worker_lanes_v1", {}),

@@ -996,6 +996,39 @@ def test_shard_refills_share_one_fresh_native_read_and_recover_after_expiry(tmp_
     assert len(calls) == 3
 
 
+@pytest.mark.parametrize("answer", [["pool-" + "c" * 64, "pool-" + "d" * 64], None])
+def test_shards_starting_together_share_one_selection_read(tmp_path, answer):
+    calls = []
+
+    def rpc(name, args):
+        assert name == "collection_routable_packs_v1"
+        calls.append(name)
+        time.sleep(0.2)  # the production read takes seconds
+        return answer
+
+    database = SimpleNamespace(rpc=rpc)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: worker._startup_selection(tmp_path, database), range(8)))
+    assert results == [None if answer is None else set(answer)] * 8 and len(calls) == 1
+    file = tmp_path / ".shard-startup" / "selection.json"
+    assert file.stat().st_mode & 0o777 == 0o600
+    os.utime(file, (time.time() - 6, time.time() - 6))
+    worker._startup_selection(tmp_path, database)
+    assert len(calls) == 2
+
+
+def test_unavailable_selection_at_start_starts_no_work_instead_of_failing(tmp_path, capsys):
+    from lab_arena.store import ArenaStoreUnavailable
+
+    def rpc(name, args):
+        raise ArenaStoreUnavailable("unavailable", operation="rpc", resource=name, transport_error="ReadTimeout")
+
+    assert worker._startup_selection(tmp_path, SimpleNamespace(rpc=rpc)) == set()
+    assert '"status": "preclaim_store_unavailable"' in capsys.readouterr().err
+    with pytest.raises(ValueError):
+        worker._startup_selection(tmp_path, SimpleNamespace(rpc=lambda name, args: ["not-a-pack"]))
+
+
 def test_unwritable_shared_refill_takes_native_path(tmp_path, monkeypatch):
     pack = "pool-" + "3" * 64
     (tmp_path / ".shard-refill").write_text("invalid cache directory")

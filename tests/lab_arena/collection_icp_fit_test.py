@@ -142,3 +142,38 @@ def test_real_decisions_broker_settles_only_verified_evidence(monkeypatch, fault
         storage[key] += b" "
         with pytest.raises(ValueError,match="did not match"):
             measure.report([dict(job,status=status,artifact_sha256=artifact)],objects)
+
+
+def test_paired_jev_report_uses_the_same_verified_cases_for_both_models():
+    storage = {}
+    objects = SimpleNamespace(put=storage.__setitem__, get_bounded=lambda key, limit: storage[key])
+    jobs = []
+    # Both right, Mini only right, Jev only right, both wrong, then one-sided cases.
+    for slot, correct in enumerate((True, True, True, False, False, True, False, False, True, None, None, True)):
+        job = job_for(slot)
+        if correct is None:
+            jobs.append(dict(job, status="failed"))
+            continue
+        model, cid = job["model"], job["scenario_id"]
+        expected = study.cases()[cid][1]
+        action = expected if correct else next(key for key in study.CHOICES if key != expected)
+        if model == study.JEV:
+            response = {"answers": {"action": {"type": "choice", "choice": action}}}
+        else:
+            response = {"choices": [{"finish_reason": "stop", "message": {"content": action}}]}
+        wire = study.encoded(response)
+        receipt = dict(job, case_id=cid, action=action, response=wire.decode(),
+                       response_sha256=sha256(wire).hexdigest(), request_sha256=study.request_hashes()[model, cid],
+                       cost_microusd=slot + 1, elapsed_ms=5)
+        ref = measure.store_artifact(objects, job["batch_id"], job["job_id"], "icp-decision", receipt)
+        jobs.append(dict(job, status="accepted", artifact_sha256=ref["sha256"]))
+    result = measure.report(list(reversed(jobs)), objects)
+    paired = result["paired_with_jev"]
+    assert paired["coverage"] == {"both_verified": 4, "mini_only_verified": 1, "jev_only_verified": 1, "neither_verified": 42}
+    assert paired["exact_action"] == {"both_correct": 1, "mini_only_correct": 1, "jev_only_correct": 1, "neither_correct": 1}
+    assert paired["verified_cost_microusd"] == {study.MINI: 16, study.JEV: 20}
+    assert paired["completed_edit_pairs"] == 2
+    assert result["models"][study.MINI]["total_microusd_per_correct"] is None
+    empty = measure.report([], objects)["paired_with_jev"]
+    assert empty["coverage"]["neither_verified"] == 48
+    assert empty["coverage"]["both_verified"] == empty["completed_edit_pairs"] == 0

@@ -19,13 +19,13 @@ def _write_new(path, value):
         raise ValueError(f"refusing to overwrite existing output: {target}") from exc
 
 
-def preview(scope):
+def preview(scope, *, public_actions=False):
     if scope not in ("canary", "remainder"):
         raise ValueError("unknown ranked campaign scope")
-    _, batch_id, all_slots = plan()
+    _, batch_id, all_slots = plan(public_actions=public_actions)
     slots = all_slots[:2] if scope == "canary" else all_slots[2:]
     receipt = {
-        "scope": "ranked-prospecting-20261204-" + scope,
+        "scope": ("ranked-prospecting-public-actions-v2-" if public_actions else "ranked-prospecting-20261204-") + scope,
         "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
         "slots": slots,
     }
@@ -46,12 +46,14 @@ def cli(argv=None):
     stage.add_argument("--directory", type=Path, required=True, help="private worker offers directory")
     report = commands.add_parser("report")
     report.add_argument("--experiment-inputs", type=Path, required=True)
+    for command in (preview_cmd, stage, report):
+        command.add_argument("--public-actions", action="store_true", help="select the provider-default public-action comparison")
     args = parser.parse_args(argv)
     if args.command == "stage":
         from lab_arena import collection_ranked_campaign as native
         from lab_arena.collection_ranked_worker import installed_harness
         from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
-        manifest, batch, slots = plan()
+        manifest, batch, slots = plan(public_actions=args.public_actions)
         if args.batch != batch:
             parser.error("supplied batch differs from the frozen ranked campaign")
         harness = installed_harness(args.directory.parent / "experiment-inputs")
@@ -67,10 +69,10 @@ def cli(argv=None):
         from scripts.run_locked_collection import evidence_stores
         harness = installed_harness(args.experiment_inputs)
         database, objects = evidence_stores()
-        jobs = database.rpc("collection_batch_jobs_v1", {"p_batch": batch_id()})
-        print(json.dumps(report_jobs(harness, jobs, objects), sort_keys=True))
+        jobs = database.rpc("collection_batch_jobs_v1", {"p_batch": batch_id(args.public_actions)})
+        print(json.dumps(report_jobs(harness, jobs, objects, public_actions=args.public_actions), sort_keys=True))
         return 0
-    receipt, result = preview(args.scope)
+    receipt, result = preview(args.scope, public_actions=args.public_actions)
     if args.receipt:
         _write_new(args.receipt, receipt)
         if sha256(args.receipt.read_bytes()).hexdigest() != result["scope_sha256"]:

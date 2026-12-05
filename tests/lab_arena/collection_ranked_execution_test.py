@@ -24,6 +24,29 @@ class Objects(dict):
         return value
 
 
+def test_report_compares_only_cases_completed_by_both_models(monkeypatch):
+    batch = spec.batch_id(True)
+    jobs = []
+    artifacts = {}
+    for slot, accepted in [(0, 4), (1, 6), (2, 9), (5, 3)]:
+        job_id = str(slot)
+        jobs.append(dict(job_id=job_id, slot=slot, batch_id=batch, model=ranked_campaign.MODELS[slot % 2],
+                         scenario_id=f"RP-s{slot // 2 + 1}", status="accepted", artifact_sha256="a" * 64))
+        grade = {"accepted": accepted, "violations": []}
+        artifacts[job_id] = dict(job_id=job_id, slot=slot, grade=grade, settled_microusd=5,
+                                 exchanges=[{"cost_microusd": 5, "grade": grade}])
+    monkeypatch.setattr(worker, "read_artifact", lambda objects, batch, job, *rest: artifacts[job])
+    monkeypatch.setattr(worker.native, "load_case", lambda *args: None)
+    def replay(fixture, model, exchanges, *, public_actions):
+        assert public_actions
+        return exchanges[0]["grade"]
+    monkeypatch.setattr(worker, "replay", replay)
+    report = worker.report_jobs(None, jobs, {}, public_actions=True)
+    assert report["matched_cases_verified"] == 1
+    assert report["mini_accepted_on_matched_cases"] == 1
+    assert report["accepted_lead_difference_vs_mini"] == {ranked_campaign.SONNET: 3, ranked_campaign.OPUS: 5}
+
+
 def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch):
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     token = "unit-test-only-gateway-authentication"
@@ -51,8 +74,9 @@ def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch):
 
     accepted = consume(doc)
     name, args = calls[0]
-    assert name == "collection_consume_evaluation_request_v1"
-    assert (args["p_batch"], args["p_scenario"], args["p_model"]) == (spec.batch_id(), "RP-s1", model)
+    assert name == "collection_consume_evaluation_request_v2"
+    assert "p_batch" not in args
+    assert (args["p_scenario"], args["p_model"]) == ("RP-s1", model)
     assert args["p_previous_transcript_prefix_sha256"] == doc["previous_transcript_prefix_sha256"]
     assert args["p_previous_assistant_content_sha256"] == doc["previous_assistant_content_sha256"]
     assert args["p_minimum"] > 0
@@ -68,8 +92,9 @@ def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch):
 
 
 @pytest.mark.parametrize("failure", [None, "uncertain", "wrong_rate", "duplicate_generation"])
-def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monkeypatch, failure):
-    experiment = spec.load(spec.plan()[0])
+@pytest.mark.parametrize("revised", [False, True])
+def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monkeypatch, failure, revised):
+    experiment = spec.load(spec.plan(public_actions=revised)[0])
     case, arm, _ = experiment.slots[0]
     model = arm["model"]
     job = dict(job_id="job-1", lease_token="lease", slot=0, mode="live", batch_id=experiment.batch_id,
@@ -83,8 +108,9 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
     objects = Objects()
     monkeypatch.setattr(worker.native, "load_case", lambda *args: case)
 
-    def native_loop(fixture, model, call):
+    def native_loop(fixture, model, call, *, public_actions):
         # A small stateful loop exercises production replay independently of the protected fixture checkout.
+        assert public_actions is revised
         first = call({"model": model, "messages": ["start"]})
         second = call({"model": model, "messages": ["start", first["action"]]})
         return {"finish": "submitted", "counts": {"requests": 2}, "accepted": second["accepted"], "violations": []}
@@ -113,8 +139,11 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
     assert worker.execute(*args) == 1
     assert len(completed) == 1 and completed[0][2] == "accepted"
     assert completed[0][3]["training_status"] == "evaluation_only"
-    report = worker.report_jobs(None, [dict(job, status="accepted", artifact_sha256=completed[0][4])], objects)
+    report = worker.report_jobs(None, [dict(job, status="accepted", artifact_sha256=completed[0][4])],
+                                objects, public_actions=revised)
     result = report["models"][model]
+    assert report["matched_cases_verified"] == 0
+    assert all(delta is None for delta in report["accepted_lead_difference_vs_mini"].values())
     assert (result["accepted_leads"], result["lead_slots_graded"], result["settled_microusd_on_verified"]) == (3, 20, 50)
 
 
@@ -132,8 +161,8 @@ def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch):
     paid = []
 
     def consume(name, args):
-        assert name == "collection_consume_evaluation_request_v1"
-        assert (args["p_batch"], args["p_scenario"]) == (spec.batch_id(), "RP-s1")
+        assert name == "collection_consume_evaluation_request_v2"
+        assert "p_batch" not in args and args["p_scenario"] == "RP-s1"
         paid.append(args["p_request"])
         return dict(authorized=True, request_hash=args["p_hash"], boot=args["p_boot"], observe_credit=True)
 
@@ -159,9 +188,12 @@ def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch):
         assert vault._authorize_standing(scope, "POST", urlsplit("/api/v1/chat/completions"),
                                          ranked_campaign.wire_bytes(body), "sealed", header)
         action = {"name": "list_directory", "arguments": {}} if len(paid) == 1 else {"name": "submit", "arguments": {"slots": []}}
-        return {"model": body["model"], "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        return {"model": body["model"], "usage": {"prompt_tokens": 5, "completion_tokens": 2,
+                "completion_tokens_details": {"reasoning_tokens": 1}},
                 "choices": [{"finish_reason": "stop", "message": {"role": "assistant",
+                              "reasoning": "private provider metadata",
                               "content": json.dumps({"calls": [action]})}}]}
 
-    grade = worker.native.run_case(fixture, ranked_campaign.SONNET, recorded_provider)
+    grade = worker.native.run_case(fixture, ranked_campaign.SONNET, recorded_provider, public_actions=True)
     assert grade["finish"] == "submitted" and paid == ["eval-0", "eval-1"]
+    assert grade["counts"]["output_tokens"] == 4 and "private provider metadata" not in json.dumps(grade)

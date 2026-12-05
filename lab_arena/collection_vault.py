@@ -260,7 +260,6 @@ def consume(database, document, caller):
     model, route = document["model"], document["route"]
     if evaluation:
         from lab_arena import ranked_campaign, ranked_cases
-        from lab_arena.collection_ranked_spec import batch_id
         matched = [case for case in ranked_cases.cases() if
                    document.get("initial_messages_sha256") == "sha256:" + case.ranked_initial_messages_sha256]
         if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
@@ -284,7 +283,6 @@ def consume(database, document, caller):
             for field in previous_fields
         ):
             raise ValueError("standing_vault_invalid_evaluation_prefix")
-        batch = batch_id()
         scenario = f"RP-s{matched[0].ordinal}"
         history = document.get("assistant_history")
         if (not isinstance(history, list) or len(history) != turn
@@ -351,14 +349,13 @@ def consume(database, document, caller):
     if research_responses:
         rpc = "collection_consume_research_request_v1"
     elif evaluation:
-        rpc = "collection_consume_evaluation_request_v1"
+        rpc = "collection_consume_evaluation_request_v2"
     result = database.rpc(
         rpc,
         {
             **(grant_binding if research_responses else {}),
             **(
                 {
-                    "p_batch": batch,
                     "p_scenario": scenario,
                     "p_previous_transcript_prefix_sha256": document.get(
                         "previous_transcript_prefix_sha256"
@@ -459,6 +456,9 @@ store.FUNCTION_SIGNATURES["collection_consume_evaluation_request_v1"] = (
     ("p_scenario", "text"),
     ("p_previous_transcript_prefix_sha256", "text"),
     ("p_previous_assistant_content_sha256", "text"),
+)
+store.FUNCTION_SIGNATURES["collection_consume_evaluation_request_v2"] = tuple(
+    field for field in store.FUNCTION_SIGNATURES["collection_consume_evaluation_request_v1"] if field[0] != "p_batch"
 )
 store.FUNCTION_SIGNATURES["collection_consume_provider_inference_v1"] = (("p_claim", "jsonb"),)
 

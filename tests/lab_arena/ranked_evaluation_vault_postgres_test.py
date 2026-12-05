@@ -90,16 +90,16 @@ def _install(pool):
     assert capacity(pool, epoch=205, amount=1_000_000_000)
 
 
-def _claim(pool, token, expected):
+def _claim(pool, token, expected, *, batch=BATCH):
     return pool.rpc(
         "governed_claim",
-        str(uuid4()), token, BATCH, "live", SOURCE,
+        str(uuid4()), token, batch, "live", SOURCE,
         Json(CASES), Json(MODELS), Json({SONNET: 0, OPUS: 0}), Json(BUDGETS),
         POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(ROUTES),
     )
 
 
-def _settle_original(pool, job, token, label, *, continuation=False):
+def _settle_original(pool, job, token, label, *, continuation=False, by_job=False):
     def paid_turn(turn, previous_prefix=None, previous_assistant=None):
         request = "eval-" + str(turn)
         request_hash = digest("request-" + label + "-" + str(turn))
@@ -113,6 +113,10 @@ def _settle_original(pool, job, token, label, *, continuation=False):
                 job["miner_hotkey"], job["model"], ROUTES[job["model"]], 50, boot)
         assert pool.rpc("consume_vault_call", *core) is None
         def take(previous_reply):
+            if by_job:
+                sql = "select public.collection_consume_evaluation_request_v2(" + ",".join(["%s"] * 13) + ")"
+                assert pool.sql(sql, (*core, "RP-s36", previous_prefix, previous_reply)) is None
+                return pool.sql(sql, (*core, job["scenario_id"], previous_prefix, previous_reply))
             return pool.rpc("consume_evaluation_request", *core, BATCH, job["scenario_id"],
                             previous_prefix, previous_reply)
         if turn:

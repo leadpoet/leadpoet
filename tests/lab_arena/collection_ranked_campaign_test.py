@@ -207,3 +207,37 @@ def test_provider_model_substitution_fails_closed(monkeypatch):
 
     with pytest.raises(adapter.RankedCampaignError, match="different model"):
         adapter.run_case(case, "sonnet", wrong_model)
+
+
+@pytest.mark.parametrize("model", ["sonnet", "opus"])
+def test_public_action_campaign_ignores_private_fields_and_counts_all_usage(monkeypatch, model):
+    case = _stub_case(monkeypatch)
+    requests = []
+    marker = "private fixture reasoning"
+
+    def provider(request):
+        assert marker not in json.dumps(request)
+        requests.append(request)
+        call = {"name": "directory", "arguments": {}} if len(requests) == 1 else {
+            "name": "submit", "arguments": {"slots": ["qualified"]}}
+        return {"model": model, "usage": {"prompt_tokens": 8, "completion_tokens": 9,
+                "completion_tokens_details": {"reasoning_tokens": 5}},
+                "choices": [{"finish_reason": "stop", "message": {
+                    "content": json.dumps({"calls": [call]}), "reasoning": marker,
+                    "reasoning_content": marker, "reasoning_details": [{"text": marker}]}}]}
+
+    with pytest.raises(adapter.RankedCampaignError, match="reasoning"):
+        adapter.run_case(case, model, provider)
+    requests.clear()
+    grade = adapter.run_case(case, model, provider, public_actions=True)
+    assert (grade["finish"], grade["accepted"], grade["counts"]["output_tokens"]) == ("submitted", 1, 18)
+    assert len(requests) == 2 and marker not in json.dumps(grade)
+    assert "reasoning" not in requests[1]["messages"][2]
+
+    def private_only(request):
+        reply = provider(request)
+        message = reply["choices"][0]["message"]
+        message["reasoning"] = message.pop("content")
+        return reply
+
+    assert adapter.run_case(case, model, private_only, public_actions=True)["finish"] == "invalid_actions"

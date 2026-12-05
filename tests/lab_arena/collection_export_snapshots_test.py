@@ -1073,7 +1073,7 @@ def test_two_independent_case_proofs_share_original_read_budget_and_publish_once
     )
     left, right = readers.values()
     assert left is not right and left.executor is right.executor
-    assert left.width + right.width == snapshots.EXPORT_READERS
+    assert left.width == right.width == snapshots.EXPORT_READERS // 2 == 12
     assert publications == [1] and result["released"] == 3
     assert result["last_group"].endswith("/P7-s3")
 
@@ -1156,7 +1156,7 @@ def test_export_transport_reuses_one_connection_per_bounded_object_reader(tmp_pa
     assert watch.export_window(tmp_path, None, {"LAB_ARENA_BUCKET": "export-bucket"}, {}, 225, 250) == "published"
     export = client.call_args.kwargs["config"]
     assert normal.max_pool_connections == 10
-    assert export.max_pool_connections == snapshots.EXPORT_READERS == 16
+    assert export.max_pool_connections == snapshots.EXPORT_READERS == 24
     assert (export.connect_timeout, export.read_timeout, export.retries, export.signature_version) == (
         normal.connect_timeout, normal.read_timeout, normal.retries, normal.signature_version
     )

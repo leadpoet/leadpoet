@@ -32,7 +32,7 @@ from scripts.run_locked_collection import load_batch, verify_live_panel
 
 
 # Shared across the independent case proofs. Database roster reads have a separate bound.
-EXPORT_READERS = 16
+EXPORT_READERS = 24
 TERMINAL = {"accepted", "failed", "rejected"}
 EXPORTABLE = {"settled", "partial_billing_pending"}
 

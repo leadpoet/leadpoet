@@ -155,3 +155,45 @@ def test_hosted_inkling_endpoint_matches_training_format_and_supports_tools(
         with pytest.raises(CatalogError, match="hosted student"):
             claim_at_current_price(claim, price)
         assert phases == [None]
+
+
+@pytest.mark.parametrize("mandatory", [True, False])
+def test_ranked_no_reasoning_contract_checks_before_actual_lease(mandatory):
+    from lab_arena import ranked_campaign as campaign
+    from lab_arena.collection_prices import claim_at_current_price
+
+    model = campaign.SONNET
+    revision, tag = campaign.REVISIONS[model], campaign.ROUTES[model]
+    endpoint = {"name": "Vertex | " + revision, "tag": tag, "model_id": model, "status": 0,
+                "safety_retention": False, "provider_name": "Google",
+                "pricing": {"prompt": "0.000002", "completion": "0.000010", "request": "0"},
+                "supported_parameters": ["structured_outputs", "response_format", "max_tokens", "reasoning"]}
+
+    def read(request, timeout):
+        assert request.get_method() == "GET"
+        if request.full_url.endswith("/endpoints/zdr"):
+            data = [endpoint]
+        elif request.full_url.endswith("/models"):
+            data = [{"id": model, "canonical_slug": revision, "reasoning": {"mandatory": mandatory}}]
+        elif request.full_url.endswith(model + "/endpoints"):
+            data = {"id": model, "endpoints": [endpoint]}
+        else:
+            pytest.fail("unknown catalog read")
+        return io.BytesIO(json.dumps({"data": data}).encode())
+
+    claims = []
+
+    def claim(*, expected_model):
+        claims.append(expected_model)
+        return {"model": model}
+
+    def price(m):
+        return endpoint_prices(campaign.ROUTES, models=[m], open_url=read)
+
+    if mandatory:
+        with pytest.raises(CatalogError, match="mandatory reasoning"):
+            claim_at_current_price(claim, price)
+        assert claims == [None]
+    else:
+        job, values = claim_at_current_price(claim, price)
+        assert claims == [None, model] and job["model"] == model and model in values["models"]

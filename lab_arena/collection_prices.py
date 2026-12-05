@@ -115,6 +115,22 @@ def endpoint_prices(routes, *, open_url=None, models=None):
     selected = dict(routes) if models is None else {m: routes[m] for m in models}
     if not selected:
         raise ValueError("no collection endpoint selected")
+    if routes == ranked_campaign.ROUTES:
+        # The frozen native comparison rejects reasoning tokens, including ones
+        # produced by default. Check the exact model revision before funding it.
+        catalog = _catalog("https://openrouter.ai/api/v1/models", open_url)
+        if not isinstance(catalog, list):
+            raise CatalogError("provider_catalog_invalid", "malformed ranked model catalog")
+        for model in selected:
+            records = [row for row in catalog if isinstance(row, dict) and row.get("id") == model
+                       and row.get("canonical_slug") == revisions[model]]
+            if len(records) != 1:
+                raise CatalogError("configured_endpoint_unavailable", "ranked revision missing or ambiguous")
+            policy = records[0].get("reasoning")
+            if policy is not None and not isinstance(policy, dict):
+                raise CatalogError("provider_catalog_invalid", "invalid ranked reasoning policy")
+            if policy and policy.get("mandatory") is True:
+                raise CatalogError("configured_endpoint_unavailable", "mandatory reasoning conflicts with ranked comparison")
     strict = _true_zdr_routes(open_url)
     for model, route in selected.items():
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)

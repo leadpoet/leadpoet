@@ -160,17 +160,21 @@ def test_canary_separates_paid_and_privacy_and_hides_private_fields(monkeypatch,
     assert "private" not in json.dumps(record)
 
 
+# A request that may have reached the vault is never repeated. One the vault
+# provably never received (two failed connections per exchange) is sent again
+# within its original deadline, and each exchange records its own event.
 @pytest.mark.parametrize("failure, reason, forwarded, attempts", [
     ("ReadTimeout", "read_timeout", None, 1),
     ("WriteTimeout", "write_timeout", None, 1),
-    ("ConnectTimeout", "connect_timeout", False, 2),
-    ("PoolTimeout", "pool_timeout", False, 2),
+    ("ConnectTimeout", "connect_timeout", False, 2 * (1 + len(collection_vault._UNSENT_RETRY_DELAYS))),
+    ("PoolTimeout", "pool_timeout", False, 2 * (1 + len(collection_vault._UNSENT_RETRY_DELAYS))),
 ])
 def test_vault_diagnostics_preserve_original_retry_boundary(failure, reason, forwarded, attempts,
                                                             monkeypatch, capsys):
     import httpx
     from lab_arena.lead_orders.vault_client import VaultClient, VaultUnavailable
 
+    monkeypatch.setattr(collection_vault, "_UNSENT_RETRY_DELAYS", (0.0,) * len(collection_vault._UNSENT_RETRY_DELAYS))
     sent = []
     def fail(request):
         sent.append(request.method)
@@ -182,6 +186,8 @@ def test_vault_diagnostics_preserve_original_retry_boundary(failure, reason, for
         scoped = collection_vault.StandingRequest(client, "job", "lease", "request")
         with pytest.raises(VaultUnavailable):
             scoped.call({"method": "POST", "url": "https://openrouter.ai/api/v1/chat/completions"}, 15)
-    event = json.loads(capsys.readouterr().err)
-    assert (event["stage"], event["reason"], event["forwarded"]) == ("vault_transport", reason, forwarded)
-    assert sent == ["POST"] * attempts and "private" not in json.dumps(event)
+    events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert len(events) == (attempts // 2 if forwarded is False else 1)
+    for event in events:
+        assert (event["stage"], event["reason"], event["forwarded"]) == ("vault_transport", reason, forwarded)
+    assert sent == ["POST"] * attempts and "private" not in json.dumps(events)

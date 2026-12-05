@@ -85,12 +85,23 @@ def lock_pool_directory(directory, *, timeout=None, alternate_directories=None):
         os.close(fd)
 
 
-def lock_pool_vault_request(directory, lane, timeout):
+VAULT_REQUEST_PERMITS = 112
+VAULT_READ_PERMITS = 16
+
+
+def lock_pool_vault_request(directory, lane, timeout, *, read=False):
     # The measured vault accepts 128 connections. Leave 16 available for its
     # other callers, including enrollment, ownership proofs and billing reads.
     # Start at the usual lane. Stride 37 visits all 112 permits and spreads
     # waiters past adjacent busy lanes at the existing polling interval.
-    slots = (directory / f".vault-request-{index % 112}" for index in count(lane, 37))
+    # A free privacy read may use only the last 16 permits, so reads never
+    # hold more than 16 vault connections or keep a paid request waiting.
+    if read:
+        first = VAULT_REQUEST_PERMITS - VAULT_READ_PERMITS
+        names = (first + index % VAULT_READ_PERMITS for index in count(lane, 5))
+    else:
+        names = (index % VAULT_REQUEST_PERMITS for index in count(lane, 37))
+    slots = (directory / f".vault-request-{name}" for name in names)
     return lock_pool_directory(next(slots), timeout=timeout, alternate_directories=slots)
 
 

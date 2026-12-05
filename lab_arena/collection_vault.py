@@ -8,6 +8,7 @@ from functools import lru_cache
 import hmac
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -462,6 +463,14 @@ store.FUNCTION_SIGNATURES["collection_consume_evaluation_request_v1"] = (
 store.FUNCTION_SIGNATURES["collection_consume_provider_inference_v1"] = (("p_claim", "jsonb"),)
 
 
+# A free privacy read waits this long at most for a read permit. The logging
+# watch reads again later, so a busy vault delays the check, not a paid call.
+READ_GATE_SECONDS = 1.0
+# Pauses before sending again a paid request the vault never received.
+_UNSENT_RETRY_DELAYS = (1.0, 3.0)
+_UNSENT_RETRY_MIN_SECONDS = 10.0
+
+
 class StandingRequest:
     """A single paid request and its optional, receipt-bound free generation lookup."""
 
@@ -481,20 +490,40 @@ class StandingRequest:
         from lead_order_vault import privacy
 
         operation = privacy.standing_openrouter_operation(document)
-        if operation is None:
-            return self._exchange(document, timeout, None)
-        started = time.monotonic_ns()
-        timing = {"started": started}
-        try:
-            result = self._exchange(document, timeout, timing)
-        except VaultUnavailable as exc:
-            collection_openrouter_log.vault_attempt(operation, self.scope, timing, error=exc)
-            raise
-        if "transport_error" in result or os.environ.get("LAB_ARENA_VAULT_DIAGNOSTICS") == "1":
-            collection_openrouter_log.vault_attempt(operation, self.scope, timing, result=result)
-        return result
+        deadline = time.monotonic() + timeout
+        # Only a paid request is sent again here. The logging watch reads again on its own.
+        retries = iter(_UNSENT_RETRY_DELAYS if document["method"] == "POST" else ())
+        remaining = timeout
+        while True:
+            timing = None if operation is None else {"started": time.monotonic_ns()}
+            try:
+                result = self._exchange(document, remaining, timing)
+            except VaultUnavailable as exc:
+                if operation is not None:
+                    collection_openrouter_log.vault_attempt(operation, self.scope, timing, error=exc)
+                # No status and forwarded False: the vault never received this
+                # request, so it consumed no reservation and sent nothing.
+                delay = next(retries, None) if exc.forwarded is False and exc.status is None else None
+                if delay is None:
+                    raise
+                pause = delay * random.uniform(0.5, 1.5)
+                remaining = deadline - time.monotonic() - pause
+                # Retry only within the original deadline and while enough of it
+                # remains for the provider to answer.
+                if remaining < max(_UNSENT_RETRY_MIN_SECONDS, timeout / 2):
+                    raise
+                time.sleep(pause)
+                continue
+            if operation is not None and (
+                "transport_error" in result or os.environ.get("LAB_ARENA_VAULT_DIAGNOSTICS") == "1"
+            ):
+                collection_openrouter_log.vault_attempt(operation, self.scope, timing, result=result)
+            return result
 
     def _exchange(self, document, timeout, timing):
+        from lead_order_vault import privacy
+
+        read = privacy.standing_openrouter_operation(document) == "privacy_read"
         if document["method"] == "GET":
             if self.receipt is None:
                 raise VaultUnavailable(
@@ -510,12 +539,19 @@ class StandingRequest:
         with ExitStack() as stack:
             if self.gate is not None:
                 try:
-                    timeout = stack.enter_context(self.gate(timeout))
+                    if read:
+                        # A short wait in the read band. An admitted read keeps
+                        # its whole budget, so the vault never works on after it.
+                        stack.enter_context(self.gate(min(timeout, READ_GATE_SECONDS), read=True))
+                    else:
+                        timeout = stack.enter_context(self.gate(timeout))
                 except TimeoutError:
                     # The queue was never entered. A timeout from actual I/O
                     # below must retain the original, possibly dispatched status.
                     raise VaultUnavailable("standing_vault_queue_timeout", forwarded=False) from None
-                document = dict(document, timeout_seconds=timeout)
+            # The vault times the provider by this. A repeated request carries
+            # only what remains of its original deadline.
+            document = dict(document, timeout_seconds=timeout)
             if timing is not None:
                 timing["admitted"] = time.monotonic_ns()
             if document["method"] == "POST":

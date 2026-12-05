@@ -116,34 +116,56 @@ class VaultClient:
         self._client: Optional[httpx.Client] = None
         self._identity = None
         self._lock = threading.Lock()
+        self._verifying = threading.Lock()
+        self._verifications = 0
+        self._verification_failure = None
 
     def _pinned(self, failed: Optional[httpx.Client] = None) -> httpx.Client:
         """The pinned client; with ``failed``, a freshly verified one unless another thread already replaced it.
 
-        Verification runs outside the lock. A replaced client is left open so
-        requests already in flight on it finish.
+        One verification runs at a time, outside the client lock. A caller
+        that waited for another's verification takes its result instead of
+        reading Base again. A replaced client is left open so requests already
+        in flight on it finish.
         """
 
         with self._lock:
             if self._client is not None and (self._client is not failed):
                 return self._client
-        verification = "identity_or_boot"
-        try:
-            identity, certificate = trust.connect(self._deployment)
-            verification = "base_owner"
-            if self._batch_owner_reads:
-                trust.on_chain(self._deployment, identity, trust.BASE_RPC, batch=True)
-            else:
-                trust.on_chain(self._deployment, identity, trust.BASE_RPC)
-        except (trust.TrustError, OSError, ValueError, KeyError, TypeError):
-            raise VaultUnavailable("vault_unverified", forwarded=False, reason=verification) from None
-        fresh = httpx.Client(verify=trust.tls_context(certificate), follow_redirects=False, trust_env=False)
-        with self._lock:
-            if self._client is None or self._client is failed:
-                self._client = fresh
-                self._identity = identity
-                return fresh
-            current = self._client
+            seen = self._verifications
+        with self._verifying:
+            with self._lock:
+                if self._client is not None and (self._client is not failed):
+                    return self._client
+                if self._verifications != seen:
+                    raise VaultUnavailable("vault_unverified", forwarded=False, reason=self._verification_failure)
+            verification = "identity_or_boot"
+            verified = False
+            try:
+                try:
+                    identity, certificate = trust.connect(self._deployment)
+                    verification = "base_owner"
+                    if self._batch_owner_reads:
+                        trust.on_chain(self._deployment, identity, trust.BASE_RPC, batch=True)
+                    else:
+                        trust.on_chain(self._deployment, identity, trust.BASE_RPC)
+                except (trust.TrustError, OSError, ValueError, KeyError, TypeError):
+                    raise VaultUnavailable("vault_unverified", forwarded=False, reason=verification) from None
+                fresh = httpx.Client(verify=trust.tls_context(certificate), follow_redirects=False, trust_env=False)
+                verified = True
+            finally:
+                if not verified:
+                    # Callers waiting for this verification take its failure.
+                    with self._lock:
+                        self._verifications += 1
+                        self._verification_failure = verification
+            with self._lock:
+                self._verifications += 1
+                if self._client is None or self._client is failed:
+                    self._client = fresh
+                    self._identity = identity
+                    return fresh
+                current = self._client
         fresh.close()
         return current
 
@@ -219,8 +241,12 @@ class VaultClient:
 
     def standing_call(self, document, scope, timeout):
         privacy_read = document["method"] == "GET" and urlsplit(document["url"]).path == privacy.CONTENT_PATH
+        # The vault asks the gateway before a read and keeps working on it after
+        # a caller leaves. Wait as long as it can work, so a released read permit
+        # is a free vault connection.
         request_timeout = (
-            min(timeout, privacy.CONTENT_TIMEOUT_SECONDS) if privacy_read else
+            min(timeout, privacy.CONTENT_TIMEOUT_SECONDS) + envelope.STANDING_CONSUME_TIMEOUT_SECONDS
+            + VAULT_OVERHEAD_SECONDS if privacy_read else
             timeout + VAULT_OVERHEAD_SECONDS + envelope.STANDING_CONSUME_TIMEOUT_SECONDS + 2 * _VAULT_PROBE_SECONDS
         )
         result = self._post("/v1/standing/call", {"request": document, "standing": scope}, request_timeout)

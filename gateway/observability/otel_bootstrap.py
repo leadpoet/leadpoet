@@ -135,6 +135,9 @@ ARENA_TASK_STAGES = frozenset(
         "service_startup",
         "service_shutdown",
         "service_preflight",
+        # The broker memo key fell back because the round's routing document
+        # is not canonical JSON. Reconciliation continues; this says why.
+        "broker_identity_fallback",
         # Steps inside one advance_round. The parent stage reports only that
         # the whole transition failed, which is not enough to tell a slow
         # billing read from a blocked service lock from a slow SQL function.

@@ -7882,10 +7882,26 @@ class ArenaService:
         if row is None:
             raise ServiceError("round_missing", 404)
         configuration = row.get("configuration_doc") or {}
-        identity = contracts.document_hash({key: configuration.get(key) for key in (
+        routing = {key: configuration.get(key) for key in (
             "scorer_policy", "lease_ttl_seconds", "baseline_source_url",
             "mode", "rewards_enabled",
-        )})
+        )}
+        try:
+            identity = contracts.document_hash(routing)
+        except ArenaContractError as exc:
+            # This hash is only a memo key: it decides when to rebuild the
+            # broker, never what the broker does. An operator revision that
+            # leaves a value canonical JSON cannot encode (a NaN or Infinity
+            # survives json.loads and fails re-encoding) must not stop
+            # provider-cost reconciliation for the whole round. Fall back to a
+            # key that cannot raise and still changes when the document does,
+            # and report the fallback so it is visible rather than silent.
+            identity = "noncanonical:" + hashlib.sha256(
+                repr(routing).encode("utf-8", "replace")
+            ).hexdigest()
+            telemetry.record(
+                "broker_identity_fallback", "failed", error_type=type(exc).__name__,
+            )
         key = (round_id, identity)
         with self._lock:
             broker = self._brokers.get(key)

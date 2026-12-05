@@ -335,24 +335,37 @@ def resolve_inspection(rpc, store, signer, genesis, receipt, digest, validators)
     states = {}
     for number in range(epoch - LAGGING_STATES, epoch + 1):
         row = store.get_weight_state("finney", 71, number)
-        if row:
-            states[number] = existing_collection_state(row, epoch=number, genesis_hash=genesis, signer=signer)
+        try:
+            if row:
+                states[number] = existing_collection_state(row, epoch=number, genesis_hash=genesis, signer=signer)
+        except ValueError:
+            # An earlier legacy or unverifiable state cannot explain a vector. Store and KMS
+            # outages are not ValueErrors and still retry.
+            if number == epoch:
+                raise
     if (states.get(epoch) or {}).get("state_hash") != receipt["state_hash"]:
         raise ValueError("verified quote state changed")
     applied, explained = {}, set()
     for side, number, block_hash in (("parent", receipt["boundary"] - 1, receipt["parent_hash"]),
                                      ("boundary", receipt["boundary"], receipt["block_hash"])):
         keys = distributions.registry_at(rpc, number, block_hash)
-        derived = {e: derive_arena_weights(state, keys) for e, state in states.items()}
+        derived = {}
+        for e, state in states.items():
+            try:
+                derived[e] = derive_arena_weights(state, keys)
+            except ValueError:
+                if e == epoch:
+                    raise
         vectors = distributions.stored_vectors(rpc, block_hash, keys, validators)
         applied[side] = {}
         for name in validators:
             hits = [e for e, weights in derived.items()
                     if name in vectors and compare_weights_hash(71, e, vectors[name]) == weights["weights_hash"]]
-            if len(hits) != 1:
+            if not hits:
                 return None
-            applied[side][name] = hits[0]
-            explained |= {keys[uid] for uid in derived[hits[0]]["sparse_uids"]}
+            # Matches under two epoch salts mean identical sparse vectors, so record the latest.
+            applied[side][name] = max(hits)
+            explained |= {keys[uid] for uid in derived[max(hits)]["sparse_uids"]}
     used = sorted({e for side in applied.values() for e in side.values()})
     supplier = set().union(*(states[e].get("tool_market", {}).get("allocations_microusd", {}) for e in used))
     if not emissions.keys() <= explained or quotes.keys() & supplier:
@@ -367,6 +380,16 @@ def resolve_inspection(rpc, store, signer, genesis, receipt, digest, validators)
     }
 
 
+def _published_resolution(directory, epoch, digest):
+    """Recognize a resolution already linked for these exact receipt bytes."""
+    from lab_arena.collection_contributors import READ_ERRORS, _resolution
+
+    try:
+        return _resolution(directory / RESOLUTION_DIRECTORY / f"{epoch}.json", epoch)[0] == digest
+    except READ_ERRORS:
+        return False
+
+
 def _resolve_next(env, db, directory, progress, validators, signing_key):
     """Close inspected epochs from finalized vectors. One archive read per tick; receipts stay unchanged."""
     from scripts.collection_review import read_file
@@ -379,14 +402,17 @@ def _resolve_next(env, db, directory, progress, validators, signing_key):
     for epoch in later + [e for e in pending if e not in later]:
         try:
             original = read_file(directory / "settlements" / f"{epoch}.json", maximum=4 << 20)
+            digest = sha256(original).hexdigest()
             receipt = json.loads(original)
             attributable = _attributable(receipt, epoch)
-            resolution = None
-            if attributable:
+            # A lost cursor recognizes its own published file without another archive read.
+            published = attributable and _published_resolution(directory, epoch, digest)
+            resolution = published or None
+            if attributable and not published:
                 genesis = chain.load_arena_cutover(env).network_genesis_hash.removeprefix("0x")
                 with closing(HttpsJsonRpcTransport(OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT, timeout_seconds=20)) as rpc:
                     resolution = resolve_inspection(rpc, ArenaStore(db), signing_key(), genesis, receipt,
-                                                    sha256(original).hexdigest(), validators)
+                                                    digest, validators)
                 if resolution is not None:
                     distributions.persist_receipt(directory / RESOLUTION_DIRECTORY, epoch, resolution)
         except Exception as exc:
@@ -396,7 +422,7 @@ def _resolve_next(env, db, directory, progress, validators, signing_key):
             progress.pop("resolution_error", None)
         key = "resolved_inspection_epochs" if resolution else "unmatched_inspection_epochs"
         progress[key] = sorted(set(progress.get(key, [])) | {epoch})
-        if attributable:
+        if attributable and not published:
             return
 
 
@@ -430,12 +456,15 @@ def observe(env, db, directory, previous, closed_epoch, first_paid_epoch, valida
             return progress
 
     queue = list(progress.get("repair_epochs", []))
+    proved = False
     if queue:
         epoch = queue.pop(0)
         try:
             try:
                 existing = _read_original_settlement(directory, epoch)
             except FileNotFoundError:
+                # Keep a full payment proof and a resolution in separate ticks. A missing source fails locally.
+                proved = (directory / "distributions" / f"{epoch}.json").is_file()
                 payment = _settle_epoch(env, db, directory, epoch, validators, signing_key)
                 if payment is not None:
                     _record_payment(progress, payment)
@@ -453,5 +482,6 @@ def observe(env, db, directory, previous, closed_epoch, first_paid_epoch, valida
             progress["repair_epochs"] = queue
         else:
             progress.pop("repair_epochs", None)
-    _resolve_next(env, db, directory, progress, validators, signing_key)
+    if not proved:
+        _resolve_next(env, db, directory, progress, validators, signing_key)
     return progress

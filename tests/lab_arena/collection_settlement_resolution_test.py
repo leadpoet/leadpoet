@@ -79,7 +79,15 @@ def chain(tmp_path, monkeypatch):
     def tick(previous):
         return settlement.observe(ENV, None, tmp_path, previous, EPOCH + 2, EPOCH, VALIDATORS)
 
-    return SimpleNamespace(rows=rows, held=held, calls=calls, write=write, tick=tick, status=status,
+    def foreign(epoch):
+        other = signing.LocalSigner.generate()
+        state = weight_state.build_accepted_weight_state(
+            other, network="finney", netuid=71, genesis_hash=genesis, epoch=epoch, valid_from_block=1000,
+            valid_until_block=1359, reward_basis=rows[epoch]["state_doc"]["reward_basis"], burn_hotkey=BURN,
+            issued_at="2026-11-25T00:00:00Z", slot_eligibility=None)
+        return {"state_hash": state["state_hash"], "state_doc": state}
+
+    return SimpleNamespace(rows=rows, held=held, calls=calls, write=write, tick=tick, status=status, foreign=foreign,
                            progress={"through": EPOCH + 1, "inspection_epochs": [EPOCH]},
                            resolution=tmp_path / "settlement-resolutions" / f"{EPOCH}.json", watch=tmp_path)
 
@@ -179,3 +187,35 @@ def test_statement_ignores_a_resolution_for_other_receipt_bytes(chain):
     settlement_reader._payment_receipt.cache_clear()
     assert payment(chain, OLD, 200)["status"] == "under_review"
     assert public(chain)["payout_reason"] == "settlement_under_review"
+
+
+def test_unverifiable_earlier_state_is_ignored_but_the_quote_state_is_required(chain):
+    chain.write()
+    chain.rows[61] = chain.foreign(61)  # Legacy or rotated-key state in the lookback window.
+    assert chain.tick(chain.progress)["resolved_inspection_epochs"] == [EPOCH]
+    chain.held.update(primary=61, rizzo=61, yuma=61)
+    chain.resolution.unlink()
+    assert chain.tick(chain.progress)["unmatched_inspection_epochs"] == [EPOCH]
+    chain.rows[63] = chain.foreign(63)
+    state = chain.tick(chain.progress)
+    assert state["resolution_error"] == {"epoch": EPOCH, "error": "ArenaWeightError"}
+
+
+def test_lost_cursor_recognizes_the_published_file_without_archive_reads(chain):
+    chain.write()
+    chain.tick(chain.progress)
+    reads = len(chain.calls)
+    chain.held["offline"] = True
+    assert chain.tick(chain.progress)["resolved_inspection_epochs"] == [EPOCH] and len(chain.calls) == reads
+
+
+def test_a_tick_that_runs_a_repair_proof_defers_resolution(chain, monkeypatch):
+    chain.write()
+    distributions = chain.watch / "distributions"
+    distributions.mkdir()
+    (distributions / "60.json").write_text(json.dumps({"epoch": 60, "job_count": 1, "boundary": 21600}))
+    monkeypatch.setattr(settlement, "verify_closed_payment", lambda *a: (_ for _ in ()).throw(ConnectionError()))
+    state = chain.tick({**chain.progress, "repair_epochs": [60]})
+    assert state["repair_error"]["epoch"] == 60 and "resolved_inspection_epochs" not in state and not chain.calls
+    (distributions / "60.json").unlink()  # A missing source fails locally and leaves room for resolution.
+    assert chain.tick(state)["resolved_inspection_epochs"] == [EPOCH]

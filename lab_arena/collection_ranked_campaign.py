@@ -210,10 +210,10 @@ def load_harness(root: str | Path) -> NativeHarness:
                 sys.modules[name] = previous
 
 
-def load_case(harness: NativeHarness, market: str, seed: int) -> FrozenCase:
+def load_case(harness: NativeHarness, market: str, seed: int, *, bounded_actions=False) -> FrozenCase:
     """Build one exact ranked development case and verify both frozen hashes."""
 
-    found = {(case.market, case.seed): case for case in ranked_cases.cases()}.get((market, seed))
+    found = {(case.market, case.seed): case for case in ranked_cases.cases(bounded_actions)}.get((market, seed))
     if found is None:
         raise RankedCampaignError("case is outside the frozen 36-case manifest")
     task = harness.run.build_task(market, seed, "mid")
@@ -226,7 +226,11 @@ def load_case(harness: NativeHarness, market: str, seed: int) -> FrozenCase:
         raise RankedCampaignError("native ranked shortlist is not the verified 32-domain window")
     if harness.run.public_payload_hash(brief) != found.public_brief_sha256:
         raise RankedCampaignError("native public brief/tools hash changed")
-    messages = [{"role": "system", "content": ORIGINAL_PROMPT + " Tool schemas: " +
+    prompt = ORIGINAL_PROMPT
+    if bounded_actions:
+        prompt = prompt.replace("Independent calls can be batched.", "Independent calls can be batched. "
+                                "Send at most 24 tool calls per turn. Split larger batches across turns.")
+    messages = [{"role": "system", "content": prompt + " Tool schemas: " +
                  json.dumps(harness.run.TOOLS, ensure_ascii=False, sort_keys=True, separators=(",", ":"))},
                 {"role": "user", "content": json.dumps({"brief": brief, "directory_preview": shortlist},
                  ensure_ascii=False, sort_keys=True, separators=(",", ":"))}]
@@ -245,6 +249,10 @@ def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str,
     contract = _contract()
     if model not in contract.MODELS or not callable(provider_call):
         raise RankedCampaignError("unsupported frontier model or provider callback")
+    return _run_case(case, model, provider_call, contract, public_actions)
+
+
+def _run_case(case, model, provider_call, contract, public_actions):
     desk = case.harness.policy.Desk(case.task)
     desk.list_directory()
     messages = json.loads(json.dumps(case.messages, ensure_ascii=False))

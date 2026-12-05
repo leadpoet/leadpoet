@@ -54,3 +54,26 @@ DecisionModels REAX uses its own provider credential and discrete decision API. 
 After the gateway release and migration 864, miners can run `leadpoet decisionmodels-register --spend-limit-usd 5` with their wallet and hotkey options. The example sets a $5 ceiling. The CLI verifies the vault identity, prompts privately for the key and sends the encrypted envelope with signed consent for REAX 1.3 in the EU. The miner can check it with `leadpoet decisionmodels-statement` and withdraw consent with `leadpoet decisionmodels-revoke --submission-id <uuid>`. A pending enrollment authorizes zero paid calls. The $420 Claude budget has a separate scope.
 
 Use `--model MODEL_ID` to restrict enrollment to another model, or explicitly pass `--model '*'` to allow future models on the same EU inference endpoint under the same research scope and spending ceiling. The chosen scope appears on the miner's statement. Each funded experiment still needs its own authorized jobs.
+
+
+## December 5 explicit action limit
+
+The first public-action canaries received 19 successful provider replies costing $1.011080. Both ended on a well-formed array containing 26 actions. The schema allows at most 24. Neither model submitted any leads. The earlier $0.029448 and these settled charges both count toward the original $420 inference ceiling.
+
+The bounded version adds “Send at most 24 tool calls per turn. Split larger batches across turns.” to the shared prompt. The new case hashes are calculated against the pinned Poet checkout. The same 36 cases, schema, grader and budgets are retained. Migration 870 limits this new batch to slots 0 and 1. It creates zero queue selections. The old results and their prompt hashes remain available for replay.
+
+```sh
+python -m scripts.collection_ranked_prospecting plan --bounded-actions --scope canary --receipt "$PRIVATE/bounded-pair.json"
+python -m scripts.collection_ranked_prospecting stage --bounded-actions --batch pool-50a22ff5f7bd980be308923e983292e7966f47c076e73233894e2bc20ad6edf4 --directory "$OFFERS"
+```
+
+Preview the exact two-slot receipt `55edf8cd773a9b670bc90be9744035acaec2b0868d0c28e4250c6601aafd06a0` under the existing queue procedure. Carry previous actual charges into the cumulative ceiling before requesting release. Maximum additional inference for the pair is $11.66. Change only the selected pair after the normal gateway and worker release and migration.
+
+For the same Mini case, serve the pinned `thinkingmachines/inkling-2-mini` checkpoint `ed40e7da625f594fc9c4990f5f66be24873c22d7` on loopback under its canonical model name. Verify the serving checkpoint from the launch record. Use the pinned Poet harness and the same subnet checkout on the node.
+
+```sh
+python -m scripts.ranked_inkling_canary --harness "$PINNED_POET/harness/campaign-fixtures" --port "$PORT" --output "$PRIVATE/bounded-mini.json"
+python -m scripts.collection_ranked_prospecting report --bounded-actions --experiment-inputs "$EXPERIMENT_INPUTS" --mini-canary "$PRIVATE/bounded-mini.json"
+```
+
+Transfer the Mini receipt only through approved private storage. The report replays the original actions before computing the paired difference. Without a matched Mini receipt the historical 1/20 is excluded from the difference. Review both verified Claude submissions and their miner bills before any proposal for the 70 remaining jobs. The original full roster ceiling plus the amounts already spent exceeds $420; any future selection must fit the remaining dollars.

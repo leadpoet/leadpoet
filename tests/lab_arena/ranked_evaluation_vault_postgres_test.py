@@ -99,7 +99,7 @@ def _claim(pool, token, expected, *, batch=BATCH):
     )
 
 
-def _settle_original(pool, job, token, label, *, continuation=False, by_job=False):
+def _settle_original(pool, job, token, label, *, continuation=False, by_job=False, expected_batch=BATCH):
     def paid_turn(turn, previous_prefix=None, previous_assistant=None):
         request = "eval-" + str(turn)
         request_hash = digest("request-" + label + "-" + str(turn))
@@ -117,7 +117,7 @@ def _settle_original(pool, job, token, label, *, continuation=False, by_job=Fals
                 sql = "select public.collection_consume_evaluation_request_v2(" + ",".join(["%s"] * 13) + ")"
                 assert pool.sql(sql, (*core, "RP-s36", previous_prefix, previous_reply)) is None
                 return pool.sql(sql, (*core, job["scenario_id"], previous_prefix, previous_reply))
-            return pool.rpc("consume_evaluation_request", *core, BATCH, job["scenario_id"],
+            return pool.rpc("consume_evaluation_request", *core, expected_batch, job["scenario_id"],
                             previous_prefix, previous_reply)
         if turn:
             assert take("sha256:" + "0" * 64) is None

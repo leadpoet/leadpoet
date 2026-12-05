@@ -19,13 +19,16 @@ def _write_new(path, value):
         raise ValueError(f"refusing to overwrite existing output: {target}") from exc
 
 
-def preview(scope, *, public_actions=False):
+def preview(scope, *, public_actions=False, bounded_actions=False):
     if scope not in ("canary", "remainder"):
         raise ValueError("unknown ranked campaign scope")
-    _, batch_id, all_slots = plan(public_actions=public_actions)
+    if bounded_actions and scope != "canary":
+        raise ValueError("bounded-action rerun is limited to the first matched pair")
+    _, batch_id, all_slots = plan(public_actions=public_actions, bounded_actions=bounded_actions)
     slots = all_slots[:2] if scope == "canary" else all_slots[2:]
     receipt = {
-        "scope": ("ranked-prospecting-public-actions-v2-" if public_actions else "ranked-prospecting-20261204-") + scope,
+        "scope": ("ranked-prospecting-bounded-actions-v3-" if bounded_actions else
+                  "ranked-prospecting-public-actions-v2-" if public_actions else "ranked-prospecting-20261204-") + scope,
         "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
         "slots": slots,
     }
@@ -46,19 +49,22 @@ def cli(argv=None):
     stage.add_argument("--directory", type=Path, required=True, help="private worker offers directory")
     report = commands.add_parser("report")
     report.add_argument("--experiment-inputs", type=Path, required=True)
+    report.add_argument("--mini-canary", type=Path, help="private bounded Mini receipt for matched replay")
     for command in (preview_cmd, stage, report):
-        command.add_argument("--public-actions", action="store_true", help="select the provider-default public-action comparison")
+        versions = command.add_mutually_exclusive_group()
+        versions.add_argument("--bounded-actions", action="store_true", help="matched prompt with the explicit 24-action limit")
+        versions.add_argument("--public-actions", action="store_true", help="select the provider-default public-action comparison")
     args = parser.parse_args(argv)
     if args.command == "stage":
         from lab_arena import collection_ranked_campaign as native
         from lab_arena.collection_ranked_worker import installed_harness
         from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
-        manifest, batch, slots = plan(public_actions=args.public_actions)
+        manifest, batch, slots = plan(public_actions=args.public_actions, bounded_actions=args.bounded_actions)
         if args.batch != batch:
             parser.error("supplied batch differs from the frozen ranked campaign")
         harness = installed_harness(args.directory.parent / "experiment-inputs")
         for case in manifest["cases"]:
-            native.load_case(harness, case["market"], case["seed"])
+            native.load_case(harness, case["market"], case["seed"], bounded_actions=args.bounded_actions)
         with lock_pool_directory(args.directory):
             store_private_json(args.directory / (batch + ".json"), manifest)
         print(json.dumps({"batch": batch, "staged": True, "slots": len(slots)}))
@@ -68,11 +74,19 @@ def cli(argv=None):
         from lab_arena.collection_ranked_worker import installed_harness, report_jobs
         from scripts.run_locked_collection import evidence_stores
         harness = installed_harness(args.experiment_inputs)
+        mini = None
+        if args.mini_canary:
+            if not args.bounded_actions:
+                parser.error("--mini-canary requires --bounded-actions")
+            from scripts.ranked_inkling_canary import verify_receipt
+            from scripts.collection_review import read_file
+            mini = verify_receipt(harness, json.loads(read_file(args.mini_canary)))
         database, objects = evidence_stores()
-        jobs = database.rpc("collection_batch_jobs_v1", {"p_batch": batch_id(args.public_actions)})
-        print(json.dumps(report_jobs(harness, jobs, objects, public_actions=args.public_actions), sort_keys=True))
+        jobs = database.rpc("collection_batch_jobs_v1", {"p_batch": batch_id(args.public_actions, bounded_actions=args.bounded_actions)})
+        print(json.dumps(report_jobs(harness, jobs, objects, public_actions=args.public_actions,
+                                     bounded_actions=args.bounded_actions, mini_canary=mini), sort_keys=True))
         return 0
-    receipt, result = preview(args.scope, public_actions=args.public_actions)
+    receipt, result = preview(args.scope, public_actions=args.public_actions, bounded_actions=args.bounded_actions)
     if args.receipt:
         _write_new(args.receipt, receipt)
         if sha256(args.receipt.read_bytes()).hexdigest() != result["scope_sha256"]:

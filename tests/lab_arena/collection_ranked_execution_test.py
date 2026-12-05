@@ -36,7 +36,7 @@ def test_report_compares_only_cases_completed_by_both_models(monkeypatch):
         artifacts[job_id] = dict(job_id=job_id, slot=slot, grade=grade, settled_microusd=5,
                                  exchanges=[{"cost_microusd": 5, "grade": grade}])
     monkeypatch.setattr(worker, "read_artifact", lambda objects, batch, job, *rest: artifacts[job])
-    monkeypatch.setattr(worker.native, "load_case", lambda *args: None)
+    monkeypatch.setattr(worker.native, "load_case", lambda *args, **kwargs: None)
     def replay(fixture, model, exchanges, *, public_actions):
         assert public_actions
         return exchanges[0]["grade"]
@@ -47,13 +47,35 @@ def test_report_compares_only_cases_completed_by_both_models(monkeypatch):
     assert report["accepted_lead_difference_vs_mini"] == {ranked_campaign.SONNET: 3, ranked_campaign.OPUS: 5}
 
 
-def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch):
+@pytest.mark.parametrize("finish,mini,ready", [
+    ("invalid_actions", None, False), ("submitted", None, True), ("submitted", 1, True)
+])
+def test_bounded_report_retains_zero_scores_and_requires_real_bills_and_submissions(monkeypatch, finish, mini, ready):
+    batch = spec.batch_id(bounded_actions=True)
+    jobs = [dict(job_id=str(i), slot=i, batch_id=batch, model=model, scenario_id="RP-s1",
+                 status="accepted", artifact_sha256="a" * 64) for i, model in enumerate(ranked_campaign.MODELS)]
+    def read(objects, batch, job, *args):
+        grade = {"finish": finish, "accepted": 0, "violations": []}
+        return dict(slot=int(job), job_id=job, grade=grade, exchanges=[dict(cost_microusd=5, grade=grade)],
+                    settled_microusd=5)
+    monkeypatch.setattr(worker, "read_artifact", read)
+    monkeypatch.setattr(worker.native, "load_case", lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker, "replay", lambda fixture, model, xs, **kwargs: xs[0]["grade"])
+    report = worker.report_jobs(None, jobs, {}, bounded_actions=True, mini_canary=mini)
+    assert report["total_slots"] == 2
+    assert report["both_canary_submissions_and_bills_verified"] is ready
+    assert report["matched_cases_verified"] == 1 and report["mini_accepted_on_matched_cases"] == mini
+    assert all(delta == (None if mini is None else -1) for delta in report["accepted_lead_difference_vs_mini"].values())
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch, bounded):
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     token = "unit-test-only-gateway-authentication"
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
     monkeypatch.setattr(gateway, "route_prices", lambda *args: {"internal_reasoning": "0"})
     monkeypatch.setattr(gateway, "_ranked_wire_hash", lambda *args: "a" * 64)
-    case = ranked_cases.cases()[0]
+    case = ranked_cases.cases(bounded)[0]
     model = ranked_campaign.SONNET
     doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request="eval-1",
                job="job", lease="lease", boot="boot", envelope_hash="b" * 64, hotkey="miner",
@@ -74,8 +96,12 @@ def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch):
 
     accepted = consume(doc)
     name, args = calls[0]
-    assert name == "collection_consume_evaluation_request_v2"
-    assert "p_batch" not in args
+    if bounded:
+        assert name == "collection_consume_evaluation_request_v1"
+        assert args["p_batch"] == spec.batch_id(bounded_actions=True)
+    else:
+        assert name == "collection_consume_evaluation_request_v2"
+        assert "p_batch" not in args
     assert (args["p_scenario"], args["p_model"]) == ("RP-s1", model)
     assert args["p_previous_transcript_prefix_sha256"] == doc["previous_transcript_prefix_sha256"]
     assert args["p_previous_assistant_content_sha256"] == doc["previous_assistant_content_sha256"]
@@ -106,7 +132,7 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
     completed = []
     intake = SimpleNamespace(claim_pool=lambda *args, **kw: job, complete=lambda *args: completed.append(args))
     objects = Objects()
-    monkeypatch.setattr(worker.native, "load_case", lambda *args: case)
+    monkeypatch.setattr(worker.native, "load_case", lambda *args, **kwargs: case)
 
     def native_loop(fixture, model, call, *, public_actions):
         # A small stateful loop exercises production replay independently of the protected fixture checkout.
@@ -148,12 +174,13 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
 
 
 @pytest.mark.skipif(not os.getenv("LEADPOET_RANKED_HARNESS"), reason="requires the pinned Poet checkout")
-def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch):
+@pytest.mark.parametrize("bounded", [False, True])
+def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch, bounded):
     from lead_order_vault.vault import Vault
     harness = worker.native.load_harness(os.environ["LEADPOET_RANKED_HARNESS"])
     monkeypatch.setenv("LAB_ARENA_RANKED_HARNESS", os.environ["LEADPOET_RANKED_HARNESS"])
-    first = ranked_cases.cases()[0]
-    fixture = worker.native.load_case(harness, first.market, first.seed)
+    first = ranked_cases.cases(bounded)[0]
+    fixture = worker.native.load_case(harness, first.market, first.seed, bounded_actions=bounded)
     token = "unit-test-only-gateway-authentication"
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
@@ -161,8 +188,13 @@ def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch):
     paid = []
 
     def consume(name, args):
-        assert name == "collection_consume_evaluation_request_v2"
-        assert "p_batch" not in args and args["p_scenario"] == "RP-s1"
+        assert args["p_scenario"] == "RP-s1"
+        if bounded:
+            assert name == "collection_consume_evaluation_request_v1"
+            assert args["p_batch"] == spec.batch_id(bounded_actions=True)
+        else:
+            assert name == "collection_consume_evaluation_request_v2"
+            assert "p_batch" not in args
         paid.append(args["p_request"])
         return dict(authorized=True, request_hash=args["p_hash"], boot=args["p_boot"], observe_credit=True)
 

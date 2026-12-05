@@ -54,7 +54,7 @@ def digest(value):
 
 def build_request(fixture, model, messages, response_format):
     case = fixture.case
-    if case not in ranked_cases.cases() or model not in ROUTES:
+    if case not in ranked_cases.cases() + ranked_cases.cases(True) or model not in ROUTES:
         raise ValueError("unregistered ranked case or model")
     if (len(messages) % 2 or not 2 <= len(messages) <= 2 * MAX_TURNS
             or digest(messages[:2]) != case.ranked_initial_messages_sha256

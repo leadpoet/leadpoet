@@ -5,6 +5,34 @@ BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 
+-- The hosted migration role has the grant option on the public schema, while
+-- lab_arena_owner deliberately does not retain CREATE between migrations.
+-- Transfer ownership only inside this transaction and restore the exact ACL
+-- that was present before the migration. A mismatch fails closed.
+CREATE TEMP TABLE collection_decisionmodels_schema_acl ON COMMIT DROP AS
+SELECT nspacl,
+       has_schema_privilege('lab_arena_owner','public','CREATE') AS had_create
+FROM pg_namespace
+WHERE nspname='public';
+
+DO $schema_acl_preflight$
+BEGIN
+ IF (SELECT count(*) FROM pg_temp.collection_decisionmodels_schema_acl) <> 1 THEN
+  RAISE EXCEPTION 'Decision Models enrollment could not snapshot public schema ACL'
+    USING ERRCODE='55000';
+ END IF;
+END;
+$schema_acl_preflight$;
+
+DO $schema_acl_grant$
+BEGIN
+ IF NOT (SELECT s.had_create
+           FROM pg_temp.collection_decisionmodels_schema_acl AS s) THEN
+  GRANT CREATE ON SCHEMA public TO lab_arena_owner;
+ END IF;
+END;
+$schema_acl_grant$;
+
 DO $prereq864$
 BEGIN
  IF to_regprocedure('public.lab_arena_append_only_v1()') IS NULL
@@ -153,5 +181,27 @@ GRANT EXECUTE ON FUNCTION public.collection_decisionmodels_register_v1(UUID,TEXT
 GRANT EXECUTE ON FUNCTION public.collection_decisionmodels_revoke_v1(UUID,TEXT) TO lab_arena_service;
 GRANT EXECUTE ON FUNCTION public.collection_decisionmodels_statement_v1(TEXT) TO lab_arena_service;
 ALTER SEQUENCE public.collection_decisionmodels_keys_sequence_seq OWNER TO lab_arena_owner;
+
+DO $schema_acl_restore$
+DECLARE
+ prior_acl aclitem[];
+ prior_had_create BOOLEAN;
+ current_acl aclitem[];
+BEGIN
+ SELECT s.nspacl,s.had_create
+   INTO prior_acl,prior_had_create
+   FROM pg_temp.collection_decisionmodels_schema_acl AS s;
+ IF NOT prior_had_create THEN
+  REVOKE CREATE ON SCHEMA public FROM lab_arena_owner;
+ END IF;
+ SELECT nspacl INTO current_acl
+   FROM pg_namespace
+  WHERE nspname='public';
+ IF current_acl IS DISTINCT FROM prior_acl THEN
+  RAISE EXCEPTION 'Decision Models enrollment changed public schema ACL'
+    USING ERRCODE='55000';
+ END IF;
+END;
+$schema_acl_restore$;
 
 COMMIT;

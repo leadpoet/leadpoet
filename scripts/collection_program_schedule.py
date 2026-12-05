@@ -263,11 +263,15 @@ def _append_chunked_packs(
 
 def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
     """Fail before publishing a changed purchase of a slot. Retries reuse the original immutable ID."""
+    from lab_arena import collection_icp_fit, collection_ranked_spec
+    from lead_order_vault import icp_fit
     from scripts.prepare_collection_experiment import (
         lock_pool_directory,
         store_private_json,
     )
 
+    evaluation_loaders = {icp_fit.SCHEMA: collection_icp_fit.load,
+                          collection_ranked_spec.SCHEMA: collection_ranked_spec.load}
     staged = {}
     with lock_pool_directory(directory):
         occupied = {}
@@ -277,6 +281,12 @@ def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
         originals = {}
         for path in sorted(directory.glob("pool-*.json")):
             old = json.loads(read_file(path))
+            # Frozen evaluations share this directory but own no training slots.
+            load_evaluation = evaluation_loaders.get(old.get("schema"))
+            if load_evaluation is not None:
+                if load_evaluation(old).batch_id != path.stem:
+                    raise ValueError("evaluation offer differs from its batch identity")
+                continue
             existing.append(old)
             if "route_parent" not in old:
                 originals[path.stem] = old

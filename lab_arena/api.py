@@ -389,7 +389,11 @@ def create_app(service: ArenaService) -> FastAPI:
 
     @app.get("/arena/v1/collection/status")
     async def collection_status() -> JSONResponse:
-        return await no_store_public_call(service.public_collection_status)
+        # The settlement epoch read behind this runs on the chain under a lock,
+        # so it holds its worker for seconds. Bound it like its siblings rather
+        # than letting it occupy default workers the light routes also need.
+        return await no_store_public_call(service.public_collection_status,
+                                          _worker_limiter=_public_object_read_limiter())
 
     @app.get("/arena/v1/collection/terms")
     async def collection_terms(task_scope: Optional[str] = None, offer_id: Optional[str] = None, funded_provider: Optional[str] = None, source_profile: Optional[str] = None) -> Any:

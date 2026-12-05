@@ -222,6 +222,14 @@ timing is unknown. Worker timeouts can leave an exchange without a reply.
 Compare privacy-read errors, pre-dispatch paid failures and accepted jobs
 per hour before changing deadlines. Remove the shard override after sampling.
 
+Workers share 112 vault permits. Privacy reads use only the last 16, wait
+at most a second for one, and hold it until the vault could have finished
+the read, so reads never take a paid request's place. A paid request the
+vault never received (`forwarded` false, no `vault_http_status`) is sent
+again up to twice within its original deadline, while at least half of it
+remains. Each attempt journals its own event, so count paid failures that
+end a call from the `not_forwarded` outcomes of `collection_openrouter_post`.
+
 ## Known limits
 
 - A vault fault after a call is numbered, before its receipt is signed,

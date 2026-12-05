@@ -27,7 +27,7 @@ from lab_arena.collection_experiment import load_experiment
 from lab_arena.collection_experiment_export import write_dataset
 from lab_arena.collection_workflow import store_artifact
 from scripts.collection_batch import write_exports
-from scripts.collection_review import read_file
+from scripts.collection_review import MAX_PRIVATE_FILE_BYTES, read_file
 from scripts.run_locked_collection import load_batch, verify_live_panel
 
 
@@ -286,6 +286,8 @@ def _review_citation_pack(directory, case, group):
 
 def _save(directory, data):
     encoded = judge._json(data).encode()
+    if len(encoded) > MAX_PRIVATE_FILE_BYTES:
+        raise ValueError("private export index exceeds the supported file size")
     digest = hashlib.sha256(encoded).hexdigest()
     snapshots = directory / "snapshots"
     snapshots.mkdir(mode=0o700, exist_ok=True)
@@ -297,7 +299,7 @@ def _save(directory, data):
         try:
             os.link(tmp.name, target)
         except FileExistsError:
-            if read_file(target, maximum=64 << 20) != encoded:
+            if read_file(target) != encoded:
                 raise ValueError("private snapshot manifest hash changed")
     # The current pointer is published only after all referenced files and the manifest exist.
     with tempfile.NamedTemporaryFile(dir=directory, mode="w", delete=False) as pointer:
@@ -445,7 +447,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             old_digest = json.loads(read_file(current))["snapshot"]
             if not intake.SHA.fullmatch("sha256:" + old_digest):
                 raise ValueError("invalid private snapshot identifier")
-            contents = read_file(directory / "snapshots" / (old_digest + ".json"), maximum=64 << 20)
+            contents = read_file(directory / "snapshots" / (old_digest + ".json"))
             if hashlib.sha256(contents).hexdigest() != old_digest:
                 raise ValueError("private export index changed")
             old = json.loads(contents)["offers"]

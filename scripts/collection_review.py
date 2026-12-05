@@ -11,7 +11,10 @@ from lab_arena import collection_judge as judge
 from lab_arena import collection_judge_review as review
 
 
-def read_file(path, *, maximum=128 * 1024 * 1024, private=True):
+MAX_PRIVATE_FILE_BYTES = 128 << 20
+
+
+def read_file(path, *, maximum=MAX_PRIVATE_FILE_BYTES, private=True):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(f.fileno())

@@ -321,9 +321,13 @@ def notices(data):
     settled_here = (settlement.get("result") == "collection_recipients_observed"
                     and settlement.get("distribution_epoch") == closed.get("epoch"))
     signals["closed miner distribution requires inspection"] = closed.get("result") == "inspect" and not settled_here
-    inspections = (data.get("settlement") or {}).get("inspection_epochs") or []
-    signals["historical collection settlement proof pending"] = bool((data.get("settlement") or {}).get("repair_epochs"))
-    signals["unreconciled paid collection distribution"] = bool(inspections) or settlement.get("result") == "inspect"
+    progress = data.get("settlement") or {}
+    # An inspected epoch stays open until the watcher names the signed states its vectors came from.
+    resolved = set(progress.get("resolved_inspection_epochs") or [])
+    inspections = [e for e in progress.get("inspection_epochs") or [] if e not in resolved]
+    signals["historical collection settlement proof pending"] = bool(progress.get("repair_epochs"))
+    signals["unreconciled paid collection distribution"] = bool(inspections) or (
+        settlement.get("result") == "inspect" and settlement.get("quote_epoch") not in resolved)
     signals["collection quote epochs under review"] = len(inspections)
     signals["finalized miner distribution paid only the designated burn hotkey"] = closed.get("result") == "burn_only"
     signals["finalized collection recipients received miner emissions"] = settled_here or closed.get("result") == "collection_recipients_observed"

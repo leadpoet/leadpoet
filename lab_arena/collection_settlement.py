@@ -13,12 +13,18 @@ from lab_arena.local_weight_signer import (
     HttpsJsonRpcTransport,
 )
 from lab_arena.store import ArenaStore
-from leadpoet_canonical.arena_weights import compare_weights_hash
+from leadpoet_canonical.arena_weights import compare_weights_hash, derive_arena_weights
 from leadpoet_canonical.chain_source_v2 import (
     decode_timelocked_weight_commits,
     ss58_encode_account_id,
     timelocked_weight_commits_storage_key,
 )
+
+
+RESOLUTION_SCHEMA = "leadpoet.collection.settlement_resolution.v1"
+RESOLUTION_DIRECTORY = "settlement-resolutions"
+# A validator that missed its timelocked reveals keeps the last vector it revealed.
+LAGGING_STATES = 2
 
 
 def measured_amounts(quotes, target, actual, total, valuation):
@@ -296,6 +302,104 @@ def _settle_epoch(env, db, directory, epoch, validators, signing_key):
     }
 
 
+def _attributable(receipt, epoch):
+    """Only a complete, unambiguous, single-mechanism inspection can be attributed later."""
+    try:
+        quotes, emissions = receipt["quotes_microusd"], receipt["miner_emissions_rao"]
+        return (receipt["schema"] == "leadpoet.collection.revealed_payment.v1" and receipt["result"] == "inspect"
+                and receipt["quote_epoch"] == epoch and receipt["distribution_epoch"] == epoch + 1
+                and not receipt["ambiguous_recipient_uids"] and not any(receipt["other_mechanism_miner_rao"].values())
+                and not quotes.keys() & receipt.get("supplier_targets_microusd", {}).keys()
+                and all(type(value) is int and value >= 0 for value in emissions.values())
+                and sum(emissions.values()) == receipt["total_miner_rao"]
+                and all(receipt["amounts"][key]["actual_rao"] == emissions.get(key, 0) for key in quotes)
+                and type(receipt["boundary"]) is int
+                and all(isinstance(receipt[key], str) for key in ("state_hash", "parent_hash", "block_hash")))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def resolve_inspection(rpc, store, signer, genesis, receipt, digest, validators):
+    """Name the signed collection states whose finalized vectors produced an inspected payment.
+
+    Returns None when a vector, recipient or emission cannot be attributed. The result is
+    deterministic, so a retry after a lost cursor produces identical bytes.
+    """
+    from lab_arena.collection_rewards import existing_collection_state
+
+    epoch = receipt["quote_epoch"]
+    if not _attributable(receipt, epoch):
+        return None
+    quotes = receipt["quotes_microusd"]
+    emissions = receipt["miner_emissions_rao"]
+    states = {}
+    for number in range(epoch - LAGGING_STATES, epoch + 1):
+        row = store.get_weight_state("finney", 71, number)
+        if row:
+            states[number] = existing_collection_state(row, epoch=number, genesis_hash=genesis, signer=signer)
+    if (states.get(epoch) or {}).get("state_hash") != receipt["state_hash"]:
+        raise ValueError("verified quote state changed")
+    applied, explained = {}, set()
+    for side, number, block_hash in (("parent", receipt["boundary"] - 1, receipt["parent_hash"]),
+                                     ("boundary", receipt["boundary"], receipt["block_hash"])):
+        keys = distributions.registry_at(rpc, number, block_hash)
+        derived = {e: derive_arena_weights(state, keys) for e, state in states.items()}
+        vectors = distributions.stored_vectors(rpc, block_hash, keys, validators)
+        applied[side] = {}
+        for name in validators:
+            hits = [e for e, weights in derived.items()
+                    if name in vectors and compare_weights_hash(71, e, vectors[name]) == weights["weights_hash"]]
+            if len(hits) != 1:
+                return None
+            applied[side][name] = hits[0]
+            explained |= {keys[uid] for uid in derived[hits[0]]["sparse_uids"]}
+    used = sorted({e for side in applied.values() for e in side.values()})
+    supplier = set().union(*(states[e].get("tool_market", {}).get("allocations_microusd", {}) for e in used))
+    if not emissions.keys() <= explained or quotes.keys() & supplier:
+        return None
+    return {
+        "schema": RESOLUTION_SCHEMA, "result": "signed_collection_weights_observed",
+        "quote_epoch": epoch, "distribution_epoch": epoch + 1, "settlement_sha256": digest,
+        "state_hash": receipt["state_hash"], "boundary": receipt["boundary"],
+        "parent_hash": receipt["parent_hash"], "block_hash": receipt["block_hash"],
+        "applied_weight_states": {str(e): states[e]["state_hash"] for e in used},
+        "validators": applied,
+    }
+
+
+def _resolve_next(env, db, directory, progress, validators, signing_key):
+    """Close inspected epochs from finalized vectors. One archive read per tick; receipts stay unchanged."""
+    from scripts.collection_review import read_file
+
+    closed = set(progress.get("resolved_inspection_epochs", [])) | set(progress.get("unmatched_inspection_epochs", []))
+    pending = [e for e in progress.get("inspection_epochs", []) if e not in closed]
+    failed = (progress.get("resolution_error") or {}).get("epoch")
+    # Rotate past the last failure so one unavailable epoch cannot block the others.
+    later = [e for e in pending if failed is not None and e > failed]
+    for epoch in later + [e for e in pending if e not in later]:
+        try:
+            original = read_file(directory / "settlements" / f"{epoch}.json", maximum=4 << 20)
+            receipt = json.loads(original)
+            attributable = _attributable(receipt, epoch)
+            resolution = None
+            if attributable:
+                genesis = chain.load_arena_cutover(env).network_genesis_hash.removeprefix("0x")
+                with closing(HttpsJsonRpcTransport(OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT, timeout_seconds=20)) as rpc:
+                    resolution = resolve_inspection(rpc, ArenaStore(db), signing_key(), genesis, receipt,
+                                                    sha256(original).hexdigest(), validators)
+                if resolution is not None:
+                    distributions.persist_receipt(directory / RESOLUTION_DIRECTORY, epoch, resolution)
+        except Exception as exc:
+            progress["resolution_error"] = {"epoch": epoch, "error": type(exc).__name__}
+            return
+        if failed == epoch:
+            progress.pop("resolution_error", None)
+        key = "resolved_inspection_epochs" if resolution else "unmatched_inspection_epochs"
+        progress[key] = sorted(set(progress.get(key, [])) | {epoch})
+        if attributable:
+            return
+
+
 def _record_payment(progress, payment):
     _retain_inspection(progress, payment)
     if payment["quote_epoch"] >= (progress.get("last_paid") or {}).get("quote_epoch", -1):
@@ -349,4 +453,5 @@ def observe(env, db, directory, previous, closed_epoch, first_paid_epoch, valida
             progress["repair_epochs"] = queue
         else:
             progress.pop("repair_epochs", None)
+    _resolve_next(env, db, directory, progress, validators, signing_key)
     return progress

@@ -31,17 +31,22 @@ def registry_at(rpc, number, block_hash):
     return hotkeys
 
 
-def validator_vectors(rpc, block_hash, hotkeys, epoch, expected, validators):
-    matches = {}
+def stored_vectors(rpc, block_hash, hotkeys, validators):
+    """Read each registered validator's weight vector at one finalized block."""
+    vectors = {}
     for name, hotkey in validators.items():
-        if hotkey not in hotkeys:
-            matches[name] = "unregistered"
-            continue
-        storage = weights_storage_key(netuid=71, validator_uid=hotkeys.index(hotkey))
-        raw = rpc.call(method="state_getStorage", params=[storage, block_hash], request_id=2)
-        vector = decode_weights_storage(raw)
-        matches[name] = "matches" if compare_weights_hash(71, epoch, vector) == expected else "differs"
-    return matches
+        if hotkey in hotkeys:
+            storage = weights_storage_key(netuid=71, validator_uid=hotkeys.index(hotkey))
+            raw = rpc.call(method="state_getStorage", params=[storage, block_hash], request_id=2)
+            vectors[name] = decode_weights_storage(raw)
+    return vectors
+
+
+def validator_vectors(rpc, block_hash, hotkeys, epoch, expected, validators):
+    vectors = stored_vectors(rpc, block_hash, hotkeys, validators)
+    return {name: "unregistered" if name not in vectors
+            else "matches" if compare_weights_hash(71, epoch, vectors[name]) == expected else "differs"
+            for name in validators}
 
 
 def miner_events(events, registry_lengths):

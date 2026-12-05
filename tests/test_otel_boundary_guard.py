@@ -485,3 +485,46 @@ def test_literal_service_denial_codes_remain_exportable() -> None:
             if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", prefix):
                 required.add(prefix)
     assert required <= allowed
+
+
+def _reported_stage_names() -> dict[str, str]:
+    """Every literal stage name ``lab_arena`` reports, mapped to its file."""
+    reported: dict[str, str] = {}
+    for path in sorted(Path(REPO_ROOT, "lab_arena").rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            func = node.func
+            if not isinstance(func, ast.Attribute) or func.attr not in ("stage", "record"):
+                continue
+            owner = func.value
+            if not isinstance(owner, ast.Name) or owner.id != "telemetry":
+                continue
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                reported.setdefault(first.value, str(path.relative_to(REPO_ROOT)))
+    return reported
+
+
+def test_every_reported_stage_name_is_admitted_by_the_exporter() -> None:
+    """A stage the pipeline reports but the allowlist omits is dropped SILENTLY.
+
+    ``telemetry.stage``/``telemetry.record`` never raise, and the exporter
+    drops an unknown ``arena.stage`` whole, so the only symptom is a span that
+    never appears. ``review_route_preflight`` ran on every driver tick from
+    2026-11-19 and exported nothing for the whole of that time. Pair this with
+    ``test_recorded_stage_names_match_the_pipeline_seam``, which walks the set
+    in the other direction.
+    """
+    from gateway.observability.otel_bootstrap import ARENA_TASK_STAGES
+
+    missing = {
+        stage: path
+        for stage, path in _reported_stage_names().items()
+        if stage not in ARENA_TASK_STAGES
+    }
+    assert not missing, (
+        "lab_arena reports stage names the exporter drops whole: %s — add each "
+        "to ARENA_TASK_STAGES or stop reporting it" % sorted(missing.items())
+    )

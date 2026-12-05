@@ -15,7 +15,7 @@ from lab_arena.collection_vault import StandingRequest
 from lab_arena.lead_orders import vault_client
 from lab_arena.lead_orders.vault_client import VaultClient, VaultUnavailable
 from lead_order_vault import envelope, privacy
-from scripts.prepare_collection_experiment import lock_pool_vault_request
+from scripts.prepare_collection_experiment import VAULT_READ_PERMITS, lock_pool_vault_request
 
 PAID = {"method": "POST", "url": "https://openrouter.ai/api/v1/chat/completions"}
 READ = {"method": "GET", "url": privacy.CONTENT_URL + "?id=gen-1"}
@@ -50,6 +50,24 @@ def test_reads_use_only_their_band_and_a_paid_request_still_enters(tmp_path):
         assert time.monotonic() - started < collection_vault.READ_GATE_SECONDS + 0.5
         assert _request(send, gate(40)).call(dict(PAID, timeout_seconds=2), 2)["receipt"]
     assert sent == ["POST"]
+
+
+@pytest.mark.parametrize("free_lane", range(VAULT_READ_PERMITS))
+def test_privacy_read_reaches_the_only_free_permit_before_timeout(tmp_path, free_lane):
+    sent = []
+
+    def send(document, scope, timeout):
+        sent.append((document["method"], scope["original_receipt"]))
+        return {"status": 404}
+
+    with ExitStack() as busy:
+        for lane in range(VAULT_READ_PERMITS):
+            if lane != free_lane:
+                busy.enter_context(lock_pool_vault_request(tmp_path, lane, 5, read=True))
+        gate = lambda seconds, **kind: lock_pool_vault_request(tmp_path, 0, seconds, **kind)
+        request = _request(send, gate)
+        assert request.call(dict(READ), 8) == {"status": 404}
+    assert sent == [("GET", request.receipt)]
 
 
 def test_a_paid_request_may_use_a_free_read_permit(tmp_path):

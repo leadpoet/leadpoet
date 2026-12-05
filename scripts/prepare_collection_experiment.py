@@ -52,7 +52,7 @@ def _open_lock_directory(directory):
 
 
 @contextmanager
-def lock_pool_directory(directory, *, timeout=None, alternate_directories=None):
+def lock_pool_directory(directory, *, timeout=None, alternate_directories=None, immediate_alternates=0):
     import fcntl
 
     if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
@@ -72,7 +72,10 @@ def lock_pool_directory(directory, *, timeout=None, alternate_directories=None):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                time.sleep(min(0.1, remaining))
+                if immediate_alternates > 0:
+                    immediate_alternates -= 1
+                else:
+                    time.sleep(min(0.1, remaining))
                 if alternate_directories is not None and time.monotonic() < deadline:
                     replacement = _open_lock_directory(next(alternate_directories))
                     os.close(fd)
@@ -102,7 +105,11 @@ def lock_pool_vault_request(directory, lane, timeout, *, read=False):
     else:
         names = (index % VAULT_REQUEST_PERMITS for index in count(lane, 37))
     slots = (directory / f".vault-request-{name}" for name in names)
-    return lock_pool_directory(next(slots), timeout=timeout, alternate_directories=slots)
+    # A read has one second. Visit its whole band once before polling at 100 ms.
+    return lock_pool_directory(
+        next(slots), timeout=timeout, alternate_directories=slots,
+        immediate_alternates=VAULT_READ_PERMITS - 1 if read else 0,
+    )
 
 
 def lock_pool_preview(directory, shard, *, lane=None, lanes=0):

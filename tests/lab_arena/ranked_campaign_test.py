@@ -19,11 +19,12 @@ def test_catalog_price_and_capabilities(model):
         policy.validate_catalog(model, dict(endpoint, supported_parameters=[]))
 
 
-def test_multiple_native_turns_require_exact_case_and_schema(monkeypatch):
+@pytest.mark.parametrize("bounded", [False, True])
+def test_multiple_native_turns_require_exact_case_and_schema(monkeypatch, bounded):
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
     schema = {"type": "json_schema"}
     case = ranked_cases.RankedCase(1, "Example", 1, 500, "b" * 64, policy.digest(messages))
-    monkeypatch.setattr(ranked_cases, "cases", lambda: (case,))
+    monkeypatch.setattr(ranked_cases, "cases", lambda bounded_actions=False: (case,) if bounded_actions == bounded else ())
     monkeypatch.setattr(ranked_cases, "ACTION_SCHEMA_SHA256", policy.digest(schema))
     messages += [{"role": "assistant", "content": "{}"}, {"role": "user", "content": "result"}]
     request = policy.build_request(SimpleNamespace(case=case), policy.SONNET, messages, schema)

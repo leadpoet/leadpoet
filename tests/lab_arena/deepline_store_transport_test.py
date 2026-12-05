@@ -205,3 +205,74 @@ def test_priority_list_uses_v2_and_ordinary_keeps_v1():
     assert ordinary == dict(p_round_id='round', p_run_id='', p_after_entry_id=100, p_limit=1)
     assert priority == {**ordinary, 'p_successful_execute_only': True}
     store.close()
+
+
+PUBLIC_COLLECTION_READ_RPCS = [
+    "collection_participation_v1",
+    "collection_public_miners_v1",
+    "collection_pool_active_v1",
+]
+
+
+@pytest.mark.parametrize("function", PUBLIC_COLLECTION_READ_RPCS)
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_public_collection_read_outage_is_unavailable_not_a_bare_store_error(function, status):
+    """A store outage must reach the API as ArenaStoreUnavailable, which answers 503.
+
+    These three RPCs are LANGUAGE sql STABLE. Before they were replayable, an
+    upstream 502/503 raised the base ArenaStoreError, which has no exception
+    handler in lab_arena.api, so /arena/v1/collection/status and
+    /arena/v1/collection/miners answered a bare 500 with no Retry-After and no
+    arena.denial while their select-backed siblings answered 503.
+    """
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(status, json={"message": "unavailable"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    store = PostgrestTransport(
+        "https://db.example", service_key="sb_secret_test", http_client=client,
+    )
+    with pytest.raises(ArenaStoreUnavailable):
+        store.rpc(function, {})
+    # One replay only: the read is side-effect free, the budget stays at two.
+    assert len(requests) == 2
+    store.close()
+
+
+@pytest.mark.parametrize("function", PUBLIC_COLLECTION_READ_RPCS)
+def test_public_collection_read_recovers_on_the_replay(function):
+    responses = [httpx.Response(503, json={"message": "unavailable"}),
+                 httpx.Response(200, json={"status": "ok"})]
+
+    def handle(request):
+        return responses.pop(0)
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    store = PostgrestTransport(
+        "https://db.example", service_key="sb_secret_test", http_client=client,
+    )
+    assert store.rpc(function, {}) == {"status": "ok"}
+    assert responses == []
+    store.close()
+
+
+def test_mutating_collection_rpc_keeps_the_no_replay_policy():
+    """The widening is reads only; a spending RPC must still never replay a POST."""
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(503, json={"message": "unavailable"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    store = PostgrestTransport(
+        "https://db.example", service_key="sb_secret_test", http_client=client,
+    )
+    with pytest.raises(ArenaStoreError) as raised:
+        store.rpc("collection_reward_start_v1", {})
+    assert not isinstance(raised.value, ArenaStoreUnavailable)
+    assert len(requests) == 1
+    store.close()

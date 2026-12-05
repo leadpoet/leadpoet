@@ -69,9 +69,12 @@ _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 class VaultUnavailable(RuntimeError):
     """The vault could not be reached or refused the request; carries a safe code."""
 
-    def __init__(self, code: str, *, forwarded: Optional[bool], status: Optional[int] = None) -> None:
+    def __init__(self, code: str, *, forwarded: Optional[bool], status: Optional[int] = None,
+                 reason=None, timings_ms=None) -> None:
         super().__init__(code)
         self.code = code
+        self.reason = reason
+        self.timings_ms = timings_ms
         # The vault's HTTP status; None when it could not be reached.
         self.status = status
         # False: the vault did not send anything to the provider. None: unknown.
@@ -124,14 +127,16 @@ class VaultClient:
         with self._lock:
             if self._client is not None and (self._client is not failed):
                 return self._client
+        verification = "identity_or_boot"
         try:
             identity, certificate = trust.connect(self._deployment)
+            verification = "base_owner"
             if self._batch_owner_reads:
                 trust.on_chain(self._deployment, identity, trust.BASE_RPC, batch=True)
             else:
                 trust.on_chain(self._deployment, identity, trust.BASE_RPC)
         except (trust.TrustError, OSError, ValueError, KeyError, TypeError):
-            raise VaultUnavailable("vault_unverified", forwarded=False) from None
+            raise VaultUnavailable("vault_unverified", forwarded=False, reason=verification) from None
         fresh = httpx.Client(verify=trust.tls_context(certificate), follow_redirects=False, trust_env=False)
         with self._lock:
             if self._client is None or self._client is failed:
@@ -152,8 +157,13 @@ class VaultClient:
         # restart, and retry once.
         try:
             return self._document(self._send(self._pinned(failed=client), path, document, timeout))
-        except _NOT_SENT:
-            raise VaultUnavailable("vault_unreachable", forwarded=False) from None
+        except _NOT_SENT as exc:
+            reason = "connect_error"
+            if isinstance(exc, httpx.ConnectTimeout):
+                reason = "connect_timeout"
+            elif isinstance(exc, httpx.PoolTimeout):
+                reason = "pool_timeout"
+            raise VaultUnavailable("vault_unreachable", forwarded=False, reason=reason) from None
 
     def _send(self, client: httpx.Client, path: str, document: Mapping[str, Any], timeout: float) -> httpx.Response:
         try:
@@ -162,8 +172,13 @@ class VaultClient:
                                timeout=httpx.Timeout(timeout, connect=CONNECT_SECONDS))
         except _NOT_SENT:
             raise
-        except httpx.HTTPError:
-            raise VaultUnavailable("vault_unreachable", forwarded=None) from None
+        except httpx.HTTPError as exc:
+            reason = "transport_error"
+            if isinstance(exc, httpx.ReadTimeout):
+                reason = "read_timeout"
+            elif isinstance(exc, httpx.WriteTimeout):
+                reason = "write_timeout"
+            raise VaultUnavailable("vault_unreachable", forwarded=None, reason=reason) from None
 
     @staticmethod
     def _document(response: httpx.Response) -> Dict[str, Any]:
@@ -177,7 +192,8 @@ class VaultClient:
             # Over the pinned session only the vault answers, and it refuses
             # with a 4xx only before it contacts the provider.
             raise VaultUnavailable("vault_" + str(code or status), status=status,
-                                   forwarded=False if 400 <= status < 500 else None)
+                                   forwarded=False if 400 <= status < 500 else None,
+                                   timings_ms=document.get("timings_ms") if isinstance(document, dict) else None)
         return document
 
     def check(
@@ -239,6 +255,10 @@ class VaultClient:
                 != hashlib.sha256(envelope.canonical(result["standing_credit"])).hexdigest()
             ):
                 raise ValueError
+            if privacy_read and receipt.get("outcome") == "transport_error":
+                # The signed, scope-checked receipt proves the free read reached the provider path.
+                raise VaultUnavailable("standing_vault_receipt_invalid", forwarded=None,
+                                       reason="provider_transport_error", timings_ms=result.get("timings_ms"))
             if privacy_read and receipt.get("outcome") != "response":
                 raise ValueError
             if receipt.get("outcome") == "response" and (

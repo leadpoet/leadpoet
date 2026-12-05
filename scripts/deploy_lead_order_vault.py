@@ -8,7 +8,9 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 import tempfile
 from pathlib import Path
 from typing import Mapping, Optional
@@ -167,9 +169,72 @@ def deployment_status(path: Path = DEFAULT_DEPLOYMENT_FILE, *, verify_live=False
               "next_compose_hashes": list(loaded.get("next_compose_hashes", []))}
     if verify_live:
         identity, _ = trust.connect(loaded)
-        report.update(verified_live=True, live_compose_hash=identity.get("compose_hash"),
+        report.update(verified_live=True, live_compose_hash=identity.get("compose_hash"), live_boot_id=identity.get("boot_id"),
                       app_owner=trust.on_chain(loaded, identity, rpc_url))
     return report
+
+
+_PILOT_TIMER = "leadpoet-collection-pilot.timer"
+_PILOT_SERVICE = "leadpoet-collection-pilot.service"
+
+
+def _unit_states(*units):
+    result = subprocess.run(
+        ["/usr/bin/systemctl", "show", "--property=ActiveState", "--value", *units],
+        check=True, capture_output=True, text=True,
+    )
+    return result.stdout.split()
+
+
+def collection_update(compose, owner):
+    """Hold the production worker timer across the operator's manual Phala commit."""
+    compose = compose.lower().removeprefix("0x")
+    before = deployment_status(verify_live=True)
+    if (not re.fullmatch(r"[0-9a-f]{64}", compose)
+            or compose not in {before["compose_hash"], *before["next_compose_hashes"]}
+            or not _HEX_ADDRESS_RE.fullmatch(owner)
+            or before["app_owner"].lower() != owner.lower() or not before.get("live_boot_id")):
+        raise DeploymentConfigError("expected a staged build, verified old boot and matching Safe owner")
+    if _unit_states(_PILOT_TIMER) != ["active"]:
+        raise DeploymentConfigError("pilot timer was not active; preserve the existing operator pause")
+
+    def set_timer(action):
+        subprocess.run(["sudo", "-n", "/usr/bin/systemctl", action, _PILOT_TIMER], check=True)
+
+    print("Previously active timer. Old boot:", before["live_boot_id"], flush=True)
+    set_timer("stop")
+    # The oneshot dispatcher stays activating until all its shard loops have drained.
+    # Also inspect the loaded shard instances so an independently started one is visible.
+    deadline = time.monotonic() + 2 * 3600
+    while True:
+        if _unit_states(_PILOT_TIMER) != ["inactive"]:
+            raise DeploymentConfigError("pilot timer did not stay stopped")
+        parent = _unit_states(_PILOT_SERVICE)
+        shards = _unit_states("leadpoet-collection-shard@*.service")
+        if parent == ["inactive"] and all(state == "inactive" for state in shards):
+            break
+        if "failed" in parent + shards or time.monotonic() >= deadline:
+            raise DeploymentConfigError("drain incomplete; inspect units before committing in Phala")
+        time.sleep(5)
+    print("Collection drained. Commit the reviewed update in Phala now.", flush=True)
+    deadline = time.monotonic() + 1800
+    while time.monotonic() < deadline:
+        try:
+            live = deployment_status(verify_live=True)
+        except (trust.TrustError, chain.ChainError, OSError, ValueError):
+            time.sleep(15)
+            continue
+        if (live.get("live_boot_id") and live["live_boot_id"] != before["live_boot_id"]
+                and str(live["live_compose_hash"]).lower().removeprefix("0x") == compose
+                and live["app_owner"].lower() == owner.lower()):
+            if _unit_states(_PILOT_TIMER) != ["inactive"]:
+                raise DeploymentConfigError("timer changed during cutover; inspect the release lock")
+            set_timer("start")
+            if _unit_states(_PILOT_TIMER) != ["active"]:
+                raise DeploymentConfigError("verified boot but pilot timer did not resume")
+            return {"resumed": True, "live_compose_hash": compose, "live_boot_id": live["live_boot_id"]}
+        time.sleep(15)
+    raise DeploymentConfigError("new boot was not verified in 30 minutes; timer remains stopped")
 
 
 def stage_next(*, app_compose: Path, image_digest: str, output_path=DEFAULT_DEPLOYMENT_FILE) -> dict[str, object]:
@@ -285,6 +350,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preview identifiers offline, without writing a deployment",
     )
 
+    update = sub.add_parser("collection-update", help="Drain the gateway worker during a manual Phala update")
+    update.add_argument("--expected-compose-hash", required=True)
+    update.add_argument("--expected-owner", required=True)
     stage = sub.add_parser(
         "stage-next",
         help="Add a prepared, reviewed build to next_compose_hashes before committing it in Phala",
@@ -331,12 +399,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 expected_compose_hash=args.expected_compose_hash, app_compose=args.app_compose,
                 image_digest=args.image_digest,
             )
+        elif args.command == "collection-update":
+            report = collection_update(args.expected_compose_hash, args.expected_owner)
         elif args.command == "stage-next":
             report = stage_next(app_compose=args.app_compose, image_digest=args.image_digest,
                                 output_path=args.deployment)
         else:
             report = deployment_status(args.deployment, verify_live=args.verify_live, rpc_url=args.rpc)
-    except (DeploymentConfigError, trust.TrustError, chain.ChainError, OSError, ValueError) as exc:
+    except (DeploymentConfigError, trust.TrustError, chain.ChainError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2, sort_keys=True))

@@ -130,7 +130,7 @@ key. Compare it with what Leadpoet reports now and then.
 
 1. Merge the change to `main`, then run **Lead-order vault release** from
    Actions on `main`. It builds the image twice, stops unless both digests
-   match, pushes `ghcr.io/leadpoet/lead-order-vault@sha256:…`, and uploads
+   match, pushes `ghcr.io/leadpoet/lead-order-vault@sha256:â€¦`, and uploads
    `docker-compose.yml` pinned to that digest with `release.json` (commit,
    image, commit time used as the build time, BuildKit image).
 2. Prepare the update in Phala Cloud with that compose file. Set the
@@ -158,12 +158,31 @@ key. Compare it with what Leadpoet reports now and then.
    `next_compose_hashes` in `deployment.json`. Merge that, then deploy it to
    the gateway and the collection runner. They then accept the updated vault
    as soon as it boots, after the full boot verification and the Base
-   approval check, so sealed-key collection does not stop. A boot whose TLS
+   approval check. A boot whose TLS
    key is not pinned (every restart and update) is checked with the
    dstack verifier, which runs from the pinned image with `--pull=never`, so
    the gateway host must already have `trust.VERIFIER_IMAGE`. Miners need a
    local `dstack-verifier` or that image for the same check until step 5
-   pins the new boot. Then commit the update in Phala.
+   pins the new boot.
+   On the gateway, run the following under the normal collection release lock
+   from the staged collection runner in an attached operator session. Supply the
+   hash from step 2 and the Safe address independently verified in step 3.
+
+       /usr/bin/flock --exclusive /home/ec2-user/.config/leadpoet/gateway-restart.lock \
+         /home/ec2-user/venv311/bin/python3 -m scripts.deploy_lead_order_vault collection-update \
+         --expected-compose-hash <sha256> --expected-owner <safe-address>
+
+   Wait for **Collection drained** before committing the update in Phala. The
+   command stops the pilot timer and waits for the dispatcher and all loaded
+   shards to finish their funded jobs. It restarts the timer only after a
+   different boot verifies against the expected build and Safe. An existing
+   operator pause stays in place. If interrupted, keep the release lock, check
+   the timer and unit states, and run `status --verify-live` from the staged
+   runner. Before manually restoring a previously active timer, compare the
+   verified live build and Safe with the release record and confirm the live
+   boot ID differs from the old boot ID printed by the command. For a cancelled
+   cutover verify the original build and owner. Confirm fresh worker starts
+   and accepted work in Data Capture after resuming.
 5. Run `cli verify`. It reads the approval of its `compose_hash` from Base
    and prints `app_owner`, which must be the Safe. Then run `activate` with
    the prepared `app-compose.json` and the release digest. It pins the new
@@ -185,6 +204,23 @@ the compose file. Then compare the compose file's hash with the one
 itself, so it only shows the hash is approved, not that it is the only
 one. Also check the app contract's `ComposeHashAdded` events on Basescan:
 every approved hash should be one you can rebuild.
+
+## Diagnosing standing vault calls
+
+On one worker shard, set `LAB_ARENA_VAULT_DIAGNOSTICS=1` in its environment
+for the next normal worker start. The shard journals successful sealed
+OpenRouter calls and privacy reads alongside failures. Other shards report
+failures only. Group `collection_vault_attempt` by `operation`, `stage` and
+`reason`. Use `job_tag` for distinct jobs and `call_tag` to match a privacy
+read to its original paid call. A repeat privacy read is another attempt.
+Compare the canary with its own traffic before comparing it to other shards.
+
+`gate_ms` covers local admission and `elapsed_ms` the whole exchange. A vault
+build with phase timing also reports `authorization_ms` and `provider_ms`
+when those phases complete and the worker receives the result. Missing
+timing is unknown. Worker timeouts can leave an exchange without a reply.
+Compare privacy-read errors, pre-dispatch paid failures and accepted jobs
+per hour before changing deadlines. Remove the shard override after sampling.
 
 ## Known limits
 

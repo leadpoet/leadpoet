@@ -12,6 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
+import os
+from tempfile import NamedTemporaryFile
+from uuid import UUID
 from pathlib import Path
 
 from psycopg2.extras import Json
@@ -78,39 +81,50 @@ def window(since, until):
 PAGE_SIZE = 256
 
 
+def candidate_page(db, since, until, cursor, limit, pending):
+    with db:
+        with db.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute("SET LOCAL ROLE lab_arena_owner")
+            cur.execute("SET LOCAL statement_timeout='15s'")
+            if cursor is None:
+                predicate = ""
+                params = (since, until, limit)
+            else:
+                predicate = "AND (j.created_at,j.job_id) > (%s,%s::uuid)"
+                params = (since, until, cursor[0], cursor[1], limit)
+            if pending:
+                # The owner RPC validates every original receipt. This hint removes
+                # free calls and already credited charges before fetching evidence.
+                predicate += """
+                    AND EXISTS(SELECT FROM public.collection_calls c
+                        JOIN public.collection_call_receipts r USING(job_id,request_id)
+                        WHERE c.job_id=j.job_id AND c.key_id=j.openrouter_key_id
+                          AND c.provider='openrouter' AND r.cost_microusd>0
+                          AND r.cost_microusd<=c.reserved_microusd AND r.provider_id IS NOT NULL
+                          AND NOT EXISTS(SELECT FROM public.collection_interrupted_reimbursements paid
+                              WHERE (paid.job_id,paid.request_id)=(c.job_id,c.request_id)))"""
+            cur.execute(
+                f"""SELECT j.created_at,j.job_id::text,j.batch_id,
+                           g.incomplete_generator_sha256
+                      FROM public.collection_jobs j
+                      JOIN public.collection_governed_jobs g USING(job_id)
+                     WHERE j.created_at >= %s AND j.created_at < %s
+                       {predicate}
+                       AND {ELIGIBLE}
+                     ORDER BY j.created_at,j.job_id
+                     LIMIT %s""",
+                params,
+            )
+            return list(cur.fetchall())
+
+
 def candidate_pages(db, since, until):
     """Yield deterministic pages of immutable proof identifiers."""
-
     cursor = None
-    while True:
-        with db:
-            with db.cursor() as cur:
-                cur.execute("SET TRANSACTION READ ONLY")
-                cur.execute("SET LOCAL ROLE lab_arena_owner")
-                cur.execute("SET LOCAL statement_timeout='15s'")
-                if cursor is None:
-                    predicate = ""
-                    params = (since, until, PAGE_SIZE)
-                else:
-                    predicate = "AND (j.created_at,j.job_id) > (%s,%s::uuid)"
-                    params = (since, until, cursor[0], cursor[1], PAGE_SIZE)
-                cur.execute(
-                    f"""SELECT j.created_at,j.job_id::text,j.batch_id,
-                               g.incomplete_generator_sha256
-                          FROM public.collection_jobs j
-                          JOIN public.collection_governed_jobs g USING(job_id)
-                         WHERE j.created_at >= %s AND j.created_at < %s
-                           {predicate}
-                           AND {ELIGIBLE}
-                         ORDER BY j.created_at,j.job_id
-                         LIMIT %s""",
-                    params,
-                )
-                page = list(cur.fetchall())
-        if not page:
-            return
+    while page := candidate_page(db, since, until, cursor, PAGE_SIZE, False):
         yield page
-        cursor = (page[-1][0], page[-1][1])
+        cursor = page[-1][:2]
 
 
 def verify(objects, rows, workers):
@@ -210,6 +224,49 @@ def reconcile(db, objects, since, until, *, apply, workers=6):
     return result
 
 
+def pending_visit(db, objects, since, until, state_file, *, apply, workers, limit=64):
+    """Check one page of original unpaid receipts and revisit them after each sweep."""
+    if until <= since or not 1 <= limit <= PAGE_SIZE:
+        raise ValueError("invalid pending interruption window")
+    try:
+        position = json.loads(state_file.read_bytes())
+    except FileNotFoundError:
+        position = {}
+    if position and position["since"] != since.isoformat():
+        raise ValueError("pending cursor belongs to a different authorization window")
+    left = parse_utc(position["slice"]) if "slice" in position else since
+    horizon = parse_utc(position["horizon"]) if "horizon" in position else until
+    if not since <= left < horizon <= until:
+        raise ValueError("pending cursor exceeds the authorized window")
+    stop = min(horizon, left + MAX_WINDOW)
+    cursor = None
+    if position.get("after") is not None:
+        stamp, job = position["after"]
+        cursor = (parse_utc(stamp), str(UUID(job)))
+        if not left <= cursor[0] < stop:
+            raise ValueError("pending cursor lies outside its slice")
+    page = candidate_page(db, left, stop, cursor, limit, True)
+    proofs = verify(objects, page, workers)
+    recorded, result = record_reimbursements(db, proofs, apply=apply)
+    after = [page[-1][0].isoformat(), page[-1][1]] if len(page) == limit else None
+    finished = after is None and stop == horizon
+    if apply:
+        # Commit first. A crash before checkpointing repeats the original checks.
+        # The existing unique receipt keys make this safe. Freeze the upper bound
+        # so continuous arrivals cannot prevent another scan for older late bills.
+        next_position = {"since": since.isoformat()}
+        if not finished:
+            next_position.update(slice=(left if after else stop).isoformat(),
+                                 horizon=horizon.isoformat(), after=after)
+        with NamedTemporaryFile(mode="w", dir=state_file.parent, delete=False) as temp:
+            json.dump(next_position, temp)
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.replace(temp.name, state_file)
+    return {"candidates": len(page), "verified": len(proofs), "recorded": recorded,
+            "sweep_complete": finished, "database": result or {}}
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--since", required=True, type=parse_utc)
@@ -222,6 +279,8 @@ def build_parser():
         default=DEFAULT_PROFILE,
         help="approved gateway profile for the RDS owner connection",
     )
+    parser.add_argument("--pending-state", type=Path,
+                        help="check one page of uncredited charges; apply saves the operator cursor")
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--apply", action="store_true")
     return parser
@@ -232,7 +291,11 @@ def main(argv=None):
     if args.workers < 1 or args.workers > MAX_WORKERS:
         raise SystemExit(f"--workers must be between 1 and {MAX_WORKERS}")
     until = args.until or datetime.now(timezone.utc)
-    since, until = window(args.since, until)
+    since = args.since
+    if not args.pending_state:
+        since, until = window(since, until)
+    elif until <= since:
+        raise SystemExit("--until must be later than --since")
 
     session = gateway_iam_session(profile=args.aws_profile)
     objects = S3ObjectStore(
@@ -242,20 +305,19 @@ def main(argv=None):
     with closing(
         connect(args.local_port, args.ca_file, profile=args.aws_profile)
     ) as db:
-        print(
-            json.dumps(
-                reconcile(
-                    db,
-                    objects,
-                    since,
-                    until,
-                    apply=args.apply,
-                    workers=args.workers,
-                ),
-                sort_keys=True,
-            ),
-            flush=True,
-        )
+        if args.pending_state is None:
+            result = reconcile(db, objects, since, until, apply=args.apply, workers=args.workers)
+        else:
+            import fcntl
+            with args.pending_state.with_suffix(".lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    print(json.dumps({"status": "pending_visit_active"}))
+                    return
+                result = pending_visit(db, objects, since, until, args.pending_state,
+                                       apply=args.apply, workers=args.workers)
+        print(json.dumps(result, sort_keys=True), flush=True)
 
 
 if __name__ == "__main__":

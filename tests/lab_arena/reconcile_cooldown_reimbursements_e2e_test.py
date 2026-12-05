@@ -3,6 +3,7 @@
 from datetime import timedelta
 import json
 
+import pytest
 from psycopg2.extras import Json
 
 from scripts import reconcile_cooldown_reimbursements as cli
@@ -44,8 +45,9 @@ def _run_main(monkeypatch, pool, objects, args):
     cli.main(args)
 
 
+@pytest.mark.parametrize("pending", [False, True])
 def test_cli_reconciles_real_13000_job_with_local_objects(
-    ranked_pool, tmp_path, monkeypatch, capsys
+    ranked_pool, tmp_path, monkeypatch, capsys, pending
 ):
     pool = ranked_pool
     for migration in (785, 825, 851):
@@ -102,6 +104,8 @@ def test_cli_reconciles_real_13000_job_with_local_objects(
         "--workers",
         "1",
     ]
+    if pending:
+        common.extend(["--pending-state", str(tmp_path / "pending.json")])
     _run_main(monkeypatch, pool, objects, common)
     preview = json.loads(capsys.readouterr().out)
     assert preview["candidates"] == 1
@@ -136,5 +140,8 @@ def test_cli_reconciles_real_13000_job_with_local_objects(
     _run_main(monkeypatch, pool, objects, common)
     replay = json.loads(capsys.readouterr().out)
     assert replay["recorded"] == 0
-    assert replay["database"]["amount_microusd"] == 0
-    assert replay["database"]["already_recorded"] == 1
+    if pending:
+        assert replay["candidates"] == 0 and replay["sweep_complete"]
+    else:
+        assert replay["database"]["amount_microusd"] == 0
+        assert replay["database"]["already_recorded"] == 1

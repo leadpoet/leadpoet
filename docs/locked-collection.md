@@ -391,4 +391,13 @@ python -m scripts.reconcile_cooldown_reimbursements --since 2026-12-04T17:40:00Z
 
 Compare the preview's verified charges and reward target with the private incident ledger. Add `--apply` to record eligible receipts. Each page rechecks available funding when it runs. Revisit the same window when unpriced bills settle or a later epoch has room for a deferred target. Each provider charge can contribute once.
 
+For recurring owner visits, use the same command with a fixed authorized `--since` and
+`--pending-state /private/operator/reimbursement-cursor.json`. Each invocation verifies
+at most 64 proof-bearing jobs with an uncredited positive charge. It scans bounded
+assignment windows up to seven days wide. A complete sweep returns to the authorized
+start so it can find late bills and targets deferred for capacity. Only `--apply`
+advances the cursor. A lost cursor can be rebuilt from the original receipts.
+Keep the cursor private on the existing owner operator and use its approved AWS profile.
+The gateway watcher and all validators keep their current database permissions.
+
 A pinned operator catalogue can also prioritize unissued student and teacher draws against a verified opposite-model control on the same sales case and presentation. The control has eight graded runs, including a pass and a failure. The catalogue identifies the original model, batch and slots. This lets the operator prepare an affordable student wave for the next epoch. The worker checks the signed grant, current epoch budget and provider route before funding each execution.

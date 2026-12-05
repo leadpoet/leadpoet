@@ -36,6 +36,7 @@ certificate only because the identity's receipts key signed it.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import datetime
 import hashlib
 import hmac
@@ -121,6 +122,19 @@ class VaultError(Exception):
         super().__init__(code)
         self.code = code
         self.status = status
+        self.timings_ms = None
+
+
+@contextmanager
+def _measure_phase(private, phase):
+    if private is None or "timings_ms" not in private:
+        yield
+        return
+    started = time.monotonic_ns()
+    try:
+        yield
+    finally:
+        private["timings_ms"][phase] = (time.monotonic_ns() - started) // 1_000_000
 
 
 def _evaluation_canonical(value) -> bytes:
@@ -523,8 +537,15 @@ class Vault:
             or not isinstance(document["standing"], dict)
         ):
             raise VaultError("request_invalid")
+        request = document["request"]
         private = {}
-        result = self.call(document["request"], standing=document["standing"], private=private)
+        if privacy.standing_openrouter_operation(request):
+            private["timings_ms"] = {}
+        try:
+            result = self.call(request, standing=document["standing"], private=private)
+        except VaultError as exc:
+            exc.timings_ms = private.get("timings_ms")
+            raise
         return {**result, **private}
 
     def _authorize_evaluation_chat(self, scope, method, parts, body, sealed, header):
@@ -926,7 +947,8 @@ class Vault:
                     or header.provider != provider
                 ):
                     raise VaultError("standing_scope_mismatch")
-                authorization = self._authorize_standing(standing, method, parts, body, envelope, header)
+                with _measure_phase(private, "authorization"):
+                    authorization = self._authorize_standing(standing, method, parts, body, envelope, header)
                 if isinstance(authorization, Mapping):
                     evaluation_binding = authorization
                     credit_due = authorization.get("observe_credit") is True
@@ -1011,7 +1033,8 @@ class Vault:
             timeout = min(timeout, privacy.CONTENT_TIMEOUT_SECONDS)
             max_bytes = min(max_bytes, privacy.CONTENT_MAX_BYTES)
         try:
-            response = self._upstream(method, parts.hostname, keyed_target, outbound, body, timeout, max_bytes)
+            with _measure_phase(private, "provider"):
+                response = self._upstream(method, parts.hostname, keyed_target, outbound, body, timeout, max_bytes)
             # The vault requests identity encoding. Opaque coded bytes cannot
             # undergo the normal key-echo inspection or safely be returned.
             if any(k.lower() == "content-encoding" and v.strip().lower() not in ("", "identity")
@@ -1315,7 +1338,10 @@ def make_handler(vault: Vault):
             try:
                 self._reply(200, action())
             except VaultError as error:
-                self._reply(error.status, {"error": error.code})
+                detail = {"error": error.code}
+                if error.timings_ms:
+                    detail["timings_ms"] = error.timings_ms
+                self._reply(error.status, detail)
             except Exception:  # never echo internals; the request is not logged
                 self._reply(500, {"error": "vault_error"})
 

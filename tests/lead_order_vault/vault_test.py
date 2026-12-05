@@ -1155,6 +1155,9 @@ def test_a_standing_key_reads_only_the_stored_content_of_the_call_it_paid_for():
 
     answer = read("https://openrouter.ai/api/v1/generation/content?id=gen-1.a%3Ab")
     assert answer["status"] == 404
+    assert set(answer["timings_ms"]) == {"authorization", "provider"}
+    assert all(type(ms) is int and ms >= 0 for ms in answer["timings_ms"].values())
+    assert "timings_ms" not in _check_receipt(answer["receipt"])
     assert json.loads(base64.b64decode(answer["body_b64"])) == {"content_verdict": "clean"}
     assert fetched == [("GET", "/api/v1/generation/content?id=gen-1.a%3Ab", "Bearer " + OPENROUTER_KEY)]
     assert asked[0]["readback"] is True and asked[0]["request"] == "generate-1"
@@ -1164,8 +1167,12 @@ def test_a_standing_key_reads_only_the_stored_content_of_the_call_it_paid_for():
         ("https://openrouter.ai/api/v1/activity?id=gen-1.a%3Ab", scope),
         ("https://openrouter.ai/api/v1/generation/content?id=gen-1.a%3Ab", dict(scope, job="job-2")),
     ):
-        with pytest.raises(VaultError):
+        with pytest.raises(VaultError) as refusal:
             read(url, other)
+        if "/activity" in url:
+            assert not refusal.value.timings_ms  # route rejected before authorization
+        else:
+            assert set(refusal.value.timings_ms) == {"authorization"}
     assert len(fetched) == 1 and len(asked) == 1
 
     protected = "private-response-sentinel"
@@ -1193,8 +1200,10 @@ def test_a_standing_key_reads_only_the_stored_content_of_the_call_it_paid_for():
     query.pop("body_b64")
     assert client.standing_call(query, scope, 8) == answer
     answer["receipt"] = vault._signed(dict(answer["receipt"]["document"], outcome="transport_error", response_sha256=None))
-    with pytest.raises(VaultUnavailable, match="standing_vault_receipt_invalid"):
+    with pytest.raises(VaultUnavailable, match="standing_vault_receipt_invalid") as failure:
         client.standing_call(query, scope, 8)
+    assert failure.value.reason == "provider_transport_error"
+    assert failure.value.timings_ms == answer["timings_ms"]
 
 
 @pytest.mark.parametrize("headers", [{"bad name": "x"}, {"x:y": "z"}, {"x-a": "caf\u00e9"}])

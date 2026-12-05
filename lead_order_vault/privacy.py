@@ -41,6 +41,18 @@ class Unreadable(ValueError):
     """OpenRouter's answer is not the recorded shape, so nothing is proved."""
 
 
+def standing_openrouter_operation(request: Any) -> Optional[str]:
+    """Journal label only. Authorization continues to validate the complete request."""
+    if not isinstance(request, Mapping) or not isinstance(request.get("url"), str):
+        return None
+    method, url = request.get("method"), request["url"]
+    if method == "POST" and url.startswith("https://openrouter.ai/"):
+        return "paid_post"
+    if method == "GET" and url.partition("?")[0] == CONTENT_URL:
+        return "privacy_read"
+    return None
+
+
 def workspace_id(key: Any) -> str:
     """The workspace a key belongs to, from OpenRouter's answer about that key."""
 
@@ -145,5 +157,5 @@ def content_verdict(status: int, document: Any, *, generation_id: Optional[str] 
 __all__ = [
     "CLEAN", "CONTENT_URL", "DATA_SHARING_ENABLED", "DESTINATIONS_URL", "LOGGING_ENABLED", "PENDING", "STORED",
     "TRACE_DESTINATION_PRESENT", "UNKNOWN", "Unreadable", "WORKSPACE_URL", "content_verdict", "refusal",
-    "workspace_id", "vault_verdict", "CONTENT_PATH", "CONTENT_TIMEOUT_SECONDS", "CONTENT_MAX_BYTES",
+    "workspace_id", "standing_openrouter_operation", "vault_verdict", "CONTENT_PATH", "CONTENT_TIMEOUT_SECONDS", "CONTENT_MAX_BYTES",
 ]

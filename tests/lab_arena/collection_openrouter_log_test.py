@@ -114,3 +114,74 @@ def test_overlap_counts_cross_worker_responses_and_preserves_unknown_outcomes():
         ("a", "1", 2, 1, 0.0), ("a", "2-4", 2, 2, 50.0), ("b", "1", 1, 1, 0.0),
     ]
     assert rows[1]["reasons_429"] == {"unknown": 1} and rows[1]["in_flight_budget_402"] == 1
+
+
+def test_canary_separates_paid_and_privacy_and_hides_private_fields(monkeypatch, capsys):
+    from lead_order_vault import privacy
+    from lab_arena.lead_orders.vault_client import VaultUnavailable
+
+    calls = []
+    old = {"receipt": {"document": {}}}
+    reply = {**old, "status": 200, "timings_ms": {"authorization": 3, "provider": 17, "secret": "private"}}
+    def send(doc, scope, timeout):
+        calls.append(doc["method"])
+        return reply
+
+    monkeypatch.setenv("LAB_ARENA_VAULT_DIAGNOSTICS", "1")
+    req = collection_vault.StandingRequest(SimpleNamespace(standing_call=send), "private-job", "private-lease", "private-id")
+    post = {"method": "POST", "url": "https://openrouter.ai/api/v1/chat/completions"}
+    get = {"method": "GET", "url": privacy.CONTENT_URL + "?id=private-generation"}
+    assert req.call(post, 15) is reply
+    assert req.call(get, 8) is reply
+    reply = old
+    assert req.call(get, 8) is old
+    records = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    assert [r["operation"] for r in records] == ["paid_post", "privacy_read", "privacy_read"]
+    assert len({r["call_tag"] for r in records}) == len({r["job_tag"] for r in records}) == 1
+    assert (records[0]["provider_ms"], records[1]["authorization_ms"]) == (17, 3)
+    assert "provider_ms" not in records[2] and "authorization_ms" not in records[2]
+    assert "private" not in json.dumps(records) and "secret" not in json.dumps(records)
+    assert calls == ["POST", "GET", "GET"]
+
+    monkeypatch.delenv("LAB_ARENA_VAULT_DIAGNOSTICS")
+    req.call(post, 15)
+    assert capsys.readouterr().err == ""
+    error = VaultUnavailable("vault_private-message", forwarded=False, status=403,
+                             timings_ms={"authorization": 2, "provider": True})
+    def reject(*args):
+        raise error
+    req.vault.standing_call = reject
+    with pytest.raises(VaultUnavailable) as caught:
+        req.call(get, 8)
+    assert caught.value is error
+    record = json.loads(capsys.readouterr().err)
+    assert (record["stage"], record["reason"], record["vault_http_status"]) == ("vault", "other_vault_error", 403)
+    assert record["forwarded"] is False and record["authorization_ms"] == 2 and "provider_ms" not in record
+    assert "private" not in json.dumps(record)
+
+
+@pytest.mark.parametrize("failure, reason, forwarded, attempts", [
+    ("ReadTimeout", "read_timeout", None, 1),
+    ("WriteTimeout", "write_timeout", None, 1),
+    ("ConnectTimeout", "connect_timeout", False, 2),
+    ("PoolTimeout", "pool_timeout", False, 2),
+])
+def test_vault_diagnostics_preserve_original_retry_boundary(failure, reason, forwarded, attempts,
+                                                            monkeypatch, capsys):
+    import httpx
+    from lab_arena.lead_orders.vault_client import VaultClient, VaultUnavailable
+
+    sent = []
+    def fail(request):
+        sent.append(request.method)
+        raise getattr(httpx, failure)("private-transport-text")
+
+    with httpx.Client(transport=httpx.MockTransport(fail)) as http:
+        client = VaultClient({"url": "https://unused.invalid"}, "private-credential")
+        monkeypatch.setattr(client, "_pinned", lambda failed=None: http)
+        scoped = collection_vault.StandingRequest(client, "job", "lease", "request")
+        with pytest.raises(VaultUnavailable):
+            scoped.call({"method": "POST", "url": "https://openrouter.ai/api/v1/chat/completions"}, 15)
+    event = json.loads(capsys.readouterr().err)
+    assert (event["stage"], event["reason"], event["forwarded"]) == ("vault_transport", reason, forwarded)
+    assert sent == ["POST"] * attempts and "private" not in json.dumps(event)

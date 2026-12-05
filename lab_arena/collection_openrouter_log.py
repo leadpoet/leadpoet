@@ -1,8 +1,10 @@
 """Content-free worker journal events for measuring OpenRouter throttling across lanes."""
 
+import hashlib
 import json
 import re
 import sys
+import time
 
 from lab_arena import broker, code_review_policy
 
@@ -10,6 +12,68 @@ from lab_arena import broker, code_review_policy
 _SOURCES = code_review_policy.OPENROUTER_LIMIT_SOURCES | {
     "upstream_provider_shared_pool", "openrouter_free_tier_per_minute",
 }
+
+
+# Only these labels can cross the worker journal boundary. A vault's HTTP
+# error body can contain arbitrary strings even on a pinned connection.
+_VAULT_STAGES = {
+    "standing_vault_queue_timeout": "local_gate",
+    "standing_readback_has_no_receipt": "receipt",
+    "vault_unverified": "verification",
+    "vault_unreachable": "vault_transport",
+    "vault_standing_reservation_unavailable": "authorization",
+    "vault_standing_readback_unavailable": "authorization",
+    "vault_standing_readback_invalid": "authorization",
+    "vault_standing_scope_mismatch": "authorization",
+    "vault_caller_unauthorized": "authorization",
+    "standing_vault_receipt_missing": "receipt",
+    "standing_vault_receipt_invalid": "receipt",
+}
+_TRANSPORT_REASONS = {"connect_timeout", "pool_timeout", "connect_error", "read_timeout",
+                      "write_timeout", "transport_error", "provider_transport_error", "identity_or_boot", "base_owner"}
+
+
+def vault_attempt(operation, scope, timing, *, error=None, result=None):
+    """One standing exchange, including local admission. No keys, URLs or provider text."""
+    ended = time.monotonic_ns()
+    try:
+        started = timing["started"]
+        admitted = timing.get("admitted")
+        job = scope["job"].encode()
+        request = scope["request"].encode()
+        event = {
+            "event": "collection_vault_attempt", "operation": operation,
+            "job_tag": hashlib.sha256(job).hexdigest()[:24],
+            "call_tag": hashlib.sha256(job + b"\0" + request).hexdigest()[:24],
+            "elapsed_ms": (ended - started) // 1_000_000,
+        }
+        if admitted is not None or (error is not None and error.code == "standing_vault_queue_timeout"):
+            event["gate_ms"] = ((admitted if admitted is not None else ended) - started) // 1_000_000
+        if error is not None:
+            reason = error.code if error.code in _VAULT_STAGES else "other_vault_error"
+            event.update(stage=_VAULT_STAGES.get(reason, "vault"), reason=reason,
+                         forwarded=error.forwarded)
+            if error.reason in _TRANSPORT_REASONS:
+                event["reason"] = error.reason
+                if error.reason == "provider_transport_error":
+                    event["stage"] = "provider"
+            if type(error.status) is int and 100 <= error.status <= 599:
+                event["vault_http_status"] = error.status
+            phases = error.timings_ms
+        else:
+            event["stage"] = "provider"
+            event["reason"] = "provider_transport_error" if "transport_error" in result else "response"
+            phases = result.get("timings_ms")
+            if type(result.get("status")) is int and 100 <= result["status"] <= 599:
+                event["provider_http_status"] = result["status"]
+        if isinstance(phases, dict):
+            for phase in ("authorization", "provider"):
+                value = phases.get(phase)
+                if type(value) is int and 0 <= value <= 3_600_000:
+                    event[phase + "_ms"] = value
+        sys.stderr.write(json.dumps(event, separators=(",", ":")) + "\n")
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError):
+        pass  # Diagnostics must never change the disposition of a paid call.
 
 
 def _limit_fields(body, status, headers):

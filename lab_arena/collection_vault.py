@@ -477,6 +477,24 @@ class StandingRequest:
         self.credit = None
 
     def call(self, document, timeout):
+        from lab_arena import collection_openrouter_log
+        from lead_order_vault import privacy
+
+        operation = privacy.standing_openrouter_operation(document)
+        if operation is None:
+            return self._exchange(document, timeout, None)
+        started = time.monotonic_ns()
+        timing = {"started": started}
+        try:
+            result = self._exchange(document, timeout, timing)
+        except VaultUnavailable as exc:
+            collection_openrouter_log.vault_attempt(operation, self.scope, timing, error=exc)
+            raise
+        if "transport_error" in result or os.environ.get("LAB_ARENA_VAULT_DIAGNOSTICS") == "1":
+            collection_openrouter_log.vault_attempt(operation, self.scope, timing, result=result)
+        return result
+
+    def _exchange(self, document, timeout, timing):
         if document["method"] == "GET":
             if self.receipt is None:
                 raise VaultUnavailable(
@@ -498,6 +516,8 @@ class StandingRequest:
                     # below must retain the original, possibly dispatched status.
                     raise VaultUnavailable("standing_vault_queue_timeout", forwarded=False) from None
                 document = dict(document, timeout_seconds=timeout)
+            if timing is not None:
+                timing["admitted"] = time.monotonic_ns()
             if document["method"] == "POST":
                 self.post_started_ms = time.time_ns() // 1_000_000
             result = self.vault.standing_call(document, scope, timeout)

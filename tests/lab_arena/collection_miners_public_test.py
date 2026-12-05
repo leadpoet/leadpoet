@@ -187,3 +187,39 @@ def test_real_inspection_remains_distinct_from_absent_proof_and_never_counts_as_
     read(65, supplier_targets_microusd={HOTKEY:5},amounts={HOTKEY:{"quoted_microusd":50,"actual_rao":None},
         other:{"quoted_microusd":2,"actual_rao":0}})
     assert private(65)["status"] == "under_review" and "observed_gross_alpha_rao" not in private(65)
+
+
+def test_missing_receipt_uses_verified_cursor_when_watcher_read_fails(tmp_path):
+    from lab_arena.collection_contributors import public_page, statement_payments
+
+    status_file = tmp_path / "status.json"
+    known = {"through": 26811}
+    status = {
+        "read_errors": {"settlement": "ValidatorChainSourceV2Error"},
+        "last_read": {"settlement": known},
+    }
+    status_file.write_text(json.dumps(status))
+    status_file.chmod(0o600)
+    targets = [
+        {"epoch": epoch, "quote_microusd": 7, "state_hash": "sha256:" + "a" * 64}
+        for epoch in (26811, 26812)
+    ]
+
+    def payments():
+        return [row["payment"] for row in statement_payments(targets, HOTKEY, tmp_path)]
+
+    assert payments() == [{"status": "unavailable"}, {"status": "pending_receipt"}]
+    row = {"hotkey": HOTKEY, "joined_at": None, "last_funded_at": None,
+           "funded_runs": 1, "epochs": {"26812": 7}}
+    assert public_page([row], tmp_path)["miners"][0]["payout_status"] == "pending"
+
+    # A fresh cursor closes the old pending epoch. An absent immutable
+    # receipt in a closed epoch still supplies no proof of payment.
+    status["settlement"] = {"through": 26812}
+    status_file.write_text(json.dumps(status))
+    assert payments() == [{"status": "unavailable"}, {"status": "unavailable"}]
+    status["settlement"] = None
+    status_file.write_text(json.dumps(status))
+    assert payments() == [{"status": "unavailable"}, {"status": "unavailable"}]
+    status_file.write_text(json.dumps({"read_errors": status["read_errors"]}))
+    assert payments() == [{"status": "unavailable"}, {"status": "unavailable"}]

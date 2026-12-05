@@ -106,7 +106,9 @@ def _resolved_gross(directory, epoch, receipt, hotkey):
 
 def _settlement_progress(directory):
     try:
-        progress = json.loads(read_file(directory / "status.json", maximum=4 << 20))["settlement"]
+        status = json.loads(read_file(directory / "status.json", maximum=4 << 20))
+        # A failed watcher read omits the current section and retains its verified cursor.
+        progress = status["settlement"] if "settlement" in status else status["last_read"]["settlement"]
         return progress if isinstance(progress, dict) else {}
     except READ_ERRORS:
         return {}

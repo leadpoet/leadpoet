@@ -106,3 +106,54 @@ def test_queue_planning_across_enrollment_and_assignment_cutovers(tmp_path, orde
         assert p.rpc("revoke", old[0], old[1], "live")["status"] == "revoked"
         low = visit(conn, path, sha256(scope).hexdigest())
         assert low["reservation_rate_bps"] == 13000 and low["promoted"] == 0
+
+
+def test_abandoned_catalogue_reader_releases_claim_lock(ordered, tmp_path):
+    """A client that stops after reading the catalogue must not hold off native jobs."""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from hashlib import sha256
+    from threading import Event
+    import time
+
+    from psycopg2.extensions import cursor as NativeCursor
+    from scripts.collection_student_priority import visit
+
+    scope = b'{"packs":{},"gates":{}}'
+    path = tmp_path / "portfolio.json"
+    path.write_bytes(scope)
+    paused, resume = Event(), Event()
+
+    class StalledReader(NativeCursor):
+        def execute(self, sql, args=None):
+            result = super().execute(sql, args)
+            if sql.lstrip().startswith("select s.batch_id,s.slot,s.work_rank,s.draw_cap"):
+                paused.set()
+                assert resume.wait(20)
+            return result
+
+    def select_work():
+        with closing(ordered.driver.connect(**ordered.dsn, cursor_factory=StalledReader)) as conn:
+            visit(conn, path, sha256(scope).hexdigest(), apply=True)
+
+    lock = "select pg_try_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0))"
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        selector = executor.submit(select_work)
+        try:
+            assert paused.wait(10)
+            with closing(ordered.driver.connect(**ordered.dsn)) as observer, observer.cursor() as cursor:
+                observer.autocommit = True
+                cursor.execute(lock)
+                assert cursor.fetchone() == (False,)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    time.sleep(0.2)
+                    cursor.execute(lock)
+                    if cursor.fetchone() == (True,):
+                        break
+                else:
+                    pytest.fail("discarded selector still holds the native claim lock")
+        finally:
+            resume.set()
+        with pytest.raises(ordered.driver.Error):
+            selector.result()

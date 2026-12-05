@@ -230,6 +230,8 @@ def _visit(connection, path, digest, *, apply):
         c.execute("set local role lab_arena_owner")
         c.execute("set local statement_timeout='20s'")
         if apply:
+            # A disconnected catalogue reader can otherwise keep every native claim waiting.
+            c.execute("set local idle_in_transaction_session_timeout='8s'")
             # Keep our place behind active leases. Missing one refill leaves
             # eligible student work waiting for the next five-minute visit.
             c.execute("set local lock_timeout='10s'")

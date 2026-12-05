@@ -3,8 +3,13 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import json
 
+import pytest
+
 from lab_arena import collection_programs as programs
+from lab_arena import collection_ranked_spec
+from lead_order_vault import icp_fit
 from scripts import collection_program_schedule as schedule
+from scripts.collection_review import write_new
 from tests.lab_arena.collection_overnight_throughput_test import _install_fake_p9_sources
 from tests.lab_arena.collection_judge_test import PROMPT
 
@@ -25,6 +30,11 @@ def test_concurrent_panels_only_purchase_one_copy_per_decision_and_keep_new_sibl
     panels = [schedule._pack(program, selected, models, schedule.RECOMMENDED_CAPS_MICROUSD)
               for selected, models in ((cases[:2], legacy), (cases[1:], fast))]
     offers = tmp_path/"offers"
+    offers.mkdir()
+    ranked, ranked_id, _ = collection_ranked_spec.plan()
+    measurements = {ranked_id: ranked, icp_fit.batch_id(): icp_fit.manifest()}
+    for batch, raw in measurements.items():
+        write_new(offers / (batch + ".json"), raw)
     gate = Barrier(2)
     def publish(panel):
         gate.wait(timeout=5)
@@ -32,7 +42,9 @@ def test_concurrent_panels_only_purchase_one_copy_per_decision_and_keep_new_sibl
     with ThreadPoolExecutor(2) as executor:
         entries = list(executor.map(publish, panels))
     assert sum(item["slots"] for result in entries for item in result) == 12
-    saved = [json.loads(p.read_bytes()) for p in offers.glob("pool-*.json")]
+    saved = [json.loads(p.read_bytes()) for p in offers.glob("pool-*.json") if p.stem not in measurements]
+    for batch, raw in measurements.items():
+        assert json.loads((offers / (batch + ".json")).read_bytes()) == raw
     assert sorted(len(pack["cases"]) for pack in saved) == [1, 2]
     assert sorted(c["source_sha256"] for pack in saved for c in pack["cases"]) == sorted(c["source_sha256"] for c in cases)
     assert all(pack["max_slots"]==len(pack["cases"])*4 and pack["budget_microusd"]==len(pack["cases"])*sum(a["repeats"]*a["budget_microusd"] for a in pack["arms"]) for pack in saved)
@@ -42,10 +54,23 @@ def test_concurrent_panels_only_purchase_one_copy_per_decision_and_keep_new_sibl
     assert before == {p.name:p.read_bytes() for p in offers.glob("pool-*.json")}
 
 
+def test_changed_measurement_cannot_hide_an_existing_slot(tmp_path):
+    raw, batch, _ = collection_ranked_spec.plan()
+    raw["cases"][0]["scenario_id"] = "P9-s20000001"
+    write_new(tmp_path / (batch + ".json"), raw)
+    with pytest.raises(ValueError, match="frozen experiment"):
+        schedule.publish([], PROMPT, tmp_path, (tmp_path / "inputs", {}))
+
+
+def test_measurement_under_wrong_batch_name_blocks_publication(tmp_path):
+    write_new(tmp_path / ("pool-" + "0" * 64 + ".json"), icp_fit.manifest())
+    with pytest.raises(ValueError, match="batch identity"):
+        schedule.publish([], PROMPT, tmp_path, (tmp_path / "inputs", {}))
+
+
 def test_bounded_reconcile_rotates_between_p8_p9_brief_and_review(tmp_path):
     from hashlib import sha256
     from zipfile import ZipFile
-    from scripts.collection_review import write_new
     from lab_arena.collection_experiment import load_experiment
 
     offers, exports, inputs = (tmp_path/name for name in ("offers", "exports", "inputs"))

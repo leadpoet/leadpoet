@@ -238,7 +238,8 @@ def load_case(harness: NativeHarness, market: str, seed: int) -> FrozenCase:
     return FrozenCase(harness, found, task, brief, shortlist, messages, harness.run.TOOLS, response_format)
 
 
-def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str, Any]], Mapping[str, Any]]) -> dict[str, Any]:
+def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+             *, public_actions: bool = False) -> dict[str, Any]:
     """Execute the original tool loop against an injected, provider-neutral callback."""
 
     contract = _contract()
@@ -282,9 +283,11 @@ def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str,
             finish, error = "protocol_error", "provider_usage_missing"
             break
         details = usage.get("completion_tokens_details")
-        if (message.get("reasoning_content") or message.get("reasoning")
+        if not public_actions and (message.get("reasoning_content") or message.get("reasoning")
                 or (isinstance(details, Mapping) and details.get("reasoning_tokens", 0))):
             raise RankedCampaignError("provider returned an unrequested reasoning field")
+        # completion_tokens already includes the reasoning subset. Only content
+        # is executed and returned to the model on the following turn.
         counts["requests"] += 1
         counts["input_tokens"] += usage["prompt_tokens"]
         counts["output_tokens"] += usage["completion_tokens"]

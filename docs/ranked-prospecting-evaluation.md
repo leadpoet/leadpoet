@@ -11,6 +11,21 @@ Offline validation replayed the 1,904 archived Mini calls and 1,232 archived Qwe
 | First matched pair | 2 | $11.66 | `27a527b826147dbe2ed613b192f85f89e30b0f880a9c7f00876a5094cdce8266` |
 | Remaining pairs | 70 | $408.10 | `32aba83fc5e520be695b1dfd05a54c0dbb710c472b3d1804c713c9269b482152` |
 
+### December 5 public-action comparison
+
+The first December 4 Sonnet and Opus calls each returned an action and reasoning metadata. The original evaluator stopped before executing either action. Those jobs have no campaign score. Their combined settled Claude inference charge was $0.029448.
+
+The revised manifest sets `response_policy` to `grade_public_actions_v2`. The evaluator executes the public action in `message.content`. Separate provider reasoning fields stay out of the next turn, the scorecard and training exports. Replay still verifies the original private exchange. Total completion tokens and the complete settled bill include reasoning usage. Input hashes, tools, grader, case order and limits match the original comparison.
+
+For this revision append `--public-actions` to each operator command below and supply batch `pool-278d246327e615b545d1c6c16f5999784e8d1f44db49e6227adaabfb33668afd` when staging. Install migration 868 before releasing the matching gateway and worker. The measured vault protocol is unchanged. Register the separately approved two-slot receipt first. The old canaries cannot open this batch.
+
+| Scope | Maximum inference | New receipt SHA-256 |
+| --- | ---: | --- |
+| First matched pair | $11.66 | `624fb0dfaf3ab5af6231343b47bb7c56270d66271af20a20e8de171d1ae023e8` |
+| Remaining 70 | $408.10 | `39059e7a1c60cfe49ac899a03f533e36779f106f9bb9a573bcc6de3bd0c57870` |
+
+Count both original charges against the $420 inference ceiling. Review verified terminal submissions and settled miner bills before releasing the remainder. Read `accepted_lead_difference_vs_mini` with `matched_cases_verified`: each delta is Claude's accepted leads minus Mini's on the same completed pairs. Mini had 1/20 on the first case and 26/720 across all 36. Keep unfinished cases visible as coverage gaps.
+
 Each Sonnet job is capped at $3.89 and each Opus job at $7.77. A fully used roster consumes at most $419.76 in inference. Miner rewards use the signed 1.30× rate and the existing epoch limits. The $420 authorization applies to Claude inference.
 
 ## Operator procedure

@@ -20,6 +20,28 @@ def state(p, batch, model):
     )
 
 
+def test_public_action_pair_has_separate_release_and_billing(ranked_pool):
+    from lab_arena.collection_ranked_spec import batch_id
+    p = ranked_pool
+    revised = batch_id(True)
+    install(p, 865)
+    install(p, 868)
+    install(p, 868)
+    assert p.sql("select count(*) from collection_selected_slots where batch_id=%s", (revised,), owner=True) == 0
+    for slot, cap in enumerate([3_890_000, 7_770_000, 3_890_000]):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (revised, slot, cap), owner=True)
+    token = "sha256:" + "f" * 64
+    for model in (SONNET, OPUS):
+        job = _claim(p, token, model, batch=revised)
+        assert job["batch_id"] == revised and job["slot"] == (0 if model == SONNET else 1)
+        assert _claim(p, token, SONNET, batch=revised) is None
+        _settle_original(p, job, token, model.split("/")[1], continuation=True, by_job=True)
+    assert state(p, revised, SONNET)["eligible_slots"] == [2]
+    assert state(p, BATCH, SONNET)["eligible_slots"] == [0]
+    assert _claim(p, token, SONNET, batch=revised)["slot"] == 2
+
+
 def elapse_cooldown(p, batch, model):
     # Move only the local fixture's historical timestamps, leaving the installed
     # policy clock, duration and original claim/finish code intact.

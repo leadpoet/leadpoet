@@ -42,16 +42,34 @@ def test_operator_preview_writes_native_receipt_once(tmp_path, capsys):
     assert receipt_path.read_bytes() == raw
 
 
-def test_dataset_writer_refuses_ranked_results_before_any_reads(tmp_path):
+def test_public_action_receipts_change_only_the_response_policy_and_batch():
+    from lab_arena.collection_ranked_spec import PUBLIC_ACTION_POLICY, load
+    original, first, slots = plan()
+    revised, second, new_slots = plan(public_actions=True)
+    assert first == "pool-cdee88411edaf34cfb9253409c5296d564935aeaf0d4bd493682514521a6c8aa"
+    assert load(revised).batch_id == second != first
+    assert [row[1:] for row in slots] == [row[1:] for row in new_slots]
+    assert revised["settings"].pop("response_policy") == PUBLIC_ACTION_POLICY
+    assert revised == original
+    for scope in ("canary", "remainder"):
+        old, earlier = preview(scope)
+        new, later = preview(scope, public_actions=True)
+        assert (old["scope"], earlier["scope_sha256"]) != (new["scope"], later["scope_sha256"])
+        assert earlier["maximum_inference_microusd"] == later["maximum_inference_microusd"]
+
+
+@pytest.mark.parametrize("public_actions", [False, True])
+def test_dataset_writer_refuses_ranked_results_before_any_reads(tmp_path, public_actions):
     from lab_arena.collection_ranked_spec import load
     from lab_arena.collection_experiment_export import write_dataset
     with pytest.raises(ValueError, match="evaluation-only"):
-        write_dataset(load(plan()[0]), None, None, tmp_path, full_trajectories=True)
+        write_dataset(load(plan(public_actions=public_actions)[0]), None, None, tmp_path, full_trajectories=True)
 
 
 @pytest.mark.skipif(os.name != "posix" or not os.getenv("LEADPOET_RANKED_HARNESS"),
                     reason="requires the pinned fixture checkout on a Linux worker")
-def test_stage_verifies_all_cases_and_schedules_pack_through_the_existing_selector(tmp_path):
+@pytest.mark.parametrize("public_actions", [False, True])
+def test_stage_verifies_all_cases_and_schedules_pack_through_the_existing_selector(tmp_path, public_actions):
     from lab_arena import ranked_cases
     from scripts.run_locked_collection import _fundable_program
     fixture = Path(os.environ["LEADPOET_RANKED_HARNESS"]).resolve()
@@ -59,9 +77,12 @@ def test_stage_verifies_all_cases_and_schedules_pack_through_the_existing_select
     install.mkdir(parents=True)
     (install / ranked_cases.HARNESS_COMMIT).symlink_to(fixture.parents[1], target_is_directory=True)
     offers = tmp_path / "offers"
-    manifest, batch, _ = plan()
+    manifest, batch, _ = plan(public_actions=public_actions)
+    args = ["stage", "--batch", batch, "--directory", str(offers)]
+    if public_actions:
+        args.append("--public-actions")
     for _ in range(2):
-        assert cli(["stage", "--batch", batch, "--directory", str(offers)]) == 0
+        assert cli(args) == 0
     assert json.loads((offers / (batch + ".json")).read_bytes()) == manifest
 
     class Database:

@@ -18,6 +18,14 @@ ACTION_SCHEMA_SHA256 = "96b4f941250690bf0e468f80cb60da01082422de56fc4129bd8fa293
 MANIFEST_SHA256 = "36e5e9913ab2cf18694df467e3831c7730f37dc5ae57fb7f366846f367436808"
 CASES_SHA256 = "1fb92349986bb5588f914841cda5ed26bae7f91514692a048f9584c602e1e49f"
 
+# Accepted leads from the 36 archived Mini ranked receipts, in manifest order.
+# Both initial-message and public-brief hashes were matched before extracting counts.
+# Report-only reference. Never include these answers in an offer or model input.
+MINI_RANKED_ACCEPTED = (
+    1, 2, 1, 2, 0, 2, 1, 2, 0, 2, 0, 2, 1, 0, 1, 0, 1, 1,
+    2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 1,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class RankedCase:

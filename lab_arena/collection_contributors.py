@@ -78,6 +78,32 @@ def _payment_receipt(path: Path, epoch: int) -> _Payment:
                     receipt.get("event_index"), marks, under_review, receipt["quotes_microusd"], gross)
 
 
+@lru_cache(maxsize=128)
+def _resolution(path: Path, epoch: int) -> tuple[str, tuple[int, ...]]:
+    # The settlement watcher links this file once, after it names the signed states
+    # whose finalized validator vectors produced an inspected payment.
+    resolution = json.loads(read_file(path, maximum=1 << 20))
+    applied = resolution["applied_weight_states"]
+    if (resolution["schema"] != "leadpoet.collection.settlement_resolution.v1"
+            or resolution["result"] != "signed_collection_weights_observed"
+            or resolution["quote_epoch"] != epoch or resolution["distribution_epoch"] != epoch + 1
+            or not isinstance(applied, dict) or not applied
+            or not all(key.isdigit() and epoch - 2 <= int(key) <= epoch for key in applied)):
+        raise ValueError("invalid settlement resolution")
+    return resolution["settlement_sha256"], tuple(sorted(map(int, applied)))
+
+
+def _resolved_gross(directory, epoch, receipt, hotkey):
+    """Return (gross rao, applied epochs) when an inspected payment is attributed, otherwise None."""
+    if hotkey not in receipt.attributable_gross:
+        return None
+    try:
+        digest, applied = _resolution(directory / "settlement-resolutions" / f"{epoch}.json", epoch)
+    except READ_ERRORS:
+        return None
+    return (receipt.attributable_gross[hotkey], list(applied)) if digest == receipt.digest else None
+
+
 def _settlement_progress(directory):
     try:
         progress = json.loads(read_file(directory / "status.json", maximum=4 << 20))["settlement"]
@@ -110,6 +136,12 @@ def statement_payments(targets, hotkey, directory):
             event = {"distribution_epoch": epoch + 1, "block": receipt.block, "block_hash": receipt.block_hash,
                      "event_index": receipt.event_index, "closed_at": receipt.closed_at}
             if receipt.under_review:
+                resolved = _resolved_gross(directory, epoch, receipt, hotkey)
+                if resolved:
+                    paid, applied = resolved
+                    return {"status": "confirmed", "paid_alpha_rao": str(paid),
+                            "marked_microusd_at_signed_price": receipt.marked_microusd.get(hotkey),
+                            "applied_weight_epochs": applied, **event}
                 if hotkey in receipt.attributable_gross:
                     event["observed_gross_alpha_rao"] = str(receipt.attributable_gross[hotkey])
                 return {"status": "under_review", **event}
@@ -175,6 +207,10 @@ def public_page(rows, directory: Path):
                 continue
             try:
                 receipt = _payment_receipt(directory / "settlements" / f"{epoch}.json", epoch)
+                resolved = receipt.under_review and _resolved_gross(directory, epoch, receipt, hotkey)
+                if resolved and receipt.quotes.get(hotkey) == quote:
+                    paid += resolved[0]
+                    continue
                 if receipt.under_review and receipt.quotes.get(hotkey) == quote:
                     reason = {"payout_reason": "settlement_under_review"}
                     status = "unavailable"

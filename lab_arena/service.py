@@ -8199,8 +8199,16 @@ class ArenaService:
 
             def reconcile(candidate: Mapping[str, Any]) -> Dict[str, Any]:
                 try:
-                    with telemetry.stage("reconcile_deepline_cost"):
-                        return broker.reconcile_deepline_cost(candidate)
+                    with telemetry.stage("reconcile_deepline_cost") as observed:
+                        settlement = broker.reconcile_deepline_cost(candidate)
+                        # Every other stage in this pass binds its result. Without
+                        # it this one reports "ok" whether the bill settled or came
+                        # back pending, so the only signal that the ledger is
+                        # closing is the aggregate below.
+                        observed.idle = str(
+                            settlement.get("status") or "") != "settled"
+                        observed.count = 0 if observed.idle else 1
+                        return settlement
                 except Exception as exc:
                     # A failed read/write leaves the original liability intact.
                     # Independent candidates must still make progress.

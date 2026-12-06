@@ -223,3 +223,73 @@ def test_missing_receipt_uses_verified_cursor_when_watcher_read_fails(tmp_path):
     assert payments() == [{"status": "unavailable"}, {"status": "unavailable"}]
     status_file.write_text(json.dumps({"read_errors": status["read_errors"]}))
     assert payments() == [{"status": "unavailable"}, {"status": "unavailable"}]
+
+
+def test_collection_status_runs_under_the_bounded_public_reader(monkeypatch):
+    """The chain-backed status read must not occupy workers the light routes share."""
+    import threading
+    import time
+
+    from lab_arena import api as api_module
+
+    monkeypatch.setattr(api_module, "PUBLIC_OBJECT_READ_WORKER_LIMIT", 1)
+
+    live = 0
+    peak = 0
+    guard = threading.Lock()
+
+    def status():
+        nonlocal live, peak
+        with guard:
+            live += 1
+            peak = max(peak, live)
+        time.sleep(0.05)
+        with guard:
+            live -= 1
+        return {"status": "ok"}
+
+    service = object.__new__(ArenaService)
+    service.public_collection_status = status
+    with TestClient(api_module.create_app(service)) as client:
+        calls = [threading.Thread(target=lambda: client.get("/arena/v1/collection/status"))
+                 for _ in range(4)]
+        for call in calls:
+            call.start()
+        for call in calls:
+            call.join()
+
+    assert peak == 1
+
+
+def test_one_page_reads_each_settled_epoch_once(tmp_path):
+    """A page re-walks the same epochs for every miner; it must not re-resolve them per miner."""
+    from lab_arena.collection_contributors import _payment_receipt, public_page
+
+    def save(path, value):
+        path.write_text(json.dumps(value))
+        path.chmod(0o600)
+
+    watch = tmp_path
+    (watch / "settlements").mkdir()
+    save(watch / "status.json", {"settlement": {"through": 8}})
+    hotkeys = ["5" + chr(letter) * 47 for letter in (65, 66, 67)]
+    quotes = {hotkey: 11000 for hotkey in hotkeys}
+    amounts = {hotkey: {"quoted_microusd": 11000, "actual_rao": 7} for hotkey in hotkeys}
+    for epoch in (7, 8):
+        save(watch / "settlements" / f"{epoch}.json", {
+            "schema": "leadpoet.collection.revealed_payment.v1",
+            "result": "collection_recipients_observed", "quote_epoch": epoch,
+            "distribution_epoch": epoch + 1, "quotes_microusd": quotes, "burn_hotkey": "burn",
+            "amounts": amounts, "miner_emissions_rao": {hotkey: 7 for hotkey in hotkeys}})
+
+    rows = [dict(hotkey=hotkey, joined_at="2026-11-26T00:00:00Z", last_funded_at=None,
+                 funded_runs=2, epochs={"7": 11000, "8": 11000}) for hotkey in hotkeys]
+
+    _payment_receipt.cache_clear()
+    page = public_page(rows, watch)
+
+    assert [miner["payout_status"] for miner in page["miners"]] == ["confirmed"] * 3
+    assert [miner["paid_alpha_rao"] for miner in page["miners"]] == ["14"] * 3
+    # Three miners over two shared epochs: two resolutions, not six.
+    assert _payment_receipt.cache_info().misses == 2
+    assert _payment_receipt.cache_info().hits == 0

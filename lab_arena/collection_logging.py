@@ -205,15 +205,21 @@ class Watch:
         return []
 
     def _read(self, due, stop):
+        only_local_waits = True
         for position, entry in enumerate(due):
             if self._clock() >= stop:
                 with self._lock:
-                    # Finish this pass before retrying the same busy prefix.
-                    # Otherwise a full sweep of queue waits can indefinitely
-                    # hide a stored prompt at the end of the list.
-                    self._waiting[:0] = due[position:]
+                    # Rotate a prefix that spent the whole sweep waiting
+                    # locally. Otherwise keep the original retry order so
+                    # slow reads cannot displace a pending provider retry.
+                    if position and only_local_waits:
+                        self._waiting[:0] = due[position:]
+                    else:
+                        self._waiting.extend(due[position:])
                 return
             verdict = entry.read()
+            if verdict is not _BUSY:
+                only_local_waits = False
             if verdict == privacy.STORED:
                 with self._lock:
                     self._stored = (entry.request_id, entry.generation_id)

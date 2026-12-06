@@ -1,6 +1,6 @@
 """Prepare a synthetic experiment from a frozen task or an authenticated student checkpoint."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from itertools import chain, count, islice
 import argparse
 import base64
@@ -52,7 +52,8 @@ def _open_lock_directory(directory):
 
 
 @contextmanager
-def lock_pool_directory(directory, *, timeout=None, alternate_directories=None, immediate_alternates=0):
+def lock_pool_directory(directory, *, timeout=None, alternate_directories=None, immediate_alternates=0,
+                        retry_batch=1):
     import fcntl
 
     if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
@@ -76,6 +77,7 @@ def lock_pool_directory(directory, *, timeout=None, alternate_directories=None, 
                     immediate_alternates -= 1
                 else:
                     time.sleep(min(0.1, remaining))
+                    immediate_alternates = retry_batch - 1
                 if alternate_directories is not None and time.monotonic() < deadline:
                     replacement = _open_lock_directory(next(alternate_directories))
                     os.close(fd)
@@ -92,28 +94,60 @@ VAULT_REQUEST_PERMITS = 112
 VAULT_READ_PERMITS = 32
 
 
-def lock_pool_vault_request(directory, lane, timeout, *, read=False):
-    # The measured vault accepts 128 connections. Leave 16 available for its
-    # other callers, including enrollment, ownership proofs and billing reads.
-    # Keep the first 80 permits exclusively for paid calls. Prefer those
-    # before borrowing from the last 32, the only permits a read may use.
+def _vault_slots(directory, lane, read, waiting):
+    """Signal waiting readers until admission. Never keep the signal over network I/O."""
+    import fcntl
+
     paid_only = VAULT_REQUEST_PERMITS - VAULT_READ_PERMITS
     shared = (paid_only + i % VAULT_READ_PERMITS for i in count(lane, 5))
+    if not read:
+        yield from (lane_i % paid_only for lane_i in islice(count(lane, 37), paid_only))
+
+    # The kernel drops the signal even on process death. A paused borrower
+    # must never block a reader's deadline, so retry the signal on collision.
+    fd = _open_lock_directory(directory / ".vault-read-waiters")
+    waiting.callback(os.close, fd)
     if read:
-        names = shared
-        attempts = VAULT_READ_PERMITS
-    else:
-        # Stride 37 visits every slot in both the paid-only and full pools.
-        preferred = (i % paid_only for i in count(lane, 37))
-        poll = (i % VAULT_REQUEST_PERMITS for i in count(lane, 37))
-        names = chain(islice(preferred, paid_only), islice(shared, VAULT_READ_PERMITS), poll)
-        attempts = VAULT_REQUEST_PERMITS
-    slots = (directory / f".vault-request-{name}" for name in names)
-    # Try each permitted slot once before polling at 100 ms within the deadline.
-    return lock_pool_directory(
-        next(slots), timeout=timeout, alternate_directories=slots,
-        immediate_alternates=attempts - 1,
-    )
+        for slot in shared:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield slot
+                continue
+            yield slot
+            yield from shared
+            return
+
+    # Finish the first pass with the shared band, then poll both bands in
+    # one stride. Recheck reader demand before every borrowed slot.
+    poll = (i % VAULT_REQUEST_PERMITS for i in count(lane, 37))
+    for slot in chain(islice(shared, VAULT_READ_PERMITS), poll):
+        if slot < paid_only:
+            yield slot
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            continue
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        yield slot
+
+
+@contextmanager
+def lock_pool_vault_request(directory, lane, timeout, *, read=False):
+    # The measured vault accepts 128 connections. Leave 16 for other callers.
+    with ExitStack() as permit:
+        with ExitStack() as waiting:
+            names = _vault_slots(directory, lane, read, waiting)
+            slots = (directory / f".vault-request-{name}" for name in names)
+            # Revisit the entire permitted range in eight 100 ms ticks,
+            # even when the last slot frees just after the first scan.
+            capacity = VAULT_READ_PERMITS if read else VAULT_REQUEST_PERMITS
+            remaining = permit.enter_context(lock_pool_directory(
+                next(slots), timeout=timeout, alternate_directories=slots,
+                immediate_alternates=capacity - 1, retry_batch=math.ceil(capacity / 8),
+            ))
+        yield remaining
 
 
 def lock_pool_preview(directory, shard, *, lane=None, lanes=0):

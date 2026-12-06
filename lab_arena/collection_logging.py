@@ -33,6 +33,7 @@ import logging
 import os
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -56,6 +57,10 @@ SWEEP_SECONDS = 8.0
 UNKNOWN_READS = 3
 # Reads that found no record yet before the call counts as unchecked.
 PENDING_READS = 6
+# Local admission never reached the vault. Try again inside the existing
+# sweep and settlement deadlines without spending a provider attempt.
+_BUSY = object()
+_BUSY_RETRY_SECONDS = 0.25
 
 _LOG = logging.getLogger(__name__)
 
@@ -127,6 +132,12 @@ def stored_content(transport, secret, generation_id, *, sealed=False):
             return privacy.vault_verdict(answer.status, document)
         return privacy.content_verdict(answer.status, document, generation_id=generation_id)
     except Exception as exc:  # noqa: BLE001 - a failed read proves nothing; the watch counts it.
+        if sealed:
+            from lab_arena.lead_orders.vault_client import VaultTransportError
+
+            if (isinstance(exc, VaultTransportError) and exc.forwarded is False
+                    and exc.args == ("standing_vault_queue_timeout",)):
+                return _BUSY
         _LOG.warning("stored prompt read failed (%s)", type(exc).__name__)
         return privacy.UNKNOWN
 
@@ -136,9 +147,10 @@ class _Pending:
     ready_at: float
     request_id: str
     generation_id: str
-    read: Callable[[], str]
+    read: Callable[[], object]
     unknown_reads: int = 0
     pending_reads: int = 0
+    last_reason: str = "not_started"
 
 
 class Watch:
@@ -157,12 +169,16 @@ class Watch:
         self._waiting: list[_Pending] = []
         self._stored = None  # (request_id, generation_id) of the first stored call
         self._reported = False
-        self.unchecked = 0
+        self.unchecked_reasons = Counter()
+
+    @property
+    def unchecked(self):
+        return sum(self.unchecked_reasons.values())
 
     def add(self, request_id, generation_id, read):
         with self._lock:
             if generation_id is None:
-                self.unchecked += 1
+                self.unchecked_reasons["unattributed"] += 1
             else:
                 self._waiting.append(_Pending(self._clock() + RECORD_SECONDS, request_id, generation_id, read))
 
@@ -204,17 +220,24 @@ class Watch:
             if verdict == privacy.CLEAN:
                 continue
             # No answer, or no record yet: read again later, a bounded number of times.
-            if verdict == privacy.PENDING:
+            if verdict is _BUSY:
+                # Defer this generation only. The next due read could already
+                # prove storage and must still stop the next paid call.
+                entry.last_reason = "local_queue"
+                exhausted = False
+            elif verdict == privacy.PENDING:
+                entry.last_reason = "pending"
                 entry.pending_reads += 1
                 exhausted = entry.pending_reads >= PENDING_READS
             else:
+                entry.last_reason = "unknown"
                 entry.unknown_reads += 1
                 exhausted = entry.unknown_reads >= UNKNOWN_READS
             with self._lock:
                 if exhausted:
-                    self.unchecked += 1
+                    self.unchecked_reasons[entry.last_reason] += 1
                 else:
-                    entry.ready_at = self._clock() + RETRY_SECONDS
+                    entry.ready_at = self._clock() + (_BUSY_RETRY_SECONDS if verdict is _BUSY else RETRY_SECONDS)
                     self._waiting.append(entry)
 
     def sweep(self):
@@ -236,7 +259,7 @@ class Watch:
                         break
                     wait = min(entry.ready_at for entry in self._waiting) - self._clock()
                     if self._clock() >= deadline or self._clock() + max(wait, 0) > deadline:
-                        self.unchecked += len(self._waiting)
+                        self.unchecked_reasons.update("deadline_" + entry.last_reason for entry in self._waiting)
                         self._waiting = []
                         break
             if wait > 0:

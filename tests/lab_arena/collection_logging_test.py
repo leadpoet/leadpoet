@@ -144,6 +144,97 @@ def test_a_slow_openrouter_holds_one_call_for_a_bounded_time():
     assert made.unchecked == 50
 
 
+@pytest.mark.parametrize("verdict", [privacy.CLEAN, privacy.STORED])
+def test_local_contention_cannot_exhaust_provider_reads(verdict):
+    from lab_arena import collection_vault
+    import base64
+
+    made, clock, reported = watch(strict=True)
+    gates, sent = [], []
+
+    def gate(seconds, *, read):
+        from contextlib import nullcontext
+        assert read
+        gates.append(seconds)
+        if len(gates) <= 4:
+            clock.now += seconds
+            raise TimeoutError
+        return nullcontext(seconds)
+
+    def exchange(document, scope, timeout):
+        sent.append((document["method"], scope["original_receipt"]))
+        body = json.dumps({"content_verdict": verdict}).encode()
+        return {"status": 200 if verdict == privacy.STORED else 404, "body_b64": base64.b64encode(body)}
+
+    request = collection_vault.StandingRequest(
+        SimpleNamespace(standing_call=exchange), "job", "lease", "generate-1", gate=gate)
+    request.receipt = {"document": {}}
+    transport = collection_vault.VaultTransport(request)
+    made.add("generate-1", "gen-1", lambda: logging_check.stored_content(
+        transport, "test-key", "gen-1", sealed=True))
+    if verdict == privacy.STORED:
+        with pytest.raises(logging_check.PromptStored):
+            made.settle()
+        assert reported == [("generate-1", "gen-1")]
+    else:
+        made.settle()
+    assert sent == [("GET", request.receipt)] and made.unchecked == 0
+
+
+@pytest.mark.parametrize("forwarded", [False, True, None])
+def test_only_known_local_waits_are_deferred_and_settlement_stays_bounded(forwarded):
+    from lab_arena.lead_orders.vault_client import VaultTransportError
+
+    made, clock, _ = watch(strict=True)
+    calls = []
+
+    class Busy:
+        def send(self, **request):
+            calls.append(clock.now)
+            clock.now += 1
+            raise VaultTransportError("standing_vault_queue_timeout", forwarded=forwarded)
+
+    made.add("generate-1", "gen-1", lambda: logging_check.stored_content(
+        Busy(), "test-key", "gen-1", sealed=True))
+    with pytest.raises(logging_check.PromptCheckUnavailable):
+        made.settle()
+    assert made.unchecked == 1
+    if forwarded is False:
+        assert len(calls) > logging_check.UNKNOWN_READS
+        assert calls[-1] < logging_check.SETTLE_SECONDS
+        assert made.unchecked_reasons == {"deadline_local_queue": 1}
+    else:
+        assert len(calls) == logging_check.UNKNOWN_READS
+        assert made.unchecked_reasons == {"unknown": 1}
+
+
+def test_busy_read_does_not_skip_a_later_stored_call_in_the_same_sweep():
+    made, clock, reported = watch()
+    made.add("first", "gen-1", answers(logging_check._BUSY))
+    made.add("second", "gen-2", answers(privacy.STORED))
+    clock.now += logging_check.RECORD_SECONDS
+    with pytest.raises(logging_check.PromptStored):
+        made.sweep()
+    assert reported == [("second", "gen-2")]
+
+
+def test_deadline_counts_unstarted_pending_and_unattributed_checks_once():
+    made, clock, _ = watch()
+    made.add("no-id", None, None)
+    made.add("pending", "gen-1", answers(privacy.PENDING))
+
+    def slow():
+        clock.now += logging_check.READ_TIMEOUT_SECONDS
+        return privacy.CLEAN
+
+    for n in range(4):
+        made.add(str(n), "gen-" + str(n + 2), slow)
+    made.settle()
+    made.settle()
+    assert made.unchecked == 3
+    assert made.unchecked_reasons == {"deadline_not_started": 1, "deadline_pending": 1, "unattributed": 1}
+
+
 def test_finishing_run_waits_for_parallel_stored_prompt_read():
     made, clock, reported = watch()
     reading, release, finishing = threading.Event(), threading.Event(), threading.Event()

@@ -885,7 +885,9 @@ def test_dedicated_export_uses_existing_cursor_and_advances_only_after_publicati
     lab.add(FIRST, "two")
     watch.publish_exports(state, db, {})
     result = watch.published_exports(state)
-    assert windows[0][0] == prior and windows[0][1] > 120 and windows[0][2] > 50
+    assert windows == [(prior, 270, 250)]
+    service = Path(__file__).resolve().parents[2] / "deploy/leadpoet-collection-export.service"
+    assert "TimeoutStartSec=5min" in service.read_text()
     assert result["released"] == 2 and result["pass"] == prior["pass"] + 1
 
     def interrupted(*args):

@@ -425,7 +425,9 @@ def publish_exports(directory, db, env):
             previous = json.loads(read_file(directory / "status.json")).get("last_read", {}).get("exports")
         else:
             previous = None
-        result = export_window(directory, db, env, previous, 225, 250)
+        # Reuse the current scan for more case proofs before the next tick repeats it.
+        # Keep 30 seconds outside the window under the dedicated unit's five-minute stop.
+        result = export_window(directory, db, env, previous, 270, 250)
         with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as stream:
             json.dump({"observed_at": datetime.now(timezone.utc).isoformat(), "exports": result}, stream)
             stream.flush()

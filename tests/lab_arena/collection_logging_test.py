@@ -239,6 +239,32 @@ def test_deferred_reads_cannot_starve_an_untried_stored_call():
     assert len(attempts) == int(logging_check.SWEEP_SECONDS)
 
 
+@pytest.mark.parametrize("first_answer", [privacy.PENDING, privacy.UNKNOWN])
+def test_skipped_reads_do_not_displace_a_provider_retry(first_answer):
+    made, clock, reported = watch()
+    retry = answers(first_answer, privacy.STORED)
+
+    def busy():
+        clock.now += 1
+        return logging_check._BUSY
+
+    def slow():
+        clock.now += logging_check.READ_TIMEOUT_SECONDS
+        return privacy.CLEAN
+
+    made.add("busy", "gen-busy", busy)
+    made.add("retry", "gen-retry", retry)
+    for i in range(5):
+        made.add(str(i), "gen-" + str(i), slow)
+    clock.now += logging_check.RECORD_SECONDS
+    made.sweep()  # One slow response uses up the rest of this sweep.
+    # The four skipped reads together take longer than settlement allows.
+    with pytest.raises(logging_check.PromptStored):
+        made.settle()
+    assert reported == [("retry", "gen-retry")]
+    assert len(retry.calls) == 2
+
+
 def test_deadline_counts_unstarted_pending_and_unattributed_checks_once():
     made, clock, _ = watch()
     made.add("no-id", None, None)

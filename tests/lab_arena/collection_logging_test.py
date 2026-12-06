@@ -218,6 +218,27 @@ def test_busy_read_does_not_skip_a_later_stored_call_in_the_same_sweep():
     assert reported == [("second", "gen-2")]
 
 
+def test_deferred_reads_cannot_starve_an_untried_stored_call():
+    made, clock, reported = watch()
+    attempts = []
+
+    def busy():
+        attempts.append(clock.now)
+        clock.now += 1
+        return logging_check._BUSY
+
+    for i in range(int(logging_check.SWEEP_SECONDS)):
+        made.add(str(i), "gen-" + str(i), busy)
+    made.add("last", "gen-last", answers(privacy.STORED))
+    clock.now += logging_check.RECORD_SECONDS
+    made.sweep()  # All of this sweep's time went to local admission.
+    clock.now += 1  # The retries are ready too.
+    with pytest.raises(logging_check.PromptStored):
+        made.sweep()
+    assert reported == [("last", "gen-last")]
+    assert len(attempts) == int(logging_check.SWEEP_SECONDS)
+
+
 def test_deadline_counts_unstarted_pending_and_unattributed_checks_once():
     made, clock, _ = watch()
     made.add("no-id", None, None)

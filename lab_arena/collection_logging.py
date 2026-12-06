@@ -208,7 +208,10 @@ class Watch:
         for position, entry in enumerate(due):
             if self._clock() >= stop:
                 with self._lock:
-                    self._waiting.extend(due[position:])
+                    # Finish this pass before retrying the same busy prefix.
+                    # Otherwise a full sweep of queue waits can indefinitely
+                    # hide a stored prompt at the end of the list.
+                    self._waiting[:0] = due[position:]
                 return
             verdict = entry.read()
             if verdict == privacy.STORED:

@@ -47,8 +47,14 @@ def store_private_json(path, value):
 
 
 def _open_lock_directory(directory):
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    # One contended scan can visit 112 existing directories. Only pay for
+    # mkdir (and its existence check) on first use, even across workers.
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    try:
+        return os.open(directory, flags)
+    except FileNotFoundError:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return os.open(directory, flags)
 
 
 @contextmanager

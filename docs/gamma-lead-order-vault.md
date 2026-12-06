@@ -222,9 +222,12 @@ timing is unknown. Worker timeouts can leave an exchange without a reply.
 Compare privacy-read errors, pre-dispatch paid failures and accepted jobs
 per hour before changing deadlines. Remove the shard override after sampling.
 
-Workers share 112 vault permits. Privacy reads use only the last 16, wait
-at most a second for one, and hold it until the vault could have finished
-the read, so reads never take a paid request's place. A paid request the
+Workers share 112 vault permits. The first 80 are for paid requests.
+Privacy reads use the last 32, wait at most one second for admission and
+keep their permit for the full exchange. Paid requests can borrow those
+32 when no reader is waiting. A timed-out local wait does not spend a
+provider attempt. If a sweep runs out of time, the next pass starts with
+the remaining due reads before retrying earlier waits. A paid request the
 vault never received (`forwarded` false, no `vault_http_status`) is sent
 again up to twice within its original deadline, while at least half of it
 remains. Each attempt journals its own event, so count paid failures that

@@ -36,6 +36,21 @@ def no_pause(monkeypatch):
     monkeypatch.setattr(collection_vault, "_UNSENT_RETRY_DELAYS", (0.0, 0.0))
 
 
+def test_warm_permit_scan_avoids_directory_creation(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    # A waiting worker probes every slot. No writes or mkdir/stat exception
+    # path should be needed once the first wave has created the directories.
+    root = tmp_path / "new" / "offers"
+    with ExitStack() as full:
+        for lane in range(VAULT_REQUEST_PERMITS):
+            full.enter_context(lock_pool_vault_request(root, lane, 2))
+        monkeypatch.setattr(Path, "mkdir", lambda *a, **kw: pytest.fail("recreating a warm permit"))
+        for read in (True, False):
+            with pytest.raises(TimeoutError):
+                full.enter_context(lock_pool_vault_request(root, 0, 0.05, read=read))
+
+
 def test_reads_use_only_their_band_and_a_paid_request_still_enters(tmp_path):
     sent = []
 

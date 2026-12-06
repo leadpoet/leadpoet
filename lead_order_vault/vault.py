@@ -101,13 +101,9 @@ MIN_CALLER_TOKEN = 32
 
 OPENROUTER_CURRENT_KEY_URL = "https://openrouter.ai/api/v1/key"
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/keys/{key_hash}"
-# Standing chat only. The gateway still binds the reserved job and exact wire.
-_DIRECT_LICENSE_CHAT_ROUTES = frozenset(
-    {
-        ("thinkingmachines/inkling-2-mini", "primeintellect/fp4"),
-        ("thinkingmachines/inkling-2-small", "deepinfra/fp4"),
-    }
-)
+# Only the previously shipped legacy student. New teachers use consent-bound
+# provider inference. Their model/provider pins belong to the training registry.
+_DIRECT_LICENSE_CHAT_ROUTES = frozenset({("thinkingmachines/inkling-2-mini", "primeintellect/fp4")})
 
 # Evaluation is a generic, non-training namespace.  It deliberately contains
 # no model, campaign, or case allowlist; the gateway acknowledgement binds the
@@ -369,7 +365,7 @@ class Vault:
         self._clock = clock
         self.boot_id = str(uuid.uuid4())
         self.receipts_public_key = env.compressed(receipts_key.public_key()).hex()
-        self._identity = dict(identity, schema=IDENTITY_SCHEMA,
+        self._identity = dict(identity, schema=IDENTITY_SCHEMA, training_chat=provider_inference.TRAINING_CHAT,
                               boot_id=self.boot_id, booted_at=int(clock()))
         # Binds this boot's TLS key to the KMS-issued receipts key.
         self._identity["tls"] = self._signed({"schema": TLS_SCHEMA, "boot_id": self.boot_id,
@@ -890,6 +886,10 @@ class Vault:
             answer = self._standing_decision(claim)
         except VaultError:
             raise VaultError("inference_authorization_unavailable", 403) from None
+        observe_credit = False
+        if "training" in claim and isinstance(answer, Mapping):
+            answer = dict(answer)
+            observe_credit = answer.pop("observe_credit", False) is True
         if not isinstance(answer, Mapping) or answer.get("authorized") is not True or answer != {**claim, "authorized": True}:
             raise VaultError("inference_not_authorized", 403)
         request = {
@@ -906,7 +906,11 @@ class Vault:
         # Normal call processing performs key placement, bounded upstream I/O,
         # response scrubbing and signed receipt creation. This flag is private
         # to this measured route and cannot be set through the HTTP document.
-        return self.call(request, _provider_inference={"claim": claim, "envelope": envelope, "policy": policy})
+        private = {}
+        result = self.call(request, private=private, _provider_inference={
+            "claim": claim, "envelope": envelope, "policy": policy, "observe_credit": observe_credit,
+        })
+        return {**result, **private}
 
     def call(self, request: Mapping, *, standing=None, private=None, _provider_inference=None) -> Mapping:
         """Forward one provider request with the miner's key in place of its envelope."""
@@ -919,7 +923,7 @@ class Vault:
         sealed = headers.pop("authorization", "")
         if not sealed.startswith("Bearer " + env.PREFIX):
             raise VaultError("credential_missing")
-        credit_due = False
+        credit_due = _provider_inference is not None and _provider_inference.get("observe_credit") is True
         evaluation_binding = None
         try:
             envelope = sealed[len("Bearer ") :]

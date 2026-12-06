@@ -24,6 +24,8 @@ from .tools import TOOLS
 
 NAMESPACE = "provider_inference"
 PURPOSE = "provider_inference_v1"
+TRAINING_CHAT = "provider_inference.training_chat.v1"
+_TRAINING_REQUEST = re.compile(r"generate-[1-9][0-9]{0,8}")
 METHOD = "POST"
 MAX_BODY_BYTES = 1024 * 1024
 MAX_TIMEOUT_SECONDS = 300.0
@@ -185,7 +187,8 @@ def _parse_json(body: bytes) -> dict[str, Any]:
     if document.get("provider") is not None:
         policy = document["provider"]
         if not isinstance(policy, dict) or set(policy) - {
-            "only", "zdr", "allow_fallbacks", "data_collection", "require_parameters", "max_price"
+            "only", "zdr", "allow_fallbacks", "data_collection", "require_parameters", "max_price",
+            "enforce_distillable_text",
         }:
             raise InferenceError("provider_policy_invalid")
         if (
@@ -197,6 +200,7 @@ def _parse_json(body: bytes) -> dict[str, Any]:
             or policy.get("allow_fallbacks") is not False
             or policy.get("data_collection") != "deny"
             or policy.get("require_parameters") is not True
+            or policy.get("enforce_distillable_text", True) is not True
         ):
             raise InferenceError("provider_policy_invalid")
         prices = policy.get("max_price")
@@ -248,7 +252,7 @@ def _validate_openrouter_tool(tool: Any) -> str:
     return name
 
 
-def _validate_openrouter_messages(messages: Any, tool_names: set[str]) -> None:
+def _validate_openrouter_messages(messages: Any, tool_names: set[str], *, training=False) -> None:
     if not isinstance(messages, list) or not 1 <= len(messages) <= 128:
         raise InferenceError("messages_invalid")
     declared_calls: set[str] = set()
@@ -264,14 +268,17 @@ def _validate_openrouter_messages(messages: Any, tool_names: set[str]) -> None:
             if set(message) - {"role", "content", "tool_calls"} or "content" not in message:
                 raise InferenceError("messages_invalid")
             content = message["content"]
-            if content is not None and (not isinstance(content, str) or not content):
-                raise InferenceError("messages_invalid")
             calls = message.get("tool_calls")
+            # The frozen sales runner normalizes null content to "" on tool turns.
+            if content is not None and (
+                not isinstance(content, str) or (not content and not (training and calls))
+            ):
+                raise InferenceError("messages_invalid")
             if calls is None:
                 if content is None:
                     raise InferenceError("messages_invalid")
                 continue
-            if not isinstance(calls, list) or not 1 <= len(calls) <= 16:
+            if not isinstance(calls, list) or not 1 <= len(calls) <= (32 if training else 16):
                 raise InferenceError("messages_invalid")
             for call in calls:
                 if not isinstance(call, dict) or set(call) != {"id", "type", "function"} or call["type"] != "function":
@@ -302,12 +309,33 @@ def _validate_openrouter_messages(messages: Any, tool_names: set[str]) -> None:
         raise InferenceError("messages_invalid")
 
 
-def _validate_openrouter_body(body: bytes, document: Mapping[str, Any]) -> dict[str, Any]:
+def training_chat(body: bytes, request: str) -> dict[str, Any]:
+    """Run the same closed wire contract before reservation and inside the vault."""
+    if not isinstance(request, str) or not _TRAINING_REQUEST.fullmatch(request):
+        raise InferenceError("training_request_invalid")
+    if not body or len(body) > MAX_BODY_BYTES:
+        raise InferenceError("body_invalid")
+    return _validate_openrouter_body(body, _parse_json(body), training=True)
+
+
+def _validate_openrouter_body(body: bytes, document: Mapping[str, Any], *, training=False) -> dict[str, Any]:
     """Return the bounded tariff and liability for one client-tool chat call."""
 
     allowed = {
         "model", "messages", "max_tokens", "provider", "response_format", "temperature", "top_p", "seed", "tools"
     }
+    if training:
+        # The existing worker freezes these settings in its replayable experiment.
+        # No client-supplied plugins, URLs, remote tools, or additional billing knobs.
+        allowed |= {"usage", "reasoning", "tool_choice", "parallel_tool_calls"}
+        effort = document.get("reasoning")
+        if (not isinstance(effort, dict) or set(effort) != {"effort", "exclude"}
+                or effort["effort"] not in ("low", "medium", "high") or effort["exclude"] is not False
+                or document.get("usage") != {"include": True} or document["usage"]["include"] is not True
+                or type(document.get("parallel_tool_calls", False)) is not bool):
+            raise InferenceError("training_settings_invalid")
+    elif "enforce_distillable_text" in (document.get("provider") or {}):
+        raise InferenceError("provider_policy_invalid")
     if set(document) - allowed or not {"model", "messages", "max_tokens", "provider"} <= set(document):
         raise InferenceError("openrouter_wire_invalid")
     model = document["model"]
@@ -339,7 +367,14 @@ def _validate_openrouter_body(body: bytes, document: Mapping[str, Any]) -> dict[
             if name in tool_names:
                 raise InferenceError("openrouter_tools_invalid")
             tool_names.add(name)
-    _validate_openrouter_messages(document["messages"], tool_names)
+    choice = document.get("tool_choice", "auto")
+    if choice not in ("auto", "none", "required") and not (
+        isinstance(choice, dict) and set(choice) == {"type", "function"} and choice["type"] == "function"
+        and isinstance(choice["function"], dict) and set(choice["function"]) == {"name"}
+        and isinstance(choice["function"]["name"], str) and choice["function"]["name"] in tool_names
+    ):
+        raise InferenceError("tool_choice_invalid")
+    _validate_openrouter_messages(document["messages"], tool_names, training=training)
     if not _strict_response_format(document.get("response_format")):
         raise InferenceError("response_format_invalid")
     policy = document["provider"]
@@ -575,7 +610,8 @@ def validate_grant(
             miner_hotkey=miner_hotkey,
             grant=grant,
         )
-        wire = _validate_openrouter_body(body, parsed)
+        training = bool(_TRAINING_REQUEST.fullmatch(grant["request"]))
+        wire = _validate_openrouter_body(body, parsed, training=training)
         if max_call < wire["liability_microusd"]:
             raise InferenceError("max_call_below_liability")
         if (
@@ -594,6 +630,14 @@ def validate_grant(
             raise InferenceError("provider_permit_liability_mismatch")
         raise InferenceError(DECISIONMODELS_REFUSAL)
     claim = dict(grant)
+    if provider == "openrouter" and training:
+        # Derive this from the exact request. Never accept a caller's attestation.
+        claim["training"] = {
+            "schema": TRAINING_CHAT,
+            "catalog": parsed["provider"].get("enforce_distillable_text", False),
+            "limits": parsed["provider"]["max_price"],
+            "effort": parsed["reasoning"]["effort"],
+        }
     claim.update({
         "method": METHOD,
         "boot": boot_id,

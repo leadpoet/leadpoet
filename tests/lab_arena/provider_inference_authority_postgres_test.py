@@ -20,7 +20,7 @@ ROUTE = ROUTES[A]
 CONSENT_SCOPE = "leadpoet.provider_inference.v1"
 
 
-def _enroll(p, index):
+def _enroll(p, index, *, model=A):
     args = list(p.enrollment(
         index, 0, 20_000_000,
         alter={"terms_sha256": POOL_TERMS_BY_RATE[13000][1]},
@@ -29,7 +29,7 @@ def _enroll(p, index):
         "scope": CONSENT_SCOPE,
         "miner_hotkey": args[1],
         "provider": "openrouter",
-        "model": A,
+        "model": model,
         "region": "global",
         "task_scope": "sales_sandbox",
         "opt_in": True,

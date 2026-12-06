@@ -981,6 +981,10 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
                 try:
                     return run(member.raw, before_claim=on_claim)
                 except HeldRoute as exc:
+                    if exc.whole_pack and lane is not None:
+                        # Both arms share this preflight. Trying its sibling cannot help.
+                        unavailable(member.batch_id, exc.cause)
+                        return 0
                     if lane is None or attempted or exc.model in held:
                         raise
                     unavailable(member.batch_id, exc.cause)

@@ -1191,40 +1191,28 @@ def _selected_pack_ids(result):
     return set(result)
 
 
-def _startup_selection(directory, database):
-    """The advisory pack selection at a burst start, read by one shard at a time.
+def _startup_poll(directory, database, *, shared):
+    """Share one lease sweep and selection per startup wave, never a paid claim."""
+    from lab_arena.collection_chain_access import chain_cooling
 
-    Every shard starts together after a release. The read takes seconds, so
-    concurrent reads outlast the store timeout and the shards fail and retry
-    in step. A selection another shard read in the last five seconds is
-    reused. A shard that cannot read it starts no work this burst.
-    """
-    from scripts.collection_review import read_file
-    from scripts.prepare_collection_experiment import lock_pool_directory
-
-    folder = directory / ".shard-startup"
-    path = folder / "selection.json"
-    with ExitStack() as stack:
+    def read():
         try:
-            stack.enter_context(lock_pool_directory(folder))
-            if 0 <= time.time() - path.lstat().st_mtime < 5:
-                return _selected_pack_ids(json.loads(read_file(path, maximum=4 << 20)))
-        except (OSError, ValueError, TypeError):
-            pass
-        try:
+            funds = database.rpc("collection_worker_funding_v1", {})
+            if type(funds) is not int or funds < 0:
+                raise ValueError("invalid signed pool capacity")
+            if not funds or chain_cooling(directory) or not _fundable_program(directory, database, funds):
+                return 0, set()
             selected = _selected_packs(database)
         except ArenaStoreError as exc:
             if not _defer_unavailable_preclaim(exc, "startup"):
                 raise
-            return set()
-        try:
-            with NamedTemporaryFile(dir=folder, delete=False) as tmp:
-                stack.callback(Path(tmp.name).unlink, missing_ok=True)
-                tmp.write(json.dumps(None if selected is None else sorted(selected)).encode())
-            os.replace(tmp.name, path)
-        except OSError:
-            pass  # An optional hint file cannot prevent a successful native read.
-        return selected
+            return 0, set()
+        return (0, set()) if selected == set() else (funds, selected)
+
+    if not shared:
+        return read()
+    # Never reuse a refill in place of the startup RPC that expires old leases.
+    return _shared_pool_hint(directory / ".shard-startup", read)
 
 
 def _pool_poll(database):
@@ -1234,12 +1222,11 @@ def _pool_poll(database):
     return funds, _selected_packs(database) if funds else set()
 
 
-def _shared_refill_hint(directory, read):
+def _shared_pool_hint(folder, read):
     """Coalesce the advisory read across the gateway's shard parents."""
     from scripts.collection_review import read_file
     from scripts.prepare_collection_experiment import lock_pool_directory
 
-    folder = directory / ".shard-refill"
     path = folder / "selection.json"
     with ExitStack() as stack:
         try:
@@ -1250,6 +1237,8 @@ def _shared_refill_hint(directory, read):
             age = time.time() - path.lstat().st_mtime
             if 0 <= age < 5:
                 funds, packs = json.loads(read_file(path, maximum=4 << 20))
+                if type(funds) is int and funds > 0 and packs is None:
+                    return funds, None  # Unrestricted discovery, distinct from an empty selection.
                 if type(funds) is int and funds >= 0 and isinstance(packs, list) and bool(funds) == bool(packs):
                     return funds, _selected_pack_ids(packs)
         except (OSError, ValueError, TypeError):
@@ -1258,7 +1247,7 @@ def _shared_refill_hint(directory, read):
         try:
             with NamedTemporaryFile(dir=folder, delete=False) as tmp:
                 stack.callback(Path(tmp.name).unlink, missing_ok=True)
-                tmp.write(json.dumps([funds, sorted(packs)], separators=(",", ":")).encode())
+                tmp.write(json.dumps([funds, None if packs is None else sorted(packs)], separators=(",", ":")).encode())
             os.replace(tmp.name, path)
         except OSError:
             pass  # An optional hint file cannot prevent a successful native read.
@@ -1278,7 +1267,7 @@ def _finite_refill_poll(database, *, clock=time.monotonic, directory=None):
         return (funds, packs) if packs else (0, set())
 
     if directory is not None:
-        return partial(_shared_refill_hint, directory, read)
+        return partial(_shared_pool_hint, directory / ".shard-refill", read)
 
     expires = 0
     hint = None
@@ -1670,15 +1659,12 @@ def main(argv=None):
                     if not governed_lane_ids(tier, args.worker_shard):
                         return 0
                 args.max_jobs = limit
-                # No provider or chain traffic when every authorized limit is empty.
-                funds = database.rpc("collection_worker_funding_v1", {})
-                if type(funds) is not int or funds<0:
-                    raise ValueError("invalid signed pool capacity")
                 from lab_arena.collection_chain_access import chain_cooling
-                if (not chain_cooling(args.offer_directory)
-                    and _fundable_program(args.offer_directory, database, funds)
-                    and (selected := _startup_selection(args.offer_directory, database)) != set()):
-                    shard_directory = args.offer_directory if args.worker_shard is not None else None
+                shard_directory = args.offer_directory if args.worker_shard is not None else None
+                funds, selected = _startup_poll(
+                    args.offer_directory, database, shared=shard_directory is not None
+                )
+                if funds and not chain_cooling(args.offer_directory):
                     run_governed_lanes(
                         args, tier if tier is not None else database.rpc("collection_worker_lanes_v1", {}),
                         first_poll=(funds, selected) if selected else None,

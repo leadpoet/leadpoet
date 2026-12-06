@@ -295,6 +295,50 @@ def test_catalog_and_provider_retry_after_extend_only_one_pinned_route(monkeypat
     ]
 
 
+def test_shard_start_coalesces_funding_before_the_global_claim_lock(tmp_path, monkeypatch):
+    cfg = tmp_path / "prompt.json"
+    cfg.write_text("{}")
+    batch = "pool-" + "a" * 64
+    calls, starts = [], []
+
+    def rpc(name, params):
+        calls.append(name)
+        if name == "collection_worker_funding_v1":
+            time.sleep(0.1)  # Siblings overlap while this RPC runs lease cleanup.
+            return 123
+        return {"collection_pool_active_v1": True, "collection_worker_lanes_v1": 256,
+                "collection_routable_packs_v1": [batch]}[name]
+
+    monkeypatch.setattr(worker, "evidence_stores", lambda: (SimpleNamespace(rpc=rpc), None))
+    monkeypatch.setattr(worker, "_fundable_program", lambda *args: True)
+    monkeypatch.setattr(worker, "run_governed_lanes",
+                        lambda args, tier, **kw: starts.append((args.worker_shard, tier, kw["first_poll"])))
+
+    def start(shard):
+        return worker.main(["--batch", str(cfg), "--prompt", str(cfg),
+                            "--offer-directory", str(tmp_path), "--worker-shard", str(shard),
+                            "--governed-workers", "--productive-burst", "--max-jobs", "2"])
+
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(start, range(8))) == [0] * 8
+    assert sorted(starts) == [(s, 256, (123, {batch})) for s in range(8)]
+    assert calls.count("collection_pool_active_v1") == calls.count("collection_worker_lanes_v1") == 8
+    assert calls.count("collection_worker_funding_v1") == 1
+    assert calls.count("collection_routable_packs_v1") == 1
+
+    # A newly announced cooldown overrides a fresh positive hint. At expiry
+    # still sweep expired leases, but do not query pack state or routes.
+    store_private_json(tmp_path / ".chain-admission" / "retry-at.json", {"until": time.time() + 300})
+    assert start(0) == 0
+    path = tmp_path / ".shard-startup" / "selection.json"
+    os.utime(path, (time.time() - 6, time.time() - 6))
+    monkeypatch.setattr(worker, "_fundable_program", lambda *args: pytest.fail("scanned while cooling"))
+    assert start(1) == 0
+    assert len(starts) == 8
+    assert calls.count("collection_worker_funding_v1") == 2
+    assert calls.count("collection_routable_packs_v1") == 1
+
+
 def test_empty_funding_never_runs_providers_or_processes(tmp_path, monkeypatch):
     cfg = tmp_path / "prompt.json"
     cfg.write_text("{}")
@@ -997,10 +1041,13 @@ def test_shard_refills_share_one_fresh_native_read_and_recover_after_expiry(tmp_
 
 
 @pytest.mark.parametrize("answer", [["pool-" + "c" * 64, "pool-" + "d" * 64], None])
-def test_shards_starting_together_share_one_selection_read(tmp_path, answer):
+def test_shards_starting_together_share_one_selection_read(tmp_path, answer, monkeypatch):
+    monkeypatch.setattr(worker, "_fundable_program", lambda *args: True)
     calls = []
 
     def rpc(name, args):
+        if name == "collection_worker_funding_v1":
+            return 35
         assert name == "collection_routable_packs_v1"
         calls.append(name)
         time.sleep(0.2)  # the production read takes seconds
@@ -1008,25 +1055,63 @@ def test_shards_starting_together_share_one_selection_read(tmp_path, answer):
 
     database = SimpleNamespace(rpc=rpc)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda _: worker._startup_selection(tmp_path, database), range(8)))
-    assert results == [None if answer is None else set(answer)] * 8 and len(calls) == 1
+        results = list(pool.map(lambda _: worker._startup_poll(tmp_path, database, shared=True), range(8)))
+    assert results == [(35, None if answer is None else set(answer))] * 8 and len(calls) == 1
     file = tmp_path / ".shard-startup" / "selection.json"
     assert file.stat().st_mode & 0o777 == 0o600
     os.utime(file, (time.time() - 6, time.time() - 6))
-    worker._startup_selection(tmp_path, database)
+    worker._startup_poll(tmp_path, database, shared=True)
     assert len(calls) == 2
 
 
-def test_unavailable_selection_at_start_starts_no_work_instead_of_failing(tmp_path, capsys):
+def test_unavailable_selection_at_start_starts_no_work_instead_of_failing(tmp_path, capsys, monkeypatch):
     from lab_arena.store import ArenaStoreUnavailable
+    monkeypatch.setattr(worker, "_fundable_program", lambda *args: True)
 
     def rpc(name, args):
+        if name == "collection_worker_funding_v1":
+            return 35
         raise ArenaStoreUnavailable("unavailable", operation="rpc", resource=name, transport_error="ReadTimeout")
 
-    assert worker._startup_selection(tmp_path, SimpleNamespace(rpc=rpc)) == set()
+    assert worker._startup_poll(tmp_path, SimpleNamespace(rpc=rpc), shared=True) == (0, set())
     assert '"status": "preclaim_store_unavailable"' in capsys.readouterr().err
     with pytest.raises(ValueError):
-        worker._startup_selection(tmp_path, SimpleNamespace(rpc=lambda name, args: ["not-a-pack"]))
+        db = SimpleNamespace(rpc=lambda name, args: 35 if name == "collection_worker_funding_v1" else ["not-a-pack"])
+        worker._startup_poll(tmp_path, db, shared=False)
+
+
+def test_busy_startup_does_not_replay_old_funding_or_skip_cleanup(tmp_path, monkeypatch, capsys):
+    from lab_arena.store import ArenaStoreUnavailable
+
+    batch = "pool-" + "9" * 64
+    replies = iter([35, ArenaStoreUnavailable("busy", operation="rpc",
+                    resource="collection_worker_funding_v1", code="55P03"), 0, 42])
+    calls = []
+
+    def rpc(name, args):
+        calls.append(name)
+        if name == "collection_routable_packs_v1":
+            return [batch]
+        assert name == "collection_worker_funding_v1"
+        value = next(replies)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    monkeypatch.setattr(worker, "_fundable_program", lambda *args: True)
+    db = SimpleNamespace(rpc=rpc)
+    path = tmp_path / ".shard-startup" / "selection.json"
+    store_private_json(path, [batch])  # Previous release stored pack names only.
+    assert worker._startup_poll(tmp_path, db, shared=True) == (35, {batch})
+    os.utime(path, (time.time() - 6, time.time() - 6))
+    for _ in range(8):
+        assert worker._startup_poll(tmp_path, db, shared=True) == (0, set())
+    assert capsys.readouterr().err.count("preclaim_store_unavailable") == 1
+    assert calls.count("collection_worker_funding_v1") == 2
+    assert calls.count("collection_routable_packs_v1") == 1
+    assert worker._startup_poll(tmp_path, db, shared=False) == (0, set())
+    path.write_text('{"torn":')
+    assert worker._startup_poll(tmp_path, db, shared=True) == (42, {batch})
 
 
 def test_unwritable_shared_refill_takes_native_path(tmp_path, monkeypatch):

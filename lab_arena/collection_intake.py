@@ -994,8 +994,8 @@ class CollectionIntake:
             finally:
                 if watch.unchecked:
                     logging.getLogger(__name__).warning(
-                        "collection job %s: %d miner calls were not checked for stored prompts",
-                        job_id, watch.unchecked)
+                        "collection job %s: %d miner calls were not checked for stored prompts reasons=%s",
+                        job_id, watch.unchecked, dict(watch.unchecked_reasons))
             with self._logging_lock:
                 self._logging_watches.pop(job_id, None)
         if prepare_launch:

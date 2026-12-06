@@ -113,6 +113,75 @@ def test_a_paid_request_may_use_a_free_read_permit(tmp_path):
         assert reader.call(dict(READ, timeout_seconds=8), 8)["receipt"]
 
 
+def test_waiting_read_finds_late_release_before_paid_overflow(tmp_path, monkeypatch):
+    from scripts import prepare_collection_experiment as pool
+
+    # Release the last slot in lane zero's stride only after its first scan.
+    clock = [0.0]
+    with ExitStack() as full, ExitStack() as last:
+        for lane in range(80):
+            full.enter_context(lock_pool_vault_request(tmp_path, lane, 5))
+        for offset in range(32):
+            (last if offset == 31 else full).enter_context(
+                lock_pool_vault_request(tmp_path, offset * 5, 5, read=True))
+
+        def sleep(delay):
+            first = not clock[0]
+            clock[0] += delay
+            if first:
+                last.close()
+                with pytest.raises(TimeoutError):
+                    with lock_pool_vault_request(tmp_path, 155, 0.05):
+                        pytest.fail("paid overflow took a waiting reader's slot")
+
+        monkeypatch.setattr(pool, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+        with lock_pool_vault_request(tmp_path, 0, 1, read=True):
+            assert 0 < clock[0] < 1
+        # A departed waiter must never strand overflow capacity.
+        with lock_pool_vault_request(tmp_path, 155, 1):
+            pass
+
+
+def test_waiter_signal_never_blocks_read_admission_or_paid_deadlines(tmp_path):
+    import fcntl
+    import os
+
+    marker = tmp_path / ".vault-read-waiters"
+    marker.mkdir()
+    fd = os.open(marker, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        # Even a suspended borrower holding the probe cannot block a read.
+        with lock_pool_vault_request(tmp_path, 0, 1, read=True):
+            pass
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        with ExitStack() as paid:
+            for lane in range(80):
+                paid.enter_context(lock_pool_vault_request(tmp_path, lane, 1))
+            with pytest.raises(TimeoutError):
+                paid.enter_context(lock_pool_vault_request(tmp_path, 81, 0.1))
+    finally:
+        os.close(fd)
+
+
+def test_paid_waiter_finds_a_released_paid_slot_within_its_budget(tmp_path, monkeypatch):
+    from scripts import prepare_collection_experiment as pool
+
+    clock = [0.0]
+    with ExitStack() as busy, ExitStack() as late:
+        for lane in range(112):
+            (late if lane == 68 else busy).enter_context(lock_pool_vault_request(tmp_path, lane, 2))
+
+        def sleep(delay):
+            clock[0] += delay
+            late.close()
+
+        monkeypatch.setattr(pool, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+        # Paid lane zero revisits 68 after 20 steps of size 37 modulo 112.
+        with lock_pool_vault_request(tmp_path, 0, 1) as left:
+            assert 0 < left < 1
+
+
 def test_an_admitted_read_keeps_its_whole_budget_and_a_paid_wait_is_spent():
     gates, sent = [], []
 

@@ -13,7 +13,7 @@ import re
 import threading
 import time
 
-from lab_arena import broker, contracts, store
+from lab_arena import broker, contracts, store, telemetry
 from lab_arena.collection_intake import (
     GENERATOR_ROUTES,
     HOSTED_STUDENT_ROUTES,
@@ -387,6 +387,7 @@ def consume(database, document, caller):
     )
     if not result or result.get("authorized") is not True:
         raise ValueError("standing_vault_reservation_unavailable")
+    telemetry.note_charge(minimum)
     if evaluation:
         if (result.get("request_hash") != document["request_hash"] or result.get("boot") != document["boot"]):
             raise ValueError("standing_vault_invalid_evaluation_receipt")

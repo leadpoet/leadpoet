@@ -20,6 +20,56 @@ The daily case map counts prospective arm recipes from released gateway trajecto
 
 ## Starting a program
 
+### Inkling 2 Small on Mini qualification errors
+
+Small is an opt-in P8 correction teacher. **Hosted training is on hold.** On
+December 6, 2026 the exact route passed the public zero-retention and tool
+checks, but its revision was absent from the
+[OpenRouter distillation catalog](https://openrouter.ai/collections/distillable-models).
+Check again without credentials, inference or queue writes.
+
+```sh
+python -m scripts.prepare_collection_experiment check-teacher-screen \
+  --model thinkingmachines/inkling-2-small
+```
+
+The [publisher](https://thinkingmachines.ai/model-card/inkling-2-small/) and
+[pinned model card](https://huggingface.co/thinkingmachines/Inkling-2-Small/blob/885d78bfca61a7e9a498e33cfa7ad35850533b8c/README.md)
+identify the weights as Apache 2.0. The [model use policy](https://thinkingmachines.ai/model-acceptable-use-policy/)
+applies. [OpenRouter sections 5 and 6](https://openrouter.ai/terms) defer
+output rights to the applicable model terms. [DeepInfra section 11](https://deepinfra.com/terms)
+restricts competitive use. The catalog links this model to the publisher
+but does not attest that the hosted FP4 bytes match the published checkpoint.
+Record the applicable terms for commercial Mini training on hosted synthetic
+outputs before release. Mini's C3 student exception does not apply to Small.
+Do not import earlier evaluation outputs.
+
+Keep migration 871 and funding on hold until the exact catalog check passes,
+the route terms are resolved and the owner-funded tool canary succeeds.
+Deploy the compatible reader, worker and gateway before enabling draws.
+The selector below takes one reviewed case group from released C3 data.
+It pairs Small (`thinkingmachines/inkling-2-small-20261107`, DeepInfra FP4)
+with DeepSeek Flash on each new, verified Mini failure. Both get two attempts
+from the same checkpoint. The existing six-teacher programs and watcher
+defaults stay fixed.
+
+```sh
+python -m scripts.prepare_collection_experiment reconcile-v3 \
+  --directory "$OFFERS" --inputs "$INPUTS" --exports "$EXPORTS" \
+  --prompt "$PROMPT" --environment-file "$ENVIRONMENT" \
+  --include-c3 --collections C3 --family P8 --max-cases 1 \
+  --c4-teachers thinkingmachines/inkling-2-small,deepseek/deepseek-v4.1-flash-1017 \
+  --c4-teacher-cap-microusd "$APPROVED_RUN_CAP"
+```
+
+One case can yield several distinct failed decisions. Review the staged
+counts and liability before selecting slots. Each pack covers one decision
+and costs at most four times the explicit per-run cap. Select only the
+approved draws under a fresh, bounded receipt. The allocator requires a
+matching slot and cap even when the standing queue has no selection.
+Compare verified recoveries and settled cost per recovery on paired
+decisions. Only verified, eligible corrections can enter the pair review.
+
 ### Amazon Ergo teacher screen
 
 The proposed P8 experiment compares Amazon Ergo-1.0, DeepSeek Flash, DeepSeek

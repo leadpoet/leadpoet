@@ -64,6 +64,35 @@ def test_all_funded_variants_replay_from_native_wires(
             assert row["sales_evidence"]["opened_sources"]
 
 
+@pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
+@pytest.mark.parametrize("family", ["P8"])
+def test_small_correction_replays_mini_checkpoint_and_exports_verified_pair(pool_fixture, family, tmp_path):
+    from lab_arena.collection_pool_source import funded_source
+    from tests.lab_arena.collection_sales_evidence_test import script, bad_write
+
+    env = pool_fixture
+    parent = _pack(v3.program("C3", family, "base"), [{"scenario_id": f"P8-s{v3.BAND}"}],
+                   (v3.INKLING_STUDENT,), {v3.INKLING_STUDENT: 15000})
+    _, ref, correct = script(env.sources[1], seed=v3.BAND)
+    failed = correct[:-2] + [bad_write(ref), correct[-1]]
+    original = simulation(env, parent, [failed])
+    error = funded_source(env.db, env.objects, original.batch_id, env.jobs[0]["job_id"],
+                          PROMPT, classify_grounding=True)
+    case = v3.source_case(error)
+    write_new(env.inputs / (case["source_sha256"][7:] + ".json"), error)
+    raw = _pack(v3.program("C4", family, "base", source_kind="funded_failure"), [case],
+                v3.SMALL_C4_PAIR, dict.fromkeys(v3.SMALL_C4_PAIR, 25000))
+    recovery = simulation(env, raw, [correct[-2:]])
+    assert env.jobs[-1]["model"] == v3.INKLING_SMALL
+    output = tmp_path / "correction.zip"
+    result = write_dataset(recovery, env.db, env.objects, output, full_trajectories=True, prompt=PROMPT)
+    assert result["correction_pairs"] == 1
+    with ZipFile(output) as archive:
+        pair = json.loads(archive.read("pairs/" + env.jobs[-1]["job_id"] + ".jsonl"))
+        assert pair["student_model"] == v3.INKLING_STUDENT
+        assert pair["step_checks"]["same_pre_state"] is True
+
+
 def test_finite_compiler_balances_cases_and_resumes_original_canary(tmp_path):
     agent = os.getenv("COLLECTION_TEST_AGENT_REPO")
     poet = os.getenv("COLLECTION_TEST_POET_REPO")

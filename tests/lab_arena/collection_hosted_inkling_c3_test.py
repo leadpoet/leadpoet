@@ -301,12 +301,14 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
 
 
 @pytest.mark.parametrize("diagnostic", [False, True])
-def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monkeypatch, diagnostic):
+@pytest.mark.parametrize("family", ["P9", "P8"])
+def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monkeypatch, diagnostic, family):
     prompt = PROMPT
-    doc = programs.program("C3", "P9", "base")
+    doc = programs.program("C3", family, "base")
+    sid = f"{family}-s{programs.BAND}"
     raw = schedule._pack(
         doc,
-        [{"scenario_id": f"P9-s{programs.BAND}"}],
+        [{"scenario_id": sid}],
         (programs.INKLING_STUDENT,),
         {programs.INKLING_STUDENT: 15_000},
     )
@@ -327,7 +329,7 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
     offer_file.chmod(0o600)
 
     run_id = "00000000-0000-4000-8000-000000000001"
-    traj = _hosted_inkling_row(run_id, 1, False, family="P9", variant="base", ordinal=0)
+    traj = _hosted_inkling_row(run_id, 1, False, family=family, variant="base", ordinal=0)
     traj["batch_id"] = spec.batch_id
     if diagnostic:
         traj["training_exclusion"] = "unverified_source"
@@ -346,7 +348,7 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
         "schema": "collection.private-export-index.v1",
         "offers": {
             spec.batch_id: {
-                f"P9-s{programs.BAND}": {
+                sid: {
                     "file": f"{dataset_sha}.zip",
                     "dataset_sha256": f"sha256:{dataset_sha}",
                     "archive_sha256": archive_sha,
@@ -378,7 +380,7 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
             "job_id": run_id,
             "artifact_sha256": "c" * 64,
         },
-        "scenario_id": f"P9-s{programs.BAND}",
+        "scenario_id": sid,
         "student_model": programs.INKLING_STUDENT,
         "source_sha256": "d" * 64,
         "branch_turn": 0,
@@ -412,6 +414,12 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
         return out
 
     monkeypatch.setattr(schedule, "publish", _capture_publish)
+    pins = []
+    options = {}
+    if family == "P8":
+        monkeypatch.setattr("lab_arena.collection_prices.check_teacher_catalog", lambda *args: pins.append(args))
+        options = dict(collections="C3", families=["P8"], c4_teachers=",".join(programs.SMALL_C4_PAIR),
+                       c4_teacher_cap_microusd=30000)
     reviewed = schedule.stage_followups(
         directory=offers,
         inputs=inputs,
@@ -420,7 +428,10 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
         database=None,
         objects=None,
         max_cases=4,
+        **options,
     )
+    if family == "P8":
+        assert pins == [(m, STANDING_ROUTES[m].tag, STANDING_ROUTES[m].revision) for m in programs.SMALL_C4_PAIR]
     if diagnostic:
         assert reviewed[0]["staged"] == []
         return
@@ -430,6 +441,11 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
     c4_raw = json.loads((offers / f"{c4_batch}.json").read_text())
     assert c4_raw["program"]["collection"] == "C4"
     assert c4_raw["program"]["source_kind"] == "funded_failure"
+    if family == "P8":
+        assert tuple(a["model"] for a in c4_raw["arms"]) == programs.SMALL_C4_PAIR
+        assert c4_raw["budget_microusd"] == 4 * 30000
+        assert c4_raw["cases"] == [programs.source_case(fake_source)]
+        return
     # The hosted student’s own budget does not set a teacher’s reservation.
     assert all(a["budget_microusd"] == schedule.RECOMMENDED_CAPS_MICROUSD[a["model"]] for a in c4_raw["arms"])
     assert {a["model"] for a in c4_raw["arms"]} == {programs.CLOSE, programs.FAR}

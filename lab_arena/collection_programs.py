@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from lab_arena import collection_judge as judge
-from lab_arena.collection_intake import GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES
+from lab_arena.collection_intake import GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES, INKLING_SMALL
 
 SCHEMA = "collection.sales-program.v3"
 REGISTRY_SCHEMA = "collection.sales-sandbox.v3"
@@ -35,6 +35,7 @@ TEACHERS = (
     CLOSE,
     "nvidia/nemotron-3.5-super-vl",
 )
+SMALL_C4_PAIR = (INKLING_SMALL, "deepseek/deepseek-v4.1-flash-1017")
 FUNDED_RESCUE_RETRY_MODELS = (FAR, MISTRAL_LARGE)
 LATER_TURN_RETRY_TOKENS = 6144
 FRONTIER_EFFORT = "frontier_effort"
@@ -444,10 +445,15 @@ def validate_program(raw, *, for_archive=False):
     if collection == "C4":
         if len({c.get("decision_sha256") for c in cases}) != len(cases):
             raise ValueError("duplicate original correction decision")
+        if INKLING_SMALL in models and (
+            tuple(models) != SMALL_C4_PAIR or family != "P8" or source_kind != "funded_failure"
+            or len(cases) != 1
+        ):
+            raise ValueError("Small requires one funded P8 failure paired with Flash")
         if (
             source_kind not in {"node_student", "funded_failure"}
             or len(models) != 2
-            or not set(models) <= set(TEACHERS)
+            or not (set(models) <= set(TEACHERS) or tuple(models) == SMALL_C4_PAIR)
             or any(
                 not SHA.fullmatch(str(c.get("decision_sha256")))
                 or "source_sha256" not in c

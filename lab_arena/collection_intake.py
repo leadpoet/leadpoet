@@ -76,7 +76,12 @@ HOSTED_STUDENT_ROUTES = {
 DIRECT_LICENSE_HOSTED_STUDENTS = {
     "thinkingmachines/inkling-2-mini": "apache-2.0",
 }
-STANDING_ROUTES = {**GENERATOR_ROUTES, **HOSTED_STUDENT_ROUTES}
+# Optional C4 only. Membership never waives the teacher distillation policy.
+INKLING_SMALL = "thinkingmachines/inkling-2-small"
+INKLING_SMALL_ROUTE = GeneratorRoute("thinkingmachines/inkling-2-small-20261107", "deepinfra/fp4")
+STANDING_ROUTES = {
+    **GENERATOR_ROUTES, **HOSTED_STUDENT_ROUTES, INKLING_SMALL: INKLING_SMALL_ROUTE,
+}
 PROVIDERS = ("openrouter",)
 RESEARCH_PROVIDERS = ("openrouter", "deepline")
 RESEARCH_SCENARIO = re.compile(r"research-[A-Za-z0-9_-]{1,96}")

@@ -11,6 +11,8 @@ from lab_arena.collection_broker import batch_versions
 from lab_arena.collection_intake import (
     DIRECT_LICENSE_HOSTED_STUDENTS,
     HOSTED_STUDENT_ROUTES,
+    INKLING_SMALL,
+    INKLING_SMALL_ROUTE,
 )
 
 
@@ -97,12 +99,22 @@ def evaluation_endpoint(model, route, revision, *, open_url=None):
     return endpoint
 
 
+def _teacher_permission(model, route, revision, endpoint, open_url):
+    if model == INKLING_SMALL and (
+        (revision, route) != INKLING_SMALL_ROUTE
+        or endpoint.get("quantization") != "fp4" or endpoint.get("provider_name") != "DeepInfra"
+        or not {"tools", "reasoning"} <= set(endpoint.get("supported_parameters") or ())
+    ):
+        raise CatalogError("configured_endpoint_unavailable", "Small teacher endpoint changed")
+    if not _distillable_revision(model, revision, open_url):
+        raise CatalogError("training_permission_unavailable", "teacher revision missing from distillable catalog")
+
+
 def check_teacher_catalog(model, route, revision, *, open_url=None):
     """Read public training-route evidence without granting admission or contacting inference."""
     open_url = open_url or broker._DIRECT_URLOPEN
-    evaluation_endpoint(model, route, revision, open_url=open_url)
-    if not _distillable_revision(model, revision, open_url):
-        raise CatalogError("training_permission_unavailable", "teacher revision missing from distillable catalog")
+    endpoint = evaluation_endpoint(model, route, revision, open_url=open_url)
+    _teacher_permission(model, route, revision, endpoint, open_url)
 
 
 def endpoint_prices(routes, *, open_url=None, models=None):
@@ -118,6 +130,8 @@ def endpoint_prices(routes, *, open_url=None, models=None):
     strict = _true_zdr_routes(open_url)
     for model, route in selected.items():
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)
+        if model == INKLING_SMALL:
+            _teacher_permission(model, route, revisions[model], endpoint, open_url)
         if routes == ranked_campaign.ROUTES:
             # _pinned_endpoint joined this exact endpoint to the separate strict ZDR inventory.
             try:

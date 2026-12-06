@@ -16,6 +16,7 @@ from lab_arena import collection_judge as judge
 from lab_arena.collection_claims import CLAIM_RUBRIC
 from lab_arena.collection_intake import (
     GENERATOR_ROUTES,
+    INKLING_SMALL,
     IntakeError,
     MAX_MICROUSD,
     STANDING_ROUTES,
@@ -603,7 +604,11 @@ def read_inputs(spec, directory, sources, *, objects=None, database=None, prompt
                 *sources, source, extra_student_revisions=provenance_revisions
             )
         if "program" in spec.raw:
-            from lab_arena.collection_programs import source_case
+            from lab_arena.collection_programs import INKLING_STUDENT, source_case
+            if INKLING_SMALL in spec.routes and (
+                source.get("schema") != POOL_STUDENT or source["student_model"] != INKLING_STUDENT
+            ):
+                raise ValueError("Small requires a verified funded Mini failure")
             if case != source_case(source):
                 raise ValueError("registered correction decision or original checkpoint changed")
         if source["scenario_id"] != case["scenario_id"]:

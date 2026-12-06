@@ -17,6 +17,7 @@ from lab_arena import broker, contracts, store
 from lab_arena.collection_intake import (
     GENERATOR_ROUTES,
     HOSTED_STUDENT_ROUTES,
+    INKLING_SMALL,
     MAX_MICROUSD,
     STANDING_ROUTES,
 )
@@ -91,7 +92,7 @@ def route_prices(model, route, minute):
     if ranked_campaign.ROUTES.get(model) == route:
         return endpoint_prices(ranked_campaign.ROUTES, models=[model])["models"][model]
 
-    if model in HOSTED_STUDENT_ROUTES:
+    if model in HOSTED_STUDENT_ROUTES or model == INKLING_SMALL:
         routes = {
             **{m: r.tag for m, r in GENERATOR_ROUTES.items()},
             **{m: j.route for m, j in QUALIFICATION_JUDGES.items()},
@@ -300,6 +301,7 @@ def consume(database, document, caller):
             raise ValueError("standing_vault_invalid_icp_request")
     if (
         (not measurement and not evaluation and model not in STANDING_ROUTES)
+        or (model == INKLING_SMALL and research_responses)
         or not isinstance(route, str)
         or type(document["tokens"]) is not int
         or not 1 <= document["tokens"] <= (32768 if research_responses else 16384)

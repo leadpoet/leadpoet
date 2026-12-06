@@ -16,6 +16,7 @@ from lab_arena.collection_intake import (
     DIRECT_LICENSE_HOSTED_STUDENTS,
     GENERATOR_ROUTES,
     HOSTED_STUDENT_ROUTES,
+    INKLING_SMALL,
     OPENROUTER_BUDGET_LIMITS,
     STANDING_ROUTES,
     VERIFIED_PRICE_SCHEMA,
@@ -95,15 +96,17 @@ def batch_versions(routes):
         return VERSIONS
     base = set(GENERATOR_ROUTES) | QUALIFICATION_JUDGES.keys()
     extra = set(routes) - base
-    if base <= set(routes) and extra <= set(HOSTED_STUDENT_ROUTES):
+    if base <= set(routes) and (extra <= set(HOSTED_STUDENT_ROUTES) or extra == {INKLING_SMALL}):
         if any(routes[m] != j.route for m, j in QUALIFICATION_JUDGES.items()):
             raise ValueError("unverified qualification judge route")
-        if any(routes[m] != HOSTED_STUDENT_ROUTES[m].tag for m in extra):
+        if any(routes[m] != STANDING_ROUTES[m].tag for m in extra):
+            if INKLING_SMALL in extra:
+                raise ValueError("unverified Small teacher route")
             raise ValueError("unverified hosted student route")
         return {
             **{m: v.revision for m, v in GENERATOR_ROUTES.items()},
             **{m: j.revision for m, j in QUALIFICATION_JUDGES.items()},
-            **{m: HOSTED_STUDENT_ROUTES[m].revision for m in extra},
+            **{m: STANDING_ROUTES[m].revision for m in extra},
         }
     raise ValueError("incomplete collection route set")
 
@@ -821,6 +824,8 @@ class CollectionBroker:
 
         if parameters.get("model") != model or api not in {"chat", "responses"}:
             raise CollectionCallError("wrong collection assignment")
+        if model == INKLING_SMALL and api != "chat":
+            raise CollectionCallError("Small corrections require chat completions")
         token_field = "max_tokens" if api == "chat" else "max_output_tokens"
         tokens = parameters.get(token_field)
         maximum = candidate.max_tokens if candidate else (400 if judge else 32768)

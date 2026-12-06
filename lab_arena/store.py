@@ -778,6 +778,15 @@ class PostgrestTransport(StoreTransport):
             "collection_training_consents_v1",
             "collection_export_rosters_v1",
             "collection_governed_claim_v1",
+            # The public collection reads are LANGUAGE sql STABLE, so replaying one
+            # cannot write. Without them here an upstream 502/503 raised the base
+            # ArenaStoreError, which no API exception handler covers, so
+            # /arena/v1/collection/status and /collection/miners answered a bare 500
+            # with no Retry-After and no arena.denial while their select-backed
+            # siblings answered 503 arena_store_unavailable for the same outage.
+            "collection_participation_v1",
+            "collection_public_miners_v1",
+            "collection_pool_active_v1",
         }
         read_retry_used = False
         deadlock_attempts = 0

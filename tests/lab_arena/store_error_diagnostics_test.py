@@ -141,7 +141,10 @@ def test_real_broker_store_failure_survives_service_and_private_export(monkeypat
             error, = [e for e in events if e['kind'] == 'provider.error']
             assert error['content']['store_error'] == expected
             assert error['content']['action_sequence'] == 31
-        span, = exporter.get_finished_spans()
+        spans = exporter.get_finished_spans()
+        # The failed RPC also reports itself under ``arena.store``; the
+        # provider envelope is the one carrying the diagnostics.
+        span, = [s for s in spans if s.name != 'arena.store.rpc']
         attrs = dict(span.attributes)
         assert {k.removeprefix('arena.store_'): v for k, v in attrs.items() if k in STORE_ERROR_SPAN_FIELDS} == expected
         assert attrs['arena.run_id'] == 'run-1'
@@ -149,7 +152,7 @@ def test_real_broker_store_failure_survives_service_and_private_export(monkeypat
         assert attrs['arena.http_status'] == 0 and attrs['arena.provider_status'] == 0
         # Request projections retain ordinary fixture prompts; the new error
         # surfaces export neither exception details nor request data.
-        assert CANARY not in str(span) + str([e for e in events if e['kind']=='provider.error'])
+        assert CANARY not in str(list(spans)) + str([e for e in events if e['kind']=='provider.error'])
     finally:
         client.close()
 

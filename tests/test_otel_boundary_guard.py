@@ -348,6 +348,7 @@ def test_arena_deep_capture_vocabularies_are_frozen_and_literal() -> None:
         'ARENA_RUN_SCOPE = "arena.run"',
         'ARENA_REVIEW_SCOPE = "arena.review"',
         'ARENA_GATE_SCOPE = "arena.gate"',
+        'ARENA_STORE_SCOPE = "arena.store"',
     ):
         assert constant in source, f"missing fixed scope constant: {constant}"
     for name in (
@@ -359,6 +360,8 @@ def test_arena_deep_capture_vocabularies_are_frozen_and_literal() -> None:
         "ARENA_FAILURE_ERROR_CLASSES",
         "ARENA_RUN_KINDS",
         "ARENA_GATE_OUTCOMES",
+        "ARENA_STORE_FAMILIES",
+        "ARENA_STORE_OUTCOMES",
         "ARENA_REVIEW_STATUSES",
         "ARENA_REVIEW_FUNDING_ROUTES",
         "ARENA_REVIEW_ERROR_CODES",
@@ -395,6 +398,15 @@ def test_bootstrap_vocabularies_match_the_arena_source_of_truth() -> None:
     ) | {"-"}
     assert set(_frozen_literal(source, "ARENA_REVIEW_CATEGORIES")) == set(
         code_review.REVIEW_CATEGORIES
+    )
+
+    from lab_arena import store
+
+    assert set(_frozen_literal(source, "ARENA_STORE_FAMILIES")) == set(
+        store.STORE_RPC_FAMILIES
+    ), (
+        "a store family added to the service but not to the bootstrap copy "
+        "would drop every span for that family of stored-data call"
     )
 
 

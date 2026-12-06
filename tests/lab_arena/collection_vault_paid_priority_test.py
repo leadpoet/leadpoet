@@ -15,7 +15,11 @@ from lab_arena.collection_vault import StandingRequest
 from lab_arena.lead_orders import vault_client
 from lab_arena.lead_orders.vault_client import VaultClient, VaultUnavailable
 from lead_order_vault import envelope, privacy
-from scripts.prepare_collection_experiment import VAULT_READ_PERMITS, lock_pool_vault_request
+from scripts.prepare_collection_experiment import (
+    VAULT_READ_PERMITS,
+    VAULT_REQUEST_PERMITS,
+    lock_pool_vault_request,
+)
 
 PAID = {"method": "POST", "url": "https://openrouter.ai/api/v1/chat/completions"}
 READ = {"method": "GET", "url": privacy.CONTENT_URL + "?id=gen-1"}
@@ -41,7 +45,7 @@ def test_reads_use_only_their_band_and_a_paid_request_still_enters(tmp_path):
 
     gate = lambda lane: lambda seconds, **kind: lock_pool_vault_request(tmp_path, lane, seconds, **kind)
     with ExitStack() as reads:
-        for lane in range(16):
+        for lane in range(VAULT_READ_PERMITS):
             reads.enter_context(lock_pool_vault_request(tmp_path, lane, 5, read=True))
         started = time.monotonic()
         with pytest.raises(VaultUnavailable) as busy:
@@ -70,14 +74,39 @@ def test_privacy_read_reaches_the_only_free_permit_before_timeout(tmp_path, free
     assert sent == [("GET", request.receipt)]
 
 
+def test_peak_paid_load_leaves_all_32_privacy_permits_available(tmp_path):
+    # Reproduce the observed peak with lanes that used to land in the read
+    # band and lanes that collide when mapped into the 80 paid-only slots.
+    with ExitStack() as requests:
+        for lane in range(96, 96 + 2 * 59, 2):
+            requests.enter_context(lock_pool_vault_request(tmp_path, lane, 1))
+        for lane in range(32):
+            requests.enter_context(lock_pool_vault_request(tmp_path, lane, 0.25, read=True))
+        with pytest.raises(TimeoutError):
+            requests.enter_context(lock_pool_vault_request(tmp_path, 32, 0.05, read=True))
+
+
+def test_full_read_band_leaves_80_paid_permits_and_no_113th_request(tmp_path):
+    assert VAULT_REQUEST_PERMITS == 112
+    with ExitStack() as requests:
+        for lane in range(32):
+            requests.enter_context(lock_pool_vault_request(tmp_path, lane, 1, read=True))
+        for lane in range(80):
+            requests.enter_context(lock_pool_vault_request(tmp_path, 111, 0.5))
+        with pytest.raises(TimeoutError):
+            requests.enter_context(lock_pool_vault_request(tmp_path, 111, 0.05))
+
+
 def test_a_paid_request_may_use_a_free_read_permit(tmp_path):
     def send(document, scope, timeout):
         return {"receipt": {"document": {}}}
 
     with ExitStack() as paid:
-        for lane in range(96):
+        for lane in range(VAULT_REQUEST_PERMITS - VAULT_READ_PERMITS):
             paid.enter_context(lock_pool_vault_request(tmp_path, lane, 5))
-        # Lane 100 starts on a read-band permit that no read holds.
+        # Leave just one shared permit, last in lane 100's probe order.
+        for offset in range(VAULT_READ_PERMITS - 1):
+            paid.enter_context(lock_pool_vault_request(tmp_path, 100 + offset * 5, 1, read=True))
         request = _request(send, lambda seconds: lock_pool_vault_request(tmp_path, 100, seconds))
         assert request.call(dict(PAID, timeout_seconds=1), 1)["receipt"]
         reader = _request(send, lambda seconds, **kind: lock_pool_vault_request(tmp_path, 3, seconds, **kind))

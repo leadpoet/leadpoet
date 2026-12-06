@@ -1,7 +1,7 @@
 """Prepare a synthetic experiment from a frozen task or an authenticated student checkpoint."""
 
 from contextlib import contextmanager
-from itertools import count
+from itertools import chain, count, islice
 import argparse
 import base64
 import json
@@ -89,26 +89,30 @@ def lock_pool_directory(directory, *, timeout=None, alternate_directories=None, 
 
 
 VAULT_REQUEST_PERMITS = 112
-VAULT_READ_PERMITS = 16
+VAULT_READ_PERMITS = 32
 
 
 def lock_pool_vault_request(directory, lane, timeout, *, read=False):
     # The measured vault accepts 128 connections. Leave 16 available for its
     # other callers, including enrollment, ownership proofs and billing reads.
-    # Start at the usual lane. Stride 37 visits all 112 permits and spreads
-    # waiters past adjacent busy lanes at the existing polling interval.
-    # A free privacy read may use only the last 16 permits, so reads never
-    # hold more than 16 vault connections or keep a paid request waiting.
+    # Keep the first 80 permits exclusively for paid calls. Prefer those
+    # before borrowing from the last 32, the only permits a read may use.
+    paid_only = VAULT_REQUEST_PERMITS - VAULT_READ_PERMITS
+    shared = (paid_only + i % VAULT_READ_PERMITS for i in count(lane, 5))
     if read:
-        first = VAULT_REQUEST_PERMITS - VAULT_READ_PERMITS
-        names = (first + index % VAULT_READ_PERMITS for index in count(lane, 5))
+        names = shared
+        attempts = VAULT_READ_PERMITS
     else:
-        names = (index % VAULT_REQUEST_PERMITS for index in count(lane, 37))
+        # Stride 37 visits every slot in both the paid-only and full pools.
+        preferred = (i % paid_only for i in count(lane, 37))
+        poll = (i % VAULT_REQUEST_PERMITS for i in count(lane, 37))
+        names = chain(islice(preferred, paid_only), islice(shared, VAULT_READ_PERMITS), poll)
+        attempts = VAULT_REQUEST_PERMITS
     slots = (directory / f".vault-request-{name}" for name in names)
-    # A read has one second. Visit its whole band once before polling at 100 ms.
+    # Try each permitted slot once before polling at 100 ms within the deadline.
     return lock_pool_directory(
         next(slots), timeout=timeout, alternate_directories=slots,
-        immediate_alternates=VAULT_READ_PERMITS - 1 if read else 0,
+        immediate_alternates=attempts - 1,
     )
 
 

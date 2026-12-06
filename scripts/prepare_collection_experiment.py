@@ -118,8 +118,8 @@ def _vault_slots(directory, lane, read, waiting):
             yield from shared
             return
 
-    # After the first pass, interleave both bands. Recheck demand before
-    # every borrowed slot, including when a reader arrives during polling.
+    # Finish the first pass with the shared band, then poll both bands in
+    # one stride. Recheck reader demand before every borrowed slot.
     poll = (i % VAULT_REQUEST_PERMITS for i in count(lane, 37))
     for slot in chain(islice(shared, VAULT_READ_PERMITS), poll):
         if slot < paid_only:
@@ -140,12 +140,12 @@ def lock_pool_vault_request(directory, lane, timeout, *, read=False):
         with ExitStack() as waiting:
             names = _vault_slots(directory, lane, read, waiting)
             slots = (directory / f".vault-request-{name}" for name in names)
-            # Four probes per 100 ms revisit the read band in 0.8s. Give
-            # queued paid callers the same chance to find a released slot.
+            # Revisit the entire permitted range in eight 100 ms ticks,
+            # even when the last slot frees just after the first scan.
+            capacity = VAULT_READ_PERMITS if read else VAULT_REQUEST_PERMITS
             remaining = permit.enter_context(lock_pool_directory(
                 next(slots), timeout=timeout, alternate_directories=slots,
-                immediate_alternates=(VAULT_READ_PERMITS if read else VAULT_REQUEST_PERMITS) - 1,
-                retry_batch=4,
+                immediate_alternates=capacity - 1, retry_batch=math.ceil(capacity / 8),
             ))
         yield remaining
 

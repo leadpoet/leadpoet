@@ -164,20 +164,20 @@ def test_waiter_signal_never_blocks_read_admission_or_paid_deadlines(tmp_path):
         os.close(fd)
 
 
-def test_paid_waiter_finds_a_released_paid_slot_within_its_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize("released", [68, 75])  # 20th step and final slot of lane zero's stride.
+def test_paid_waiter_finds_a_released_paid_slot_within_its_budget(tmp_path, monkeypatch, released):
     from scripts import prepare_collection_experiment as pool
 
     clock = [0.0]
     with ExitStack() as busy, ExitStack() as late:
         for lane in range(112):
-            (late if lane == 68 else busy).enter_context(lock_pool_vault_request(tmp_path, lane, 2))
+            (late if lane == released else busy).enter_context(lock_pool_vault_request(tmp_path, lane, 2))
 
         def sleep(delay):
             clock[0] += delay
             late.close()
 
         monkeypatch.setattr(pool, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
-        # Paid lane zero revisits 68 after 20 steps of size 37 modulo 112.
         with lock_pool_vault_request(tmp_path, 0, 1) as left:
             assert 0 < left < 1
 

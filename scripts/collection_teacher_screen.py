@@ -90,5 +90,7 @@ def teacher_screen(args):
     except CatalogError as exc:
         print(json.dumps(dict(status, catalog=exc.code, funding_approved=False)))
         return 1
+    if model == INKLING_SMALL:
+        status["training_basis"] = "owner_reviewed_apache_2_0"
     print(json.dumps(dict(status, catalog="passed", funding_approved=False)))
     return 0

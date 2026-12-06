@@ -51,6 +51,11 @@ FAMILY = re.compile(r"P[1-9][0-9]{0,3}")
 SCENARIO = re.compile(r"(P[1-9][0-9]{0,3})-s([1-9][0-9]{0,7})")
 
 
+def small_followups():
+    """A frozen C3 teacher assignment, distinct from ordinary automatic follow-ups."""
+    return {"C4": list(SMALL_C4_PAIR)}
+
+
 def allows_later_turn_budget_retry(program, arm):
     """Only these draw types may freeze the smaller reservation into their manifest."""
     collection = program.get("collection")
@@ -491,6 +496,11 @@ def validate_program(raw, *, for_archive=False):
             "the variant comparison requires an approved teacher cohort on brief or review"
         )
     expected_followups = {"C1": ["C4", "C5"], "C2": ["C4"], "C3": ["C4"]}.get(collection)
+    if raw.get("followups") == small_followups():
+        if (collection != "C3" or family != "P8" or models != [INKLING_STUDENT]
+                or variant != "base" or len(cases) != 1):
+            raise ValueError("Small follow-ups require one base P8 Mini case")
+        expected_followups = small_followups()
     if "followups" in raw and (
         expected_followups is None or raw["followups"] != expected_followups
     ):

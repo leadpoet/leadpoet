@@ -156,6 +156,13 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _direct_license_route(model, tag):
+    return (
+        (model in DIRECT_LICENSE_HOSTED_STUDENTS or model == INKLING_SMALL)
+        and tag == STANDING_ROUTES[model].tag
+    )
+
+
 def model_only_rejection(request, response, *, batch=None, mode=None):
     """Recognise the provider's pre-generation policy, independently of delayed billing.
 
@@ -177,9 +184,9 @@ def model_only_rejection(request, response, *, batch=None, mode=None):
     if route is None:
         return None
     policy = request.get("provider")
-    direct_student = (
+    direct_license = (
         is_pool
-        and model in DIRECT_LICENSE_HOSTED_STUDENTS
+        and _direct_license_route(model, route.tag)
         and isinstance(policy, dict)
         and policy.get("only") == [route.tag]
     )
@@ -205,7 +212,7 @@ def model_only_rejection(request, response, *, batch=None, mode=None):
         or policy.get("zdr") is not True
         or (
             policy.get("enforce_distillable_text") is not True
-            if not direct_student
+            if not direct_license
             else policy.get("enforce_distillable_text", True) is not True
         )
         or policy.get("data_collection") != "deny"
@@ -886,14 +893,12 @@ class CollectionBroker:
             },
         }
         # Both generated actions and private judgments select training examples.
-        # Directly licensed Apache-2.0 hosted students omit OpenRouter's optional
-        # catalog filter so routing succeeds when OpenRouter's catalog tag lags.
+        # Omit the optional catalog filter only on reviewed standing routes.
         if not (
             judge is None
             and self.job.get("mode") == "live"
             and re.fullmatch(r"pool-[0-9a-f]{64}", str(self.job.get("batch_id")))
-            and model in DIRECT_LICENSE_HOSTED_STUDENTS
-            and route == HOSTED_STUDENT_ROUTES[model].tag
+            and _direct_license_route(model, route)
         ):
             policy["enforce_distillable_text"] = True
         if candidate:

@@ -408,9 +408,16 @@ def compile_program(args):
     from lab_arena.collection_experiment import verify_provenance
 
     requested_teachers = getattr(args, "c4_teachers", None)
-    if requested_teachers is not None and args.collection != "C4":
+    reserve_small = args.collection == "C3" and requested_teachers is not None
+    if reserve_small:
+        if (_normalize_c4_teachers(requested_teachers) != programs.SMALL_C4_PAIR
+                or not getattr(args, "followups", False) or args.family != ["P8"]
+                or getattr(args, "student_model", None) != programs.INKLING_STUDENT
+                or getattr(args, "ordinal_count", None) != 1 or getattr(args, "all_variants", False)):
+            raise ValueError("Small follow-ups require one base P8 Mini case and the explicit pair")
+    elif requested_teachers is not None and args.collection != "C4":
         raise ValueError("C4 teachers can only be selected for a correction")
-    if requested_teachers and INKLING_SMALL in _normalize_c4_teachers(requested_teachers):
+    elif requested_teachers and INKLING_SMALL in _normalize_c4_teachers(requested_teachers):
         raise ValueError("Small is only available through reconcile-v3 on funded Mini failures")
     if getattr(args, "student_model", None) is not None and args.collection not in (
         "C3",
@@ -776,6 +783,9 @@ def compile_program(args):
         ):
             raise ValueError("only C1, C2 and C3 programs can opt into follow-ups")
         for raw in packs:
+            if reserve_small:
+                raw["followups"] = programs.small_followups()
+                continue
             raw["followups"] = (
                 ["C4", "C5"] if raw["program"]["collection"] == "C1" else ["C4"]
             )
@@ -863,7 +873,7 @@ def cli(argv):
     )
     parser.add_argument("--exports", type=Path)
     parser.add_argument("--student-bundle", type=Path)
-    parser.add_argument("--c4-teachers", help="Approved teacher list or fast for signed student corrections")
+    parser.add_argument("--c4-teachers", help="C4 teachers, or reserve the Small and Flash pair on a single P8 Mini C3 case")
     parser.add_argument("--student-model", type=str.lower, choices=tuple(programs.APPROVED_STUDENTS),
                         help="Exact approved hosted C3 student; the route must also pin its revision")
     parser.add_argument("--environment-file", type=Path)
@@ -923,7 +933,7 @@ def _followup_cases(manifests, roster, inputs, prompt, allowed_collections, incl
             if not include_c2 and raw.get("followups") != ["C4"]:
                 continue
         elif collection == "C3":
-            if not include_c3 and raw.get("followups") != ["C4"]:
+            if not include_c3 and raw.get("followups") not in (["C4"], programs.small_followups()):
                 continue
         else:
             continue
@@ -1007,6 +1017,11 @@ def stage_followups(
     parents = manifests
     if selected:
         parents = {b: raw for b, raw in manifests.items() if raw["program"]["sandbox"] in selected}
+    # The standing watcher passes --include-c3. Partition before reading any
+    # archives or writing review markers, so neither teacher pool can race the other.
+    use_small = teacher_pool == programs.SMALL_C4_PAIR
+    parents = {b: raw for b, raw in parents.items()
+               if (raw.get("followups") == programs.small_followups()) == use_small}
     candidates = _followup_cases(parents, roster, inputs, prompt, allowed_collections, include_c2, include_c3)
     # Adjacent cases of the same pack share its teacher policy.
     for batch, cases in groupby(islice(candidates, max_cases), key=lambda item: item[0]):

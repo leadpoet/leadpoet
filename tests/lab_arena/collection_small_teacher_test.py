@@ -26,16 +26,17 @@ def pack(family="P8", models=PAIR, source_kind="funded_failure"):
                           [case], models, dict.fromkeys(models, 25000))
 
 
-def catalog(*, authorized=True, slug=PIN.revision, **changes):
-    row = dict(model_id=SMALL, name="DeepInfra | " + PIN.revision, tag=PIN.tag, status=0,
-               safety_retention=False, quantization="fp4", provider_name="DeepInfra",
+def catalog(*, listed=True, slug=PIN.revision, publisher="thinkingmachines/Inkling-2-Small", **changes):
+    row = dict(model_id=SMALL, name="PrimeIntellect | " + PIN.revision, tag=PIN.tag, status=0,
+               safety_retention=False, quantization="fp4", provider_name="PrimeIntellect",
                supported_parameters=["reasoning", "tools"],
-               pricing={"prompt": "0.000000285", "completion": "0.00000095"})
+               pricing={"prompt": "0.00000015", "completion": "0.0000005"})
     row.update(changes)
     data = {
         "/endpoints/zdr": [row],
         "/models/" + SMALL + "/endpoints": {"id": SMALL, "endpoints": [row]},
-        "/models?distillable=true": [{"id": SMALL, "canonical_slug": slug}] if authorized else [],
+        "/models": [{"id": SMALL, "canonical_slug": slug, "hugging_face_id": publisher}] if listed else [],
+        "/models?distillable=true": [],
     }
 
     def read(req, timeout):
@@ -69,9 +70,9 @@ def test_small_is_optional_and_preserves_frozen_base():
 
 
 @pytest.mark.parametrize("drift", [
-    {"authorized": False}, {"slug": "other"}, {"safety_retention": True},
+    {"listed": False}, {"slug": "other"}, {"safety_retention": True}, {"publisher": "other"},
     {"provider_name": "other"}, {"quantization": "bf16"}, {"supported_parameters": ["tools"]},
-    {"status": 1}, {"name": "DeepInfra | new-revision"},
+    {"status": 1}, {"name": "DeepInfra | " + PIN.revision}, {"tag": "primeintellect/flex"},
 ])
 def test_small_preflight_and_live_price_both_fail_closed(drift):
     routes = load_experiment(pack(), PROMPT).routes
@@ -82,11 +83,11 @@ def test_small_preflight_and_live_price_both_fail_closed(drift):
 
 
 def test_permission_blocks_before_reconciliation_and_before_either_lease(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(collection_prices.broker, "_DIRECT_URLOPEN", catalog(authorized=False))
+    monkeypatch.setattr(collection_prices.broker, "_DIRECT_URLOPEN", catalog(listed=False))
     assert main(["check-teacher-screen", "--model", SMALL]) == 1
     assert json.loads(capsys.readouterr().out) == dict(
         model=SMALL, route=PIN.tag, revision=PIN.revision,
-        catalog="training_permission_unavailable", funding_approved=False,
+        catalog="configured_endpoint_unavailable", funding_approved=False,
     )
     args = dict(directory=tmp_path, inputs=tmp_path, exports=tmp_path, prompt=PROMPT,
                 database=None, objects=None, families=["P8"], collections="C3",
@@ -112,15 +113,16 @@ def test_permission_blocks_before_reconciliation_and_before_either_lease(tmp_pat
     assert holds == [("route_backoff", SMALL)] * 2
 
 
-def test_eligible_fixture_still_requires_distillable_wire(monkeypatch, capsys):
+def test_only_reviewed_small_chat_can_omit_optional_catalog_filter(monkeypatch, capsys):
     monkeypatch.setattr(collection_prices.broker, "_DIRECT_URLOPEN", catalog())
     assert main(["check-teacher-screen", "--model", SMALL]) == 0
-    assert json.loads(capsys.readouterr().out)["funding_approved"] is False
+    result = json.loads(capsys.readouterr().out)
+    assert result["funding_approved"] is False and result["training_basis"] == "owner_reviewed_apache_2_0"
     spec = load_experiment(pack(), PROMPT)
     pricing = collection_prices.endpoint_prices(spec.routes, models=[SMALL])
     assert collection_vault.route_prices(SMALL, PIN.tag, 1) == pricing["models"][SMALL]
-    monkeypatch.setattr(collection_prices.broker, "_DIRECT_URLOPEN", catalog(authorized=False))
-    with pytest.raises(collection_prices.CatalogError, match="distillable"):
+    monkeypatch.setattr(collection_prices.broker, "_DIRECT_URLOPEN", catalog(listed=False))
+    with pytest.raises(collection_prices.CatalogError, match="identity"):
         collection_vault.route_prices(SMALL, PIN.tag, 2)
     collection_vault.route_prices.cache_clear()
     job = {"batch_id": spec.batch_id, "mode": "live", "model": SMALL}
@@ -133,7 +135,7 @@ def test_eligible_fixture_still_requires_distillable_wire(monkeypatch, capsys):
     request = {"model": SMALL, "messages": [{"role": "user", "content": "test"}], "tools": [], "max_tokens": 64}
     adapter.model_call("req-small", request)
     policy, = seen
-    assert policy["only"] == [PIN.tag] and policy["enforce_distillable_text"] is True
+    assert policy["only"] == ["primeintellect/fp4"] and "enforce_distillable_text" not in policy
     assert policy["zdr"] is True and policy["allow_fallbacks"] is False and policy["data_collection"] == "deny"
     with pytest.raises(collection_broker.CollectionCallError, match="chat completions"):
         adapter.model_call("req-wrong", request, api="responses")

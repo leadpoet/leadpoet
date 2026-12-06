@@ -76,9 +76,10 @@ HOSTED_STUDENT_ROUTES = {
 DIRECT_LICENSE_HOSTED_STUDENTS = {
     "thinkingmachines/inkling-2-mini": "apache-2.0",
 }
-# Optional C4 only. Membership never waives the teacher distillation policy.
+# Owner-reviewed Apache-2.0 route for the optional P8 C4 pair only.
+# See docs/registered-sales-programs.md for the model and provider terms.
 INKLING_SMALL = "thinkingmachines/inkling-2-small"
-INKLING_SMALL_ROUTE = GeneratorRoute("thinkingmachines/inkling-2-small-20261107", "deepinfra/fp4")
+INKLING_SMALL_ROUTE = GeneratorRoute("thinkingmachines/inkling-2-small-20261107", "primeintellect/fp4")
 STANDING_ROUTES = {
     **GENERATOR_ROUTES, **HOSTED_STUDENT_ROUTES, INKLING_SMALL: INKLING_SMALL_ROUTE,
 }

@@ -99,13 +99,26 @@ def evaluation_endpoint(model, route, revision, *, open_url=None):
     return endpoint
 
 
+def _direct_revision(model, revision, open_url, *, publisher_id=None):
+    catalog = _catalog("https://openrouter.ai/api/v1/models", open_url)
+    if not isinstance(catalog, list):
+        raise CatalogError("provider_catalog_invalid", "malformed model catalog")
+    entries = [r for r in catalog if isinstance(r, dict) and r.get("id") == model]
+    if (len(entries) != 1 or entries[0].get("canonical_slug") != revision
+            or (publisher_id is not None and entries[0].get("hugging_face_id") != publisher_id)):
+        reason = "Small teacher identity changed" if publisher_id else "hosted student canonical revision changed"
+        raise CatalogError("configured_endpoint_unavailable", reason)
+
+
 def _teacher_permission(model, route, revision, endpoint, open_url):
-    if model == INKLING_SMALL and (
-        (revision, route) != INKLING_SMALL_ROUTE
-        or endpoint.get("quantization") != "fp4" or endpoint.get("provider_name") != "DeepInfra"
-        or not {"tools", "reasoning"} <= set(endpoint.get("supported_parameters") or ())
-    ):
-        raise CatalogError("configured_endpoint_unavailable", "Small teacher endpoint changed")
+    if model == INKLING_SMALL:
+        if ((revision, route) != INKLING_SMALL_ROUTE
+                or endpoint.get("quantization") != "fp4" or endpoint.get("provider_name") != "PrimeIntellect"
+                or endpoint["name"] != "PrimeIntellect | " + revision
+                or not {"tools", "reasoning"} <= set(endpoint.get("supported_parameters") or ())):
+            raise CatalogError("configured_endpoint_unavailable", "Small teacher endpoint changed")
+        _direct_revision(model, revision, open_url, publisher_id="thinkingmachines/Inkling-2-Small")
+        return
     if not _distillable_revision(model, revision, open_url):
         raise CatalogError("training_permission_unavailable", "teacher revision missing from distillable catalog")
 
@@ -146,19 +159,7 @@ def endpoint_prices(routes, *, open_url=None, models=None):
             raise CatalogError("configured_endpoint_unavailable", "hosted student precision or tool support changed")
         if student_training:
             if model in DIRECT_LICENSE_HOSTED_STUDENTS:
-                models_catalog = _catalog(
-                    "https://openrouter.ai/api/v1/models", open_url
-                )
-                if not isinstance(models_catalog, list) or not any(
-                    isinstance(row, dict)
-                    and row.get("id") == model
-                    and row.get("canonical_slug") == revisions[model]
-                    for row in models_catalog
-                ):
-                    raise CatalogError(
-                        "configured_endpoint_unavailable",
-                        "hosted student canonical revision changed",
-                    )
+                _direct_revision(model, revisions[model], open_url)
             else:
                 if not _distillable_revision(model, revisions[model], open_url):
                     raise CatalogError("training_permission_unavailable", "hosted student revision unavailable for distillation")

@@ -19,7 +19,7 @@ DECLARE
             research_pool OR icp_wave OR ranked_wave
             OR p_models IS DISTINCT FROM '["thinkingmachines/inkling-2-small","deepseek/deepseek-v4.1-flash-1017",
                                            "thinkingmachines/inkling-2-small","deepseek/deepseek-v4.1-flash-1017"]'::jsonb
-            OR p_routes IS DISTINCT FROM '{"thinkingmachines/inkling-2-small":"deepinfra/fp4",
+            OR p_routes IS DISTINCT FROM '{"thinkingmachines/inkling-2-small":"primeintellect/fp4",
                                           "deepseek/deepseek-v4.1-flash-1017":"particle-ai/us/flex"}'::jsonb
             OR (p_scenarios->>0 ~ '^P8-s[123][0-9]{7}$') IS NOT TRUE
             OR p_scenarios->>0 ~ '^P8-s[123]0000[23][0-9]{2}$'

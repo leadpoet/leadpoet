@@ -134,9 +134,9 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
         programs.INKLING_STUDENT, "primeintellect/fp4"
     )
 
-    # Verify model_call omits enforce_distillable_text ONLY for direct-licensed hosted student
+    # Verify model_call omits enforce_distillable_text for the direct-licensed hosted student
     # in a live standing pool batch, while keeping strict ZDR/no-fallback/data_collection=deny,
-    # and still sets enforce_distillable_text=True for teachers:
+    # and still sets enforce_distillable_text=True for catalog-based teachers:
     captured = {}
 
     def fake_call(request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None):
@@ -201,7 +201,7 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
     assert captured[programs.FAR]["provider"]["enforce_distillable_text"] is True
 
     # Verify model_only_rejection accepts omitted enforce_distillable_text on live pool
-    # Inkling C3, rejects explicit False, and still requires True on teachers:
+    # Inkling C3, rejects explicit False, and still requires True on standard teachers:
     throttle_resp = broker_mod.broker.ProviderResponse(
         429,
         {},
@@ -249,7 +249,7 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
     )
 
     # Verify standing vault authorizes Inkling C3 on primeintellect/fp4 without enforce_distillable_text,
-    # while rejecting teachers missing enforce_distillable_text:
+    # while rejecting standard teachers missing enforce_distillable_text:
     import base64
     from lead_order_vault import envelope
     from lead_order_vault.vault import UpstreamResponse, VaultError
@@ -299,6 +299,29 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
         vault.standing_call({"request": bad_req, "standing": {"job": "job-2", "lease": "lease-1", "request": "req-2"}})
     assert upstream_calls == ["gateway.subnet71.com", "openrouter.ai"]
 
+    small = dict(captured[programs.INKLING_STUDENT], model=programs.SMALL_C4_PAIR[0])
+    pool = dict(batch="pool-" + "c" * 64, mode="live")
+    assert broker_mod.model_only_rejection(small, throttle_resp, **pool) is not None
+    assert broker_mod.model_only_rejection(small, throttle_resp) is None
+
+    def call_small(policy):
+        body = envelope.canonical(dict(small, provider=policy))
+        request = _call("https://openrouter.ai/api/v1/chat/completions", sealed["envelope"],
+                        body_b64=base64.b64encode(body).decode())
+        return vault.standing_call({"request": request, "standing": {
+            "job": "job-small", "lease": "lease-small", "request": "req-small"}})
+
+    for change in ({"only": ["deepinfra/fp4"]}, {"only": ["primeintellect/flex"]},
+                   {"enforce_distillable_text": False}, {"zdr": False},
+                   {"allow_fallbacks": True}, {"data_collection": "allow"}):
+        policy = dict(small["provider"], **change)
+        assert broker_mod.model_only_rejection(dict(small, provider=policy), throttle_resp, **pool) is None
+        with pytest.raises(VaultError, match="standing_reservation_unavailable"):
+            call_small(policy)
+    assert upstream_calls == ["gateway.subnet71.com", "openrouter.ai"]
+    assert call_small(small["provider"])["status"] == 200
+    assert upstream_calls == ["gateway.subnet71.com", "openrouter.ai"] * 2
+
 
 @pytest.mark.parametrize("diagnostic", [False, True])
 @pytest.mark.parametrize("family", ["P9", "P8"])
@@ -312,7 +335,7 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
         (programs.INKLING_STUDENT,),
         {programs.INKLING_STUDENT: 15_000},
     )
-    raw["followups"] = ["C4"]
+    raw["followups"] = programs.small_followups() if family == "P8" else ["C4"]
 
     spec = xp.load_experiment(raw, prompt)
     assert spec.batch_id.startswith("pool-")
@@ -417,6 +440,11 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
     pins = []
     options = {}
     if family == "P8":
+        assert schedule.stage_followups(
+            directory=offers, inputs=inputs, exports=exports, prompt=prompt,
+            database=None, objects=None, include_c3=True, c4_teachers="fast",
+        ) == []
+        assert not (inputs / "program-followups").exists()
         monkeypatch.setattr("lab_arena.collection_prices.check_teacher_catalog", lambda *args: pins.append(args))
         options = dict(collections="C3", families=["P8"], c4_teachers=",".join(programs.SMALL_C4_PAIR),
                        c4_teacher_cap_microusd=30000)

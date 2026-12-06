@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 from lab_arena import chain
-from lab_arena.collection_intake import CollectionIntake
+from lab_arena.collection_intake import CollectionIntake, INKLING_SMALL
 from lab_arena.collection_pool import LIVE_RESEARCH_GRANT_HASHES
 from lab_arena.collection_prices import CatalogError, endpoint_prices
 from lab_arena.collection_rewards import emission_valuation
@@ -156,6 +156,13 @@ class GovernedIntake(CollectionIntake):
         return dict(job, lease_token=token)
 
     def prices(self, model):
+        # Don't buy the control after the optional teacher loses permission.
+        # Attribute that hold to Small, never to Flash in unrelated programs.
+        if INKLING_SMALL in self.routes and model != INKLING_SMALL:
+            self._route_prices(INKLING_SMALL)
+        return self._route_prices(model)
+
+    def _route_prices(self, model):
         try:
             return endpoint_prices(self.routes, models=[model])
         except CatalogError as exc:

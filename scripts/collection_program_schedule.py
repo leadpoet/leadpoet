@@ -16,7 +16,7 @@ from lab_arena import collection_programs as programs
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
 from lab_arena.collection_experiment import SCHEMA, NAME, _hash, load_experiment
 from lab_arena.collection_generation import CAPTURE_V2
-from lab_arena.collection_intake import GENERATOR_ROUTES, STANDING_ROUTES
+from lab_arena.collection_intake import GENERATOR_ROUTES, INKLING_SMALL, STANDING_ROUTES
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from lab_arena.collection_workflow import workflow_sources
@@ -76,6 +76,8 @@ def _normalize_c4_teachers(c4_teachers) -> tuple[str, ...]:
         else [str(m).strip() for m in c4_teachers if str(m).strip()]
     )
     deduped = tuple(dict.fromkeys(items))
+    if tuple(items) == programs.SMALL_C4_PAIR:
+        return programs.SMALL_C4_PAIR
     allowed = set(STANDING_ROUTES) | {REFERENCE_MODEL}
     if len(deduped) < 2 or any(m not in GENERATOR_ROUTES or m not in allowed for m in deduped):
         raise ValueError("c4_teachers requires at least two approved standing teacher models")
@@ -406,8 +408,17 @@ def compile_program(args):
     from lab_arena.collection_experiment import verify_provenance
 
     requested_teachers = getattr(args, "c4_teachers", None)
-    if requested_teachers is not None and args.collection != "C4":
+    reserve_small = args.collection == "C3" and requested_teachers is not None
+    if reserve_small:
+        if (_normalize_c4_teachers(requested_teachers) != programs.SMALL_C4_PAIR
+                or not getattr(args, "followups", False) or args.family != ["P8"]
+                or getattr(args, "student_model", None) != programs.INKLING_STUDENT
+                or getattr(args, "ordinal_count", None) != 1 or getattr(args, "all_variants", False)):
+            raise ValueError("Small follow-ups require one base P8 Mini case and the explicit pair")
+    elif requested_teachers is not None and args.collection != "C4":
         raise ValueError("C4 teachers can only be selected for a correction")
+    elif requested_teachers and INKLING_SMALL in _normalize_c4_teachers(requested_teachers):
+        raise ValueError("Small is only available through reconcile-v3 on funded Mini failures")
     if getattr(args, "student_model", None) is not None and args.collection not in (
         "C3",
         "scale-overnight",
@@ -450,9 +461,7 @@ def compile_program(args):
             raise ValueError("choose either --cap-microusd or --recommended-caps")
         if args.start_pack < 0 or (args.pack_count is not None and args.pack_count < 1):
             raise ValueError("invalid spending ceiling or pack range")
-        cap = {
-            m: RECOMMENDED_CAPS_MICROUSD[m] for m in STANDING_ROUTES
-        }
+        cap = RECOMMENDED_CAPS_MICROUSD.copy()
     else:
         if (
             (type(cap_microusd) is not int or not 1 <= cap_microusd <= 10_000_000_000)
@@ -460,7 +469,7 @@ def compile_program(args):
             or (args.pack_count is not None and args.pack_count < 1)
         ):
             raise ValueError("invalid spending ceiling or pack range")
-        cap = dict.fromkeys(STANDING_ROUTES, cap_microusd)
+        cap = dict.fromkeys(RECOMMENDED_CAPS_MICROUSD, cap_microusd)
     overrides = set()
     for override in args.cap_for:
         model, sep, value = override.partition("=")
@@ -774,6 +783,9 @@ def compile_program(args):
         ):
             raise ValueError("only C1, C2 and C3 programs can opt into follow-ups")
         for raw in packs:
+            if reserve_small:
+                raw["followups"] = programs.small_followups()
+                continue
             raw["followups"] = (
                 ["C4", "C5"] if raw["program"]["collection"] == "C1" else ["C4"]
             )
@@ -861,7 +873,7 @@ def cli(argv):
     )
     parser.add_argument("--exports", type=Path)
     parser.add_argument("--student-bundle", type=Path)
-    parser.add_argument("--c4-teachers", help="Approved teacher list or fast for signed student corrections")
+    parser.add_argument("--c4-teachers", help="C4 teachers, or reserve the Small and Flash pair on a single P8 Mini C3 case")
     parser.add_argument("--student-model", type=str.lower, choices=tuple(programs.APPROVED_STUDENTS),
                         help="Exact approved hosted C3 student; the route must also pin its revision")
     parser.add_argument("--environment-file", type=Path)
@@ -921,7 +933,7 @@ def _followup_cases(manifests, roster, inputs, prompt, allowed_collections, incl
             if not include_c2 and raw.get("followups") != ["C4"]:
                 continue
         elif collection == "C3":
-            if not include_c3 and raw.get("followups") != ["C4"]:
+            if not include_c3 and raw.get("followups") not in (["C4"], programs.small_followups()):
                 continue
         else:
             continue
@@ -969,6 +981,17 @@ def stage_followups(
         raise ValueError("invalid C4 teacher cap")
     allowed_collections = _normalize_followup_collections(collections)
     teacher_pool = _normalize_c4_teachers(c4_teachers)
+    selected = set(families or ())
+    frontier_families = set(frontier_families)
+    if INKLING_SMALL in teacher_pool:
+        if (allowed_collections != {"C3"} or selected != {"P8"}
+                or frontier_families or c4_teacher_cap_microusd is None):
+            raise ValueError("Small requires P8, C3 only, an explicit cap and no teacher rotation")
+        # Check before reading the export or consuming any review markers.
+        from lab_arena.collection_prices import check_teacher_catalog
+        for model in teacher_pool:
+            pin = STANDING_ROUTES[model]
+            check_teacher_catalog(model, pin.tag, pin.revision)
     rotate_teachers = isinstance(c4_teachers, str) and c4_teachers.strip().lower() == "frontier"
     digest = json.loads(read_file(exports / "current.json"))["snapshot"]
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
@@ -989,13 +1012,16 @@ def stage_followups(
         if p["collection"] == "C5":
             prior_maps[p["sandbox"]].update(c["scenario_id"] for c in value["cases"])
     result = []
-    frontier_families = set(frontier_families)
-    selected = set(families or ())
     if any(programs.sandbox(family)["kind"] != "train" for family in selected | frontier_families):
         raise ValueError("follow-up selection requires training families")
     parents = manifests
     if selected:
         parents = {b: raw for b, raw in manifests.items() if raw["program"]["sandbox"] in selected}
+    # The standing watcher passes --include-c3. Partition before reading any
+    # archives or writing review markers, so neither teacher pool can race the other.
+    use_small = teacher_pool == programs.SMALL_C4_PAIR
+    parents = {b: raw for b, raw in parents.items()
+               if (raw.get("followups") == programs.small_followups()) == use_small}
     candidates = _followup_cases(parents, roster, inputs, prompt, allowed_collections, include_c2, include_c3)
     # Adjacent cases of the same pack share its teacher policy.
     for batch, cases in groupby(islice(candidates, max_cases), key=lambda item: item[0]):
@@ -1003,7 +1029,7 @@ def stage_followups(
         collection = raw["program"]["collection"]
         baseline_caps = {a["model"]: a["budget_microusd"] for a in raw["arms"]}
         if c4_teacher_cap_microusd is not None:
-            c4_caps = dict.fromkeys(GENERATOR_ROUTES, c4_teacher_cap_microusd)
+            c4_caps = dict.fromkeys((*GENERATOR_ROUTES, *teacher_pool), c4_teacher_cap_microusd)
         elif recommended_c4_caps:
             c4_caps = {m: RECOMMENDED_CAPS_MICROUSD[m] for m in GENERATOR_ROUTES}
         else:
@@ -1082,6 +1108,8 @@ def stage_followups(
                         )
                     except NoCorrectionState:
                         continue
+                    if INKLING_SMALL in teacher_pool and source["student_model"] != programs.INKLING_STUDENT:
+                        raise ValueError("Small requires a verified funded Mini failure")
                     if not (
                         source["rejected_fatal"]
                         or source["failure"].get("unrepaired_grounding")

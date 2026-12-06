@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from lab_arena import collection_judge as judge
-from lab_arena.collection_intake import GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES
+from lab_arena.collection_intake import GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES, INKLING_SMALL
 
 SCHEMA = "collection.sales-program.v3"
 REGISTRY_SCHEMA = "collection.sales-sandbox.v3"
@@ -35,6 +35,7 @@ TEACHERS = (
     CLOSE,
     "nvidia/nemotron-3.5-super-vl",
 )
+SMALL_C4_PAIR = (INKLING_SMALL, "deepseek/deepseek-v4.1-flash-1017")
 FUNDED_RESCUE_RETRY_MODELS = (FAR, MISTRAL_LARGE)
 LATER_TURN_RETRY_TOKENS = 6144
 FRONTIER_EFFORT = "frontier_effort"
@@ -48,6 +49,11 @@ SOURCES_PER_ORDINAL = {"funded_failure": 3, "node_student": 4}
 SHA = re.compile(r"sha256:[a-f0-9]{64}")
 FAMILY = re.compile(r"P[1-9][0-9]{0,3}")
 SCENARIO = re.compile(r"(P[1-9][0-9]{0,3})-s([1-9][0-9]{0,7})")
+
+
+def small_followups():
+    """A frozen C3 teacher assignment, distinct from ordinary automatic follow-ups."""
+    return {"C4": list(SMALL_C4_PAIR)}
 
 
 def allows_later_turn_budget_retry(program, arm):
@@ -444,10 +450,15 @@ def validate_program(raw, *, for_archive=False):
     if collection == "C4":
         if len({c.get("decision_sha256") for c in cases}) != len(cases):
             raise ValueError("duplicate original correction decision")
+        if INKLING_SMALL in models and (
+            tuple(models) != SMALL_C4_PAIR or family != "P8" or source_kind != "funded_failure"
+            or len(cases) != 1
+        ):
+            raise ValueError("Small requires one funded P8 failure paired with Flash")
         if (
             source_kind not in {"node_student", "funded_failure"}
             or len(models) != 2
-            or not set(models) <= set(TEACHERS)
+            or not (set(models) <= set(TEACHERS) or tuple(models) == SMALL_C4_PAIR)
             or any(
                 not SHA.fullmatch(str(c.get("decision_sha256")))
                 or "source_sha256" not in c
@@ -485,6 +496,11 @@ def validate_program(raw, *, for_archive=False):
             "the variant comparison requires an approved teacher cohort on brief or review"
         )
     expected_followups = {"C1": ["C4", "C5"], "C2": ["C4"], "C3": ["C4"]}.get(collection)
+    if raw.get("followups") == small_followups():
+        if (collection != "C3" or family != "P8" or models != [INKLING_STUDENT]
+                or variant != "base" or len(cases) != 1):
+            raise ValueError("Small follow-ups require one base P8 Mini case")
+        expected_followups = small_followups()
     if "followups" in raw and (
         expected_followups is None or raw["followups"] != expected_followups
     ):

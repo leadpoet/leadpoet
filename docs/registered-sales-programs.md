@@ -20,6 +20,80 @@ The daily case map counts prospective arm recipes from released gateway trajecto
 
 ## Starting a program
 
+### Inkling 2 Small on Mini qualification errors
+
+Small is an opt-in P8 correction teacher. The owner approved the direct
+model terms for synthetic corrections on December 6, 2026. The reviewed
+route is `thinkingmachines/inkling-2-small-20261107` on `deepinfra/fp4`.
+The [OpenRouter distillation catalog](https://openrouter.ai/collections/distillable-models)
+omits this revision. The following public check verifies the route and
+publisher identity without credentials, inference, funding or queue writes.
+
+```sh
+python -m scripts.prepare_collection_experiment check-teacher-screen \
+  --model thinkingmachines/inkling-2-small
+```
+
+The [publisher](https://thinkingmachines.ai/model-card/inkling-2-small/) and
+[pinned model card](https://huggingface.co/thinkingmachines/Inkling-2-Small/blob/885d78bfca61a7e9a498e33cfa7ad35850533b8c/README.md)
+identify the weights as Apache 2.0. The [model use policy](https://thinkingmachines.ai/model-acceptable-use-policy/)
+applies. [OpenRouter sections 5 and 6](https://openrouter.ai/terms) defer
+output rights to the applicable model terms. [DeepInfra sections 7 and 11](https://deepinfra.com/terms)
+cover data retention and restrict uses competitive with its business.
+Scope this experiment to internal synthetic sales decisions for the vertical
+Mini model. Do not resell inference or use this approval for a competing
+service. Reassess if the product, funding arrangement or terms change. The model
+catalog identifies the publisher but cannot attest the served FP4 bytes.
+Do not import earlier evaluation outputs.
+
+Only the exact reviewed standing chat routes can omit the optional catalog
+filter. Explicit false is rejected. Flash keeps the catalog check and filter.
+Both routes require zero retention, no data collection and no fallback.
+Before migration 871 and funding, verify both routes, complete an owner-paid
+tool canary and follow the [vault release procedure](gamma-lead-order-vault.md#releasing).
+Both owners must approve the new measured build. Verify the deployed vault,
+reader, worker, gateway and allocator before enabling draws.
+The December 6 gateway inventory had no fresh released Mini source available.
+The first 1,002 groups had review markers and the other 200 were at the
+source limit. Preserve those markers and the existing purchase ledger.
+Confirm the chosen training ordinal is still unowned before publishing.
+For a fresh case, freeze the teacher pair in the C3 manifest so that the
+automatic watcher leaves it for this experiment. Ordinary C3 packs remain
+with the existing watcher. The eight Mini draws have a separate maximum
+of $0.12. Use a distinct approved receipt for those draws.
+
+```sh
+python -m scripts.prepare_collection_experiment prepare-v3 C3 \
+  --directory "$OFFERS" --inputs "$INPUTS" --prompt "$PROMPT" \
+  --champion-repo "$CHAMPION" --poet-repo "$POET" \
+  --family P8 --student-model thinkingmachines/inkling-2-mini \
+  --ordinal-start 600 --ordinal-count 1 --recommended-caps --followups \
+  --c4-teachers thinkingmachines/inkling-2-small,deepseek/deepseek-v4.1-flash-1017
+```
+
+After the C3 export, pair Small with Flash on each verified eligible Mini
+failure. Both get two attempts from the same checkpoint. If no failure
+qualifies, stop. Do not automatically purchase additional cases.
+
+```sh
+python -m scripts.prepare_collection_experiment reconcile-v3 \
+  --directory "$OFFERS" --inputs "$INPUTS" --exports "$EXPORTS" \
+  --prompt "$PROMPT" --environment-file "$ENVIRONMENT" \
+  --include-c3 --collections C3 --family P8 --max-cases 1 \
+  --c4-teachers thinkingmachines/inkling-2-small,deepseek/deepseek-v4.1-flash-1017 \
+  --c4-teacher-cap-microusd 25000
+```
+
+One case can yield several distinct failed decisions. Review the staged
+counts and liability before selecting slots. Each pack covers one decision
+and costs at most four times the explicit per-run cap. Select only the
+approved draws under a fresh, bounded receipt. For the initial smoke, use
+25,000 micro-USD per run and exactly one full four-slot pack ($0.10 maximum).
+Verify the selected and issued counts against that receipt. The allocator requires a
+matching slot and cap even when the standing queue has no selection.
+Compare verified recoveries and settled cost per recovery on paired
+decisions. Only verified, eligible corrections can enter the pair review.
+
 ### Amazon Ergo teacher screen
 
 The proposed P8 experiment compares Amazon Ergo-1.0, DeepSeek Flash, DeepSeek

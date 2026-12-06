@@ -64,6 +64,65 @@ def test_all_funded_variants_replay_from_native_wires(
             assert row["sales_evidence"]["opened_sources"]
 
 
+@pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
+@pytest.mark.parametrize("family", ["P8"])
+def test_small_correction_replays_mini_checkpoint_and_exports_verified_pair(pool_fixture, family, tmp_path):
+    from lab_arena.collection_pool_source import funded_source
+    from tests.lab_arena.collection_sales_evidence_test import script, bad_write
+
+    env = pool_fixture
+    parent = _pack(v3.program("C3", family, "base"), [{"scenario_id": f"P8-s{v3.BAND}"}],
+                   (v3.INKLING_STUDENT,), {v3.INKLING_STUDENT: 15000})
+    _, ref, correct = script(env.sources[1], seed=v3.BAND)
+    failed = correct[:-2] + [bad_write(ref), correct[-1]]
+    original = simulation(env, parent, [failed])
+    error = funded_source(env.db, env.objects, original.batch_id, env.jobs[0]["job_id"],
+                          PROMPT, classify_grounding=True)
+    case = v3.source_case(error)
+    write_new(env.inputs / (case["source_sha256"][7:] + ".json"), error)
+    raw = _pack(v3.program("C4", family, "base", source_kind="funded_failure"), [case],
+                v3.SMALL_C4_PAIR, dict.fromkeys(v3.SMALL_C4_PAIR, 25000))
+    recovery = simulation(env, raw, [correct[-2:]])
+    assert env.jobs[-1]["model"] == v3.INKLING_SMALL
+    output = tmp_path / "correction.zip"
+    result = write_dataset(recovery, env.db, env.objects, output, full_trajectories=True, prompt=PROMPT)
+    assert result["correction_pairs"] == 1
+    with ZipFile(output) as archive:
+        pair = json.loads(archive.read("pairs/" + env.jobs[-1]["job_id"] + ".jsonl"))
+        assert pair["student_model"] == v3.INKLING_STUDENT
+        assert pair["step_checks"]["same_pre_state"] is True
+
+
+def test_small_teacher_screen_owns_only_one_fresh_mini_source(tmp_path):
+    agent = os.getenv("COLLECTION_TEST_AGENT_REPO")
+    poet = os.getenv("COLLECTION_TEST_POET_REPO")
+    if not agent or not poet:
+        pytest.skip("pinned producer checkout unavailable")
+    prompt = tmp_path / "prompt.json"
+    write_new(prompt, PROMPT)
+    args = SimpleNamespace(
+        champion_repo=agent, poet_repo=poet, prompt=prompt, directory=tmp_path / "offers",
+        inputs=tmp_path / "inputs", student_bundle=None, exports=None, environment_file=None,
+        collection="C3", family=["P8"], start_pack=0, pack_count=1, cap_for=[],
+        recommended_caps=True, student_model=v3.INKLING_STUDENT, ordinal_start=600,
+        ordinal_count=1, followups=True, c4_teachers=",".join(v3.SMALL_C4_PAIR),
+    )
+    for changes in ({"family": ["P9"]}, {"ordinal_count": 2}, {"all_variants": True},
+                    {"followups": False}, {"student_model": v3.QWEN_STUDENT}, {"c4_teachers": "fast"}):
+        with pytest.raises(ValueError, match="Small follow-ups"):
+            compile_program(SimpleNamespace(**{**vars(args), **changes}))
+    (item,) = compile_program(args)
+    assert item["slots"] == 8 and item["max_microusd"] == 120000
+    manifest = json.loads((args.directory / (item["batch"] + ".json")).read_bytes())
+    assert manifest["followups"] == {"C4": list(v3.SMALL_C4_PAIR)}
+    assert manifest["cases"] == [{"scenario_id": "P8-s10000600"}]
+    assert compile_program(args) == [item]
+    normal = dict(manifest, followups=["C4"])
+    assert xp.load_experiment(normal, PROMPT).batch_id != item["batch"]
+    with pytest.raises(ValueError, match="equivalent funded slot"):
+        compile_program(SimpleNamespace(**{**vars(args), "c4_teachers": None}))
+
+
 def test_finite_compiler_balances_cases_and_resumes_original_canary(tmp_path):
     agent = os.getenv("COLLECTION_TEST_AGENT_REPO")
     poet = os.getenv("COLLECTION_TEST_POET_REPO")

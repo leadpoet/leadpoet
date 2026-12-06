@@ -24,7 +24,7 @@ The daily case map counts prospective arm recipes from released gateway trajecto
 
 Small is an opt-in P8 correction teacher. The owner approved the direct
 model terms for synthetic corrections on December 6, 2026. The reviewed
-route is `thinkingmachines/inkling-2-small-20261107` on `primeintellect/fp4`.
+route is `thinkingmachines/inkling-2-small-20261107` on `deepinfra/fp4`.
 The [OpenRouter distillation catalog](https://openrouter.ai/collections/distillable-models)
 omits this revision. The following public check verifies the route and
 publisher identity without credentials, inference, funding or queue writes.
@@ -38,11 +38,11 @@ The [publisher](https://thinkingmachines.ai/model-card/inkling-2-small/) and
 [pinned model card](https://huggingface.co/thinkingmachines/Inkling-2-Small/blob/885d78bfca61a7e9a498e33cfa7ad35850533b8c/README.md)
 identify the weights as Apache 2.0. The [model use policy](https://thinkingmachines.ai/model-acceptable-use-policy/)
 applies. [OpenRouter sections 5 and 6](https://openrouter.ai/terms) defer
-output rights to the applicable model terms. [Prime Intellect sections 4, 5 and 7](https://www.primeintellect.ai/terms-of-service)
-allow products using outputs subject to third-party terms and restrict
-competing compute services, published service benchmarks and cryptocurrency
-mining. Use the inference route only to generate synthetic sales decisions.
-Reassess if the service use, funding arrangement or terms change. The model
+output rights to the applicable model terms. [DeepInfra sections 7 and 11](https://deepinfra.com/terms)
+cover data retention and restrict uses competitive with its business.
+Scope this experiment to internal synthetic sales decisions for the vertical
+Mini model. Do not resell inference or use this approval for a competing
+service. Reassess if the product, funding arrangement or terms change. The model
 catalog identifies the publisher but cannot attest the served FP4 bytes.
 Do not import earlier evaluation outputs.
 

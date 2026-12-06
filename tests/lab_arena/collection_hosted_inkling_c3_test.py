@@ -299,7 +299,8 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
         vault.standing_call({"request": bad_req, "standing": {"job": "job-2", "lease": "lease-1", "request": "req-2"}})
     assert upstream_calls == ["gateway.subnet71.com", "openrouter.ai"]
 
-    small = dict(captured[programs.INKLING_STUDENT], model=programs.SMALL_C4_PAIR[0])
+    small = dict(captured[programs.INKLING_STUDENT], model=programs.SMALL_C4_PAIR[0],
+                 provider=dict(ink_policy, only=["deepinfra/fp4"]))
     pool = dict(batch="pool-" + "c" * 64, mode="live")
     assert broker_mod.model_only_rejection(small, throttle_resp, **pool) is not None
     assert broker_mod.model_only_rejection(small, throttle_resp) is None
@@ -311,7 +312,7 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
         return vault.standing_call({"request": request, "standing": {
             "job": "job-small", "lease": "lease-small", "request": "req-small"}})
 
-    for change in ({"only": ["deepinfra/fp4"]}, {"only": ["primeintellect/flex"]},
+    for change in ({"only": ["primeintellect/fp4"]}, {"only": ["primeintellect/flex"]},
                    {"enforce_distillable_text": False}, {"zdr": False},
                    {"allow_fallbacks": True}, {"data_collection": "allow"}):
         policy = dict(small["provider"], **change)

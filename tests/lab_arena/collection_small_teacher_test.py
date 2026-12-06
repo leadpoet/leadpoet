@@ -27,10 +27,10 @@ def pack(family="P8", models=PAIR, source_kind="funded_failure"):
 
 
 def catalog(*, listed=True, slug=PIN.revision, publisher="thinkingmachines/Inkling-2-Small", **changes):
-    row = dict(model_id=SMALL, name="PrimeIntellect | " + PIN.revision, tag=PIN.tag, status=0,
-               safety_retention=False, quantization="fp4", provider_name="PrimeIntellect",
+    row = dict(model_id=SMALL, name="DeepInfra | " + PIN.revision, tag=PIN.tag, status=0,
+               safety_retention=False, quantization="fp4", provider_name="DeepInfra",
                supported_parameters=["reasoning", "tools"],
-               pricing={"prompt": "0.00000015", "completion": "0.0000005"})
+               pricing={"prompt": "0.000000285", "completion": "0.00000095"})
     row.update(changes)
     data = {
         "/endpoints/zdr": [row],
@@ -72,7 +72,7 @@ def test_small_is_optional_and_preserves_frozen_base():
 @pytest.mark.parametrize("drift", [
     {"listed": False}, {"slug": "other"}, {"safety_retention": True}, {"publisher": "other"},
     {"provider_name": "other"}, {"quantization": "bf16"}, {"supported_parameters": ["tools"]},
-    {"status": 1}, {"name": "DeepInfra | " + PIN.revision}, {"tag": "primeintellect/flex"},
+    {"status": 1}, {"name": "PrimeIntellect | " + PIN.revision}, {"tag": "primeintellect/fp4"},
 ])
 def test_small_preflight_and_live_price_both_fail_closed(drift):
     routes = load_experiment(pack(), PROMPT).routes
@@ -135,7 +135,7 @@ def test_only_reviewed_small_chat_can_omit_optional_catalog_filter(monkeypatch, 
     request = {"model": SMALL, "messages": [{"role": "user", "content": "test"}], "tools": [], "max_tokens": 64}
     adapter.model_call("req-small", request)
     policy, = seen
-    assert policy["only"] == ["primeintellect/fp4"] and "enforce_distillable_text" not in policy
+    assert policy["only"] == ["deepinfra/fp4"] and "enforce_distillable_text" not in policy
     assert policy["zdr"] is True and policy["allow_fallbacks"] is False and policy["data_collection"] == "deny"
     with pytest.raises(collection_broker.CollectionCallError, match="chat completions"):
         adapter.model_call("req-wrong", request, api="responses")

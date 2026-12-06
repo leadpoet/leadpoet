@@ -113,8 +113,8 @@ def _direct_revision(model, revision, open_url, *, publisher_id=None):
 def _teacher_permission(model, route, revision, endpoint, open_url):
     if model == INKLING_SMALL:
         if ((revision, route) != INKLING_SMALL_ROUTE
-                or endpoint.get("quantization") != "fp4" or endpoint.get("provider_name") != "PrimeIntellect"
-                or endpoint["name"] != "PrimeIntellect | " + revision
+                or endpoint.get("quantization") != "fp4" or endpoint.get("provider_name") != "DeepInfra"
+                or endpoint["name"] != "DeepInfra | " + revision
                 or not {"tools", "reasoning"} <= set(endpoint.get("supported_parameters") or ())):
             raise CatalogError("configured_endpoint_unavailable", "Small teacher endpoint changed")
         _direct_revision(model, revision, open_url, publisher_id="thinkingmachines/Inkling-2-Small")

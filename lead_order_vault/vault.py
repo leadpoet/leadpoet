@@ -105,7 +105,7 @@ OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/keys/{key_hash}"
 _DIRECT_LICENSE_CHAT_ROUTES = frozenset(
     {
         ("thinkingmachines/inkling-2-mini", "primeintellect/fp4"),
-        ("thinkingmachines/inkling-2-small", "primeintellect/fp4"),
+        ("thinkingmachines/inkling-2-small", "deepinfra/fp4"),
     }
 )
 

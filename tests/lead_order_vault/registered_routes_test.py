@@ -166,7 +166,7 @@ def test_seal_requires_attested_signer_match_before_reading_key(lab):
     assert envelope.read_header(sealed["envelope"])[0].purpose == reg.purpose(scope)
 
 
-def test_install_confirms_vault_before_replacing_gateway_copy(lab, monkeypatch, tmp_path):
+def test_install_publishes_before_vault_confirmation(lab, monkeypatch, tmp_path):
     from scripts import endpoint_registry as operator
     from lead_order_vault import trust
     scope, _, boot, policy = lab
@@ -224,4 +224,17 @@ def test_stale_gateway_ack_is_rejected(lab):
     assert vault.call(req)["status"] == 200
     with pytest.raises(VaultError, match="registry_inactive"):
         vault.call(req)
+    assert len(provider.requests) == 1
+
+
+def test_unpublished_newer_grant_cannot_disable_current_policy(lab):
+    scope, provider, boot, policy = lab
+    _, vault = boot()
+    future = policy(10)
+    active = policy(1)
+    with pytest.raises(VaultError, match="registry_inactive"):
+        vault.call(dict(request(scope), registry=future))
+    with pytest.raises(VaultError, match="registry_inactive"):
+        vault.install_registry(future)
+    assert vault.call(dict(request(scope), registry=active))["status"] == 200
     assert len(provider.requests) == 1

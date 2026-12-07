@@ -92,7 +92,9 @@ Keep the final signed document for recovery. Signers do not need gateway credent
 ## Install and revoke
 
 On the gateway, configure an absolute `LEADPOET_TOOL_REGISTRY_DIR` owned by
-the service user. Install with the existing vault caller environment.
+the service user. Set it in the protected gateway environment with
+`LAB_ARENA_STANDING_VAULT=1` and the existing vault caller token. Run the
+Arena API startup check before installation.
 
 ```bash
 python scripts/endpoint_registry.py install --input signed.json
@@ -100,7 +102,8 @@ python scripts/endpoint_registry.py install --input signed.json
 
 Install once on the authoritative Linux gateway. The installer serializes
 updates by scope, rejects lower or conflicting versions even after expiry,
-confirms the pinned vault and durably replaces the active signed document.
+durably replaces the active signed document, then confirms the pinned vault.
+A failed acknowledgment can leave the newer policy active. Never roll it back.
 Retry an interrupted installation with the same document. Keep expired and
 revoked documents as version history. A higher version with an empty route
 list revokes the scope. Confirm rejection with a previously valid request

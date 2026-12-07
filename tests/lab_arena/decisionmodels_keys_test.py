@@ -82,7 +82,19 @@ def test_public_record_omits_ciphertext_and_exposes_pending_status():
     assert ENVELOPE not in json.dumps(public)
 
 
-@pytest.mark.parametrize("allowed_model", ["future-test-model", "*"])
+@pytest.mark.parametrize(
+    "allowed_model",
+    [
+        "reax-1",
+        "reax-1.2",
+        "reax-1-20261021",
+        "s1-pro-2",
+        "s1-pro-4",
+        "s1-llm-auto-router",
+        "future-test-model",
+        "*",
+    ],
+)
 def test_model_permission_is_signed_and_cannot_be_widened(allowed_model):
     consent = dm.consent_document(submission_id=SUBMISSION, miner_hotkey=HOTKEY,
                                   spend_limit_microusd=400_000, model=allowed_model)

@@ -399,25 +399,26 @@ class Vault:
         if not token or not hmac.compare_digest(token.encode("utf-8"), self._caller_token):
             raise VaultError("caller_unauthorized", 401)
 
-    def install_registry(self, document):
-        """Advance even an empty (revocation) policy without opening a key."""
+    def _registry_fields(self, document):
         try:
             scope = registry.verify(document, now=self._clock())
             if not self._registry_database or tuple(scope["signers"]) != self._registry_signers:
                 raise VaultError("registry_signers_untrusted", 403)
             policy = document["policy"]
             digest = hashlib.sha256(registry.signing_bytes(policy)).hexdigest()
-            registry.advance(self._registry_database, registry.purpose(scope), policy["version"], digest)
             return {"registry_sha256": digest, "registry_version": policy["version"]}
         except ValueError:
             raise VaultError("registry_invalid", 403) from None
 
-    def _active_registry(self, document):
+    def install_registry(self, document):
+        """Confirm the gateway has published this update, including revocation."""
+        return self._active_registry(document, self._registry_fields(document), install=True)
+
+    def _active_registry(self, document, fields, *, install=False):
         # A restored vault disk must not resurrect an old signed grant. Ask the
         # fixed gateway on every use, before opening any credential.
-        fields = self.install_registry(document)
         claim = {"scope": registry.purpose(document["policy"]["scope"]),
-                 "digest": fields["registry_sha256"], "nonce": os.urandom(32).hex()}
+                 "digest": fields["registry_sha256"], "nonce": os.urandom(32).hex(), "install": install}
         try:
             reply = self._upstream(
                 "POST", "gateway.subnet71.com", "/arena/v1/collection/vault/registry",
@@ -427,6 +428,7 @@ class Vault:
             )
             if reply.status != 200 or json.loads(reply.body) != claim:
                 raise ValueError
+            registry.advance(self._registry_database, claim["scope"], fields["registry_version"], claim["digest"])
         except (UpstreamError, ValueError, TypeError, RecursionError):
             raise VaultError("registry_inactive", 403) from None
         return fields
@@ -438,10 +440,11 @@ class Vault:
             if set(request) != {"provider", "envelope", "registry"}:
                 raise VaultError("request_invalid")
             provider = request["provider"]
-            self._active_registry(request["registry"])
+            fields = self._registry_fields(request["registry"])
             scope = request["registry"]["policy"]["scope"]
             if provider != scope["provider"]:
                 raise VaultError("registry_provider_mismatch", 403)
+            self._active_registry(request["registry"], fields)
             runtime, header = self._open(request["envelope"], provider, registry.purpose(scope))
             if not request["registry"]["policy"]["routes"]:
                 raise VaultError("registry_revoked", 403)
@@ -979,7 +982,7 @@ class Vault:
                 raise VaultError("registry_scope_invalid", 403)
             request = dict(request)
             registered = request.pop("registry")
-            registry_fields = self._active_registry(registered)
+            registry_fields = self._registry_fields(registered)
             scope = registered["policy"]["scope"]
         method, parts, headers, body, timeout, max_bytes = _parse_call(
             request, standing=standing is not None, inference_policy=inference_policy,
@@ -1019,6 +1022,7 @@ class Vault:
                     raise VaultError("inference_scope_mismatch", 403)
                 secret, header = env.open_envelope(envelope, self._encryption_key)
             elif registered is not None:
+                self._active_registry(registered, registry_fields)
                 secret, header = self._open(envelope, provider, registry.purpose(scope))
             elif standing is None:
                 secret, header = self._open(envelope, provider, "runtime")

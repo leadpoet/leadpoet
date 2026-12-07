@@ -178,13 +178,14 @@ def _cmd_install(args):
                 previous = None
             if previous and previous != document and previous["policy"]["version"] >= document["policy"]["version"]:
                 raise ValueError("registry_rollback")
-            ack = vault.install_registry(document)
             os.replace(temp, destination)
             fd = os.open(directory, os.O_DIRECTORY)
             try:
                 os.fsync(fd)
             finally:
                 os.close(fd)
+            # Publish first. Never restore a revoked grant on an ambiguous ack.
+            ack = vault.install_registry(document)
         print(json.dumps(ack, sort_keys=True))
     except VaultUnavailable:
         raise SystemExit("registry installation not confirmed; check the pinned vault and retry the same policy") from None

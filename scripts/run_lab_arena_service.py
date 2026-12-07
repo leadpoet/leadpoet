@@ -67,7 +67,7 @@ def load_scoped_environment(path: Path, *, vault_caller: bool = False) -> None:
     allowed = set(INGEST_ENVIRONMENT_KEYS)
     caller_key = "LEAD_ORDER_VAULT_CALLER_TOKEN"
     if vault_caller:
-        allowed.add(caller_key)
+        allowed.update((caller_key, "LEADPOET_TOOL_REGISTRY_DIR"))
 
     try:
         raw = Path(path).read_text(encoding="utf-8")
@@ -125,8 +125,20 @@ def load_scoped_environment(path: Path, *, vault_caller: bool = False) -> None:
             scoped[name] = value
     if os.environ.get("LAB_ARENA_STANDING_VAULT", scoped.get("LAB_ARENA_STANDING_VAULT")) != "1":
         scoped.pop(caller_key, None)
+    if vault_caller:
+        validate_registry_environment({**scoped, **os.environ})
     for name, value in scoped.items():
         os.environ.setdefault(name, value)
+
+
+def validate_registry_environment(values):
+    key = "LEADPOET_TOOL_REGISTRY_DIR"
+    if key in values:
+        directory = Path(values[key])
+        if (not directory.is_absolute() or not directory.is_dir()
+                or not os.access(directory, os.R_OK | os.X_OK)
+                or len(values.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")) < 32):
+            raise ValueError("registry requires a readable absolute directory and enabled vault caller")
 
 
 OTEL_ENVIRONMENT_KEYS = (
@@ -215,6 +227,8 @@ def main(argv=None) -> int:
         else:
             load_scoped_environment(args.environment_file, vault_caller=True)
         load_otel_environment(args.environment_file)
+    elif not args.driver_only:
+        validate_registry_environment(os.environ)
     mode = os.environ.get("LAB_ARENA_MODE", "off").strip().lower()
     if mode == "off":
         print("LAB_ARENA_MODE=off: nothing starts and nothing is served")

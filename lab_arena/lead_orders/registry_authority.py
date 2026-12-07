@@ -32,10 +32,10 @@ def load(purpose, *, historical=False):
 def confirm(claim, caller):
     token = os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")
     if (len(token) < 32 or not isinstance(caller, str) or not isinstance(claim, dict)
-            or set(claim) != {"scope", "digest", "nonce"}
+            or set(claim) != {"scope", "digest", "nonce", "install"}
             or not hmac.compare_digest(envelope.registry_mac(token.encode(), claim), caller)):
         raise ValueError("registry_unauthorized")
     policy = load(claim["scope"])["policy"]
-    if not policy["routes"] or hashlib.sha256(registry.signing_bytes(policy)).hexdigest() != claim["digest"]:
+    if (not policy["routes"] and claim["install"] is not True) or hashlib.sha256(registry.signing_bytes(policy)).hexdigest() != claim["digest"]:
         raise ValueError("registry_inactive")
     return claim

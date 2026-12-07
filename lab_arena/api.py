@@ -405,7 +405,7 @@ def create_app(service: ArenaService) -> FastAPI:
         from lab_arena.lead_orders.registry_authority import confirm
 
         document = await _read_json(request, limits=contracts.StrictLimits(
-            max_depth=2, max_list_items=1, max_object_keys=3,
+            max_depth=2, max_list_items=1, max_object_keys=4,
             max_string_bytes=128, max_total_bytes=1024,
         ))
         try:

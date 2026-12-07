@@ -1,6 +1,10 @@
 """Public HTTP contracts through signature verification, PostgreSQL, vault and vendor metering."""
 import json
 import time
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from lead_order_vault import endpoint_registry as registry
 from urllib.parse import parse_qs, urlsplit
 
 from bittensor_wallet import Keypair
@@ -15,10 +19,23 @@ from lab_arena.tool_market.config import ToolMarketConfig, PUBLISHED_TERMS
 from lab_arena.tool_market.market import ATTESTATION, ToolMarket
 from lead_order_vault.vault import UpstreamResponse
 from tests.lead_order_vault.vault_test import _vault, _seal
-from tests.tool_market.tool_market_pg_test import FakeGamma, database, store
+from tests.tool_market.tool_market_pg_test import FakeGamma, MIGRATIONS, store
+from tests.lab_arena.lab_arena_pg_harness import database_with_lab_arena_migration
 
 
-def test_private_platform_lookup_from_funded_tab_to_miner_statement(store, monkeypatch):
+@pytest.fixture(scope="module", params=[False, True], ids=["legacy", "registered"])
+def delegated(request):
+    return request.param
+
+
+@pytest.fixture(scope="module")
+def database(delegated):
+    # Each registration path needs a fresh book. The same key cannot be listed twice.
+    yield from database_with_lab_arena_migration(MIGRATIONS)
+
+
+
+def test_private_platform_lookup_from_funded_tab_to_miner_statement(store, monkeypatch, tmp_path, delegated):
     buyer, miner = (Keypair.create_from_uri(uri) for uri in ("//Alice", "//Bob"))
     version, digest = next(iter(PUBLISHED_TERMS.items()))
     cfg = ToolMarketConfig(mode="live", tools=frozenset({"zerobounce", "harvestapi"}), gamma_service=miner.ss58_address,
@@ -50,6 +67,24 @@ def test_private_platform_lookup_from_funded_tab_to_miner_statement(store, monke
 
     vault = _vault(provider)
     transport = VaultClient({"url": "https://vault.example"}, "fixture-caller-token")
+    listing_scope = {}
+    purpose = "runtime"
+    if delegated:
+        keys = sorted([Ed25519PrivateKey.generate() for _ in range(2)], key=lambda k: k.public_key().public_bytes_raw())
+        signers = [k.public_key().public_bytes_raw().hex() for k in keys]
+        scope = dict(provider="harvestapi", host="api.harvestapi.io", auth="x-api-key", signers=signers)
+        purpose = registry.purpose(scope)
+        listing_scope = {"scope": scope}
+        policy = dict(scope=scope, version=1, issued_at=int(time.time())-10, expires_at=int(time.time())+300,
+                      routes=[dict(method="GET", path="/linkedin/profile", query=["main", "query"]),
+                              dict(method="GET", path="/linkedin/company", query=["query"])])
+        signed_routes = dict(policy=policy, signatures=[k.sign(registry.signing_bytes(policy)).hex() for k in keys])
+        (tmp_path / (purpose.split(":")[1]+".json")).write_text(json.dumps(signed_routes))
+        monkeypatch.setenv("LEADPOET_TOOL_REGISTRY_DIR", str(tmp_path))
+        vault._registry_signers = tuple(signers)
+        vault._registry_database = tmp_path / "versions.sqlite3"
+        vault._clock = time.time
+        transport._identity = {"boot_id": vault.boot_id, "receipts": {"public_key": vault.receipts_public_key}}
     # Replace the attested TLS hop and external vendor network with deterministic local transports.
     handlers = {"/v1/check": vault.check, "/v1/call": vault.call}
     monkeypatch.setattr(transport, "_post", lambda path, doc, timeout: handlers[path](doc))
@@ -91,8 +126,8 @@ def test_private_platform_lookup_from_funded_tab_to_miner_statement(store, monke
             keys = signed(miner, "/tool-market/statement")["keys"]
             assert keys[0]["calls"] == 2 and keys[0]["owed_microusd"] == 5000
 
-            harvest_key = signed(miner, "/tool-market/keys", {"tool": "harvestapi", "daily_cap_microusd": 1_000_000,
-                                 "attestation": ATTESTATION, "envelope": _seal("fixture-harvest-key", provider="harvestapi",
+            harvest_key = signed(miner, "/tool-market/keys", {**listing_scope, "tool": "harvestapi", "daily_cap_microusd": 1_000_000,
+                                 "attestation": ATTESTATION, "envelope": _seal("fixture-harvest-key", provider="harvestapi", purpose=purpose,
                                                                              hotkey=miner.ss58_address)})
             signed(miner, "/tool-market/asks", {"key_id": harvest_key["key_id"], "ask_microusd": 1700})
             for alias, payload, raw in (

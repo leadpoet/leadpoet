@@ -502,9 +502,11 @@ A tool is data, not a new code path:
    names a `real_status` reader.
 2. One `Tool` entry in `lead_order_vault/tools.py`: the host, where the key
    goes (a header, with or without `Bearer`, or a query parameter), which
-   routes it may call, and its free balance check. The vault is a separate
-   attested image, so it keeps this allowlist rather than trusting the
-   gateway's catalog. A vault change needs a new vault release.
+   routes it may call, and its free balance check. For explicitly enrolled
+   header-authenticated data tools, the [signed route registry](endpoint-registry-signing.md)
+   lets an enabled vault accept a new gateway catalog entry without rebuilding
+   the image. Legacy envelopes use only the measured list. New authentication
+   methods, account probes and billing protocols still need review and a build.
 3. Its `REQUEST_PRIVACY` entry in `catalog.py`: `unverified` until Leadpoet
    checks the vendor's account terms.
 

@@ -64,6 +64,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from . import endpoint_registry as registry
 from . import envelope as env
 from . import privacy
 from . import provider_inference
@@ -305,6 +306,8 @@ def https_upstream(method: str, host: str, target: str, headers: Mapping[str, st
     deadline = time.monotonic() + timeout
     connection = http.client.HTTPSConnection(host, port, timeout=timeout,
                                              context=context or ssl.create_default_context())
+    if host not in HOSTS and port == 443 and context is None:
+        connection._create_connection = registry.public_connection
     status: Optional[int] = None
     seen: List[Tuple[str, str]] = []
 
@@ -355,7 +358,8 @@ class Vault:
 
     def __init__(self, *, encryption_key: ec.EllipticCurvePrivateKey, receipts_key: ec.EllipticCurvePrivateKey,
                  identity: Mapping, caller_token: str, tls_spki_sha256: str, upstream: Upstream = https_upstream,
-                 clock: Callable[[], float] = time.time, attest: Optional[Callable[[str], Mapping]] = None) -> None:
+                 clock: Callable[[], float] = time.time, attest: Optional[Callable[[str], Mapping]] = None,
+                 registry_signers=(), registry_database=None) -> None:
         if not isinstance(caller_token, str) or len(caller_token) < MIN_CALLER_TOKEN:
             raise ValueError("caller token too short")
         self._encryption_key = encryption_key
@@ -367,6 +371,10 @@ class Vault:
         self.receipts_public_key = env.compressed(receipts_key.public_key()).hex()
         self._identity = dict(identity, schema=IDENTITY_SCHEMA, training_chat=provider_inference.TRAINING_CHAT,
                               boot_id=self.boot_id, booted_at=int(clock()))
+        self._registry_signers = tuple(registry_signers)
+        self._registry_database = registry_database
+        if registry_database and len(self._registry_signers) == 2:
+            self._identity["tool_registry_v1"] = list(self._registry_signers)
         # Binds this boot's TLS key to the KMS-issued receipts key.
         self._identity["tls"] = self._signed({"schema": TLS_SCHEMA, "boot_id": self.boot_id,
                                               "spki_sha256": tls_spki_sha256})
@@ -391,8 +399,36 @@ class Vault:
         if not token or not hmac.compare_digest(token.encode("utf-8"), self._caller_token):
             raise VaultError("caller_unauthorized", 401)
 
+    def install_registry(self, document):
+        """Advance even an empty (revocation) policy without opening a key."""
+        try:
+            scope = registry.verify(document, now=self._clock())
+            if not self._registry_database or tuple(scope["signers"]) != self._registry_signers:
+                raise VaultError("registry_signers_untrusted", 403)
+            policy = document["policy"]
+            digest = hashlib.sha256(registry.signing_bytes(policy)).hexdigest()
+            registry.advance(self._registry_database, registry.purpose(scope), policy["version"], digest)
+            return {"registry_sha256": digest, "registry_version": policy["version"]}
+        except ValueError:
+            raise VaultError("registry_invalid", 403) from None
+
     def check(self, request: Mapping) -> Mapping:
         """Validate a newly sealed key with its provider, as registration did."""
+
+        if isinstance(request, Mapping) and "registry" in request:
+            if set(request) != {"provider", "envelope", "registry"}:
+                raise VaultError("request_invalid")
+            provider = request["provider"]
+            self.install_registry(request["registry"])
+            scope = request["registry"]["policy"]["scope"]
+            if provider != scope["provider"]:
+                raise VaultError("registry_provider_mismatch", 403)
+            runtime, header = self._open(request["envelope"], provider, registry.purpose(scope))
+            if not request["registry"]["policy"]["routes"]:
+                raise VaultError("registry_revoked", 403)
+            if provider not in TOOLS:
+                return dict(provider=provider, miner_hotkey=header.miner_hotkey,
+                            key_fingerprint=env.fingerprint(provider, runtime), status="unchecked")
 
         if not isinstance(request, Mapping) or not set(request) <= {
             "provider",
@@ -401,6 +437,7 @@ class Vault:
             "deepline_envelope",
             "standing_consent",
             "standing_paid",
+            "registry",
         }:
             raise VaultError("request_invalid")
         provider = request.get("provider")
@@ -438,7 +475,8 @@ class Vault:
                 "paid" if request.get("standing_paid") else "runtime", consent_sha256
             )
             management_purpose = env.standing_purpose("management", consent_sha256)
-        runtime, header = self._open(request.get("envelope"), provider, runtime_purpose)
+        if "registry" not in request:
+            runtime, header = self._open(request.get("envelope"), provider, runtime_purpose)
         if consent is not None and header.miner_hotkey != consent.get("hotkey"):
             raise VaultError("envelope_mismatch")
         key_fingerprint = env.fingerprint(provider, runtime)
@@ -916,10 +954,26 @@ class Vault:
         """Forward one provider request with the miner's key in place of its envelope."""
 
         inference_policy = _provider_inference.get("policy") if isinstance(_provider_inference, Mapping) else None
+        registered = None
+        if isinstance(request, Mapping) and "registry" in request:
+            if standing is not None or _provider_inference is not None:
+                raise VaultError("registry_scope_invalid", 403)
+            request = dict(request)
+            registered = request.pop("registry")
+            registry_fields = self.install_registry(registered)
+            scope = registered["policy"]["scope"]
         method, parts, headers, body, timeout, max_bytes = _parse_call(
-            request, standing=standing is not None, inference_policy=inference_policy
+            request, standing=standing is not None, inference_policy=inference_policy,
+            registry_host=scope["host"] if registered is not None else None,
         )
-        provider = inference_policy.provider if inference_policy is not None else HOSTS[parts.hostname]
+        if registered is not None:
+            provider = scope["provider"]
+            try:
+                route_tool = registry.tool_for(registered["policy"], method, parts.path, parts.query)
+            except ValueError:
+                raise VaultError("path_not_allowed", 403) from None
+        else:
+            provider = inference_policy.provider if inference_policy is not None else HOSTS[parts.hostname]
         sealed = headers.pop("authorization", "")
         if not sealed.startswith("Bearer " + env.PREFIX):
             raise VaultError("credential_missing")
@@ -945,6 +999,8 @@ class Vault:
                 ):
                     raise VaultError("inference_scope_mismatch", 403)
                 secret, header = env.open_envelope(envelope, self._encryption_key)
+            elif registered is not None:
+                secret, header = self._open(envelope, provider, registry.purpose(scope))
             elif standing is None:
                 secret, header = self._open(envelope, provider, "runtime")
             else:
@@ -972,7 +1028,7 @@ class Vault:
                 403 if _provider_inference is not None else 400,
             ) from None
         except VaultError as error:
-            if _provider_inference is not None or standing is not None or error.code in ("request_invalid", "provider_mismatch"):
+            if registered is not None or _provider_inference is not None or standing is not None or error.code in ("request_invalid", "provider_mismatch"):
                 raise
             # The key cannot be used. Answer like the provider would, so the
             # broker retires this key and moves on; nothing was sent or billed.
@@ -988,7 +1044,13 @@ class Vault:
             keyed_target = target
             receipt_headers = {key: value for key, value in outbound.items() if key.lower() != "authorization"}
         else:
-            outbound, keyed_target = TOOLS[provider].place(secret, headers, target)
+            if registered is not None:
+                headers = {"accept": "application/json"}
+                if method == "POST":
+                    headers["content-type"] = "application/json"
+                outbound, keyed_target = route_tool.place(secret, headers, target)
+            else:
+                outbound, keyed_target = TOOLS[provider].place(secret, headers, target)
             receipt_headers = headers
         key_sequence, at = self._count(key_fingerprint)
         # Per key only: a global count would show each miner everyone's volume.
@@ -1001,6 +1063,9 @@ class Vault:
                    # headers as sent, with authorization left out.
                    "headers_sha256": hashlib.sha256(canonical(receipt_headers)).hexdigest(),
                    "request_sha256": hashlib.sha256(body).hexdigest()}
+        if registered is not None:
+            receipt.update(**registry_fields,
+                           registry_envelope=hashlib.sha256(envelope.encode()).hexdigest())
         if _provider_inference is not None:
             receipt.update(
                 **provider_inference.receipt_fields(claim),
@@ -1095,7 +1160,7 @@ class Vault:
     # -- internals ----------------------------------------------------------------
 
     def _open(self, sealed, provider, purpose) -> Tuple[str, env.Header]:
-        if provider not in env.PROVIDERS or not isinstance(sealed, str):
+        if (provider not in env.PROVIDERS and not purpose.startswith(registry.PREFIX)) or not isinstance(sealed, str):
             raise VaultError("request_invalid")
         try:
             header, _ = env.read_header(sealed)
@@ -1241,7 +1306,7 @@ def _refusal(status: int, code: str, receipt: Optional[Mapping], headers=()) -> 
             "receipt": receipt}
 
 
-def _parse_call(request: Mapping, *, standing=False, inference_policy=None):
+def _parse_call(request: Mapping, *, standing=False, inference_policy=None, registry_host=None):
     allowed = {"method", "url", "headers", "body_b64", "timeout_seconds", "max_response_bytes"}
     if not isinstance(request, Mapping) or not set(request) <= allowed or not {"method", "url", "headers"} <= set(request):
         raise VaultError("request_invalid")
@@ -1256,14 +1321,16 @@ def _parse_call(request: Mapping, *, standing=False, inference_policy=None):
         port = parts.port
     except ValueError:
         raise VaultError("url_invalid") from None
-    expected_host = inference_policy.host if inference_policy is not None else None
+    expected_host = inference_policy.host if inference_policy is not None else registry_host
+    if registry_host is not None and url != "https://" + registry_host + parts.path + ("?" + parts.query if parts.query else ""):
+        raise VaultError("host_not_allowed")
     if (parts.scheme != "https"
-            or (parts.hostname not in HOSTS if inference_policy is None else parts.hostname != expected_host)
+            or (parts.hostname not in HOSTS if expected_host is None else parts.hostname != expected_host)
             or port not in (None, 443)
             or parts.username is not None or parts.password is not None or parts.fragment
             or parts.netloc.lower() not in (parts.hostname, parts.hostname + ":443")):
         raise VaultError("host_not_allowed")
-    provider = inference_policy.provider if inference_policy is not None else HOSTS[parts.hostname]
+    provider = inference_policy.provider if inference_policy is not None else HOSTS.get(parts.hostname)
     if inference_policy is not None and (standing or method != "POST" or parts.path != inference_policy.path or parts.query):
         raise VaultError("path_not_allowed")
     if provider == "openrouter" and parts.path == privacy.CONTENT_PATH and not standing:
@@ -1271,7 +1338,7 @@ def _parse_call(request: Mapping, *, standing=False, inference_policy=None):
     exact_lookup = (standing and provider == "deepline" and method == "GET"
                     and parts.path == "/api/v2/billing/usage" and re.fullmatch(r"request_id=[A-Za-z0-9._~%:-]{1,600}", parts.query))
     research_model = standing and provider == "openrouter" and method == "POST" and parts.path == "/api/v1/responses" and not parts.query
-    if inference_policy is None and (
+    if registry_host is None and inference_policy is None and (
         (not (exact_lookup or research_model) and not TOOLS[provider].route(method, parts.path, parts.query))
         or TOOLS[provider].caller_sets_key(parts.query)
     ):
@@ -1364,6 +1431,7 @@ def make_handler(vault: Vault):
         def do_POST(self) -> None:
             routes = {
                 "/v1/call": vault.call,
+                "/v1/registry": vault.install_registry,
                 "/v1/check": vault.check,
                 "/v1/standing/call": vault.standing_call,
                 "/v1/provider-inference": vault.provider_inference_call,
@@ -1579,6 +1647,8 @@ def main() -> None:
     tls_context, tls_spki = tls_server_context()
     vault = Vault(encryption_key=encryption_key, receipts_key=receipts_key, identity=identity,
                   caller_token=caller_token, tls_spki_sha256=tls_spki,
+                  registry_signers=os.environ.get("LEAD_ORDER_REGISTRY_SIGNERS", "").split(","),
+                  registry_database="/var/lib/vault-routes/versions.sqlite3",
                   attest=lambda report: dstack.post("Attest", {"report_data": report}))
     server = BoundedServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), make_handler(vault), tls_context)
     # On stop, refuse new connections and let calls in flight finish; each

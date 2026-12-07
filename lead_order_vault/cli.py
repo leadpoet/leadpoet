@@ -29,14 +29,21 @@ from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 from . import envelope as env
+from . import endpoint_registry as registry
 from . import trust
 from .envelope import RECEIPT_SCHEMA
 
-def seal_key(*, provider: str, hotkey: str, identity: Mapping, read_secret: Callable[[str], str]) -> Mapping:
+def seal_key(*, provider: str, hotkey: str, identity: Mapping, read_secret: Callable[[str], str],
+             scope=None) -> Mapping:
+    purpose = "runtime"
+    if scope is not None:
+        purpose = registry.purpose(scope)
+        if provider != scope["provider"] or identity.get("tool_registry_v1") != scope["signers"]:
+            raise ValueError("registry_scope_or_boot_mismatch")
     vault_key = identity["encryption"]["public_key"]
     runtime = read_secret("%s API key: " % provider)
     sealed = {"provider": provider,
-              "envelope": env.seal(runtime, env.Header(provider, "runtime", hotkey, vault_key)),
+              "envelope": env.seal(runtime, env.Header(provider, purpose, hotkey, vault_key)),
               "key_fingerprint": env.fingerprint(provider, runtime)}
     if provider == "openrouter":
         management = read_secret("OpenRouter management key (used once to prove ownership): ")
@@ -85,6 +92,7 @@ def main(argv: Optional[list] = None) -> int:
     seal = commands.add_parser("seal", help="encrypt a provider key to the vault")
     seal.add_argument("--provider", choices=env.PROVIDERS, required=True)
     seal.add_argument("--hotkey", required=True)
+    seal.add_argument("--scope-file", type=Path, help="opt in to both route signers for this exact tool host")
     receipts = commands.add_parser("receipts", help="check the receipts Leadpoet reports for your keys")
     receipts.add_argument("files", nargs="+",
                           help="every page of GET /lead-orders/vault-receipts from since=0, or - for stdin")
@@ -107,7 +115,12 @@ def main(argv: Optional[list] = None) -> int:
             report = audit_receipts(merged, identity)
             print(json.dumps(report, indent=2))
             return 0 if report["ok"] else 2
-        sealed = seal_key(provider=args.provider, hotkey=args.hotkey, identity=identity,
+        scope = None
+        if args.scope_file is not None:
+            scope = json.loads(args.scope_file.read_bytes())
+            if not isinstance(scope, dict):
+                raise ValueError("registry_scope_invalid")
+        sealed = seal_key(provider=args.provider, hotkey=args.hotkey, identity=identity, scope=scope,
                           read_secret=lambda prompt: getpass.getpass(prompt).strip())
     except (trust.TrustError, env.EnvelopeError, OSError, ValueError) as error:
         print("error: %s" % error, file=sys.stderr)

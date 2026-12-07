@@ -1,0 +1,172 @@
+"""Signed endpoint updates through the client, key vault and fake provider."""
+import copy
+import json
+import socket
+import time
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from lab_arena.lead_orders.vault_client import VaultClient, VaultUnavailable
+from lead_order_vault import endpoint_registry as reg
+from lead_order_vault.vault import Vault, VaultError
+from tests.lead_order_vault.vault_test import (
+    ENCRYPTION, RECEIPTS, TOKEN, FakeProvider, _call, _seal, _check_receipt,
+)
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch):
+    now = int(time.time())
+    keys = sorted([Ed25519PrivateKey.generate() for _ in range(2)], key=lambda k: k.public_key().public_bytes_raw())
+    signers = [k.public_key().public_bytes_raw().hex() for k in keys]
+    scope = dict(provider="exa", host="api.exa.ai", auth="x-api-key", signers=signers)
+    provider = FakeProvider()
+    monkeypatch.setenv("LEADPOET_TOOL_REGISTRY_DIR", str(tmp_path))
+
+    def boot(pins=signers):
+        vault = Vault(encryption_key=ENCRYPTION, receipts_key=RECEIPTS, identity={},
+                      caller_token=TOKEN, tls_spki_sha256="0"*64, upstream=provider,
+                      registry_signers=pins, registry_database=tmp_path / "versions.sqlite3")
+        client = VaultClient({"url": "https://vault.example"}, TOKEN)
+        client._identity = {"boot_id": vault.boot_id, "receipts": {"public_key": vault.receipts_public_key}}
+        client._post = lambda path, doc, timeout: {
+            "/v1/check": vault.check, "/v1/call": vault.call, "/v1/registry": vault.install_registry
+        }[path](doc)
+        return client, vault
+
+    def policy(version=1, path="/v2/search", *, binding=scope, routes=None):
+        data = dict(scope=binding, version=version, issued_at=now-60, expires_at=now+600,
+                    routes=[dict(method="POST", path=path)] if routes is None else routes)
+        sigs = [k.sign(reg.signing_bytes(data)).hex() for k in keys]
+        doc = dict(policy=data, signatures=sigs)
+        (tmp_path / (reg.purpose(binding).split(":")[1]+".json")).write_text(json.dumps(doc))
+        return doc
+
+    return scope, provider, boot, policy
+
+
+def request(scope, path="/v2/search"):
+    sealed = _seal("fixture-vendor-secret", scope["provider"], reg.purpose(scope))
+    return _call("https://" + scope["host"] + path, sealed)
+
+
+def test_reload_and_revocation_survive_restart(lab):
+    scope, provider, boot, policy = lab
+    client, vault = boot()
+    doc = request(scope)
+    sealed = doc["headers"]["authorization"][7:]
+    with pytest.raises(VaultUnavailable):
+        client.call(doc, 5)
+    original = policy()
+    assert client.check(provider="exa", envelope=sealed)["status"] == "unchecked"
+    first = client.call(doc, 5)
+    assert _check_receipt(first["receipt"])["registry_version"] == 1
+    assert provider.requests[-1]["headers"]["x-api-key"] == "fixture-vendor-secret"
+    assert "fixture-vendor-secret" not in json.dumps(first)
+    policy(2, "/v3/search")
+    with pytest.raises(VaultUnavailable):
+        client.call(doc, 5)
+    doc["url"] = "https://api.exa.ai/v3/search"
+    assert client.call(doc, 5)["status"] == 200
+    client.install_registry(policy(3, routes=[]))
+    _, restarted = boot()
+    for rejected in (original, policy(3), policy(2)):
+        with pytest.raises(VaultError):
+            restarted.install_registry(rejected)
+    assert len(provider.requests) == 2
+
+
+def test_registry_never_upgrades_old_keys_or_trusts_a_self_signed_scope(lab):
+    scope, provider, boot, policy = lab
+    _, vault = boot()
+    doc = policy()
+    with pytest.raises(VaultError):
+        boot(())[1].install_registry(doc)
+    with pytest.raises(VaultError):
+        vault.call(dict(_call("https://api.exa.ai/v2/search", _seal("old", "exa")), registry=doc))
+    assert vault.call(request(scope, "/search"))["status"] == 401
+    for member in ("signatures", "policy"):
+        changed = copy.deepcopy(doc)
+        if member == "signatures":
+            changed[member][1] = changed[member][0]
+        else:
+            changed[member]["version"] += 1
+        with pytest.raises(VaultError):
+            vault.install_registry(changed)
+    with pytest.raises(ValueError):
+        reg.verify(doc, now=doc["policy"]["expires_at"])
+    assert not provider.requests
+
+
+def test_new_provider_with_no_measured_tool_and_exact_query(lab):
+    scope, provider, boot, policy = lab
+    _, vault = boot()
+    scope = dict(scope, provider="exampledata", host="api.example.com", auth="bearer")
+    signed = policy(binding=scope, routes=[dict(method="GET", path="/v1/search", query=["q"])])
+    req = dict(request(scope, "/v1/search?q=hello"), method="GET", registry=signed, body_b64=None)
+    assert vault.call(req)["status"] == 200
+    assert provider.requests[-1]["headers"]["authorization"] == "Bearer fixture-vendor-secret"
+    for path in ("/v1/search?q=a&q=b", "/v1/search?redirect=x", "/v1/%73earch", "/v1/search#frag",
+                 "/v1/../search", "/v1/search?Q=x", "/v1/search?%71=x"):
+        with pytest.raises(VaultError):
+            vault.call(dict(req, url="https://api.example.com"+path))
+    with pytest.raises(VaultError):
+        vault.call(dict(req, url="https://evil.example/v1/search"))
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.parametrize("path", ["/v1/accounts", "/keys", "/management/api", "/v1/..", "/a%2fb", "//evil", "/billing"])
+def test_forbidden_shapes(lab, path):
+    with pytest.raises(ValueError):
+        lab[3](path=path)
+
+
+def test_no_private_socket(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))])
+    with pytest.raises(OSError, match="registry_address_denied"):
+        reg.public_connection(("api.example.com", 443), 1)
+
+
+def test_wrong_receipt_refused(lab):
+    scope, _, boot, policy = lab
+    client, _ = boot()
+    policy()
+    first = client.call(request(scope), 5)
+    client._post = lambda *args: first
+    with pytest.raises(VaultUnavailable, match="receipt_invalid"):
+        client.call(request(scope), 5)
+
+def test_seal_requires_attested_signer_match_before_reading_key(lab):
+    from lead_order_vault import cli, envelope
+    scope, _, boot, _ = lab
+    vault = boot()[1]
+    identity = dict(vault.identity(), encryption={"public_key": envelope.compressed(ENCRYPTION.public_key()).hex()})
+    args = dict(provider="exa", hotkey="5" + "F"*47, scope=scope, identity=identity)
+    with pytest.raises(ValueError, match="registry_scope_or_boot_mismatch"):
+        cli.seal_key(**dict(args, identity=dict(identity, tool_registry_v1=[])),
+                     read_secret=lambda _: pytest.fail("untrusted boot requested a secret"))
+    sealed = cli.seal_key(**args, read_secret=lambda _: "fixture")
+    assert envelope.read_header(sealed["envelope"])[0].purpose == reg.purpose(scope)
+
+
+def test_install_confirms_vault_before_replacing_gateway_copy(lab, monkeypatch, tmp_path):
+    from scripts import endpoint_registry as operator
+    from lead_order_vault import trust
+    scope, _, boot, policy = lab
+    client, _ = boot()
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
+    monkeypatch.setattr(trust, "load_deployment", lambda: {})
+    monkeypatch.setattr("lab_arena.lead_orders.vault_client.VaultClient", lambda *a: client)
+    source = tmp_path / "candidate.json"
+    target = tmp_path / (reg.purpose(scope).split(":")[1]+".json")
+    old = policy()
+    newer = policy(2, routes=[])
+    source.write_text(json.dumps(newer))
+    target.write_text(json.dumps(old))
+    assert operator.main(["install", "--input", str(source)]) == 0
+    assert json.loads(target.read_bytes()) == newer
+    source.write_text(json.dumps(old))
+    with pytest.raises(VaultError):
+        operator.main(["install", "--input", str(source)])
+    assert json.loads(target.read_bytes()) == newer

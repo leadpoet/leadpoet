@@ -36,6 +36,7 @@ from lab_arena.store import ArenaStoreError
 from lab_arena.tool_market.config import ToolMarketConfig
 from lab_arena.tool_market.store import ToolMarketStore
 from lead_order_vault import envelope as vault_envelope
+from lead_order_vault import endpoint_registry
 from lead_order_vault import tools as vault_tools
 
 TOKEN_PREFIX = "tmt_"
@@ -284,7 +285,15 @@ class ToolMarket:
         registered hotkeys are paid anyway.
         """
 
-        if set(body) != {"tool", "envelope", "daily_cap_microusd", "attestation"}:
+        # A registry scope is an explicit opt-in.  It is signed with the
+        # registration body and retained in ``signed_body`` by the store; the
+        # vault client later loads the matching two-party route policy from
+        # its approved registry directory using the envelope purpose.  Do
+        # not infer this from a registry-looking envelope: doing so would let
+        # an unreviewed catalog key silently select a route policy.
+        base_fields = {"tool", "envelope", "daily_cap_microusd", "attestation"}
+        fields = set(body)
+        if fields not in (base_fields, base_fields | {"scope"}):
             raise ToolMarketError(400, "request_invalid")
         if len(signed_body) > MAX_SIGNED_BODY_BYTES:  # it is kept for good
             raise ToolMarketError(413, "request_too_large")
@@ -300,8 +309,24 @@ class ToolMarket:
             raise ToolMarketError(400, str(error)) from None
         # Checked here first so an envelope that is not this miner's never
         # makes the vault probe a vendor.
-        if header.provider != tool or header.purpose != "runtime":
-            raise ToolMarketError(400, "envelope_mismatch")
+        scope = body.get("scope")
+        if "scope" not in body:
+            if header.provider != tool or header.purpose != "runtime":
+                raise ToolMarketError(400, "envelope_mismatch")
+        else:
+            # ``purpose`` performs the complete scope validation (including
+            # signer order and the reserved-provider boundary).  The second
+            # check binds it to this gateway catalog entry, rather than
+            # trusting a miner's self-declared host or auth placement.
+            if not isinstance(scope, Mapping):
+                raise ToolMarketError(400, "scope_invalid")
+            try:
+                expected_purpose = endpoint_registry.purpose(dict(scope))
+                endpoint_registry.validate_tool(dict(scope), header.provider, vault_tools.TOOLS[tool])
+            except (ValueError, KeyError, TypeError):
+                raise ToolMarketError(400, "scope_invalid") from None
+            if header.provider != tool or header.purpose != expected_purpose:
+                raise ToolMarketError(400, "envelope_mismatch")
         if header.miner_hotkey != identity.hotkey:
             raise ToolMarketError(400, "envelope_hotkey_mismatch")
         # One vendor probe per hotkey and tool a minute, unless it ends in a

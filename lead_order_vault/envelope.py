@@ -99,7 +99,12 @@ def _check_header(header: Header) -> None:
         and isinstance(header.purpose, str)
         and _DECISIONMODELS_ENROLLMENT_RE.fullmatch(header.purpose) is not None
     )
-    if header.provider not in PROVIDERS and not decisionmodels_enrollment:
+    registered_tool = (
+        isinstance(header.purpose, str) and re.fullmatch(r"registry-v1:[a-f0-9]{64}", header.purpose)
+        and isinstance(header.provider, str) and re.fullmatch(r"[a-z][a-z0-9_]{1,39}", header.provider)
+        and header.provider not in ("openrouter", "deepline", "decisionmodels")
+    )
+    if header.provider not in PROVIDERS and not decisionmodels_enrollment and not registered_tool:
         raise EnvelopeError("provider_invalid")
     if header.provider == "decisionmodels" and not decisionmodels_enrollment:
         raise EnvelopeError("purpose_invalid")
@@ -107,7 +112,7 @@ def _check_header(header: Header) -> None:
         r"standing-(?:runtime|management|paid):[0-9a-f]{64}", header.purpose
     )
     research_paid = header.provider == "deepline" and standing and header.purpose.startswith("standing-paid:")
-    if (not decisionmodels_enrollment and header.purpose not in PURPOSES and not standing) or (
+    if (not registered_tool and not decisionmodels_enrollment and header.purpose not in PURPOSES and not standing) or (
             (header.purpose == "management" or standing) and header.provider != "openrouter" and not research_paid):
         raise EnvelopeError("purpose_invalid")
     if not (40 <= len(header.miner_hotkey) <= 64) or not set(header.miner_hotkey) <= _HOTKEY_CHARS:

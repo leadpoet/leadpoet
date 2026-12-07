@@ -108,9 +108,16 @@ def test_worker_to_vault_to_http_gateway_and_signed_settlement(model, monkeypatc
     assert calls["provider"]["provider"]["only"] == [pin.tag]
     claim = calls["collection_consume_provider_inference_v1"]["p_claim"]
     assert claim["training"]["catalog"] is (model != fixture.SMALL)
+    assert claim["training"]["tokens"] == calls["provider"]["max_tokens"]
+    assert claim["training"]["wire_bytes"] == len(envelope.canonical(calls["provider"]))
     receipt = calls["collection_record_vault_call_v1"]["p_receipt"]["document"]
     assert receipt["standing_request"] == "generate-2" and receipt["inference_model"] == model
     assert calls["collection_observe_job_credit_v1"]["p_proof"] == proof
+
+    # A valid MAC over the wrong amount still cannot spend the reservation.
+    low = {**claim, "liability": {**claim["liability"], "max_charge_microusd": 1}}
+    with pytest.raises(ValueError, match="training_liability_too_low"):
+        collection_vault.consume(worker.database, low, envelope.reservation_mac(miner.TOKEN.encode(), low))
     monkeypatch.setattr(client, "_post", lambda *args: dict(calls["response"], standing_credit={}))
     with pytest.raises(VaultUnavailable, match="receipt_invalid"):
         client.provider_inference(calls["request"])
@@ -136,6 +143,19 @@ def test_rejection_happens_before_reservation(monkeypatch, bad):
         body["tools"] = [{"type": "web_search"}]
     with pytest.raises((VaultUnavailable, CollectionCallError, inference.InferenceError, ValueError)):
         worker.model_call("inference-x" if bad == "purpose" else "generate-1", body)
+    assert not calls
+
+
+def test_reasoning_surcharge_drift_is_rejected_before_reservation(monkeypatch):
+    model = fixture.SMALL
+    worker, _, _, _, _, calls = setup_worker(model, monkeypatch)
+    # The three price ceilings on the wire are unchanged. The fresh catalog
+    # charges additionally for reasoning, so the stale quote no longer covers it.
+    monkeypatch.setattr(collection_vault, "route_prices", lambda *args, **kwargs: dict(
+        worker.pricing["models"][model], internal_reasoning="0.000001"))
+    monkeypatch.setattr(worker, "_reserve_for_call", lambda *args: pytest.fail("underfunded reservation"))
+    with pytest.raises(ValueError, match="training_liability_too_low"):
+        worker.model_call("generate-1", turn(model))
     assert not calls
 
 

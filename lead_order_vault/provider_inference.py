@@ -637,6 +637,8 @@ def validate_grant(
             "catalog": parsed["provider"].get("enforce_distillable_text", False),
             "limits": parsed["provider"]["max_price"],
             "effort": parsed["reasoning"]["effort"],
+            "tokens": parsed["max_tokens"],
+            "wire_bytes": len(body),
         }
     claim.update({
         "method": METHOD,

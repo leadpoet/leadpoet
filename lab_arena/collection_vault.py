@@ -147,15 +147,25 @@ def research_credit_proof(checked, consent):
     return {**proof, "research_tool_prices": expected}
 
 
+def _minimum_text_charge(price, wire_bytes, tokens):
+    inputs = broker.REQUEST_TOKEN_OVERHEAD + broker.TOKENS_PER_CHAR_BOUND * wire_bytes
+    minimum = max(1, broker._microusd_ceiling(broker.openrouter_text_cost_usd(price, inputs, tokens)))
+    if minimum > MAX_MICROUSD:
+        raise ValueError("standing_vault_charge_exceeds_maximum")
+    return minimum
+
+
 def _check_training_claim(document):
     """The vault derives settings from the wire. The gateway decides training eligibility."""
-    from lead_order_vault.provider_inference import TRAINING_CHAT
+    from lead_order_vault.provider_inference import MAX_BODY_BYTES, MAX_OPENROUTER_TOKENS, TRAINING_CHAT
 
     model = document["model"]
     training = document.get("training")
     if (not isinstance(training, dict) or training.get("schema") != TRAINING_CHAT
             or not re.fullmatch(r"generate-[1-9][0-9]{0,8}", document["request"])
             or training.get("effort") != "low"
+            or type(training.get("wire_bytes")) is not int or not 0 < training["wire_bytes"] <= MAX_BODY_BYTES
+            or type(training.get("tokens")) is not int or not 0 < training["tokens"] <= MAX_OPENROUTER_TOKENS
             or not any(model in pair for pair in CORRECTION_PAIRS)
             or training.get("catalog") is not (model not in CORRECTION_TEACHERS)
             or document["liability"]["provider_route"] != STANDING_ROUTES[model].tag):
@@ -166,6 +176,12 @@ def _check_training_claim(document):
     price = route_prices(model, STANDING_ROUTES[model].tag, int(time.time() // 60), correction=True)
     if training.get("limits") != provider_price_limits(price):
         raise ValueError("training_tariff_changed")
+    # The wire price ceilings omit the separately billed reasoning rate. Recompute
+    # the standing bound here, including that rate and the fixed prompt overhead.
+    minimum = _minimum_text_charge(price, training["wire_bytes"], training["tokens"])
+    authorized = document["liability"].get("max_charge_microusd")
+    if type(authorized) is not int or authorized < minimum:
+        raise ValueError("training_liability_too_low")
 
 
 def consume(database, document, caller):
@@ -359,18 +375,7 @@ def consume(database, document, caller):
         # The upstream price ceilings in the frozen request also bound price increases.
         wire = Decimal(str(limits[k])) / (1 if k == "request" else 1_000_000)
         price[k] = str(wire)
-    inputs = (
-        broker.REQUEST_TOKEN_OVERHEAD
-        + broker.TOKENS_PER_CHAR_BOUND * document["wire_bytes"]
-    )
-    minimum = max(
-        1,
-        broker._microusd_ceiling(
-            broker.openrouter_text_cost_usd(price, inputs, document["tokens"])
-        ),
-    )
-    if minimum > MAX_MICROUSD:
-        raise ValueError("standing_vault_charge_exceeds_maximum")
+    minimum = _minimum_text_charge(price, document["wire_bytes"], document["tokens"])
     if research_responses and model != approved["model"]:
         raise ValueError("research model differs")
     rpc = "collection_consume_vault_call_v1"

@@ -5,6 +5,9 @@ from __future__ import annotations
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import json
+import sys
+import time
 
 from lab_arena import chain
 from lab_arena.collection_intake import CollectionIntake, correction_pair
@@ -136,25 +139,46 @@ class GovernedIntake(CollectionIntake):
             routes["_registry_settings_sha256"] = registry_settings
         if route_parent is not None:
             routes = {**routes, "_standing_route_parent": route_parent}
-        # Admission is already serialized by the database. Queue same-host
-        # claimants outside its connection pool so paid replies can still settle.
-        lock = self.preview_lock if expected_model is None else self.admission_lock
-        with lock():
-            if expected_model is not None:
-                if self.current_epoch() != self.epoch:
-                    return None
-                if self.before_claim:
-                    self.before_claim()
-            job = self._rpc(
+
+        def claim():
+            return self._rpc(
                 "governed_claim",
                 **params,
                 expected_model=expected_model,
                 epoch=self.epoch,
                 routes=routes,
             )
-        if expected_model is None or not job:
-            return job
-        return dict(job, lease_token=token)
+
+        if expected_model is None:
+            with self.preview_lock():
+                return claim()
+
+        # Keep finality and the drain check inside admission. Time only the
+        # native request as RPC time (it includes transport and lock waits).
+        queued = time.monotonic_ns()
+        sent = None
+        try:
+            with self.admission_lock():
+                admitted = time.monotonic_ns()
+                if self.current_epoch() != self.epoch:
+                    return None
+                finalized = time.monotonic_ns()
+                if self.before_claim:
+                    self.before_claim()
+                sent = time.monotonic_ns()
+                job = claim()
+        finally:
+            if sent is not None:
+                # No identifiers or payloads. Never mask an ambiguous outcome.
+                try:
+                    event = {"event": "collection_funded_admission",
+                             "queue_ms": (admitted - queued) // 1_000_000,
+                             "finality_ms": (finalized - admitted) // 1_000_000,
+                             "rpc_ms": (time.monotonic_ns() - sent) // 1_000_000}
+                    sys.stderr.write(json.dumps(event, separators=(",", ":")) + "\n")
+                except (OSError, ValueError, AttributeError):
+                    pass
+        return dict(job, lease_token=token) if job else job
 
     def prices(self, model):
         pair = correction_pair(self.routes)

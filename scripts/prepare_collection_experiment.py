@@ -168,7 +168,10 @@ def lock_pool_preview(directory, shard, *, lane=None, lanes=0):
 
 def lock_pool_admission(directory, *, shard=None, lanes=0):
     """Bound concurrent finalized-chain checks while PostgreSQL serializes funded claims."""
-    queues = 4 if lanes >= 128 else 2
+    # At eight or more shards a single writer was continuously backlogged.
+    # Keep one claimant preparing alongside it, leaving connections available
+    # for previews and settling bills. Smaller deployments retain their limits.
+    queues = 4 if 128 <= lanes < 256 else 2
     index = shard % queues if shard is not None else 0
     name = f".claim-admission-{index}" if index else ".claim-admission"
     return lock_pool_directory(directory / name)

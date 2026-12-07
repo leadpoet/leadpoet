@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event, Lock
 from types import SimpleNamespace
 from pathlib import Path
+import json
 import os
 import time
 
@@ -72,13 +73,35 @@ def test_waiting_claim_rechecks_drain_and_preview_does_not_mark_paid_work(tmp_pa
     assert calls==[]
 
 
-def test_failed_rpc_releases_host_lock_without_retrying_the_request(tmp_path):
+@pytest.mark.parametrize("broken_output", [False, True])
+def test_failed_rpc_releases_host_lock_without_retrying_the_request(tmp_path, monkeypatch, broken_output):
+    if broken_output:
+        from lab_arena import collection_governor as governor
+
+        def unavailable(_):
+            raise BrokenPipeError()
+
+        monkeypatch.setattr(governor, "sys", SimpleNamespace(stderr=SimpleNamespace(write=unavailable)))
     calls=[]
     def fail(*a,**k):calls.append(k);raise RuntimeError('original ambiguous response')
     with pytest.raises(RuntimeError,match='original ambiguous'):
         lease(intake(tmp_path,fail))
     assert len(calls)==1
     assert lease(intake(tmp_path,lambda *a,**k:{'job_id':'later'}))['job_id']=='later'
+
+
+def test_admission_timings_separate_wait_finality_and_dispatch(tmp_path, monkeypatch, capsys):
+    from lab_arena import collection_governor as governor
+
+    clock = iter([0, 11, 20, 32, 133])
+    monkeypatch.setattr(governor, "time", SimpleNamespace(monotonic_ns=lambda: next(clock) * 1_000_000))
+    obj = intake(tmp_path, lambda *a, **kw: {"job_id": "private"})
+    lease(obj, expected=None)
+    assert capsys.readouterr().err == ""
+    assert lease(obj)["lease_token"] == "original-token"
+    assert json.loads(capsys.readouterr().err) == {
+        "event": "collection_funded_admission", "queue_ms": 11, "finality_ms": 9, "rpc_ms": 101,
+    }
 
 
 def _process_claim(directory, barrier, result):
@@ -220,7 +243,18 @@ def test_workers_on_the_same_admission_queue_serialize_their_claims(tmp_path):
     assert len(results) == 8 and peaks == {False: 1, True: 1}
 
 
-@pytest.mark.parametrize("tier, queues", [(66, 2), (128, 4), (256, 4)])
+def test_256_lanes_use_two_funding_queues_but_keep_four_previews(tmp_path, monkeypatch):
+    from scripts import prepare_collection_experiment as prepare
+
+    monkeypatch.setattr(prepare, "lock_pool_directory", lambda path: path.name)
+    lanes = [(i % 8, i) for i in range(256)]
+    queues = [lock_pool_admission(tmp_path, shard=shard, lanes=256) for shard, _ in lanes]
+    assert queues == [".claim-admission", ".claim-admission-1"] * 128
+    previews = [prepare.lock_pool_preview(tmp_path, shard, lane=i, lanes=256) for shard, i in lanes]
+    assert previews == [".claim-preview", ".claim-preview-1", ".claim-preview-2", ".claim-preview-3"] * 64
+
+
+@pytest.mark.parametrize("tier, queues", [(66, 2), (128, 4), (256, 2), (512, 2)])
 def test_shards_overlap_funded_preflights_and_serialize_each_queue(tmp_path, tier, queues):
     from functools import partial
 

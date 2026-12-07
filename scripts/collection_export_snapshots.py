@@ -33,6 +33,9 @@ from scripts.run_locked_collection import load_batch, verify_live_panel
 
 # Shared across the independent case proofs. Database roster reads have a separate bound.
 EXPORT_READERS = 24
+# Local, already-released ZIPs only. Keep the original proof deadline and publication reserve.
+PAIR_BACKFILL_LIMIT = 256
+PAIR_BACKFILL_SECONDS = 1.0
 TERMINAL = {"accepted", "failed", "rejected"}
 EXPORTABLE = {"settled", "partial_billing_pending"}
 
@@ -686,6 +689,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 elif citation_desk(manifest_program):
                     groups[case] = _review_citation_pack(directory / batch, case, group)
         # Bound historical archive reads per pass. New releases are indexed in _pack.
+        backfill_until = None
         mistakes = set()
         unchecked = 0
         reads = 0
@@ -698,7 +702,11 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                 if not group.get("file") or group.get("training_exclusion"):
                     continue
                 if "inkling_pair_runs" not in group:
-                    if reads >= 1 or (deadline is not None and time.monotonic() >= deadline):
+                    if backfill_until is None:
+                        backfill_until = time.monotonic() + PAIR_BACKFILL_SECONDS
+                        if deadline is not None:
+                            backfill_until = min(backfill_until, deadline)
+                    if reads >= PAIR_BACKFILL_LIMIT or time.monotonic() >= backfill_until:
                         unchecked += 1
                         continue
                     group = groups[sid] = _index_inkling_pairs(directory / batch, group, cases[sid])

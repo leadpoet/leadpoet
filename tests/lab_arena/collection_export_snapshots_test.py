@@ -142,6 +142,51 @@ def test_single_inkling_correction_without_repeat_preferences_is_counted_and_bac
     assert lab.index()[FIRST]["P7-s1"]["inkling_pair_runs"] == ["repair"]
 
 
+def test_historical_pair_index_catches_up_in_bounded_passes_with_new_work(lab, monkeypatch):
+    from lab_arena.collection_programs import INKLING_STUDENT
+
+    cases = {f"P8-s{i}": {"scenario_id": f"P8-s{i}", "decision_sha256": f"sha256:{i:064x}",
+                           "source_sha256": f"sha256:{i+10:064x}"} for i in range(4)}
+    private(lab.root / "paid/batch.json", {"id": FIRST, "split_manifest": {}, "cases": list(cases.values()),
+                                           "program": {"collection": "C4"}})
+
+    def build(raw, prompt, db, objects, path, **kwargs):
+        meta = lab.build(raw, prompt, db, objects, path, **kwargs)
+        rid, = kwargs["only_jobs"]
+        with ZipFile(path, "a") as archive:
+            pair = dict(cases[rid], run_id=rid, student_model=INKLING_STUDENT)
+            archive.writestr(f"pairs/{rid}.jsonl", json.dumps(pair))
+        return meta
+
+    monkeypatch.setattr(snapshots, "write_exports", build)
+    monkeypatch.setattr(snapshots, "PAIR_BACKFILL_LIMIT", 2)
+    for sid in list(cases)[:3]:
+        lab.add(FIRST, sid, case=sid)
+    lab.tick()
+    offers = lab.index()
+    for group in offers[FIRST].values():
+        group.pop("inkling_pair_runs")
+        group.pop("inkling_decision_sha256")
+    snapshots._save(lab.out, {"schema": "collection.private-export-index.v1", "offers": offers})
+    lab.add(FIRST, "P8-s3", case="P8-s3")
+    with monkeypatch.context() as clock:
+        clock.setattr(snapshots, "PAIR_BACKFILL_SECONDS", 0)
+        state = lab.tick()
+    assert state["correction_archives_unchecked"] == 3
+    assert state["distinct_usable_inkling_mistakes"] == 1
+    assert lab.index()[FIRST]["P8-s3"]["inkling_pair_runs"] == ["P8-s3"]
+    expired = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=lab.rpc), None, state,
+                                max_groups=0, deadline=time.monotonic() - 1)
+    assert expired["correction_archives_unchecked"] == 3
+    state = lab.tick(expired)
+    assert state["correction_archives_unchecked"] == 1
+    assert state["distinct_usable_inkling_mistakes"] == 3
+    state = lab.tick(state)
+    assert state["correction_archives_unchecked"] == 0
+    assert state["distinct_usable_inkling_mistakes"] == 4
+    assert len(lab.builds) == 4
+
+
 def test_icp_evaluation_evidence_stays_out_of_training_snapshot(lab):
     from lead_order_vault import icp_fit
 

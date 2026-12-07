@@ -1286,7 +1286,50 @@ def _shared_pool_hint(folder, read):
         return funds, packs
 
 
-def _finite_refill_poll(database, *, clock=time.monotonic, directory=None):
+AUTO_REFILL_SECONDS = 60
+
+
+def _auto_refill(directory, database, *, clock=time.time):
+    """Let the database activate one owner-approved reserve window when supply is low.
+
+    At most one visit per minute across the host's shards; a busy visit is skipped,
+    never awaited. The database owns the supply estimate, the approvals and the
+    audit. The worker never chooses a draw or a receipt.
+    """
+    from scripts.prepare_collection_experiment import lock_pool_directory
+
+    folder = directory / ".auto-refill"
+    stamp = folder / "visited"
+
+    def recent():
+        try:
+            return 0 <= clock() - stamp.lstat().st_mtime < AUTO_REFILL_SECONDS
+        except FileNotFoundError:
+            return False
+
+    try:
+        if recent():
+            return None
+        with lock_pool_directory(folder, timeout=0.01):
+            if recent():
+                return None
+            stamp.touch()
+            result = database.rpc("collection_auto_refill_v1", {})
+    except TimeoutError:
+        return None  # Another shard is visiting.
+    except (OSError, ArenaStoreError) as exc:
+        print(json.dumps({"status": "auto_refill_unavailable", "reason": type(exc).__name__,
+                          **safe_store_error_metadata(getattr(exc, "store_error", None))}),
+              file=sys.stderr, flush=True)
+        return None
+    if isinstance(result, dict) and result.get("status") in ("refilled", "reserve_needed", "stalled"):
+        print(json.dumps({"status": "auto_refill_" + result["status"],
+                          **{k: result[k] for k in ("added", "ready", "target") if k in result}}),
+              flush=True)
+    return result
+
+
+def _finite_refill_poll(database, *, clock=time.monotonic, directory=None, before=None):
     """Read advisory routing once per five seconds for finite worker refills."""
     def read():
         try:
@@ -1299,7 +1342,16 @@ def _finite_refill_poll(database, *, clock=time.monotonic, directory=None):
         return (funds, packs) if packs else (0, set())
 
     if directory is not None:
-        return partial(_shared_pool_hint, directory / ".shard-refill", read)
+        shared = partial(_shared_pool_hint, directory / ".shard-refill", read)
+        if before is None:
+            return shared
+
+        def refill_then_read():
+            # Outside the shared hint lock: a visit never delays other shards' hints.
+            before()
+            return shared()
+
+        return refill_then_read
 
     expires = 0
     hint = None
@@ -1693,6 +1745,8 @@ def main(argv=None):
                 args.max_jobs = limit
                 from lab_arena.collection_chain_access import chain_cooling
                 shard_directory = args.offer_directory if args.worker_shard is not None else None
+                if shard_directory is not None:
+                    _auto_refill(shard_directory, database)
                 funds, selected = _startup_poll(
                     args.offer_directory, database, shared=shard_directory is not None
                 )
@@ -1700,7 +1754,10 @@ def main(argv=None):
                     run_governed_lanes(
                         args, tier if tier is not None else database.rpc("collection_worker_lanes_v1", {}),
                         first_poll=(funds, selected) if selected else None,
-                        refill_poll=_finite_refill_poll(database, directory=shard_directory) if selected else None,
+                        refill_poll=_finite_refill_poll(
+                            database, directory=shard_directory,
+                            before=partial(_auto_refill, shard_directory, database) if shard_directory else None,
+                        ) if selected else None,
                     )
                 return 0
             def scan():

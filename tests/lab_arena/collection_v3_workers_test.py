@@ -307,7 +307,8 @@ def test_shard_start_coalesces_funding_before_the_global_claim_lock(tmp_path, mo
             time.sleep(0.1)  # Siblings overlap while this RPC runs lease cleanup.
             return 123
         return {"collection_pool_active_v1": True, "collection_worker_lanes_v1": 256,
-                "collection_routable_packs_v1": [batch]}[name]
+                "collection_routable_packs_v1": [batch],
+                "collection_auto_refill_v1": {"status": "covered"}}[name]
 
     monkeypatch.setattr(worker, "evidence_stores", lambda: (SimpleNamespace(rpc=rpc), None))
     monkeypatch.setattr(worker, "_fundable_program", lambda *args: True)
@@ -325,6 +326,7 @@ def test_shard_start_coalesces_funding_before_the_global_claim_lock(tmp_path, mo
     assert calls.count("collection_pool_active_v1") == calls.count("collection_worker_lanes_v1") == 8
     assert calls.count("collection_worker_funding_v1") == 1
     assert calls.count("collection_routable_packs_v1") == 1
+    assert calls.count("collection_auto_refill_v1") == 1  # One host-wide visit per minute.
 
     # A newly announced cooldown overrides a fresh positive hint. At expiry
     # still sweep expired leases, but do not query pack state or routes.
@@ -641,6 +643,7 @@ def test_paid_burst_refreshes_finite_routing_hint_once_for_refilled_lanes(tmp_pa
             "collection_pool_fundable_v1": 1_000_000,
             "collection_pool_pack_state_v1": "open",
             "collection_worker_lanes_v1": 4,
+            "collection_auto_refill_v1": {"status": "covered"},
         }[name]
 
     def record_poll(prompt, directory, db, run, *, lane, fundable, selected, **kwargs):
@@ -685,6 +688,7 @@ def test_paid_burst_refreshes_finite_routing_hint_once_for_refilled_lanes(tmp_pa
     assert calls.count("collection_worker_funding_v1") == 1
     assert calls.count("collection_pool_fundable_v1") == 1
     assert calls.count("collection_routable_packs_v1") == 2
+    assert calls.count("collection_auto_refill_v1") == bool(shard_args)
 
 
 def test_refill_hint_expires_and_does_not_reuse_authority_after_a_failed_read(monkeypatch):

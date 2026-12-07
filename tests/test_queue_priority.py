@@ -32,6 +32,11 @@ def test_existing_operator_identity_runs_only_the_scoped_statement(monkeypatch, 
     conn.set_session.assert_called_once_with(isolation_level="READ COMMITTED", readonly=not apply)
     cursor.execute.assert_called_with("SELECT arena_ops.prioritize_registered_draws(%s, %s)", (receipt, apply))
     conn.close.assert_called_once()
+    if apply:
+        cursor.fetchone.return_value = ({'applied': False},)
+        with pytest.raises(queue.QueuePriorityError, match="before commit"):
+            queue.change_priority(receipt, 9999, ca, True, expected_additions=2)
+        assert conn.__exit__.call_args.args[0] is queue.QueuePriorityError
 
 
 def test_unrelated_session_cannot_request_the_machine_credential(monkeypatch, tmp_path):

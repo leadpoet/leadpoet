@@ -1039,6 +1039,45 @@ def test_long_turn_uses_the_pinned_harness_and_verifies_the_export(pool_fixture)
             assert row["earned_target_microusd"] == (3 * proof["cost_microusd"] + 1) // 2
 
 
+def test_sampled_runs_keep_payment_but_do_not_supply_training_or_corrections(pool_fixture):
+    from zipfile import ZipFile
+    from lab_arena.collection_experiment_export import write_dataset
+    from lab_arena.collection_pool_source import funded_source
+    from lab_arena.collection_training_eligibility import row_training_exclusion
+    from lab_arena.collection_intake import CollectionIntake
+    from threading import Lock
+
+    env = pool_fixture
+    env.intake.synthetic_audit = SimpleNamespace(revision="a" * 64)
+    env.intake._logging_lock = Lock()
+    def coverage(job_id):
+        env.intake._logging_watches = {job_id: SimpleNamespace(audited=1, sampled_out=2)}
+        return CollectionIntake.sampled_coverage(env.intake, job_id)
+    env.intake.sampled_coverage = coverage
+    raw = pool_raw(repeats=1)
+    raw.update(correction_model=EXPERT, max_slots=2, budget_microusd=200000)
+    raw["routes"][EXPERT] = "coreweave/fp8"
+    raw["arms"].append(dict(raw["arms"][0], id="stronger", model=EXPERT))
+    correct, bad = scripts_for(env, "P9")
+    spec = simulation(env, raw, [bad, correct],
+                      on_pool_failure=lambda *args: pytest.fail("sampled correction staged"))
+    output = env.inputs.parent / "sampled.zip"
+    write_dataset(spec, env.db, env.objects, output, full_trajectories=True, prompt=PROMPT)
+    with ZipFile(output) as archive:
+        for job in env.jobs:
+            manifest, proof = xp.pool_verified_result(env.objects, job, spec)
+            row = json.loads(archive.read("trajectories/" + job["job_id"] + ".jsonl"))
+            assert row["sampled_privacy"] == manifest["sampled_privacy"]
+            assert row["sampled_privacy"]["sampled_out"] == 2
+            assert row["payment_eligible"] and proof["eligible"]
+            assert row["training_exclusion"] == "sampled_privacy"
+            assert row["no_loss_turns"] == row["label_turns"]
+            del row["training_exclusion"]
+            assert row_training_exclusion(row) == "sampled_privacy"
+    with pytest.raises(ValueError, match="correction requires"):
+        funded_source(env.db, env.objects, spec.batch_id, env.jobs[0]["job_id"], PROMPT)
+
+
 def test_c4_admission_reads_original_objects_in_bounded_parallel_before_leasing(pool_fixture):
     from threading import current_thread
     from lab_arena.collection_pool_source import funded_source

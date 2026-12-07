@@ -757,6 +757,18 @@ class CollectionIntake:
                 )
             return watch
 
+    def sampled_coverage(self, job_id):
+        """Snapshot selection after generation, before settlement. No verdict is implied."""
+        with self._logging_lock:
+            watch = self._logging_watches.get(job_id)
+            if watch is None or not watch.sampled_out:
+                return {}
+            return {"sampled_privacy": {
+                "revision": self.synthetic_audit.revision,
+                "selected": watch.audited,
+                "sampled_out": watch.sampled_out,
+            }}
+
     def _report_logging(self, job_id, lease_token, request_id, generation_id):
         # Records the receipt-bound finding and revokes active grants in one transaction.
         result = self._rpc("report_logging", job=_uuid(job_id), lease=store.hash_lease_token(lease_token),

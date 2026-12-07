@@ -70,7 +70,8 @@ def funded_source(
         raise ValueError("funded checkpoint belongs to a different registered world")
     _, evidence = pool_verified_result(objects, job, spec)
     if (
-        not evidence["complete_verified"]
+        "sampled_privacy" in manifest
+        or not evidence["complete_verified"]
         or evidence["task_pass"]
         or grants[run_id]["miner_cost_microusd"] != evidence["cost_microusd"]
         or grants[run_id]["generator_calls"] != evidence["calls"]

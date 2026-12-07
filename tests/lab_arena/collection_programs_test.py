@@ -77,6 +77,12 @@ def test_small_correction_replays_mini_checkpoint_and_exports_verified_pair(pool
     _, ref, correct = script(env.sources[1], seed=v3.BAND)
     failed = correct[:-2] + [bad_write(ref), correct[-1]]
     original = simulation(env, parent, [failed])
+    # A legacy cached Mini row might predate privacy markers. Always re-read
+    # the authenticated student manifest before projecting training eligibility.
+    write_dataset(original, env.db, env.objects, tmp_path / "student.zip",
+                  full_trajectories=True, publish=False, prompt=PROMPT,
+                  only_jobs={env.jobs[0]["job_id"]},
+                  _prior_source_free_row=lambda _: pytest.fail("student cache reused"))
     error = funded_source(env.db, env.objects, original.batch_id, env.jobs[0]["job_id"],
                           PROMPT, classify_grounding=True)
     case = v3.source_case(error)

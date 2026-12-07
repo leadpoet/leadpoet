@@ -422,3 +422,30 @@ Use the existing student-priority refill and supply a pinned frontier catalogue 
 Start with one reviewed training-split lookup mistake from the current Inkling rollout. Include its batch in the pinned catalogue across visits. The catalogue checks the stored source against its content address and original decision. The bootstrap catalogue promotes at most one distinct mistake. Once the published snapshot links an eligible Inkling preference pair to that decision, rebuild the catalogue with the original batch and new distinct mistakes. Already released mistakes, previously attempted cases and queued siblings receive no additional correction promotion. The native rank, caps, route holds, payments and leases still govern dispatch.
 
 The existing participation monitor's `exports.distinct_usable_inkling_mistakes` counts distinct original decisions with a published, training-eligible Inkling repair. `exports.correction_archives_unchecked` counts historical candidate archives awaiting indexing. While positive, the distinct total is a lower bound. A successful job without a usable pair adds zero. Private indexed groups retain the original decision digest and the linked run IDs so the trainer can verify one complete handoff before scaling.
+
+### Replenish a restricted queue
+
+On the operator workstation, use an authorized temporary LabOperator tunnel and regional CA.
+Run every 15 minutes while collecting, with a valid SSO session and the workstation awake.
+
+    python -m scripts.collection_queue_refill --local-port PORT --ca-file PATH
+
+The default previews only. After release approval, add `--apply` to let one visit select
+at most one whole window. Close the tunnel after each visit. Disable the schedule to stop.
+The migration connection reads inventory in a read-only transaction. Only the normal queue
+executor can apply a selection. No credentials belong in the scheduler.
+
+Through normal owner review and registration, opt in a fresh receipt by starting its
+approved purpose with `auto-refill:`. Register its native offers first. Keep a spare window
+of distinct, approved scenarios ready. A scope already applied, disabled, partially issued,
+held or already selected cannot serve as a fresh window. Never relabel old approvals.
+If no reserve is available, prepare another receipt before the active supply drains.
+A paused pool, missing funding or a rate other than 1.30× stops replenishment.
+On an ambiguous result inspect the priority audit before retrying.
+
+Target 144 minutes at the last 30 minutes of observed starts, with one configured wave
+as a floor. The count estimates unissued first-priority draws matching a current pack and
+model hint. It cannot guarantee a miner, privacy clearance or funding for each draw.
+The native claim still enforces all three. For more than eight selected programs on Linux,
+workers skip locally busy previews and scan up to 32 offers for eight probes. Locks end
+before the claim or when the preview exits. Separate hosts still rely on native leases.

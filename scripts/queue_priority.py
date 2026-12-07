@@ -23,7 +23,7 @@ class QueuePriorityError(ValueError):
     """Operator-facing messages containing only public configuration details."""
 
 
-def change_priority(receipt, port, ca_file, apply):
+def change_priority(receipt, port, ca_file, apply, *, expected_additions=None):
     if not 1 <= port <= 65535 or not ca_file.is_file():
         raise QueuePriorityError("An existing localhost tunnel and regional RDS CA file are required")
     session = gateway_iam_session(profile=DEFAULT_PROFILE)
@@ -44,7 +44,17 @@ def change_priority(receipt, port, ca_file, apply):
             cur.execute("SET LOCAL lock_timeout='4s'")
             cur.execute("SET LOCAL statement_timeout='30s'")
             cur.execute("SELECT arena_ops.prioritize_registered_draws(%s, %s)", (receipt, apply))
-            return cur.fetchone()[0]
+            outcome = cur.fetchone()[0]
+            # Validate under the same transaction so a race rolls back the audit and writes.
+            if expected_additions is not None and (
+                not apply or expected_additions <= 0 or not outcome["applied"]
+                or outcome["scope_sha256"] != hashlib.sha256(receipt.encode()).hexdigest()
+                or outcome["slot_count"] != expected_additions
+                or outcome["changed_count"] != expected_additions
+                or outcome["action_counts"] != {"add": expected_additions}
+            ):
+                raise QueuePriorityError("Refill window changed before commit")
+            return outcome
 
 
 def main():

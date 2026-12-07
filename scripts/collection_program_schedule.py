@@ -16,7 +16,7 @@ from lab_arena import collection_programs as programs
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
 from lab_arena.collection_experiment import SCHEMA, NAME, _hash, load_experiment
 from lab_arena.collection_generation import CAPTURE_V2
-from lab_arena.collection_intake import GENERATOR_ROUTES, INKLING_SMALL, STANDING_ROUTES
+from lab_arena.collection_intake import CORRECTION_PAIRS, GENERATOR_ROUTES, STANDING_ROUTES
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from lab_arena.collection_workflow import workflow_sources
@@ -76,8 +76,8 @@ def _normalize_c4_teachers(c4_teachers) -> tuple[str, ...]:
         else [str(m).strip() for m in c4_teachers if str(m).strip()]
     )
     deduped = tuple(dict.fromkeys(items))
-    if tuple(items) == programs.SMALL_C4_PAIR:
-        return programs.SMALL_C4_PAIR
+    if tuple(items) in CORRECTION_PAIRS:
+        return tuple(items)
     allowed = set(STANDING_ROUTES) | {REFERENCE_MODEL}
     if len(deduped) < 2 or any(m not in GENERATOR_ROUTES or m not in allowed for m in deduped):
         raise ValueError("c4_teachers requires at least two approved standing teacher models")
@@ -408,17 +408,17 @@ def compile_program(args):
     from lab_arena.collection_experiment import verify_provenance
 
     requested_teachers = getattr(args, "c4_teachers", None)
-    reserve_small = args.collection == "C3" and requested_teachers is not None
-    if reserve_small:
-        if (_normalize_c4_teachers(requested_teachers) != programs.SMALL_C4_PAIR
+    reserve_pair = args.collection == "C3" and requested_teachers is not None
+    if reserve_pair:
+        if (_normalize_c4_teachers(requested_teachers) not in CORRECTION_PAIRS
                 or not getattr(args, "followups", False) or args.family != ["P8"]
                 or getattr(args, "student_model", None) != programs.INKLING_STUDENT
                 or getattr(args, "ordinal_count", None) != 1 or getattr(args, "all_variants", False)):
-            raise ValueError("Small follow-ups require one base P8 Mini case and the explicit pair")
+            raise ValueError("Paired follow-ups require one base P8 Mini case and the explicit pair")
     elif requested_teachers is not None and args.collection != "C4":
         raise ValueError("C4 teachers can only be selected for a correction")
-    elif requested_teachers and INKLING_SMALL in _normalize_c4_teachers(requested_teachers):
-        raise ValueError("Small is only available through reconcile-v3 on funded Mini failures")
+    elif requested_teachers and _normalize_c4_teachers(requested_teachers) in CORRECTION_PAIRS:
+        raise ValueError("A registered pair is only available through reconcile-v3 on funded Mini failures")
     if getattr(args, "student_model", None) is not None and args.collection not in (
         "C3",
         "scale-overnight",
@@ -783,8 +783,8 @@ def compile_program(args):
         ):
             raise ValueError("only C1, C2 and C3 programs can opt into follow-ups")
         for raw in packs:
-            if reserve_small:
-                raw["followups"] = programs.small_followups()
+            if reserve_pair:
+                raw["followups"] = programs.correction_followups(_normalize_c4_teachers(requested_teachers))
                 continue
             raw["followups"] = (
                 ["C4", "C5"] if raw["program"]["collection"] == "C1" else ["C4"]
@@ -933,7 +933,7 @@ def _followup_cases(manifests, roster, inputs, prompt, allowed_collections, incl
             if not include_c2 and raw.get("followups") != ["C4"]:
                 continue
         elif collection == "C3":
-            if not include_c3 and raw.get("followups") not in (["C4"], programs.small_followups()):
+            if not include_c3 and raw.get("followups") != ["C4"] and not programs.paired_followup(raw):
                 continue
         else:
             continue
@@ -983,10 +983,10 @@ def stage_followups(
     teacher_pool = _normalize_c4_teachers(c4_teachers)
     selected = set(families or ())
     frontier_families = set(frontier_families)
-    if INKLING_SMALL in teacher_pool:
+    if teacher_pool in CORRECTION_PAIRS:
         if (allowed_collections != {"C3"} or selected != {"P8"}
                 or frontier_families or c4_teacher_cap_microusd is None):
-            raise ValueError("Small requires P8, C3 only, an explicit cap and no teacher rotation")
+            raise ValueError("Correction teacher requires P8, C3 only, an explicit cap and no teacher rotation")
         # Check before reading the export or consuming any review markers.
         from lab_arena.collection_prices import check_teacher_catalog
         for model in teacher_pool:
@@ -1019,9 +1019,9 @@ def stage_followups(
         parents = {b: raw for b, raw in manifests.items() if raw["program"]["sandbox"] in selected}
     # The standing watcher passes --include-c3. Partition before reading any
     # archives or writing review markers, so neither teacher pool can race the other.
-    use_small = teacher_pool == programs.SMALL_C4_PAIR
+    requested_pair = teacher_pool if teacher_pool in CORRECTION_PAIRS else None
     parents = {b: raw for b, raw in parents.items()
-               if (raw.get("followups") == programs.small_followups()) == use_small}
+               if programs.paired_followup(raw) == requested_pair}
     candidates = _followup_cases(parents, roster, inputs, prompt, allowed_collections, include_c2, include_c3)
     # Adjacent cases of the same pack share its teacher policy.
     for batch, cases in groupby(islice(candidates, max_cases), key=lambda item: item[0]):
@@ -1108,8 +1108,8 @@ def stage_followups(
                         )
                     except NoCorrectionState:
                         continue
-                    if INKLING_SMALL in teacher_pool and source["student_model"] != programs.INKLING_STUDENT:
-                        raise ValueError("Small requires a verified funded Mini failure")
+                    if teacher_pool in CORRECTION_PAIRS and source["student_model"] != programs.INKLING_STUDENT:
+                        raise ValueError("Correction teacher requires a verified funded Mini failure")
                     if not (
                         source["rejected_fatal"]
                         or source["failure"].get("unrepaired_grounding")

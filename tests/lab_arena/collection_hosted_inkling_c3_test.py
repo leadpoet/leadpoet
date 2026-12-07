@@ -320,8 +320,10 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
         with pytest.raises(VaultError, match="standing_reservation_unavailable"):
             call_small(policy)
     assert upstream_calls == ["gateway.subnet71.com", "openrouter.ai"]
-    assert call_small(small["provider"])["status"] == 200
-    assert upstream_calls == ["gateway.subnet71.com", "openrouter.ai"] * 2
+    # Even the exact pair must present a miner's explicit provider grant.
+    with pytest.raises(VaultError, match="standing_reservation_unavailable"):
+        call_small(small["provider"])
+    assert upstream_calls == ["gateway.subnet71.com", "openrouter.ai"]
 
 
 @pytest.mark.parametrize("diagnostic", [False, True])
@@ -336,7 +338,7 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
         (programs.INKLING_STUDENT,),
         {programs.INKLING_STUDENT: 15_000},
     )
-    raw["followups"] = programs.small_followups() if family == "P8" else ["C4"]
+    raw["followups"] = programs.correction_followups(programs.SMALL_C4_PAIR) if family == "P8" else ["C4"]
 
     spec = xp.load_experiment(raw, prompt)
     assert spec.batch_id.startswith("pool-")

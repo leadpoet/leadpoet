@@ -49,10 +49,12 @@ Do not import earlier evaluation outputs.
 Only the exact reviewed standing chat routes can omit the optional catalog
 filter. Explicit false is rejected. Flash keeps the catalog check and filter.
 Both routes require zero retention, no data collection and no fallback.
-Before migration 871 and funding, verify both routes, complete an owner-paid
-tool canary and follow the [vault release procedure](gamma-lead-order-vault.md#releasing).
-Both owners must approve the new measured build. Verify the deployed vault,
-reader, worker, gateway and allocator before enabling draws.
+Before funding, verify both routes and complete a separately approved owner-paid
+tool canary. Follow the [registered teacher release steps](provider-inference.md#registered-correction-teachers)
+for migrations 871 and 872, the shared measured vault release, and the paired
+gateway and worker. Check that both arms have eligible, opted-in OpenRouter
+funding. The dedicated C3 source still runs on the existing Mini path.
+Neither the manifest nor the catalog check authorizes spend.
 The December 6 gateway inventory had no fresh released Mini source available.
 The first 1,002 groups had review markers and the other 200 were at the
 source limit. Preserve those markers and the existing purchase ledger.

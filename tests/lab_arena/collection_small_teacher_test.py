@@ -61,7 +61,7 @@ def test_small_is_optional_and_preserves_frozen_base():
         collection_broker.batch_versions({**spec.routes, SMALL: "other/fp4"})
     for raw in (pack("P9"), pack(models=(SMALL, programs.FAR)), pack(source_kind="node_student"),
                 pack(models=PAIR[::-1])):
-        with pytest.raises(ValueError, match="Small"):
+        with pytest.raises(ValueError, match="Correction teacher"):
             load_experiment(raw, PROMPT)
     bad = pack()
     bad["routes"][SMALL] = "other/fp4"
@@ -94,7 +94,7 @@ def test_permission_blocks_before_reconciliation_and_before_either_lease(tmp_pat
                 c4_teachers=PAIR, c4_teacher_cap_microusd=25000)
     for change in ({"families": None}, {"collections": "C1,C3"}, {"c4_teacher_cap_microusd": None},
                    {"frontier_families": ["P8"]}):
-        with pytest.raises(ValueError, match="Small requires"):
+        with pytest.raises(ValueError, match="Correction teacher requires"):
             schedule.stage_followups(**{**args, **change})
     with pytest.raises(collection_prices.CatalogError):
         schedule.stage_followups(**args)

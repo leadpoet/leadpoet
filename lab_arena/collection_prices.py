@@ -11,8 +11,7 @@ from lab_arena.collection_broker import batch_versions
 from lab_arena.collection_intake import (
     DIRECT_LICENSE_HOSTED_STUDENTS,
     HOSTED_STUDENT_ROUTES,
-    INKLING_SMALL,
-    INKLING_SMALL_ROUTE,
+    CORRECTION_TEACHERS,
 )
 
 
@@ -106,18 +105,20 @@ def _direct_revision(model, revision, open_url, *, publisher_id=None):
     entries = [r for r in catalog if isinstance(r, dict) and r.get("id") == model]
     if (len(entries) != 1 or entries[0].get("canonical_slug") != revision
             or (publisher_id is not None and entries[0].get("hugging_face_id") != publisher_id)):
-        reason = "Small teacher identity changed" if publisher_id else "hosted student canonical revision changed"
+        reason = "correction teacher identity changed" if publisher_id else "hosted student canonical revision changed"
         raise CatalogError("configured_endpoint_unavailable", reason)
 
 
 def _teacher_permission(model, route, revision, endpoint, open_url):
-    if model == INKLING_SMALL:
-        if ((revision, route) != INKLING_SMALL_ROUTE
-                or endpoint.get("quantization") != "fp4" or endpoint.get("provider_name") != "DeepInfra"
-                or endpoint["name"] != "DeepInfra | " + revision
-                or not {"tools", "reasoning"} <= set(endpoint.get("supported_parameters") or ())):
-            raise CatalogError("configured_endpoint_unavailable", "Small teacher endpoint changed")
-        _direct_revision(model, revision, open_url, publisher_id="thinkingmachines/Inkling-2-Small")
+    if not {"tools", "reasoning"} <= set(endpoint.get("supported_parameters") or ()):
+        raise CatalogError("configured_endpoint_unavailable", "teacher route lacks tools or reasoning")
+    if model in CORRECTION_TEACHERS:
+        approval = CORRECTION_TEACHERS[model]
+        if ((revision, route) != approval.pin
+                or endpoint.get("quantization") != approval.precision or endpoint.get("provider_name") != approval.provider
+                or endpoint["name"] != approval.provider + " | " + revision):
+            raise CatalogError("configured_endpoint_unavailable", "correction teacher endpoint changed")
+        _direct_revision(model, revision, open_url, publisher_id=approval.publisher)
         return
     if not _distillable_revision(model, revision, open_url):
         raise CatalogError("training_permission_unavailable", "teacher revision missing from distillable catalog")
@@ -126,11 +127,11 @@ def _teacher_permission(model, route, revision, endpoint, open_url):
 def check_teacher_catalog(model, route, revision, *, open_url=None):
     """Read public training-route evidence without granting admission or contacting inference."""
     open_url = open_url or broker._DIRECT_URLOPEN
-    endpoint = evaluation_endpoint(model, route, revision, open_url=open_url)
+    endpoint = _pinned_endpoint(model, route, revision, _true_zdr_routes(open_url), open_url)
     _teacher_permission(model, route, revision, endpoint, open_url)
 
 
-def endpoint_prices(routes, *, open_url=None, models=None):
+def endpoint_prices(routes, *, open_url=None, models=None, correction=False):
     from lead_order_vault import icp_fit
     from lab_arena import ranked_campaign
     open_url = open_url or broker._DIRECT_URLOPEN
@@ -143,7 +144,7 @@ def endpoint_prices(routes, *, open_url=None, models=None):
     strict = _true_zdr_routes(open_url)
     for model, route in selected.items():
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)
-        if model == INKLING_SMALL:
+        if correction or model in CORRECTION_TEACHERS:
             _teacher_permission(model, route, revisions[model], endpoint, open_url)
         if routes == ranked_campaign.ROUTES:
             # _pinned_endpoint joined this exact endpoint to the separate strict ZDR inventory.

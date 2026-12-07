@@ -16,7 +16,9 @@ from lab_arena.collection_intake import (
     DIRECT_LICENSE_HOSTED_STUDENTS,
     GENERATOR_ROUTES,
     HOSTED_STUDENT_ROUTES,
-    INKLING_SMALL,
+    CORRECTION_PAIRS,
+    CORRECTION_TEACHERS,
+    correction_pair,
     OPENROUTER_BUDGET_LIMITS,
     STANDING_ROUTES,
     VERIFIED_PRICE_SCHEMA,
@@ -96,12 +98,12 @@ def batch_versions(routes):
         return VERSIONS
     base = set(GENERATOR_ROUTES) | QUALIFICATION_JUDGES.keys()
     extra = set(routes) - base
-    if base <= set(routes) and (extra <= set(HOSTED_STUDENT_ROUTES) or extra == {INKLING_SMALL}):
+    if base <= set(routes) and (extra <= set(HOSTED_STUDENT_ROUTES) or (len(extra) == 1 and extra <= CORRECTION_TEACHERS.keys())):
         if any(routes[m] != j.route for m, j in QUALIFICATION_JUDGES.items()):
             raise ValueError("unverified qualification judge route")
         if any(routes[m] != STANDING_ROUTES[m].tag for m in extra):
-            if INKLING_SMALL in extra:
-                raise ValueError("unverified Small teacher route")
+            if extra & CORRECTION_TEACHERS.keys():
+                raise ValueError("unverified correction teacher route")
             raise ValueError("unverified hosted student route")
         return {
             **{m: v.revision for m, v in GENERATOR_ROUTES.items()},
@@ -156,9 +158,17 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def provider_price_limits(price):
+    """OpenRouter quotes token prices per million and request fees per call."""
+    return {
+        k: float(Decimal(price[k]) * (1 if k == "request" else 1_000_000))
+        for k in ("prompt", "completion", "request")
+    }
+
+
 def _direct_license_route(model, tag):
     return (
-        (model in DIRECT_LICENSE_HOSTED_STUDENTS or model == INKLING_SMALL)
+        (model in DIRECT_LICENSE_HOSTED_STUDENTS or model in CORRECTION_TEACHERS)
         and tag == STANDING_ROUTES[model].tag
     )
 
@@ -197,6 +207,7 @@ def model_only_rejection(request, response, *, batch=None, mode=None):
             "only",
             "zdr",
             "enforce_distillable_text",
+            "require_parameters",
             "allow_fallbacks",
             "data_collection",
             "max_price",
@@ -209,6 +220,10 @@ def model_only_rejection(request, response, *, batch=None, mode=None):
             )
         )
         or policy.get("allow_fallbacks") is not False
+        or ("require_parameters" in policy and (
+            not is_pool or not any(model in pair for pair in CORRECTION_PAIRS)
+            or policy["require_parameters"] is not True
+        ))
         or policy.get("zdr") is not True
         or (
             policy.get("enforce_distillable_text") is not True
@@ -472,7 +487,15 @@ class CollectionBroker:
     def _call(
         self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None
     ):
-        secret = self._credential(provider)
+        pair = correction_pair(self.routes) if provider == "openrouter" else None
+        if pair:
+            if model not in pair or self.job["model"] != model:
+                raise CollectionCallError("unregistered correction teacher")
+            secret, registration = self.intake.training_credential(self.job["job_id"], self.job["lease_token"])
+            if not isinstance(secret, str) or not secret.startswith("lov1."):
+                raise CollectionCallError("training requires an attested miner key")
+        else:
+            secret = self._credential(provider)
         if request_id.startswith("icp-") and (not secret or not secret.startswith("lov1.")):
             raise CollectionCallError("synthetic ICP measurement requires an attested miner key")
         if request_id.startswith("eval-") and (provider != "openrouter" or not secret or not secret.startswith("lov1.")):
@@ -491,6 +514,8 @@ class CollectionBroker:
                 request_id,
                 gate=getattr(self.intake, "vault_gate", None),
             )
+            if pair:
+                reserve = scoped.prepare_training(self.job, registration, secret, content, reserve, timeout)
             transport = collection_vault.VaultTransport(scoped)
         # Before paying for another call, read whether the miner's workspace
         # stored an earlier one. A stored prompt ends the run here.
@@ -633,7 +658,7 @@ class CollectionBroker:
                 or selected[0]["provider"] != self.pricing["endpoint_providers"][model]
                 or body.get("provider") not in (None, selected[0]["provider"])
             )
-            if request_id.startswith("eval-") and not identity_mismatch:
+            if (request_id.startswith("eval-") or pair) and not identity_mismatch:
                 identity_mismatch = selected[0].get("tag", self.routes[model]) != self.routes[model]
             if url == "https://openrouter.ai/api/alpha/decisions" and scoped is not None:
                 from lead_order_vault import icp_fit
@@ -831,8 +856,8 @@ class CollectionBroker:
 
         if parameters.get("model") != model or api not in {"chat", "responses"}:
             raise CollectionCallError("wrong collection assignment")
-        if model == INKLING_SMALL and api != "chat":
-            raise CollectionCallError("Small corrections require chat completions")
+        if judge is None and correction_pair(self.routes) and api != "chat":
+            raise CollectionCallError("Paired corrections require chat completions")
         token_field = "max_tokens" if api == "chat" else "max_output_tokens"
         tokens = parameters.get(token_field)
         maximum = candidate.max_tokens if candidate else (400 if judge else 32768)
@@ -887,10 +912,7 @@ class CollectionBroker:
             "zdr": True,
             "data_collection": "deny",
             "allow_fallbacks": False,
-            "max_price": {
-                k: float(Decimal(price[k]) * (1 if k == "request" else 1_000_000))
-                for k in ("prompt", "completion", "request")
-            },
+            "max_price": provider_price_limits(price),
         }
         # Both generated actions and private judgments select training examples.
         # Omit the optional catalog filter only on reviewed standing routes.
@@ -901,7 +923,7 @@ class CollectionBroker:
             and _direct_license_route(model, route)
         ):
             policy["enforce_distillable_text"] = True
-        if candidate:
+        if candidate or (judge is None and correction_pair(self.routes)):
             policy["require_parameters"] = True
         body = dict(parameters, provider=policy)
         if api == "responses" and re.fullmatch(r"pool-[0-9a-f]{64}", str(self.job.get("batch_id"))) and self.job.get("deepline_key_id"):

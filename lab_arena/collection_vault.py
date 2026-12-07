@@ -17,7 +17,8 @@ from lab_arena import broker, contracts, store
 from lab_arena.collection_intake import (
     GENERATOR_ROUTES,
     HOSTED_STUDENT_ROUTES,
-    INKLING_SMALL,
+    CORRECTION_PAIRS,
+    CORRECTION_TEACHERS,
     MAX_MICROUSD,
     STANDING_ROUTES,
 )
@@ -81,18 +82,18 @@ def client():
 
 
 @lru_cache(maxsize=48)
-def route_prices(model, route, minute):
+def route_prices(model, route, minute, *, correction=False):
     # Only a bounded roster of approved models may reach this public catalog lookup.
     from lab_arena.collection_broker import VERSIONS
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
     from lead_order_vault import icp_fit
-    if icp_fit.ROUTES.get(model) == route:
+    if not correction and icp_fit.ROUTES.get(model) == route:
         return endpoint_prices(icp_fit.ROUTES, models=[model])["models"][model]
     from lab_arena import ranked_campaign
-    if ranked_campaign.ROUTES.get(model) == route:
+    if not correction and ranked_campaign.ROUTES.get(model) == route:
         return endpoint_prices(ranked_campaign.ROUTES, models=[model])["models"][model]
 
-    if model in HOSTED_STUDENT_ROUTES or model == INKLING_SMALL:
+    if model in HOSTED_STUDENT_ROUTES or model in CORRECTION_TEACHERS:
         routes = {
             **{m: r.tag for m, r in GENERATOR_ROUTES.items()},
             **{m: j.route for m, j in QUALIFICATION_JUDGES.items()},
@@ -101,7 +102,7 @@ def route_prices(model, route, minute):
     else:
         routes = dict.fromkeys(VERSIONS, "")
         routes[model] = route
-    return endpoint_prices(routes, models=[model])["models"][model]
+    return endpoint_prices(routes, models=[model], correction=correction)["models"][model]
 
 
 def research_credit_proof(checked, consent):
@@ -146,6 +147,43 @@ def research_credit_proof(checked, consent):
     return {**proof, "research_tool_prices": expected}
 
 
+def _minimum_text_charge(price, wire_bytes, tokens):
+    inputs = broker.REQUEST_TOKEN_OVERHEAD + broker.TOKENS_PER_CHAR_BOUND * wire_bytes
+    minimum = max(1, broker._microusd_ceiling(broker.openrouter_text_cost_usd(price, inputs, tokens)))
+    if minimum > MAX_MICROUSD:
+        raise ValueError("standing_vault_charge_exceeds_maximum")
+    return minimum
+
+
+def _check_training_claim(document):
+    """The vault derives settings from the wire. The gateway decides training eligibility."""
+    from lead_order_vault.provider_inference import MAX_BODY_BYTES, MAX_OPENROUTER_TOKENS, TRAINING_CHAT
+
+    model = document["model"]
+    training = document.get("training")
+    if (not isinstance(training, dict) or training.get("schema") != TRAINING_CHAT
+            or not re.fullmatch(r"generate-[1-9][0-9]{0,8}", document["request"])
+            or training.get("effort") != "low"
+            or type(training.get("wire_bytes")) is not int or not 0 < training["wire_bytes"] <= MAX_BODY_BYTES
+            or type(training.get("tokens")) is not int or not 0 < training["tokens"] <= MAX_OPENROUTER_TOKENS
+            or not any(model in pair for pair in CORRECTION_PAIRS)
+            or training.get("catalog") is not (model not in CORRECTION_TEACHERS)
+            or document["liability"]["provider_route"] != STANDING_ROUTES[model].tag):
+        raise ValueError("unreviewed_training_request")
+    # A route can disappear or change price after a job starts. Refuse it before dispatch.
+    from lab_arena.collection_broker import provider_price_limits
+
+    price = route_prices(model, STANDING_ROUTES[model].tag, int(time.time() // 60), correction=True)
+    if training.get("limits") != provider_price_limits(price):
+        raise ValueError("training_tariff_changed")
+    # The wire price ceilings omit the separately billed reasoning rate. Recompute
+    # the standing bound here, including that rate and the fixed prompt overhead.
+    minimum = _minimum_text_charge(price, training["wire_bytes"], training["tokens"])
+    authorized = document["liability"].get("max_charge_microusd")
+    if type(authorized) is not int or authorized < minimum:
+        raise ValueError("training_liability_too_low")
+
+
 def consume(database, document, caller):
     token = os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")
     if (
@@ -168,11 +206,15 @@ def consume(database, document, caller):
                 or not isinstance(document.get("request_hash"), str)
                 or not _EVALUATION_HASH_RE.fullmatch(document["request_hash"])):
             raise ValueError("provider_inference_scope_invalid")
+        if "training" in document or str(document.get("request", "")).startswith("generate-"):
+            _check_training_claim(document)
         result = database.rpc("collection_consume_provider_inference_v1", {"p_claim": document})
         if (not isinstance(result, dict) or result.get("authorized") is not True
                 or result.get("request_hash") != document["request_hash"][7:]
                 or result.get("boot") != document.get("boot")):
             raise ValueError("provider_inference_reservation_unavailable")
+        if "training" in document:
+            return {**document, "authorized": True, "observe_credit": result.get("observe_credit") is True}
         return {**document, "authorized": True}
     if document.get("readback") is True:
         if set(document) != {
@@ -301,7 +343,7 @@ def consume(database, document, caller):
             raise ValueError("standing_vault_invalid_icp_request")
     if (
         (not measurement and not evaluation and model not in STANDING_ROUTES)
-        or (model == INKLING_SMALL and research_responses)
+        or (model in CORRECTION_TEACHERS)
         or not isinstance(route, str)
         or type(document["tokens"]) is not int
         or not 1 <= document["tokens"] <= (32768 if research_responses else 16384)
@@ -333,18 +375,7 @@ def consume(database, document, caller):
         # The upstream price ceilings in the frozen request also bound price increases.
         wire = Decimal(str(limits[k])) / (1 if k == "request" else 1_000_000)
         price[k] = str(wire)
-    inputs = (
-        broker.REQUEST_TOKEN_OVERHEAD
-        + broker.TOKENS_PER_CHAR_BOUND * document["wire_bytes"]
-    )
-    minimum = max(
-        1,
-        broker._microusd_ceiling(
-            broker.openrouter_text_cost_usd(price, inputs, document["tokens"])
-        ),
-    )
-    if minimum > MAX_MICROUSD:
-        raise ValueError("standing_vault_charge_exceeds_maximum")
+    minimum = _minimum_text_charge(price, document["wire_bytes"], document["tokens"])
     if research_responses and model != approved["model"]:
         raise ValueError("research model differs")
     rpc = "collection_consume_vault_call_v1"
@@ -492,6 +523,31 @@ class StandingRequest:
             self.scope.update(namespace=EVALUATION_NAMESPACE, purpose=EVALUATION_PURPOSE)
         self.receipt = None
         self.credit = None
+        self.training = None
+
+    def prepare_training(self, job, registration, sealed, wire, reserve, timeout):
+        """Verify the exact miner registration and bytes before reserving a cent."""
+        from lab_arena.lead_orders.vault_client import prepare_provider_inference
+        from lead_order_vault import provider_inference as inference
+
+        self.vault.require_training_chat()
+        consent = registration["body"]["provider_inference_consent"]
+        bound = inference.training_chat(wire, self.scope["request"])
+        amount = max(reserve, bound["liability_microusd"])
+        document = prepare_provider_inference(
+            job, self.scope["lease"], self.scope["request"], sealed, consent, wire,
+            {"max_charge_microusd": amount, "provider_route": bound["provider_route"]},
+            registration=registration, timeout_seconds=timeout, max_response_bytes=inference.MAX_RESPONSE_BYTES,
+        )
+        _, _, grant, _, parsed, _, _ = inference.parse_document(document)
+        header, _ = envelope.read_header(sealed)
+        _, claim = inference.validate_grant(
+            grant, envelope=sealed, consent=consent, header=header, body=wire, parsed=parsed,
+            boot_id="preflight", registration=registration,
+        )
+        _check_training_claim(claim)
+        self.training = document
+        return amount
 
     def call(self, document, timeout):
         from lab_arena import collection_openrouter_log
@@ -564,7 +620,12 @@ class StandingRequest:
                 timing["admitted"] = time.monotonic_ns()
             if document["method"] == "POST":
                 self.post_started_ms = time.time_ns() // 1_000_000
-            result = self.vault.standing_call(document, scope, timeout)
+            if self.training is not None and document["method"] == "POST":
+                if document["body_b64"] != self.training["body_b64"]:
+                    raise VaultUnavailable("training_payload_changed", forwarded=False)
+                result = self.vault.provider_inference(dict(self.training, timeout_seconds=timeout))
+            else:
+                result = self.vault.standing_call(document, scope, timeout)
         if document["method"] == "POST":
             self.receipt = result["receipt"]
             self.credit = result.get("standing_credit")

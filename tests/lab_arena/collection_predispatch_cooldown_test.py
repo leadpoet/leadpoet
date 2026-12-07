@@ -92,9 +92,10 @@ def test_native_route_hold_returns_delay_without_reserving(gov):
 
 @pytest.mark.parametrize(("request_id", "holds"), [("same-id", 1), ("generate-2", 2)])
 def test_a_deferred_local_reservation_dispatches_once(monkeypatch, request_id, holds):
-    broker = object.__new__(cb.CollectionBroker)
-    broker.intake = None
-    broker.job = {"mode": "live", "batch_id": "pool-" + "a" * 64}
+    broker = cb.CollectionBroker(
+        None, None, Mock(), {"mode": "live", "batch_id": "pool-" + "a" * 64},
+        {}, routes=dict.fromkeys(cb.VERSIONS, "fixture"),
+    )
     broker._rpc = Mock(
         side_effect=[{"status": "route_backoff", "retry_after_seconds": 1}] * holds
         + [{"status": "reserved"}]
@@ -104,7 +105,6 @@ def test_a_deferred_local_reservation_dispatches_once(monkeypatch, request_id, h
     class Sent(Exception):
         pass
 
-    broker.transport = Mock()
     broker.transport.send.side_effect = Sent()
     monkeypatch.setattr(cb.time, "sleep", Mock())
     with pytest.raises(Sent):

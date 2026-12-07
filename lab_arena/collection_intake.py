@@ -76,13 +76,46 @@ HOSTED_STUDENT_ROUTES = {
 DIRECT_LICENSE_HOSTED_STUDENTS = {
     "thinkingmachines/inkling-2-mini": "apache-2.0",
 }
-# Owner-reviewed Apache-2.0 route for the optional P8 C4 pair only.
-# See docs/registered-sales-programs.md for the model and provider terms.
+
+
+class CorrectionTeacher(NamedTuple):
+    pin: GeneratorRoute
+    control: str
+    publisher: str
+    provider: str
+    precision: str
+    training_basis: str
+
+
+# Direct licenses are scoped to selected P8 corrections. See registered-sales-programs.md.
 INKLING_SMALL = "thinkingmachines/inkling-2-small"
-INKLING_SMALL_ROUTE = GeneratorRoute("thinkingmachines/inkling-2-small-20261107", "deepinfra/fp4")
-STANDING_ROUTES = {
-    **GENERATOR_ROUTES, **HOSTED_STUDENT_ROUTES, INKLING_SMALL: INKLING_SMALL_ROUTE,
+CORRECTION_TEACHERS = {
+    INKLING_SMALL: CorrectionTeacher(
+        GeneratorRoute("thinkingmachines/inkling-2-small-20261107", "deepinfra/fp4"),
+        "deepseek/deepseek-v4.1-flash-1017", "thinkingmachines/Inkling-2-Small",
+        "DeepInfra", "fp4", "owner_reviewed_apache_2_0",
+    ),
 }
+INKLING_SMALL_ROUTE = CORRECTION_TEACHERS[INKLING_SMALL].pin
+CORRECTION_PAIRS = frozenset((m, entry.control) for m, entry in CORRECTION_TEACHERS.items())
+STANDING_ROUTES = {
+    **GENERATOR_ROUTES, **HOSTED_STUDENT_ROUTES,
+    **{m: entry.pin for m, entry in CORRECTION_TEACHERS.items()},
+}
+
+
+def correction_pair(routes):
+    """Expanded route maps include all baseline models, even on student jobs."""
+    extra = CORRECTION_TEACHERS.keys() & routes.keys()
+    if not extra:
+        return None
+    teacher, = extra
+    pair = teacher, CORRECTION_TEACHERS[teacher].control
+    if any(routes.get(m) != STANDING_ROUTES[m].tag for m in pair):
+        raise ValueError("unreviewed correction pair")
+    return pair
+
+
 PROVIDERS = ("openrouter",)
 RESEARCH_PROVIDERS = ("openrouter", "deepline")
 RESEARCH_SCENARIO = re.compile(r"research-[A-Za-z0-9_-]{1,96}")
@@ -932,6 +965,16 @@ class CollectionIntake:
         if (header.provider != provider or header.miner_hotkey != signed.get("hotkey")
                 or header.purpose != expected or signed.get("body", {}).get("task_scope") != LIVE_RESEARCH_POOL_SCOPE):
             raise IntakeError("collection_vault_key_mismatch", 403)
+
+    def training_credential(self, job_id, lease_token):
+        """A selected lease must have a signed opt-in. No runtime-key fallback."""
+        row = self._rpc(self._credential_reader, job=_uuid(job_id),
+                        token_hash=store.hash_lease_token(lease_token), provider="training") or {}
+        sealed = row.get("ciphertext_b64")
+        registration = row.get("inference_registration")
+        if not isinstance(sealed, str) or not sealed.startswith("lov1.") or not isinstance(registration, dict):
+            raise IntakeError("collection_training_consent_required", 403)
+        return sealed, registration
 
     def credential(self, job_id, lease_token, provider):
         allowed_providers = RESEARCH_PROVIDERS if self.mode == "live" else PROVIDERS

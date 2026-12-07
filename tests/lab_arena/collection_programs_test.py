@@ -13,6 +13,7 @@ from scripts.collection_program_schedule import _pack, compile_program
 from scripts.collection_review import write_new
 from tests.lab_arena.collection_pool_worker_test import pool_fixture, simulation
 from tests.lab_arena.collection_judge_test import PROMPT
+from lab_arena.collection_broker import CollectionBroker
 
 
 @pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
@@ -66,7 +67,7 @@ def test_all_funded_variants_replay_from_native_wires(
 
 @pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
 @pytest.mark.parametrize("family", ["P8"])
-def test_small_correction_replays_mini_checkpoint_and_exports_verified_pair(pool_fixture, family, tmp_path):
+def test_small_correction_replays_mini_checkpoint_and_exports_verified_pair(pool_fixture, family, tmp_path, monkeypatch):
     from lab_arena.collection_pool_source import funded_source
     from tests.lab_arena.collection_sales_evidence_test import script, bad_write
 
@@ -82,7 +83,34 @@ def test_small_correction_replays_mini_checkpoint_and_exports_verified_pair(pool
     write_new(env.inputs / (case["source_sha256"][7:] + ".json"), error)
     raw = _pack(v3.program("C4", family, "base", source_kind="funded_failure"), [case],
                 v3.SMALL_C4_PAIR, dict.fromkeys(v3.SMALL_C4_PAIR, 25000))
+    # Replay the actual frozen runner messages through the production serializer.
+    # The fixture normally replaces that broker with a scripted model.
+    from tests.lab_arena.collection_sales_evidence_test import OriginalReply
+    from tests.lab_arena.collection_small_teacher_test import catalog
+    from lab_arena.collection_prices import endpoint_prices
+    from lead_order_vault.provider_inference import training_chat
+
+    turns = []
+    original_call = OriginalReply.model_call
+
+    def capture(self, request, params):
+        turns.append((request, deepcopy(params)))
+        return original_call(self, request, params)
+
+    monkeypatch.setattr(OriginalReply, "model_call", capture)
     recovery = simulation(env, raw, [correct[-2:]])
+    tariff = endpoint_prices(recovery.routes, models=[v3.INKLING_SMALL], open_url=catalog())
+    adapter = CollectionBroker(None, None, None, env.jobs[-1], tariff, routes=recovery.routes)
+    validated = []
+
+    def validate(request, provider, url, wire, reserve, **kwargs):
+        validated.append(training_chat(wire, request))
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    adapter._call = validate
+    for request, params in turns:
+        adapter.model_call(request, params)
+    assert len(validated) == 2
     assert env.jobs[-1]["model"] == v3.INKLING_SMALL
     output = tmp_path / "correction.zip"
     result = write_dataset(recovery, env.db, env.objects, output, full_trajectories=True, prompt=PROMPT)
@@ -109,7 +137,7 @@ def test_small_teacher_screen_owns_only_one_fresh_mini_source(tmp_path):
     )
     for changes in ({"family": ["P9"]}, {"ordinal_count": 2}, {"all_variants": True},
                     {"followups": False}, {"student_model": v3.QWEN_STUDENT}, {"c4_teachers": "fast"}):
-        with pytest.raises(ValueError, match="Small follow-ups"):
+        with pytest.raises(ValueError, match="Paired follow-ups"):
             compile_program(SimpleNamespace(**{**vars(args), **changes}))
     (item,) = compile_program(args)
     assert item["slots"] == 8 and item["max_microusd"] == 120000

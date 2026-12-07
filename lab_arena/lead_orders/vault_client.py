@@ -275,12 +275,7 @@ class VaultClient:
                 or receipt.get("standing_envelope") != hashlib.sha256(sealed.encode()).hexdigest()
             ):
                 raise ValueError
-            if ("standing_credit" in result or "standing_credit_sha256" in receipt) and (
-                "standing_credit" not in result
-                or receipt.get("standing_credit_sha256")
-                != hashlib.sha256(envelope.canonical(result["standing_credit"])).hexdigest()
-            ):
-                raise ValueError
+            _verify_credit(result, receipt)
             if privacy_read and receipt.get("outcome") == "transport_error":
                 # The signed, scope-checked receipt proves the free read reached the provider path.
                 raise VaultUnavailable("standing_vault_receipt_invalid", forwarded=None,
@@ -300,11 +295,20 @@ class VaultClient:
     def call(self, document: Mapping[str, Any], timeout: float) -> Dict[str, Any]:
         return self._post("/v1/call", document, timeout + VAULT_OVERHEAD_SECONDS)
 
+    def require_training_chat(self):
+        """Check the capability on the verified boot before leasing a training job."""
+        from lead_order_vault.provider_inference import TRAINING_CHAT
+        self._pinned()
+        if not self._identity or self._identity.get("training_chat") != TRAINING_CHAT:
+            raise VaultUnavailable("training_vault_upgrade_required", forwarded=False)
+
     def provider_inference(self, document: Mapping[str, Any]) -> Dict[str, Any]:
         """Dispatch one leased inference request and authenticate its exact response."""
         from lead_order_vault import provider_inference as inference
         grant = document["grant"]
         timeout = float(document.get("timeout_seconds", 30)) + envelope.STANDING_CONSUME_TIMEOUT_SECONDS
+        if grant["request"].startswith("generate-"):
+            timeout += 2 * _VAULT_PROBE_SECONDS
         result = self._post("/v1/provider-inference", document, timeout + VAULT_OVERHEAD_SECONDS)
         try:
             receipt = trust.verify_signed(self._identity, result["receipt"])
@@ -323,6 +327,14 @@ class VaultClient:
             }
             if any(receipt.get(key) != value for key, value in expected.items()):
                 raise ValueError
+            if grant["request"].startswith("generate-"):
+                _verify_credit(result, receipt)
+                if (receipt.get("standing_job") != grant["job"]
+                        or receipt.get("standing_request") != grant["request"]
+                        or receipt.get("standing_envelope") != grant["envelope_hash"][7:]):
+                    raise ValueError
+                if receipt.get("outcome") == "transport_error" and "transport_error" in result:
+                    return result
             if receipt.get("outcome") != "response":
                 raise VaultUnavailable("provider_inference_incomplete", forwarded=None)
             if (result.get("status") != receipt.get("response_status") or
@@ -332,6 +344,15 @@ class VaultClient:
         except (trust.TrustError, ValueError, KeyError, TypeError):
             raise VaultUnavailable("provider_inference_receipt_invalid", forwarded=None) from None
         return result
+
+
+def _verify_credit(result, receipt):
+    if ("standing_credit" in result or "standing_credit_sha256" in receipt) and (
+        "standing_credit" not in result
+        or receipt.get("standing_credit_sha256")
+        != hashlib.sha256(envelope.canonical(result["standing_credit"])).hexdigest()
+    ):
+        raise ValueError
 
 
 def _headers(pairs: Any) -> Dict[str, str]:

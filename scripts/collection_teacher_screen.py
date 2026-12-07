@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from lab_arena import collection_programs as programs
-from lab_arena.collection_intake import INKLING_SMALL, INKLING_SMALL_ROUTE
+from lab_arena.collection_intake import CORRECTION_TEACHERS
 from scripts.collection_review import read_file, write_new
 
 MODEL = "amazon/ergo-1.0"
@@ -16,7 +16,7 @@ MAX_PATTERNS = 50
 
 def add_commands(sub):
     check = sub.add_parser("check-teacher-screen", help="Check public catalog evidence for a P8 teacher")
-    check.add_argument("--model", choices=(MODEL, INKLING_SMALL), default=MODEL)
+    check.add_argument("--model", choices=(MODEL, *CORRECTION_TEACHERS), default=MODEL)
     cmd = sub.add_parser("freeze-teacher-screen", help="Freeze a private comparison cohort from verified P8 C4 packs")
     cmd.add_argument("--batch", type=Path, action="append", required=True)
     for name in ("inputs", "prompt", "champion-repo", "poet-repo", "output"):
@@ -83,14 +83,15 @@ def teacher_screen(args):
     from lab_arena.collection_prices import CatalogError, check_teacher_catalog
 
     model = getattr(args, "model", MODEL)
-    revision, route = INKLING_SMALL_ROUTE if model == INKLING_SMALL else (REVISION, ROUTE)
+    teacher = CORRECTION_TEACHERS.get(model)
+    revision, route = teacher.pin if teacher else (REVISION, ROUTE)
     status = {"model": model, "revision": revision, "route": route}
     try:
         check_teacher_catalog(model, route, revision)
     except CatalogError as exc:
         print(json.dumps(dict(status, catalog=exc.code, funding_approved=False)))
         return 1
-    if model == INKLING_SMALL:
-        status["training_basis"] = "owner_reviewed_apache_2_0"
+    if teacher:
+        status["training_basis"] = teacher.training_basis
     print(json.dumps(dict(status, catalog="passed", funding_approved=False)))
     return 0

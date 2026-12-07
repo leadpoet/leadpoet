@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 from lab_arena import chain
-from lab_arena.collection_intake import CollectionIntake, INKLING_SMALL
+from lab_arena.collection_intake import CollectionIntake, correction_pair
 from lab_arena.collection_pool import LIVE_RESEARCH_GRANT_HASHES
 from lab_arena.collection_prices import CatalogError, endpoint_prices
 from lab_arena.collection_rewards import emission_valuation
@@ -51,10 +51,11 @@ def register_epoch(database, directory_lock, epoch, block, anchor, valuation_at)
 
 
 class HeldRoute(Exception):
-    def __init__(self, model, cause):
+    def __init__(self, model, cause, *, whole_pack=False):
         super().__init__("collection route in backoff")
         self.model = model
         self.cause = cause
+        self.whole_pack = whole_pack
 
 
 def retry_after_seconds(header):
@@ -156,14 +157,51 @@ class GovernedIntake(CollectionIntake):
         return dict(job, lease_token=token)
 
     def prices(self, model):
-        # Don't buy the control after the optional teacher loses permission.
-        # Attribute that hold to Small, never to Flash in unrelated programs.
-        if INKLING_SMALL in self.routes and model != INKLING_SMALL:
-            self._route_prices(INKLING_SMALL)
-        return self._route_prices(model)
+        pair = correction_pair(self.routes)
+        if not pair:
+            return self._route_prices(model)
+        # Don't buy half of a comparison. Keep a failed check scoped to its route.
+        if model not in pair:
+            raise ValueError("unexpected correction assignment")
+        prices = {m: self._route_prices(m, training=True) for m in pair}
+        self._require_training_vault(pair[0])
+        return prices[model]
 
-    def _route_prices(self, model):
+    @staticmethod
+    def _require_training_vault(teacher):
+        from lab_arena import collection_vault
+        from lab_arena.lead_orders.vault_client import VaultUnavailable
+        from lead_order_vault import trust
+
         try:
+            collection_vault.client().require_training_chat()
+        except (VaultUnavailable, trust.TrustError, ValueError) as exc:
+            # A stale boot must not quarantine the shared control on other jobs.
+            raise HeldRoute(teacher, CatalogError(
+                "training_vault_unavailable", "attested training capability unavailable",
+            ), whole_pack=True) from exc
+
+    def claim_pool(self, experiment, harness_commit, *, expected_model="*"):
+        from lab_arena.collection_programs import paired_followup
+
+        pair = paired_followup(experiment.raw)
+        if expected_model is not None and pair:
+            # A dedicated Mini source is useful only when both corrections can run.
+            self._require_training_vault(pair[0])
+            from lab_arena.collection_prices import check_teacher_catalog
+            from lab_arena.collection_intake import STANDING_ROUTES
+            for model in pair:
+                pin = STANDING_ROUTES[model]
+                try:
+                    check_teacher_catalog(model, pin.tag, pin.revision)
+                except CatalogError as exc:
+                    raise HeldRoute(model, exc, whole_pack=True) from exc
+        return super().claim_pool(experiment, harness_commit, expected_model=expected_model)
+
+    def _route_prices(self, model, *, training=False):
+        try:
+            if training:
+                return endpoint_prices(self.routes, models=[model], correction=True)
             return endpoint_prices(self.routes, models=[model])
         except CatalogError as exc:
             # With no preflight, there is no provider POST or ambiguous lease.
@@ -173,7 +211,7 @@ class GovernedIntake(CollectionIntake):
                 route=self.routes[model],
                 wait=retry_after_seconds(exc.retry_after),
             )
-            raise HeldRoute(model, exc) from exc
+            raise HeldRoute(model, exc, whole_pack=training) from exc
 
     def respect_retry_after(self, model, header):
         seconds = retry_after_seconds(header)

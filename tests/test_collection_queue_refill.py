@@ -10,11 +10,11 @@ SHA = hashlib.sha256(RAW.encode()).hexdigest()
 ROW = (SHA, RAW, 2)
 
 
-def run(*, ready=0, rate=13000, enabled=True, funds=True, locked=True,
+def run(*, starts=375, leased=False, ready=0, rate=13000, enabled=True, funds=True, locked=True,
         rows=(ROW,), apply=True, actions=None):
     db = MagicMock()
     c = db.cursor.return_value.__enter__.return_value
-    c.fetchone.side_effect = [(locked,), (256, rate, 375, ready, enabled, funds)]
+    c.fetchone.side_effect = [(locked,), (256, rate, starts, ready, enabled, funds, leased)]
     c.fetchall.return_value = rows
     calls = []
 
@@ -48,6 +48,14 @@ def test_no_action(options):
 def test_partial_window_never_applied(action):
     result, calls = run(actions={"add": 1, action: 1})
     assert calls == [False] and result["status"] == "reserve_needed"
+
+
+@pytest.mark.parametrize("starts,leased,status", [
+    (0, False, "stalled"), (0, True, "covered"), (1, False, "covered"),
+])
+def test_covered_inventory_requires_recent_work(starts, leased, status):
+    result, calls = run(ready=6495, starts=starts, leased=leased)
+    assert result["status"] == status and not calls
 
 
 def test_preview_and_identity():

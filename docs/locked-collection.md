@@ -446,6 +446,9 @@ On an ambiguous result inspect the priority audit before retrying.
 Target 144 minutes at the last 30 minutes of observed starts, with one configured wave
 as a floor. The count estimates unissued first-priority draws matching a current pack and
 model hint. It cannot guarantee a miner, privacy clearance or funding for each draw.
+If supply meets target but no pool job started in 30 minutes and no lease remains,
+the operator reports `stalled` without applying a receipt. Compare selected pack IDs
+against the worker's active sandbox revisions before preparing replacement work.
 The native claim still enforces all three. For more than eight selected programs on Linux,
 workers skip locally busy previews and scan up to 32 offers for eight probes. Locks end
 before the claim or when the preview exits. Separate hosts still rely on native leases.

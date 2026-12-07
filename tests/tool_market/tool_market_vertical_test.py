@@ -45,6 +45,10 @@ def test_private_platform_lookup_from_funded_tab_to_miner_statement(store, monke
     secret = "fixture-zb-key"
     statuses = iter(["valid", "unknown"])
     def provider(method, host, target, headers, body, timeout, limit):
+        if host == "gateway.subnet71.com":
+            from lab_arena.lead_orders.registry_authority import confirm
+            assert target == "/arena/v1/collection/vault/registry"
+            return UpstreamResponse(200, [], json.dumps(confirm(json.loads(body), headers["x-sn71-registry"])).encode())
         parsed = urlsplit(target)
         if host == "api.harvestapi.io":
             assert method == "GET" and headers["x-api-key"] == "fixture-harvest-key"
@@ -81,6 +85,7 @@ def test_private_platform_lookup_from_funded_tab_to_miner_statement(store, monke
         signed_routes = dict(policy=policy, signatures=[k.sign(registry.signing_bytes(policy)).hex() for k in keys])
         (tmp_path / (purpose.split(":")[1]+".json")).write_text(json.dumps(signed_routes))
         monkeypatch.setenv("LEADPOET_TOOL_REGISTRY_DIR", str(tmp_path))
+        monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", vault._caller_token.decode())
         vault._registry_signers = tuple(signers)
         vault._registry_database = tmp_path / "versions.sqlite3"
         vault._clock = time.time

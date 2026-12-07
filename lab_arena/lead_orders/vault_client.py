@@ -16,9 +16,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import os
 import time
-from pathlib import Path
 import threading
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional
@@ -119,19 +117,9 @@ def _registry_for(sealed):
     if not header.purpose.startswith(registry.PREFIX):
         return None
     try:
-        directory = os.environ["LEADPOET_TOOL_REGISTRY_DIR"]
-        if not Path(directory).is_absolute():
-            raise ValueError
-        name = header.purpose.removeprefix(registry.PREFIX) + ".json"
-        with (Path(directory) / name).open("rb") as stream:
-            raw = stream.read(131073)
-        if len(raw) > 131072:
-            raise ValueError
-        doc = json.loads(raw)
-        scope = registry.verify(doc, now=time.time())
-        registry.validate_tool(scope, header.provider, TOOLS[header.provider])
-        if registry.purpose(scope) != header.purpose:
-            raise ValueError
+        from .registry_authority import load
+        doc = load(header.purpose)
+        registry.validate_tool(doc["policy"]["scope"], header.provider, TOOLS[header.provider])
         return doc
     except (ValueError, TypeError, KeyError, OSError, RecursionError):
         raise VaultUnavailable("tool_registry_unavailable", forwarded=False) from None

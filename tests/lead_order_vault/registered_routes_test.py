@@ -24,9 +24,24 @@ def lab(tmp_path, monkeypatch):
     provider = FakeProvider()
     monkeypatch.setenv("LEADPOET_TOOL_REGISTRY_DIR", str(tmp_path))
 
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
+
+    from fastapi.testclient import TestClient
+    from lab_arena.api import create_app
+    from lab_arena.service import ArenaService
+    from lead_order_vault.vault import UpstreamResponse
+
+    def upstream(method, host, path, headers, body, timeout, limit):
+        if host != "gateway.subnet71.com":
+            return provider(method, host, path, headers, body, timeout, limit)
+        assert method == "POST" and path == "/arena/v1/collection/vault/registry"
+        response = gateway.request(method, path, headers=headers, content=body)
+        assert response.status_code in {200, 403}
+        return UpstreamResponse(response.status_code, [], response.content)
+
     def boot(pins=signers):
         vault = Vault(encryption_key=ENCRYPTION, receipts_key=RECEIPTS, identity={},
-                      caller_token=TOKEN, tls_spki_sha256="0"*64, upstream=provider,
+                      caller_token=TOKEN, tls_spki_sha256="0"*64, upstream=upstream,
                       registry_signers=pins, registry_database=tmp_path / "versions.sqlite3")
         client = VaultClient({"url": "https://vault.example"}, TOKEN)
         client._identity = {"boot_id": vault.boot_id, "receipts": {"public_key": vault.receipts_public_key}}
@@ -43,7 +58,8 @@ def lab(tmp_path, monkeypatch):
         (tmp_path / (reg.purpose(binding).split(":")[1]+".json")).write_text(json.dumps(doc))
         return doc
 
-    return scope, provider, boot, policy
+    with TestClient(create_app(object.__new__(ArenaService))) as gateway:
+        yield scope, provider, boot, policy
 
 
 def request(scope, path="/v2/search"):
@@ -167,6 +183,45 @@ def test_install_confirms_vault_before_replacing_gateway_copy(lab, monkeypatch, 
     assert operator.main(["install", "--input", str(source)]) == 0
     assert json.loads(target.read_bytes()) == newer
     source.write_text(json.dumps(old))
-    with pytest.raises(VaultError):
+    with pytest.raises(SystemExit, match="registry_rollback"):
         operator.main(["install", "--input", str(source)])
     assert json.loads(target.read_bytes()) == newer
+
+
+def test_fresh_vault_disk_cannot_replay_revoked_grant(lab, tmp_path, monkeypatch):
+    scope, provider, boot, policy = lab
+    original = policy()
+    req = dict(request(scope), registry=original)
+    _, vault = boot()
+    assert vault.call(req)["status"] == 200
+    policy(2, routes=[])
+    _, restored = boot()
+    restored._registry_database = tmp_path / "empty-disk.sqlite3"
+    with pytest.raises(VaultError, match="registry_inactive"):
+        restored.call(req)
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", "wrong" * 10)
+    policy(3)
+    with pytest.raises(VaultError, match="registry_inactive"):
+        restored.call(dict(req, registry=policy(3)))
+    assert len(provider.requests) == 1
+
+
+def test_stale_gateway_ack_is_rejected(lab):
+    scope, provider, boot, policy = lab
+    _, vault = boot()
+    req = dict(request(scope), registry=policy())
+    real = vault._upstream
+    replies = []
+
+    def replay(*args):
+        if args[1] != "gateway.subnet71.com":
+            return real(*args)
+        if not replies:
+            replies.append(real(*args))
+        return replies[0]
+
+    vault._upstream = replay
+    assert vault.call(req)["status"] == 200
+    with pytest.raises(VaultError, match="registry_inactive"):
+        vault.call(req)
+    assert len(provider.requests) == 1

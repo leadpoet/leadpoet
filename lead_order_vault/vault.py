@@ -412,6 +412,25 @@ class Vault:
         except ValueError:
             raise VaultError("registry_invalid", 403) from None
 
+    def _active_registry(self, document):
+        # A restored vault disk must not resurrect an old signed grant. Ask the
+        # fixed gateway on every use, before opening any credential.
+        fields = self.install_registry(document)
+        claim = {"scope": registry.purpose(document["policy"]["scope"]),
+                 "digest": fields["registry_sha256"], "nonce": os.urandom(32).hex()}
+        try:
+            reply = self._upstream(
+                "POST", "gateway.subnet71.com", "/arena/v1/collection/vault/registry",
+                {"x-sn71-registry": env.registry_mac(self._caller_token, claim),
+                 "content-type": "application/json"},
+                canonical(claim), env.STANDING_CONSUME_TIMEOUT_SECONDS, 1024,
+            )
+            if reply.status != 200 or json.loads(reply.body) != claim:
+                raise ValueError
+        except (UpstreamError, ValueError, TypeError, RecursionError):
+            raise VaultError("registry_inactive", 403) from None
+        return fields
+
     def check(self, request: Mapping) -> Mapping:
         """Validate a newly sealed key with its provider, as registration did."""
 
@@ -419,7 +438,7 @@ class Vault:
             if set(request) != {"provider", "envelope", "registry"}:
                 raise VaultError("request_invalid")
             provider = request["provider"]
-            self.install_registry(request["registry"])
+            self._active_registry(request["registry"])
             scope = request["registry"]["policy"]["scope"]
             if provider != scope["provider"]:
                 raise VaultError("registry_provider_mismatch", 403)
@@ -960,7 +979,7 @@ class Vault:
                 raise VaultError("registry_scope_invalid", 403)
             request = dict(request)
             registered = request.pop("registry")
-            registry_fields = self.install_registry(registered)
+            registry_fields = self._active_registry(registered)
             scope = registered["policy"]["scope"]
         method, parts, headers, body, timeout, max_bytes = _parse_call(
             request, standing=standing is not None, inference_policy=inference_policy,

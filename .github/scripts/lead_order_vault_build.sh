@@ -12,7 +12,9 @@ OUT=dist/lead-order-vault
 BUILDKIT_VERSION=v0.35.1
 BUILDKIT="moby/buildkit:$BUILDKIT_VERSION@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
 BUILDER="lead-order-vault-$BUILDKIT_VERSION"
-SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+# A gateway-only commit must not change the image just because HEAD is newer.
+# Keep the actual source commit in release.json and normalize layer timestamps.
+SOURCE_DATE_EPOCH=0
 export SOURCE_DATE_EPOCH
 
 builder() {

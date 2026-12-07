@@ -88,6 +88,10 @@ def standing_purpose(kind: str, consent_sha256: str) -> str:
     return "standing-" + kind + ":" + consent_sha256[7:]
 
 
+def registry_mac(token: bytes, claim: Mapping) -> str:
+    return hmac.new(token, b"leadpoet.registry.active.v1\0" + canonical(claim), hashlib.sha256).hexdigest()
+
+
 def reservation_mac(token: bytes, claim: Mapping) -> str:
     # An intercepted callback signature cannot authenticate to the marketplace vault.
     return hmac.new(token, b"leadpoet.standing.reserve.v1\0" + canonical(claim), hashlib.sha256).hexdigest()

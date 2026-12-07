@@ -148,6 +148,8 @@ def _cmd_verify(args) -> None:
 def _cmd_install(args):
     # Run on the gateway. The signing machines need neither the caller token nor
     # the live transport dependencies.
+    import fcntl  # Install only on the Linux gateway.
+    from lab_arena.lead_orders.registry_authority import load, policy_path
     from lead_order_vault import trust
     from lab_arena.lead_orders.vault_client import VaultClient, VaultUnavailable
 
@@ -156,14 +158,33 @@ def _cmd_install(args):
     directory = Path(os.environ["LEADPOET_TOOL_REGISTRY_DIR"])
     if not directory.is_absolute() or not directory.is_dir():
         raise SystemExit("configure an absolute registry directory")
-    destination = directory / (purpose(scope).removeprefix(PREFIX) + ".json")
+    destination = policy_path(purpose(scope))
     vault = VaultClient(trust.load_deployment(), os.environ["LEAD_ORDER_VAULT_CALLER_TOKEN"])
     with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as stream:
-        json.dump(document, stream)
         temp = Path(stream.name)
     try:
-        ack = vault.install_registry(document)
-        os.replace(temp, destination)
+        with temp.open("wb") as stream:
+            raw = json.dumps(document, separators=(",", ":")).encode()
+            if len(raw) > 131072:
+                raise ValueError("registry_oversize")
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        with destination.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                previous = load(purpose(scope), historical=True)
+            except FileNotFoundError:
+                previous = None
+            if previous and previous != document and previous["policy"]["version"] >= document["policy"]["version"]:
+                raise ValueError("registry_rollback")
+            ack = vault.install_registry(document)
+            os.replace(temp, destination)
+            fd = os.open(directory, os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         print(json.dumps(ack, sort_keys=True))
     except VaultUnavailable:
         raise SystemExit("registry installation not confirmed; check the pinned vault and retry the same policy") from None

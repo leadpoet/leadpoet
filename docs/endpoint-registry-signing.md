@@ -21,10 +21,18 @@ provider scope, signer order and both Ed25519 signatures.
 
 ## Release gate
 
-Keep this disabled until the deployment has an independent freshness check
-for the latest signed version. Restoring a prior volume can replay a revoked
-policy until expiry. A release must also pin both public keys, rebuild the
-image, refresh the compose measurement and pass attestation and Safe approval.
+The gateway confirms the active policy digest on every check and call over
+the measured HTTPS destination. Each response must echo a fresh random nonce.
+An outdated Phala volume alone cannot replay a revoked route. The gateway is
+the separate freshness authority. If both stores roll back, an unexpired
+policy can still replay. Keep the gateway directory on durable storage,
+outside Phala. Use one authoritative gateway store. Do not enable independent
+replicas with stale copies. If that store is restored, stop dispatch and
+reconcile every policy with the owners' signed archive before reopening it.
+
+Before activation pin both public keys, rebuild the image, refresh the compose
+measurement and pass attestation and Safe approval. See the
+[provider rollout procedure](gamma-lead-order-vault.md#provider-changes).
 
 ## Offline workflow
 
@@ -90,18 +98,14 @@ the service user. Install with the existing vault caller environment.
 python scripts/endpoint_registry.py install --input signed.json
 ```
 
-Installation confirms the version and digest with the pinned vault before
-atomically replacing the local file named by the scope hash. Run it on each
-gateway. Repeat the identical document after a partial failure. Lower versions
-and conflicting documents at the same version fail closed. An empty route
-list at a higher version revokes that scope. Send that policy to every vault
-and gateway. Deleting a file alone does not revoke a previously signed policy.
-
-The named volume holds only the scope hash, latest version and policy digest.
-Keep it across restarts. A newly provisioned VM or restored disk may lack
-the latest version. Drain traffic and replay the latest signed documents
-including revocations before admitting traffic. This local database does not
-prove freshness against a full disk rollback. Already dispatched calls can finish.
+Install once on the authoritative Linux gateway. The installer serializes
+updates by scope, rejects lower or conflicting versions even after expiry,
+confirms the pinned vault and durably replaces the active signed document.
+Retry an interrupted installation with the same document. Keep expired and
+revoked documents as version history. A higher version with an empty route
+list revokes the scope. Confirm rejection with a previously valid request
+before declaring revocation complete. Already authorized requests can finish.
+A missing, expired, malformed or unreachable gateway policy blocks new calls.
 
 ## Miner opt-in
 

@@ -16,6 +16,13 @@ import tempfile
 from lab_arena import collection_distributions, collection_settlement
 from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
 
+# Migration 773 caps collection quotes at 90% of miner emissions; the rest burns.
+EMISSION_LIMIT = 0.9
+LOW_USE_EPOCHS = 3
+LOW_USE_SHARE = 0.25
+LOW_USE_ALERT = ("collection used under 25% of its 90% emission limit for 3 finalized epochs; "
+                 "refill the selected queue")
+
 VALIDATORS = {
     "primary": "5FNVgRnrxMibhcBGEAaajGrYjsaCn441a5HuGUBUNnxEBLo9",
     "rizzo": "5GeEtY7Ars1FbSKhueoffzLHrYgw3rxn7eF6egicCbWmNs71",
@@ -238,6 +245,24 @@ def logging_policy_snapshot(db):
     return policy
 
 
+def utilization_snapshot(directory):
+    """Share of the emission limit used in the latest closed epochs, from the stored finalized receipts.
+
+    Every closed epoch has a receipt, including burn-only epochs with no collection work."""
+    receipts = directory / "distributions"
+    epochs = sorted(int(p.stem) for p in receipts.glob("*.json") if p.stem.isdigit())[-LOW_USE_EPOCHS:]
+    shares = {}
+    for epoch in epochs:
+        receipt = json.loads((receipts / f"{epoch}.json").read_text())
+        weights = receipt["expected_weights_u16"]
+        total = sum(weights.values())
+        if total <= 0:
+            raise ValueError("empty finalized miner vector")
+        burned = weights.get(receipt["burn_hotkey"], 0)
+        shares[str(epoch)] = round((total - burned) / total / EMISSION_LIMIT, 4)
+    return {"epochs": shares}
+
+
 def notices(data):
     """Milestones are monotone where possible. Keep idle polls and ordinary blocks quiet."""
     signals = {}
@@ -264,6 +289,8 @@ def notices(data):
     signals["completed candidate packs; verify ordinary runs and controls for blind review"] = collection.get("completed_review_candidate_packs")
     for name in ("staged", "first_epoch", "correction_quotes"):
         signals["collection " + name] = collection.get(name)
+    recent = data.get("utilization", {}).get("epochs", {})
+    signals[LOW_USE_ALERT] = len(recent) == LOW_USE_EPOCHS and all(v < LOW_USE_SHARE for v in recent.values())
     policy = data.get("logging_enforcement", {})
     if policy:
         signals["stored-prompt policy active"] = policy["enforcing"]
@@ -342,7 +369,7 @@ def save(directory, data):
     # An unread source means unknown. Keep its last signals until it can be read again.
     previous_observations = previous.get("last_read", {})
     last_read = {name: data.get(name, previous_observations.get(name)) for name in ("collection", "worker", "weights", "edge", "distribution", "settlement")}
-    for name in ("exports", "logging_enforcement"):
+    for name in ("exports", "logging_enforcement", "utilization"):
         if name in data or name in previous_observations or name in data.get("read_errors", {}):
             last_read[name] = data.get(name, previous_observations.get(name))
     current = notices({name: value for name, value in last_read.items() if value is not None})
@@ -510,6 +537,10 @@ def main():
                 )
     except Exception as exc:
         data["read_errors"]["settlement"] = type(exc).__name__
+    try:
+        data["utilization"] = utilization_snapshot(args.state_directory)
+    except Exception as exc:
+        data["read_errors"]["utilization"] = type(exc).__name__
     private_root = args.state_directory.parent / "pilot"
     # Leave time for billing reconciliation in the same three-minute systemd unit.
     window = min(95, 120 - int(time.monotonic() - started))
@@ -527,7 +558,7 @@ def main():
                 print(json.dumps({"collection_export_read_error": detail}), flush=True)
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
-    return bool(data["read_errors"].keys() - {"settlement", "exports", "logging_enforcement"})
+    return bool(data["read_errors"].keys() - {"settlement", "exports", "logging_enforcement", "utilization"})
 
 
 if __name__ == "__main__":

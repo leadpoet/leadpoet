@@ -478,3 +478,43 @@ def test_new_inspection_changes_event_after_an_intervening_good_settlement(tmp_p
     assert third["number"] > second["number"] and third["changes"]["collection quote epochs under review"]==2
     assert "unreconciled paid collection distribution" not in third["changes"]
     assert write(65,"inspect",[63,65])==third
+
+
+def test_low_emission_use_over_three_finalized_epochs_raises_one_queue_alert(tmp_path):
+    from scripts import collection_participation_watch as watch
+
+    burn = "5Burn"
+    receipts = tmp_path / "distributions"
+    receipts.mkdir()
+
+    def close(epoch, collection_u16):
+        weights = {burn: 65535 - collection_u16, "5Miner": collection_u16} if collection_u16 else {burn: 65535}
+        (receipts / f"{epoch}.json").write_text(json.dumps(
+            {"epoch": epoch, "burn_hotkey": burn, "expected_weights_u16": weights}))
+
+    def signals():
+        watch.save(tmp_path, {"utilization": watch.utilization_snapshot(tmp_path)})
+        return json.loads((tmp_path / "status.json").read_text())["signals"]
+
+    alert = "collection used under 25% of its 90% emission limit for 3 finalized epochs; refill the selected queue"
+    close(100, 40000)  # ~68% of the limit
+    close(101, 0)      # burn-only epoch: no collection work at all
+    close(102, 3000)
+    assert watch.utilization_snapshot(tmp_path) == {"epochs": {"100": 0.6782, "101": 0.0, "102": 0.0509}}
+    assert alert not in signals()
+    close(103, 3000)
+    assert signals()[alert] is True
+    event = json.loads((tmp_path / "status.json").read_text())["event"]
+    assert event["changes"] == {alert: True}
+    close(104, 1000)
+    assert signals()[alert] is True
+    assert json.loads((tmp_path / "status.json").read_text())["event"] == event
+    close(105, 30000)
+    assert alert not in signals()
+
+
+def test_emission_use_without_closed_epochs_is_quiet(tmp_path):
+    from scripts import collection_participation_watch as watch
+
+    assert watch.utilization_snapshot(tmp_path) == {"epochs": {}}
+    assert not any("emission limit" in key for key in watch.notices({"utilization": {"epochs": {}}}))

@@ -871,6 +871,9 @@ def run_experiment(
         archived = {}
         vote_refs = []
 
+        def privacy_fields():
+            return intake.sampled_coverage(run_id) if getattr(intake, "synthetic_audit", None) else {}
+
         def save(kind, doc):
             ref = store_artifact(objects, batch, run_id, kind, doc)
             # A process loss before finalization still leaves verifiable object pointers.
@@ -964,6 +967,7 @@ def run_experiment(
             claim = judge.claim_verdict(packet)
             code_pass = all(packet["checks"].values())
             manifest = {
+                **privacy_fields(),
                 "schema": SCHEMA,
                 "batch_id": batch,
                 "job_id": run_id,
@@ -1063,6 +1067,7 @@ def run_experiment(
                 {
                     "job_id": run_id,
                     "experiment": meta,
+                    **privacy_fields(),
                     "archived": dict(archived),
                     "cause": type(exc).__name__,
                     "generator_finished": generator_finished,
@@ -1099,6 +1104,7 @@ def run_experiment(
         if (
             pool
             and on_pool_failure
+            and "sampled_privacy" not in manifest
             and spec.raw.get("correction_model")
             and job["model"] != spec.raw["correction_model"]
             and evidence["complete_verified"]

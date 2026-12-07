@@ -410,7 +410,9 @@ def write_dataset(
                 # changing parent state or correction pair.
                 if (_prior_source_free_row is not None and job["status"] == "accepted"
                         and arm["role"] in ("expert", "student") and not case.get("source_sha256")):
-                    prior = _prior_source_free_row(rid)
+                    # Only student jobs can be sampled. Rebuild them from the
+                    # authenticated manifest even if a legacy reader omitted the marker.
+                    prior = None if arm["role"] == "student" else _prior_source_free_row(rid)
                     if prior is not None:
                         if (prior["run_id"] != rid or prior["scenario_id"] != job["scenario_id"]
                                 or prior["manifest_sha256"] != job["artifact_sha256"]
@@ -427,6 +429,7 @@ def write_dataset(
                         continue
 
                 native = None
+                coverage = {}
                 def project(generator, packet, calls, stamp, student, **kwargs):
                     agent, builder = source_revisions(spec.raw)
                     projected = trajectories.trajectory_row(
@@ -456,6 +459,8 @@ def write_dataset(
                                              verified_task_pass=None, payment_eligible=False, earned_target_microusd=0)
                     if "program" in meta:
                         projected["manifest_sha256"] = job.get("artifact_sha256")
+                    if "sampled_privacy" in coverage:
+                        projected["sampled_privacy"] = coverage["sampled_privacy"]
                     reason = exclusion or row_training_exclusion(projected)
                     if reason:
                         projected["training_exclusion"] = reason
@@ -485,6 +490,7 @@ def write_dataset(
                     else:
                         manifest = read_artifact(objects, batch, rid, "manifest",
                                                  {"sha256": job["artifact_sha256"]}, LIMIT)
+                    coverage = manifest
                     event_hashes = manifest["events"]
                 else:
                     ref = objects.get_optional_bounded(
@@ -501,9 +507,12 @@ def write_dataset(
                             raise ValueError(
                                 "failed attempt receipt differs from stored interruption"
                             )
+                        coverage = failure
                         event_hashes = failure["events"]
                         if not trained:
                             z.writestr(f"{rid}/interruption.json", judge._json(failure))
+                if "sampled_privacy" in coverage:
+                    exclusion = "sampled_privacy"
                 # A hard stop may leave a verified prefix, but no terminal event index.
                 incomplete = not job.get("artifact_sha256") and not event_hashes
                 journal = WorkflowJournal(objects, batch, rid)

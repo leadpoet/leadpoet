@@ -5,7 +5,7 @@ fund. Runtime enforcement starts on December 3, 2026 at 20:00 UTC. Once
 OpenRouter writes a generation's record, its stored-content read answers 200
 with the prompt or reply if the workspace kept it, or an exact 404 if it did not. A miner
 can switch logging on later, so the worker checks each eligible funded model
-generation. A charged non-success response with a generation ID counts as
+generation by default. A scoped proof-mode policy can sample synthetic Mini calls. A charged non-success response with a generation ID counts as
 unchecked. Ordinary refusals without a generation do not produce findings.
 
 One stored call ends the run, revokes every funding grant of that miner hotkey
@@ -151,6 +151,8 @@ class _Pending:
     unknown_reads: int = 0
     pending_reads: int = 0
     last_reason: str = "not_started"
+    audit: object = None
+    ticket: str | None = None
 
 
 class Watch:
@@ -170,17 +172,30 @@ class Watch:
         self._stored = None  # (request_id, generation_id) of the first stored call
         self._reported = False
         self.unchecked_reasons = Counter()
+        self.sampled_out = 0
+        self.audited = 0
 
     @property
     def unchecked(self):
         return sum(self.unchecked_reasons.values())
 
-    def add(self, request_id, generation_id, read):
+    def add(self, request_id, generation_id, read, *, audit=None, eligible=False):
         with self._lock:
+            ticket = None
+            if audit is not None and not self._strict:
+                if not eligible or not generation_id:
+                    audit.reset()
+                else:
+                    selected, ticket = audit.select()
+                    if not selected:
+                        self.sampled_out += 1
+                        return
+                    self.audited += 1
             if generation_id is None:
                 self.unchecked_reasons["unattributed"] += 1
             else:
-                self._waiting.append(_Pending(self._clock() + RECORD_SECONDS, request_id, generation_id, read))
+                self._waiting.append(_Pending(self._clock() + RECORD_SECONDS, request_id, generation_id,
+                                              read, audit=audit, ticket=ticket))
 
     def _refuse(self):
         if not self._reported:
@@ -221,12 +236,16 @@ class Watch:
             if verdict is not _BUSY:
                 only_local_waits = False
             if verdict == privacy.STORED:
+                if entry.audit is not None:
+                    entry.audit.reset()
                 with self._lock:
                     self._stored = (entry.request_id, entry.generation_id)
                     self._waiting.extend(due[position + 1:])
                 self._refuse()
                 return
             if verdict == privacy.CLEAN:
+                if entry.audit is not None:
+                    entry.audit.clean(entry.ticket, entry.generation_id)
                 continue
             # No answer, or no record yet: read again later, a bounded number of times.
             if verdict is _BUSY:
@@ -242,6 +261,9 @@ class Watch:
                 entry.last_reason = "unknown"
                 entry.unknown_reads += 1
                 exhausted = entry.unknown_reads >= UNKNOWN_READS
+            if entry.audit is not None and (exhausted or entry.last_reason == "unknown"):
+                entry.audit.reset()
+                entry.ticket = None
             with self._lock:
                 if exhausted:
                     self.unchecked_reasons[entry.last_reason] += 1
@@ -269,6 +291,10 @@ class Watch:
                     wait = min(entry.ready_at for entry in self._waiting) - self._clock()
                     if self._clock() >= deadline or self._clock() + max(wait, 0) > deadline:
                         self.unchecked_reasons.update("deadline_" + entry.last_reason for entry in self._waiting)
+                        audits = {entry.audit.key: entry.audit for entry in self._waiting
+                                  if entry.audit is not None}
+                        for audit in audits.values():
+                            audit.reset()
                         self._waiting = []
                         break
             if wait > 0:

@@ -96,7 +96,8 @@ def test_native_p10_accepted_history_keeps_verified_failed_work_payable(pool_fix
     assert proof["complete_verified"] and not proof["task_pass"]
 
 
-def test_governed_tick_skips_git_and_private_objects_for_accepted_but_unfundable_pack(tmp_path, monkeypatch):
+@pytest.mark.parametrize("synthetic", [False, True])
+def test_governed_tick_skips_git_and_private_objects_for_accepted_but_unfundable_pack(tmp_path, monkeypatch, synthetic):
     """The deployed entry point used to open both pinned Git archives before the preview."""
     import argparse
     from contextlib import nullcontext
@@ -105,15 +106,34 @@ def test_governed_tick_skips_git_and_private_objects_for_accepted_but_unfundable
     from lab_arena import collection_chain_access, collection_governor
     from scripts import run_locked_collection as worker
 
+    from lab_arena import collection_programs as programs, collection_sampling as sampling
+    from lab_arena.collection_broker import CollectionBroker
+    from scripts.collection_program_schedule import _pack
+    import os
+
     raw = pool_raw("P10")
+    if synthetic:
+        model = programs.INKLING_STUDENT
+        raw = _pack(programs.program("C3", "P8", "base"), [{"scenario_id": f"P8-s{programs.BAND}"}],
+                    (model,), {model: 15000})
     spec = xp.load_experiment(raw, PROMPT)
+    monkeypatch.setenv(sampling.SETTING, "a" * 64)
+    monkeypatch.setenv(sampling.ALLOW, spec.settings_hash)
     seen = []
     def rpc(name, params):
+        if synthetic and name == "collection_registered_sandbox_v1":
+            entry = programs.sandbox(params["p_family"])
+            return {"kind": entry["kind"], "registry_sha256": programs._hash(entry)}
         assert name == "collection_batch_jobs_v1" and params["p_batch"] == spec.batch_id
         return [established(spec)]
 
     def preview(self, experiment, agent, *, expected_model):
         assert expected_model is None and experiment.batch_id == spec.batch_id
+        job = dict(established(spec), job_id="test-job")
+        broker = CollectionBroker(self, None, None, job,
+                                  {"endpoint_providers": {job["model"]: "endpoint"}}, routes=spec.routes)
+        audit = broker._audit_for("openrouter", job["model"], object(), object(), "lov1.test")
+        assert (audit is not None) == (synthetic and hasattr(os, "geteuid"))
         seen.append("preview")
         return None
 

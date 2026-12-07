@@ -61,6 +61,8 @@ def _decision_only_failure(row, experiment):
 
 def row_training_exclusion(row):
     """Recheck both original program identity and any authenticated source hold on new rows."""
+    if "sampled_privacy" in row:
+        return "sampled_privacy"
     experiment = row.get("experiment") or {}
     program = experiment.get("program")
     reason = row.get("training_exclusion") or training_exclusion(program, row["scenario_id"])

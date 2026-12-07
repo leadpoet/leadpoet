@@ -757,6 +757,18 @@ class CollectionIntake:
                 )
             return watch
 
+    def sampled_coverage(self, job_id):
+        """Snapshot selection after generation, before settlement. No verdict is implied."""
+        with self._logging_lock:
+            watch = self._logging_watches.get(job_id)
+            if watch is None or not watch.sampled_out:
+                return {}
+            return {"sampled_privacy": {
+                "revision": self.synthetic_audit.revision,
+                "selected": watch.audited,
+                "sampled_out": watch.sampled_out,
+            }}
+
     def _report_logging(self, job_id, lease_token, request_id, generation_id):
         # Records the receipt-bound finding and revokes active grants in one transaction.
         result = self._rpc("report_logging", job=_uuid(job_id), lease=store.hash_lease_token(lease_token),
@@ -1032,7 +1044,7 @@ class CollectionIntake:
         with self._logging_lock:
             watch = self._logging_watches.get(job_id)
         if watch is not None:
-            # Every miner-key call is read before the run ends. A stored prompt
+            # Settle every selected read before the run ends. A stored prompt
             # is reported either way; only an accepted run is stopped by it. The
             # watch stays until then, so a retried acceptance is refused again.
             try:
@@ -1041,6 +1053,10 @@ class CollectionIntake:
                 if status == "accepted":
                     raise
             finally:
+                if watch.audited or watch.sampled_out:
+                    logging.getLogger(__name__).warning(
+                        "synthetic privacy audit job=%s selected=%d sampled_out=%d unchecked=%d",
+                        job_id, watch.audited, watch.sampled_out, watch.unchecked)
                 if watch.unchecked:
                     logging.getLogger(__name__).warning(
                         "collection job %s: %d miner calls were not checked for stored prompts reasons=%s",

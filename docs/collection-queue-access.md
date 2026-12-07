@@ -1,6 +1,6 @@
 # Queue priority through existing AWS sign-in
 
-Gavin and Pranav use their usual AWS Identity Center users and the existing
+Gavin (`gavin` or `gavin-admin`) and Pranav (`pranav`) use the existing
 `LabOperator` role. A shared machine credential connects the command to
 PostgreSQL. Neither person creates an account or enters a database password.
 The existing migration credential remains dedicated to its current operator.

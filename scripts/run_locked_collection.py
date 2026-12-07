@@ -2019,6 +2019,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                         admission_lock=lease_lock, preview_lock=preview, vault_gate=_vault_gate(args),
                         before_claim=before_claim)
                     before_claim = None  # Rechecked inside admission after any wait.
+                    from lab_arena.collection_sampling import synthetic_policy
+                    intake.synthetic_audit = synthetic_policy(offers, experiment)
                     price = intake.prices
                 if measurement:
                     from lab_arena import collection_vault

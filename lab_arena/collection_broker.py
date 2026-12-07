@@ -476,13 +476,26 @@ class CollectionBroker:
                 break
         return result, remaining
 
+    def _audit_for(self, provider, model, scoped, watch, secret):
+        policy = getattr(self.intake, "synthetic_audit", None)
+        if (policy is not None and provider == "openrouter" and scoped is not None
+                and watch is not None and model == self.job.get("model")):
+            return policy.bind(self.job, secret, (self.routes.get(model), self.versions.get(model),
+                                                   self.pricing.get("endpoint_providers", {}).get(model)))
+        return None
+
     @staticmethod
-    def _queue_logging_read(watch, request_id, generation_id, transport, secret, scoped):
+    def _queue_logging_read(watch, request_id, generation_id, transport, secret, scoped,
+                            *, audit=None, eligible=False):
         # Queue only after the ledger has recorded this exact call. No generation
         # identity means no attributable finding, even if the charge is known.
         if watch is not None:
-            watch.add(request_id, generation_id, partial(
-                collection_logging.stored_content, transport, secret, generation_id, sealed=scoped is not None))
+            read = partial(collection_logging.stored_content, transport, secret, generation_id,
+                           sealed=scoped is not None)
+            if audit is None:
+                watch.add(request_id, generation_id, read)
+            else:
+                watch.add(request_id, generation_id, read, audit=audit, eligible=eligible)
 
     def _call(
         self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None
@@ -542,6 +555,7 @@ class CollectionBroker:
             elif admitted["logging_enforced"] is True and watch is None and hasattr(self.intake, "logging_watch"):
                 # A route wait or an in-progress reservation can span the cutoff.
                 watch = self.intake.logging_watch(self.job, reservation_active=True)
+        audit = self._audit_for(provider, model, scoped, watch, secret)
         openrouter_post = provider in {"openrouter", "judge"}
         started_ms = time.time_ns() // 1_000_000 if openrouter_post else None
 
@@ -585,7 +599,7 @@ class CollectionBroker:
             if provider == "openrouter":
                 trusted = exc.observed_status == 200 and secret.encode() not in (exc.observed_body or b"")
                 generation = provider_id if trusted else None
-                self._queue_logging_read(watch, request_id, generation, transport, secret, scoped)
+                self._queue_logging_read(watch, request_id, generation, transport, secret, scoped, audit=audit)
             if provider == "judge":
                 raise JudgeUnavailable(model, request_id, "transport_error") from None
             raise CollectionCallError(
@@ -693,10 +707,15 @@ class CollectionBroker:
         if provider == "openrouter":
             if response.status == 200:
                 trusted = response.internal_provenance is None and not identity_mismatch and not contains_credential
-                self._queue_logging_read(watch, request_id, upstream_id if trusted else None, transport, secret, scoped)
+                self._queue_logging_read(
+                    watch, request_id, upstream_id if trusted else None, transport, secret, scoped,
+                    audit=audit, eligible=trusted and not exchange_error and cost is not None and cost > 0,
+                )
             elif watch is not None and upstream_id and cost is not None and cost > 0:
                 # A charged failed generation may include provider moderation/error
                 # evidence. Its receipt alone cannot attribute retention to the miner.
+                if audit is not None:
+                    audit.reset()
                 watch.add(request_id, None, None)
         if provider == "openrouter" and response.status == 200 and not contains_credential and not identity_mismatch:
             self._record_usage(request_id, body)

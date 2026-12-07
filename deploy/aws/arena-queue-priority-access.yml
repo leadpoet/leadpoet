@@ -27,7 +27,7 @@ Resources:
             Resource: !Ref QueueCredential
             Condition:
               StringEquals:
-                aws:userid: ['AROAXF5VXQBJ3AEOSICKV:gavin', 'AROAXF5VXQBJ3AEOSICKV:pranav']
+                aws:userid: ['AROAXF5VXQBJ3AEOSICKV:gavin', 'AROAXF5VXQBJ3AEOSICKV:gavin-admin', 'AROAXF5VXQBJ3AEOSICKV:pranav']
           - Sid: ExcludeOtherLabOperatorSessions
             Effect: Deny
             Principal:
@@ -36,4 +36,4 @@ Resources:
             Resource: !Ref QueueCredential
             Condition:
               StringNotEquals:
-                aws:userid: ['AROAXF5VXQBJ3AEOSICKV:gavin', 'AROAXF5VXQBJ3AEOSICKV:pranav']
+                aws:userid: ['AROAXF5VXQBJ3AEOSICKV:gavin', 'AROAXF5VXQBJ3AEOSICKV:gavin-admin', 'AROAXF5VXQBJ3AEOSICKV:pranav']

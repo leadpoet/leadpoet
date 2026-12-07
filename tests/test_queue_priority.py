@@ -6,7 +6,7 @@ import pytest
 from scripts import queue_priority as queue
 
 
-@pytest.mark.parametrize("operator,apply", [("gavin", False), ("pranav", True)])
+@pytest.mark.parametrize("operator,apply", [("gavin", False), ("gavin-admin", True), ("pranav", True)])
 def test_existing_operator_identity_runs_only_the_scoped_statement(monkeypatch, tmp_path, operator, apply):
     session = MagicMock()
     sts, secrets = MagicMock(), MagicMock()

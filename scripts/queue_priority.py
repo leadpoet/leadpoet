@@ -16,7 +16,7 @@ from scripts.gateway_iam_session import AWS_CLIENT_CONFIG, DEFAULT_PROFILE, Gate
 SECRET = "leadpoet/arena/queue-priority"
 DB_USER = "arena_queue_executor"
 ROLE_PREFIX = f"arn:aws:sts::{ACCOUNT}:assumed-role/AWSReservedSSO_LabOperator_81aa5c99f37c690f/"
-OPERATORS = {ROLE_PREFIX + "gavin", ROLE_PREFIX + "pranav"}
+OPERATORS = {ROLE_PREFIX + "gavin", ROLE_PREFIX + "gavin-admin", ROLE_PREFIX + "pranav"}
 
 
 class QueuePriorityError(ValueError):

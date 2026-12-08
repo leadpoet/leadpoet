@@ -471,7 +471,11 @@ registered with the receipt's identity and cap, or in a pack awaiting registrati
 Windows registered through the 848 registry stay eligible. Selected slots in fresh packs
 count toward supply, so one visit never stacks windows while their first claims arrive.
 
-The workstation visit below remains available to preview the same decision.
+The native worker and the workstation visit report a covered pool as `stalled` when
+no job started in ten minutes and no unexpired lease is running. They still use
+30 minutes of starts to size the queue. A stall report never activates an extra window.
+The workstation’s `reserve_available` field covers the original registry. The native
+runway above also includes reserves registered for fresh packs.
 On the operator workstation, use an authorized temporary LabOperator tunnel and regional CA.
 Run every 15 minutes while collecting, with a valid SSO session and the workstation awake.
 

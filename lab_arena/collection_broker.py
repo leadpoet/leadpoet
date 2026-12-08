@@ -16,6 +16,7 @@ from lab_arena.collection_intake import (
     DIRECT_LICENSE_HOSTED_STUDENTS,
     GENERATOR_ROUTES,
     HOSTED_STUDENT_ROUTES,
+    IntakeError,
     CORRECTION_PAIRS,
     CORRECTION_TEACHERS,
     correction_pair,
@@ -1043,6 +1044,22 @@ class CollectionBroker:
             return ""  # Missing/truncated output uses the single invalid-verdict retry.
         return choice["message"].get("content")
 
+    def _refresh_research_credit(self):
+        """Keep the Deepline payer's signed reading current during a long research run.
+
+        Pricing and the per-call reservation accept only a reading under 15 minutes
+        old, and claims are the only other refresh. The governor's check is a free
+        vault metadata read and skips keys checked in the last five minutes. If it
+        fails, the reading stays as it was and the price check below decides.
+        """
+        refresh = getattr(self.intake, "refresh_research_provider_room", None)
+        if refresh is None:
+            return
+        try:
+            refresh()
+        except (IntakeError, store.ArenaStoreError):
+            pass
+
     def deepline(self, request_id, parameters, *, with_cost=False):
         if self.job.get("deepline_key_id") is None:
             raise CollectionCallError("Deepline is outside synthetic funding scope")
@@ -1052,6 +1069,8 @@ class CollectionBroker:
 
         if deepline_catalog.is_direct_inference_tool(self.catalog, parameters["tool"]):
             raise CollectionCallError("alternate inference is ineligible")
+        if self.job.get("deepline_funder"):
+            self._refresh_research_credit()
         outbound = operations.build_outbound_request(
             "deepline.execute", parameters, deepline_catalog=self.catalog,
             public_company_html=self.job.get("required_research_tariff") == "firecrawl-basic-html-markdown-v1"

@@ -617,6 +617,40 @@ def test_interrupted_provider_call_retains_receipt_identity_without_settling(pro
     transport.send.assert_called_once()
 
 
+@pytest.mark.parametrize("refresh_fails", [False, True])
+@pytest.mark.parametrize("funded", [False, True])
+def test_funded_research_deepline_refreshes_the_payer_reading_before_pricing(funded, refresh_fails):
+    """A Deepline reading lasts 15 minutes, so a 45-minute run must not rely on the claim's."""
+    from unittest.mock import Mock
+    from tests.lab_arena.test_deepline_catalog import frozen
+
+    order = []
+
+    def refresh():
+        order.append("refresh")
+        if refresh_fails:
+            raise store.ArenaStoreUnavailable("fixture outage")
+
+    def rpc(*_args, **_kwargs):
+        order.append("rpc")
+        return {"status": "reserved"} if order.count("rpc") == 1 else None
+
+    job = {"deepline_key_id": "payer-key"}
+    if funded:
+        job["deepline_funder"] = {"registration_id": "r", "miner_hotkey": "h", "owner_coldkey": "c"}
+    rid = "vendor-fresh"
+    http = Mock()
+    http.send.return_value = broker.ProviderResponse(
+        200, {}, json.dumps({"job_id": rid, "billing": {"credits_charged": 0.02}}).encode())
+    meter = setup_broker(Mock(refresh_research_provider_room=Mock(side_effect=refresh)), None, job, http)
+    meter.catalog = frozen()
+    meter._credential = Mock(return_value="fixture-key")
+    meter._rpc = Mock(side_effect=rpc)
+    assert meter.deepline("research", {"tool": "vendor_company_search", "payload": {"query": "fixture"}})["job_id"] == rid
+    assert order == (["refresh"] if funded else []) + ["rpc", "rpc"]
+    http.send.assert_called_once()
+
+
 @pytest.mark.parametrize("state", ["posted", "pending", "wrong_request"])
 @pytest.mark.parametrize("relay_receipt", [False, True])
 def test_deepline_research_resolves_provisional_usage_only_from_original_exact_bill(state, relay_receipt):

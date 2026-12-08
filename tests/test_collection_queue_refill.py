@@ -11,10 +11,11 @@ ROW = (SHA, RAW, 2)
 
 
 def run(*, starts=375, leased=False, ready=0, rate=13000, enabled=True, funds=True, locked=True,
-        rows=(ROW,), apply=True, actions=None):
+        rows=(ROW,), apply=True, actions=None, starts_10m=None):
     db = MagicMock()
     c = db.cursor.return_value.__enter__.return_value
-    c.fetchone.side_effect = [(locked,), (256, rate, starts, ready, enabled, funds, leased)]
+    recent = starts if starts_10m is None else starts_10m
+    c.fetchone.side_effect = [(locked,), (256, rate, starts, ready, enabled, funds, leased, recent)]
     c.fetchall.return_value = rows
     calls = []
 
@@ -57,6 +58,24 @@ def test_partial_window_never_applied(action):
 def test_covered_inventory_requires_recent_work(starts, leased, status):
     result, calls = run(ready=6495, starts=starts, leased=leased)
     assert result["status"] == status and not calls
+
+
+@pytest.mark.parametrize("recent,leased,status", [
+    (0, False, "stalled"), (1, False, "covered"), (0, True, "covered"),
+])
+def test_burst_before_routing_outage(recent, leased, status):
+    result, calls = run(ready=29083, starts=68, starts_10m=recent, leased=leased)
+    assert result["status"] == status and not calls
+    assert result["starts_30m"] == 68 and result["starts_10m"] == recent
+    assert result["target"] == 327
+
+
+def test_liveness_never_changes_refill_or_pause_decisions():
+    for recent in (0, 1):
+        result, calls = run(ready=326, starts=68, starts_10m=recent)
+        assert result["status"] == "refilled" and calls == [False, True]
+        result, calls = run(ready=29083, starts=68, starts_10m=recent, enabled=False)
+        assert result["status"] == "paused_or_unfunded" and not calls
 
 
 def test_preview_and_identity():

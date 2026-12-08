@@ -29,15 +29,17 @@ WITH hints AS MATERIALIZED (
          WHERE r.model=h.model AND r.unavailable_until>statement_timestamp())
 )
 SELECT public.collection_worker_lanes_v1(),public.collection_pool_reward_rate_bps_v1(),
- (SELECT count(*) FROM public.collection_jobs WHERE mode='live' AND network='finney'
-  AND netuid=71 AND batch_id LIKE 'pool-%' AND created_at>=statement_timestamp()-interval '30 minutes'),
+ count(*),
  (SELECT count(*) FROM ready),
  EXISTS(SELECT FROM public.lab_arena_restart_claim_control WHERE singleton
         AND NOT operator_paused AND guard_commitment=''),
  public.collection_pool_fundable_v1(),
  EXISTS(SELECT FROM public.collection_jobs WHERE mode='live' AND network='finney'
         AND netuid=71 AND batch_id LIKE 'pool-%' AND status='running'
-        AND lease_expires_at>statement_timestamp())
+        AND lease_expires_at>statement_timestamp()),
+ count(*) FILTER (WHERE created_at>=statement_timestamp()-interval '10 minutes')
+FROM public.collection_jobs WHERE mode='live' AND network='finney'
+ AND netuid=71 AND batch_id LIKE 'pool-%' AND created_at>=statement_timestamp()-interval '30 minutes'
 """
 
 # Explicit owner opt-in only. Do not revisit previously activated or revoked scopes.
@@ -63,18 +65,18 @@ def visit(db, priority, *, apply=False):
         if not c.fetchone()[0]:
             return {"status": "other_visit"}
         c.execute(SUPPLY)
-        lanes, rate, starts, ready, enabled, funds, leased = c.fetchone()
+        lanes, rate, starts, ready, enabled, funds, leased, recent = c.fetchone()
         goal = target(lanes, starts)
-        result = dict(ready=ready, starts_30m=starts, target=goal, lanes=lanes)
+        result = dict(ready=ready, starts_30m=starts, starts_10m=recent, target=goal, lanes=lanes)
         if not enabled or not is_reward_rate(rate) or not funds:
             return dict(result, status="paused_or_unfunded")
         c.execute(RESERVE)
         reserves = c.fetchall()
         result["reserve_available"] = bool(reserves)
         if ready >= goal:
-            # Hints cannot see worker-local retirement. A long idle period
-            # warrants investigation, never automatic spending on that signal.
-            if not starts and not leased:
+            # A burst before a routing timeout still counts toward supply sizing.
+            # Check liveness over one operator interval, without authorizing a refill.
+            if not recent and not leased:
                 return dict(result, status="stalled")
             return dict(result, status="covered")
         for digest, raw, count in reserves:

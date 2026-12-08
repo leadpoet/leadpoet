@@ -1,4 +1,5 @@
 """The operator restarts only the timer it deliberately drained, after a verified new boot."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -9,15 +10,26 @@ from scripts import deploy_lead_order_vault as deploy
 OLD = "1" * 64
 NEW = "2" * 64
 SAFE = "0x" + "a" * 40
+APP = json.loads(deploy.DEFAULT_DEPLOYMENT_FILE.read_text())["app_id"]
 
 
 def boot(name, build, owner=SAFE):
-    return dict(compose_hash=OLD, next_compose_hashes=[NEW], live_boot_id=name,
+    return dict(compose_hash=OLD, next_compose_hashes=[NEW], live_boot_id=name, app_id=APP,
                 live_compose_hash=build, app_owner=owner, verified_live=True)
 
 
-def host(monkeypatch, *, active=True, probes=(), parent=("inactive",), shards=((),)):
+def pin(path, *, staged=True, app_id=APP):
+    """A gateway-host checkout's deployment.json, with or without the staged build."""
+    pinned = dict(json.loads(deploy.DEFAULT_DEPLOYMENT_FILE.read_text()), app_id=app_id, compose_hash=OLD,
+                  next_compose_hashes=[NEW] if staged else [])
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(pinned))
+    return path
+
+
+def host(monkeypatch, *, active=True, probes=(), parent=("inactive",), shards=((),), clients=()):
     actions = []
+    monkeypatch.setattr(deploy, "_vault_client_files", lambda: list(clients))
     parents, instances, observations = iter(parent), iter(shards), iter(probes)
     def states(unit):
         if unit == deploy._PILOT_TIMER:
@@ -77,3 +89,42 @@ def test_failed_attestation_leaves_timer_stopped(monkeypatch):
     with pytest.raises(deploy.DeploymentConfigError, match="timer remains stopped"):
         deploy.collection_update(NEW, SAFE)
     assert actions == ["stop"]
+
+
+def test_unstaged_vault_client_blocks_cutover_before_drain(monkeypatch, tmp_path):
+    ready = pin(tmp_path / "pilot" / "deployment.json")
+    stale = pin(tmp_path / "watch" / "deployment.json", staged=False)
+    other_app = pin(tmp_path / "gateway" / "deployment.json", app_id="f" * 40)
+    actions = host(monkeypatch, probes=(boot("first", OLD),), clients=(ready, stale, other_app))
+    with pytest.raises(deploy.DeploymentConfigError, match="every vault client") as refused:
+        deploy.collection_update(NEW, SAFE)
+    assert str(stale) in str(refused.value) and str(other_app) in str(refused.value)
+    assert str(ready) not in str(refused.value)
+    assert actions == []
+
+
+def test_unreadable_vault_client_blocks_cutover(monkeypatch, tmp_path):
+    actions = host(monkeypatch, probes=(boot("first", OLD),), clients=(tmp_path / "missing" / "deployment.json",))
+    with pytest.raises(deploy.DeploymentConfigError, match="every vault client"):
+        deploy.collection_update(NEW, SAFE)
+    assert actions == []
+
+
+def test_cutover_proceeds_when_every_vault_client_accepts_the_build(monkeypatch, tmp_path):
+    clients = [pin(tmp_path / name / "deployment.json") for name in ("pilot", "watch", "gateway")]
+    actions = host(monkeypatch, probes=(boot("first", OLD), boot("second", NEW)), clients=clients)
+    assert deploy.collection_update(NEW, SAFE)["live_boot_id"] == "second"
+    assert actions == ["stop", "start"]
+
+
+def test_vault_clients_are_this_checkout_the_gateway_and_the_watch_runner(monkeypatch):
+    watch = "/home/ec2-user/.local/share/leadpoet/collection/watch-runner"
+    def show(command, **kwargs):
+        assert command[:4] == ["/usr/bin/systemctl", "show", "--property=WorkingDirectory", "--value"]
+        assert command[4:] == list(deploy._VAULT_CLIENT_UNITS)
+        return SimpleNamespace(stdout=f"{watch}\n{watch}\n")
+    monkeypatch.setattr(deploy.subprocess, "run", show)
+    files = deploy._vault_client_files()
+    assert files == sorted({deploy.REPO_ROOT / "lead_order_vault" / "deployment.json",
+                            deploy._GATEWAY_ROOT / "lead_order_vault" / "deployment.json",
+                            deploy.Path(watch) / "lead_order_vault" / "deployment.json"})

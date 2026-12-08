@@ -437,7 +437,7 @@ def create_app(service: ArenaService) -> FastAPI:
     @app.post("/arena/v1/collection/{operation}")
     async def collection_request(operation: str, request: Request) -> Any:
         if operation not in (
-            "register", "statement", "revoke", "receipts",
+            "register", "statement", "revoke", "increase", "receipts",
             "decisionmodels_register", "decisionmodels_statement", "decisionmodels_revoke",
         ):
             raise HTTPException(status_code=404, detail="Not Found")

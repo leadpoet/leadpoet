@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 import json
 import os
+import re
 import sys
 import time
 
@@ -49,7 +50,8 @@ _ERROR_GUIDANCE = {
     "collection_pool_options_invalid": "Use --spend-limit-usd for a lifetime limit across sandbox experiments. This enrollment has no offer or daily slot limit.",
     "collection_standing_consent_required": "Register with --spend-limit-usd to authorize the live sales sandbox.",
     "collection_pool_inactive": "The live sales sandbox is not accepting standing keys.",
-    "registration_conflict": "A funding key can have one active grant. Check collection-statement for the live or pilot registration and revoke that grant before enrolling the same key again.",
+    "registration_conflict": "This key is already submitted. Increase its spending cap, or stop that submission before submitting the key again.",
+    "collection_logging_barred": "Funding can't be added while a stored-prompt finding is open for this hotkey, its owner or this key.",
     "collection_prices_unavailable": "Paid enrollment needs a published fixed price. Check collection-terms.",
     "collection_comparison_prices_unavailable": "The gateway has no usable fixed-price offer. Check collection-terms.",
     "collection_offer_changed": "The paid offer changed. Read collection-terms before signing.",
@@ -69,6 +71,16 @@ _ERROR_GUIDANCE = {
     "registration_unknown": "Check the registration ID, wallet, hotkey and mode with collection-statement.",
     "submission_rate_limited": "Wait before retrying enrollment.",
     "credential_validation_unavailable": "Provider key verification is temporarily unavailable. Try again later.",
+    "collection_cap_changed": "The limit changed since it was shown. Nothing was added. Check your submissions and try again.",
+    "collection_cap_increase_revoked": "This submission is stopped, so its limit can't be raised.",
+    "collection_cap_increase_unavailable": "This submission was signed under earlier terms, so its limit can't be raised. Stop it, then submit the key again.",
+    "collection_cap_increase_owner_changed": "This hotkey's owner changed, so the limit can't be raised. Stop the submission, then submit the key again.",
+    "collection_cap_increase_unconfirmed": "The increase could not be confirmed. Check your submissions before trying again.",
+    "collection_cap_increase_invalid": "Enter a dollar amount, like $50.",
+    "collection_statement_unavailable": "Couldn't load your submissions. Try again in a moment.",
+    "collection_cap_increase_cancelled": "Cancelled. Nothing changed.",
+    "collection_cap_maximum": "That would pass the $10,000 maximum for one submission.",
+    "signature_invalid": "The hotkey signature was not accepted.",
 }
 
 
@@ -78,6 +90,7 @@ def add_commands(commands, common_options):
         ("register", "enroll a funding key with a signed spending cap"),
         ("topup", "replace an active standing enrollment with a new spending cap"),
         ("revoke", "stop new charges on an enrollment"),
+        ("increase", "raise an active enrollment's spending limit without resending its keys"),
         ("statement", "check your enrollments, jobs and charges"),
         ("receipts", "verify the vault's signed receipt for each lab call on your key"),
     ):
@@ -85,10 +98,16 @@ def add_commands(commands, common_options):
         common_options(parser)
         parser.add_argument(
             "--mode",
-            choices=("pilot", "live"),
+            choices=("live",) if action == "increase" else ("pilot", "live"),
             default="live" if action in ("register", "topup") else None,
             required=action in ("statement", "revoke", "receipts"),
         )
+        if action == "increase":
+            parser.set_defaults(mode="live")
+            parser.add_argument("--registration-id", required=True)
+            parser.add_argument("--increase-usd", required=True, help="dollars to add to the current lifetime limit")
+            parser.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+            continue
         if action == "receipts":
             parser.add_argument(
                 "--hours", type=int, choices=range(1, 721), default=24, metavar="1-720",
@@ -312,6 +331,128 @@ def _receipts(args, wallet, base, session):
     return 0 if result["ok"] else 2
 
 
+MAX_LIMIT_MICROUSD = MAX_MICROUSD  # the most one enrollment may authorize
+MIN_INCREASE_MICROUSD = 10_000  # one cent
+
+
+def dollars(microusd):
+    return f"${Decimal(microusd).scaleb(-6).quantize(Decimal('0.01')):,}"
+
+
+_AMOUNT = re.compile(r"\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?")
+
+
+def increase_amount(text):
+    """Dollars and cents, as typed: 50, $50, 12.50 or $1,000."""
+    match = _AMOUNT.fullmatch((text or "").strip())
+    if not match:
+        raise MinerSubmissionError("collection_cap_increase_invalid")
+    micros = int(match[1].replace(",", "")) * 1_000_000 + int((match[2] or "0").ljust(2, "0")) * 10_000
+    if micros <= 0:
+        raise MinerSubmissionError("collection_cap_increase_invalid")
+    if micros > MAX_LIMIT_MICROUSD:
+        raise MinerSubmissionError("collection_cap_maximum")
+    return micros
+
+
+def read_statement(base, keypair, mode, session):
+    signed = _signed_request(scope=SCOPE["statement"], round_id=scope_id(mode), body={}, keypair=keypair, now=time.time)
+    response = session.post(base + "statement", json=signed, timeout=65, allow_redirects=False)
+    return response
+
+
+def standing_submissions(statement):
+    """Active standing grants in the miner's statement, newest first."""
+    rows = statement.get("enrollments") if isinstance(statement, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("invalid statement enrollments")
+    active = []
+    for row in rows:
+        if (isinstance(row, dict) and row.get("revoked_at") is None and row.get("task_scope") in STANDING_POOL_SCOPES
+                and type(row.get("spend_limit_microusd")) is int and type(row.get("available_microusd")) is int):
+            active.append(row)
+    return active
+
+
+def send_increase(base, keypair, entry, added, session, *, attempts=3):
+    """Sign one raise of this grant's limit and send it, resending the same signature if the reply is lost.
+
+    The gateway applies a signed raise only while the limit is still the one shown, and
+    acknowledges the same signature again without applying it twice.
+    """
+    current = entry["spend_limit_microusd"]
+    body = {
+        "registration_id": entry["registration_id"],
+        "spend_limit_microusd": current,
+        "increase_microusd": added,
+        "new_spend_limit_microusd": current + added,
+    }
+    if current + added > MAX_LIMIT_MICROUSD:
+        raise MinerSubmissionError("collection_cap_maximum")
+    signed = _signed_request(scope=SCOPE["increase"], round_id=scope_id("live"), body=body, keypair=keypair, now=time.time)
+    uncertain = False  # an earlier attempt may have been applied without a reply
+    for attempt in range(attempts):
+        try:
+            response = session.post(base + "increase", json=signed, timeout=65, allow_redirects=False)
+        except requests.RequestException:
+            uncertain = True
+            if attempt + 1 < attempts:
+                time.sleep(2 * (attempt + 1))
+            continue
+        if 500 <= response.status_code < 600:
+            uncertain = True
+            if attempt + 1 < attempts:
+                time.sleep(2 * (attempt + 1))
+            continue
+        try:
+            reply = response.json()
+        except ValueError:
+            reply = None
+        if 200 <= response.status_code < 300:
+            if (isinstance(reply, dict) and reply.get("status") == "increased"
+                    and reply.get("registration_id") == entry["registration_id"]
+                    and reply.get("spend_limit_microusd") == current + added):
+                return reply
+            raise MinerSubmissionError("collection_cap_increase_unconfirmed")
+        code = reply.get("code") if isinstance(reply, dict) else None
+        if uncertain or not isinstance(code, str):
+            # Only a refusal of the first delivery proves nothing was applied.
+            raise MinerSubmissionError("collection_cap_increase_unconfirmed" if uncertain else "collection_request_failed")
+        raise MinerSubmissionError(code)
+    raise MinerSubmissionError("collection_cap_increase_unconfirmed")
+
+
+def _increase(args, wallet, base, session):
+    from bittensor_wallet.errors import KeyFileError, PasswordError, WalletError
+
+    added = increase_amount(args.increase_usd)
+    try:
+        keypair = wallet(args)
+    except (KeyFileError, PasswordError, WalletError, OSError):
+        print("Cannot open the signing hotkey. Check --wallet-name, --hotkey-name and --wallet-path.", file=sys.stderr)
+        return 2
+    response = read_statement(base, keypair, "live", session)
+    if not 200 <= response.status_code < 300:
+        return _report_http_failure(response)
+    entry = next((row for row in standing_submissions(response.json())
+                  if row["registration_id"] == args.registration_id), None)
+    if entry is None:
+        raise MinerSubmissionError("registration_unknown")
+    new_limit = entry["spend_limit_microusd"] + added
+    if new_limit > MAX_LIMIT_MICROUSD:
+        raise MinerSubmissionError("collection_cap_maximum")
+    print(f"Spending limit: {dollars(entry['spend_limit_microusd'])} -> {dollars(new_limit)}", file=sys.stderr)
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise MinerSubmissionError("collection_cap_increase_cancelled")
+        if input("Confirm the increase? (y/n): ").strip().lower() not in ("y", "yes"):
+            raise MinerSubmissionError("collection_cap_increase_cancelled")
+    result = send_increase(base, keypair, entry, added, session)
+    print(json.dumps({"status": "increased", "registration_id": result["registration_id"],
+                      "spend_limit_microusd": result["spend_limit_microusd"]}, sort_keys=True))
+    return 0
+
+
 def _report_http_failure(response):
     try:
         denial = response.json()
@@ -323,7 +464,7 @@ def _report_http_failure(response):
     return 2
 
 
-def run(args, wallet, *, session=requests):
+def run(args, wallet, *, session=requests, report=None):
     raw_action = args.command.removeprefix("collection-")
     replacement_id = getattr(args, "replace_registration_id", None)
     replace_active = raw_action == "topup" or getattr(args, "replace_active", False) or replacement_id is not None
@@ -333,6 +474,8 @@ def run(args, wallet, *, session=requests):
         base = _api_base_url(args.api_base_url) + "/arena/v1/collection/"
         if action == "receipts":
             return _receipts(args, wallet, base, session)
+        if action == "increase":
+            return _increase(args, wallet, base, session)
         requested_scope = getattr(args, "task_scope", None)
         standing = getattr(args, "spend_limit_usd", None) is not None
         priority = getattr(args, "priority", None)
@@ -447,8 +590,9 @@ def run(args, wallet, *, session=requests):
                     print(text, file=sys.stderr)
                     if standing:
                         shown_priority = "preserve the selected grant (1 for a new grant)" if replace_active and priority is None else str(1 if priority is None else priority)
-                        print(f"Total spending limit: ${Decimal(cap).scaleb(-6):f}. "
-                              f"Priority: {shown_priority}.", file=sys.stderr)
+                        print(f"\nTotal spending limit: {dollars(cap)}."
+                              + ("" if priority is None and not replace_active else f" Priority: {shown_priority}."),
+                              file=sys.stderr)
                     if input("Sign this enrollment and spending cap? Type yes to continue: ").strip().lower() != "yes":
                         raise MinerSubmissionError("collection_enrollment_cancelled")
                 deployment = None
@@ -642,7 +786,10 @@ def run(args, wallet, *, session=requests):
                 "registration_id": str(uuid.UUID(result["registration_id"])),
                 **({"revoked_registration_ids": revoked_ids} if replace_active else {}),
             }
-        print(json.dumps(result, sort_keys=True))
+        if report is not None:
+            report(result)
+        else:
+            print(json.dumps(result, sort_keys=True))
         return 0
     except (
         requests.RequestException,

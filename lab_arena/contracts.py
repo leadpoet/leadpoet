@@ -270,6 +270,7 @@ REQUEST_SCOPES = frozenset(
         SCOPE_SUBMISSION_FINALIZE,
         "lab_arena.collection.register.v1",
         "lab_arena.collection.revoke.v1",
+        "lab_arena.collection.increase.v1",
         "lab_arena.collection.statement.v1",
         "lab_arena.collection.receipts.v1",
         "lab_arena.collection.decisionmodels_register.v1",

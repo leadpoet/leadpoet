@@ -210,3 +210,85 @@ def test_aged_unbilled_refusal_releases_only_its_original_reservation(current):
     transport = (job["job_id"], "transport", "gen-transport", digest("transportresponse"), digest("lookup"))
     assert p.rpc("settle_unbilled_refusal", *transport)["reason"] == "not_an_aged_refusal"
     assert totals(p, key) == [settled, unresolved + 30]
+
+
+def billing_feed(p):
+    """Every call the existing watcher would look up, following its own page cursor."""
+    seen, after = [], (None, None)
+    while True:
+        page = p.rpc("pending_billing", *after)
+        seen += [(item["job"], item["request"]) for item in page]
+        if len(page) < 2:
+            return set(seen)
+        after = (page[-1]["job"], page[-1]["request"])
+
+
+def test_reenrolled_same_key_reconciles_holds_left_on_its_revoked_grant(current):
+    from tests.lab_arena.collection_pool_reward_rate_pg_test import NEW_TERMS
+
+    p = current
+    job, token = prepare(p, 1_000_000)
+    install(p, 829)
+    install(p, 831)
+    install(p, 877)
+    old_key, rid = job["openrouter_key_id"], job["job_id"]
+    for request, status in (("late", 200), ("upstream", 503), ("refused", 429)):
+        assert p.reserve(job, token, request, 25) == "reserved"
+        p.record(job, token, request, None, "gen-old-" + request, status=status)
+    p.rpc("finish", rid, token, "failed", Json({}), None, 201)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as c:
+        c.execute("set local session_replication_role=replica")
+        c.execute("update collection_calls set created_at=created_at-interval '25 hours' where job_id=%s", (rid,))
+    settled, unresolved = totals(p, old_key)
+    calls = {(rid, r) for r in ("refused", "late", "upstream")}
+    assert calls <= billing_feed(p)
+
+    hotkey, fingerprint = p.sql("""select jsonb_build_array(miner_hotkey,fingerprint) from collection_keys
+                                   where key_id=%s""", (old_key,), owner=True)
+    assert p.rpc("revoke", job["registration_id"], hotkey, "live")["status"] == "revoked"
+
+    def enroll(index, name):
+        grant = list(p.enrollment(index, 1, 2_000_000, fingerprint=fingerprint, alter={"terms_sha256": NEW_TERMS}))
+        grant[6] = Json(dict(grant[6].adapted, provider_credit=proof(name, 2_000_000)))
+        assert p.rpc("register", *grant)["status"] == "enrolled"
+        return grant
+
+    # Another hotkey funding the same account does not reopen this hotkey's revoked grant.
+    other = enroll(2, "other-hotkey")
+    assert not calls & billing_feed(p)
+    assert p.rpc("revoke", other[0], other[1], "live")["status"] == "revoked"
+    # Before 881, a same-key re-enrollment leaves the old holds in its room with no lookup.
+    renewed = enroll("ABCDEFGHJKLMNPQRSTUVWXYZ".index(hotkey[1]), "same-hotkey")
+    assert renewed[1] == hotkey
+    assert not calls & billing_feed(p)
+    assert p.rpc("billing_subject", rid, "refused")["credential"] is None
+
+    for _ in range(2):
+        install(p, 881)
+    assert calls <= billing_feed(p)
+    subject = p.rpc("billing_subject", rid, "refused")
+    assert subject["credential"]["key_id"] == old_key and subject["generation"] == "gen-old-refused"
+    # Existing settlement paths prove each charge exactly once on the original receipt.
+    refused = (rid, "refused", "gen-old-refused", digest("refusedresponse"), digest("lookup"))
+    assert p.rpc("settle_unbilled_refusal", *refused) == {"status": "settled", "cost_microusd": 0}
+    late = (rid, "late", "gen-old-late", digest("lateresponse"), digest("lookup"), 7)
+    assert p.rpc("settle_generation", *late)["status"] == "settled"
+    upstream = (rid, "upstream", "gen-old-upstream", digest("upstreamresponse"), digest("lookup"))
+    assert p.rpc("settle_unbilled_refusal", *upstream)["reason"] == "not_an_aged_refusal"
+    assert totals(p, old_key) == [settled + 7, unresolved - 50]
+    assert billing_feed(p) & calls == {(rid, "upstream")}
+    # A vault-sealed original is read only through its own attested vault receipt.
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as c:
+        c.execute("set local session_replication_role=replica")
+        c.execute("update collection_keys set ciphertext_b64='lov1.sealed' where key_id=%s", (old_key,))
+    assert not calls & billing_feed(p)
+    assert p.rpc("billing_subject", rid, "upstream")["credential"] is None
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as c:
+        c.execute("set local session_replication_role=replica")
+        c.execute("update collection_keys set ciphertext_b64='local-fixture' where key_id=%s", (old_key,))
+    assert billing_feed(p) & calls == {(rid, "upstream")}
+
+    # Revoking the re-enrollment closes the lookup again.
+    assert p.rpc("revoke", renewed[0], renewed[1], "live")["status"] == "revoked"
+    assert not calls & billing_feed(p)
+    assert p.rpc("billing_subject", rid, "upstream")["credential"] is None

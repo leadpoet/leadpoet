@@ -182,6 +182,10 @@ def test_install_publishes_before_vault_confirmation(lab, monkeypatch, tmp_path)
     newer = policy(2, routes=[])
     source.write_text(json.dumps(newer))
     target.write_text(json.dumps(old))
+    with pytest.raises(SystemExit, match="owners are not pinned"):
+        operator.main(["install", "--input", str(source)])
+    assert json.loads(target.read_bytes()) == old
+    monkeypatch.setattr(reg, "SAFE_OWNERS", tuple(scope["signers"]))
     assert operator.main(["install", "--input", str(source)]) == 0
     assert target.stat().st_mode & 0o777 == 0o640
     assert json.loads(target.read_bytes()) == newer

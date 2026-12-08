@@ -98,7 +98,7 @@ def qualification_refill(refill):
             "DO $$ BEGIN EXECUTE replace(pg_get_functiondef('public.collection_auto_refill_v1()'::regprocedure),"
             " 'OR rate IS DISTINCT FROM 13000 OR', 'OR rate IS NULL OR rate NOT BETWEEN 10000 AND 20000 OR'); END $$"
         )
-    for version in (883, 883, 884, 884, 886, 886):
+    for version in (883, 883, 884, 884, 887, 887):
         install(p, version)
     return p
 

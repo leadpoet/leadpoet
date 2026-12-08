@@ -193,9 +193,12 @@ authorizes an experiment or increases a miner's budget.
    stage-next --app-compose app-compose.json --image-digest <digest>`. It runs
    the same workload checks as `compose-hash` and adds the build to
    `next_compose_hashes` in `deployment.json`. Merge that, then deploy it to
-   the gateway and the collection runner. They then accept the updated vault
-   as soon as it boots, after the full boot verification and the Base
-   approval check. A boot whose TLS
+   every vault client on the gateway host: the gateway, the collection runner
+   and the watch runner, which runs the watch, export and billing lookups.
+   Check out the same `main` commit in both runners. They then accept the
+   updated vault as soon as it boots, after the full boot verification and the
+   Base approval check. `collection-update` refuses to drain until all three
+   checkouts accept the expected build. A boot whose TLS
    key is not pinned (every restart and update) is checked with the
    dstack verifier, which runs from the pinned image with `--pull=never`, so
    the gateway host must already have `trust.VERIFIER_IMAGE`. Miners need a
@@ -225,7 +228,7 @@ authorizes an experiment or increases a miner's budget.
    the prepared `app-compose.json` and the release digest. It pins the new
    build and boot and clears `next_compose_hashes`; run `stage-next` again
    for any other build still waiting. Merge that and deploy it the same
-   way.
+   way, to all three checkouts. Run `cli verify` from each runner afterwards.
 
 First deploy only: make the GHCR package public so Phala can pull it, and
 fill `deployment.json` (the TLS passthrough url ending `-8080s.<gateway

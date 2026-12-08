@@ -176,6 +176,10 @@ def deployment_status(path: Path = DEFAULT_DEPLOYMENT_FILE, *, verify_live=False
 
 _PILOT_TIMER = "leadpoet-collection-pilot.timer"
 _PILOT_SERVICE = "leadpoet-collection-pilot.service"
+# Other checkouts on the gateway host that verify the vault: the gateway release and
+# the watch runner (watch, billing lookups and export) that these units run from.
+_GATEWAY_ROOT = Path("/home/ec2-user/leadpoet_repo")
+_VAULT_CLIENT_UNITS = ("leadpoet-collection-watch.service", "leadpoet-collection-export.service")
 
 
 def _unit_states(*units):
@@ -184,6 +188,31 @@ def _unit_states(*units):
         check=True, capture_output=True, text=True,
     )
     return result.stdout.split()
+
+
+def _vault_client_files():
+    result = subprocess.run(
+        ["/usr/bin/systemctl", "show", "--property=WorkingDirectory", "--value", *_VAULT_CLIENT_UNITS],
+        check=True, capture_output=True, text=True,
+    )
+    roots = {REPO_ROOT, _GATEWAY_ROOT, *(Path(line) for line in result.stdout.split())}
+    return sorted(root / "lead_order_vault" / "deployment.json" for root in roots)
+
+
+def _require_vault_clients_accept(compose, app_id):
+    """A cutover must not leave any checkout pinned to builds that will no longer boot."""
+    stale = []
+    for path in _vault_client_files():
+        try:
+            pinned = trust.load_deployment(path)
+        except (OSError, ValueError, trust.TrustError):
+            stale.append(str(path))
+            continue
+        if pinned["app_id"] != app_id or compose not in trust.reviewed_compose_hashes(pinned):
+            stale.append(str(path))
+    if stale:
+        raise DeploymentConfigError(
+            "deploy the staged deployment.json to every vault client before the cutover: " + ", ".join(stale))
 
 
 def collection_update(compose, owner):
@@ -195,6 +224,7 @@ def collection_update(compose, owner):
             or not _HEX_ADDRESS_RE.fullmatch(owner)
             or before["app_owner"].lower() != owner.lower() or not before.get("live_boot_id")):
         raise DeploymentConfigError("expected a staged build, verified old boot and matching Safe owner")
+    _require_vault_clients_accept(compose, before["app_id"])
     if _unit_states(_PILOT_TIMER) != ["active"]:
         raise DeploymentConfigError("pilot timer was not active; preserve the existing operator pause")
 

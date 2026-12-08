@@ -1,3 +1,4 @@
+import base64
 import copy
 import json
 import time
@@ -282,3 +283,81 @@ def test_codex_turns_with_reasoning_controls_are_journaled_but_hidden_reasoning_
         research._public_call({"action_sequence": 2, "operation_id": "openrouter.responses",
                                "parameters": hidden, "timeout_ms": 5000}, broker, {}, journal=journal)
     assert len(calls) == 2
+
+
+def test_codex_mcp_namespace_reaches_the_vault_as_plain_functions_and_returns_namespaced(tmp_path):
+    # The standing vault admits only plain function tools on /api/v1/responses.
+    # Send Codex's MCP namespace under the flat mcp__server__tool name, journal and
+    # train on that wire request, and give Codex back the namespaced call it expects.
+    from types import SimpleNamespace
+    from urllib.parse import urlsplit
+    from lab_arena import collection_research as research
+    from lead_order_vault.vault import Vault, VaultError
+
+    grant, job, case, objects = licensed(tmp_path)
+    journal = grant.bind(job, case, objects)
+    shell = {"type": "function", "name": "exec_command", "parameters": {"type": "object"}}
+    first = {
+        "model": job["model"], "instructions": "You are a research agent.",
+        "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Research the company."}]}],
+        "tools": [shell, CODEX_MCP_NAMESPACE], "tool_choice": "auto", "parallel_tool_calls": False,
+        "reasoning": {"effort": "medium", "summary": "auto"}, "max_output_tokens": 32000,
+    }
+    flat_call = {"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                 "name": "mcp__tyche__tyche_inspect", "arguments": "{\"q\":\"filings\"}", "status": "completed"}
+    reply = {"id": "resp_1", "object": "response", "status": "completed", "model": job["model"], "output": [flat_call]}
+
+    def vault_admits(params):
+        # The broker's standing Responses body for a miner-funded research pool.
+        body = dict(params, store=False, stream=False, provider={
+            "only": ["fixture/route"], "zdr": True, "data_collection": "deny", "allow_fallbacks": False,
+            "enforce_distillable_text": True, "max_price": {"prompt": 1, "completion": 1, "request": 0}})
+        vault = SimpleNamespace(boot_id="boot", _standing_decision=lambda claim: {
+            "authorized": True, "request_hash": claim["request_hash"], "boot": claim["boot"]})
+        try:
+            Vault._authorize_standing(
+                vault, {"job": "test-job", "lease": "lease", "request": "generate-research-0"}, "POST",
+                urlsplit("https://openrouter.ai/api/v1/responses"), json.dumps(body).encode(), "sealed",
+                SimpleNamespace(provider="openrouter", miner_hotkey="hotkey"))
+        except VaultError:
+            return False
+        return True
+
+    assert not vault_admits(first)  # the production refusal: vault_standing_reservation_unavailable
+    sent = []
+
+    def model_call(request_id, params, *, api, with_cost=False):
+        assert vault_admits(params)
+        sent.append(params)
+        return (reply, 900) if with_cost else reply
+
+    broker = SimpleNamespace(job=job, catalog=None, model_call=model_call)
+    trace = {}
+    frame = {"action_sequence": 0, "operation_id": "openrouter.responses", "parameters": first, "timeout_ms": 5000}
+    out = research._public_call(frame, broker, trace, journal=journal)
+    returned = json.loads(base64.b64decode(out["body_b64"]))
+    assert returned["output"] == [dict(flat_call, namespace="mcp__tyche", name="tyche_inspect")]
+    assert [t["name"] for t in sent[0]["tools"]] == ["exec_command", "mcp__tyche__tyche_inspect"]
+    assert sent[0]["tools"][1]["parameters"] == CODEX_MCP_NAMESPACE["tools"][0]["parameters"]
+
+    # Codex replays its namespaced call; the next paid request carries the flat name again.
+    call = {k: v for k, v in returned["output"][0].items() if k not in {"id", "status"}}
+    second = dict(first, input=first["input"] + [
+        call, {"type": "function_call_output", "call_id": "call_1", "output": "Filed 10-K."}])
+    research._public_call(dict(frame, action_sequence=1, parameters=second), broker, trace, journal=journal)
+    replayed = sent[1]["input"][1]
+    assert replayed["name"] == "mcp__tyche__tyche_inspect" and "namespace" not in replayed
+
+    frames = [json.loads(f.read_text()) for f in sorted(tmp_path.rglob("research-events/*.json"))]
+    assert frames[0]["data"]["admitted_parameters"] == sent[0]
+    assert frames[1]["data"]["response"] == reply  # the provider's wire reply, not the Codex copy
+    row = research.decision_row(trace[0])
+    assert [t["function"]["name"] for t in row["tools"]] == ["exec_command", "mcp__tyche__tyche_inspect"]
+    assert row["messages"][-1]["tool_calls"][0]["function"]["name"] == "mcp__tyche__tyche_inspect"
+
+    # A namespace that would collide with a plain tool, or hide a non-function tool, is refused unpaid.
+    for tools in ([dict(shell, name="mcp__tyche__tyche_inspect"), CODEX_MCP_NAMESPACE],):
+        with pytest.raises(ValueError, match="ambiguous research tool names"):
+            research._public_call(dict(frame, action_sequence=2, parameters=dict(first, tools=tools)),
+                                  broker, {}, journal=journal)
+    assert len(sent) == 2

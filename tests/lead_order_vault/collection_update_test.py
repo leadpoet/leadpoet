@@ -117,14 +117,34 @@ def test_cutover_proceeds_when_every_vault_client_accepts_the_build(monkeypatch,
     assert actions == ["stop", "start"]
 
 
-def test_vault_clients_are_this_checkout_the_gateway_and_the_watch_runner(monkeypatch):
+def watch_runner(monkeypatch):
     watch = "/home/ec2-user/.local/share/leadpoet/collection/watch-runner"
     def show(command, **kwargs):
         assert command[:4] == ["/usr/bin/systemctl", "show", "--property=WorkingDirectory", "--value"]
         assert command[4:] == list(deploy._VAULT_CLIENT_UNITS)
         return SimpleNamespace(stdout=f"{watch}\n{watch}\n")
     monkeypatch.setattr(deploy.subprocess, "run", show)
+    return watch
+
+
+def test_vault_clients_are_this_checkout_the_gateway_its_live_slots_and_the_watch_runner(monkeypatch, tmp_path):
+    watch = watch_runner(monkeypatch)
+    monkeypatch.setattr(deploy, "_ARENA_RUNTIME", tmp_path)
+    live = tmp_path / ("slot0-" + "a" * 40)
+    retained = tmp_path / ("slot1-" + "b" * 40)
+    for component, slot in (("api", live), ("driver", live), ("edge", retained)):
+        (tmp_path / f"{component}-{slot.name[:5]}-process.json").write_text(json.dumps({"cwd": str(slot), "pid": 1}))
     files = deploy._vault_client_files()
     assert files == sorted({deploy.REPO_ROOT / "lead_order_vault" / "deployment.json",
                             deploy._GATEWAY_ROOT / "lead_order_vault" / "deployment.json",
+                            live / "lead_order_vault" / "deployment.json",
+                            retained / "lead_order_vault" / "deployment.json",
                             deploy.Path(watch) / "lead_order_vault" / "deployment.json"})
+
+
+def test_unreadable_arena_process_record_blocks_cutover(monkeypatch, tmp_path):
+    watch_runner(monkeypatch)
+    monkeypatch.setattr(deploy, "_ARENA_RUNTIME", tmp_path)
+    (tmp_path / "api-slot0-process.json").write_text("{}")
+    with pytest.raises(deploy.DeploymentConfigError, match="unreadable Arena process record"):
+        deploy._vault_client_files()

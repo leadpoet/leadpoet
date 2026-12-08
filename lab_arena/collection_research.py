@@ -242,6 +242,11 @@ def _content(parts):
     return "\n\n".join(p["text"] for p in parts)
 
 
+def _tool_name(namespace, name):
+    # Codex calls an MCP tool by namespace and local name; train on Codex's flat mcp__server__tool name.
+    return name if namespace is None else namespace + "__" + name
+
+
 def _response_messages(items):
     msgs = []
     for it in items:
@@ -274,7 +279,7 @@ def _response_messages(items):
                     {
                         "id": it["call_id"],
                         "type": "function",
-                        "function": {"name": it["name"], "arguments": it["arguments"]},
+                        "function": {"name": _tool_name(it.get("namespace"), it["name"]), "arguments": it["arguments"]},
                     }
                 )
             elif kind == "reasoning":
@@ -294,14 +299,22 @@ def decision_row(entry):
             raise ValueError("research model turn incomplete")
         tools = []
         for t in req.get("tools", []):
-            if t.get("type") != "function":
-                raise ValueError("unsupported tool shape for training")
-            tools.append(
-                {
-                    "type": "function",
-                    "function": {k: v for k, v in t.items() if k != "type"},
-                }
-            )
+            group = t["tools"] if t.get("type") == "namespace" else [t]
+            namespace = t["name"] if t.get("type") == "namespace" else None
+            for fn in group:
+                if fn.get("type") != "function":
+                    raise ValueError("unsupported tool shape for training")
+                tools.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            **{k: v for k, v in fn.items() if k != "type"},
+                            "name": _tool_name(namespace, fn["name"]),
+                        },
+                    }
+                )
+        if len({t["function"]["name"] for t in tools}) != len(tools):
+            raise ValueError("ambiguous research tool names")
         messages = _response_messages(req["input"])
         if req.get("instructions"):
             messages.insert(0, {"role": "system", "content": req["instructions"]})

@@ -29,6 +29,18 @@ REQUIRED_APPROVALS = {
 PASSIVE = {"firecrawl_scrape", "exa_search", "contextdev_post_web_search"}
 
 
+def local_function_tools(tools):
+    """Only client-run functions. Codex lists each MCP server's tools as one namespace of functions."""
+    return isinstance(tools, list) and all(
+        isinstance(t, dict) and (
+            t.get("type") == "function"
+            or (t.get("type") == "namespace" and isinstance(t.get("tools"), list) and t["tools"]
+                and all(isinstance(c, dict) and c.get("type") == "function" for c in t["tools"]))
+        )
+        for t in tools
+    )
+
+
 def _host(url):
     deepline_catalog._public_url(url)
     return urlsplit(url).hostname
@@ -214,9 +226,7 @@ class ResearchGrant:
                     or _host(payload["url"]) not in self.document["hosts"]
                 ):
                     raise ValueError("unlicensed scrape destination")
-        if op.startswith("openrouter.") and any(
-            t.get("type") != "function" for t in params.get("tools", [])
-        ):
+        if op.startswith("openrouter.") and not local_function_tools(params.get("tools", [])):
             raise ValueError("hosted search is outside this grant")
 
 

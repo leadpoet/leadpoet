@@ -315,3 +315,43 @@ def test_native_exit_requires_completed_review_even_for_empty_results():
     assert not validated_completion(
         result({"tyche_arena_error": "provider_unavailable"}), 0
     )
+
+
+def test_codex_mcp_namespace_trains_as_flat_functions():
+    namespace = {
+        "type": "namespace", "name": "mcp__tyche", "description": "Tools in the mcp__tyche namespace.",
+        "tools": [{"type": "function", "name": "tyche_inspect", "description": "Inspect saved evidence",
+                   "strict": False, "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}],
+    }
+    request = {
+        "model": research.collection_intake.MODELS[0],
+        "tools": [{"type": "function", "name": "exec_command", "parameters": {"type": "object"}}, namespace],
+        "input": [
+            {"type": "message", "role": "user", "content": "Research."},
+            # Exact Codex 0.154 replay of an earlier namespaced call and its output.
+            {"type": "function_call", "id": "fc_1", "name": "tyche_inspect", "namespace": "mcp__tyche",
+             "arguments": "{\"q\":\"x\"}", "call_id": "call_1"},
+            {"type": "function_call_output", "id": "fco_1", "call_id": "call_1",
+             "output": [{"type": "input_text", "text": "inspected"}]},
+        ],
+    }
+    row = research.decision_row({
+        "op": "openrouter.responses", "request": request,
+        "response": {"status": "completed", "output": [
+            {"type": "function_call", "name": "tyche_inspect", "namespace": "mcp__tyche",
+             "call_id": "call_2", "arguments": "{}"},
+        ]},
+    })
+    assert [t["function"]["name"] for t in row["tools"]] == ["exec_command", "mcp__tyche__tyche_inspect"]
+    assert row["tools"][1]["function"]["parameters"] == namespace["tools"][0]["parameters"]
+    assert row["messages"][1]["tool_calls"][0]["function"]["name"] == "mcp__tyche__tyche_inspect"
+    assert row["messages"][-1]["tool_calls"][0]["function"]["name"] == "mcp__tyche__tyche_inspect"
+
+    custom = dict(namespace, tools=[{"type": "custom", "name": "exec"}])
+    with pytest.raises(ValueError, match="unsupported tool shape"):
+        research.decision_row({"op": "openrouter.responses", "request": dict(request, tools=[custom]),
+                               "response": {"status": "completed", "output": []}})
+    clash = {"type": "function", "name": "mcp__tyche__tyche_inspect", "parameters": {"type": "object"}}
+    with pytest.raises(ValueError, match="ambiguous"):
+        research.decision_row({"op": "openrouter.responses", "request": dict(request, tools=[clash, namespace]),
+                               "response": {"status": "completed", "output": []}})

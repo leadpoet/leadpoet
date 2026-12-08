@@ -687,7 +687,7 @@
       "symbol": "validate_accepted_weight_state"
     },
     {
-      "ast_sha256": "sha256:ff34bb76442b052db750f8b6938d9621318ee0f8d209c61168945bad95646743",
+      "ast_sha256": "sha256:fc5911e3c96ebf8b2af493f8ca93b8c5151a9be0492d1f2be5fe15b8e4aef210",
       "path": "leadpoet_canonical/arena_weights.py",
       "symbol": "validate_collection_basis"
     },
@@ -1032,7 +1032,7 @@
       "symbol": "inspect_exact_host_gateway_runtime"
     }
   ],
-  "manifest_hash": "sha256:7bf52f70c592660c5b9f0877f72e117415db8fb2558f0695876a40b9bad8f05f",
-  "protected_source_commit": "bba818bff7775b730c56246e5611bf2297edfe48",
+  "manifest_hash": "sha256:b596043336b0f1c222df728fe95848f914eae3ccf57af364095acf2877097d4d",
+  "protected_source_commit": "8897e0c35067dc08a3ee48112c3fa58dec7b576a",
   "schema_version": "leadpoet.protected_workflows.v2"
 }

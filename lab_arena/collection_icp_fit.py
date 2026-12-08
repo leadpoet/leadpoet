@@ -1,4 +1,5 @@
 """Finite evaluation-only jobs on the existing governed sales-sandbox ledger."""
+from collections import Counter
 from functools import partial
 from hashlib import sha256
 import json
@@ -89,7 +90,7 @@ def run(spec, intake, database, objects, transport, pricing, owner_lookup, epoch
 def report(jobs, objects):
     spec = load(icp.manifest())
     bank = icp.cases()
-    observed, actions, billed, times, failed = set(), {}, {}, {}, {}
+    observed, actions, costs, times, failed = set(), {}, {}, {}, {}
     for job in jobs:
         assigned(spec, job)
         m, cid = job["model"], job["scenario_id"]
@@ -109,7 +110,7 @@ def report(jobs, objects):
                 or receipt["action"] != icp.choice(m, json.loads(receipt["response"]))):
             raise ValueError("ICP result differs from its immutable evidence")
         actions[m, cid] = receipt["action"]
-        billed[m] = billed.get(m, 0) + receipt["cost_microusd"]
+        costs[m, cid] = receipt["cost_microusd"]
         times.setdefault(m, []).append(receipt["elapsed_ms"])
     result = {}
     for m in icp.ROUTES:
@@ -124,10 +125,27 @@ def report(jobs, objects):
         latency = sorted(times.get(m, []))
         false_submits = sum(action == "submit" and bank[cid][1] != "submit" for (model, cid), action in actions.items() if model == m)
         missed_submits = sum(action != "submit" and bank[cid][1] == "submit" for (model, cid), action in actions.items() if model == m)
+        billed = sum(charge for (model, cid), charge in costs.items() if model == m)
         result[m] = {"assigned": len(bank), "verified": complete, "correct": len(correct),
                      "false_submits_on_verified": false_submits, "missed_submits_on_verified": missed_submits,
                      "failed": failed.get(m, 0), "unissued_or_running": len(bank)-complete-failed.get(m, 0),
-                     "pairs": pairs, "verified_call_cost_microusd": billed.get(m, 0),
-                     "total_microusd_per_correct": billed[m] / len(correct) if complete == len(bank) and correct else None,
+                     "pairs": pairs, "verified_call_cost_microusd": billed,
+                     "total_microusd_per_correct": billed / len(correct) if complete == len(bank) and correct else None,
                      "p95_completed_ms": latency[(95*len(latency)+99)//100-1] if latency else None}
-    return {"batch": spec.batch_id, "evaluation_only": True, "models": result}
+    mini = {cid for model, cid in actions if model == icp.MINI}
+    jev = {cid for model, cid in actions if model == icp.JEV}
+    matched = mini & jev
+    mini_correct = {cid for cid in matched if actions[icp.MINI, cid] == bank[cid][1]}
+    jev_correct = {cid for cid in matched if actions[icp.JEV, cid] == bank[cid][1]}
+    edit_sizes = Counter(bank[cid][2] for cid in matched)
+    paired = {
+        "coverage": {"both_verified": len(matched), "mini_only_verified": len(mini - jev),
+                     "jev_only_verified": len(jev - mini), "neither_verified": len(bank) - len(mini | jev)},
+        "exact_action": {"both_correct": len(mini_correct & jev_correct),
+                         "mini_only_correct": len(mini_correct - jev_correct),
+                         "jev_only_correct": len(jev_correct - mini_correct),
+                         "neither_correct": len(matched - mini_correct - jev_correct)},
+        "completed_edit_pairs": sum(count == 2 for count in edit_sizes.values()),
+        "verified_cost_microusd": {model: sum(costs[model, cid] for cid in matched) for model in icp.ROUTES},
+    }
+    return {"batch": spec.batch_id, "evaluation_only": True, "models": result, "paired_with_jev": paired}

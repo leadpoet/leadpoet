@@ -227,6 +227,45 @@ def test_entrypoint_installs_before_import_and_flushes_after_output(tmp_path, mo
     }
 
 
+def test_locked_research_installs_recorder_and_writes_its_summary(tmp_path, monkeypatch):
+    # The research worker reads this summary; without it every capture is incomplete.
+    source = tmp_path / "source"
+    source.mkdir()
+    input_path = tmp_path / "icp.json"
+    input_path.write_text(json.dumps({"icp": {"prompt": "unchanged"}, "model": "vendor/model"}))
+    output = tmp_path / "companies.json"
+    recorder = tmp_path / "automatic_capture.py"
+    recorder.write_text(
+        "import os\nfrom pathlib import Path\n"
+        "class Recorder:\n"
+        "    def close(self):\n"
+        "        assert Path(os.environ['TEST_CAPTURE_OUTPUT']).is_file()\n"
+        "        return {'source':'runtime_http_v1','complete':True}\n"
+        "def install(checkpoint, **kwargs):\n"
+        "    assert kwargs == {'handoff_dir': Path(os.environ['TEST_CAPTURE_OUTPUT']).parent}\n"
+        "    os.environ['TEST_CAPTURE_INSTALLED']='yes'\n"
+        "    return Recorder()\n"
+    )
+    (source / "harness.py").write_text(
+        "import os\nassert os.environ['TEST_CAPTURE_INSTALLED']=='yes'\n"
+        "def run_task(task, *, model):\n"
+        "    assert task == {'type': 'lead_research', 'icp': {'prompt': 'unchanged'}} and model == 'vendor/model'\n"
+        "    return [{'company_name': task['icp']['prompt']}]\n"
+    )
+    monkeypatch.setattr(agent_entrypoint, "AUTOMATIC_CAPTURE_PATH", recorder)
+    monkeypatch.setattr(agent_entrypoint, "SOURCE_DIR", source)
+    monkeypatch.setattr(agent_entrypoint, "INPUT_PATH", input_path)
+    monkeypatch.setattr(agent_entrypoint, "OUTPUT_PATH", output)
+    monkeypatch.setattr(sys, "argv", ["entrypoint.py", "--locked-research"])
+    monkeypatch.setenv("TEST_CAPTURE_OUTPUT", str(output))
+    monkeypatch.delenv("TEST_CAPTURE_INSTALLED", raising=False)
+    monkeypatch.delenv("LAB_ARENA_WEB_EGRESS_SOCKET", raising=False)
+    assert agent_entrypoint.main() == 0
+    assert json.loads(output.read_text()) == {"companies": [{"company_name": "unchanged"}]}
+    summary = json.loads((tmp_path / runtime.AUTOMATIC_CAPTURE_SUMMARY_NAME).read_text())
+    assert summary == {"source": "runtime_http_v1", "complete": True}
+
+
 @pytest.mark.parametrize("failure", ["import", "install", "close"])
 def test_capture_failure_does_not_replace_agent_output(tmp_path, monkeypatch, failure):
     source = tmp_path / "source"

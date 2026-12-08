@@ -266,20 +266,26 @@ def _run(*, source_dir: Path, input_path: Path, output_path: Path) -> None:
     lab_arena_checkpoint.write(result, output_path=output_path)
 
 
+def _run_locked_research() -> None:
+    task = json.loads(INPUT_PATH.read_bytes())
+    if not isinstance(task, dict) or not isinstance(task.get("icp"), dict):
+        raise AgentContractError("invalid collection research input")
+    options = {"model": task["model"]}
+    if "public_company_requests" in task:
+        options["public_company_requests"] = task["public_company_requests"]
+    result = _load_harness(SOURCE_DIR).run_task(
+        {"type": "lead_research", "icp": task["icp"]}, **options)
+    import lab_arena_checkpoint
+    lab_arena_checkpoint.write(result, output_path=OUTPUT_PATH)
+
+
 def main() -> int:
     with _web_access():
         if sys.argv[1:] == ["--locked-research"]:
             # This flag is set only by the trusted collection runner's OCI command.
-            task = json.loads(INPUT_PATH.read_bytes())
-            if not isinstance(task, dict) or not isinstance(task.get("icp"), dict):
-                raise AgentContractError("invalid collection research input")
-            options = {"model": task["model"]}
-            if "public_company_requests" in task:
-                options["public_company_requests"] = task["public_company_requests"]
-            result = _load_harness(SOURCE_DIR).run_task(
-                {"type": "lead_research", "icp": task["icp"]}, **options)
-            import lab_arena_checkpoint
-            lab_arena_checkpoint.write(result, output_path=OUTPUT_PATH)
+            # The worker requires the recorder's summary, so observe the run as run() does.
+            with _automatic_capture(OUTPUT_PATH.parent):
+                _run_locked_research()
         else:
             run()
     return 0

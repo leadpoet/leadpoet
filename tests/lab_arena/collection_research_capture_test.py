@@ -1,6 +1,7 @@
 import base64
 import copy
 import json
+import socket
 import time
 
 import pytest
@@ -131,6 +132,33 @@ def test_research_egress_rejects_unlicensed_destinations_before_dns(tmp_path):
         with pytest.raises(WebEgressError, match="licensed"):
             guard._resolved_ip(host, port)
     assert calls == []
+
+
+def test_research_egress_counts_only_licensed_connections():
+    resolved = []
+
+    def resolver(host, port, *args, **kwargs):
+        resolved.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    guard = ResearchWebEgress(
+        "/tmp/collection-unit-test.sock",
+        allowed_hosts=["example.com"],
+        expires_at=time.time() + 50,
+        resolver=resolver,
+    )
+    with pytest.raises(WebEgressError, match="licensed"):
+        guard._resolved_ip("www.sec.gov", 443)
+    # A refused attempt opens no tunnel, so the run keeps a complete capture.
+    assert guard.licensed_connection_count == 0 and resolved == []
+    assert guard._resolved_ip("example.com", 443) == "93.184.216.34"
+    assert guard.licensed_connection_count == 1 and resolved == ["example.com"]
+    none_licensed = ResearchWebEgress(
+        "/tmp/collection-unit-test.sock", allowed_hosts=[], expires_at=time.time() + 50, resolver=resolver,
+    )
+    with pytest.raises(WebEgressError, match="licensed"):
+        none_licensed._resolved_ip("example.com", 443)
+    assert none_licensed.licensed_connection_count == 0
 
 
 def test_authorized_deepline_result_keeps_exact_search_data_on_partial_run(tmp_path):

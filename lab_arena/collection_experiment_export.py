@@ -263,6 +263,23 @@ def _verify_student(spec, database, objects, prompt, student, proof, checked_par
         verify_provenance(spec, proof, {_hash(student): student}, objects=objects)
 
 
+_FAILURE_CAUSE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
+
+
+def _failure_fields(interruption):
+    """Why a funded run stopped, from its hash-bound interruption record.
+
+    The worker stores only the exception class name, never provider or model text.
+    """
+    fields = {}
+    cause = interruption.get("cause")
+    if isinstance(cause, str) and _FAILURE_CAUSE.fullmatch(cause):
+        fields["failure_cause"] = cause
+    if type(interruption.get("generator_finished")) is bool:
+        fields["generator_finished"] = interruption["generator_finished"]
+    return fields
+
+
 def _refusal_after_prefix(marker, rid, interruption, last_event, delivered):
     """A withheld HTTP error is outside the model-visible, verified journal prefix."""
     return (
@@ -615,6 +632,8 @@ def write_dataset(
                                             partial=True, hold=hold)
                         if withheld is not None:
                             projected["withheld_provider_response"] = withheld
+                        if failure is not None:
+                            projected.update(_failure_fields(failure))
                         full.write(projected)
                     if not trained:
                         for kind in (

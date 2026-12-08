@@ -34,7 +34,7 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
 
     from lab_arena.collection_pool import (
         LIVE_RESEARCH_POOL_SCOPE, RESEARCH_BATCH_RATE, LIVE_RESEARCH_POOL_TERMS_BY_RATE, research_terms_by_rate,
-        POOL_TERMS_HASH, POOL_TERMS_BY_RATE, STANDING_POOL_SCOPES, job_reward_rate,
+        POOL_TERMS_HASH, POOL_TERMS_BY_RATE, POOL_TERMS_PUBLISHED_RATE_HASH, STANDING_POOL_SCOPES, job_reward_rate,
     )
     pool = mode == "live" and scope in STANDING_POOL_SCOPES and re.fullmatch(r"pool-[0-9a-f]{64}", batch)
     if scope in STANDING_POOL_SCOPES and not pool:
@@ -86,6 +86,8 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
             rates = LIVE_RESEARCH_POOL_TERMS_BY_RATE if scope == LIVE_RESEARCH_POOL_SCOPE else POOL_TERMS_BY_RATE
             signed_rate = next((value for value, (_, signed_hash) in rates.items()
                                 if terms_hash == signed_hash), None)
+            if scope != LIVE_RESEARCH_POOL_SCOPE and terms_hash == POOL_TERMS_PUBLISHED_RATE_HASH:
+                signed_rate = rate  # the run carries the rate published when it was authorized
             if scope == LIVE_RESEARCH_POOL_SCOPE and body.get("funded_provider") == "openrouter":
                 if rate != RESEARCH_BATCH_RATE[digest] or terms_hash != research_terms_by_rate("openrouter")[rate][1]:
                     raise ValueError("wrong independent OpenRouter grant")

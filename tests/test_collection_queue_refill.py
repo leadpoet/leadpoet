@@ -36,7 +36,8 @@ def test_velocity_floor_rounding_and_boundary():
     assert result["added"] == 2 and calls == [False, True]
 
 
-@pytest.mark.parametrize("options", [dict(rate=11000), dict(enabled=False),
+@pytest.mark.parametrize("options", [dict(rate=9900), dict(rate=20100), dict(rate=13050), dict(rate=None),
+                                     dict(enabled=False),
                                      dict(funds=False), dict(locked=False), dict(rows=())])
 def test_no_action(options):
     result, calls = run(**options)

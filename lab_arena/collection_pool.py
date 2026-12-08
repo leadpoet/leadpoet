@@ -39,13 +39,45 @@ POOL_TERMS_BY_RATE = {
     12500: (POOL_TERMS, POOL_TERMS_HASH),
     15000: (POOL_TERMS_150, contracts.hash_bytes(POOL_TERMS_150.encode())),
 }
-POOL_GRANT_HASHES = frozenset(digest for _, digest in POOL_TERMS_BY_RATE.values())
+# Grants signed on these texts keep their fixed rate. New grants sign the
+# published-rate text below, so a rate change never requires re-enrollment.
+FIXED_POOL_RATE_BY_TERMS = {digest: rate for rate, (_, digest) in POOL_TERMS_BY_RATE.items()}
+POOL_TERMS_PUBLISHED_RATE = POOL_TERMS.replace(
+    "earns a USD reward target of 1.25 times its actual settled generator charges, "
+    "whether the agent passes or fails the task.",
+    "earns a USD reward target of the published reward multiplier times its actual settled "
+    "generator charges, whether the agent passes or fails the task. Each run uses the multiplier "
+    "published when the run is authorized. Leadpoet may change the published multiplier within "
+    "1.00 to 2.00. A change applies only to runs authorized after it is published, and my "
+    "enrollment, key and spending limit stay in force.",
+)
+assert POOL_TERMS_PUBLISHED_RATE != POOL_TERMS
+POOL_TERMS_PUBLISHED_RATE_HASH = contracts.hash_bytes(POOL_TERMS_PUBLISHED_RATE.encode())
+POOL_GRANT_HASHES = frozenset({*FIXED_POOL_RATE_BY_TERMS, POOL_TERMS_PUBLISHED_RATE_HASH})
+MIN_REWARD_RATE_BPS, MAX_REWARD_RATE_BPS = 10000, 20000
 
 
 def require_reward_rate(rate_bps):
-    if type(rate_bps) is not int or rate_bps not in POOL_TERMS_BY_RATE:
+    # Published multipliers have two decimals (1.00 to 2.00), so whole hundredths of bps.
+    if (type(rate_bps) is not int or not MIN_REWARD_RATE_BPS <= rate_bps <= MAX_REWARD_RATE_BPS
+            or rate_bps % 100):
         raise ValueError("unknown standing reward rate")
     return rate_bps
+
+
+def is_reward_rate(rate_bps):
+    try:
+        require_reward_rate(rate_bps)
+    except ValueError:
+        return False
+    return True
+
+
+def pool_grant_rate(terms_hash, published_rate_bps):
+    """The rate a sandbox grant earns on a run authorized now, or None if it is not a pool grant."""
+    if terms_hash == POOL_TERMS_PUBLISHED_RATE_HASH:
+        return require_reward_rate(published_rate_bps)
+    return FIXED_POOL_RATE_BY_TERMS.get(terms_hash)
 
 
 def job_reward_rate(job):
@@ -139,6 +171,13 @@ LIVE_RESEARCH_POOL_TERMS_BY_RATE = _research_terms_by_rate(LIVE_RESEARCH_POOL_TE
 LIVE_RESEARCH_PROVIDER_TERMS_BY_RATE = _research_terms_by_rate(LIVE_RESEARCH_PROVIDER_TERMS)
 PUBLIC_SCRAPE_TERMS_BY_RATE = _research_terms_by_rate(PUBLIC_SCRAPE_TERMS)
 RESEARCH_BATCH_RATE = {digest: rate for rate, (_, digest) in LIVE_RESEARCH_POOL_TERMS_BY_RATE.items()}
+# Research grants sign fixed-rate texts. At a published rate without one, research
+# keeps publishing its 1.30x text instead of becoming unavailable.
+LIVE_RESEARCH_RATE_BPS = 13000
+
+
+def research_publication_rate(published_rate_bps):
+    return published_rate_bps if published_rate_bps in LIVE_RESEARCH_POOL_TERMS_BY_RATE else LIVE_RESEARCH_RATE_BPS
 
 
 def research_terms_by_rate(funded_provider=None, source_profile=None):
@@ -161,7 +200,8 @@ STANDING_POOL_SCOPES = (POOL_SCOPE, LIVE_RESEARCH_POOL_SCOPE)
 
 def standing_terms_for_scope(task_scope, reward_rate_bps=15000):
     if task_scope == POOL_SCOPE:
-        return POOL_TERMS_BY_RATE[require_reward_rate(reward_rate_bps)]
+        require_reward_rate(reward_rate_bps)
+        return POOL_TERMS_PUBLISHED_RATE, POOL_TERMS_PUBLISHED_RATE_HASH
     if task_scope == LIVE_RESEARCH_POOL_SCOPE:
         if type(reward_rate_bps) is not int or reward_rate_bps not in LIVE_RESEARCH_POOL_TERMS_BY_RATE:
             raise ValueError("unknown standing reward rate")

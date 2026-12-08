@@ -6,7 +6,10 @@ import pytest
 from bittensor_wallet import Keypair
 
 from lab_arena import collection_cli, collection_intake as intake, contracts, miner_cli
-from lab_arena.collection_pool import POOL_SCOPE, POOL_PAYMENT_RULE, POOL_TERMS, POOL_TERMS_HASH
+from lab_arena.collection_pool import (
+    POOL_SCOPE, POOL_PAYMENT_RULE, POOL_TERMS, POOL_TERMS_BY_RATE, POOL_TERMS_HASH, POOL_TERMS_PUBLISHED_RATE,
+    POOL_TERMS_PUBLISHED_RATE_HASH,
+)
 from lab_arena.service import ArenaService, ServiceError
 from lab_arena.chain import wallet_signature_verifier
 
@@ -32,7 +35,9 @@ def test_registration_authorizes_a_total_and_reuse_without_per_run_selection(mon
     if priority is not None:
         args += ["--priority", str(priority)]
     parsed = miner_cli.build_parser().parse_args(args)
-    assert published["terms"] == POOL_TERMS.replace("1.25 times", f"{reward_rate_bps / 10000:.2f} times")
+    # One signed text for every published rate; the multiplier is published beside it.
+    assert (published["terms"], published["terms_sha256"]) == (POOL_TERMS_PUBLISHED_RATE, POOL_TERMS_PUBLISHED_RATE_HASH)
+    assert published["reward_multiplier"] == f"{reward_rate_bps / 10000:.2f}"
     def read(url, **kwargs):
         assert url.endswith("/terms?task_scope=sales_sandbox")
         return SimpleNamespace(status_code=200, json=lambda: published)
@@ -105,7 +110,7 @@ def test_unrelated_missing_rpc_is_not_a_rate_signal():
         intake.active_pool_reward_rate(SimpleNamespace(rpc=Mock(side_effect=error)))
 
 
-@pytest.mark.parametrize("rate", [None, True, 1.50, "15000", 12501, 15001])
+@pytest.mark.parametrize("rate", [None, True, 1.50, "15000", 9900, 12501, 15001, 20100])
 def test_unknown_active_rates_cannot_publish_terms(rate):
     with pytest.raises(intake.IntakeError, match="collection_pool_rate_unavailable"):
         intake.active_pool_reward_rate(SimpleNamespace(rpc=Mock(return_value=rate)))
@@ -130,12 +135,13 @@ def test_service_resumes_only_the_exact_pre_cutover_registration(monkeypatch):
     creds = {field: "private-fixture-" + field for field in collection_cli.OPENROUTER_FUNDING_FIELDS}
     def authorization(cap):
         return contracts.build_signed_request(scope=intake.SCOPE["register"], round_id=intake.scope_id("live"),
-            hotkey=key.ss58_address, body={"task_scope":POOL_SCOPE,"terms_sha256":POOL_TERMS_HASH,
+            hotkey=key.ss58_address, body={"task_scope":POOL_SCOPE,"terms_sha256":POOL_TERMS_PUBLISHED_RATE_HASH,
                 "spend_limit_microusd":cap,"priority":0,"credentials_sha256":contracts.document_hash(creds)},
             sign_message=lambda m:key.sign(m).hex(), timestamp=100)
     signed = authorization(500)
     accepted = {}
     rate = 12500
+    cutover = False
     def rpc(name, args):
         if name == "collection_pool_active_v1":
             return True
@@ -147,7 +153,7 @@ def test_service_resumes_only_the_exact_pre_cutover_registration(monkeypatch):
         envelope = args["p_consent"]
         if args["p_id"] in accepted:
             assert args["p_openrouter"] is None and accepted[args["p_id"]] == envelope
-        elif rate == 15000:
+        elif cutover:
             assert args["p_openrouter"] is None
             return {"error":"collection_consent_invalid"}
         else:
@@ -167,7 +173,9 @@ def test_service_resumes_only_the_exact_pre_cutover_registration(monkeypatch):
     req = {"authorization":signed,"credentials":creds}
     result = svc.handle_collection_request("register", req)
     assert result["registration_id"] == str(UUID(hex=signed["request_id"]))
-    rate = 15000
+    # A later change to the signed wording (a rate change alone no longer changes it).
+    rate, cutover = 15000, True
+    monkeypatch.setattr(intake, "standing_terms_for_scope", lambda *_: POOL_TERMS_BY_RATE[13000])
     assert svc.handle_collection_request("register",req) == result
     with pytest.raises(ServiceError,match="collection_consent_invalid"):
         svc.handle_collection_request("register",{"authorization":authorization(499),"credentials":creds})

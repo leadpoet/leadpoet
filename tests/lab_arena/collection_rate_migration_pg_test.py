@@ -46,9 +46,9 @@ def read(p, key, room, *, minutes_ago=0):
     )
 
 
-def enroll(p, index, limit, account, **alter):
-    args = list(p.enrollment(index, 1, limit, fingerprint=alter.pop("fingerprint", None),
-                             alter=dict(terms_sha256=NEW, **alter)))
+def enroll(p, index, limit, account, *, priority=1, **alter):
+    args = list(p.enrollment(index, priority, limit, fingerprint=alter.pop("fingerprint", None),
+                             alter={"terms_sha256": NEW, **alter}))
     args[6] = Json(dict(args[6].adapted, provider_credit=proof(account, limit)))
     result = p.rpc("register", *args)
     assert result == {"status": "enrolled", "registration_id": args[0]}, result

@@ -47,6 +47,13 @@ from tests.lab_arena.collection_v3_governor_pg_test import (
 )
 
 
+def fixed_terms(rate):
+    """What the gateway published before 882: one fixed text per rate (this database predates 882)."""
+    doc = intake.terms("live", intake.POOL_SCOPE, reward_rate_bps=rate)
+    doc["terms"], doc["terms_sha256"] = intake.POOL_TERMS_BY_RATE[rate]
+    return doc
+
+
 def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path):
     migrate(pool)
     install_governor(pool)
@@ -250,7 +257,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path)
 
         entry = intake.CollectionIntake(database, NoPlaintext(), "live")
         entry.vault_gate = partial(lock_pool_vault_request, tmp_path, 0)
-        response = entry.register(signed, miner.ss58_address, sealed)
+        response = entry.register(signed, miner.ss58_address, sealed, published=fixed_terms(15000))
         assert response["status"] == "enrolled"
         # This previously signed grant is grandfathered after prospective 130% activation.
         with pool.driver.connect(**pool.dsn) as con, con.cursor() as cursor:
@@ -568,7 +575,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path)
             paid=True,
         )
         assert (
-            entry.register(fresh, miner.ss58_address, new_envelope)["status"]
+            entry.register(fresh, miner.ss58_address, new_envelope, published=fixed_terms(13000))["status"]
             == "enrolled"
         )
         award = claim(

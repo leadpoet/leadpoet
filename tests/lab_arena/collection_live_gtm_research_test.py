@@ -83,7 +83,14 @@ def test_sales_sandbox_constants_byte_identical_and_live_research_terms():
     assert text == pool_mod.LIVE_RESEARCH_POOL_TERMS_150
     assert digest == pool_mod.LIVE_RESEARCH_POOL_TERMS_HASH
     assert "OpenRouter" in text and "Deepline" in text and "1.50 times" in text
-    assert pool_mod.standing_terms_for_scope("sales_sandbox", 15000) == pool_mod.POOL_TERMS_BY_RATE[15000]
+    # New sandbox grants sign one published-rate text at any rate; fixed texts above stay frozen.
+    assert (
+        pool_mod.POOL_TERMS_PUBLISHED_RATE_HASH
+        == "sha256:c79aafad66562b580590687bc50b5b133e7c51f0083bc8148f824c1698b2ab50"
+    )
+    for rate in (12000, 13000, 15000):
+        assert pool_mod.standing_terms_for_scope("sales_sandbox", rate) == (
+            pool_mod.POOL_TERMS_PUBLISHED_RATE, pool_mod.POOL_TERMS_PUBLISHED_RATE_HASH)
 
     doc = intake.terms("live", "live_gtm_research")
     assert doc == {
@@ -114,6 +121,9 @@ def test_sales_sandbox_constants_byte_identical_and_live_research_terms():
     )
     svc.collection_mode = lambda: "live"
     assert svc.collection_terms("live_gtm_research") == doc
+    # A published rate without a research text keeps research on its 1.30x text.
+    assert pool_mod.research_publication_rate(14000) == 13000
+    assert pool_mod.research_publication_rate(15000) == 15000
     assert svc.collection_terms(None)["task_scope"] == "sales_sandbox"
     state["active"] = False
     with pytest.raises(ServiceError, match="collection_inactive"):

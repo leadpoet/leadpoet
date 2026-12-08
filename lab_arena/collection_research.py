@@ -210,33 +210,25 @@ def _public_call(frame, broker, trace, *, journal=None):
             "gateway_request", sequence, {"operation": op, "parameters": params}
         )
     request_id = f"generate-research-{sequence}"
+    actual = None
     if op in operations.CATALOG_OPERATIONS:
         body = _catalog(broker.catalog, op, params)
     elif op == "deepline.execute":
-        body = broker.deepline(request_id, params)
+        body, actual = broker.deepline(request_id, params, with_cost=True)
     else:
         if params.get("model") != j["model"]:
             raise ValueError("unassigned generator")
-        body = broker.model_call(request_id, params, api=op.split(".")[1])
+        body, actual = broker.model_call(request_id, params, api=op.split(".")[1], with_cost=True)
     # Preserve every exact provider-visible turn privately. Never send model
     # identifiers, prices, evaluator prompts or credentials to the judge.
     if journal is not None:
         journal.append(
             "gateway_result",
             sequence,
-            {"operation": op, "request_id": request_id, "response": body},
+            {"operation": op, "request_id": request_id, "response": body, "actual_microusd": actual},
         )
     trace[sequence] = {"op": op, "request": params, "response": body}
-    from lab_arena.provider_costs import openrouter_cost, deepline_cost
-
-    cost = (
-        openrouter_cost(body)
-        if op.startswith("openrouter.")
-        else deepline_cost(body) if op == "deepline.execute" else None
-    )
-    return _worker_reply(
-        j["job_id"], sequence, op, body, actual=cost.microusd if cost else None
-    )
+    return _worker_reply(j["job_id"], sequence, op, body, actual=actual)
 
 
 def _content(parts):

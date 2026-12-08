@@ -139,7 +139,8 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
     # and still sets enforce_distillable_text=True for catalog-based teachers:
     captured = {}
 
-    def fake_call(request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None):
+    def fake_call(request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None, with_cost=False):
+        assert not with_cost
         captured[model] = json.loads(content)
         return {"choices": [{"message": {"content": "ok"}}]}
 

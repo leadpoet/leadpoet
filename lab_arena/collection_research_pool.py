@@ -25,10 +25,20 @@ from lab_arena.collection_pool import (
 )
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_trajectories import verified_grants
-from lab_arena.collection_workflow import CHAMPION_REV, POET_REV, read_artifact, store_artifact
+from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV, POET_REV, read_artifact, store_artifact
 
 
 SCHEMA = "collection.licensed-research-pool.v1"
+
+
+def research_agent_revision(raw):
+    if "agent_revision" not in raw:
+        return CHAMPION_REV
+    if (raw["agent_revision"] != PUBLIC_COMPANY_AGENT_REV
+            or raw.get("payer_selection") != INDEPENDENT_PAYERS
+            or raw.get("required_research_tariff") != PLAIN_HTML_TARIFF):
+        raise ValueError("unapproved research agent or funding scope")
+    return PUBLIC_COMPANY_AGENT_REV
 
 
 def load_research_pack(raw, prompt):
@@ -46,7 +56,7 @@ def load_research_pack(raw, prompt):
         "seed",
     }
     if (
-        set(raw) - {"payer_selection","required_research_tariff"} != fields
+        set(raw) - {"payer_selection","required_research_tariff","agent_revision"} != fields
         or ("required_research_tariff" in raw and (raw.get("payer_selection") != INDEPENDENT_PAYERS
                                                   or raw["required_research_tariff"] != PLAIN_HTML_TARIFF))
         or raw["schema"] != SCHEMA
@@ -69,7 +79,7 @@ def load_research_pack(raw, prompt):
     routes = {model: route.tag for model, route in GENERATOR_ROUTES.items()}
     routes.update({model: entry.route for model, entry in judge.QUALIFICATION_JUDGES.items()})
     settings = contracts.document_hash(
-        [raw, CHAMPION_REV, POET_REV, GENERATOR_ROUTES[raw["model"]], judge.digest(prompt)]
+        [raw, research_agent_revision(raw), POET_REV, GENERATOR_ROUTES[raw["model"]], judge.digest(prompt)]
     )
     batch = "pool-" + settings.removeprefix("sha256:")
     policy = judge.BatchPolicy(batch, raw["seed"], judge.digest(prompt))
@@ -122,7 +132,7 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
     independent = "payer_selection" in spec.raw
     if not independent and owner_lookup(license_doc["miner_hotkey"]).coldkey != license_doc["owner_coldkey"]:
         raise ValueError("research funding owner changed")
-    job, pricing = claim_at_current_price(partial(intake.claim_research_pool, spec, CHAMPION_REV), prices)
+    job, pricing = claim_at_current_price(partial(intake.claim_research_pool, spec, research_agent_revision(spec.raw)), prices)
     if job is None:
         return 0
     rid, batch = job["job_id"], job["batch_id"]
@@ -216,7 +226,7 @@ def export_research_pack(spec, database, objects, output):
         or job["mode"] != "live"
         or job["model"] != spec.raw["model"]
         or job["scenario_id"] != spec.raw["scenario_id"]
-        or job["harness_commit"] != CHAMPION_REV
+        or job["harness_commit"] != research_agent_revision(spec.raw)
         or job.get("reward_rate_bps") != RESEARCH_BATCH_RATE[spec.raw["terms_sha256"]]
     ):
         raise ValueError("research job is incomplete or differs from the frozen pack")

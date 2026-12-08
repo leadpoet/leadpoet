@@ -270,6 +270,26 @@ def test_wire_rejects_bad_frames_and_image_identity(tmp_path):
         worker.run_assignment(None, {**j, "harness_commit": "b" * 40}, None, None)
 
 
+def test_public_worker_rejects_unbound_sources_before_opening_sandbox():
+    from scripts import collection_research_worker as worker
+    from lab_arena.collection_workflow import PUBLIC_COMPANY_AGENT_REV
+    from lead_order_vault.standing_credit import plain_html_payload
+
+    url = "https://example.com/quarterly-report.htm"
+    request = {"tool": "firecrawl_scrape", "payload": plain_html_payload(url)}
+    assignment = dict(type="research_start", job_id=str(uuid.uuid4()), scenario_id="research-case",
+                      model=research.collection_intake.MODELS[0], harness_commit=PUBLIC_COMPANY_AGENT_REV,
+                      evaluation_date="2026-11-05", allowed_hosts=[], expires_at=4102444800,
+                      icp={}, deepline_catalog={}, scorer_image_digest="sha256:" + "1" * 64)
+    for patch in ({}, {"public_company_requests": [request, request]},
+                  {"public_company_requests": [dict(request, tool="other")]},
+                  {"public_company_requests": [dict(request, payload={"url": url})]},
+                  {"public_company_requests": [request], "allowed_hosts": ["example.com"]},
+                  {"public_company_requests": [request], "harness_commit": worker.CHAMPION_REV}):
+        with pytest.raises(ValueError, match="assignment|sources"):
+            worker.run_assignment(None, {**assignment, **patch}, None, None)
+
+
 def test_native_exit_requires_completed_review_even_for_empty_results():
     from scripts.collection_research_worker import validated_completion
 

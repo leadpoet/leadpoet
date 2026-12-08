@@ -23,7 +23,8 @@ from lab_arena import (
     store,
 )
 from lab_arena.collection_generation import visible_reply
-from lab_arena.collection_workflow import CHAMPION_REV
+from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV
+from lead_order_vault.standing_credit import plain_html_payload
 
 MAX_FRAME = 20 * 1024 * 1024
 MAX_CALLS = 1000
@@ -337,7 +338,8 @@ class RemoteResearch:
     def __call__(self, job, broker):
         case = self.load_case(job)
         if (
-            job["harness_commit"] != CHAMPION_REV
+            job["harness_commit"] not in (CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV)
+            or (job["harness_commit"] == PUBLIC_COMPANY_AGENT_REV and not self.grant.public_company)
             or job["model"] not in collection_intake.MODELS
         ):
             raise ValueError(
@@ -350,11 +352,18 @@ class RemoteResearch:
         broker.catalog = case["deepline_catalog"]
         trace = {}
         trace_bytes = 0
+        public_input = {}
+        if job["harness_commit"] == PUBLIC_COMPANY_AGENT_REV:
+            public_input["public_company_requests"] = [
+                {"tool": "firecrawl_scrape", "payload": plain_html_payload(url)}
+                for url in dict.fromkeys(self.grant.document["public_urls"])
+            ]
         with self.open_channel(job) as (reader, writer):
             send(
                 writer,
                 {
                     "type": "research_start",
+                    **public_input,
                     "allowed_hosts": [] if self.grant.public_company else self.grant.document["hosts"],
                     "expires_at": self.grant.document["expires_at"],
                     **{

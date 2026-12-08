@@ -21,7 +21,8 @@ from lab_arena import contracts, operations, output, runner, runtime, source_bun
 from lab_arena.collection_intake import MODELS
 from lab_arena.cache_retention import workspace_cache_lock
 from lab_arena.collection_research import PipeAPI, encode, receive, send
-from lab_arena.collection_workflow import CHAMPION_REV
+from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV
+from lead_order_vault.standing_credit import plain_html_request
 from lab_arena.collection_research_capture import (
     ResearchObservations,
     ResearchWebEgress,
@@ -59,8 +60,9 @@ def validated_completion(result, company_count):
 
 
 def run_assignment(config, job, api, sandbox):
+    public_profile = job.get("harness_commit") == PUBLIC_COMPANY_AGENT_REV
     if (
-        set(job)
+        set(job) - ({"public_company_requests"} if public_profile else set())
         != {
             "type",
             "job_id",
@@ -75,10 +77,19 @@ def run_assignment(config, job, api, sandbox):
             "scorer_image_digest",
         }
         or job["type"] != "research_start"
-        or job["harness_commit"] != CHAMPION_REV
+        or job["harness_commit"] not in (CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV)
         or job["model"] not in MODELS
     ):
         raise ValueError("unexpected research assignment")
+    if public_profile:
+        requests = job.get("public_company_requests")
+        if (job["allowed_hosts"] != [] or not isinstance(requests, list)
+                or not 1 <= len(requests) <= 16
+                or not all(isinstance(r, dict) and set(r) == {"tool", "payload"}
+                           and r["tool"] == "firecrawl_scrape" and plain_html_request(r["payload"])
+                           for r in requests)
+                or len({r["payload"]["url"] for r in requests}) != len(requests)):
+            raise ValueError("unexpected public research sources")
     identity = str(uuid.UUID(job["job_id"]))
     rootfs = config.rootfs.resolve(strict=True)
     if (
@@ -102,7 +113,7 @@ def run_assignment(config, job, api, sandbox):
             str(config.champion_checkout),
             "archive",
             "--format=tar.gz",
-            CHAMPION_REV,
+            job["harness_commit"],
         ]
     )
     code_root = Path(runner.__file__).parent
@@ -144,6 +155,8 @@ def run_assignment(config, job, api, sandbox):
                 *sorted(operations.CATALOG_OPERATIONS),
             ],
         }
+        if public_profile:
+            document["public_company_requests"] = requests
         if not 1 <= document["company_limit"] <= 5:
             raise ValueError("invalid company limit")
         (inp / runtime.INPUT_FILE_NAME).write_bytes(encode(document))

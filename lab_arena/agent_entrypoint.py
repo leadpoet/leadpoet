@@ -273,8 +273,11 @@ def main() -> int:
             task = json.loads(INPUT_PATH.read_bytes())
             if not isinstance(task, dict) or not isinstance(task.get("icp"), dict):
                 raise AgentContractError("invalid collection research input")
+            options = {"model": task["model"]}
+            if "public_company_requests" in task:
+                options["public_company_requests"] = task["public_company_requests"]
             result = _load_harness(SOURCE_DIR).run_task(
-                {"type": "lead_research", "icp": task["icp"]}, model=task["model"])
+                {"type": "lead_research", "icp": task["icp"]}, **options)
             import lab_arena_checkpoint
             lab_arena_checkpoint.write(result, output_path=OUTPUT_PATH)
         else:

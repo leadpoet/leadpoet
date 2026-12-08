@@ -88,8 +88,8 @@ def visit(p, *, role="lab_arena_service", isolation="READ COMMITTED"):
             return c.fetchone()[0]
 
 
-@pytest.mark.parametrize("size", [1, 5])
-def test_qualification_floor_with_covered_aggregate(refill, size):
+@pytest.mark.parametrize("size,age", [(1, None), (5, None), (1, 14), (1, 16), (5, 16)])
+def test_qualification_floor_with_covered_aggregate(refill, size, age):
     from uuid import uuid4
     from psycopg2.extras import Json
     from tests.lab_arena.collection_v3_governor_pg_test import B, POOL_TERMS_HASH, ROUTES
@@ -102,9 +102,15 @@ def test_qualification_floor_with_covered_aggregate(refill, size):
             "DO $$ BEGIN EXECUTE replace(pg_get_functiondef('public.collection_auto_refill_v1()'::regprocedure),"
             " 'OR rate IS DISTINCT FROM 13000 OR', 'OR rate IS NULL OR rate NOT BETWEEN 10000 AND 20000 OR'); END $$"
         )
-    for version in (883, 883):
+    for version in (883, 883, 884, 884):
         install(p, version)
-    for i in range(8):
+    if age is not None:
+        reserve(p, "previous", range(1))
+        clock = "alter table arena_ops.priority_audit alter column created_at set default "
+        p.sql(clock + "now()-make_interval(mins=>%s)", (age,), owner=True)
+        assert visit(p)["status"] == "refilled"
+        p.sql(clock + "clock_timestamp()", owner=True)
+    for i in range(18):
         select(p, "fallback", i, 0, 100)
     for i in range(size):
         select(p, "qualification", i, 0, 100)
@@ -116,16 +122,23 @@ def test_qualification_floor_with_covered_aggregate(refill, size):
     first = register_window(p, json.dumps(mixed, sort_keys=True, separators=(",", ":")))
     register_window(p, receipt("more-fit", range(2)).replace("P9-s1001", "P8-s1002"))
     p.rpc("route_backoff", B, ROUTES[B], 120)
+    if age == 16:
+        # A probe may be allowed, but its inventory cannot yet cover the pool.
+        p.sql("update collection_route_backoff set unavailable_until=now()-interval '1 second'", owner=True)
     assert visit(p)["status"] == "stalled"
-    assert p.rpc(
-        "governed_claim", str(uuid4()), "sha256:" + digest("lease"),
-        "pool-" + digest("qualification"), "live", p.harness,
-        Json(["P8-s1001"] * size), Json([A] * size), Json({A: 0}),
-        Json({A: 100}), POOL_TERMS_HASH, A, 201, Json({A: ROUTES[A]}),
-    )
+    for label in (["qualification"] if age is None else ["qualification", "second"]):
+        if label == "second":
+            select(p, label, 0, 0, 100)
+        count = size if label == "qualification" else 1
+        assert p.rpc(
+            "governed_claim", str(uuid4()), "sha256:" + digest("lease" + label),
+            "pool-" + digest(label), "live", p.harness,
+            Json(["P8-s1001"] * count), Json([A] * count), Json({A: 0}),
+            Json({A: 100}), POOL_TERMS_HASH, A, 201, Json({A: ROUTES[A]}),
+        )
     result = visit(p)
     assert result["ready"] >= result["target"]
-    if size == 1:
+    if size == 1 and age != 14:
         assert result["scope_sha256"] == first
         assert len(selected(p, "fit")) == 2
         assert len(selected(p, "paired")) == 1

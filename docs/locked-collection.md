@@ -432,6 +432,19 @@ enabled `auto-refill:` window whose exact receipt the owner registered, and writ
 `stalled`, `reserve_needed`, `paused_or_unfunded` or `other_visit`. Workers log
 `auto_refill_refilled`, `auto_refill_reserve_needed` and `auto_refill_stalled`.
 
+Since migration 878, an approved window whose purpose starts with `auto-refill: correction`
+goes before every other window, then the oldest first. That keeps distinct Inkling corrections
+ahead of repeated comparisons. Build a correction window with the frontier catalogue's rescue rule:
+
+- one draw per Inkling mistake that was never attempted and has no released repair;
+- an eligible teacher on its standing route;
+- the least-used model first.
+
+The gateway watcher reads `collection_auto_refill_runway_v1()`. It raises "approved queue
+windows cover under 24 hours of starts" when no registered window remains. It also raises it
+when the remaining windows and ready draws cover less than a day at the last 30 minutes of
+starts. Prepare, approve and register the next windows then.
+
 Fresh prepare-v3 packs register natively on their first claim. After the approval
 migration, the database owner registers each exact receipt once:
 

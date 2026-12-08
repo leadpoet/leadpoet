@@ -22,6 +22,10 @@ LOW_USE_EPOCHS = 3
 LOW_USE_SHARE = 0.25
 LOW_USE_ALERT = ("collection used under 25% of its 90% emission limit for 3 finalized epochs; "
                  "refill the selected queue")
+# Approved auto-refill windows (875/878) need owner review before they run out.
+RESERVE_HOURS = 24
+RESERVE_ALERT = ("approved queue windows cover under 24 hours of starts; "
+                 "prepare and approve the next auto-refill windows")
 
 VALIDATORS = {
     "primary": "5FNVgRnrxMibhcBGEAaajGrYjsaCn441a5HuGUBUNnxEBLo9",
@@ -245,6 +249,23 @@ def logging_policy_snapshot(db):
     return policy
 
 
+def reserve_snapshot(db):
+    runway = db.rpc("collection_auto_refill_runway_v1", {})
+    keys = ("windows", "draws", "ready", "starts_30m")
+    if not isinstance(runway, dict) or set(runway) != set(keys) or any(
+            type(runway[k]) is not int or runway[k] < 0 for k in keys):
+        raise ValueError("invalid auto-refill runway readback")
+    return runway
+
+
+def reserve_short(runway):
+    """No approved window left, or what remains covers under a day at the last 30 minutes of starts."""
+    if not runway["windows"]:
+        return True
+    starts = runway["starts_30m"]
+    return bool(starts) and runway["draws"] + runway["ready"] < starts * 2 * RESERVE_HOURS
+
+
 def utilization_snapshot(directory):
     """Share of the emission limit used in the latest closed epochs, from the stored finalized receipts.
 
@@ -291,6 +312,8 @@ def notices(data):
         signals["collection " + name] = collection.get(name)
     recent = data.get("utilization", {}).get("epochs", {})
     signals[LOW_USE_ALERT] = len(recent) == LOW_USE_EPOCHS and all(v < LOW_USE_SHARE for v in recent.values())
+    if "reserve" in data:
+        signals[RESERVE_ALERT] = reserve_short(data["reserve"])
     policy = data.get("logging_enforcement", {})
     if policy:
         signals["stored-prompt policy active"] = policy["enforcing"]
@@ -369,7 +392,7 @@ def save(directory, data):
     # An unread source means unknown. Keep its last signals until it can be read again.
     previous_observations = previous.get("last_read", {})
     last_read = {name: data.get(name, previous_observations.get(name)) for name in ("collection", "worker", "weights", "edge", "distribution", "settlement")}
-    for name in ("exports", "logging_enforcement", "utilization"):
+    for name in ("exports", "logging_enforcement", "utilization", "reserve"):
         if name in data or name in previous_observations or name in data.get("read_errors", {}):
             last_read[name] = data.get(name, previous_observations.get(name))
     current = notices({name: value for name, value in last_read.items() if value is not None})
@@ -497,6 +520,13 @@ def main():
             data["logging_enforcement"] = logging_policy_snapshot(db)
     except Exception as exc:
         data["read_errors"]["logging_enforcement"] = type(exc).__name__
+    try:
+        if db is None:
+            data["read_errors"]["reserve"] = "StoreUnavailable"
+        else:
+            data["reserve"] = reserve_snapshot(db)
+    except Exception as exc:
+        data["read_errors"]["reserve"] = type(exc).__name__
     prior = {}
     try:
         status = args.state_directory / "status.json"
@@ -558,7 +588,7 @@ def main():
                 print(json.dumps({"collection_export_read_error": detail}), flush=True)
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
-    return bool(data["read_errors"].keys() - {"settlement", "exports", "logging_enforcement", "utilization"})
+    return bool(data["read_errors"].keys() - {"settlement", "exports", "logging_enforcement", "utilization", "reserve"})
 
 
 if __name__ == "__main__":

@@ -96,8 +96,13 @@ def test_empty_shared_wallet_moves_work_to_another_funder_before_idle_siblings(r
     read(p, sibling[6].adapted["key_id"], 20_000_000, minutes_ago=20)
     read(p, other[6].adapted["key_id"], 5_000_000, minutes_ago=20)
 
-    # While the shared wallet is funded, the freshly read key still pays first.
+    def rooms(key):
+        return p.sql("select count(*) from collection_provider_rooms_v1() where key_id=%s", (key,), owner=True)
+
+    # While the shared wallet is funded, the freshly read key still pays first and
+    # the sibling with an older read stays unknown, as before.
     read(p, funder["key"], 20_000_000)
+    assert rooms(sibling[6].adapted["key_id"]) == 0
     assert draw(p, "empty-wallet", 0)["registration_id"] == funder["rid"]
 
     # A fresh read at zero empties the sibling key too; the other funder takes the work.
@@ -108,9 +113,9 @@ def test_empty_shared_wallet_moves_work_to_another_funder_before_idle_siblings(r
         (sibling[6].adapted["key_id"],), owner=True,
     ) == 0
 
-    # Accounts with money left and keys with older reads keep their meaning.
-    assert p.sql(
-        "select count(*) from collection_provider_rooms_v1() where key_id=%s",
-        (other[6].adapted["key_id"],), owner=True,
-    ) == 0
-    install(p, 880)  # replay is a no-op
+    # An account with no fresh read stays unknown.
+    assert rooms(other[6].adapted["key_id"]) == 0
+    body = "select md5(prosrc) from pg_proc where oid='collection_provider_rooms_v1()'::regprocedure"
+    before = p.sql(body, owner=True)
+    install(p, 880)
+    assert p.sql(body, owner=True) == before

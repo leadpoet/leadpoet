@@ -23,7 +23,7 @@ def _profile():
     return json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("spec", [494, 495, 497, 498])
+@pytest.mark.parametrize("spec", [494, 495, 497, 498, 499])
 def test_measured_finney_runtime_uses_mechanism_call_and_transaction_version_two(spec):
     profile = select_chain_signing_profile(
         _profile(),
@@ -101,7 +101,7 @@ def test_finney_runtime_493_keeps_its_measured_transaction_version():
     assert profile["commit_call_index"] == "0776"
 
 
-@pytest.mark.parametrize("spec", [494, 498])
+@pytest.mark.parametrize("spec", [494, 498, 499])
 def test_measured_runtime_rejects_unmeasured_transaction_version(spec):
     with pytest.raises(HotkeyAuthorityV2Error, match="transactionVersion differs"):
         select_chain_signing_profile(
@@ -111,13 +111,36 @@ def test_measured_runtime_rejects_unmeasured_transaction_version(spec):
         )
 
 
-def test_later_runtime_does_not_inherit_the_measured_transaction_version():
+@pytest.mark.parametrize("spec", [496, 500, 512])
+def test_unlisted_runtime_inherits_the_nearest_earlier_measured_profile(spec):
+    profile = select_chain_signing_profile(
+        _profile(),
+        runtime_version={"specVersion": spec, "transactionVersion": 2},
+        genesis_hash=GENESIS,
+    )
+    assert profile["spec_version"] == spec
+    assert profile["transaction_version"] == 2
+    assert profile["commit_call_index"] == "0776"
+    assert set(profile) == set(chain_signing_profiles(_profile())[0])
+
+
+@pytest.mark.parametrize(("spec", "transaction_version"), [(496, 1), (500, 1), (500, 3)])
+def test_unlisted_runtime_rejects_a_changed_transaction_version(spec, transaction_version):
     with pytest.raises(HotkeyAuthorityV2Error, match="transactionVersion differs"):
         select_chain_signing_profile(
             _profile(),
-            runtime_version={"specVersion": 496, "transactionVersion": 2},
+            runtime_version={"specVersion": spec, "transactionVersion": transaction_version},
             genesis_hash=GENESIS,
         )
+
+
+def test_unlisted_runtime_between_older_profiles_keeps_transaction_version_one():
+    profile = select_chain_signing_profile(
+        _profile(),
+        runtime_version={"specVersion": 470, "transactionVersion": 1},
+        genesis_hash=GENESIS,
+    )
+    assert profile["transaction_version"] == 1
 
 
 def test_chain_signing_profile_expands_transaction_version_overrides():

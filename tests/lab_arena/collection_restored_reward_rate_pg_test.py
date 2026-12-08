@@ -7,7 +7,7 @@ import pytest
 from psycopg2.extras import Json
 
 from lab_arena.collection_intake import terms, POOL_SCOPE
-from lab_arena.collection_pool import POOL_TERMS_BY_RATE, pool_target_microusd
+from lab_arena.collection_pool import POOL_TERMS_BY_RATE, POOL_TERMS_PUBLISHED_RATE_HASH, pool_target_microusd
 from tests.lab_arena.collection_pool_reward_rate_pg_test import migrate, NEW_TERMS
 from tests.lab_arena.collection_standing_pool_pg_test import db, pool, digest
 from tests.lab_arena.collection_v3_governor_pg_test import A, capacity, claim, install_governor
@@ -60,7 +60,9 @@ def test_restore_changes_only_new_assignments_and_current_terms(lowered):
         'collection_jobs', 'collection_registrations', 'collection_calls', 'collection_call_receipts', 'lab_arena_accepted_weight_states')}
     apply(p, RESTORE)
     assert p.rpc('pool_reward_rate_bps') == 15000
-    assert terms('live', POOL_SCOPE, reward_rate_bps=p.rpc('pool_reward_rate_bps'))['terms_sha256'] == NEW_TERMS
+    # The gateway now publishes one rate-independent agreement with the multiplier beside it.
+    published = terms('live', POOL_SCOPE, reward_rate_bps=p.rpc('pool_reward_rate_bps'))
+    assert (published['terms_sha256'], published['reward_multiplier']) == (POOL_TERMS_PUBLISHED_RATE_HASH, '1.50')
     for name, before in originals.items():
         assert rows(p, name) == before
     assert p.rpc('reward_quotes', 202) == pending_quotes

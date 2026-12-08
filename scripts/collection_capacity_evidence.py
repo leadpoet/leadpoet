@@ -7,6 +7,8 @@ from hashlib import file_digest
 import json
 from zipfile import ZipFile
 
+from lab_arena.collection_pool import MAX_REWARD_RATE_BPS, MIN_REWARD_RATE_BPS
+
 
 def funded_witnesses(cursor, tier, since):
     """Read every viable closed group. Newly completed jobs can still be awaiting export."""
@@ -55,7 +57,7 @@ def original_bills(cursor, witnesses):
             if (
                 not artifact
                 or grade not in ("accepted", "code_rejected")
-                or rate not in (12500, 13000, 15000)
+                or not MIN_REWARD_RATE_BPS <= rate <= MAX_REWARD_RATE_BPS
                 or calls != priced
                 or cost <= 0
                 or target != (int(cost) * rate + 9999) // 10000

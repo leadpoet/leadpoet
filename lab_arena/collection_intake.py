@@ -21,6 +21,7 @@ from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_TERMS_BY_RATE,
     LIVE_RESEARCH_PROVIDER_TERMS, LIVE_RESEARCH_PROVIDER_TERMS_HASH, PUBLIC_SCRAPE_SCOPE, PUBLIC_SCRAPE_TERMS, PUBLIC_SCRAPE_TERMS_HASH,
     LIVE_RESEARCH_POOL_TERMS_HASH,
+    LIVE_RESEARCH_RATE_BPS,
     POOL_GRANT_HASHES,
     POOL_PAYMENT_RULE,
     POOL_SCOPE,
@@ -594,7 +595,7 @@ class CollectionIntake:
             if body["task_scope"] == POOL_SCOPE:
                 published = terms(self.mode, POOL_SCOPE, reward_rate_bps=active_pool_reward_rate(self.transport))
             elif body["task_scope"] == LIVE_RESEARCH_POOL_SCOPE:
-                published = terms(self.mode, LIVE_RESEARCH_POOL_SCOPE, reward_rate_bps=active_pool_reward_rate(self.transport), funded_provider=body.get("funded_provider"), source_profile=body.get("source_profile"))
+                published = terms(self.mode, LIVE_RESEARCH_POOL_SCOPE, reward_rate_bps=LIVE_RESEARCH_RATE_BPS, funded_provider=body.get("funded_provider"), source_profile=body.get("source_profile"))
             else:
                 published = terms(self.mode, body["task_scope"])
             if self.mode == "live" and body["task_scope"] == TASK_SCOPE and "offer_id" in body:

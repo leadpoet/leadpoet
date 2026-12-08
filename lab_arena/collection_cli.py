@@ -21,7 +21,10 @@ from lab_arena.collection_pool import (
     PUBLIC_SCRAPE_SCOPE,
     POOL_SCOPE,
     POOL_TERMS_BY_RATE,
+    POOL_TERMS_PUBLISHED_RATE,
+    POOL_TERMS_PUBLISHED_RATE_HASH,
     STANDING_POOL_SCOPES,
+    require_reward_rate,
 )
 from lab_arena.credentials import OPENROUTER_FUNDING_FIELDS
 from lab_arena.miner_submit import (
@@ -156,6 +159,16 @@ def add_commands(commands, common_options):
             )
         elif action == "revoke":
             parser.add_argument("--registration-id", required=True)
+
+
+def _published_multiplier(value):
+    try:
+        if not isinstance(value, str) or len(value) != 4 or value[1] != ".":
+            return False
+        rate = int(Decimal(value) * 10000)
+        return require_reward_rate(rate) == rate and f"{rate / 10000:.2f}" == value
+    except (InvalidOperation, ValueError):
+        return False
 
 
 def daily_cap(value):
@@ -388,11 +401,18 @@ def run(args, wallet, *, session=requests):
                         if task_scope == LIVE_RESEARCH_POOL_SCOPE
                         else POOL_TERMS_BY_RATE
                     )
-                    for rate, (text, expected) in terms_table.items():
-                        if published.get("reward_multiplier") == f"{rate / 10000:.2f}":
-                            break
+                    if (task_scope != LIVE_RESEARCH_POOL_SCOPE
+                            and published.get("terms_sha256") == POOL_TERMS_PUBLISHED_RATE_HASH):
+                        # One signature covers every published multiplier from 1.00 to 2.00.
+                        text, expected = POOL_TERMS_PUBLISHED_RATE, POOL_TERMS_PUBLISHED_RATE_HASH
+                        if not _published_multiplier(published.get("reward_multiplier")):
+                            raise MinerSubmissionError("collection_terms_changed")
                     else:
-                        raise MinerSubmissionError("collection_terms_changed")
+                        for rate, (text, expected) in terms_table.items():
+                            if published.get("reward_multiplier") == f"{rate / 10000:.2f}":
+                                break
+                        else:
+                            raise MinerSubmissionError("collection_terms_changed")
                     if funded:
                         if published.get("funded_provider") != funded or published.get("providers") != [funded]:
                             raise MinerSubmissionError("collection_terms_changed")

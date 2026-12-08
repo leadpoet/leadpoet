@@ -1557,10 +1557,11 @@ def test_standing_vault_cli_disable_sends_only_the_flag(monkeypatch, capsys):
     ["--standing-vault", "disabled", "--tool-registry"],
     ["--weekly-slot-decay", "enabled", "--vault-caller-token-fd", "0"],
 ])
-def test_standing_vault_cli_requires_token_fd_exactly_when_enabling(monkeypatch, capsys, options):
+def test_standing_vault_cli_rejects_conflicting_options(monkeypatch, capsys, options):
     monkeypatch.setattr(MODULE, "_configure_secret", lambda *a, **k: pytest.fail("unexpected remote call"))
     assert MODULE.main(options + ["--allowed-account", "493765492819"]) == 2
-    assert "--vault-caller-token-fd" in capsys.readouterr().err
+    expected = "--tool-registry" if "--tool-registry" in options else "--vault-caller-token-fd"
+    assert expected in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("options", [

@@ -94,7 +94,30 @@ Keep the final signed document for recovery. Signers do not need gateway credent
 Provision `/var/lib/leadpoet/tool-registry` outside the checkout, writable
 only by the installer. Set the group to the gateway services' read group
 and the directory mode to `2750` so new policies inherit that group. The
-installer writes signed policies with mode `0640`. Add
+installer writes signed policies with mode `0640`. Before enabling anything,
+set `INSTALLER`, `READ_GROUP`, `ARENA_USER` and `MARKET_USER` from the
+actual service configuration. For a fresh directory run the following on
+the gateway. For an existing directory check its ownership and mode first,
+preserving all existing policy files.
+
+```bash
+set -eu
+dir=/var/lib/leadpoet/tool-registry
+if [ ! -e "$dir" ]; then
+  sudo install -d -o "${INSTALLER:?}" -g "${READ_GROUP:?}" -m 2750 "$dir"
+fi
+test ! -L "$dir"
+test "$(stat -c '%U:%G:%a' "$dir")" = "${INSTALLER:?}:${READ_GROUP:?}:2750"
+probe=$(sudo -u "$INSTALLER" mktemp "$dir/.probe.XXXXXXXX")
+trap 'sudo -u "$INSTALLER" rm -f -- "$probe" "$probe.ready"' EXIT
+sudo -u "$INSTALLER" chmod 0640 "$probe"
+sudo -u "$INSTALLER" mv -- "$probe" "$probe.ready"
+for reader in "${ARENA_USER:?}" "${MARKET_USER:?}"; do
+  sudo -u "$reader" test -r "$probe.ready"
+done
+```
+
+Stop if a check fails. Only the installer needs write access. Add
 `--tool-registry` to the existing `configure_lab_arena_production.py
 --standing-vault enabled --vault-caller-token-fd FD` operation. Check the
 proposed change before applying it. The production command persists only

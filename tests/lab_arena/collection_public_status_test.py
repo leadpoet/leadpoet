@@ -16,7 +16,7 @@ def make_service(work, mode="live", quotes=True):
     svc.collection_mode = lambda: mode
     svc.collection_terms = lambda: {"offer_id": "dv-" + "a" * 64, "fixed_quotes": [1] if quotes else []}
     svc._collection_reward_active = lambda epoch: epoch == 200
-    config.store._transport.rpc.return_value = {"work": work, "billing": "private", "enrollments": "private"}
+    config.store._transport.rpc.return_value = {"work": work}
     return svc
 
 
@@ -40,7 +40,7 @@ def test_dashboard_reads_only_live_aggregates():
         assert data == {"paid_enrollment_open": True, "champion_rewards_off": True,
                         "running_runs": 2, "verified_runs": 6}
         client.get("/arena/v1/collection/status").raise_for_status()
-    svc.store._transport.rpc.assert_called_once_with("collection_participation_v1", {})
+    svc.store._transport.rpc.assert_called_once_with("collection_participation_work_v1", {})
 
 
 def test_empty_closed_and_malformed_data_are_distinct():
@@ -130,3 +130,14 @@ def test_a_refusing_store_is_retried_rather_than_hit_by_every_caller():
         for _ in range(5):
             assert client.get("/arena/v1/collection/status").status_code == 200
         assert svc.store._transport.rpc.call_count == 1
+
+
+def test_status_does_not_ask_for_the_aggregates_it_discards():
+    """The full participation readback sweeps the whole collection for enrolment,
+    billing and review-candidate totals this page never publishes."""
+    svc = make_service([{"mode": "live", "arm": "comparison", "assigned": 1, "accepted": 1,
+                         "failed": 0, "rejected": 0, "ready": 0, "expired": 0}])
+    with TestClient(create_app(svc)) as client:
+        client.get("/arena/v1/collection/status").raise_for_status()
+    called = [call.args[0] for call in svc.store._transport.rpc.call_args_list]
+    assert called == ["collection_participation_work_v1"]

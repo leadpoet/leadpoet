@@ -381,6 +381,7 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "lab_arena_advance_review_outage_v1": (("p_round_id", "text"),),
     "lab_arena_record_run_scores": (("p_round_id", "text"), ("p_stage", "smallint"), ("p_scores", "jsonb")),
     "collection_participation_v1": (),
+    "collection_participation_work_v1": (),
     "collection_reward_start_v1": (),
     "collection_logging_banned_hotkeys_v1": (),
     "collection_logging_enforcement_status_v1": (),

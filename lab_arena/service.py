@@ -2871,7 +2871,10 @@ class ArenaService:
 
     def _collection_work_counts(self) -> Tuple[int, int]:
         """Running and verified live run counts. Raises ArenaStoreUnavailable on bad data."""
-        snapshot = self._store._transport.rpc("collection_participation_v1", {})
+        # The full participation readback also computes enrolment, billing and
+        # review-candidate aggregates over the whole collection, which this page
+        # discards and which grow with it; ask for the counts alone.
+        snapshot = self._store._transport.rpc("collection_participation_work_v1", {})
         work = snapshot.get("work") if isinstance(snapshot, Mapping) else None
         if not isinstance(work, list):
             raise ArenaStoreUnavailable("collection work counts unavailable")

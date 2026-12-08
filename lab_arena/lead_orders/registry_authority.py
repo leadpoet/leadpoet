@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 import re
 import time
@@ -29,6 +30,14 @@ def load(purpose, *, historical=False):
     return doc
 
 
+@lru_cache(maxsize=128)
+def _checked_owners(owners, digest, interval):
+    # Each new policy gets a fresh Base read. Cache only successful ownership
+    # checks, never the active policy, the callback nonce or a revocation.
+    from lead_order_vault.trust import BASE_RPC
+    check_safe({"signers": owners}, BASE_RPC)
+
+
 def confirm(claim, caller):
     token = os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")
     if (os.environ.get("LAB_ARENA_STANDING_VAULT") != "1"
@@ -39,6 +48,12 @@ def confirm(claim, caller):
     policy = load(claim["scope"])["policy"]
     if (not policy["routes"] and claim["install"] is not True) or hashlib.sha256(registry.signing_bytes(policy)).hexdigest() != claim["digest"]:
         raise ValueError("registry_inactive")
+    if claim["install"] is True:
+        from lead_order_vault.trust import BASE_RPC
+        check_safe(policy["scope"], BASE_RPC)
+        _checked_owners.cache_clear()
+    else:
+        _checked_owners(tuple(policy["scope"]["signers"]), claim["digest"], int(time.monotonic() // 300))
     return claim
 
 

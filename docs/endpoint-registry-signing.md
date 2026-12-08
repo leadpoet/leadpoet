@@ -34,8 +34,10 @@ The measured image pins the two owners of
 [the vault Safe](https://app.safe.global/home?safe=base:0x1CdeB07437b4ABE4c5D7714641f6d3b319F37aA1).
 Before publishing a policy, the installer checks the app owner, chain, Safe
 domain, owner set and threshold at one Base block. The boot advertises the
-pair as `tool_registry_v1`. Changing Safe ownership does not automatically
-revoke installed policies. Pause dispatch and revoke scopes before rotation.
+pair as `tool_registry_v1`. The gateway independently checks Base during
+installation and on first use of each policy. Successful owner checks last
+at most five minutes. An unavailable Base RPC blocks the next required check.
+Policy revocations are checked on every use. Pause dispatch and revoke scopes before rotation.
 A different pair requires a new measured release and new miner opt-in.
 Follow the [provider rollout](gamma-lead-order-vault.md#provider-changes).
 

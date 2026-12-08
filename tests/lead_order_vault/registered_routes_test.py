@@ -23,6 +23,7 @@ def lab(tmp_path, monkeypatch):
     scope = dict(provider="exa", host="api.exa.ai", auth="x-api-key", signers=signers)
     provider = FakeProvider()
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
+    monkeypatch.setattr("lab_arena.lead_orders.registry_authority.check_safe", lambda *args: None)
     monkeypatch.setenv("LEADPOET_TOOL_REGISTRY_DIR", str(tmp_path))
 
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
@@ -172,7 +173,6 @@ def test_install_publishes_before_vault_confirmation(lab, monkeypatch, tmp_path)
     from lead_order_vault import trust
     scope, _, boot, policy = lab
     client, _ = boot()
-    monkeypatch.setattr("lab_arena.lead_orders.registry_authority.check_safe", lambda *args: None)
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
     monkeypatch.setattr(trust, "load_deployment", lambda: {})
     monkeypatch.setattr("lab_arena.lead_orders.vault_client.VaultClient", lambda *a: client)
@@ -255,3 +255,47 @@ def test_standing_vault_off_blocks_registry_even_with_token(lab, monkeypatch):
     with pytest.raises(VaultError, match="registry_inactive"):
         vault.call(dict(request(scope), registry=signed))
     assert not provider.requests
+
+
+def test_gateway_refuses_rotated_safe_before_ack_or_first_use(lab, monkeypatch):
+    from lab_arena.lead_orders import registry_authority as authority
+    scope, provider, boot, policy = lab
+    _, vault = boot()
+    signed = policy(41)
+
+    def rotated(*args):
+        raise ValueError("registry_safe_changed")
+
+    monkeypatch.setattr(authority, "check_safe", rotated)
+    with pytest.raises(VaultError, match="registry_inactive"):
+        vault.install_registry(signed)
+    with pytest.raises(VaultError, match="registry_inactive"):
+        vault.call(dict(request(scope), registry=signed))
+    assert not provider.requests
+
+
+def test_confirmed_owner_cache_expires_and_does_not_cache_failures(lab, monkeypatch):
+    from types import SimpleNamespace
+    from lab_arena.lead_orders import registry_authority as authority
+    scope, provider, boot, policy = lab
+    _, vault = boot()
+    signed = policy(42)
+    req = dict(request(scope), registry=signed)
+    clock = SimpleNamespace(monotonic=lambda: 1200, time=time.time)
+    monkeypatch.setattr(authority, "time", clock)
+    checks = []
+
+    def check(*args):
+        checks.append(True)
+        if len(checks) == 2:
+            raise ValueError("unavailable")
+
+    monkeypatch.setattr(authority, "check_safe", check)
+    vault.call(req)
+    vault.call(req)
+    assert len(checks) == 1
+    clock.monotonic = lambda: 1500
+    with pytest.raises(VaultError, match="registry_inactive"):
+        vault.call(req)
+    vault.call(req)
+    assert len(provider.requests) == len(checks) == 3

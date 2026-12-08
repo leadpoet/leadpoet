@@ -32,6 +32,8 @@ from lab_arena.collection_checkpoint import (
 
 CHAMPION_REV = "1f3b2039bdd1234b69ecfa5d6ef8c61c549948ff"
 POET_REV = "2c9a9ab870f2e8f15a4c81615d91876a4c80c874"
+# Licensed public-company research: hosted search off, only the grant's approved pages.
+PUBLIC_COMPANY_AGENT_REV = "201bda5032687abe3271bc21515753846ffa70c7"
 # Existing comparison batches retain both pinned revisions in their batch identity.
 CORRECTION_CHAMPION_REV = "a9be241e0060b5ae8eefe55b79779eb6e73bd863"
 LONG_TURN_CHAMPION_REV = "99cae28fc6c705414c71aa6ea03e8134b0add4cb"
@@ -135,7 +137,7 @@ def workflow_sources(
     """Enter once in a dedicated worker process: Poet9B uses flat sibling imports."""
     if agent_revision is None:
         agent_revision = CORRECTION_CHAMPION_REV if corrections else CHAMPION_REV
-    elif not corrections or agent_revision not in (CORRECTION_CHAMPION_REV, LONG_TURN_CHAMPION_REV):
+    elif agent_revision not in ((CORRECTION_CHAMPION_REV, LONG_TURN_CHAMPION_REV) if corrections else (PUBLIC_COMPANY_AGENT_REV,)):
         raise ValueError("unapproved workflow harness revision")
     if builder_revision is None:
         builder_revision = CORRECTION_POET_REV if corrections else POET_REV

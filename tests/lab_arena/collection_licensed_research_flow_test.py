@@ -125,6 +125,20 @@ def test_licensed_manifest_preflight(tmp_path, monkeypatch, capsys):
         load_research_pack(dict(raw, task_scope="sales_sandbox"), PROMPT)
 
 
+def test_public_profile_requires_tariff_and_distinct_source_pin():
+    from lab_arena.collection_research_capture import INDEPENDENT_PAYERS
+    from lab_arena.collection_workflow import PUBLIC_COMPANY_AGENT_REV
+    from lead_order_vault.standing_credit import PLAIN_HTML_TARIFF
+
+    raw = dict(pack(None), payer_selection=INDEPENDENT_PAYERS, required_research_tariff=PLAIN_HTML_TARIFF)
+    updated = dict(raw, agent_revision=PUBLIC_COMPANY_AGENT_REV)
+    assert load_research_pack(raw, PROMPT).batch_id != load_research_pack(updated, PROMPT).batch_id
+    for invalid in (dict(updated, agent_revision="a" * 40),
+                    {k: v for k, v in updated.items() if k != "required_research_tariff"}):
+        with pytest.raises(ValueError):
+            load_research_pack(invalid, PROMPT)
+
+
 def test_viewer_coverage_and_partial_runs_do_not_become_native_labels():
     base = dict.fromkeys(
         (
@@ -607,7 +621,10 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             if tool_funder:
                 raw.update(payer_selection="signed-provider-grants-v1", registration_id=None)
             if public_html:
+                from lab_arena.collection_workflow import PUBLIC_COMPANY_AGENT_REV
                 raw["required_research_tariff"] = standing_credit.PLAIN_HTML_TARIFF
+                if count % 2 == 0:
+                    raw["agent_revision"] = PUBLIC_COMPANY_AGENT_REV
             spec = load_research_pack(raw, PROMPT)
             objects = LocalObjectStore(tmp_path / f"objects-{count}")
             original = output.validate_companies(
@@ -696,7 +713,15 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 yield source, dest
                 if expected:
                     dest.seek(0)
-                    assert receive(dest)["type"] == "research_start"
+                    start = receive(dest)
+                    assert start["type"] == "research_start"
+                    if raw.get("agent_revision"):
+                        assert start["allowed_hosts"] == []
+                        assert start["public_company_requests"] == [
+                            {"tool": "firecrawl_scrape", "payload": standing_credit.plain_html_payload(page)}
+                        ]
+                    else:
+                        assert "public_company_requests" not in start
                     amounts = [
                         receive(dest)["document"]["call"]["actual_microusd"]
                         for _ in range(3)

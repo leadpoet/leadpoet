@@ -154,6 +154,8 @@ def compile_live_research_packs(
                 raw_pack["payer_selection"] = INDEPENDENT_PAYERS
             if "required_research_tariff" in lic:
                 raw_pack["required_research_tariff"] = lic["required_research_tariff"]
+            if "agent_revision" in lic:
+                raw_pack["agent_revision"] = lic["agent_revision"]
             spec = load_research_pack(raw_pack, prompt)
 
             grant_doc = {

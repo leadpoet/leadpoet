@@ -2013,6 +2013,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     elif measurement:
         from lab_arena import collection_icp_fit
         agent = builder = collection_icp_fit.SOURCE
+    elif research_spec:
+        agent, builder = collection_research_pool.research_agent_revision(raw), POET_REV
     else:
         agent, builder = experiments.source_revisions(raw) if experiment else comparison_revisions(raw)
     source_args = (
@@ -2020,7 +2022,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         if experiment or "capture_version" in raw
         else {}
     )
-    if experiment:
+    if experiment or (research_spec and "agent_revision" in raw):
         source_args["agent_revision"] = agent
     with ExitStack() as workflow:
         def load_workflow():

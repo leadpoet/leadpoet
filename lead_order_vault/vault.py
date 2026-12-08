@@ -1670,7 +1670,7 @@ def main() -> None:
     tls_context, tls_spki = tls_server_context()
     vault = Vault(encryption_key=encryption_key, receipts_key=receipts_key, identity=identity,
                   caller_token=caller_token, tls_spki_sha256=tls_spki,
-                  registry_signers=os.environ.get("LEAD_ORDER_REGISTRY_SIGNERS", "").split(","),
+                  registry_signers=registry.SAFE_OWNERS,
                   registry_database="/var/lib/vault-routes/versions.sqlite3",
                   attest=lambda report: dstack.post("Attest", {"report_data": report}))
     server = BoundedServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), make_handler(vault), tls_context)

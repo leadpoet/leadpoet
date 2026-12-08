@@ -40,3 +40,36 @@ def confirm(claim, caller):
     if (not policy["routes"] and claim["install"] is not True) or hashlib.sha256(registry.signing_bytes(policy)).hexdigest() != claim["digest"]:
         raise ValueError("registry_inactive")
     return claim
+
+
+def check_safe(scope, rpc):
+    """Refuse publication after a change of Safe, owners, threshold or domain."""
+    from lead_order_vault import chain
+
+    if tuple(scope["signers"]) != registry.SAFE_OWNERS:
+        raise ValueError("registry_owners_mismatch")
+    block = chain._rpc(rpc, "eth_blockNumber", [])
+    if not isinstance(block, str) or not re.fullmatch("0x[0-9a-f]+", block):
+        raise ValueError("registry_block_invalid")
+
+    def read(address, method):
+        selector = "0x" + chain.keccak256(method.encode("ascii"))[:4].hex()
+        return "eth_call", [{"to": address, "data": selector}, block]
+
+    reads = {"chain": ("eth_chainId", []), "owner": read(registry.APP, "owner()"),
+             "owners": read(registry.SAFE, "getOwners()"), "threshold": read(registry.SAFE, "getThreshold()"),
+             "domain": read(registry.SAFE, "domainSeparator()")}
+    replies = chain._batch_results(rpc, reads)
+
+    def word(n):
+        return "0x" + format(n, "064x")
+
+    owners = replies["owners"].get("result", "")
+    if (replies["chain"].get("result") != hex(8453)
+            or replies["owner"].get("result") != word(int(registry.SAFE, 16))
+            or replies["threshold"].get("result") != word(2)
+            or replies["domain"].get("result") != "0x" + registry.safe_domain().hex()
+            or not isinstance(owners, str) or len(owners) != 258
+            or owners[:130] != word(32) + word(2)[2:]
+            or sorted([owners[130:194], owners[194:]]) != [word(int(a, 16))[2:] for a in registry.SAFE_OWNERS]):
+        raise ValueError("registry_safe_changed")

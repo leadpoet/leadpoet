@@ -5,7 +5,6 @@ import socket
 import time
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from lab_arena.lead_orders.vault_client import VaultClient, VaultUnavailable
 from lead_order_vault import endpoint_registry as reg
@@ -13,13 +12,14 @@ from lead_order_vault.vault import Vault, VaultError
 from tests.lead_order_vault.vault_test import (
     ENCRYPTION, RECEIPTS, TOKEN, FakeProvider, _call, _seal, _check_receipt,
 )
+from tests.lead_order_vault.safe_fixture import keys as safe_keys, owners, sign as safe_sign
 
 
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
     now = int(time.time())
-    keys = sorted([Ed25519PrivateKey.generate() for _ in range(2)], key=lambda k: k.public_key().public_bytes_raw())
-    signers = [k.public_key().public_bytes_raw().hex() for k in keys]
+    keys = safe_keys()
+    signers = owners(keys)
     scope = dict(provider="exa", host="api.exa.ai", auth="x-api-key", signers=signers)
     provider = FakeProvider()
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
@@ -54,7 +54,7 @@ def lab(tmp_path, monkeypatch):
     def policy(version=1, path="/v2/search", *, binding=scope, routes=None):
         data = dict(scope=binding, version=version, issued_at=now-60, expires_at=now+600,
                     routes=[dict(method="POST", path=path)] if routes is None else routes)
-        sigs = [k.sign(reg.signing_bytes(data)).hex() for k in keys]
+        sigs = safe_sign(keys, data)
         doc = dict(policy=data, signatures=sigs)
         (tmp_path / (reg.purpose(binding).split(":")[1]+".json")).write_text(json.dumps(doc))
         return doc
@@ -172,6 +172,7 @@ def test_install_publishes_before_vault_confirmation(lab, monkeypatch, tmp_path)
     from lead_order_vault import trust
     scope, _, boot, policy = lab
     client, _ = boot()
+    monkeypatch.setattr("lab_arena.lead_orders.registry_authority.check_safe", lambda *args: None)
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
     monkeypatch.setattr(trust, "load_deployment", lambda: {})
     monkeypatch.setattr("lab_arena.lead_orders.vault_client.VaultClient", lambda *a: client)

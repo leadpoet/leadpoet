@@ -3,7 +3,6 @@ import json
 import time
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from lead_order_vault import endpoint_registry as registry
 from urllib.parse import parse_qs, urlsplit
 
@@ -21,6 +20,7 @@ from lead_order_vault.vault import UpstreamResponse
 from tests.lead_order_vault.vault_test import _vault, _seal
 from tests.tool_market.tool_market_pg_test import FakeGamma, MIGRATIONS, store
 from tests.lab_arena.lab_arena_pg_harness import database_with_lab_arena_migration
+from tests.lead_order_vault.safe_fixture import keys as safe_keys, owners, sign as safe_sign
 
 
 @pytest.fixture(scope="module", params=[False, True], ids=["legacy", "registered"])
@@ -74,15 +74,15 @@ def test_private_platform_lookup_from_funded_tab_to_miner_statement(store, monke
     listing_scope = {}
     purpose = "runtime"
     if delegated:
-        keys = sorted([Ed25519PrivateKey.generate() for _ in range(2)], key=lambda k: k.public_key().public_bytes_raw())
-        signers = [k.public_key().public_bytes_raw().hex() for k in keys]
+        keys = safe_keys()
+        signers = owners(keys)
         scope = dict(provider="harvestapi", host="api.harvestapi.io", auth="x-api-key", signers=signers)
         purpose = registry.purpose(scope)
         listing_scope = {"scope": scope}
         policy = dict(scope=scope, version=1, issued_at=int(time.time())-10, expires_at=int(time.time())+300,
                       routes=[dict(method="GET", path="/linkedin/profile", query=["main", "query"]),
                               dict(method="GET", path="/linkedin/company", query=["query"])])
-        signed_routes = dict(policy=policy, signatures=[k.sign(registry.signing_bytes(policy)).hex() for k in keys])
+        signed_routes = dict(policy=policy, signatures=safe_sign(keys, policy))
         (tmp_path / (purpose.split(":")[1]+".json")).write_text(json.dumps(signed_routes))
         monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
         monkeypatch.setenv("LEADPOET_TOOL_REGISTRY_DIR", str(tmp_path))

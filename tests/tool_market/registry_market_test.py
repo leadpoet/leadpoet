@@ -12,10 +12,12 @@ from lab_arena.tool_market.market import ATTESTATION, ToolMarket, ToolMarketErro
 from lab_arena.tool_market.miner import registration_body
 from lead_order_vault import envelope as envelope_module
 from lead_order_vault.endpoint_registry import purpose
+from tests.lead_order_vault.safe_fixture import keys as safe_keys, owners
 
 
 MINER = "5" + "F" * 47
 VAULT_KEY = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+SAFE_KEYS = safe_keys()
 
 
 class Store:
@@ -53,7 +55,7 @@ def _identity():
 
 def _scope():
     return {"provider": "harvestapi", "host": "api.harvestapi.io", "auth": "x-api-key",
-            "signers": ["a" * 64, "b" * 64]}
+            "signers": owners(SAFE_KEYS)}
 
 
 def _body(scope, *, purpose_override=None):

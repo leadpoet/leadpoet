@@ -27,7 +27,7 @@ from typing import Sequence
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
-from Crypto.Hash import keccak  # pycryptodome: requirements-verify.txt; the vault never imports this module
+from Crypto.Hash import keccak  # Shared by vault policy and attestation verification
 
 # secp256k1
 _P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F

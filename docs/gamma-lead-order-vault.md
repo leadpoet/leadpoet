@@ -149,7 +149,7 @@ authorizes an experiment or increases a miner's budget.
 1. Deploy backward-compatible gateway handlers first. Keep the existing boot
    and legacy keys serving traffic. Confirm the registry directory is durable
    and shared by all callback handlers. Test callback failure before opt-in.
-2. Bundle measured changes and the two verified public pins into one candidate.
+2. Bundle measured changes and the two existing Base Safe owner addresses into one candidate.
    Compare with the last release. The builder normalizes timestamps to zero
    and records the exact Git commit separately. Skip the Safe transaction when
    the reviewed Phala compose hash already matches the live one.
@@ -169,7 +169,7 @@ authorizes an experiment or increases a miner's budget.
    Actions on `main`. It builds the image twice, stops unless both digests
    match, pushes `ghcr.io/leadpoet/lead-order-vault@sha256:â€¦`, and uploads
    `docker-compose.yml` pinned to that digest with `release.json` (commit,
-   image, commit time used as the build time, BuildKit image).
+   image, normalized build timestamp, BuildKit image).
 2. Prepare the update in Phala Cloud with that compose file. Set the
    pre-launch script to exactly `NOOP_PRE_LAUNCH_SCRIPT` from
    `scripts/deploy_lead_order_vault.py`: Phala replaces an empty one with its

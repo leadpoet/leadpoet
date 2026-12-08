@@ -7,17 +7,17 @@ DecisionModels stay on their measured, provider-specific policies. The
 registry accepts other data-tool providers only.
 
 Every policy contains a provider, exact host, key placement, two sorted
-Ed25519 public keys, a version, issue and expiry times, and up to 64 exact
+Base Safe owner addresses, a version, issue and expiry times, and up to 64 exact
 `GET` or `POST` paths. An empty route list is a signed revoke. Policies expire
 after at most 365 days. A GET route may include an optional sorted allowlist of
 query field names. Query strings, fragments, wildcards and redirects are not
 represented by a route.
 
-Signatures cover the domain prefix in `signing_bytes` and canonical JSON with sorted keys and compact separators.
-Both operators sign those exact bytes. The final document contains exactly two
-`<128 lowercase hex>` entries sorted in the same order as the two public keys.
-Verification checks the policy, time window,
-provider scope, signer order and both Ed25519 signatures.
+The existing wallets approve one Safe message. No key generation or export
+is needed. The vault checks the Safe v1.5 EIP-712 domain on Base (8453), the
+Phala app, canonical policy and two distinct EOA signatures in ascending
+address order. Contract signatures and preapproved hashes are rejected.
+The release itself still needs the separate Safe addComposeHash transaction.
 
 ## Release gate
 
@@ -30,30 +30,18 @@ outside Phala. Use one authoritative gateway store. Do not enable independent
 replicas with stale copies. If that store is restored, stop dispatch and
 reconcile every policy with the owners' signed archive before reopening it.
 
-Before activation pin both public keys, rebuild the image, refresh the compose
-measurement and pass attestation and Safe approval. See the
-[provider rollout procedure](gamma-lead-order-vault.md#provider-changes).
+The measured image pins the two owners of
+[the vault Safe](https://app.safe.global/home?safe=base:0x1CdeB07437b4ABE4c5D7714641f6d3b319F37aA1).
+Before publishing a policy, the installer checks the app owner, chain, Safe
+domain, owner set and threshold at one Base block. The boot advertises the
+pair as `tool_registry_v1`. Changing Safe ownership does not automatically
+revoke installed policies. Pause dispatch and revoke scopes before rotation.
+A different pair requires a new measured release and new miner opt-in.
+Follow the [provider rollout](gamma-lead-order-vault.md#provider-changes).
 
-## Offline workflow
+## Approve a policy
 
-The release template disables this feature. For the initial measured release,
-each owner independently creates and holds one Ed25519 key. On separate
-trusted machines, use a protected key directory and run the following once.
-
-```bash
-umask 077
-openssl genpkey -algorithm ED25519 -out operator.pem
-openssl pkey -in operator.pem -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'
-```
-
-Exchange only the two 64-character public values. Verify both out of band.
-Pin them as a literal comma-separated pair in ascending order in
-`LEAD_ORDER_REGISTRY_SIGNERS` in the reviewed compose file. Never source
-this value from an untrusted policy. Use the [existing Safe release procedure](gamma-lead-order-vault.md#releasing).
-Changing the authority requires a fresh measured release. A new policy under
-that authority does not. The boot identity advertises the pins as `tool_registry_v1`.
-
-Set PUBLIC_A and PUBLIC_B to those values. Start at version 1 and increment
+Start at version 1 and increment
 for each renewal, update or revocation. The default term is 90 days.
 Review the vendor contract, path, payload and cost semantics before signing.
 Run the signing CLI from a checkout containing the gateway tool definition.
@@ -67,27 +55,26 @@ vendor JSON or independently settle the tool market ledger.
 ```bash
 python scripts/endpoint_registry.py prepare \
   --provider harvestapi --host api.harvestapi.io --auth x-api-key \
-  --signer "$PUBLIC_A" --signer "$PUBLIC_B" \
   --route POST /v2/search --output policy.json
 ```
 
 For a GET route, repeat `--query PATH FIELD` for each allowed field. Omitting
 the option allows no query fields.
 
-Each operator signs with a private PEM file that is owner-readable only.
-The command never prints or stores private key material.
+Run `python scripts/endpoint_registry.py message --input policy.json > message.txt`.
+Submit the exact text without a trailing newline through a Safe-connected app
+as a Safe message on Base. Both owners should check the displayed app, Safe,
+provider, routes and expiration before signing in their wallets. Only public
+route metadata belongs in the message. The second owner can confirm under
+Transactions → Messages. See [Safe messages](https://docs.safe.global/sdk/protocol-kit/guides/signatures/messages).
+
+Use the two-owner Safe message signature (two concatenated 65-byte signatures)
+or repeat `--signature` once per owner. Keep the final file for recovery.
 
 ```bash
-python scripts/endpoint_registry.py sign \
-  --input policy.json --private-key operator-a.pem --output signed-a.json
-python scripts/endpoint_registry.py sign \
-  --input signed-a.json --private-key operator-b.pem --output signed.json
+python scripts/endpoint_registry.py combine --policy policy.json --signature "$SAFE_SIGNATURE" --output signed.json
 python scripts/endpoint_registry.py verify --input signed.json
 ```
-
-For parallel signing, have each owner sign the same unsigned policy, then use
-`combine --policy policy.json --signature signed-a.json --signature signed-b.json --output signed.json`.
-Keep the final signed document for recovery. Signers do not need gateway credentials.
 
 ## Install and revoke
 

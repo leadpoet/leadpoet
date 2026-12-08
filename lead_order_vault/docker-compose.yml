@@ -16,9 +16,6 @@ services:
     environment:
       # Encrypted env var, set in Phala. Only the broker holds it.
       - LEAD_ORDER_VAULT_CALLER_TOKEN=${LEAD_ORDER_VAULT_CALLER_TOKEN}
-      # Literal sorted public keys, comma separated. Empty disables delegated routes.
-      # Never interpolate this value from the gateway or the Phala environment.
-      - LEAD_ORDER_REGISTRY_SIGNERS=
     logging:
       driver: none
 volumes:

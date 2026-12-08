@@ -19,10 +19,15 @@ GRANT CREATE ON SCHEMA public TO lab_arena_owner;
 CREATE FUNCTION public.collection_settle_unbilled_refusal_v1(p_job uuid,p_request text,p_generation text,
  p_response_hash text,p_lookup_hash text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
-DECLARE j public.collection_jobs; r public.collection_call_receipts; key public.collection_keys;
+DECLARE j public.collection_jobs; r public.collection_call_receipts; key public.collection_keys; known bigint;
 BEGIN
  IF p_lookup_hash IS NULL OR p_lookup_hash !~ '^[0-9a-f]{64}$' THEN
   RAISE EXCEPTION 'invalid generation lookup proof'; END IF;
+ -- A concurrent sweep may already have settled this receipt.
+ SELECT rc.cost_microusd INTO known FROM public.collection_call_receipts rc
+  JOIN public.collection_generation_settlements s USING(job_id,request_id)
+  WHERE rc.job_id=p_job AND rc.request_id=p_request AND rc.cost_microusd IS NOT NULL;
+ IF FOUND THEN RETURN jsonb_build_object('status','settled','cost_microusd',known); END IF;
  -- Most missing generations are not refusals. Decide those without the claim lock.
  IF NOT EXISTS(SELECT FROM public.collection_call_receipts rc
                JOIN public.collection_calls c USING(job_id,request_id)
@@ -32,6 +37,8 @@ BEGIN
                  AND c.created_at<=statement_timestamp()-interval '24 hours'
                  AND jj.network='finney' AND jj.netuid=71 AND jj.status IN ('failed','rejected')) THEN
   RETURN jsonb_build_object('status','unresolved','reason','not_an_aged_refusal'); END IF;
+ IF (SELECT count(*) FROM public.collection_call_receipts WHERE provider_id=p_generation)<>1 THEN
+  RETURN jsonb_build_object('status','unresolved','reason','ambiguous_generation'); END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
  SELECT * INTO STRICT j FROM public.collection_jobs WHERE job_id=p_job AND status IN ('failed','rejected') FOR UPDATE;
  SELECT * INTO STRICT key FROM public.collection_keys WHERE key_id=j.openrouter_key_id AND registration_id=j.registration_id AND provider='openrouter' FOR UPDATE;

@@ -181,3 +181,32 @@ def test_install_includes_a_request_committed_while_waiting_for_the_original_tab
         conn.commit()
         pending.result(timeout=4)
     assert totals(p, key) == [20, 123]
+
+
+def test_aged_unbilled_refusal_releases_only_its_original_reservation(current):
+    p = current
+    job, token = prepare(p, 1_000_000)
+    install(p, 829)
+    install(p, 831)
+    install(p, 877)
+    key = job["openrouter_key_id"]
+    settled, unresolved = totals(p, key)
+    assert p.reserve(job, token, "transport", 30) == "reserved"
+    p.record(job, token, "transport", None, None, status=0)
+    assert p.reserve(job, token, "refused", 25) == "reserved"
+    p.record(job, token, "refused", None, "gen-refused", status=429)
+    p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 201)
+    assert totals(p, key) == [settled, unresolved + 55]
+    refused = (job["job_id"], "refused", "gen-refused", digest("refusedresponse"), digest("lookup"))
+    assert p.rpc("settle_unbilled_refusal", *refused)["reason"] == "not_an_aged_refusal"
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as c:
+        c.execute("set local session_replication_role=replica")
+        c.execute("update collection_calls set created_at=created_at-interval '25 hours' where job_id=%s",
+                  (job["job_id"],))
+    for _ in range(2):
+        assert p.rpc("settle_unbilled_refusal", *refused) == {"status": "settled", "cost_microusd": 0}
+    # Only the refusal leaves the unresolved total. Its reservation is not counted as spend.
+    assert totals(p, key) == [settled, unresolved + 30]
+    transport = (job["job_id"], "transport", "gen-transport", digest("transportresponse"), digest("lookup"))
+    assert p.rpc("settle_unbilled_refusal", *transport)["reason"] == "not_an_aged_refusal"
+    assert totals(p, key) == [settled, unresolved + 30]

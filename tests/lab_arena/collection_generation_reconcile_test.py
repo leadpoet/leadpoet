@@ -217,8 +217,6 @@ def test_poll_reads_only_eligible_owner_material_and_preserves_original_charge(
     db.close()
 
 
-
-# Leaves one deliberately unresolved transport bill in the shared module ledger.
 def test_unbilled_refusal_settles_at_zero_only_after_a_day_of_missing_generation(database):
     from scripts import reconcile_collection_generation as rc
 
@@ -291,7 +289,22 @@ def test_unbilled_refusal_settles_at_zero_only_after_a_day_of_missing_generation
         db.rpc("collection_settle_unbilled_refusal_v1", forged)
     assert receipt(other) == (None, None, None)
     assert db.rpc("collection_settle_unbilled_refusal_v1", dict(forged, p_response_hash="c" * 64))["status"] == "settled"
+    # A sweep that lost the race reports the existing settlement.
+    assert db.rpc("collection_settle_unbilled_refusal_v1", dict(forged, p_response_hash="c" * 64)) == {
+        "status": "settled", "cost_microusd": 0}
     with pg.connect(**dsn) as c, c.cursor() as q:
         q.execute("select has_function_privilege('anon','collection_settle_unbilled_refusal_v1(uuid,text,text,text,text)','EXECUTE')")
         assert q.fetchone() == (False,)
+
+    # The transport error still settles from an exact positive charge, which
+    # also leaves the shared module ledger without an open bill.
+    class Priced:
+        body = json.dumps({"data": {"id": "gen-refusal-0", "total_cost": 0.0002}}).encode()
+
+        def send(self, **kw):
+            return broker.ProviderResponse(200, {}, self.body)
+
+    assert rc.reconcile(db, Vault(), Priced(), transport, "generate-1") == {"status": "settled", "cost_microusd": 200}
+    assert transport not in {item["job"] for item in db.rpc(
+        "collection_pending_billing_v1", {"p_after_job": None, "p_after_request": None})}
     db.close()

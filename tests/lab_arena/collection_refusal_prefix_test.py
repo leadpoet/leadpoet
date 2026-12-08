@@ -84,9 +84,19 @@ def test_previously_held_refusal_releases_only_verified_prefix(pool_fixture, tmp
         assert any(m["role"] == "tool" for m in row["messages"])
         assert any(m.get("reasoning") for m in row["messages"])
         assert row["withheld_provider_response"] == {"request_id": "generate-2", "http_status": 503}
+        assert row["failure_cause"] == "CollectionCallError" and row["generator_finished"] is False
         assert not any(n.startswith("pairs/") for n in z.namelist())
     again = snapshots.observe(root, output, env.db, env.objects, state)
     assert again["snapshot"] == state["snapshot"]
+
+
+def test_failure_fields_name_only_the_recorded_exception_class():
+    assert exporter._failure_fields({"cause": "ReservationExceedsBudget", "generator_finished": False}) == {
+        "failure_cause": "ReservationExceedsBudget", "generator_finished": False}
+    # Older or malformed records never put free text or a non-boolean into a training row.
+    assert exporter._failure_fields({"cause": "provider said: rate limited"}) == {}
+    assert exporter._failure_fields({"cause": "X" * 81, "generator_finished": "false"}) == {}
+    assert exporter._failure_fields({}) == {}
 
 
 @pytest.mark.parametrize("field, replacement", [

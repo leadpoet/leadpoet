@@ -95,7 +95,14 @@ def test_qualification_floor_with_covered_aggregate(refill, size):
     from tests.lab_arena.collection_v3_governor_pg_test import B, POOL_TERMS_HASH, ROUTES
 
     p = refill
-    for version in (878, 882, 882):
+    install(p, 878)
+    # This limited fixture lacks the unrelated functions 882 patches. Apply its exact refill edit.
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            "DO $$ BEGIN EXECUTE replace(pg_get_functiondef('public.collection_auto_refill_v1()'::regprocedure),"
+            " 'OR rate IS DISTINCT FROM 13000 OR', 'OR rate IS NULL OR rate NOT BETWEEN 10000 AND 20000 OR'); END $$"
+        )
+    for version in (883, 883):
         install(p, version)
     for i in range(8):
         select(p, "fallback", i, 0, 100)

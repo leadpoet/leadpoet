@@ -1,4 +1,4 @@
--- Preserve the 878 refill contract while accounting for qualification separately.
+-- Preserve the 882 refill contract while accounting for qualification separately.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='4s';
@@ -10,7 +10,7 @@ DECLARE
   definition text;
   attrs jsonb;
   source_hash text;
-  installed constant text := '95bc338098589bce7af8f1f427503eb022bee1ae05a38445f810c363b7cc9728';
+  installed constant text := 'c0656f8484f99b19693f60efba64f6c83ac47491942c4489e83368d43746b722';
   prior_acl aclitem[];
   had_create boolean;
 BEGIN
@@ -19,7 +19,7 @@ BEGIN
     WHERE p.oid=fn AND p.proowner='lab_arena_owner'::regrole AND p.prosecdef
       AND p.proconfig=ARRAY['search_path=pg_catalog'];
   IF source_hash=installed THEN RETURN; END IF;
-  IF source_hash<>'439c37ba3a7bd4544862e8ef034bb8943a3e7245250df4bd0e3f2a834e5f4e2a' THEN RAISE EXCEPTION 'unexpected refill definition'; END IF;
+  IF source_hash<>'8a7071377eb58d17a1f56cecff59b2516d6374f892c2cb23a28fae889861fcfa' THEN RAISE EXCEPTION 'unexpected refill definition'; END IF;
   SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE')
     INTO STRICT prior_acl,had_create FROM pg_namespace WHERE nspname='public';
   IF NOT had_create THEN GRANT CREATE ON SCHEMA public TO lab_arena_owner; END IF;

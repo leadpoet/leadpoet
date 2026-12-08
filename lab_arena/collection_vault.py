@@ -90,8 +90,8 @@ def route_prices(model, route, minute, *, correction=False):
     if not correction and icp_fit.ROUTES.get(model) == route:
         return endpoint_prices(icp_fit.ROUTES, models=[model])["models"][model]
     from lab_arena import ranked_campaign
-    if not correction and ranked_campaign.ROUTES.get(model) == route:
-        return endpoint_prices(ranked_campaign.ROUTES, models=[model])["models"][model]
+    if not correction and ranked_campaign.ALL_ROUTES.get(model) == route:
+        return endpoint_prices(ranked_campaign.ALL_ROUTES, models=[model])["models"][model]
 
     if model in HOSTED_STUDENT_ROUTES or model in CORRECTION_TEACHERS:
         routes = {
@@ -302,16 +302,7 @@ def consume(database, document, caller):
         raise ValueError("standing_vault_invalid")
     model, route = document["model"], document["route"]
     if evaluation:
-        from lab_arena import ranked_campaign, ranked_cases
-        matched = [case for case in ranked_cases.cases() + ranked_cases.cases(True) if
-                   document.get("initial_messages_sha256") == "sha256:" + case.ranked_initial_messages_sha256]
-        if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
-                or len(matched) != 1
-                or model not in ranked_campaign.ROUTES or ranked_campaign.ROUTES[model] != route
-                or document.get("response_schema_sha256") != "sha256:" + ranked_cases.ACTION_SCHEMA_SHA256
-                or document["tokens"] != ranked_campaign.MAX_OUTPUT_TOKENS
-                or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
-            raise ValueError("standing_vault_invalid_evaluation_policy")
+        from lab_arena import collection_icp_fit, ranked_campaign, ranked_cases
         turn = int(document["request"][5:])
         previous_fields = (
             "previous_transcript_prefix_sha256",
@@ -326,12 +317,39 @@ def consume(database, document, caller):
             for field in previous_fields
         ):
             raise ValueError("standing_vault_invalid_evaluation_prefix")
-        scenario = f"RP-s{matched[0].ordinal}"
         history = document.get("assistant_history")
-        if (not isinstance(history, list) or len(history) != turn
-                or any(not isinstance(content, str) for content in history)
-                or _ranked_wire_hash(matched[0], model, history) != document["request_hash"]):
-            raise ValueError("standing_vault_invalid_evaluation_wire")
+        icp_frontier = (
+            document.get("response_schema_sha256") == "sha256:" + collection_icp_fit.FRONTIER_ACTION_SCHEMA_SHA256
+        )
+        if icp_frontier:
+            initial_digest = str(document.get("initial_messages_sha256", "")).removeprefix("sha256:")
+            scenario = collection_icp_fit.frontier_initial_hashes().get(initial_digest)
+            if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
+                    or scenario is None or turn != 0
+                    or model not in ranked_campaign.ICP_FRONTIER_ROUTES
+                    or ranked_campaign.ICP_FRONTIER_ROUTES[model] != route
+                    or document["tokens"] != ranked_campaign.ICP_FRONTIER_MAX_TOKENS
+                    or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
+                raise ValueError("standing_vault_invalid_evaluation_policy")
+            if (not isinstance(history, list) or history
+                    or collection_icp_fit.frontier_request_hashes().get((model, scenario)) != document["request_hash"]):
+                raise ValueError("standing_vault_invalid_evaluation_wire")
+            matched = []
+        else:
+            matched = [case for case in ranked_cases.cases() + ranked_cases.cases(True) if
+                       document.get("initial_messages_sha256") == "sha256:" + case.ranked_initial_messages_sha256]
+            if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
+                    or len(matched) != 1
+                    or model not in ranked_campaign.ALL_ROUTES or ranked_campaign.ALL_ROUTES[model] != route
+                    or document.get("response_schema_sha256") != "sha256:" + ranked_cases.ACTION_SCHEMA_SHA256
+                    or document["tokens"] != ranked_campaign.MAX_OUTPUT_TOKENS
+                    or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
+                raise ValueError("standing_vault_invalid_evaluation_policy")
+            scenario = f"RP-s{matched[0].ordinal}"
+            if (not isinstance(history, list) or len(history) != turn
+                    or any(not isinstance(content, str) for content in history)
+                    or _ranked_wire_hash(matched[0], model, history) != document["request_hash"]):
+                raise ValueError("standing_vault_invalid_evaluation_wire")
     from lead_order_vault import icp_fit
     measurement = isinstance(document["request"], str) and document["request"].startswith("icp-")
     if measurement:
@@ -382,10 +400,10 @@ def consume(database, document, caller):
     if research_responses:
         rpc = "collection_consume_research_request_v1"
     elif evaluation:
-        # Old prompt variants share the lease-resolved RPC. Bind the new prompt
-        # to its own immutable batch before consuming any reservation.
+        # Old prompt variants and multi-batch rosters resolve their immutable
+        # batch from the job row; keep the pinned bounded Claude canary on v1.
         rpc = "collection_consume_evaluation_request_v2"
-        if matched[0] in ranked_cases.cases(True):
+        if matched and matched[0] in ranked_cases.cases(True) and model in ranked_campaign.MODELS:
             from lab_arena.collection_ranked_spec import batch_id
             rpc = "collection_consume_evaluation_request_v1"
             grant_binding = {"p_batch": batch_id(bounded_actions=True)}

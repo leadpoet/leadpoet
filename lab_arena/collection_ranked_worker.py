@@ -42,21 +42,24 @@ def replay(fixture, model, exchanges, *, public_actions=False):
     return grade
 
 
-def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, mini_canary=None):
-    batch = batch_id(public_actions, bounded_actions=bounded_actions)
-    cases = ranked_cases.cases(bounded_actions)
+def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, mini_canary=None):
+    batch = batch_id(public_actions, bounded_actions=bounded_actions, gate0=gate0)
+    bounded = bounded_actions or gate0
+    cases = ranked_cases.cases(bounded)
+    models = ranked_campaign.GATE0_MODELS if gate0 else ranked_campaign.MODELS
     results = {model: {"assigned": 0, "finished_verified": 0, "lead_slots_graded": 0, "accepted_leads": 0,
                        "violations": 0, "settled_microusd_on_verified": 0, "outcomes": {}}
-               for model in ranked_campaign.MODELS}
+               for model in models}
     seen = set()
     accepted_by_slot = {}
     verified_submissions = set()
+    max_slots = 2 if bounded_actions else 72
     for job in jobs:
         slot = job["slot"]
-        if type(slot) is not int or not 0 <= slot < (2 if bounded_actions else 72) or slot in seen:
+        if type(slot) is not int or not 0 <= slot < max_slots or slot in seen:
             raise ValueError("invalid or duplicated ranked job slot")
         seen.add(slot)
-        case, model = cases[slot // 2], ranked_campaign.MODELS[slot % 2]
+        case, model = cases[slot // 2], models[slot % 2]
         if (job["batch_id"], job["model"], job["scenario_id"]) != (batch, model, f"RP-s{case.ordinal}"):
             raise ValueError("ranked report job differs from native roster")
         row = results[model]
@@ -67,8 +70,8 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
             continue
         artifact = read_artifact(objects, batch, job["job_id"], "ranked-evaluation",
                                  {"sha256": job["artifact_sha256"]}, 128 << 20)
-        fixture = native.load_case(harness, case.market, case.seed, bounded_actions=bounded_actions)
-        grade = replay(fixture, model, artifact["exchanges"], public_actions=public_actions or bounded_actions)
+        fixture = native.load_case(harness, case.market, case.seed, bounded_actions=bounded)
+        grade = replay(fixture, model, artifact["exchanges"], public_actions=public_actions or bounded)
         if ((artifact["slot"], artifact["job_id"]) != (slot, job["job_id"])
                 or any(grade[k] != artifact["grade"][k] for k in grade if k != "seconds")
                 or sum(exchange["cost_microusd"] for exchange in artifact["exchanges"]) != artifact["settled_microusd"]):
@@ -83,10 +86,13 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
             verified_submissions.add(slot)
     paired_slots = [slot for slot in range(0, 72, 2) if slot in accepted_by_slot and slot+1 in accepted_by_slot]
     paired = {model: sum(accepted_by_slot[slot+i] for slot in paired_slots)
-              for i, model in enumerate(ranked_campaign.MODELS)}
-    mini = None if bounded_actions else sum(ranked_cases.MINI_RANKED_ACCEPTED[slot // 2] for slot in paired_slots)
-    if bounded_actions and paired_slots == [0]:
-        mini = mini_canary
+              for i, model in enumerate(models)}
+    if gate0:
+        mini = paired[ranked_campaign.MINI] if paired_slots else None
+    else:
+        mini = None if bounded_actions else sum(ranked_cases.MINI_RANKED_ACCEPTED[slot // 2] for slot in paired_slots)
+        if bounded_actions and paired_slots == [0]:
+            mini = mini_canary
     scope_cases = 1 if bounded_actions else len(cases)
     for row in results.values():
         row["requested_lead_slots"] = scope_cases * 20
@@ -95,7 +101,7 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
             if row["finished_verified"] == scope_cases and row["accepted_leads"] else None)
     return {"batch": batch, "use": "evaluation_only", "total_slots": scope_cases * 2, "models": results,
             **({"both_canary_submissions_and_bills_verified": {0, 1} <= verified_submissions}
-               if bounded_actions else {}),
+               if bounded else {}),
             "matched_cases_verified": len(paired_slots), "accepted_leads_on_matched_cases": paired,
             "mini_accepted_on_matched_cases": mini,
             "accepted_lead_difference_vs_mini": {
@@ -125,7 +131,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
              ranked_campaign.CAPS_MICROUSD[model], 0)
                 or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
             raise ValueError("ranked job differs from its original lease")
-        bounded = spec.batch_id == batch_id(bounded_actions=True)
+        bounded = spec.batch_id in (batch_id(bounded_actions=True), batch_id(gate0=True))
         fixture = native.load_case(harness, case["market"], case["seed"], bounded_actions=bounded)
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
 

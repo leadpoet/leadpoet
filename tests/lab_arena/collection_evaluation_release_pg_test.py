@@ -164,3 +164,94 @@ def test_icp_isolated_errors_cooldown_one_funded_probe_and_sibling(ranked_pool):
     p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (BATCH,), owner=True)
     select(p, "healthy-fallback", 0, 1, 200)
     assert draw(p, "healthy-fallback", cost=200, models=(A, A), token=token, epoch=205)["slot"] == 0
+
+
+def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
+    from lab_arena import collection_icp_fit as icp_measure, ranked_campaign
+    from lab_arena.collection_pool import POOL_TERMS_BY_RATE
+    from lab_arena.collection_ranked_spec import batch_id
+    from tests.lab_arena.collection_rate_independent_pg_test import production_shape
+    from tests.lab_arena.collection_rate_migration_pg_test import stack
+    from tests.lab_arena.collection_standing_pool_pg_test import digest
+
+    p = ranked_pool
+    stack(p)
+    production_shape(p)
+    for migration in (880, 882, 885, 888, 888):
+        install(p, migration)
+    token = "sha256:" + "9" * 64
+
+    # 1. Gate 0 (Mini + Sol on RP-s1..36): canary gates slot 2 until slots 0 & 1 settle.
+    gate0 = batch_id(gate0=True)
+    g0_models = [m for _ in range(36) for m in ranked_campaign.GATE0_MODELS]
+    g0_cases = [f"RP-s{i}" for i in range(1, 37) for _ in ranked_campaign.GATE0_MODELS]
+    g0_caps = {m: ranked_campaign.CAPS_MICROUSD[m] for m in ranked_campaign.GATE0_MODELS}
+    for slot in range(4):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (gate0, slot, g0_caps[g0_models[slot]]), owner=True)
+
+    def claim_eval(batch, commit, cases, models, caps, routes, expected):
+        return p.rpc("governed_claim", str(uuid4()), token, batch, "live", commit,
+                     Json(cases), Json(models), Json(dict.fromkeys(routes, 0)), Json(caps),
+                     POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
+
+    def settle_eval(job, route, label, *, extra_turn_blocked=False):
+        req_hash = digest("req-" + label)
+        sealed = "lov1.ranked-evaluation-fixture"
+        env_hash = digest(sealed)
+        boot = str(uuid4())
+        assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", req_hash, 80)["status"] == "reserved"
+        core = (job["job_id"], token, "eval-0", req_hash, env_hash, job["miner_hotkey"], job["model"], route, 50, boot)
+        sql = "select public.collection_consume_evaluation_request_v2(" + ",".join(["%s"] * 13) + ")"
+        receipt = p.sql(sql, (*core, job["scenario_id"], None, None))
+        assert receipt and receipt.get("authorized")
+        gen = "gen-" + label
+        resp_hash = digest("resp-" + label)
+        doc = {"boot_id": boot, "standing_job": job["job_id"], "standing_request": "eval-0",
+               "provider": "openrouter", "outcome": "response", "request_sha256": req_hash,
+               "response_sha256": resp_hash, "response_status": 200, "generation_id": gen,
+               "transcript_prefix_sha256": "sha256:" + "1" * 64, "assistant_content_sha256": "sha256:" + "2" * 64}
+        assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", resp_hash, gen, 40, 200,
+                     Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc}))
+        if extra_turn_blocked:
+            assert p.rpc("reserve_call", job["job_id"], token, "eval-1", "openrouter",
+                         digest("req2-" + label), 80)["status"] == "reserved"
+            core2 = (job["job_id"], token, "eval-1", digest("req2-" + label), env_hash,
+                     job["miner_hotkey"], job["model"], route, 50, str(uuid4()))
+            assert p.sql(sql, (*core2, job["scenario_id"], "sha256:" + "1" * 64, "sha256:" + "2" * 64)) is None
+            return
+        quality = {"training_status": "evaluation_only", "payment_rule": "verified_actual_cost_v1"}
+        assert p.rpc("finish", job["job_id"], token, "accepted", Json(quality),
+                     "sha256:" + digest("artifact-" + label), 205)["status"] == "accepted"
+
+    j_mini = claim_eval(gate0, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
+                        g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.MINI)
+    assert j_mini["slot"] == 0
+    # Slot 2 cannot open while canary slot 1 (Sol) is unfinished.
+    settle_eval(j_mini, "primeintellect/flex", "g0-mini-0")
+    assert claim_eval(gate0, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
+                      g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.MINI) is None
+    j_sol = claim_eval(gate0, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
+                       g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.SOL)
+    assert j_sol["slot"] == 1
+    settle_eval(j_sol, "azure", "g0-sol-1")
+    # Now wave 0 opens slot 2!
+    j_mini_2 = claim_eval(gate0, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
+                          g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.MINI)
+    assert j_mini_2["slot"] == 2
+    settle_eval(j_mini_2, "primeintellect/flex", "g0-mini-2")
+
+    # 2. Frontier ICP (Sol + Sonnet on ICP-s1..48): single-turn eval-0 allowed, eval-1 blocked.
+    icp_f = icp_measure.frontier_batch_id()
+    f_models = [m for _ in range(48) for m in ranked_campaign.ICP_FRONTIER_MODELS]
+    f_cases = [f"ICP-s{i}" for i in range(1, 49) for _ in ranked_campaign.ICP_FRONTIER_MODELS]
+    f_caps = dict.fromkeys(ranked_campaign.ICP_FRONTIER_MODELS, ranked_campaign.ICP_FRONTIER_CAP_MICROUSD)
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,15000)",
+              (icp_f, slot), owner=True)
+    jf_sol = claim_eval(icp_f, SOURCE, f_cases, f_models, f_caps, ranked_campaign.ICP_FRONTIER_ROUTES, ranked_campaign.SOL)
+    assert jf_sol["slot"] == 0
+    settle_eval(jf_sol, "azure", "icp-sol-0")
+    jf_sonnet = claim_eval(icp_f, SOURCE, f_cases, f_models, f_caps, ranked_campaign.ICP_FRONTIER_ROUTES, SONNET)
+    assert jf_sonnet["slot"] == 1
+    settle_eval(jf_sonnet, "google-vertex/global", "icp-sonnet-1", extra_turn_blocked=True)

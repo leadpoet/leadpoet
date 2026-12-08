@@ -229,3 +229,46 @@ def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch, bo
     grade = worker.native.run_case(fixture, ranked_campaign.SONNET, recorded_provider, public_actions=True)
     assert grade["finish"] == "submitted" and paid == ["eval-0", "eval-1"]
     assert grade["counts"]["output_tokens"] == 4 and "private provider metadata" not in json.dumps(grade)
+
+
+def test_gate0_mini_sol_gateway_and_paired_report(monkeypatch):
+    monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
+    token = "unit-test-only-gateway-authentication"
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
+    monkeypatch.setattr(gateway, "route_prices", lambda *args: {"internal_reasoning": "0"})
+    monkeypatch.setattr(gateway, "_ranked_wire_hash", lambda *args: "a" * 64)
+    case = ranked_cases.cases(True)[0]
+    for model, expected_route in ((ranked_campaign.MINI, "primeintellect/flex"), (ranked_campaign.SOL, "azure")):
+        doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request="eval-0",
+                   job="job-g0", lease="lease", boot="boot", envelope_hash="b" * 64, hotkey="miner",
+                   request_hash="a" * 64, model=model, route=expected_route,
+                   limits=ranked_campaign.provider_policy(model)["max_price"], tokens=4096,
+                   initial_messages_sha256="sha256:" + case.ranked_initial_messages_sha256,
+                   response_schema_sha256="sha256:" + ranked_cases.ACTION_SCHEMA_SHA256, wire_bytes=512,
+                   assistant_history=[])
+        calls = []
+        def rpc(name, args):
+            calls.append((name, args))
+            return dict(authorized=True, request_hash=args["p_hash"], boot=args["p_boot"])
+        accepted = gateway.consume(SimpleNamespace(rpc=rpc), doc, envelope.reservation_mac(token.encode(), doc))
+        assert calls[0][0] == "collection_consume_evaluation_request_v2"
+        assert (calls[0][1]["p_model"], calls[0][1]["p_route"], accepted["authorized"]) == (model, expected_route, True)
+
+    batch = spec.batch_id(gate0=True)
+    jobs = [
+        dict(job_id="0", slot=0, batch_id=batch, model=ranked_campaign.MINI, scenario_id="RP-s1",
+             status="accepted", artifact_sha256="a" * 64),
+        dict(job_id="1", slot=1, batch_id=batch, model=ranked_campaign.SOL, scenario_id="RP-s1",
+             status="accepted", artifact_sha256="a" * 64),
+    ]
+    grades = {"0": {"finish": "submitted", "accepted": 5, "violations": []},
+              "1": {"finish": "submitted", "accepted": 12, "violations": []}}
+    monkeypatch.setattr(worker, "read_artifact", lambda objects, b, job, *r: dict(
+        slot=int(job), job_id=job, grade=grades[job], exchanges=[dict(cost_microusd=10, grade=grades[job])],
+        settled_microusd=10))
+    monkeypatch.setattr(worker.native, "load_case", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "replay", lambda fixture, model, xs, **kw: xs[0]["grade"])
+    rep = worker.report_jobs(None, jobs, {}, gate0=True)
+    assert rep["both_canary_submissions_and_bills_verified"] is True
+    assert rep["matched_cases_verified"] == 1 and rep["mini_accepted_on_matched_cases"] == 5
+    assert rep["accepted_lead_difference_vs_mini"] == {ranked_campaign.MINI: 0, ranked_campaign.SOL: 7}

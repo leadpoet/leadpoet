@@ -207,8 +207,11 @@ def _public_call(frame, broker, trace, *, journal=None):
     )
     if journal is not None:
         journal.grant.provider_request(op, params)
+        # These are the gateway-admitted parameters. Under that trusted key the
+        # privacy check keeps request controls such as Codex's reasoning effort,
+        # while hidden reasoning anywhere in the request is still refused.
         journal.append(
-            "gateway_request", sequence, {"operation": op, "parameters": params}
+            "gateway_request", sequence, {"operation": op, "admitted_parameters": params}
         )
     request_id = f"generate-research-{sequence}"
     actual = None

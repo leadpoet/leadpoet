@@ -22,6 +22,7 @@ def lab(tmp_path, monkeypatch):
     signers = [k.public_key().public_bytes_raw().hex() for k in keys]
     scope = dict(provider="exa", host="api.exa.ai", auth="x-api-key", signers=signers)
     provider = FakeProvider()
+    monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setenv("LEADPOET_TOOL_REGISTRY_DIR", str(tmp_path))
 
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
@@ -181,6 +182,7 @@ def test_install_publishes_before_vault_confirmation(lab, monkeypatch, tmp_path)
     source.write_text(json.dumps(newer))
     target.write_text(json.dumps(old))
     assert operator.main(["install", "--input", str(source)]) == 0
+    assert target.stat().st_mode & 0o777 == 0o640
     assert json.loads(target.read_bytes()) == newer
     source.write_text(json.dumps(old))
     with pytest.raises(SystemExit, match="registry_rollback"):
@@ -238,3 +240,13 @@ def test_unpublished_newer_grant_cannot_disable_current_policy(lab):
         vault.install_registry(future)
     assert vault.call(dict(request(scope), registry=active))["status"] == 200
     assert len(provider.requests) == 1
+
+
+def test_standing_vault_off_blocks_registry_even_with_token(lab, monkeypatch):
+    scope, provider, boot, policy = lab
+    _, vault = boot()
+    signed = policy()
+    monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "0")
+    with pytest.raises(VaultError, match="registry_inactive"):
+        vault.call(dict(request(scope), registry=signed))
+    assert not provider.requests

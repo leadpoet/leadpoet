@@ -91,10 +91,17 @@ Keep the final signed document for recovery. Signers do not need gateway credent
 
 ## Install and revoke
 
-On the gateway, configure an absolute `LEADPOET_TOOL_REGISTRY_DIR` owned by
-the service user. Set it in the protected gateway environment with
-`LAB_ARENA_STANDING_VAULT=1` and the existing vault caller token. Run the
-Arena API startup check before installation.
+Provision `/var/lib/leadpoet/tool-registry` outside the checkout, writable
+only by the installer. Set the group to the gateway services' read group
+and the directory mode to `2750` so new policies inherit that group. The
+installer writes signed policies with mode `0640`. Add
+`--tool-registry` to the existing `configure_lab_arena_production.py
+--standing-vault enabled --vault-caller-token-fd FD` operation. Check the
+proposed change before applying it. The production command persists only
+this fixed path as `LEADPOET_TOOL_REGISTRY_DIR`. Refresh the gateway cache,
+run the Arena API startup check and use the canonical gateway restart.
+Disabling the standing vault makes retained policies inactive. Reconcile
+them before reenabling. Run installation with the same protected environment.
 
 ```bash
 python scripts/endpoint_registry.py install --input signed.json

@@ -1454,6 +1454,8 @@ STANDING_TOKEN = "f" * 64
 @pytest.mark.parametrize("updates", [
     {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN},
     {"LAB_ARENA_STANDING_VAULT": "0"},
+    {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN,
+     "LEADPOET_TOOL_REGISTRY_DIR": "/var/lib/leadpoet/tool-registry"},
 ])
 def test_operator_standing_vault_preserves_every_other_env_key(encoded, apply, updates):
     source = {"KEEP": "fixture-sensitive-value", "LAB_ARENA_MODE": "live", "LAB_ARENA_COLLECTION_MODE": "live"}
@@ -1489,6 +1491,9 @@ def test_operator_standing_vault_preserves_every_other_env_key(encoded, apply, u
     {"service_key": "sb_secret_fixture"},
     {"updates": {}},
     {"updates": {"LAB_ARENA_STANDING_VAULT": "1"}},
+    {"updates": {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN,
+                 "LEADPOET_TOOL_REGISTRY_DIR": "/tmp/untrusted"}},
+    {"updates": {"LAB_ARENA_STANDING_VAULT": "0", "LEADPOET_TOOL_REGISTRY_DIR": "/var/lib/leadpoet/tool-registry"}},
     {"updates": {"LAB_ARENA_STANDING_VAULT": "true", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN}},
     {"updates": {"LAB_ARENA_STANDING_VAULT": "0", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN}},
     {"updates": {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": "short"}},
@@ -1513,7 +1518,8 @@ def test_operator_standing_vault_rejects_scope_expansion_without_write(extra):
 
 
 @pytest.mark.parametrize("apply", [False, True])
-def test_standing_vault_cli_reads_token_only_from_fd(monkeypatch, capsys, apply):
+@pytest.mark.parametrize("registry", [False, True])
+def test_standing_vault_cli_reads_token_only_from_fd(monkeypatch, capsys, apply, registry):
     monkeypatch.setenv(MODULE.AUTH_ENV, "1")
     calls = []
     monkeypatch.setattr(MODULE, "_configure_secret", lambda request, **authority: calls.append((request, authority)) or {"ok": True})
@@ -1523,6 +1529,7 @@ def test_standing_vault_cli_reads_token_only_from_fd(monkeypatch, capsys, apply)
     try:
         assert MODULE.main([
             "--standing-vault", "enabled", "--vault-caller-token-fd", str(read),
+            *(["--tool-registry"] if registry else []),
             "--apply" if apply else "--check", "--allowed-account", "493765492819", "--aws-profile", "fixture-profile",
         ]) == 0
     finally:
@@ -1530,7 +1537,8 @@ def test_standing_vault_cli_reads_token_only_from_fd(monkeypatch, capsys, apply)
     assert calls == [({
         "secret_id": MODULE.GATEWAY_SECRET, "allowed_accounts": ["493765492819"],
         "apply": apply, "role": "standing_vault_only", "aliases": {},
-        "updates": {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN},
+        "updates": {"LAB_ARENA_STANDING_VAULT": "1", "LEAD_ORDER_VAULT_CALLER_TOKEN": STANDING_TOKEN,
+                    **({"LEADPOET_TOOL_REGISTRY_DIR": "/var/lib/leadpoet/tool-registry"} if registry else {})},
     }, {"profile": "fixture-profile"})]
     assert STANDING_TOKEN not in capsys.readouterr().out
 
@@ -1546,6 +1554,7 @@ def test_standing_vault_cli_disable_sends_only_the_flag(monkeypatch, capsys):
 @pytest.mark.parametrize("options", [
     ["--standing-vault", "enabled"],
     ["--standing-vault", "disabled", "--vault-caller-token-fd", "0"],
+    ["--standing-vault", "disabled", "--tool-registry"],
     ["--weekly-slot-decay", "enabled", "--vault-caller-token-fd", "0"],
 ])
 def test_standing_vault_cli_requires_token_fd_exactly_when_enabling(monkeypatch, capsys, options):

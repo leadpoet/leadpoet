@@ -160,13 +160,15 @@ def _cmd_install(args):
         raise SystemExit("configure an absolute registry directory")
     destination = policy_path(purpose(scope))
     vault = VaultClient(trust.load_deployment(), os.environ["LEAD_ORDER_VAULT_CALLER_TOKEN"])
-    with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as stream:
-        temp = Path(stream.name)
+    raw = json.dumps(document, separators=(",", ":")).encode()
+    if len(raw) > 131072:
+        raise ValueError("registry_oversize")
+    stream = tempfile.NamedTemporaryFile(dir=directory, delete=False)
+    temp = Path(stream.name)
     try:
-        with temp.open("wb") as stream:
-            raw = json.dumps(document, separators=(",", ":")).encode()
-            if len(raw) > 131072:
-                raise ValueError("registry_oversize")
+        with stream:
+            # The setgid policy directory grants read access to both gateway services.
+            os.fchmod(stream.fileno(), 0o640)
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())

@@ -125,6 +125,7 @@ def load_scoped_environment(path: Path, *, vault_caller: bool = False) -> None:
             scoped[name] = value
     if os.environ.get("LAB_ARENA_STANDING_VAULT", scoped.get("LAB_ARENA_STANDING_VAULT")) != "1":
         scoped.pop(caller_key, None)
+        scoped.pop("LEADPOET_TOOL_REGISTRY_DIR", None)
     if vault_caller:
         validate_registry_environment({**scoped, **os.environ})
     for name, value in scoped.items():
@@ -133,7 +134,7 @@ def load_scoped_environment(path: Path, *, vault_caller: bool = False) -> None:
 
 def validate_registry_environment(values):
     key = "LEADPOET_TOOL_REGISTRY_DIR"
-    if key in values:
+    if key in values and values.get("LAB_ARENA_STANDING_VAULT") == "1":
         directory = Path(values[key])
         if (not directory.is_absolute() or not directory.is_dir()
                 or not os.access(directory, os.R_OK | os.X_OK)

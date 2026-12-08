@@ -84,6 +84,7 @@ def test_private_platform_lookup_from_funded_tab_to_miner_statement(store, monke
                               dict(method="GET", path="/linkedin/company", query=["query"])])
         signed_routes = dict(policy=policy, signatures=[k.sign(registry.signing_bytes(policy)).hex() for k in keys])
         (tmp_path / (purpose.split(":")[1]+".json")).write_text(json.dumps(signed_routes))
+        monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
         monkeypatch.setenv("LEADPOET_TOOL_REGISTRY_DIR", str(tmp_path))
         monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", vault._caller_token.decode())
         vault._registry_signers = tuple(signers)

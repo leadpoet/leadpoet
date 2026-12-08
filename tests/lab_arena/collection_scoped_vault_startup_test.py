@@ -50,3 +50,16 @@ def test_registry_directory_reaches_only_the_gateway_api(tmp_path, monkeypatch, 
     monkeypatch.setenv(key, "relative")
     with pytest.raises(ValueError, match="registry requires"):
         load_scoped_environment(config, vault_caller=True)
+
+
+def test_disabled_vault_ignores_retained_registry_config(tmp_path, monkeypatch):
+    values = {"LAB_ARENA_STANDING_VAULT": "0", "LEAD_ORDER_VAULT_CALLER_TOKEN": secrets.token_hex(32),
+              "LEADPOET_TOOL_REGISTRY_DIR": "/missing/retired-registry"}
+    for name in values:
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    config = tmp_path / "gateway.env"
+    config.write_text(json.dumps(values))
+    load_scoped_environment(config, vault_caller=True)
+    assert "LEADPOET_TOOL_REGISTRY_DIR" not in os.environ
+    assert "LEAD_ORDER_VAULT_CALLER_TOKEN" not in os.environ

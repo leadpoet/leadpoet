@@ -31,7 +31,8 @@ def load(purpose, *, historical=False):
 
 def confirm(claim, caller):
     token = os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")
-    if (len(token) < 32 or not isinstance(caller, str) or not isinstance(claim, dict)
+    if (os.environ.get("LAB_ARENA_STANDING_VAULT") != "1"
+            or len(token) < 32 or not isinstance(caller, str) or not isinstance(claim, dict)
             or set(claim) != {"scope", "digest", "nonce", "install"}
             or not hmac.compare_digest(envelope.registry_mac(token.encode(), claim), caller)):
         raise ValueError("registry_unauthorized")

@@ -228,7 +228,7 @@ def run_assignment(config, job, api, sandbox):
             is True
             and not result.automatic_capture_handoff_invalid
             and not state.worker_observations.failures,
-            "direct_connections": egress.summary["accepted_connection_count"],
+            "direct_connections": egress.licensed_connection_count,
         }
         if (
             result.timed_out
@@ -262,9 +262,13 @@ def main(argv=None):
     parser.add_argument("--dependencies", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--runsc", type=Path, default=Path("/usr/local/bin/runsc"))
-    parser.add_argument("--seconds", type=int, default=contracts.ICP_WALL_CLOCK_SECONDS)
+    # The research agent is an Arena champion that Arena runs under the signed
+    # checkpoint deadline. It keeps an exit margin and a final review from its
+    # wall clock, and the result counts only when that review validates. The
+    # five-minute ICP limit leaves no research time, so use the checkpoint limit.
+    parser.add_argument("--seconds", type=int, default=contracts.CHECKPOINT_WALL_CLOCK_SECONDS)
     args = parser.parse_args(argv)
-    if not 60 <= args.seconds <= contracts.ICP_WALL_CLOCK_SECONDS:
+    if not 60 <= args.seconds <= contracts.CHECKPOINT_WALL_CLOCK_SECONDS:
         parser.error("invalid time limit")
     args.web_proxy = os.environ.get("LEADPOET_COLLECTION_WEB_PROXY") or None
     # Reserve stdout exclusively for the private protocol even if a legacy

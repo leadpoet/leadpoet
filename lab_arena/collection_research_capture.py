@@ -52,7 +52,18 @@ class ResearchWebEgress(WebEgressServer):
     def __init__(self, *args, allowed_hosts, expires_at, **kwargs):
         self._allowed_hosts = frozenset(allowed_hosts)
         self._expires_at = expires_at
+        self._licensed_connections = 0
         super().__init__(*args, **kwargs)
+
+    @property
+    def licensed_connection_count(self):
+        """Attempts that passed the licence check and could open a tunnel.
+
+        A refused destination opens nothing and returns no page, so it is not a
+        direct connection. The summary's accepted count includes such refusals.
+        """
+        with self._lock:
+            return self._licensed_connections
 
     def _resolved_ip(self, host, port):
         if (
@@ -61,6 +72,8 @@ class ResearchWebEgress(WebEgressServer):
             or time.time() >= self._expires_at
         ):
             raise WebEgressError("destination outside licensed research scope")
+        with self._lock:
+            self._licensed_connections += 1
         return super()._resolved_ip(host, port)
 
 

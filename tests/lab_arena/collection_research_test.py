@@ -290,6 +290,28 @@ def test_public_worker_rejects_unbound_sources_before_opening_sandbox():
             worker.run_assignment(None, {**assignment, **patch}, None, None)
 
 
+def test_research_worker_gives_the_agent_the_arena_checkpoint_wall_clock(tmp_path, monkeypatch):
+    from scripts import collection_research_worker as worker
+
+    rootfs = tmp_path / "images" / "digest" / "rootfs"
+    rootfs.mkdir(parents=True)
+    seen = []
+    monkeypatch.setattr(worker, "receive", lambda stream: {"type": "research_start"})
+    monkeypatch.setattr(worker, "send", lambda wire, value: None)
+    monkeypatch.setattr(worker.runtime, "RunscRuntime", lambda config: None)
+    monkeypatch.setattr(worker, "workspace_cache_lock", lambda *a, **kw: contextmanager(lambda: (yield))())
+    monkeypatch.setattr(worker, "run_assignment", lambda args, *rest: seen.append(args.seconds) or {})
+    monkeypatch.setattr(worker.sys, "stdout", io.TextIOWrapper(io.BytesIO()))
+    monkeypatch.setattr(worker.sys, "stdin", io.TextIOWrapper(io.BytesIO()))
+    base = ["--champion-checkout", str(tmp_path), "--rootfs", str(rootfs), "--image-digest", "sha256:" + "0" * 64,
+            "--dependencies", str(tmp_path), "--work-dir", str(tmp_path)]
+    assert worker.main(base) == 0
+    # The legacy five-minute ICP limit left the agent no time to validate its final review.
+    assert seen == [contracts.CHECKPOINT_WALL_CLOCK_SECONDS]
+    with pytest.raises(SystemExit):
+        worker.main(base + ["--seconds", str(contracts.CHECKPOINT_WALL_CLOCK_SECONDS + 1)])
+
+
 def test_native_exit_requires_completed_review_even_for_empty_results():
     from scripts.collection_research_worker import validated_completion
 

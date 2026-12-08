@@ -31,8 +31,7 @@ SECONDS_PER_EPISODE = 300
 # Sol's ceiling covers Azure's published >=272k long-context tier ($4/$15) while
 # normal <272k turns settle at the base $2/$10 rate.
 PRICE_LIMITS = {SONNET: (2, 10), OPUS: (4, 20), MINI: (0.0375, 0.15), SOL: (4, 15)}
-REQUIRED_PARAMETERS = {"response_format", "structured_outputs"}
-TOKEN_LIMIT_PARAMETERS = {"max_tokens", "max_completion_tokens"}
+REQUIRED_PARAMETERS = {"response_format", "structured_outputs", "max_tokens"}
 
 
 def provider_policy(model):
@@ -54,7 +53,9 @@ def _check_tariff_tier(tier, limits):
 def validate_catalog(model, endpoint):
     """Called after the public catalog reader matched the revision and strict ZDR inventory."""
     supported = set(endpoint.get("supported_parameters") or ())
-    if not REQUIRED_PARAMETERS.issubset(supported) or not (TOKEN_LIMIT_PARAMETERS & supported):
+    if model == SOL and "max_completion_tokens" in supported:
+        supported = supported | {"max_tokens"}
+    if not REQUIRED_PARAMETERS.issubset(supported):
         raise ValueError("ranked endpoint is missing structured output or token limits")
     prices = endpoint.get("pricing")
     if not isinstance(prices, dict):

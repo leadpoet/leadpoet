@@ -425,6 +425,24 @@ The existing participation monitor's `exports.distinct_usable_inkling_mistakes` 
 
 ### Replenish a restricted queue
 
+Gateway shard workers replenish automatically. At most once a minute per host, one
+worker calls `collection_auto_refill_v1()`. Below target, it selects the oldest untouched,
+enabled `auto-refill:` window whose exact receipt the owner registered, and writes one
+`arena_ops.priority_audit` row. Otherwise it changes nothing and reports `covered`,
+`stalled`, `reserve_needed`, `paused_or_unfunded` or `other_visit`. Workers log
+`auto_refill_refilled`, `auto_refill_reserve_needed` and `auto_refill_stalled`.
+
+Fresh prepare-v3 packs register natively on their first claim. After the approval
+migration, the database owner registers each exact receipt once:
+
+    SELECT arena_ops.register_auto_refill_reserve_v1(:'receipt');
+
+It accepts only an enabled `auto-refill:` approval whose draws are all untouched:
+registered with the receipt's identity and cap, or in a pack awaiting registration.
+Windows registered through the 848 registry stay eligible. Selected slots in fresh packs
+count toward supply, so one visit never stacks windows while their first claims arrive.
+
+The workstation visit below remains available to preview the same decision.
 On the operator workstation, use an authorized temporary LabOperator tunnel and regional CA.
 Run every 15 minutes while collecting, with a valid SSO session and the workstation awake.
 

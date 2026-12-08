@@ -378,7 +378,7 @@ def test_miner_reads_every_page_and_accepts_only_receipts_the_verified_vault_sig
 
 def test_live_policy_notice_reaches_existing_funders_without_changing_signed_terms():
     from lab_arena.collection_pool import (
-        LIVE_RESEARCH_POOL_TERMS_BY_RATE, POOL_TERMS_PUBLISHED_RATE, POOL_TERMS_PUBLISHED_RATE_HASH,
+        LIVE_RESEARCH_POOL_TERMS_150, POOL_TERMS_PUBLISHED_RATE, POOL_TERMS_PUBLISHED_RATE_HASH,
     )
     from lab_arena.service import ArenaService
 
@@ -402,9 +402,8 @@ def test_live_policy_notice_reaches_existing_funders_without_changing_signed_ter
     assert published["reward_multiplier"] == "1.50"
     research = ArenaService.collection_terms(service, intake.LIVE_RESEARCH_POOL_SCOPE)
     assert research["logging_policy_notice"] == notice
-    # Research keeps its fixed 1.30x text whatever the published sandbox multiplier is.
-    assert (research["terms"], research["terms_sha256"]) == LIVE_RESEARCH_POOL_TERMS_BY_RATE[13000]
-    assert research["reward_multiplier"] == "1.30"
+    assert research["terms"] == LIVE_RESEARCH_POOL_TERMS_150
+    assert research["terms_sha256"] == contracts.hash_bytes(LIVE_RESEARCH_POOL_TERMS_150.encode())
     assert intake.CollectionIntake(transport, None, "live").statement("miner") == {
         "enrollments": [], "jobs": [], "weight_targets": [], "logging_policy_notice": notice,
     }

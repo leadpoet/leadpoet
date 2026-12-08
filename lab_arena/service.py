@@ -2822,7 +2822,7 @@ class ArenaService:
                         return collection_intake.terms(
                             mode,
                             collection_intake.LIVE_RESEARCH_POOL_SCOPE,
-                            reward_rate_bps=collection_intake.LIVE_RESEARCH_RATE_BPS,
+                            reward_rate_bps=collection_intake.research_publication_rate(rate),
                             funded_provider=funded_provider, source_profile=source_profile,
                         )
                     return collection_intake.terms(mode, collection_intake.POOL_SCOPE, reward_rate_bps=rate)

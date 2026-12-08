@@ -171,9 +171,13 @@ LIVE_RESEARCH_POOL_TERMS_BY_RATE = _research_terms_by_rate(LIVE_RESEARCH_POOL_TE
 LIVE_RESEARCH_PROVIDER_TERMS_BY_RATE = _research_terms_by_rate(LIVE_RESEARCH_PROVIDER_TERMS)
 PUBLIC_SCRAPE_TERMS_BY_RATE = _research_terms_by_rate(PUBLIC_SCRAPE_TERMS)
 RESEARCH_BATCH_RATE = {digest: rate for rate, (_, digest) in LIVE_RESEARCH_POOL_TERMS_BY_RATE.items()}
-# Research grants sign a fixed-rate text and the database funds research only at 1.30x,
-# so research enrollment does not follow the published sandbox multiplier.
+# Research grants sign fixed-rate texts. At a published rate without one, research
+# keeps publishing its 1.30x text instead of becoming unavailable.
 LIVE_RESEARCH_RATE_BPS = 13000
+
+
+def research_publication_rate(published_rate_bps):
+    return published_rate_bps if published_rate_bps in LIVE_RESEARCH_POOL_TERMS_BY_RATE else LIVE_RESEARCH_RATE_BPS
 
 
 def research_terms_by_rate(funded_provider=None, source_profile=None):

@@ -43,6 +43,50 @@ def test_four_independent_workers_overlap_without_shared_harness_globals(tmp_pat
     assert len({p.read_text() for p in tmp_path.glob("lane-*")}) == 4
 
 
+def test_regression_turns_are_earned_by_completed_work_across_lanes():
+    turns = []
+
+    def tick(args, lane, deadline):
+        turns.append(args.regression_turn)
+        return 1
+
+    total = worker.run_governed_lanes(
+        argparse.Namespace(max_jobs=50), 4, executor=ThreadPoolExecutor(4),
+        tick=tick, timer_active=lambda: True,
+    )
+    assert total == 200
+    assert 9 <= sum(turns) <= 10
+    assert not any(turns[:19])
+
+
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_only_confirmed_empty_regression_turns_are_refunded(ambiguous):
+    checks = []
+
+    def tick(args, lane, deadline):
+        if args.regression_turn:
+            checks.append(lane)
+            if len(checks) == 1:
+                if ambiguous:
+                    raise IOError("unknown claim")
+                return 0
+        return 1
+
+    def burst():
+        return worker.run_governed_lanes(
+            argparse.Namespace(max_jobs=8), 4, executor=ThreadPoolExecutor(1),
+            tick=tick, timer_active=lambda: True,
+        )
+
+    if ambiguous:
+        with pytest.raises(RuntimeError, match="unconfirmed operation"):
+            burst()
+        assert len(checks) == 1
+    else:
+        assert burst() == 32
+        assert len(checks) == 2
+
+
 def test_only_healthy_lanes_continue_after_ambiguous_claim_and_refill_empty_lane():
     seen = []
 

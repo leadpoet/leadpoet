@@ -94,11 +94,18 @@ from finalized UID ownership and signs the time-locked commitment with its own
 local hotkey. The existing runtime, nonce, mortal transaction, and exact
 transaction checks still apply.
 
-Finney runtimes 494, 495, 497 and 498 use the same
+Finney runtimes 494, 495, 497, 498 and 499 use the same
 `commit_timelocked_mechanism_weights` call and signature payload layout, with
 transaction version 2 and a 32-block mortality window. The signer rejects
 unknown transaction versions and any era that extends beyond the accepted
 weight state's validity.
+
+A runtime the profile does not list inherits the nearest earlier measured
+runtime's profile, so an upgrade that keeps the transaction version still
+signs. A changed transaction version is rejected until it is measured. Runtime
+499 was compared with 498 on the metadata of finalized block 9,680,000: the
+call index, call fields, signed extensions and encoded call are identical.
+Reveal proofs still need a measured event profile for each runtime.
 
 The fixtures for runtimes 495, 497 and 498 use finalized blocks 9,578,566,
 9,587,206 and 9,639,045, respectively. Each fixture pairs the parent block's

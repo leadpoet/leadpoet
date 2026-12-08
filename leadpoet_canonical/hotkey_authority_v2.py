@@ -378,16 +378,16 @@ def select_chain_signing_profile(
             and spec_version >= int(policy["minimum_spec_version"]),
             "runtime specVersion is not explicitly supported",
         )
-        base = {
-            key: item
-            for key, item in validate_chain_signing_profile(value).items()
-            if key not in {
-                "supported_spec_versions",
-                "runtime_upgrade_policy",
-                "transaction_version_overrides",
-            }
-        }
-        selected = {**base, "spec_version": spec_version}
+        # A runtime upgrade that keeps the extrinsic format keeps its
+        # transactionVersion. Inherit the nearest earlier measured profile,
+        # so such an upgrade still signs, while a changed transactionVersion
+        # is rejected below until it is measured.
+        earlier = [item for item in candidates if item < spec_version]
+        _require(
+            bool(earlier),
+            "runtime specVersion is not explicitly supported",
+        )
+        selected = {**candidates[max(earlier)], "spec_version": spec_version}
     _require(
         transaction_version == int(selected["transaction_version"]),
         "runtime transactionVersion differs from the measured profile",

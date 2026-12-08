@@ -377,7 +377,9 @@ def test_miner_reads_every_page_and_accepts_only_receipts_the_verified_vault_sig
 
 
 def test_live_policy_notice_reaches_existing_funders_without_changing_signed_terms():
-    from lab_arena.collection_pool import POOL_TERMS_BY_RATE, LIVE_RESEARCH_POOL_TERMS_150
+    from lab_arena.collection_pool import (
+        LIVE_RESEARCH_POOL_TERMS_150, POOL_TERMS_PUBLISHED_RATE, POOL_TERMS_PUBLISHED_RATE_HASH,
+    )
     from lab_arena.service import ArenaService
 
     def rpc(name, args):
@@ -396,7 +398,7 @@ def test_live_policy_notice_reaches_existing_funders_without_changing_signed_ter
     notice = published["logging_policy_notice"]
     assert notice["effective_at"] == "2026-12-03T20:00:00+00:00"
     assert "unsigned collection reward targets" in notice["message"]
-    assert (published["terms"], published["terms_sha256"]) == POOL_TERMS_BY_RATE[15000]
+    assert (published["terms"], published["terms_sha256"]) == (POOL_TERMS_PUBLISHED_RATE, POOL_TERMS_PUBLISHED_RATE_HASH)
     assert published["reward_multiplier"] == "1.50"
     research = ArenaService.collection_terms(service, intake.LIVE_RESEARCH_POOL_SCOPE)
     assert research["logging_policy_notice"] == notice

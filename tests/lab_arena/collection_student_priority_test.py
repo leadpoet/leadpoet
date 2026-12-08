@@ -194,3 +194,25 @@ def test_secondary_wording_requires_eight_unused_draws_and_a_mixed_original_cont
     # A full three-wording case takes precedence, even without mixed results.
     strict = brief + [("rv", "P10-s30000414", 0, 7)]
     assert matched_base_groups(groups, batches, strict, mixed_controls=mixed) == {keys[2]: groups[keys[2]]}
+
+
+def test_queue_reserves_for_the_highest_rate_a_funding_grant_can_earn():
+    from scripts.collection_student_priority import queue_reservation_rate
+    from lab_arena.collection_pool import POOL_TERMS_BY_RATE, POOL_TERMS_PUBLISHED_RATE_HASH
+
+    class Cursor:
+        def __init__(self, terms):
+            self.terms, self.queries = terms, 0
+        def execute(self, *_):
+            self.queries += 1
+        def fetchall(self):
+            return [(t,) for t in self.terms]
+
+    legacy = Cursor([POOL_TERMS_BY_RATE[13000][1], POOL_TERMS_BY_RATE[15000][1]])
+    assert queue_reservation_rate(legacy, 13000) == 15000
+    assert queue_reservation_rate(Cursor([POOL_TERMS_PUBLISHED_RATE_HASH]), 12000) == 12000
+    assert queue_reservation_rate(Cursor([POOL_TERMS_BY_RATE[13000][1]]), 12000) == 13000
+    top = Cursor([])
+    assert queue_reservation_rate(top, 15000) == 15000 and top.queries == 0
+    with pytest.raises(ValueError):
+        queue_reservation_rate(Cursor([]), 13050)

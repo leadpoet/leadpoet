@@ -6,7 +6,7 @@ from uuid import uuid4
 from psycopg2.extras import Json
 import pytest
 
-from lab_arena.collection_pool import POOL_TERMS_BY_RATE
+from lab_arena.collection_pool import POOL_TERMS_BY_RATE, POOL_TERMS_PUBLISHED_RATE_HASH
 from tests.lab_arena.collection_v3_governor_pg_test import A, capacity, claim, db, digest, gov, pool
 
 TERMS = POOL_TERMS_BY_RATE[13000][1]
@@ -157,7 +157,8 @@ def test_replacement_still_rejects_provider_validation_before_database_mutation(
     creds = {'openrouter_api_key': 'fixture-runtime-key', 'openrouter_management_key': 'fixture-management-key'}
     new = enroll(p, old=old)
     signed = contracts.build_signed_request(scope=intake.SCOPE['register'], round_id=intake.scope_id('live'),
-        hotkey=old[1], body={**new[4].adapted['body'], 'credentials_sha256': contracts.document_hash(creds)},
+        hotkey=old[1], body={**new[4].adapted['body'], 'terms_sha256': POOL_TERMS_PUBLISHED_RATE_HASH,
+                             'credentials_sha256': contracts.document_hash(creds)},
         timestamp=1, sign_message=lambda _: 'a' * 128)
     class Manager:
         def validate_openrouter_funding(self, *args, **kwargs):

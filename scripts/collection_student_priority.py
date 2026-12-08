@@ -17,7 +17,7 @@ from lab_arena.collection_programs import (
     is_eligible_training_ordinal,
 )
 from lab_arena.collection_intake import STANDING_ROUTES
-from lab_arena.collection_pool import POOL_TERMS_BY_RATE
+from lab_arena.collection_pool import FIXED_POOL_RATE_BY_TERMS, pool_grant_rate, require_reward_rate
 from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
 
 MODEL = INKLING_STUDENT
@@ -175,19 +175,17 @@ def promote_original_slots(c, ops):
 
 def queue_reservation_rate(cursor, offered_rate):
     """Budget the queue for the highest rate the current allocator can assign."""
-    if offered_rate == 15000:
-        return offered_rate
-    if offered_rate != 13000:
-        raise ValueError("unexpected standing reward rate")
+    require_reward_rate(offered_rate)
+    if offered_rate >= max(FIXED_POOL_RATE_BY_TERMS.values()):
+        return offered_rate  # no fixed-rate grant can earn more
     cursor.execute(
-        """select exists(
-             select from public.collection_funding_candidates_v1(NULL) f
+        """select distinct r.consent#>>'{body,terms_sha256}'
+             from public.collection_funding_candidates_v1(NULL) f
              join public.collection_keys k using(key_id)
-             join public.collection_registrations r using(registration_id)
-             where r.consent#>>'{body,terms_sha256}'=%s)""",
-        (POOL_TERMS_BY_RATE[15000][1],),
+             join public.collection_registrations r using(registration_id)"""
     )
-    return 15000 if cursor.fetchone()[0] else offered_rate
+    rates = [pool_grant_rate(terms, offered_rate) for (terms,) in cursor.fetchall()]
+    return max([offered_rate, *(rate for rate in rates if rate is not None)])
 
 
 def refill_room(lanes, room, rate, pending):

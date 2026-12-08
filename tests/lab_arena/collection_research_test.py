@@ -109,7 +109,8 @@ def test_gateway_projects_only_bound_model_turns_and_keeps_labels_separate(
     def channel(_):
         yield source, upstream
 
-    def fetch(request_id, body, *, api):
+    def fetch(request_id, body, *, api, with_cost):
+        assert with_cost
         assert body["model"] == j["model"] and api == "responses"
         return {
             "model": j["model"],
@@ -122,7 +123,7 @@ def test_gateway_projects_only_bound_model_turns_and_keeps_labels_separate(
                     "content": [{"type": "output_text", "text": "Found none."}],
                 }
             ],
-        }
+        }, 400000
 
     run = research.RemoteResearch(
         channel,

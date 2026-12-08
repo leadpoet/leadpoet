@@ -154,10 +154,10 @@ def test_authorized_deepline_result_keeps_exact_search_data_on_partial_run(tmp_p
     }
     calls = []
 
-    def execute(identity, request):
+    def execute(identity, request, *, with_cost=False):
         calls.append(identity)
         assert request == params
-        return result
+        return (result, 2000) if with_cost else result
 
     broker = SimpleNamespace(job=job, catalog=object(), deepline=execute)
     frame = {
@@ -173,7 +173,8 @@ def test_authorized_deepline_result_keeps_exact_search_data_on_partial_run(tmp_p
         "validate_operation_request",
         side_effect=lambda op, p, **kwargs: p,
     ):
-        research._public_call(frame, broker, {}, journal=journal)
+        reply = research._public_call(frame, broker, {}, journal=journal)
+        assert reply["call"]["actual_microusd"] == 2000
         with pytest.raises(ValueError, match="unapproved"):
             research._public_call(
                 dict(
@@ -190,6 +191,7 @@ def test_authorized_deepline_result_keeps_exact_search_data_on_partial_run(tmp_p
     assert [f["authority"] for f in frames] == ["gateway_request", "gateway_result"]
     assert frames[1]["data"]["response"] == result and frames[1]["sequence"] == 7
     assert frames[1]["data"]["request_id"] == "generate-research-7"
+    assert frames[1]["data"]["actual_microusd"] == 2000
 
 
 @pytest.mark.parametrize("zdr,accepted", [(True,True),(False,False),("true",False),(1,False)])

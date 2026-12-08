@@ -247,27 +247,39 @@ def test_reenrolled_same_key_reconciles_holds_left_on_its_revoked_grant(current)
                                    where key_id=%s""", (old_key,), owner=True)
     assert p.rpc("revoke", job["registration_id"], hotkey, "live")["status"] == "revoked"
 
-    def enroll(index, name):
-        grant = list(p.enrollment(index, 1, 2_000_000, fingerprint=fingerprint, alter={"terms_sha256": NEW_TERMS}))
+    def enroll(index, name, key_fingerprint=fingerprint):
+        grant = list(p.enrollment(index, 1, 2_000_000, fingerprint=key_fingerprint, alter={"terms_sha256": NEW_TERMS}))
         grant[6] = Json(dict(grant[6].adapted, provider_credit=proof(name, 2_000_000)))
         assert p.rpc("register", *grant)["status"] == "enrolled"
         return grant
 
-    # Another hotkey funding the same account does not reopen this hotkey's revoked grant.
-    other = enroll(2, "other-hotkey")
-    assert not calls & billing_feed(p)
-    assert p.rpc("revoke", other[0], other[1], "live")["status"] == "revoked"
+    def closed():
+        return not calls & billing_feed(p) and p.rpc("billing_subject", rid, "refused")["credential"] is None
+
+    own = "ABCDEFGHJKLMNPQRSTUVWXYZ".index(hotkey[1])
     # Before 881, a same-key re-enrollment leaves the old holds in its room with no lookup.
-    renewed = enroll("ABCDEFGHJKLMNPQRSTUVWXYZ".index(hotkey[1]), "same-hotkey")
-    assert renewed[1] == hotkey
-    assert not calls & billing_feed(p)
-    assert p.rpc("billing_subject", rid, "refused")["credential"] is None
+    renewed = enroll(own, "same-hotkey")
+    assert renewed[1] == hotkey and closed()
+    assert p.rpc("revoke", renewed[0], renewed[1], "live")["status"] == "revoked"
 
     for _ in range(2):
         install(p, 881)
+    assert closed()
+    # Another hotkey funding the same account does not reopen this hotkey's revoked grant.
+    other = enroll(2, "other-hotkey")
+    assert other[1] != hotkey and closed()
+    assert p.rpc("revoke", other[0], other[1], "live")["status"] == "revoked"
+    # Nor does the same hotkey enrolling a different key.
+    different = enroll(own, "other-key", "sha256:" + digest("a-different-key"))
+    assert different[1] == hotkey and closed()
+    assert p.rpc("revoke", different[0], different[1], "live")["status"] == "revoked"
+
+    renewed = enroll(own, "same-hotkey-again")
     assert calls <= billing_feed(p)
     subject = p.rpc("billing_subject", rid, "refused")
     assert subject["credential"]["key_id"] == old_key and subject["generation"] == "gen-old-refused"
+    room = "select public.collection_clipped_signed_room_v1(%s,1000000000000,null)"
+    before = p.sql(room, (renewed[6].adapted["key_id"],), owner=True)
     # Existing settlement paths prove each charge exactly once on the original receipt.
     refused = (rid, "refused", "gen-old-refused", digest("refusedresponse"), digest("lookup"))
     assert p.rpc("settle_unbilled_refusal", *refused) == {"status": "settled", "cost_microusd": 0}
@@ -276,6 +288,8 @@ def test_reenrolled_same_key_reconciles_holds_left_on_its_revoked_grant(current)
     upstream = (rid, "upstream", "gen-old-upstream", digest("upstreamresponse"), digest("lookup"))
     assert p.rpc("settle_unbilled_refusal", *upstream)["reason"] == "not_an_aged_refusal"
     assert totals(p, old_key) == [settled + 7, unresolved - 50]
+    # Both released holds return to the live grant. The exact late charge stays on the old grant's limit.
+    assert p.sql(room, (renewed[6].adapted["key_id"],), owner=True) - before == 50
     assert billing_feed(p) & calls == {(rid, "upstream")}
     # A vault-sealed original is read only through its own attested vault receipt.
     with p.driver.connect(**p.dsn) as conn, conn.cursor() as c:

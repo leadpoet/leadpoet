@@ -231,3 +231,54 @@ def test_codex_mcp_namespace_is_a_local_tool_but_hosted_tools_stay_outside_the_g
     ):
         with pytest.raises(ValueError, match="hosted search"):
             grant.provider_request("openrouter.responses", {"tools": tools})
+
+
+def test_codex_turns_with_reasoning_controls_are_journaled_but_hidden_reasoning_is_refused(tmp_path):
+    from types import SimpleNamespace
+    from lab_arena import collection_research as research
+
+    grant, job, case, objects = licensed(tmp_path)
+    journal = grant.bind(job, case, objects)
+    shell = {"type": "function", "name": "exec_command", "description": "Run a command",
+             "strict": False, "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}}
+    # Request fields Codex 0.154 sends after the sandbox proxy drops stream, store and telemetry.
+    first = {
+        "model": job["model"], "instructions": "You are a research agent.",
+        "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Research the company."}]}],
+        "tools": [shell, CODEX_MCP_NAMESPACE], "tool_choice": "auto", "parallel_tool_calls": False,
+        "reasoning": {"effort": "medium", "summary": "auto"}, "include": ["reasoning.encrypted_content"],
+        "prompt_cache_key": "019b0f6c-7a1e-7d52-9a4e-3f1c2b8d4e10", "max_output_tokens": 32000,
+    }
+    reasoning = {"type": "reasoning", "id": "rs_1", "encrypted_content": None,
+                 "summary": [{"type": "summary_text", "text": "Inspect the saved evidence first."}]}
+    call = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "namespace": "mcp__tyche",
+            "name": "tyche_inspect", "arguments": "{\"q\":\"filings\"}", "status": "completed"}
+    reply = {"id": "resp_1", "object": "response", "status": "completed", "model": job["model"],
+             "reasoning": {"effort": "medium", "summary": "auto"}, "output": [reasoning, call],
+             "usage": {"input_tokens": 900, "output_tokens": 40, "output_tokens_details": {"reasoning_tokens": 30}}}
+    second = dict(first, input=first["input"] + [
+        {k: v for k, v in reasoning.items() if k != "id"}, {k: v for k, v in call.items() if k != "status"},
+        {"type": "function_call_output", "call_id": "call_1", "output": [{"type": "input_text", "text": "Filed 10-K."}]},
+    ])
+    calls = []
+
+    def model_call(request_id, params, *, api, with_cost=False):
+        calls.append((request_id, api))
+        return (reply, 1200) if with_cost else reply
+
+    broker = SimpleNamespace(job=job, catalog=None, model_call=model_call)
+    for sequence, request in enumerate((first, second)):
+        frame = {"action_sequence": sequence, "operation_id": "openrouter.responses",
+                 "parameters": request, "timeout_ms": 5000}
+        assert research._public_call(frame, broker, {}, journal=journal)["call"]["actual_microusd"] == 1200
+    frames = [json.loads(f.read_text()) for f in sorted(tmp_path.rglob("research-events/*.json"))]
+    assert [f["authority"] for f in frames] == ["gateway_request", "gateway_result"] * 2
+    assert frames[2]["data"]["admitted_parameters"]["reasoning"] == {"effort": "medium", "summary": "auto"}
+    assert journal.complete and len(calls) == 2
+
+    # Encrypted reasoning replayed by the client is still hidden evidence: refuse it before any paid call.
+    hidden = dict(second, input=second["input"][:1] + [dict(reasoning, encrypted_content="gAAAAB" + "x" * 64)])
+    with pytest.raises(ValueError, match="sensitive research evidence refused"):
+        research._public_call({"action_sequence": 2, "operation_id": "openrouter.responses",
+                               "parameters": hidden, "timeout_ms": 5000}, broker, {}, journal=journal)
+    assert len(calls) == 2

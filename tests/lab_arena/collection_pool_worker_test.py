@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import json, os
 import pytest
 
+
 from lab_arena import collection_experiment as xp, collection_judge as judge, contracts
 from lab_arena.collection_generation import CAPTURE_V2
 from lab_arena.collection_intake import GENERATOR_ROUTES, STANDING_ROUTES, SCOPE, scope_id
@@ -1307,3 +1308,16 @@ def test_replay_uses_original_signed_slot_and_receipts(pool_fixture, monkeypatch
         replay(ledger(1, bills), env.objects, run, PROMPT)
     with pytest.raises(ValueError, match="bill or signed entitlement"):
         replay(ledger(0, bills[:-1]), env.objects, run, PROMPT)
+
+
+def test_gtm_first_choices_preserve_rotation_and_corrections():
+    from scripts.run_locked_collection import _prioritize_gtm
+
+    groups = ["P7", "repair", "P10", "P9"] + [f"P8-{i}" for i in range(7)]
+    active = {g: (1, SimpleNamespace(raw={"program": {
+        "collection": "C4" if g == "repair" else "C1", "sandbox": g.split("-")[0],
+    }})) for g in groups}
+    assert _prioritize_gtm(groups, active, False) == ["repair", *groups[4:], "P7"]
+    assert _prioritize_gtm(groups, active, True) == ["P10", "P9", "repair", *groups[4:], "P7"]
+    assert _prioritize_gtm(groups[2:4], active, False) == ["P10", "P9"]
+    assert _prioritize_gtm(["P7"], active, False) == ["P7"]

@@ -887,7 +887,25 @@ def _reserve_preview(stack, path):
     return True
 
 
-def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None):
+def _prioritize_gtm(groups, active, regression):
+    """Rotate within each priority. Keep non-C1 work ahead of fallback packs."""
+    primary, fallback, checks = [], [], []
+    for group in groups:
+        program = active[group][1].raw.get("program") or {}
+        family = program.get("sandbox") if program.get("collection") == "C1" else None
+        if family in ("P9", "P10"):
+            checks.append(group)
+        elif family == "P7":
+            fallback.append(group)
+        else:
+            primary.append(group)
+    if regression:
+        return checks + primary + fallback
+    # Keep a regression-only queue usable when all other routes are held.
+    return primary + fallback or checks
+
+
+def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None, regression=None):
     """Try a disjoint healthy program after a pre-lease refusal, never after an ambiguous claim."""
     from lab_arena.collection_experiment import load_experiment, pool_program_id
     from scripts.collection_review import read_file
@@ -969,6 +987,8 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
             # order from its successor even when another lane has taken it.
             offset = bisect_right(groups, previous)
     groups = groups[offset:] + groups[:offset]
+    if finite_window is not None and regression is not None:
+        groups = _prioritize_gtm(groups, active, regression)
     def remember(group):
         with NamedTemporaryFile(dir=directory, delete=False) as out:
             out.write(group.encode())
@@ -1431,6 +1451,7 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
             lane=lane,
             fundable=funds,
             selected=selected,
+            regression=getattr(args, "regression_turn", None),
             successor_leader=args.successor_first_model,
         )
     except LaneDraining:
@@ -1576,8 +1597,20 @@ def run_governed_lanes(
     # preview and atomic claim still select and authorize every actual payer.
     opening_tick = partial(tick, first_poll=first_poll) if first_poll is not None else tick
     with readers as endpoints, executor as workers:
+        # Reserve at most one regression turn per 19 ordinary completions.
+        # Charge on submission so parallel lanes cannot spend the same turn.
+        ordinary = 0
+        checking = set()
+
         def submit(fn, lane):
-            options = args if not endpoints else argparse.Namespace(**vars(args), shard_chain_reader=endpoints[lane])
+            nonlocal ordinary
+            options = argparse.Namespace(**vars(args))
+            if endpoints:
+                options.shard_chain_reader = endpoints[lane]
+            options.regression_turn = ordinary >= 19
+            if options.regression_turn:
+                ordinary -= 19
+                checking.add(lane)
             return workers.submit(fn, options, lane, deadline)
 
         running = {
@@ -1626,8 +1659,17 @@ def run_governed_lanes(
                         file=sys.stderr,
                         flush=True,
                     )
+                    # An ambiguous claim may have started. Retire this turn
+                    # without reissuing it. Only confirmed empty polls refund.
+                    checking.discard(lane)
                     stopped.add(lane)
                     continue
+                if lane in checking:
+                    checking.remove(lane)
+                    if not count:
+                        ordinary += 19
+                else:
+                    ordinary += count
                 counts[lane] += count
                 progress |= bool(count)
             if progress and clock() < deadline and timer_active():

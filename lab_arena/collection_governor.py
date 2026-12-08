@@ -96,8 +96,12 @@ class GovernedIntake(CollectionIntake):
         self.independent_research = independent_research
         self.required_research_tariff = required_research_tariff
 
-    def _refresh_research_provider_room(self):
-        """Refresh an expired provider observation without a paid lease or provider call."""
+    def refresh_research_provider_room(self):
+        """Refresh an expired provider observation without a paid lease or provider call.
+
+        Claims call this, and so does the broker before a research Deepline call:
+        a Deepline price and room reading counts for only 15 minutes.
+        """
         from lab_arena import collection_vault
         from lab_arena.lead_orders.vault_client import VaultUnavailable
         from lead_order_vault import trust
@@ -131,7 +135,7 @@ class GovernedIntake(CollectionIntake):
         if params["terms_hash"] in LIVE_RESEARCH_GRANT_HASHES:
             routes["_research_registration"] = self.research_registration
             if self.independent_research:
-                self._refresh_research_provider_room()
+                self.refresh_research_provider_room()
                 routes["_research_payer_selection"] = "signed-provider-grants-v1"
                 if self.required_research_tariff:
                     routes["_required_research_tariff"] = self.required_research_tariff

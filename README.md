@@ -30,7 +30,7 @@ Use your registered SN71 wallet to enroll. This example authorizes **$5 total**:
 leadpoet collection-register --wallet-name miner --spend-limit-usd 5
 ```
 
-The CLI shows the terms before signing. You can check charges and stop funding at any time. [Miner guide](docs/locked-collection.md#enrollment)
+The CLI shows the terms before signing. You can check charges and stop funding at any time. Run `leadpoet` with no arguments (or `python3 miner.py`) for a menu that submits keys, lists your submissions, increases a spending cap and stops a submission. [Miner guide](docs/locked-collection.md#enrollment)
 
 ## Install and register
 

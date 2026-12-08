@@ -30,7 +30,7 @@ from lab_arena.collection_pool import (
     POOL_TERMS_HASH,
     STANDING_POOL_SCOPES,
     require_reward_rate,
-    standing_terms_for_scope, research_terms_by_rate,
+    raisable_terms, standing_terms_for_scope, research_terms_by_rate,
 )
 from lab_arena import collection_logging, contracts, store
 from lab_arena.credentials import OPENROUTER_FUNDING_FIELDS
@@ -127,7 +127,7 @@ SYNTHETIC_SCENARIO = re.compile(
 SCOPE = {
     op: "lab_arena.collection." + op + ".v1"
     for op in (
-        "register", "revoke", "statement", "receipts",
+        "register", "revoke", "increase", "statement", "receipts",
         "decisionmodels_register", "decisionmodels_revoke", "decisionmodels_statement",
     )
 }
@@ -200,6 +200,17 @@ _SIGNATURES = {
         ("deepline", "jsonb"),
     ),
     "revoke": (("id", "uuid"), ("hotkey", "text"), ("mode", "text")),
+    "increase_cap": (
+        ("id", "uuid"),
+        ("registration", "uuid"),
+        ("hotkey", "text"),
+        ("owner", "text"),
+        ("mode", "text"),
+        ("from", "bigint"),
+        ("to", "bigint"),
+        ("request", "jsonb"),
+        ("terms", "text[]"),
+    ),
     "claim": (
         ("job", "uuid"),
         ("token_hash", "text"),
@@ -513,6 +524,21 @@ def standing_limit(body):
     return _micros(body["spend_limit_microusd"], 1)
 
 
+CAP_INCREASE_FIELDS = {"registration_id", "spend_limit_microusd", "increase_microusd", "new_spend_limit_microusd"}
+MIN_CAP_INCREASE_MICROUSD = 10_000  # one cent
+
+
+def cap_increase(body):
+    """The signed raise: the limit the miner saw, the amount added and the new limit."""
+    if not isinstance(body, Mapping) or set(body) != CAP_INCREASE_FIELDS:
+        raise IntakeError("collection_request_invalid", 400)
+    current = _micros(body["spend_limit_microusd"], 1)
+    added = _micros(body["increase_microusd"], MIN_CAP_INCREASE_MICROUSD)
+    if body["new_spend_limit_microusd"] != current + added:
+        raise IntakeError("collection_request_invalid", 400)
+    return _uuid(body["registration_id"]), current, _micros(current + added, 1)
+
+
 def _micros(value, minimum):
     if type(value) is not int or not minimum <= value <= MAX_MICROUSD:
         raise IntakeError("collection_money_invalid")
@@ -537,6 +563,7 @@ def register_signatures():
     store.FUNCTION_SIGNATURES.setdefault("collection_governed_claim_v1",
         store.FUNCTION_SIGNATURES["collection_priced_claim_v1"] + (("p_epoch","bigint"),("p_routes","jsonb")))
     store.FUNCTION_SIGNATURES.setdefault("collection_interrupted_pilot_judges_v1", (("p_batch", "text"),))
+    store.FUNCTION_SIGNATURES.setdefault("collection_cap_increases_v1", (("p_registrations", "uuid[]"),))
     store.FUNCTION_SIGNATURES.setdefault("collection_training_consents_v1", (("p_batch", "text"),))
     store.FUNCTION_SIGNATURES.setdefault("collection_export_rosters_v1", (("p_batches", "text[]"),))
     store.FUNCTION_SIGNATURES.setdefault("collection_open_correction_quotes_v1", ())
@@ -781,6 +808,24 @@ class CollectionIntake:
     def revoke(self, hotkey, registration_id):
         return self._rpc(
             "revoke", id=_uuid(registration_id), hotkey=hotkey, mode=self.mode
+        )
+
+    def increase(self, signed, owner):
+        """Raise one active standing grant's lifetime limit. Its sealed keys and consent stay as signed."""
+        if self.mode != "live":
+            raise IntakeError("collection_consent_invalid")
+        registration, current, new_limit = cap_increase(signed["body"])
+        return self._rpc(
+            "increase_cap",
+            id=str(uuid.UUID(hex=signed["request_id"])),
+            registration=registration,
+            hotkey=signed["hotkey"],
+            owner=owner,
+            mode=self.mode,
+            to=new_limit,
+            request=signed,
+            terms=raisable_terms(active_pool_reward_rate(self.transport)),
+            **{"from": current},
         )
 
     def statement(self, hotkey):

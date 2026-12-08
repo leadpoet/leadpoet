@@ -1,0 +1,369 @@
+"""Raise an enrollment's spending limit with one hotkey signature and no provider keys."""
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from uuid import UUID
+import builtins
+import json
+
+import pytest
+import requests
+from bittensor_wallet import Keypair
+
+from lab_arena import collection_cli, collection_intake as intake, collection_trajectories, contracts, miner_cli, miner_menu
+from lab_arena.chain import wallet_signature_verifier
+from lab_arena.collection_pool import (
+    LIVE_RESEARCH_POOL_TERMS_BY_RATE, POOL_TERMS_BY_RATE, POOL_TERMS_PUBLISHED_RATE_HASH, PUBLIC_SCRAPE_TERMS_BY_RATE,
+    LIVE_RESEARCH_PROVIDER_TERMS_BY_RATE, raisable_terms,
+)
+
+MINER = Keypair.create_from_uri("//CapIncreaseMiner")
+OTHER = Keypair.create_from_uri("//CapIncreaseOther")
+GRANT = "1d2c3b4a-0000-4000-8000-000000000001"
+RESEARCH = "1d2c3b4a-0000-4000-8000-000000000002"
+
+
+def raise_request(keypair=MINER, grant=GRANT, before=3_000_000, added=50_000_000, *, timestamp=None):
+    return contracts.build_signed_request(
+        scope=intake.SCOPE["increase"], round_id=intake.scope_id("live"), hotkey=keypair.ss58_address,
+        body={"registration_id": grant, "spend_limit_microusd": before, "increase_microusd": added,
+              "new_spend_limit_microusd": before + added},
+        timestamp=int(datetime.now(timezone.utc).timestamp()) if timestamp is None else timestamp,
+        sign_message=lambda m: keypair.sign(m).hex(),
+    )
+
+
+def test_raise_is_open_only_to_texts_at_or_below_the_published_rate():
+    at_130 = set(raisable_terms(13000))
+    assert POOL_TERMS_PUBLISHED_RATE_HASH in at_130 and POOL_TERMS_BY_RATE[13000][1] in at_130
+    for table in (LIVE_RESEARCH_POOL_TERMS_BY_RATE, LIVE_RESEARCH_PROVIDER_TERMS_BY_RATE, PUBLIC_SCRAPE_TERMS_BY_RATE):
+        assert table[13000][1] in at_130 and table[15000][1] not in at_130
+    assert POOL_TERMS_BY_RATE[15000][1] not in at_130
+    assert POOL_TERMS_BY_RATE[15000][1] in raisable_terms(15000)
+    assert POOL_TERMS_BY_RATE[13000][1] not in raisable_terms(12000)
+    assert POOL_TERMS_PUBLISHED_RATE_HASH in raisable_terms(12000)
+
+
+def service_for(calls, *, banned=()):
+    from lab_arena.service import ArenaService
+
+    def rpc(name, params):
+        calls.append((name, params))
+        if name == "collection_pool_reward_rate_bps_v1":
+            return 13000
+        return {"status": "increased", "registration_id": params["p_registration"],
+                "spend_limit_microusd": params["p_to"]}
+
+    service = object.__new__(ArenaService)
+    service._clock = lambda: datetime.now(timezone.utc)
+    service._config = SimpleNamespace(
+        verify_signature=wallet_signature_verifier, credential_manager=None,
+        defaults=SimpleNamespace(baseline_hotkey="5" + "Y" * 47), accepted_burn_hotkey="5" + "Z" * 47,
+        banned_hotkeys_source=lambda: banned, chain=None)
+    service._store = SimpleNamespace(_transport=SimpleNamespace(rpc=rpc))
+    service.collection_mode = lambda: "live"
+    service._enforce_submission_request_limit = lambda _: None
+    return service
+
+
+def test_gateway_applies_a_signed_raise_with_the_current_owner_and_no_keys(monkeypatch):
+    from lab_arena import service as service_module
+
+    owners = []
+    monkeypatch.setattr(service_module, "resolve_finalized_owner",
+                        lambda chain, hotkey: owners.append(hotkey) or SimpleNamespace(coldkey="5" + "C" * 47))
+    calls = []
+    signed = raise_request()
+    result = service_for(calls).handle_collection_request("increase", signed)
+    assert result == {"status": "increased", "registration_id": GRANT, "spend_limit_microusd": 53_000_000}
+    assert owners == [MINER.ss58_address]
+    name, params = calls[-1]
+    assert name == "collection_increase_cap_v1"
+    assert params == {
+        "p_id": str(UUID(hex=signed["request_id"])), "p_registration": GRANT, "p_hotkey": MINER.ss58_address,
+        "p_owner": "5" + "C" * 47, "p_mode": "live", "p_from": 3_000_000, "p_to": 53_000_000,
+        "p_request": signed, "p_terms": raisable_terms(13000),
+    }
+    assert intake._SIGNATURES["increase_cap"][-1] == ("terms", "text[]")
+
+
+@pytest.mark.parametrize("body, code", [
+    ({"new_spend_limit_microusd": 60_000_000}, "collection_request_invalid"),
+    ({"increase_microusd": 9_999, "new_spend_limit_microusd": 3_009_999}, "collection_money_invalid"),
+    ({"registration_id": "not-a-grant"}, "collection_id_invalid"),
+    ({"extra": 1}, "collection_request_invalid"),
+    ({"increase_microusd": True}, "collection_money_invalid"),
+])
+def test_gateway_refuses_malformed_raises_before_the_database(monkeypatch, body, code):
+    from lab_arena import service as service_module
+    from lab_arena.service import ServiceError
+
+    monkeypatch.setattr(service_module, "resolve_finalized_owner", lambda *a: SimpleNamespace(coldkey="5" + "C" * 47))
+    signed = raise_request()
+    signed = contracts.build_signed_request(
+        scope=signed["scope"], round_id=signed["round_id"], hotkey=MINER.ss58_address,
+        body={**signed["body"], **body}, timestamp=signed["timestamp"], sign_message=lambda m: MINER.sign(m).hex())
+    calls = []
+    with pytest.raises(ServiceError) as raised:
+        service_for(calls).handle_collection_request("increase", signed)
+    assert raised.value.code == code
+    assert all(name != "collection_increase_cap_v1" for name, _ in calls)
+
+
+def test_gateway_refuses_forged_banned_and_stale_raises(monkeypatch):
+    from lab_arena import service as service_module
+    from lab_arena.service import ServiceError
+
+    monkeypatch.setattr(service_module, "resolve_finalized_owner", lambda *a: SimpleNamespace(coldkey="5" + "C" * 47))
+    forged = dict(raise_request(), hotkey=OTHER.ss58_address)
+    stale = raise_request(timestamp=1)
+    for request, code in ((forged, "signature_invalid"), (stale, "collection_request_invalid")):
+        with pytest.raises(ServiceError) as raised:
+            service_for([]).handle_collection_request("increase", request)
+        assert raised.value.code == code
+    with pytest.raises(ServiceError, match="collection_ineligible_hotkey"):
+        service_for([], banned=(MINER.ss58_address,)).handle_collection_request("increase", raise_request())
+
+
+@pytest.mark.parametrize("text, micros", [
+    ("$50", 50_000_000), ("50", 50_000_000), ("12.50", 12_500_000), ("$1,000", 1_000_000_000),
+    (" $ 0.01 ", 10_000), ("$10,000", 10_000_000_000), ("12.5", 12_500_000), ("$10,000.00", 10_000_000_000),
+])
+def test_amounts_are_dollars_and_cents(text, micros):
+    assert collection_cli.increase_amount(text) == micros
+
+
+@pytest.mark.parametrize("text", ["", "abc", "-5", "0", "$0.00", "1.234", "$10,000.01", "nan", "inf", "5e3x",
+                                  "1e100", "99999999999999999999999999999", "1,50", "1,0000", "$$5", "5$"])
+def test_unusable_amounts_are_refused(text):
+    with pytest.raises(collection_cli.MinerSubmissionError):
+        collection_cli.increase_amount(text)
+
+
+class Gateway:
+    """The two gateway calls the raise uses, with a statement that follows the applied raises."""
+
+    def __init__(self, limit=3_000_000, left=88_408, *, drop_first=False, code=None):
+        self.limit, self.left, self.drop_first, self.code = limit, left, drop_first, code
+        self.raises, self.applied, self.statements = [], set(), 0
+
+    def entries(self):
+        return [
+            {"registration_id": GRANT, "task_scope": "sales_sandbox", "created_at": "2026-12-04T17:21:08+00:00",
+             "revoked_at": None, "spend_limit_microusd": self.limit, "available_microusd": self.left, "priority": 0},
+            {"registration_id": RESEARCH, "task_scope": "live_gtm_research", "funded_provider": "deepline",
+             "source_profile": "public-company-html-v1", "created_at": "2026-12-05T02:10:00+00:00",
+             "revoked_at": None, "spend_limit_microusd": 5_000_000, "available_microusd": 5_000_000, "priority": 0},
+            {"registration_id": "1d2c3b4a-0000-4000-8000-000000000003", "task_scope": "sales_sandbox",
+             "created_at": "2026-11-30T00:00:00+00:00", "revoked_at": "2026-12-01T00:00:00+00:00",
+             "spend_limit_microusd": 6_500_000, "available_microusd": 0, "priority": 1},
+        ]
+
+    def post(self, url, *, json, **kwargs):
+        if url.endswith("/statement"):
+            self.statements += 1
+            return SimpleNamespace(status_code=200, json=lambda: {"enrollments": self.entries(), "jobs": []})
+        assert url.endswith("/increase")
+        signed = contracts.validate_signed_request(
+            json, expected_scope=intake.SCOPE["increase"], expected_round_id=intake.scope_id("live"),
+            now=json["timestamp"], verify_signature=wallet_signature_verifier)
+        assert set(json) == {"schema_version", "scope", "round_id", "hotkey", "timestamp", "request_id", "body", "signature"}
+        self.raises.append(signed["request_id"])
+        if self.code:
+            return SimpleNamespace(status_code=409, json=lambda: {"status": "rejected", "code": self.code})
+        body = signed["body"]
+        if signed["request_id"] not in self.applied:
+            assert body["spend_limit_microusd"] == self.limit
+            self.applied.add(signed["request_id"])
+            self.limit, self.left = body["new_spend_limit_microusd"], self.left + body["increase_microusd"]
+        if self.drop_first and len(self.raises) == 1:
+            raise requests.ConnectionError("reply lost")
+        return SimpleNamespace(status_code=200, json=lambda: {
+            "status": "increased", "registration_id": body["registration_id"], "spend_limit_microusd": self.limit})
+
+
+def test_a_lost_reply_is_resent_with_the_same_signature_and_applied_once(monkeypatch):
+    monkeypatch.setattr(collection_cli.time, "sleep", lambda _: None)
+    gateway = Gateway(drop_first=True)
+    entry = gateway.entries()[0]
+    result = collection_cli.send_increase("http://gw/arena/v1/collection/", MINER, entry, 50_000_000, gateway)
+    assert result["spend_limit_microusd"] == 53_000_000
+    assert len(gateway.raises) == 2 and len(set(gateway.raises)) == 1 and len(gateway.applied) == 1
+
+
+class Replies:
+    """A gateway that answers each send in turn."""
+
+    def __init__(self, *replies):
+        self.replies, self.sent = list(replies), []
+
+    def post(self, url, *, json, **kwargs):
+        self.sent.append(json["request_id"])
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        status, body = reply
+        return SimpleNamespace(status_code=status, json=(lambda: body) if body is not ValueError else _no_json)
+
+
+def _no_json():
+    raise ValueError("not json")
+
+
+@pytest.mark.parametrize("replies, code", [
+    # After a send that may have been applied, every refusal is reported as unconfirmed.
+    ((requests.ConnectionError("reply lost"), (429, {"code": "submission_rate_limited"})), "collection_cap_increase_unconfirmed"),
+    (((503, {"code": "collection_unavailable"}), (409, {"code": "collection_cap_changed"})), "collection_cap_increase_unconfirmed"),
+    ((requests.ConnectionError("reply lost"),) * 3, "collection_cap_increase_unconfirmed"),
+    # A success reply that cannot be read is unconfirmed too.
+    (((200, ValueError),), "collection_cap_increase_unconfirmed"),
+    (((200, ["increased"]),), "collection_cap_increase_unconfirmed"),
+    # A refusal of the first delivery is final.
+    (((429, {"code": "submission_rate_limited"}),), "submission_rate_limited"),
+    (((400, ["bad"]),), "collection_request_failed"),
+])
+def test_uncertain_sends_are_never_reported_as_refused(monkeypatch, replies, code):
+    monkeypatch.setattr(collection_cli.time, "sleep", lambda _: None)
+    gateway = Replies(*replies)
+    with pytest.raises(collection_cli.MinerSubmissionError) as raised:
+        collection_cli.send_increase("http://gw/arena/v1/collection/", MINER, Gateway().entries()[0], 1_000_000, gateway)
+    assert raised.value.code == code and len(set(gateway.sent)) == 1
+
+
+@pytest.mark.parametrize("code", ["collection_cap_changed", "collection_cap_increase_unavailable",
+                                  "collection_cap_increase_revoked", "registration_unknown"])
+def test_refusals_are_reported_in_plain_words(code):
+    with pytest.raises(collection_cli.MinerSubmissionError) as raised:
+        collection_cli.send_increase("http://gw/arena/v1/collection/", MINER, Gateway().entries()[0], 1_000_000,
+                                     Gateway(code=code))
+    assert raised.value.code == code and code in collection_cli._ERROR_GUIDANCE
+
+
+def test_unattended_command_raises_by_registration(monkeypatch, capsys):
+    gateway = Gateway()
+    args = miner_cli.build_parser().parse_args([
+        "collection-increase", "--hotkey-uri", "//CapIncreaseMiner", "--api-base-url", "http://127.0.0.1:9",
+        "--registration-id", GRANT, "--increase-usd", "$50", "--yes"])
+    assert collection_cli.run(args, miner_cli._keypair, session=gateway) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "increased", "registration_id": GRANT, "spend_limit_microusd": 53_000_000}
+    args.increase_usd, args.registration_id = "10000", "1d2c3b4a-0000-4000-8000-000000000003"
+    assert collection_cli.run(args, miner_cli._keypair, session=gateway) == 2
+    assert "Check the registration ID" in capsys.readouterr().err
+
+
+def test_export_proves_a_raised_limit_from_its_signed_chain():
+    first = raise_request(before=3_000_000, added=50_000_000, timestamp=1)
+    second = raise_request(before=53_000_000, added=7_000_000, timestamp=2)
+    prove = collection_trajectories._raised_limit
+    who = dict(hotkey=MINER.ss58_address, registration_id=GRANT, mode="live")
+    assert prove(3_000_000, 60_000_000, [first, second], **who) == 60_000_000
+    # A raise signed after the export read the current limit waits for the next export.
+    assert prove(3_000_000, 53_000_000, [first, second], **who) == 53_000_000
+    assert prove(3_000_000, 60_000_000, [], **who) == 3_000_000
+    for chain, override in (
+        ([second], {}),  # a gap
+        ([first, first], {}),  # the same raise twice
+        ([first], {"hotkey": OTHER.ss58_address}),
+        ([first], {"registration_id": RESEARCH}),
+        ([dict(first, body={**first["body"], "increase_microusd": 60_000_000,
+                            "new_spend_limit_microusd": 63_000_000})], {}),  # altered after signing
+    ):
+        with pytest.raises((ValueError, contracts.ArenaContractError)):
+            prove(3_000_000, 60_000_000, chain, **{**who, **override})
+
+
+def drive(monkeypatch, capsys, answers, gateway, args=()):
+    replies = iter(answers)
+    shown = []
+
+    def typed(prompt=""):
+        shown.append(prompt)
+        print(prompt, end="")
+        value = next(replies)
+        print(value)
+        return value
+
+    monkeypatch.setattr(builtins, "input", typed)
+    parsed = miner_cli.build_parser().parse_args(["interactive", "--api-base-url", "http://127.0.0.1:9", *args])
+    code = miner_menu.main(parsed, lambda a: Keypair.create_from_uri("//CapIncreaseMiner"), gateway)
+    return code, capsys.readouterr().out
+
+
+def test_menu_raises_a_submission_by_a_dollar_amount(monkeypatch, capsys):
+    gateway = Gateway()
+    code, screen = drive(monkeypatch, capsys, ["", "", "4", "1", "fifty", "$50", "y", "6"], gateway)
+    assert code == 0 and gateway.limit == 53_000_000 and len(gateway.applied) == 1
+    assert "  4. Increase spending cap for existing submission" in screen
+    assert "  1. OpenRouter   $3.00 limit   $0.09 left   added Dec 4 (reserve)" in screen
+    assert "  2. Deepline     $5.00 limit   $5.00 left   added Dec 5 (reserve)" in screen
+    assert "2026-11-30" not in screen and "$6.50" not in screen  # stopped submissions are not offered
+    assert "Enter a dollar amount, like $50." in screen
+    assert "Your spending limit will go from $3.00 to $53.00." in screen
+    assert "Done. Your spending limit is now $53.00, with $50.09 left to spend." in screen
+    assert "runtime key" not in screen and "API key" not in screen and "management key" not in screen
+
+
+def test_menu_cancels_refuses_and_caps_without_changes(monkeypatch, capsys):
+    gateway = Gateway(limit=9_990_000_000)
+    code, screen = drive(monkeypatch, capsys, ["", "", "4", "1", "$20,000", "$20", "$10", "n", "4", "", "9", "q"], gateway)
+    assert code == 0 and gateway.raises == [] and gateway.limit == 9_990_000_000
+    assert screen.count("The most one submission can have is $10,000.00. You can add up to $10.00.") == 2
+    assert "Cancelled. Nothing changed." in screen
+    assert "Enter a number from 1 to 6." in screen
+
+    refused = Gateway(code="collection_cap_increase_unavailable")
+    code, screen = drive(monkeypatch, capsys, ["", "", "4", "2", "5", "yes", "6"], refused)
+    assert "This submission was signed under earlier terms, so its limit can't be raised. Stop it, then submit the key again." in screen
+    assert refused.limit == 3_000_000
+
+
+def test_menu_reports_an_unopenable_hotkey(monkeypatch, capsys, tmp_path):
+    replies = iter(["nowallet", "nohotkey"])
+    monkeypatch.setattr(builtins, "input", lambda prompt="": next(replies))
+    parsed = miner_cli.build_parser().parse_args(["interactive", "--wallet-path", str(tmp_path)])
+    assert miner_menu.main(parsed, miner_cli._keypair, Gateway()) == 2
+    assert "Couldn't open that hotkey. Check the wallet and hotkey names." in capsys.readouterr().out
+
+
+def test_wallet_options_alone_open_the_menu(monkeypatch):
+    seen = []
+    monkeypatch.setattr(miner_cli, "interactive", lambda args: seen.append(args.wallet_name) or 0)
+    assert miner_cli.main(["--wallet-name", "miner"]) == 0 and seen == ["miner"]
+
+
+def test_export_accepts_a_raised_pool_grant_only_with_its_signed_raises():
+    from lab_arena.collection_pool import POOL_SCOPE, POOL_TERMS_HASH
+
+    body = {"task_scope": POOL_SCOPE, "terms_sha256": POOL_TERMS_HASH, "credentials_sha256": "sha256:" + "a" * 64,
+            "spend_limit_microusd": 3_000_000, "priority": 0}
+    envelope = contracts.build_signed_request(
+        scope=intake.SCOPE["register"], round_id=intake.scope_id("live"), hotkey=MINER.ss58_address, timestamp=1,
+        sign_message=lambda m: MINER.sign(m).hex(), body=body)
+    grant = str(UUID(hex=envelope["request_id"]))
+    job = {"job_id": "run", "miner_hotkey": MINER.ss58_address}
+    auth = dict(job, consent=envelope, registration_id=grant, mode="live", generator_calls=1, unresolved=0,
+                miner_cost_microusd=25, spend_limit_microusd=53_000_000, priority=0)
+    raises = {}
+
+    def rpc(name, params):
+        return raises if name == "collection_cap_increases_v1" else [auth]
+
+    def verify():
+        return collection_trajectories.verified_grants(
+            SimpleNamespace(rpc=rpc), "pool-" + "1" * 64, [job], mode="live", scope=POOL_SCOPE, digest=POOL_TERMS_HASH)
+
+    with pytest.raises(ValueError, match="original enrollment body"):
+        verify()  # $53 with no signed raise
+    raises[grant] = [raise_request(grant=grant, timestamp=2)]
+    assert verify()["run"]["spend_limit_microusd"] == 53_000_000
+    raises[grant] = [raise_request(OTHER, grant=grant, timestamp=2)]
+    with pytest.raises(ValueError, match="does not continue"):
+        verify()  # signed by another hotkey
+
+
+def test_menu_refuses_a_new_limit_above_the_maximum(monkeypatch, capsys):
+    code, screen = drive(monkeypatch, capsys, ["", "", "1", "$20,000", "1e100", "", "6"], Gateway())
+    assert code == 0
+    assert "The most one submission can have is $10,000.00." in screen and "Enter a dollar amount, like $20." in screen
+    assert "Traceback" not in screen and "agreement" not in screen

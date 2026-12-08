@@ -2957,6 +2957,15 @@ class ArenaService:
                         term_args += (signed["body"]["source_profile"],)
                 published = self.collection_terms(*term_args) if mode == "live" else None
                 return intake.register(signed, owner.coldkey, request["credentials"], published=published)
+            if operation == "increase":
+                # Only the enrolled hotkey's own signature raises its limit; the stored keys are never resent.
+                self._enforce_submission_request_limit(hk)
+                if hk in self._config.banned_hotkeys_source() or hk in (
+                    self._config.defaults.baseline_hotkey, self._config.accepted_burn_hotkey,
+                ):
+                    raise ServiceError("collection_ineligible_hotkey", 403)
+                owner = resolve_finalized_owner(self._config.chain, hk)
+                return intake.increase(signed, owner.coldkey)
             if operation == "revoke" and set(signed["body"]) == {"registration_id"}:
                 return intake.revoke(hk, signed["body"]["registration_id"])
             if operation == "statement" and not signed["body"]:

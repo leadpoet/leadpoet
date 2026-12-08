@@ -28,6 +28,29 @@ def _verify_funding_signature(hotkey, signature, message):
         return chain.verify_hotkey_signature(hotkey, signature, message)
 
 
+def _raised_limit(limit, current, raises, *, hotkey, registration_id, mode):
+    """Follow a grant's signed limit raises, oldest first, from its signed enrollment limit to its current one."""
+    from lab_arena import collection_intake as intake
+
+    if not isinstance(raises, list):
+        raise ValueError("invalid spending limit raises")
+    for document in raises:
+        if limit == current:
+            break  # a raise signed after this read is proven on the next export
+        signed = contracts.validate_signed_request(
+            document, expected_scope=intake.SCOPE["increase"], expected_round_id=intake.scope_id(mode),
+            now=document["timestamp"], verify_signature=_verify_funding_signature,
+        )
+        try:
+            grant, before, after = intake.cap_increase(signed["body"])
+        except intake.IntakeError:
+            raise ValueError("invalid spending limit raise") from None
+        if signed["hotkey"] != hotkey or grant != registration_id or before != limit:
+            raise ValueError("spending limit raise does not continue its grant")
+        limit = after
+    return limit
+
+
 def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending=False, subset=False):
     """Use the original signed registration of each actual job, including retries."""
     from lab_arena import collection_intake as intake
@@ -64,6 +87,19 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
         raise ValueError("missing or duplicate job funding consent")
     from lab_arena.collection_intake import SCOPE, scope_id
 
+    raises = None
+
+    def signed_raises(registration_id):
+        # Read only when a grant's limit differs from its signed enrollment limit.
+        nonlocal raises
+        if raises is None:
+            grants = {row["registration_id"] for row in rows} | {
+                row["deepline_funder"]["registration_id"] for row in rows if isinstance(row.get("deepline_funder"), dict)}
+            raises = database.rpc("collection_cap_increases_v1", {"p_registrations": sorted(grants)})
+            if not isinstance(raises, dict):
+                raise ValueError("invalid spending limit raises")
+        return raises.get(registration_id, [])
+
     for j in jobs:
         auth = by_id[j["job_id"]]
         envelope = auth["consent"]
@@ -80,6 +116,10 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
         terms_hash = body.get("terms_sha256")
         if pool:
             cap = intake.standing_limit(body)
+            current = auth.get("spend_limit_microusd")
+            if type(current) is int and current > cap:  # limits only rise, each by a signed raise
+                cap = _raised_limit(cap, current, signed_raises(auth["registration_id"]),
+                                    hotkey=j["miner_hotkey"], registration_id=auth["registration_id"], mode=mode)
             # A pre-existing grant can receive a prospective increase. A job
             # must never be assigned below the miner's signed standing terms.
             rate = job_reward_rate(j)
@@ -99,7 +139,12 @@ def verified_grants(database, batch, jobs, *, mode, scope, digest, allow_pending
                     proof, expected_scope=SCOPE["register"], expected_round_id=scope_id(mode),
                     now=proof["timestamp"], verify_signature=_verify_funding_signature,
                 )
-                if (intake.standing_limit(dl["body"]) != tool["limit"]
+                tool_limit = intake.standing_limit(dl["body"])
+                if type(tool.get("limit")) is int and tool["limit"] > tool_limit:
+                    tool_limit = _raised_limit(tool_limit, tool["limit"], signed_raises(tool["registration_id"]),
+                                               hotkey=tool["miner_hotkey"], registration_id=tool["registration_id"],
+                                               mode=mode)
+                if (tool_limit != tool["limit"]
                         or dl["body"].get("funded_provider") != "deepline"
                         or dl["body"].get("terms_sha256") != research_terms_by_rate("deepline", dl["body"].get("source_profile"))[rate][1]
                         or dl["hotkey"] != tool["miner_hotkey"]

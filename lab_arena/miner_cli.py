@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--source", required=True, help="directory with harness.py")
     _common_arguments(source)
     interactive = commands.add_parser(
-        "interactive", help="show current funding terms and how to enroll"
+        "interactive", help="open the miner menu (default): submit keys, view, raise or stop them"
     )
     _common_arguments(interactive)
     interactive.set_defaults(mode=None)
@@ -127,6 +127,10 @@ def submit_source(args) -> int:
 
 
 def interactive(args) -> int:
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        from lab_arena import miner_menu
+
+        return miner_menu.main(args, _keypair)
     print(
         "View comparison terms with leadpoet collection-terms, or use "
         "leadpoet collection-terms --task-scope synthetic_corrections for corrections.\n"
@@ -153,7 +157,9 @@ def retry_credits(args) -> int:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    args = build_parser().parse_args(argv or ["interactive"])
+    if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help")):
+        argv = ["interactive", *argv]  # the menu, with any wallet options
+    args = build_parser().parse_args(argv)
     public_gateway = args.api_base_url.strip().lower().rstrip("/") in {PUBLIC_GATEWAY, PUBLIC_GATEWAY + ":443"}
     if public_gateway and args.command in {"submit-model", "submit-source", "retry-credit-failures"}:
         print(

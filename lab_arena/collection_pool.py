@@ -198,6 +198,20 @@ LIVE_RESEARCH_GRANT_HASHES = frozenset(
 STANDING_POOL_SCOPES = (POOL_SCOPE, LIVE_RESEARCH_POOL_SCOPE)
 
 
+def raisable_terms(published_rate_bps):
+    """Signed texts whose spending limit a miner may raise at this published multiplier.
+
+    A raise adds new funding under the grant's own signed text. It is open to the
+    published-rate agreement and to fixed-rate texts at or below the published
+    multiplier, so no raise extends a reward rate above the current one.
+    """
+    rate = require_reward_rate(published_rate_bps)
+    tables = (POOL_TERMS_BY_RATE, LIVE_RESEARCH_POOL_TERMS_BY_RATE,
+              LIVE_RESEARCH_PROVIDER_TERMS_BY_RATE, PUBLIC_SCRAPE_TERMS_BY_RATE)
+    return sorted({POOL_TERMS_PUBLISHED_RATE_HASH}
+                  | {digest for table in tables for signed, (_, digest) in table.items() if signed <= rate})
+
+
 def standing_terms_for_scope(task_scope, reward_rate_bps=15000):
     if task_scope == POOL_SCOPE:
         require_reward_rate(reward_rate_bps)

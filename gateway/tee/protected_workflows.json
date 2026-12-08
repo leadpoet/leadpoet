@@ -962,7 +962,7 @@
       "symbol": "__module__"
     },
     {
-      "ast_sha256": "sha256:2270042991a45f885673e252e7820126b3c66c95b573d7481af34a5ddf0dea6e",
+      "ast_sha256": "sha256:b6609e9c5c933f97915f3ecc513b5065daa92ebad49f14db16a6ae085122a790",
       "path": "leadpoet_canonical/subtensor_events_v2.py",
       "symbol": "__module__"
     },
@@ -1032,7 +1032,7 @@
       "symbol": "inspect_exact_host_gateway_runtime"
     }
   ],
-  "manifest_hash": "sha256:b596043336b0f1c222df728fe95848f914eae3ccf57af364095acf2877097d4d",
+  "manifest_hash": "sha256:f93ce483ef3a7705f56d20558852b8fbf62df32387dec35b947c4aec6bec43fe",
   "protected_source_commit": "8897e0c35067dc08a3ee48112c3fa58dec7b576a",
   "schema_version": "leadpoet.protected_workflows.v2"
 }

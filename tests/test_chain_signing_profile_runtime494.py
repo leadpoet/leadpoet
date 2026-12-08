@@ -65,8 +65,12 @@ def test_measured_finney_runtime_uses_mechanism_call_and_transaction_version_two
     assert preimage == expected
 
 
-def test_runtime_498_weight_commit_matches_finalized_metadata():
-    fixture = Path(__file__).parent / "fixtures" / "subtensor_events_spec498_block9639045.json"
+@pytest.mark.parametrize("name", [
+    "subtensor_events_spec498_block9639045.json",
+    "subtensor_events_spec499_block9680442.json",
+])
+def test_measured_runtime_weight_commit_matches_finalized_metadata(name):
+    fixture = Path(__file__).parent / "fixtures" / name
     observed = json.loads(fixture.read_bytes())
     profile = select_chain_signing_profile(
         _profile(), runtime_version=observed["runtime_version"], genesis_hash=observed["genesis_hash"],

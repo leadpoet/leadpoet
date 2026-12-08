@@ -107,10 +107,11 @@ signs. A changed transaction version is rejected until it is measured. Runtime
 call index, call fields, signed extensions and encoded call are identical.
 Reveal proofs still need a measured event profile for each runtime.
 
-The fixtures for runtimes 495, 497 and 498 use finalized blocks 9,578,566,
-9,587,206 and 9,639,045, respectively. Each fixture pairs the parent block's
-runtime metadata with SN71 reveal events for validator UIDs 0 and 155 in the
-finalized block.
+The fixtures for runtimes 495, 497, 498 and 499 use finalized blocks
+9,578,566, 9,587,206, 9,639,045 and 9,680,442, respectively. Each fixture
+pairs the parent block's runtime metadata with SN71 reveal events in the
+finalized block: validator UIDs 0 and 155 through runtime 498, and UIDs 250,
+72 and 3 for runtime 499.
 
 Reward-basis v2 uses the [improvement reward slots](arena_reward_slots.md).
 The gateway and validator use the same canonical slot allocation code. Keep

@@ -68,7 +68,10 @@ def approve(p, text, purpose="auto-refill: test window", enabled=True):
 
 
 def reserve(p, label, slots, **kwargs):
-    text = receipt(label, slots)
+    return register_window(p, receipt(label, slots), **kwargs)
+
+
+def register_window(p, text, **kwargs):
     sha = approve(p, text, **kwargs)
     assert p.sql("select arena_ops.register_auto_refill_reserve_v1(%s)", (text,), owner=True)[
         "scope_sha256"
@@ -83,6 +86,47 @@ def visit(p, *, role="lab_arena_service", isolation="READ COMMITTED"):
             c.execute("set local role " + role)
             c.execute("select public.collection_auto_refill_v1()")
             return c.fetchone()[0]
+
+
+@pytest.mark.parametrize("size", [1, 5])
+def test_qualification_floor_with_covered_aggregate(refill, size):
+    from uuid import uuid4
+    from psycopg2.extras import Json
+    from tests.lab_arena.collection_v3_governor_pg_test import B, POOL_TERMS_HASH, ROUTES
+
+    p = refill
+    for version in (878, 882, 882):
+        install(p, version)
+    for i in range(8):
+        select(p, "fallback", i, 0, 100)
+    for i in range(size):
+        select(p, "qualification", i, 0, 100)
+    reserve(p, "regression", range(2))
+    register_window(p, receipt("held-fit", range(2), model=B).replace("P9-s1001", "P8-s1001"))
+    mixed = json.loads(receipt("fit", range(2)).replace("P9-s1001", "P8-s1001"))
+    mixed["slots"].extend(json.loads(receipt("paired", range(1)))["slots"])
+    mixed["slots"].sort()
+    first = register_window(p, json.dumps(mixed, sort_keys=True, separators=(",", ":")))
+    register_window(p, receipt("more-fit", range(2)).replace("P9-s1001", "P8-s1002"))
+    p.rpc("route_backoff", B, ROUTES[B], 120)
+    assert visit(p)["status"] == "stalled"
+    assert p.rpc(
+        "governed_claim", str(uuid4()), "sha256:" + digest("lease"),
+        "pool-" + digest("qualification"), "live", p.harness,
+        Json(["P8-s1001"] * size), Json([A] * size), Json({A: 0}),
+        Json({A: 100}), POOL_TERMS_HASH, A, 201, Json({A: ROUTES[A]}),
+    )
+    result = visit(p)
+    assert result["ready"] >= result["target"]
+    if size == 1:
+        assert result["scope_sha256"] == first
+        assert len(selected(p, "fit")) == 2
+        assert len(selected(p, "paired")) == 1
+    else:
+        assert result["status"] == "covered"
+    assert visit(p)["status"] == "covered"
+    assert not selected(p, "regression") and not selected(p, "more-fit")
+    assert not selected(p, "held-fit")
 
 
 def selected(p, label):

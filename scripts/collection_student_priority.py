@@ -17,7 +17,7 @@ from lab_arena.collection_programs import (
     is_eligible_training_ordinal,
 )
 from lab_arena.collection_intake import STANDING_ROUTES
-from lab_arena.collection_pool import pool_grant_rate, require_reward_rate
+from lab_arena.collection_pool import FIXED_POOL_RATE_BY_TERMS, pool_grant_rate, require_reward_rate
 from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
 
 MODEL = INKLING_STUDENT
@@ -176,6 +176,8 @@ def promote_original_slots(c, ops):
 def queue_reservation_rate(cursor, offered_rate):
     """Budget the queue for the highest rate the current allocator can assign."""
     require_reward_rate(offered_rate)
+    if offered_rate >= max(FIXED_POOL_RATE_BY_TERMS.values()):
+        return offered_rate  # no fixed-rate grant can earn more
     cursor.execute(
         """select distinct r.consent#>>'{body,terms_sha256}'
              from public.collection_funding_candidates_v1(NULL) f

@@ -7,7 +7,7 @@ from hashlib import file_digest
 import json
 from zipfile import ZipFile
 
-from lab_arena.collection_pool import MAX_REWARD_RATE_BPS, MIN_REWARD_RATE_BPS
+from lab_arena.collection_pool import is_reward_rate
 
 
 def funded_witnesses(cursor, tier, since):
@@ -57,7 +57,7 @@ def original_bills(cursor, witnesses):
             if (
                 not artifact
                 or grade not in ("accepted", "code_rejected")
-                or not MIN_REWARD_RATE_BPS <= rate <= MAX_REWARD_RATE_BPS
+                or not is_reward_rate(rate)
                 or calls != priced
                 or cost <= 0
                 or target != (int(cost) * rate + 9999) // 10000

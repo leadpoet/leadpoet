@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 
-from lab_arena.collection_pool import MAX_REWARD_RATE_BPS, MIN_REWARD_RATE_BPS
+from lab_arena.collection_pool import is_reward_rate
 from scripts.arena_rds_migration import connect
 from scripts.queue_priority import change_priority
 
@@ -66,7 +66,7 @@ def visit(db, priority, *, apply=False):
         lanes, rate, starts, ready, enabled, funds, leased = c.fetchone()
         goal = target(lanes, starts)
         result = dict(ready=ready, starts_30m=starts, target=goal, lanes=lanes)
-        if not enabled or not MIN_REWARD_RATE_BPS <= (rate or 0) <= MAX_REWARD_RATE_BPS or not funds:
+        if not enabled or not is_reward_rate(rate) or not funds:
             return dict(result, status="paused_or_unfunded")
         c.execute(RESERVE)
         reserves = c.fetchall()

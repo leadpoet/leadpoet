@@ -65,6 +65,14 @@ def require_reward_rate(rate_bps):
     return rate_bps
 
 
+def is_reward_rate(rate_bps):
+    try:
+        require_reward_rate(rate_bps)
+    except ValueError:
+        return False
+    return True
+
+
 def pool_grant_rate(terms_hash, published_rate_bps):
     """The rate a sandbox grant earns on a run authorized now, or None if it is not a pool grant."""
     if terms_hash == POOL_TERMS_PUBLISHED_RATE_HASH:

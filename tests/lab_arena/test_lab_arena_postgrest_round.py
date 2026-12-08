@@ -26,6 +26,10 @@ from tests.lab_arena.test_lab_arena_postgrest_route import make_transport, stack
 
 psycopg2 = pytest.importorskip("psycopg2")
 
+# First defined by migrations newer than this frozen PostgREST stack (827). Both
+# transports must report the same missing function; remove an entry once the
+# stack installs it.
+LATER_THAN_STACK = frozenset({"collection_auto_refill_v1"})
 ROUTING_OR_COERCION_MARKERS = ("code=42883", "code=42P01", "code=22P02", "code=22003", "code=22007", "PGRST", "HTTP 404", "HTTP 400 code=None")
 
 
@@ -219,6 +223,14 @@ def test_full_round_through_postgrest_reaches_every_service_function(stack, tmp_
     try:
         for function in sorted(set(FUNCTION_SIGNATURES) - reached):
             params = {name: placeholder(name, sql_type) for name, sql_type in FUNCTION_SIGNATURES[function]}
+            if function in LATER_THAN_STACK:
+                with pytest.raises(ArenaStoreError) as missing:
+                    native.rpc(function, params)
+                with pytest.raises(ArenaStoreError) as routed:
+                    harness.transport.rpc(function, params)
+                assert (missing.value.store_error.get("code"), routed.value.store_error.get("code")) == (
+                    "42883", "PGRST202"), function
+                continue
             try:
                 expected = native.rpc(function, params)
             except ArenaStoreError as expected_error:

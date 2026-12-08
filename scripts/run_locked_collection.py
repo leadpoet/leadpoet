@@ -1313,7 +1313,9 @@ def _auto_refill(directory, database, *, clock=time.time):
         with lock_pool_directory(folder, timeout=0.01):
             if recent():
                 return None
+            now = clock()
             stamp.touch()
+            os.utime(stamp, (now, now))  # The same clock decides the next visit.
             result = database.rpc("collection_auto_refill_v1", {})
     except TimeoutError:
         return None  # Another shard is visiting.

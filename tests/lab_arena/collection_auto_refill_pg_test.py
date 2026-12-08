@@ -88,12 +88,8 @@ def visit(p, *, role="lab_arena_service", isolation="READ COMMITTED"):
             return c.fetchone()[0]
 
 
-@pytest.mark.parametrize("size,age", [(1, None), (5, None), (1, 14), (1, 16), (5, 16)])
-def test_qualification_floor_with_covered_aggregate(refill, size, age):
-    from uuid import uuid4
-    from psycopg2.extras import Json
-    from tests.lab_arena.collection_v3_governor_pg_test import B, POOL_TERMS_HASH, ROUTES
-
+@pytest.fixture
+def qualification_refill(refill):
     p = refill
     install(p, 878)
     # This limited fixture lacks the unrelated functions 882 patches. Apply its exact refill edit.
@@ -102,8 +98,18 @@ def test_qualification_floor_with_covered_aggregate(refill, size, age):
             "DO $$ BEGIN EXECUTE replace(pg_get_functiondef('public.collection_auto_refill_v1()'::regprocedure),"
             " 'OR rate IS DISTINCT FROM 13000 OR', 'OR rate IS NULL OR rate NOT BETWEEN 10000 AND 20000 OR'); END $$"
         )
-    for version in (883, 883, 884, 884):
+    for version in (883, 883, 884, 884, 886, 886):
         install(p, version)
+    return p
+
+
+@pytest.mark.parametrize("size,age", [(1, None), (5, None), (1, 14), (1, 16), (5, 16)])
+def test_qualification_floor_with_covered_aggregate(qualification_refill, size, age):
+    from uuid import uuid4
+    from psycopg2.extras import Json
+    from tests.lab_arena.collection_v3_governor_pg_test import B, POOL_TERMS_HASH, ROUTES
+
+    p = qualification_refill
     if age is not None:
         reserve(p, "previous", range(1))
         clock = "alter table arena_ops.priority_audit alter column created_at set default "
@@ -307,3 +313,27 @@ def test_878_takes_correction_windows_first_and_reports_runway(refill):
     for role in ("anon", "authenticated", "arena_queue_priority"):
         with pytest.raises(p.driver.errors.InsufficientPrivilege):
             runway(p, role=role)
+
+def test_native_stall_interval_preserves_the_reserved_window_and_30_minute_target(qualification_refill):
+    p = qualification_refill
+    for i in range(25):
+        select(p, "fallback", i, 0, 100)
+    reserve(p, "must-not-activate", range(2))
+    token = "sha256:" + digest("recent-lease")
+    job = claim(p, "fallback", token=token, models=(A,) * 25)
+    assert job is not None
+    # The normal goal is ceil(1 * 144 / 30) == 5. Age only the original claim
+    # time in this disposable DB, keeping its live lease until it finishes.
+    with p.driver.connect(**p.dsn) as db, db.cursor() as c:
+        c.execute("set local session_replication_role=replica")
+        c.execute("update collection_jobs set created_at=now()-interval '20 minutes' where job_id=%s", (job["job_id"],))
+    assert visit(p) == dict(status="covered", ready=24, target=5)
+    assert p.reserve(job, token, "generate-1", 100) == "reserved"
+    p.record(job, token, "generate-1", 10, "gen-original")
+    assert p.finish(job, token, epoch=201)["status"] == "accepted"
+    assert visit(p) == dict(status="stalled", ready=24, target=5)
+    with p.driver.connect(**p.dsn) as db, db.cursor() as c:
+        c.execute("set local session_replication_role=replica")
+        c.execute("update collection_jobs set created_at=now()-interval '9 minutes' where job_id=%s", (job["job_id"],))
+    assert visit(p) == dict(status="covered", ready=24, target=5)
+    assert not selected(p, "must-not-activate") and not audits(p)

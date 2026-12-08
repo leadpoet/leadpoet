@@ -113,7 +113,7 @@ The six slots in each comparison pack use the same scenario and the approved gen
 
 A verified model-only 429 may receive one replacement on its original pilot slot. The first charge can stay unknown. The worker reserves it in full and subtracts it from the replacement budget. This requires an authenticated refusal before generation and provable absence of hosted services or per-request charges. It makes no assumption about the eventual billed amount. [OpenRouter pricing](https://openrouter.ai/pricing) and [error semantics](https://openrouter.ai/docs/api/reference/errors-and-debugging).
 
-An unresolved miner charge retains its original reservation. The existing collection watcher checks two eligible receipts at a time, using the original provider account. It revisits missing receipts after each hourly sweep. If OpenRouter supplied a generation ID on a finished job, the gateway operator can run `python -m scripts.reconcile_collection_generation --job JOB_ID --request REQUEST_ID --environment-file GATEWAY_ENV`. This reads the original generation on its authorized account and records the exact charge once. A missing, revoked or unpriced generation keeps its reservation. The job's outcome and earnings stay tied to the original execution.
+An unresolved miner charge retains its original reservation. The existing collection watcher checks two eligible receipts at a time, using the original provider account. It revisits missing receipts after each hourly sweep. If OpenRouter supplied a generation ID on a finished job, the gateway operator can run `python -m scripts.reconcile_collection_generation --job JOB_ID --request REQUEST_ID --environment-file GATEWAY_ENV`. This reads the original generation on its authorized account and records the exact charge once. A missing, revoked or unpriced generation keeps its reservation. The one exception is a provider refusal: a 403 or 429 is refused before generation and is never billed. Once its original account still answers 404 for the generation at least 24 hours after the call, migration 877 records it at $0 through the same append-only settlement ledger. That releases the hold from the miner's room. Transport errors, 5xx and every other status keep their reservation. The job's outcome and earnings stay tied to the original execution.
 
 ### A witnessed route change in a private reference pack
 
@@ -310,7 +310,7 @@ The existing case-map timer writes one private report each day. The training tea
 
 Use the operator’s existing `python -m scripts.collection_batch export` command with the registered `--batch`, its frozen `--prompt`, a new private `--output` ZIP and the independent panel’s `--panel-batch`, `--panel-prompt`, `--receipt` and `--qualification`. Both public verification keys must be installed. Six-model comparisons require checkpointed capture and the training-enabled terms signed by each funder. Earlier comparison enrollments permit private audit. Correction and repeat experiments use the signed grant for their mode and scope.
 
-Each `trajectories/<run>.jsonl` record carries the original model-visible messages and tools, grounded step and outcome labels, finish reason, measured token counts, settled miner cost, model and source revisions, and repeat-group ID. Unknown usage or unverified outcomes are null. Unsafe, missing or unverified prefixes have an explicit hold and no released transcript. Controls, judge prose, hidden world state and reference answers stay out of the training rows.
+Each `trajectories/<run>.jsonl` record carries the original model-visible messages and tools, grounded step and outcome labels, finish reason, measured token counts, settled miner cost, model and source revisions, and repeat-group ID. Unknown usage or unverified outcomes are null. A failed run's record exported or rebuilt after #1713 also carries `failure_cause`, the exception class from its hash-bound interruption record, and `generator_finished`, when that record names them. They never contain provider or model text. Earlier released archives are not rewritten for this field alone. Unsafe, missing or unverified prefixes have an explicit hold and no released transcript. Controls, judge prose, hidden world state and reference answers stay out of the training rows.
 
 For the same starting state, `preferences.jsonl` references the complete passing and failing trajectories by path and digest. Verified student corrections also include both actions in `pairs/<run>.jsonl`. Inspect `metadata.json` for the included observations and dataset digest. The existing `corrections` command retains its reviewed pair-only format. The `training-feedback` command accepts an identified release and genuine, signed Poet evaluation results for either recipe.
 
@@ -422,3 +422,64 @@ Use the existing student-priority refill and supply a pinned frontier catalogue 
 Start with one reviewed training-split lookup mistake from the current Inkling rollout. Include its batch in the pinned catalogue across visits. The catalogue checks the stored source against its content address and original decision. The bootstrap catalogue promotes at most one distinct mistake. Once the published snapshot links an eligible Inkling preference pair to that decision, rebuild the catalogue with the original batch and new distinct mistakes. Already released mistakes, previously attempted cases and queued siblings receive no additional correction promotion. The native rank, caps, route holds, payments and leases still govern dispatch.
 
 The existing participation monitor's `exports.distinct_usable_inkling_mistakes` counts distinct original decisions with a published, training-eligible Inkling repair. `exports.correction_archives_unchecked` counts historical candidate archives awaiting indexing. While positive, the distinct total is a lower bound. A successful job without a usable pair adds zero. Private indexed groups retain the original decision digest and the linked run IDs so the trainer can verify one complete handoff before scaling.
+
+### Replenish a restricted queue
+
+Gateway shard workers replenish automatically. At most once a minute per host, one
+worker calls `collection_auto_refill_v1()`. Below target, it selects the oldest untouched,
+enabled `auto-refill:` window whose exact receipt the owner registered, and writes one
+`arena_ops.priority_audit` row. Otherwise it changes nothing and reports `covered`,
+`stalled`, `reserve_needed`, `paused_or_unfunded` or `other_visit`. Workers log
+`auto_refill_refilled`, `auto_refill_reserve_needed` and `auto_refill_stalled`.
+
+Since migration 878, an approved window whose purpose starts with `auto-refill: correction`
+goes before every other window, then the oldest first. That keeps distinct Inkling corrections
+ahead of repeated comparisons. Build a correction window with the frontier catalogue's rescue rule:
+
+- one draw per Inkling mistake that was never attempted and has no released repair;
+- an eligible teacher on its standing route;
+- the least-used model first.
+
+The gateway watcher reads `collection_auto_refill_runway_v1()`. It raises "approved queue
+windows cover under 24 hours of starts" when no registered window remains. It also raises it
+when the remaining windows and ready draws cover less than a day at the last 30 minutes of
+starts. Prepare, approve and register the next windows then.
+
+Fresh prepare-v3 packs register natively on their first claim. After the approval
+migration, the database owner registers each exact receipt once:
+
+    SELECT arena_ops.register_auto_refill_reserve_v1(:'receipt');
+
+It accepts only an enabled `auto-refill:` approval whose draws are all untouched:
+registered with the receipt's identity and cap, or in a pack awaiting registration.
+Windows registered through the 848 registry stay eligible. Selected slots in fresh packs
+count toward supply, so one visit never stacks windows while their first claims arrive.
+
+The workstation visit below remains available to preview the same decision.
+On the operator workstation, use an authorized temporary LabOperator tunnel and regional CA.
+Run every 15 minutes while collecting, with a valid SSO session and the workstation awake.
+
+    python -m scripts.collection_queue_refill --local-port PORT --ca-file PATH
+
+The default previews only. After release approval, add `--apply` to let one visit select
+at most one whole window. Close the tunnel after each visit. Disable the schedule to stop.
+The migration connection reads inventory in a read-only transaction. Only the normal queue
+executor can apply a selection. No credentials belong in the scheduler.
+
+Through normal owner review and registration, opt in a fresh receipt by starting its
+approved purpose with `auto-refill:`. Register its native offers first. Keep a spare window
+of distinct, approved scenarios ready. A scope already applied, disabled, partially issued,
+held or already selected cannot serve as a fresh window. Never relabel old approvals.
+If no reserve is available, prepare another receipt before the active supply drains.
+A paused pool, missing funding or a rate other than 1.30× stops replenishment.
+On an ambiguous result inspect the priority audit before retrying.
+
+Target 144 minutes at the last 30 minutes of observed starts, with one configured wave
+as a floor. The count estimates unissued first-priority draws matching a current pack and
+model hint. It cannot guarantee a miner, privacy clearance or funding for each draw.
+If supply meets target but no pool job started in 30 minutes and no lease remains,
+the operator reports `stalled` without applying a receipt. Compare selected pack IDs
+against the worker's active sandbox revisions before preparing replacement work.
+The native claim still enforces all three. For more than eight selected programs on Linux,
+workers skip locally busy previews and scan up to 32 offers for eight probes. Locks end
+before the claim or when the preview exits. Separate hosts still rely on native leases.

@@ -1,0 +1,245 @@
+"""Owner-approved auto-refill windows activate one at a time, only when supply runs low."""
+
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+import re
+
+import pytest
+
+from tests.lab_arena.collection_hint_rank_floor_pg_test import choice  # noqa: F401
+from tests.lab_arena.collection_ordered_fallback_pg_test import install, select
+from tests.lab_arena.collection_provider_credit_pg_test import proof, register
+from tests.lab_arena.collection_single_cap_claim_pg_test import current, db, pool  # noqa: F401
+from tests.lab_arena.collection_standing_pool_pg_test import digest
+from tests.lab_arena.collection_v3_governor_pg_test import A, claim
+
+FIELDS = ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"]
+VISIT_LOCK = "select pg_advisory_lock(hashtextextended('collection_refill:finney:71',0))"
+
+
+@pytest.fixture
+def refill(choice):  # noqa: F811
+    p = choice
+    with closing(p.driver.connect(**p.dsn)) as conn, conn, conn.cursor() as c:
+        # The same out-of-migration operator bootstrap as the queue-priority test.
+        c.execute("CREATE ROLE arena_queue_priority NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT")
+        c.execute("CREATE SCHEMA IF NOT EXISTS arena_ops AUTHORIZATION lab_arena_owner")
+        # Production runs the consented 1.30x phase; this fixture stops before it.
+        c.execute(
+            "CREATE OR REPLACE FUNCTION public.collection_pool_reward_rate_bps_v1() RETURNS integer"
+            " LANGUAGE sql STABLE SET search_path=pg_catalog AS $$ SELECT 13000 $$"
+        )
+    install(p, 844)
+    # 848 needs 847's status reader; its owner registry contract is all 875 reads.
+    p.sql(
+        "CREATE TABLE arena_ops.collection_queue_scope_registry ("
+        " scope_sha256 text PRIMARY KEY REFERENCES arena_ops.approved_scopes(scope_sha256),"
+        " queue_scope_receipt text NOT NULL, scope_members jsonb NOT NULL,"
+        " registered_at timestamptz NOT NULL DEFAULT clock_timestamp())",
+        owner=True,
+    )
+    install(p, 875)
+    install(p, 875)
+    register(p, 1, 1, 1_000_000, proof("wallet", 1_000_000))
+    return p
+
+
+def receipt(label, slots, cap=100, model=A):
+    rows = [["pool-" + digest(label), i, "P9-s1001", model, 0, cap] for i in slots]
+    return json.dumps(
+        {"scope": {"id": label}, "slot_fields": FIELDS, "slots": rows},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def approve(p, text, purpose="auto-refill: test window", enabled=True):
+    doc = json.loads(text)
+    sha = hashlib.sha256(text.encode()).hexdigest()
+    p.sql(
+        "insert into arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd,enabled)"
+        " values(%s,%s,%s,%s,%s)",
+        (sha, purpose, len(doc["slots"]), sum(r[5] for r in doc["slots"]), enabled),
+        owner=True,
+    )
+    return sha
+
+
+def reserve(p, label, slots, **kwargs):
+    text = receipt(label, slots)
+    sha = approve(p, text, **kwargs)
+    assert p.sql("select arena_ops.register_auto_refill_reserve_v1(%s)", (text,), owner=True)[
+        "scope_sha256"
+    ] == sha
+    return sha
+
+
+def visit(p, *, role="lab_arena_service", isolation="READ COMMITTED"):
+    with closing(p.driver.connect(**p.dsn)) as conn:
+        conn.set_session(isolation_level=isolation)
+        with conn, conn.cursor() as c:
+            c.execute("set local role " + role)
+            c.execute("select public.collection_auto_refill_v1()")
+            return c.fetchone()[0]
+
+
+def selected(p, label):
+    return p.sql(
+        "select coalesce(jsonb_agg(jsonb_build_array(slot,work_rank,draw_cap) order by slot),'[]')"
+        " from collection_selected_slots where batch_id=%s",
+        ("pool-" + digest(label),),
+        owner=True,
+    )
+
+
+def audits(p):
+    return p.sql(
+        "select coalesce(jsonb_agg(jsonb_build_array(scope_sha256,applied,changed_count,action_counts)"
+        " order by audit_id),'[]') from arena_ops.priority_audit",
+        owner=True,
+    )
+
+
+def test_one_window_per_visit_and_fresh_pack_registers_on_first_claim(refill):
+    p = refill
+    first = reserve(p, "fresh-1", range(3))
+    second = reserve(p, "fresh-2", range(3))
+    # Lanes are 4 with no recent starts: 0 ready, then 3, then 6.
+    result = visit(p)
+    assert result == dict(status="refilled", scope_sha256=first, added=3, ready=0, target=4)
+    assert selected(p, "fresh-1") == [[0, 0, 100], [1, 0, 100], [2, 0, 100]]
+    assert audits(p) == [[first, True, 3, {"awaiting_native_registration": 3}]]
+    assert visit(p)["scope_sha256"] == second
+    # Supply covers the target, but nothing has started: report it, never spend on it.
+    assert visit(p) == dict(status="stalled", ready=6, target=4)
+    assert len(audits(p)) == 2
+
+    # The worker's first claim registers the fresh pack and runs a selected draw.
+    job = claim(p, "fresh-1", models=(A,) * 3, expected=A)
+    assert job and job["slot"] in (0, 1, 2) and job["model"] == A
+    assert p.sql(
+        "select count(*) from collection_batches where batch_id=%s", ("pool-" + digest("fresh-1"),), owner=True
+    ) == 1
+    assert visit(p) == dict(status="covered", ready=5, target=5)
+
+
+def test_only_untouched_opted_in_windows(refill):
+    p = refill
+    with pytest.raises(p.driver.Error, match="approved auto-refill"):
+        reserve(p, "manual", range(2), purpose="research priority")
+    with pytest.raises(p.driver.Error, match="approved auto-refill"):
+        reserve(p, "disabled", range(2), enabled=False)
+    select(p, "taken", 1, 2, 100)
+    with pytest.raises(p.driver.Error, match="untouched"):
+        reserve(p, "taken", range(2))
+
+    partial = reserve(p, "partial", range(2))
+    later = reserve(p, "later", range(2))
+    # The owner selects one draw of the first window after registration.
+    select(p, "partial", 0, 2, 100)
+    result = visit(p)
+    assert result["status"] == "refilled" and result["scope_sha256"] == later
+    assert selected(p, "partial") == [[0, 2, 100]]
+    assert visit(p) == dict(status="reserve_needed", ready=2, target=4)
+    assert [a[0] for a in audits(p)] == [later]
+
+    p.sql("update arena_ops.approved_scopes set enabled=false where scope_sha256=%s", (later,), owner=True)
+    p.sql("update collection_worker_limit set lanes=16 where singleton", owner=True)
+    assert visit(p)["status"] == "reserve_needed"
+
+
+def test_paused_unfunded_locked_and_least_privilege(refill):
+    p = refill
+    reserve(p, "held", range(2))
+    p.sql("update lab_arena_restart_claim_control set operator_paused=true where singleton", owner=True)
+    assert visit(p) == dict(status="paused_or_unfunded", ready=0, target=4)
+    p.sql("update lab_arena_restart_claim_control set operator_paused=false where singleton", owner=True)
+
+    with closing(p.driver.connect(**p.dsn)) as holder:
+        holder.autocommit = True
+        holder.cursor().execute(VISIT_LOCK)
+        assert visit(p) == dict(status="other_visit")
+    with pytest.raises(p.driver.Error, match="READ COMMITTED"):
+        visit(p, isolation="REPEATABLE READ")
+    for role in ("anon", "authenticated", "arena_queue_priority"):
+        with pytest.raises(p.driver.errors.InsufficientPrivilege):
+            visit(p, role=role)
+    for query in (
+        "select arena_ops.register_auto_refill_reserve_v1('{}')",
+        "select count(*) from arena_ops.collection_auto_refill_reserves",
+    ):
+        with pytest.raises(p.driver.errors.InsufficientPrivilege):
+            p.sql(query)
+    assert selected(p, "held") == [] and audits(p) == []
+    assert visit(p)["status"] == "refilled"
+
+
+def test_876_withdraws_only_dead_retired_draws_and_approves_reserves(refill):
+    p = refill
+    sql = next(Path(__file__).resolve().parents[2].joinpath("scripts").glob("876-*.sql")).read_text()
+    block = sql[sql.index("retired constant text[]"):sql.index("removed integer;")]
+    retired = re.findall(r"'(pool-[0-9a-f]{64})'", block)
+    assert len(retired) == len(set(retired)) == 41
+    seed = (
+        "insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap)"
+        " select (%s::text[])[1 + i %% 41], i / 41, 0, 100 from generate_series(0,%s) i"
+    )
+    p.sql(seed, (retired, 4), owner=True)
+    with pytest.raises(p.driver.Error, match="retired backfill selection differs"):
+        install(p, 876)
+    p.sql("delete from collection_selected_slots", owner=True)
+    p.sql(seed, (retired, 6494), owner=True)
+    select(p, "kept-first", 0, 0, 100)
+    select(p, "kept-research", 0, 2, 100)
+    install(p, 876)
+    install(p, 876)
+    assert p.sql(
+        "select count(*) from collection_selected_slots where batch_id=any(%s)", (retired,), owner=True
+    ) == 0
+    assert selected(p, "kept-first") == [[0, 0, 100]] and selected(p, "kept-research") == [[0, 2, 100]]
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd))"
+        " from arena_ops.approved_scopes where enabled and purpose like 'auto-refill:%%'",
+        owner=True,
+    ) == [48, 134_400, 13_728_000_000]
+    assert audits(p) == []
+
+
+def runway(p, *, role="lab_arena_service"):
+    with closing(p.driver.connect(**p.dsn)) as conn, conn, conn.cursor() as c:
+        c.execute("set local role " + role)
+        c.execute("select public.collection_auto_refill_runway_v1()")
+        return c.fetchone()[0]
+
+
+def test_878_takes_correction_windows_first_and_reports_runway(refill):
+    p = refill
+    install(p, 878)
+    install(p, 878)
+    approved = (
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose like 'auto-refill: correction%%'"
+    )
+    assert p.sql(approved, owner=True) == [1, 388, 23_890_000]
+    # Its private receipt is not registered in this database, so it is never a candidate.
+    assert runway(p) == dict(windows=0, draws=0, ready=0, starts_30m=0)
+
+    older = reserve(p, "older-demonstrations", range(3))
+    rescue = reserve(p, "distinct-rescues", range(2), purpose="auto-refill: correction test window")
+    later = reserve(p, "later-demonstrations", range(2))
+    assert runway(p) == dict(windows=3, draws=7, ready=0, starts_30m=0)
+    assert visit(p)["scope_sha256"] == rescue
+    assert runway(p) == dict(windows=2, draws=5, ready=2, starts_30m=0)
+    assert visit(p)["scope_sha256"] == older
+    assert visit(p) == dict(status="stalled", ready=5, target=4)
+    assert [a[0] for a in audits(p)] == [rescue, older]
+    assert selected(p, "later-demonstrations") == []
+
+    # One worker claim counts as a start; the window still waits for low supply.
+    assert claim(p, "distinct-rescues", models=(A,) * 2, expected=A)
+    assert runway(p) == dict(windows=1, draws=2, ready=4, starts_30m=1)
+    for role in ("anon", "authenticated", "arena_queue_priority"):
+        with pytest.raises(p.driver.errors.InsufficientPrivilege):
+            runway(p, role=role)

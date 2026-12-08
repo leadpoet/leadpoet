@@ -518,3 +518,33 @@ def test_emission_use_without_closed_epochs_is_quiet(tmp_path):
 
     assert watch.utilization_snapshot(tmp_path) == {"epochs": {}}
     assert not any("emission limit" in key for key in watch.notices({"utilization": {"epochs": {}}}))
+
+
+def test_approved_queue_reserve_warns_a_day_before_it_runs_out(tmp_path):
+    from types import SimpleNamespace
+    import pytest
+    from scripts import collection_participation_watch as watch
+
+    alert = "approved queue windows cover under 24 hours of starts; prepare and approve the next auto-refill windows"
+
+    def signals(runway=None, error=None):
+        data = {"reserve": runway} if runway is not None else {"read_errors": {"reserve": error}}
+        watch.save(tmp_path, data)
+        return json.loads((tmp_path / "status.json").read_text())["signals"]
+
+    # 100 starts in 30 minutes need 4,800 draws for a day.
+    assert alert not in signals({"windows": 2, "draws": 4000, "ready": 800, "starts_30m": 100})
+    assert signals({"windows": 2, "draws": 4000, "ready": 799, "starts_30m": 100})[alert] is True
+    # An idle pool with approved windows left is not a reserve problem; none left is.
+    assert alert not in signals({"windows": 1, "draws": 10, "ready": 0, "starts_30m": 0})
+    assert signals({"windows": 0, "draws": 0, "ready": 9000, "starts_30m": 0})[alert] is True
+    # A failed read keeps the last observation and says it is stale.
+    stale = signals(error="ArenaStoreError")
+    assert stale[alert] is True and stale["reserve read unavailable"] == 1
+    assert alert not in watch.notices({})
+
+    good = {"windows": 1, "draws": 2, "ready": 3, "starts_30m": 4}
+    assert watch.reserve_snapshot(SimpleNamespace(rpc=lambda name, params: dict(good))) == good
+    for bad in ({**good, "draws": -1}, {**good, "ready": "3"}, {"windows": 1}, [], None):
+        with pytest.raises(ValueError, match="invalid auto-refill runway readback"):
+            watch.reserve_snapshot(SimpleNamespace(rpc=lambda name, params, bad=bad: bad))

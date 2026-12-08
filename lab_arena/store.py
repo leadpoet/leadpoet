@@ -395,6 +395,8 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "collection_working_credential_v1": (("p_job", "uuid"), ("p_token_hash", "text"), ("p_provider", "text")),
     "collection_observe_job_credit_v1": (("p_job", "uuid"), ("p_token_hash", "text"), ("p_proof", "jsonb")),
     "collection_worker_funding_v1": (),
+    "collection_auto_refill_v1": (),
+    "collection_auto_refill_runway_v1": (),
     "collection_pool_fundable_v1": (("p_priority", "integer"),),
     "collection_epoch_capacity_v1": (("p_epoch","bigint"),("p_boundary","bigint"),("p_hash","text"),("p_valuation","jsonb")),
     "collection_route_backoff_v1": (("p_model","text"),("p_route","text"),("p_wait","integer")),

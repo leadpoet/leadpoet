@@ -30,6 +30,13 @@ store.FUNCTION_SIGNATURES.update(
             ("p_lookup_hash", "text"),
             ("p_cost", "bigint"),
         ),
+        "collection_settle_unbilled_refusal_v1": (
+            ("p_job", "uuid"),
+            ("p_request", "text"),
+            ("p_generation", "text"),
+            ("p_response_hash", "text"),
+            ("p_lookup_hash", "text"),
+        ),
     }
 )
 
@@ -43,7 +50,11 @@ def exact_generation(http, secret, generation):
         timeout_seconds=12,
     )
     if response.status != 200:
-        return None, {"status": "unresolved", "generation_lookup_http": response.status}
+        missing = {"status": "unresolved", "generation_lookup_http": response.status}
+        if response.status == 404:
+            # The original account has no record of this generation.
+            missing["lookup_sha256"] = hashlib.sha256(response.body or b"").hexdigest()
+        return None, missing
     try:
         data = json.loads(response.body)
     except (ValueError, UnicodeError):
@@ -114,6 +125,20 @@ def reconcile(db, vault, http, job, request):
     else:
         cost, evidence = exact_generation(http, secret, generation)
     if cost is None:
+        if not research and "lookup_sha256" in evidence:
+            # A 403 or 429 refused before generation is never billed. The database
+            # settles only an aged refusal from this exact original receipt at $0.
+            settled = db.rpc(
+                "collection_settle_unbilled_refusal_v1",
+                {
+                    **original,
+                    "p_generation": generation,
+                    "p_response_hash": subject["response_hash"],
+                    "p_lookup_hash": evidence["lookup_sha256"],
+                },
+            )
+            if settled.get("status") == "settled":
+                return settled
         return evidence
     return db.rpc(
         "collection_settle_generation_v1",

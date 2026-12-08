@@ -176,9 +176,11 @@ def deployment_status(path: Path = DEFAULT_DEPLOYMENT_FILE, *, verify_live=False
 
 _PILOT_TIMER = "leadpoet-collection-pilot.timer"
 _PILOT_SERVICE = "leadpoet-collection-pilot.service"
-# Other checkouts on the gateway host that verify the vault: the gateway release and
-# the watch runner (watch, billing lookups and export) that these units run from.
+# Other checkouts on the gateway host that verify the vault: the gateway release, the
+# release slots its running Arena API, driver and edge record, and the watch runner
+# (watch, billing lookups and export) that these units run from.
 _GATEWAY_ROOT = Path("/home/ec2-user/leadpoet_repo")
+_ARENA_RUNTIME = Path("/home/ec2-user/.config/leadpoet/arena-runtime")
 _VAULT_CLIENT_UNITS = ("leadpoet-collection-watch.service", "leadpoet-collection-export.service")
 
 
@@ -196,6 +198,12 @@ def _vault_client_files():
         check=True, capture_output=True, text=True,
     )
     roots = {REPO_ROOT, _GATEWAY_ROOT, *(Path(line) for line in result.stdout.split())}
+    # gw_restart.sh writes one record per running component and removes it on stop.
+    for record in sorted(_ARENA_RUNTIME.glob("*-process.json")):
+        try:
+            roots.add(Path(json.loads(record.read_text())["cwd"]))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise DeploymentConfigError(f"unreadable Arena process record: {record}") from error
     return sorted(root / "lead_order_vault" / "deployment.json" for root in roots)
 
 

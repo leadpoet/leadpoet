@@ -107,9 +107,9 @@ def load_experiment(raw, prompt, *, for_archive=False):
     if raw.get("schema") == collection_ranked_spec.SCHEMA:
         return collection_ranked_spec.load(raw)
     from lead_order_vault import icp_fit
-    if raw.get("schema") == icp_fit.SCHEMA:
-        from lab_arena.collection_icp_fit import load
-        return load(raw)
+    from lab_arena import collection_icp_fit
+    if raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA):
+        return collection_icp_fit.load(raw)
     from lab_arena.collection_claims import protocol_of
 
     protocol_of(raw)

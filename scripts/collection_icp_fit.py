@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from lab_arena import collection_icp_fit as measure
+from lab_arena import collection_icp_fit as measure, ranked_campaign
 from lead_order_vault import icp_fit as icp
 
 
@@ -16,33 +16,42 @@ def cli(argv):
     stage = commands.add_parser("stage")
     stage.add_argument("--batch", required=True)
     stage.add_argument("--directory", type=Path, required=True)
-    commands.add_parser("report")
+    report_cmd = commands.add_parser("report")
+    for sub in (plan, stage, report_cmd):
+        sub.add_argument("--frontier", action="store_true", help="select the Sol + Sonnet ZDR frontier ICP roster")
     args = parser.parse_args(argv)
-    raw = icp.manifest()
-    spec = measure.load(raw)
+    raw = measure.frontier_manifest() if args.frontier else icp.manifest()
+    cap = ranked_campaign.ICP_FRONTIER_CAP_MICROUSD if args.frontier else icp.CAP
+    spec = measure.load_frontier(raw) if args.frontier else measure.load(raw)
     if args.command == "report":
         from scripts.run_locked_collection import evidence_stores
         db, objects = evidence_stores()
         jobs = db.rpc("collection_batch_jobs_v1", {"p_batch": spec.batch_id})
-        result = measure.report(jobs, objects)
+        result = measure.report(jobs, objects, frontier=args.frontier)
     else:
         result = {"batch": spec.batch_id, "pairs": len(raw["cases"]) // 2, "slots": len(spec.slots),
-                  "per_job_cap_microusd": icp.CAP, "miner_cap_microusd": len(spec.slots) * icp.CAP,
+                  "per_job_cap_microusd": cap, "miner_cap_microusd": len(spec.slots) * cap,
                   "routes": raw["routes"], "staged": False}
         if args.command == "plan":
             from hashlib import sha256
             from scripts.prepare_prospecting_campaign import _write_new
-            count = 4 if args.canary else len(spec.slots)
-            receipt = {"scope": "paired-icp-actions-v1-" + ("canary" if args.canary else "full"),
+            canary_slots = 2 if args.frontier else 4
+            count = canary_slots if args.canary else len(spec.slots)
+            prefix = "paired-icp-actions-frontier-v1-" if args.frontier else "paired-icp-actions-v1-"
+            slots = spec.slots[:2] if (args.frontier and args.canary) else (
+                spec.slots[2:] if (args.frontier and not args.canary) else spec.slots[:count]
+            )
+            receipt = {"scope": prefix + ("canary" if args.canary else ("remainder" if args.frontier else "full")),
                        "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
-                       "slots": [[spec.batch_id, i, c["scenario_id"], a["model"], n, icp.CAP]
-                                 for i, (c, a, n) in enumerate(spec.slots[:count])]}
+                       "slots": [[spec.batch_id, (i if (not args.frontier or args.canary) else i + 2),
+                                  c["scenario_id"], a["model"], n, cap]
+                                 for i, (c, a, n) in enumerate(slots)]}
             payload = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
             if args.receipt:
                 _write_new(args.receipt, receipt)
                 if args.receipt.read_bytes() != payload:
                     raise ValueError("written receipt bytes differ from the reviewed identity")
-            result.update(selected_slots=count, selected_cap_microusd=count * icp.CAP,
+            result.update(selected_slots=len(slots), selected_cap_microusd=len(slots) * cap,
                           scope_sha256=sha256(payload).hexdigest())
         if args.command == "stage":
             from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json

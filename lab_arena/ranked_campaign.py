@@ -6,40 +6,76 @@ from lab_arena import contracts, ranked_cases
 
 SONNET = "anthropic/claude-sonnet-5.5"
 OPUS = "anthropic/claude-opus-5.5"
+MINI = "thinkingmachines/inkling-2-mini"
+SOL = "openai/gpt-6.2-sol"
 MODELS = (SONNET, OPUS)
+GATE0_MODELS = (MINI, SOL)
+ICP_FRONTIER_MODELS = (SOL, SONNET)
 ROUTES = dict.fromkeys(MODELS, "google-vertex/global")
-REVISIONS = {SONNET: SONNET + "-20260928", OPUS: OPUS + "-20260921"}
-CAPS_MICROUSD = {SONNET: 3_890_000, OPUS: 7_770_000}
+ALL_ROUTES = {**ROUTES, MINI: "primeintellect/flex", SOL: "azure"}
+GATE0_ROUTES = {model: ALL_ROUTES[model] for model in GATE0_MODELS}
+ICP_FRONTIER_ROUTES = {model: ALL_ROUTES[model] for model in ICP_FRONTIER_MODELS}
+REVISIONS = {
+    SONNET: SONNET + "-20260928",
+    OPUS: OPUS + "-20260921",
+    MINI: MINI + "-20261120",
+    SOL: SOL + "-20261117",
+}
+CAPS_MICROUSD = {SONNET: 3_890_000, OPUS: 7_770_000, MINI: 150_000, SOL: 3_890_000}
+ICP_FRONTIER_CAP_MICROUSD = 15_000
+ICP_FRONTIER_MAX_TOKENS = 256
 MAX_TURNS = 64
 MAX_OUTPUT_TOKENS = 4096
 SECONDS_PER_EPISODE = 300
 # OpenRouter's request prices are dollars per million tokens and per request.
-PRICE_LIMITS = {SONNET: (2, 10), OPUS: (4, 20)}
+# Sol's ceiling covers Azure's published >=272k long-context tier ($4/$15) while
+# normal <272k turns settle at the base $2/$10 rate.
+PRICE_LIMITS = {SONNET: (2, 10), OPUS: (4, 20), MINI: (0.0375, 0.15), SOL: (4, 15)}
 REQUIRED_PARAMETERS = {"response_format", "structured_outputs", "max_tokens"}
 
 
 def provider_policy(model):
     prompt, completion = PRICE_LIMITS[model]
-    return {"only": [ROUTES[model]], "zdr": True, "data_collection": "deny", "allow_fallbacks": False,
+    return {"only": [ALL_ROUTES[model]], "zdr": True, "data_collection": "deny", "allow_fallbacks": False,
             "require_parameters": True, "max_price": {"prompt": prompt, "completion": completion, "request": 0}}
+
+
+def _check_tariff_tier(tier, limits):
+    for key in ("prompt", "completion", "request", "internal_reasoning", "input_cache_read"):
+        if key in ("prompt", "completion") and key not in tier:
+            raise ValueError("ranked endpoint is missing prompt or completion price")
+        rate = Decimal(str(tier.get(key, 0)))
+        ceiling = limits["prompt"] if key == "input_cache_read" else limits.get(key, 0)
+        if not rate.is_finite() or not 0 <= rate <= Decimal(str(ceiling)) / (1 if key == "request" else 1_000_000):
+            raise ValueError("ranked endpoint exceeds its reviewed tariff")
 
 
 def validate_catalog(model, endpoint):
     """Called after the public catalog reader matched the revision and strict ZDR inventory."""
-    if not REQUIRED_PARAMETERS.issubset(endpoint.get("supported_parameters") or ()):
+    supported = set(endpoint.get("supported_parameters") or ())
+    if model == SOL and "max_completion_tokens" in supported:
+        supported = supported | {"max_tokens"}
+    if not REQUIRED_PARAMETERS.issubset(supported):
         raise ValueError("ranked endpoint is missing structured output or token limits")
     prices = endpoint.get("pricing")
-    if not isinstance(prices, dict) or prices.get("overrides"):
+    if not isinstance(prices, dict):
         raise ValueError("ranked endpoint has unknown or tiered pricing")
     # No typed content, search, cache controls or server-side tools can be requested.
-    # Reject a charge for any new component that could apply to ordinary text.
+    # Reject any unreviewed override shape or tier exceeding the request max_price ceiling.
     limits = provider_policy(model)["max_price"]
+    overrides = prices.get("overrides")
+    if overrides:
+        if model != SOL or not isinstance(overrides, list):
+            raise ValueError("ranked endpoint has unknown or tiered pricing")
     try:
-        for key in ("prompt", "completion", "request", "internal_reasoning", "input_cache_read"):
-            rate = Decimal(str(prices[key] if key in ("prompt", "completion") else prices.get(key, 0)))
-            ceiling = limits["prompt"] if key == "input_cache_read" else limits.get(key, 0)
-            if not rate.is_finite() or not 0 <= rate <= Decimal(ceiling) / (1 if key == "request" else 1_000_000):
-                raise ValueError("ranked endpoint exceeds its reviewed tariff")
+        _check_tariff_tier(prices, limits)
+        for tier in overrides or ():
+            if not isinstance(tier, dict) or set(tier) - {
+                "min_prompt_tokens", "max_prompt_tokens", "prompt", "completion",
+                "input_cache_read", "input_cache_write",
+            }:
+                raise ValueError("ranked endpoint has unknown or tiered pricing")
+            _check_tariff_tier({**prices, **tier}, limits)
     except (InvalidOperation, KeyError, TypeError) as exc:
         raise ValueError("ranked endpoint price is invalid") from exc
 
@@ -54,7 +90,7 @@ def digest(value):
 
 def build_request(fixture, model, messages, response_format):
     case = fixture.case
-    if case not in ranked_cases.cases() + ranked_cases.cases(True) or model not in ROUTES:
+    if case not in ranked_cases.cases() + ranked_cases.cases(True) or model not in ALL_ROUTES:
         raise ValueError("unregistered ranked case or model")
     if (len(messages) % 2 or not 2 <= len(messages) <= 2 * MAX_TURNS
             or digest(messages[:2]) != case.ranked_initial_messages_sha256

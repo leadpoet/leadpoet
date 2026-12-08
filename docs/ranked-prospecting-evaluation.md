@@ -77,3 +77,19 @@ python -m scripts.collection_ranked_prospecting report --bounded-actions --exper
 ```
 
 Transfer the Mini receipt only through approved private storage. The report replays the original actions before computing the paired difference. Without a matched Mini receipt the historical 1/20 is excluded from the difference. Review both verified Claude submissions and their miner bills before any proposal for the 70 remaining jobs. The original full roster ceiling plus the amounts already spent exceeds $420; any future selection must fit the remaining dollars.
+
+## December 8 Gate 0 Mini and Sol roster
+
+Migration 888 registers a matched bounded-action Gate 0 roster (`pool-09d8abb1e7b7b63d53acc95b7c56e10da53e1ab836547923ce038114fcf16611`) across all 36 frozen 20-lead campaigns (`RP-s1`..`RP-s36`) pairing `thinkingmachines/inkling-2-mini` (`primeintellect/flex` strict ZDR, `$0.15` ceiling) and `openai/gpt-6.2-sol` (`azure` strict ZDR, `$3.89` ceiling) on the generic `evaluation_chat_v1` vault namespace.
+
+```sh
+python -m scripts.collection_ranked_prospecting plan --gate0 --scope canary --receipt "$PRIVATE/gate0-canary.json"
+python -m scripts.collection_ranked_prospecting plan --gate0 --scope remainder --receipt "$PRIVATE/gate0-remainder.json"
+python -m scripts.collection_ranked_prospecting stage --gate0 --batch pool-09d8abb1e7b7b63d53acc95b7c56e10da53e1ab836547923ce038114fcf16611 --directory "$OFFERS"
+python -m scripts.collection_ranked_prospecting report --gate0 --experiment-inputs "$EXPERIMENT_INPUTS"
+```
+
+| Scope | Jobs | Maximum inference cost | SHA-256 of queue receipt |
+| --- | ---: | ---: | --- |
+| Canary (`RP-s1` on Mini and Sol) | 2 | $4.04 | `e3285a6f5d4dde2e1359e5ab2e08759b2e7abfb13bdd6b87b6d2477d3b7b3a87` |
+| Remainder (`RP-s2`..`RP-s36`) | 70 | $141.40 | `e76f9864f831df7aa0e5e681f7b3f0775b3a379c92111d2a87322c11a04cc47e` |

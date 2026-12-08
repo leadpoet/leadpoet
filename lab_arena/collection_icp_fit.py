@@ -1,11 +1,11 @@
 """Finite evaluation-only jobs on the existing governed sales-sandbox ledger."""
-from functools import partial
+from functools import lru_cache, partial
 from hashlib import sha256
 import json
 from time import monotonic_ns
 
 from lead_order_vault import icp_fit as icp
-from lab_arena import collection_judge as judge
+from lab_arena import collection_judge as judge, ranked_campaign
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import Experiment, finish_pool_job
 from lab_arena.collection_prices import claim_at_current_price
@@ -13,9 +13,96 @@ from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH, job_re
 from lab_arena.collection_workflow import read_artifact, store_artifact
 
 SOURCE = "f3c6b16503c38784c97c3c903fd92cdb0f9fc529"
+FRONTIER_SCHEMA = "collection.synthetic-icp-fit-frontier.v1"
+FRONTIER_ACTION_SCHEMA = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "icp_action",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {"action": {"type": "string", "enum": sorted(icp.CHOICES)}},
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+}
+FRONTIER_ACTION_SCHEMA_SHA256 = icp.digest(FRONTIER_ACTION_SCHEMA)
+
+
+def frontier_messages(case_id):
+    state = icp.cases()[case_id][0]
+    return [
+        {"role": "system",
+         "content": icp.INSTRUCTION + ' Return JSON {"action":"<choice>"} using ' + icp.encoded(icp.CHOICES).decode()},
+        {"role": "user", "content": icp.encoded(state).decode()},
+    ]
+
+
+def frontier_request(model, case_id):
+    if model not in ranked_campaign.ICP_FRONTIER_ROUTES or case_id not in icp.cases():
+        raise ValueError("unregistered frontier ICP model or case")
+    return {
+        "model": model,
+        "messages": frontier_messages(case_id),
+        "response_format": FRONTIER_ACTION_SCHEMA,
+        "max_tokens": ranked_campaign.ICP_FRONTIER_MAX_TOKENS,
+        "provider": ranked_campaign.provider_policy(model),
+        "usage": {"include": True},
+    }
+
+
+@lru_cache(maxsize=1)
+def frontier_initial_hashes():
+    return {icp.digest(frontier_messages(cid)): cid for cid in icp.cases()}
+
+
+@lru_cache(maxsize=1)
+def frontier_request_hashes():
+    return {(model, cid): icp.digest(frontier_request(model, cid))
+            for cid in icp.cases() for model in ranked_campaign.ICP_FRONTIER_ROUTES}
+
+
+def frontier_manifest():
+    bank = icp.cases()
+    models = ranked_campaign.ICP_FRONTIER_MODELS
+    cap = ranked_campaign.ICP_FRONTIER_CAP_MICROUSD
+    return {
+        "schema": FRONTIER_SCHEMA,
+        "id": "paired-icp-actions-frontier-v1",
+        "mode": "live",
+        "cases": [{"scenario_id": cid} for cid in bank],
+        "arms": [{"id": m.split("/", 1)[1], "model": m, "role": "evaluation", "repeats": 1,
+                  "reasoning_effort": "default", "budget_microusd": cap}
+                 for m in models],
+        "revisions": {m: ranked_campaign.REVISIONS[m] for m in models},
+        "routes": dict(ranked_campaign.ICP_FRONTIER_ROUTES),
+        "action_schema_sha256": FRONTIER_ACTION_SCHEMA_SHA256,
+        "protocol_sha256": icp.digest([[cid, bank[cid][1], [frontier_request_hashes()[m, cid] for m in models]]
+                                        for cid in bank]),
+        "payment_rule": POOL_PAYMENT_RULE,
+        "terms_sha256": POOL_TERMS_HASH,
+    }
+
+
+@lru_cache(maxsize=1)
+def frontier_batch_id():
+    return "pool-" + icp.digest(frontier_manifest())
+
+
+def frontier_choice(reply):
+    picks = reply["choices"]
+    if len(picks) != 1 or picks[0].get("finish_reason", "stop") != "stop":
+        raise ValueError("incomplete frontier ICP decision")
+    parsed = json.loads(picks[0]["message"]["content"])
+    if not isinstance(parsed, dict) or set(parsed) != {"action"} or parsed["action"] not in icp.CHOICES:
+        raise ValueError("invalid frontier ICP decision")
+    return parsed["action"]
 
 
 def load(raw):
+    if raw.get("schema") == FRONTIER_SCHEMA:
+        return load_frontier(raw)
     if icp.digest(raw) != icp.batch_id()[5:] or raw["terms_sha256"] != POOL_TERMS_HASH:
         raise ValueError("ICP pack differs from its frozen measurement")
     slots = tuple((case, arm, 1) for case in raw["cases"] for arm in raw["arms"])
@@ -24,41 +111,62 @@ def load(raw):
     return Experiment(raw, "sha256:" + identity, icp.batch_id(), dict(icp.ROUTES), slots, policy)
 
 
+def load_frontier(raw):
+    batch = frontier_batch_id()
+    if raw != frontier_manifest() or icp.digest(raw) != batch[5:] or raw["terms_sha256"] != POOL_TERMS_HASH:
+        raise ValueError("frontier ICP pack differs from its frozen measurement")
+    slots = tuple((case, arm, 1) for case in raw["cases"] for arm in raw["arms"])
+    identity = batch[5:]
+    policy = judge.BatchPolicy(batch, identity, raw["protocol_sha256"])
+    return Experiment(raw, "sha256:" + identity, batch, dict(ranked_campaign.ICP_FRONTIER_ROUTES), slots, policy)
+
+
 def assigned(spec, job):
     slot = job["slot"]
     if type(slot) is not int or not 0 <= slot < len(spec.slots):
         raise ValueError("unassigned ICP slot")
     case, arm, _ = spec.slots[slot]
+    cap = ranked_campaign.ICP_FRONTIER_CAP_MICROUSD if spec.raw.get("schema") == FRONTIER_SCHEMA else icp.CAP
     if (job["batch_id"], job["mode"], job["harness_commit"], job["scenario_id"], job["model"],
-        job["budget_microusd"]) != (spec.batch_id, "live", SOURCE, case["scenario_id"], arm["model"], icp.CAP):
+        job["budget_microusd"]) != (spec.batch_id, "live", SOURCE, case["scenario_id"], arm["model"], cap):
         raise ValueError("ICP lease differs from the frozen slot")
 
 
 def run(spec, intake, database, objects, transport, pricing, owner_lookup, epoch, before_claim=None, on_settled=None):
+    frontier = spec.raw.get("schema") == FRONTIER_SCHEMA
+    cap = ranked_campaign.ICP_FRONTIER_CAP_MICROUSD if frontier else icp.CAP
     job, prices = claim_at_current_price(partial(intake.claim_pool, spec, SOURCE), pricing, before_claim=before_claim)
     if not job:
         return 0
     try:
         assigned(spec, job)
-        job_reward_rate(job)
+        rate = job_reward_rate(job)
+        if frontier and rate != 13000:
+            raise ValueError("frontier ICP evaluation requires the signed 1.30x reward rate")
         if job["price_microusd"] != 0 or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]:
             raise ValueError("unexpected ICP funding owner or quote")
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
         model, cid = job["model"], job["scenario_id"]
         saved = {}
         def record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response):
-            icp.check_wire(model, cid, icp.DECISIONS if model == icp.JEV else icp.CHAT, wire)
-            if (request_id != "icp-" + cid or req_hash != sha256(wire).hexdigest()
+            if frontier:
+                expected_req = "eval-0"
+                if req_hash != frontier_request_hashes().get((model, cid)):
+                    raise ValueError("unrecognized frontier ICP request")
+            else:
+                expected_req = "icp-" + cid
+                icp.check_wire(model, cid, icp.DECISIONS if model == icp.JEV else icp.CHAT, wire)
+            if (request_id != expected_req or req_hash != sha256(wire).hexdigest()
                     or resp_hash != sha256(response).hexdigest() or status != 200 or not generation_id
-                    or type(charge) is not int or not 0 < charge <= icp.CAP or saved):
+                    or type(charge) is not int or not 0 < charge <= cap or saved):
                 raise ValueError("unverified original ICP exchange")
             saved.update(request_sha256=req_hash, response_sha256=resp_hash, cost_microusd=charge,
                          generation_id=generation_id, response=response.decode("utf-8"))
         adapter.record_exchange = record
         start = monotonic_ns()
-        result = adapter.icp_decision()
+        result = adapter.icp_frontier_decision() if frontier else adapter.icp_decision()
         elapsed_ms = (monotonic_ns() - start) // 1_000_000
-        action = icp.choice(model, result)
+        action = frontier_choice(result) if frontier else icp.choice(model, result)
         usage = adapter.usage()
         if (not saved or json.loads(saved["response"]) != result or usage["settled_microusd"] != saved["cost_microusd"]
                 or usage["inflight_calls"] or usage["reserved_or_uncertain_microusd"]
@@ -86,8 +194,10 @@ def run(spec, intake, database, objects, transport, pricing, owner_lookup, epoch
     return 1
 
 
-def report(jobs, objects):
-    spec = load(icp.manifest())
+def report(jobs, objects, *, frontier=False):
+    spec = load_frontier(frontier_manifest()) if frontier else load(icp.manifest())
+    hashes = frontier_request_hashes() if frontier else icp.request_hashes()
+    routes = ranked_campaign.ICP_FRONTIER_ROUTES if frontier else icp.ROUTES
     bank = icp.cases()
     observed, actions, billed, times, failed = set(), {}, {}, {}, {}
     for job in jobs:
@@ -102,17 +212,19 @@ def report(jobs, objects):
             continue
         receipt = read_artifact(objects, spec.batch_id, job["job_id"], "icp-decision",
                                 {"sha256": job["artifact_sha256"]}, 2_000_000)
+        decoded = json.loads(receipt["response"])
+        parsed_choice = frontier_choice(decoded) if frontier else icp.choice(m, decoded)
         if ((receipt["job_id"], receipt["batch_id"], receipt["slot"], receipt["model"], receipt["case_id"]) !=
                 (job["job_id"], spec.batch_id, job["slot"], m, cid)
-                or receipt["request_sha256"] != icp.request_hashes()[m, cid]
+                or receipt["request_sha256"] != hashes[m, cid]
                 or sha256(receipt["response"].encode()).hexdigest() != receipt["response_sha256"]
-                or receipt["action"] != icp.choice(m, json.loads(receipt["response"]))):
+                or receipt["action"] != parsed_choice):
             raise ValueError("ICP result differs from its immutable evidence")
         actions[m, cid] = receipt["action"]
         billed[m] = billed.get(m, 0) + receipt["cost_microusd"]
         times.setdefault(m, []).append(receipt["elapsed_ms"])
     result = {}
-    for m in icp.ROUTES:
+    for m in routes:
         correct = {cid for cid in bank if actions.get((m, cid)) == bank[cid][1]}
         complete = sum((m, cid) in actions for cid in bank)
         pairs = {kind: {"assigned": 0, "both_correct": 0} for kind in icp.EDITS}

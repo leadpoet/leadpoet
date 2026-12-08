@@ -92,8 +92,9 @@ def batch_versions(routes):
     if routes == icp_fit.ROUTES:
         return dict(icp_fit.REVISIONS)
     from lab_arena import ranked_campaign
-    if routes == ranked_campaign.ROUTES:
-        return dict(ranked_campaign.REVISIONS)
+    if routes in (ranked_campaign.ROUTES, ranked_campaign.GATE0_ROUTES,
+                  ranked_campaign.ICP_FRONTIER_ROUTES, ranked_campaign.ALL_ROUTES):
+        return {model: ranked_campaign.REVISIONS[model] for model in routes}
     if set(routes) == set(VERSIONS):
         return VERSIONS
     base = set(GENERATOR_ROUTES) | QUALIFICATION_JUDGES.keys()
@@ -837,13 +838,32 @@ class CollectionBroker:
         return self._call("icp-" + cid, "openrouter", "https://openrouter.ai" + path,
                           icp_fit.encoded(body), reserve, model=model)
 
+    def icp_frontier_decision(self):
+        from lab_arena import collection_icp_fit, ranked_campaign
+        job = self.job
+        if (job.get("batch_id") != collection_icp_fit.frontier_batch_id() or job.get("mode") != "live"
+                or self.routes != ranked_campaign.ICP_FRONTIER_ROUTES
+                or job.get("budget_microusd") != ranked_campaign.ICP_FRONTIER_CAP_MICROUSD):
+            raise CollectionCallError("wrong frontier ICP assignment")
+        model, cid = job["model"], job["scenario_id"]
+        body = collection_icp_fit.frontier_request(model, cid)
+        wire = ranked_campaign.wire_bytes(body)
+        reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body, max_output_tokens=body["max_tokens"])
+        if reserve > ranked_campaign.ICP_FRONTIER_CAP_MICROUSD:
+            raise CollectionCallError("frontier ICP reservation exceeds the frozen job cap")
+        return self._call("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
+                          wire, reserve, model=model)
+
     def ranked_evaluation_call(self, turn, body, timeout):
         from lab_arena import ranked_campaign, collection_ranked_spec
         model = self.job["model"]
+        gate0_batch = collection_ranked_spec.batch_id(gate0=True)
+        expected_routes = (ranked_campaign.GATE0_ROUTES if self.job.get("batch_id") == gate0_batch
+                           else ranked_campaign.ROUTES)
         if (self.job.get("mode") != "live" or self.job.get("batch_id") not in (
                 collection_ranked_spec.batch_id(), collection_ranked_spec.batch_id(True),
-                collection_ranked_spec.batch_id(bounded_actions=True))
-                or self.routes != ranked_campaign.ROUTES or type(turn) is not int or not 0 <= turn < ranked_campaign.MAX_TURNS
+                collection_ranked_spec.batch_id(bounded_actions=True), gate0_batch)
+                or self.routes != expected_routes or type(turn) is not int or not 0 <= turn < ranked_campaign.MAX_TURNS
                 or body.get("model") != model or body.get("provider") != ranked_campaign.provider_policy(model)
                 or self.job["budget_microusd"] != ranked_campaign.CAPS_MICROUSD[model]
                 or body.get("max_tokens") != ranked_campaign.MAX_OUTPUT_TOKENS):

@@ -46,4 +46,20 @@ FROM public.collection_evaluation_release_v1(:'batch_id');
 4. Upon approval for the canary, the database owner admits the four-slot digest, slot count and ceiling to `arena_ops.approved_scopes`. Register the receipt using `arena_ops.register_collection_queue_scope_v1`. The queue operator previews `arena_ops.prioritize_registered_draws(receipt, false)` and then applies the reviewed result with `true`. Pass receipt bytes as a bound text parameter. Check for four verified original exchanges including the Jev response's dated model, provider, native generation ID and actual charge. Resolve any discrepancy before approving the full digest through the same procedure. Previously issued slots keep their original identity.
 5. Run `python -m scripts.prepare_collection_experiment icp-fit report` under the existing private evidence-reader configuration. Review both-correct counts per edit, false submissions, missed submissions, completed latency and settled cost. A missing score or a failed call with uncertain billing leaves full cost per correct decision unavailable. Exporters skip this evaluation pack.
 
+## Frontier Sol and Sonnet comparison
+
+Migration 888 adds a matched evaluation-only roster (`pool-f5a432a3fdeddbe348cef434406ca45e589d6d314cad272bfa5735ffed74bd96`) on the same 48 paired single-fact-edit cases using `openai/gpt-6.2-sol` (`azure` strict ZDR) and `anthropic/claude-sonnet-5.5` (`google-vertex/global` strict ZDR) through the attested vault's generic `evaluation_chat_v1` namespace (`15,000` micro-USD per-job ceiling, `$1.44` maximum total inference).
+
+```sh
+python -m scripts.prepare_collection_experiment icp-fit plan --frontier --canary --receipt "$PRIVATE/icp-frontier-canary.json"
+python -m scripts.prepare_collection_experiment icp-fit plan --frontier --receipt "$PRIVATE/icp-frontier-remainder.json"
+python -m scripts.prepare_collection_experiment icp-fit stage --frontier --batch pool-f5a432a3fdeddbe348cef434406ca45e589d6d314cad272bfa5735ffed74bd96 --directory "$OFFERS"
+python -m scripts.prepare_collection_experiment icp-fit report --frontier
+```
+
+| Scope | Slots | Maximum provider spend | Receipt SHA-256 |
+| --- | ---: | ---: | --- |
+| Canary, first case on Sol and Sonnet | 2 | $0.03 | `ecd6806197db998722b8cc7a5a437c3ed431e9d57ccd2971425902cdb365a3cd` |
+| Remainder | 94 | $1.41 | `36185740a0cf5b7d760a2f8f494a51ced142b383b70b69f14d33fb0aa28a0d87` |
+
 These four rule families support a diagnostic for decision sensitivity. A sales-platform pilot still needs blinded human-reviewed leads, precision at the buyer's actual pursuit capacity, and full workflow cost per accepted lead. The customer benchmark belongs in the private lab panel. [Lab pilot PR](https://github.com/leadpoet/Poet-26B/pull/93) · [OpenRouter Decisions request contract](https://github.com/OpenRouterTeam/typescript-sdk/blob/main/src/models/decisionsrequest.ts)

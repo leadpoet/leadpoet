@@ -142,3 +142,82 @@ def test_real_decisions_broker_settles_only_verified_evidence(monkeypatch, fault
         storage[key] += b" "
         with pytest.raises(ValueError,match="did not match"):
             measure.report([dict(job,status=status,artifact_sha256=artifact)],objects)
+
+
+def test_frontier_icp_vault_gateway_worker_and_report(tmp_path, monkeypatch, capsys):
+    from lab_arena import collection_broker, ranked_campaign
+    from scripts.collection_icp_fit import cli
+    canary_path = tmp_path / "frontier-canary.json"
+    rem_path = tmp_path / "frontier-rem.json"
+    assert cli(["plan", "--frontier", "--canary", "--receipt", str(canary_path)]) == 0
+    canary_plan = json.loads(capsys.readouterr().out)
+    assert canary_plan["selected_slots"] == 2 and canary_plan["selected_cap_microusd"] == 30_000
+    assert cli(["plan", "--frontier", "--receipt", str(rem_path)]) == 0
+    rem_plan = json.loads(capsys.readouterr().out)
+    assert rem_plan["selected_slots"] == 94 and rem_plan["selected_cap_microusd"] == 1_410_000
+
+    token = "x" * 40
+    monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
+    monkeypatch.setattr(gateway, "route_prices", lambda *a: {
+        **dict.fromkeys(broker.PRICED_COMPONENTS, "0"), "prompt": "0.000002", "completion": "0.00001"})
+    model = ranked_campaign.SOL
+    wire = ranked_campaign.wire_bytes(measure.frontier_request(model, "ICP-s1"))
+    scope = {"namespace": "evaluation", "purpose": "evaluation_chat_v1", "job": "job-f0",
+             "lease": "sha256:" + "a" * 64, "request": "eval-0"}
+    header = SimpleNamespace(provider="openrouter", miner_hotkey="hk")
+
+    def native_consume(name, params):
+        assert name == "collection_consume_evaluation_request_v2"
+        assert params["p_scenario"] == "ICP-s1" and params["p_route"] == "azure"
+        assert 0 < params["p_minimum"] <= ranked_campaign.ICP_FRONTIER_CAP_MICROUSD
+        return {"authorized": True, "request_hash": params["p_hash"], "boot": params["p_boot"]}
+
+    db_vault = SimpleNamespace(rpc=Mock(side_effect=native_consume))
+    vault = object.__new__(Vault)
+    vault.boot_id = "boot"
+    vault._standing_decision = lambda doc: gateway.consume(db_vault, doc, envelope.reservation_mac(token.encode(), doc))
+    assert vault._authorize_standing(scope, "POST", urlsplit("/api/v1/chat/completions"), wire, "sealed", header) is False
+
+    job = dict(slot=0, batch_id=measure.frontier_batch_id(), mode="live", harness_commit=measure.SOURCE,
+               scenario_id="ICP-s1", model=model, budget_microusd=15_000, price_microusd=0,
+               reward_rate_bps=13000, job_id="job-f0", miner_hotkey="hotkey", owner_coldkey="owner", lease_token="test")
+    reply = {"id": "gen-sol-1", "model": ranked_campaign.REVISIONS[model], "provider": "Azure",
+             "openrouter_metadata": {"endpoints": {"available": [
+                 {"selected": True, "model": ranked_campaign.REVISIONS[model], "provider": "Azure", "tag": "azure"}]}},
+             "usage": {"cost": 0.0012}, "choices": [{"finish_reason": "stop",
+                                                     "message": {"role": "assistant", "content": '{"action":"submit"}'}}]}
+    intake = Mock(spec=["claim_pool", "credential", "complete"])
+    intake.claim_pool.side_effect = [{"model": model}, job]
+    intake.credential.return_value = "lov1.test"
+    prices = {"models": {model: {**dict.fromkeys(broker.PRICED_COMPONENTS, "0"),
+                                 "prompt": "0.000002", "completion": "0.00001"}},
+              "endpoint_providers": {model: "Azure"}}
+    monkeypatch.setattr(gateway, "client", lambda: object())
+    monkeypatch.setattr(collection_broker.CollectionBroker, "_record_call", lambda self, *a, **kw: None)
+
+    def send(**kwargs):
+        if kwargs["method"] == "GET":
+            return broker.ProviderResponse(404, {}, b"{}")
+        assert kwargs["body"] == wire
+        return broker.ProviderResponse(200, {}, ranked_campaign.wire_bytes(reply))
+
+    monkeypatch.setattr(gateway, "VaultTransport", lambda scoped: SimpleNamespace(send=send))
+
+    def worker_rpc(name, params):
+        if name == "collection_reserve_call_v1":
+            assert params["p_request"] == "eval-0" and 0 < params["p_amount"] <= 15_000
+            return {"status": "reserved"}
+        assert name == "collection_job_usage_v1"
+        return {"settled_microusd": 1200, "inflight_calls": 0, "reserved_or_uncertain_microusd": 0,
+                "providers": {"openrouter": {"used": 1, "inflight": 0}}}
+
+    storage = {}
+    objects = SimpleNamespace(put=storage.__setitem__, get_bounded=lambda key, limit: storage[key])
+    spec = measure.load_frontier(measure.frontier_manifest())
+    assert measure.run(spec, intake, SimpleNamespace(rpc=worker_rpc), objects, None, lambda m: prices,
+                       lambda hk: SimpleNamespace(coldkey="owner"), lambda: 205) == 1
+    _, _, status, quality, artifact, _ = intake.complete.call_args.args
+    assert status == "accepted" and quality["training_status"] == "evaluation_only"
+    summary = measure.report([dict(job, status=status, artifact_sha256=artifact)], objects, frontier=True)["models"][model]
+    assert (summary["verified"], summary["correct"], summary["verified_call_cost_microusd"]) == (1, 1, 1200)

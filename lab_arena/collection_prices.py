@@ -141,18 +141,24 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False):
     selected = dict(routes) if models is None else {m: routes[m] for m in models}
     if not selected:
         raise ValueError("no collection endpoint selected")
+    ranked_eval_routes = routes in (
+        ranked_campaign.ROUTES,
+        ranked_campaign.GATE0_ROUTES,
+        ranked_campaign.ICP_FRONTIER_ROUTES,
+        ranked_campaign.ALL_ROUTES,
+    )
     strict = _true_zdr_routes(open_url)
     for model, route in selected.items():
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)
         if correction or model in CORRECTION_TEACHERS:
             _teacher_permission(model, route, revisions[model], endpoint, open_url)
-        if routes == ranked_campaign.ROUTES:
+        if ranked_eval_routes:
             # _pinned_endpoint joined this exact endpoint to the separate strict ZDR inventory.
             try:
                 ranked_campaign.validate_catalog(model, endpoint)
             except ValueError as exc:
                 raise CatalogError("configured_endpoint_unavailable", str(exc)) from exc
-        student_training = model in HOSTED_STUDENT_ROUTES and routes != icp_fit.ROUTES
+        student_training = model in HOSTED_STUDENT_ROUTES and routes != icp_fit.ROUTES and not ranked_eval_routes
         if student_training and (
             endpoint.get("quantization") != "fp4"
             or "tools" not in (endpoint.get("supported_parameters") or [])
@@ -171,9 +177,9 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False):
             )
         providers[model] = provider
         pricing = endpoint["pricing"]
-        if routes == ranked_campaign.ROUTES:
+        if ranked_eval_routes:
             # Reserve the frozen wire ceilings even when a provider reduces its tariff.
-            pricing = {**pricing, **{k: str(Decimal(v) / (1 if k == "request" else 1_000_000))
+            pricing = {**pricing, **{k: str(Decimal(str(v)) / (1 if k == "request" else 1_000_000))
                                     for k, v in ranked_campaign.provider_policy(model)["max_price"].items()}}
         if routes == icp_fit.ROUTES:
             # The vault reserves the exact wire ceiling, even when a public price drops.

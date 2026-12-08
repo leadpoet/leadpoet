@@ -1913,9 +1913,9 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     from lab_arena import collection_experiment as experiments
     from lab_arena import collection_research_pool
     from lead_order_vault import icp_fit
-    from lab_arena import collection_ranked_spec
+    from lab_arena import collection_icp_fit, collection_ranked_spec
     ranked = raw.get("schema") == collection_ranked_spec.SCHEMA
-    measurement = ranked or raw.get("schema") == icp_fit.SCHEMA
+    measurement = ranked or raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA)
     research_spec = None
     experiment = None
     if raw.get("schema") == collection_research_pool.SCHEMA:

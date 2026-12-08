@@ -69,6 +69,11 @@ def test_rate_changes_keep_every_funded_grant_eligible_at_its_agreed_rate(ranked
     install(p, 880)
     install(p, 882)
     install(p, 882)  # a second run changes nothing
+    proof = "select public.collection_hint_lower_ranks_closed_v1()"
+    before = p.sql(proof, owner=True)
+    install(p, 885)
+    install(p, 885)
+    assert p.sql(proof, owner=True) == before
     (old,) = grants(p, OLD)
     (fixed,) = grants(p, FIXED)
     before = history(p)

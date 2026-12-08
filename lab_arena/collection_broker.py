@@ -498,7 +498,7 @@ class CollectionBroker:
                 watch.add(request_id, generation_id, read, audit=audit, eligible=eligible)
 
     def _call(
-        self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None
+        self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None, with_cost=False
     ):
         pair = correction_pair(self.routes) if provider == "openrouter" else None
         if pair:
@@ -821,7 +821,7 @@ class CollectionBroker:
                 upstream_id,
                 response.body,
             )
-        return body
+        return (body, cost) if with_cost else body
 
     def icp_decision(self):
         from lead_order_vault import icp_fit
@@ -854,7 +854,7 @@ class CollectionBroker:
         return self._call(f"eval-{turn}", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
                           wire, reserve, model=model, timeout=timeout)
 
-    def model_call(self, request_id, parameters, *, judge=None, api="chat"):
+    def model_call(self, request_id, parameters, *, judge=None, api="chat", with_cost=False):
         model = self.job["model"] if judge is None else judge
         candidate = QUALIFICATION_JUDGES.get(judge)
         if judge is not None and not candidate and judge not in {
@@ -972,7 +972,10 @@ class CollectionBroker:
             reserve,
             model=model,
             timeout=timeout,
+            with_cost=with_cost,
         )
+        if with_cost:
+            result, settled_cost = result
 
         if api == "chat" and judge is None:
             for choice in result.get("choices", []):
@@ -987,7 +990,7 @@ class CollectionBroker:
                 )
                 if text:
                     message["reasoning"] = text
-        return result
+        return (result, settled_cost) if with_cost else result
 
     def judge(self, *, request_id, model, messages, max_tokens, reasoning_effort=None):
         options = {}
@@ -1020,7 +1023,7 @@ class CollectionBroker:
             return ""  # Missing/truncated output uses the single invalid-verdict retry.
         return choice["message"].get("content")
 
-    def deepline(self, request_id, parameters):
+    def deepline(self, request_id, parameters, *, with_cost=False):
         if self.job.get("deepline_key_id") is None:
             raise CollectionCallError("Deepline is outside synthetic funding scope")
         if self.catalog is None:
@@ -1061,4 +1064,5 @@ class CollectionBroker:
             price.microusd,
             timeout=240,
             deepline_entry=entry,
+            with_cost=with_cost,
         )

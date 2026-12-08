@@ -618,7 +618,8 @@ def test_interrupted_provider_call_retains_receipt_identity_without_settling(pro
 
 
 @pytest.mark.parametrize("state", ["posted", "pending", "wrong_request"])
-def test_deepline_research_resolves_provisional_usage_only_from_original_exact_bill(state):
+@pytest.mark.parametrize("relay_receipt", [False, True])
+def test_deepline_research_resolves_provisional_usage_only_from_original_exact_bill(state, relay_receipt):
     from unittest.mock import Mock
     from tests.lab_arena.test_deepline_catalog import frozen
 
@@ -635,10 +636,11 @@ def test_deepline_research_resolves_provisional_usage_only_from_original_exact_b
     meter._rpc = Mock(side_effect=[{"status": "reserved"}, None])
     request = {"tool": tool, "payload": {"query": "fixture"}}
     if state == "posted":
-        assert meter.deepline("research", request) == original
+        result = meter.deepline("research", request, with_cost=relay_receipt)
+        assert result == ((original, 2000) if relay_receipt else original)
     else:
         with pytest.raises(CollectionCallError, match="unverified"):
-            meter.deepline("research", request)
+            meter.deepline("research", request, with_cost=relay_receipt)
     assert [call.kwargs["method"] for call in http.send.call_args_list] == ["POST", "GET"]
     assert http.send.call_args.kwargs["url"] == broker.DEEPLINE_EXACT_BILLING_URL + rid
     assert http.send.call_args.kwargs["headers"]["authorization"] == "Bearer fixture-key"

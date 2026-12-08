@@ -30,7 +30,7 @@ from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_TERMS_HASH,
     POOL_PAYMENT_RULE,
 )
-from lab_arena.collection_research import FrozenResearchCases, RemoteResearch, send
+from lab_arena.collection_research import FrozenResearchCases, RemoteResearch, receive, send
 from lab_arena.collection_research_capture import ResearchGrant, REQUIRED_APPROVALS
 from lab_arena.collection_research_pool import (
     SCHEMA,
@@ -694,6 +694,14 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 )
                 source.seek(0)
                 yield source, dest
+                if expected:
+                    dest.seek(0)
+                    assert receive(dest)["type"] == "research_start"
+                    amounts = [
+                        receive(dest)["document"]["call"]["actual_microusd"]
+                        for _ in range(3)
+                    ]
+                    assert amounts == [per_turn_cost, tool_cost, per_turn_cost]
 
             if tool_funder:
                 lic.update(payer_selection="signed-provider-grants-v1", registration_id=None, miner_hotkey=None, owner_coldkey=None)

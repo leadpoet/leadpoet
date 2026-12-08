@@ -205,6 +205,9 @@ def _public_call(frame, broker, trace, *, journal=None):
         public_company_html=bool(journal is not None and journal.grant.public_company),
         allow_full_thinking=True,
     )
+    names = {}
+    if op == "openrouter.responses":
+        params, names = _flat_namespaces(params)
     if journal is not None:
         journal.grant.provider_request(op, params)
         # These are the gateway-admitted parameters. Under that trusted key the
@@ -232,7 +235,49 @@ def _public_call(frame, broker, trace, *, journal=None):
             {"operation": op, "request_id": request_id, "response": body, "actual_microusd": actual},
         )
     trace[sequence] = {"op": op, "request": params, "response": body}
-    return _worker_reply(j["job_id"], sequence, op, body, actual=actual)
+    return _worker_reply(j["job_id"], sequence, op, _namespaced_calls(body, names), actual=actual)
+
+
+def _flat_namespaces(params):
+    """Send Codex's MCP namespaces as plain functions under its flat mcp__server__tool names.
+
+    The standing vault and OpenRouter accept only plain function tools. The journal,
+    trace and training rows keep this exact wire request; Codex gets its namespaced
+    calls back from _namespaced_calls.
+    """
+    names, tools = {}, []
+    for tool in params.get("tools", []):
+        if tool.get("type") != "namespace":
+            tools.append(tool)
+            continue
+        for fn in tool["tools"]:
+            if fn.get("type") != "function":
+                raise ValueError("research namespace tools must be functions")
+            flat = _tool_name(tool["name"], fn["name"])
+            names[flat] = (tool["name"], fn["name"])
+            tools.append(dict(fn, name=flat))
+    if names:
+        listed = [t.get("name") for t in tools if t.get("type") == "function"]
+        if len(set(listed)) != len(listed):
+            raise ValueError("ambiguous research tool names")
+        params = dict(params, tools=tools)
+    if isinstance(params.get("input"), list):
+        params = dict(params, input=[
+            dict({k: v for k, v in it.items() if k != "namespace"}, name=_tool_name(it["namespace"], it["name"]))
+            if it.get("type") == "function_call" and it.get("namespace") is not None else it
+            for it in params["input"]
+        ])
+    return params, names
+
+
+def _namespaced_calls(reply, names):
+    if not names or not isinstance(reply, dict) or not isinstance(reply.get("output"), list):
+        return reply
+    return dict(reply, output=[
+        dict(it, namespace=names[it["name"]][0], name=names[it["name"]][1])
+        if isinstance(it, dict) and it.get("type") == "function_call" and it.get("name") in names else it
+        for it in reply["output"]
+    ])
 
 
 def _content(parts):

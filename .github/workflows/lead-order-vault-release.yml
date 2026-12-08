@@ -7,9 +7,15 @@ name: Lead-order vault release
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'lead_order_vault/**'
+      - '!lead_order_vault/deployment.json'
+      - '.github/scripts/lead_order_vault_build.sh'
+      - '.github/workflows/lead-order-vault-release.yml'
 
 concurrency:
-  group: lead-order-vault-release
+  group: lead-order-vault-release${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.number) || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -19,8 +25,19 @@ env:
   IMAGE: ghcr.io/leadpoet/lead-order-vault
 
 jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Compare two measured vault builds without publishing
+        run: bash .github/scripts/lead_order_vault_build.sh
+
   release:
-    if: github.repository == 'leadpoet/leadpoet' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'leadpoet/leadpoet' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

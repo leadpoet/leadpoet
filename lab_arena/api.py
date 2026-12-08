@@ -400,6 +400,20 @@ def create_app(service: ArenaService) -> FastAPI:
             args = (task_scope, offer_id, funded_provider, source_profile)
         return await no_store_public_call(service.collection_terms, *args)
 
+    @app.post("/arena/v1/collection/vault/registry")
+    async def confirm_registry(request: Request) -> Any:
+        from lab_arena.lead_orders.registry_authority import confirm
+
+        document = await _read_json(request, limits=contracts.StrictLimits(
+            max_depth=2, max_list_items=1, max_object_keys=4,
+            max_string_bytes=128, max_total_bytes=1024,
+        ))
+        try:
+            result = await run_in_threadpool(confirm, document, request.headers.get("x-sn71-registry"))
+        except (ValueError, OSError, KeyError, TypeError, RecursionError):
+            raise HTTPException(status_code=403, detail="registry_inactive") from None
+        return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+
     @app.post("/arena/v1/collection/vault/consume")
     async def consume_standing_vault(request: Request) -> Any:
         from lab_arena import collection_vault

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
+import time
 import threading
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional
@@ -26,7 +28,8 @@ from lab_arena import broker as arena_broker
 from lab_arena.broker import ProviderResponse, ProviderTransportError
 from lead_order_vault import envelope, privacy, trust
 from lead_order_vault.envelope import CALLER_HEADER, CHECK_TIMEOUT_SECONDS as _VAULT_PROBE_SECONDS
-from lead_order_vault.tools import HOSTS
+from lead_order_vault.tools import HOSTS, TOOLS
+from lead_order_vault import endpoint_registry as registry
 
 
 def prepare_provider_inference(job, lease_hash, request_id, sealed_key, consent, wire, liability, *,
@@ -103,6 +106,23 @@ class VaultTransportError(ProviderTransportError):
                          deepline_job_id=deepline_job_id)
         self.forwarded = forwarded
         self.vault_receipt = vault_receipt
+
+
+def _registry_for(sealed):
+    """Reload on every use. Never take a registry or filename from a worker."""
+    try:
+        header, _ = envelope.read_header(sealed)
+    except envelope.EnvelopeError:
+        return None  # Legacy malformed credentials are refused by the vault.
+    if not header.purpose.startswith(registry.PREFIX):
+        return None
+    try:
+        from .registry_authority import load
+        doc = load(header.purpose)
+        registry.validate_tool(doc["policy"]["scope"], header.provider, TOOLS[header.provider])
+        return doc
+    except (ValueError, TypeError, KeyError, OSError, RecursionError):
+        raise VaultUnavailable("tool_registry_unavailable", forwarded=False) from None
 
 
 class VaultClient:
@@ -237,6 +257,9 @@ class VaultClient:
             document["standing_paid"] = True
         if standing_consent is not None:
             document["standing_consent"] = standing_consent
+        routes = _registry_for(envelope)
+        if routes is not None:
+            document["registry"] = routes
         return self._post("/v1/check", document, CHECK_REQUEST_SECONDS)
 
     def standing_call(self, document, scope, timeout):
@@ -292,8 +315,57 @@ class VaultClient:
             raise VaultUnavailable("standing_vault_receipt_invalid", forwarded=None) from None
         return result
 
+    def install_registry(self, routes):
+        """Send an update or revocation to the pinned boot without a paid call."""
+        registry.verify(routes, now=time.time())
+        result = self._post("/v1/registry", routes, CHECK_REQUEST_SECONDS)
+        policy = routes["policy"]
+        if result != {"registry_sha256": hashlib.sha256(registry.signing_bytes(policy)).hexdigest(),
+                      "registry_version": policy["version"]}:
+            raise VaultUnavailable("registry_ack_invalid", forwarded=False)
+        return result
+
     def call(self, document: Mapping[str, Any], timeout: float) -> Dict[str, Any]:
-        return self._post("/v1/call", document, timeout + VAULT_OVERHEAD_SECONDS)
+        if "registry" in document:
+            raise VaultUnavailable("tool_registry_override", forwarded=False)
+        sealed = document["headers"].get("authorization", "").removeprefix("Bearer ")
+        routes = _registry_for(sealed)
+        if routes is None:
+            return self._post("/v1/call", document, timeout + VAULT_OVERHEAD_SECONDS)
+        policy = routes["policy"]
+        target = urlsplit(document["url"])
+        try:
+            registry.tool_for(policy, document["method"], target.path, target.query)
+            if target.hostname != policy["scope"]["host"]:
+                raise ValueError
+        except ValueError:
+            raise VaultUnavailable("tool_route_denied", forwarded=False) from None
+        result = self._post("/v1/call", dict(document, registry=routes), timeout + VAULT_OVERHEAD_SECONDS)
+        try:
+            receipt = trust.verify_signed(self._identity, result["receipt"])
+            path = target.path + ("?" + target.query if target.query else "")
+            expected = {
+                "boot_id": self._identity["boot_id"],
+                "registry_sha256": hashlib.sha256(registry.signing_bytes(policy)).hexdigest(),
+                "registry_version": policy["version"],
+                "registry_envelope": hashlib.sha256(sealed.encode()).hexdigest(),
+                "provider": policy["scope"]["provider"], "host": target.hostname,
+                "method": document["method"], "path": target.path,
+                "target_sha256": hashlib.sha256(path.encode("ascii")).hexdigest(),
+                "request_sha256": hashlib.sha256(base64.b64decode(document.get("body_b64") or "", validate=True)).hexdigest(),
+            }
+            if any(receipt.get(k) != v for k, v in expected.items()):
+                raise ValueError
+            if "transport_error" in result:
+                if receipt["outcome"] != "transport_error":
+                    raise ValueError
+            elif (receipt["outcome"] != "response" or result["status"] != receipt["response_status"]
+                  or hashlib.sha256(base64.b64decode(result["body_b64"], validate=True)).hexdigest()
+                  != receipt["response_sha256"]):
+                raise ValueError
+        except (trust.TrustError, ValueError, TypeError, KeyError, AttributeError):
+            raise VaultUnavailable("tool_registry_receipt_invalid", forwarded=None) from None
+        return result
 
     def require_training_chat(self):
         """Check the capability on the verified boot before leasing a training job."""

@@ -126,13 +126,50 @@ something is wrong. All commands refuse until the vault is deployed.
 Your provider's own usage log is the full check of what was spent on your
 key. Compare it with what Leadpoet reports now and then.
 
+## Provider changes
+
+Classify the change before scheduling a Phala release. These are capabilities
+of the candidate source. Verify the running boot before assigning traffic.
+
+| Change | What needs to change |
+| --- | --- |
+| OpenRouter model on the supported chat contract | Update the gateway model and route pins, approved tariff, license and job scope. Verify consent and the training capability before leasing. No image update for a compatible model. |
+| OpenRouter Responses or Decisions | Use the existing authorized workflow only. The synthetic ICP Decisions path is bound to exact cases. A different decision protocol or broader workflow needs measured review. |
+| Deepline operation on the existing integration execute contract | Register the operation, payload, cost and reconciliation in the gateway. A new operation name alone needs no image update. |
+| Direct DecisionModels SystemOne | Paid forwarding remains disabled until the vault can enforce a provider spend ceiling. A gateway estimate or operator signature cannot substitute for that proof. |
+| Compatible data-tool endpoint | Follow the [two-owner registry procedure](endpoint-registry-signing.md). Reuse a scoped envelope only within its provider, host, auth and signer binding. |
+
+Do not send inference keys through the tool registry. A new destination for
+inference, credential placement, paid side effect or weaker privacy guarantee
+requires review of the measured policy. No owner approval for an image
+authorizes an experiment or increases a miner's budget.
+
+### Rollout checks
+
+1. Deploy backward-compatible gateway handlers first. Keep the existing boot
+   and legacy keys serving traffic. Confirm the registry directory is durable
+   and shared by all callback handlers. Test callback failure before opt-in.
+2. Bundle measured changes and the two existing Base Safe owner addresses into one candidate.
+   Compare with the last release. The builder normalizes timestamps to zero
+   and records the exact Git commit separately. Skip the Safe transaction when
+   the reviewed Phala compose hash already matches the live one.
+3. Follow Releasing below for a changed hash. Verify the new boot, signer pair
+   and training capability. Use a dedicated opt-in key and one authorized
+   low-cost request. Match the signed receipt to the reserved cap, vendor
+   charge and final settlement before expanding traffic. Never auto-retry an
+   uncertain charge.
+4. Revoke that scope, confirm rejection after restart, and check the old key
+   path still works. On failure pause new listings, drain in-flight requests,
+   reconcile unsettled calls and use the previous verified boot if needed.
+   Never widen a scoped envelope to a legacy key during fallback.
+
 ## Releasing
 
 1. Merge the change to `main`, then run **Lead-order vault release** from
    Actions on `main`. It builds the image twice, stops unless both digests
    match, pushes `ghcr.io/leadpoet/lead-order-vault@sha256:â€¦`, and uploads
    `docker-compose.yml` pinned to that digest with `release.json` (commit,
-   image, commit time used as the build time, BuildKit image).
+   image, normalized build timestamp, BuildKit image).
 2. Prepare the update in Phala Cloud with that compose file. Set the
    pre-launch script to exactly `NOOP_PRE_LAUNCH_SCRIPT` from
    `scripts/deploy_lead_order_vault.py`: Phala replaces an empty one with its

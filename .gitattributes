@@ -1,1 +1,3 @@
 leadpoet_verifier/identity/public_suffix_list.dat -text
+# Miner signatures cover the exact published terms bytes.
+docs/tool-market-terms.md -text

@@ -457,7 +457,8 @@ def _configure_secret_request(request, *, client, account):
         value = updates["LAB_ARENA_WEEKLY_SLOT_DECAY_ENABLED"]
         if not isinstance(value, str) or value not in {"true", "false"}:
             fail("weekly_slot_decay_invalid")
-    standing_vault_keys = {"LAB_ARENA_STANDING_VAULT", "LEAD_ORDER_VAULT_CALLER_TOKEN"}
+    registry_key = "LEADPOET_TOOL_REGISTRY_DIR"
+    standing_vault_keys = {"LAB_ARENA_STANDING_VAULT", "LEAD_ORDER_VAULT_CALLER_TOKEN", registry_key}
     if (request["role"] == "standing_vault_only" or standing_vault_keys.intersection(updates)
             or standing_vault_keys.intersection((request.get("aliases") or {}).values())):
         flag = updates.get("LAB_ARENA_STANDING_VAULT")
@@ -467,7 +468,9 @@ def _configure_secret_request(request, *, client, account):
             or secret_id != GATEWAY_SECRET
             or request.get("aliases")
             or request.get("service_key")
-            or set(updates) != ({"LAB_ARENA_STANDING_VAULT"} if flag == "0" else standing_vault_keys)
+            or (flag == "0" and set(updates) != {"LAB_ARENA_STANDING_VAULT"})
+            or (flag == "1" and set(updates) not in (standing_vault_keys, standing_vault_keys - {registry_key}))
+            or (registry_key in updates and updates[registry_key] != "/var/lib/leadpoet/tool-registry")
             or flag not in {"0", "1"}
             or (flag == "1" and (not isinstance(token, str)
                                  or re.fullmatch(r"[A-Za-z0-9_-]{32,512}", token) is None))
@@ -812,6 +815,8 @@ def build_parser() -> argparse.ArgumentParser:
     authority.add_argument("--aws-instance-role", action="store_true", help="use the host IAM role credential chain for the validator IAM guard only")
     parser.add_argument("--miner-credential-kms-key-id", default=None, help="override the miner KMS key; an empty value disables admission during staged deployment")
     parser.add_argument("--service-key-fd", type=int, help="inherited descriptor containing only the scoped service key")
+    parser.add_argument("--tool-registry", action="store_true",
+                        help="configure the dedicated policy directory with --standing-vault enabled")
     parser.add_argument("--vault-caller-token-fd", type=int, help="inherited descriptor containing only the existing lead-order vault caller token; required by --standing-vault enabled")
     parser.add_argument("--ssh-key", type=Path, default=Path(os.getenv("LEADPOET_LAB_ARENA_SSH_KEY") or DEFAULT_SSH_KEY))
     parser.add_argument("--gateway-host", default=GATEWAY_HOST)
@@ -900,6 +905,8 @@ def _validate_args(args: argparse.Namespace) -> None:
         or getattr(args, "standing_vault", None) is not None
     )
     standing_vault = getattr(args, "standing_vault", None)
+    if getattr(args, "tool_registry", False) and standing_vault != "enabled":
+        raise ConfigurationError("--tool-registry requires --standing-vault enabled")
     token_fd = getattr(args, "vault_caller_token_fd", None)
     if (standing_vault == "enabled") != (token_fd is not None):
         raise ConfigurationError("--vault-caller-token-fd is required by, and only accepted with, --standing-vault enabled")
@@ -1070,6 +1077,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             updates = {"LAB_ARENA_STANDING_VAULT": "1" if args.standing_vault == "enabled" else "0"}
             if args.standing_vault == "enabled":
                 updates["LEAD_ORDER_VAULT_CALLER_TOKEN"] = _read_fd(args.vault_caller_token_fd, "vault caller token")
+                if args.tool_registry:
+                    updates["LEADPOET_TOOL_REGISTRY_DIR"] = "/var/lib/leadpoet/tool-registry"
             request = {
                 "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
                 "apply": args.apply, "role": "standing_vault_only", "aliases": {},

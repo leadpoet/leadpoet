@@ -143,7 +143,8 @@ def validate_collection_basis(basis: Mapping[str, Any], epoch: int, start_block:
     _require(isinstance(basis["job_set_sha256"], str) and
              re.fullmatch(r"[0-9a-f]{64}", basis["job_set_sha256"]), "collection job hash is invalid")
     quotes = basis["quotes_microusd"]
-    _require(type(quotes) is dict and len(quotes) <= min(65536, count), "collection beneficiaries are invalid")
+    # A job may split its target between its OpenRouter payer and its Deepline payer.
+    _require(type(quotes) is dict and len(quotes) <= min(65536, 2 * count), "collection beneficiaries are invalid")
     _require(bool(quotes) == bool(count), "collection job count differs")
     for key, amount in quotes.items():
         _hotkey(key, "beneficiary")

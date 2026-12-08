@@ -48,11 +48,11 @@ def valuation(block, amount=1_000_000):
     }
 
 
-def state(quotes):
+def state(quotes, *, job_count=None):
     basis = {
         "schema_version": COLLECTION_BASIS_SCHEMA,
         "source_epoch": EPOCH - 1,
-        "job_count": len(quotes),
+        "job_count": len(quotes) if job_count is None else job_count,
         "job_set_sha256": "b" * 64,
         "quotes_microusd": quotes,
         "valuation": valuation(50) if quotes else None,
@@ -103,6 +103,24 @@ def test_exact_fixed_quote_ratios_under_and_over_capacity(quotes, keys, expected
     got = derive_arena_weights(doc, keys)
     assert list(zip(got["sparse_uids"], got["sparse_weights_u16"])) == expected
     assert got["champion_share_ppb"] == 0
+
+
+def test_one_collection_job_can_pay_two_original_providers():
+    quotes = {MINER: 250000, SECOND: 250000}
+    doc = state(quotes, job_count=1)
+    verify_accepted_weight_state_signature(
+        doc, public_key_der=SIGNER.public_key_der, expected_public_key_hash=SIGNER.public_key_hash,
+    )
+    assert doc["reward_basis"]["job_count"] == 1
+    assert doc["reward_basis"]["quotes_microusd"] == quotes
+    weights = derive_arena_weights(doc, [MINER, SECOND, BURN])
+    assert list(zip(weights["sparse_uids"], weights["sparse_weights_u16"])) == [(0, 32768), (1, 32768), (2, 65535)]
+
+
+def test_one_collection_job_cannot_pay_a_third_beneficiary():
+    third = Keypair.create_from_uri("//CollectionThird").ss58_address
+    with pytest.raises(ValueError, match="collection beneficiaries are invalid"):
+        state({MINER: 100, SECOND: 200, third: 300}, job_count=1)
 
 
 def test_tampering_and_cross_epoch_replay_rejected():

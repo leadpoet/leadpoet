@@ -206,3 +206,28 @@ def test_licensed_firecrawl_request_can_require_zero_retention_only(tmp_path, zd
     else:
         with pytest.raises(ValueError, match="unlicensed scrape"):
             pinned.provider_request("deepline.execute", request)
+
+
+# Codex 0.154 lists each MCP server's tools as one namespace of client-run functions.
+CODEX_MCP_NAMESPACE = {
+    "type": "namespace", "name": "mcp__tyche", "description": "Tools in the mcp__tyche namespace.",
+    "tools": [{"type": "function", "name": "tyche_inspect", "description": "Inspect saved evidence",
+               "strict": False, "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}],
+}
+
+
+def test_codex_mcp_namespace_is_a_local_tool_but_hosted_tools_stay_outside_the_grant(tmp_path):
+    grant, *_ = licensed(tmp_path)
+    shell = {"type": "function", "name": "exec_command", "parameters": {"type": "object"}}
+    grant.provider_request("openrouter.responses", {"tools": [shell, CODEX_MCP_NAMESPACE]})
+    for tools in (
+        [{"type": "openrouter:web_search"}],
+        [dict(CODEX_MCP_NAMESPACE, tools=[{"type": "openrouter:web_search"}])],
+        [dict(CODEX_MCP_NAMESPACE, tools=[{"type": "custom", "name": "exec"}])],
+        [dict(CODEX_MCP_NAMESPACE, tools=[CODEX_MCP_NAMESPACE])],
+        [dict(CODEX_MCP_NAMESPACE, tools=[])],
+        [{"type": "namespace", "name": "mcp__tyche"}],
+        [{"type": "web_search"}],
+    ):
+        with pytest.raises(ValueError, match="hosted search"):
+            grant.provider_request("openrouter.responses", {"tools": tools})

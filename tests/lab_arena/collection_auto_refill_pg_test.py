@@ -205,3 +205,41 @@ def test_876_withdraws_only_dead_retired_draws_and_approves_reserves(refill):
         owner=True,
     ) == [48, 134_400, 13_728_000_000]
     assert audits(p) == []
+
+
+def runway(p, *, role="lab_arena_service"):
+    with closing(p.driver.connect(**p.dsn)) as conn, conn, conn.cursor() as c:
+        c.execute("set local role " + role)
+        c.execute("select public.collection_auto_refill_runway_v1()")
+        return c.fetchone()[0]
+
+
+def test_878_takes_correction_windows_first_and_reports_runway(refill):
+    p = refill
+    install(p, 878)
+    install(p, 878)
+    approved = (
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose like 'auto-refill: correction%%'"
+    )
+    assert p.sql(approved, owner=True) == [1, 388, 23_890_000]
+    # Its private receipt is not registered in this database, so it is never a candidate.
+    assert runway(p) == dict(windows=0, draws=0, ready=0, starts_30m=0)
+
+    older = reserve(p, "older-demonstrations", range(3))
+    rescue = reserve(p, "distinct-rescues", range(2), purpose="auto-refill: correction test window")
+    later = reserve(p, "later-demonstrations", range(2))
+    assert runway(p) == dict(windows=3, draws=7, ready=0, starts_30m=0)
+    assert visit(p)["scope_sha256"] == rescue
+    assert runway(p) == dict(windows=2, draws=5, ready=2, starts_30m=0)
+    assert visit(p)["scope_sha256"] == older
+    assert visit(p) == dict(status="stalled", ready=5, target=4)
+    assert [a[0] for a in audits(p)] == [rescue, older]
+    assert selected(p, "later-demonstrations") == []
+
+    # One worker claim counts as a start; the window still waits for low supply.
+    assert claim(p, "distinct-rescues", models=(A,) * 2, expected=A)
+    assert runway(p) == dict(windows=1, draws=2, ready=4, starts_30m=1)
+    for role in ("anon", "authenticated", "arena_queue_priority"):
+        with pytest.raises(p.driver.errors.InsufficientPrivilege):
+            runway(p, role=role)

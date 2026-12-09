@@ -348,4 +348,25 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     # Both arms are Mini, so slot 2 stays shut until the checked canary has settled too.
     assert claim_checks() is None
     settle_eval(checked, "primeintellect/flex", "checks-arm-1", roster=checks, other_roster=gate0_v3)
-    assert claim_checks()["slot"] == 2
+    third = claim_checks()
+    assert third["slot"] == 2
+    settle_eval(third, "primeintellect/flex", "checks-control-2")
+
+    # 5. The rosters 892 registered still claim and settle after 893.
+    v3_sol = claim_eval(gate0_v3, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
+                        g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.SOL)
+    assert v3_sol["slot"] == 1
+    settle_eval(v3_sol, "azure", "g0-v3-sol-1")
+    rss_sonnet = claim_eval(rss_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rss_models,
+                            rss_caps, ranked_campaign.RANKED_SOL_SONNET_ROUTES, SONNET)
+    assert rss_sonnet["slot"] == 1
+    settle_eval(rss_sonnet, "google-vertex/global", "rss-sonnet-1")
+    g_batch = gtm_measure.batch_id("sol_sonnet")
+    _, r_models, r_routes = gtm_measure.roster_config("sol_sonnet")
+    p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,3,0,50000)",
+          (g_batch,), owner=True)
+    gtm_sonnet = claim_eval(g_batch, gtm_measure.SOURCE, [f"GTM-s{i}" for i in range(1, 81) for _ in r_models],
+                            [m for _ in range(80) for m in r_models],
+                            dict.fromkeys(r_models, ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD), r_routes, SONNET)
+    assert gtm_sonnet["slot"] == 3
+    settle_eval(gtm_sonnet, "google-vertex/global", "gtm-sol_sonnet-second-3")

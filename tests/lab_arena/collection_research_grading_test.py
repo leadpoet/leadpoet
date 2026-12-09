@@ -949,3 +949,51 @@ def test_worker_answers_every_grade_attempt_until_the_gateway_closes(tmp_path, m
     assert worker.main(base) == 0
     expected = ["grade_error", "grade_result"]
     assert sent == (["research_result"] + expected if first == "research_start" else expected)
+
+
+def live_scorer_judge_error(lease):
+    """The live terminal: the scorer exhausted its own judge attempts and kept partial judgments."""
+    from tests.lab_arena.company_judgments_test import _raw
+
+    partial = [{"company_index": i, "cache_key": "sha256:%064x" % (i + 1), "company_input_hash": "sha256:%064x" % (i + 9),
+                "authority_slot": 0, "raw_judgment": _raw()} for i in range(4)]
+    return {"schema_version": scoring.SCORING_OUTPUT_SCHEMA_VERSION, "scored_run_id": lease["scored_run_id"],
+            "failure": "judge_error", "reason": "provider_error",
+            "detail": "judge_exhausted attempts=3 company_fit_reverification", "company_judgments": partial}
+
+
+def test_a_scorer_judge_error_document_is_retried_and_then_graded():
+    case, delivered = grading_case(), companies()
+    lease = grading.build_grade_lease(case, delivered, job_id="job-1")
+    failure = live_scorer_judge_error(lease)
+    assert scoring.validate_scoring_output_document(failure)["failure"] == "judge_error"
+    channel = scripted_channel(
+        {"type": "grade_provider", "frame": judge_frame(delivered[0], 0)},
+        {"type": "grade_result", "document": failure},
+        {"type": "grade_provider", "frame": judge_frame(delivered[0], 1)},
+        {"type": "grade_result", "document": grade_document(lease, [breakdown(0, qualified=True)])})
+    checked, record = grading.run_grade(case, delivered, channel, job_id="job-1",
+                                        broker_factory=fake_broker(calls=2))
+    assert "error" not in record and _status(checked) == "accepted"
+    assert [a["outcome"] for a in record["attempts"]] == ["scorer_judge_error", "grade_result"]
+    assert [s["attempt"] for s in _starts(channel)] == [1, 2]
+
+
+def test_three_scorer_judge_errors_leave_the_job_unverified():
+    case, delivered = grading_case(), companies()
+    lease = grading.build_grade_lease(case, delivered, job_id="job-1")
+    channel = scripted_channel(*[{"type": "grade_result", "document": live_scorer_judge_error(lease)}] * 3)
+    checked, record = grading.run_grade(case, delivered, channel, job_id="job-1", broker_factory=fake_broker())
+    assert record["error"] == "grade_judge_error"
+    assert [a["outcome"] for a in record["attempts"]] == ["scorer_judge_error"] * 3
+    assert len(_starts(channel)) == 3 and _status(checked) is None
+
+
+def test_an_invalid_scorer_failure_document_is_not_retried():
+    case, delivered = grading_case(), companies()
+    lease = grading.build_grade_lease(case, delivered, job_id="job-1")
+    failure = {"schema_version": scoring.SCORING_OUTPUT_SCHEMA_VERSION, "scored_run_id": lease["scored_run_id"],
+               "failure": "scorer_error"}
+    channel = scripted_channel({"type": "grade_result", "document": failure})
+    checked, record = grading.run_grade(case, delivered, channel, job_id="job-1", broker_factory=fake_broker())
+    assert record["error"] == "grade_output_invalid" and len(_starts(channel)) == 1 and _status(checked) is None

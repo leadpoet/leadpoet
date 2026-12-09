@@ -27,7 +27,8 @@ GRADE_SECONDS = 1800
 MAX_GRADE_EVENTS = 4000
 MAX_GRADE_TRACE_BYTES = 128 * 1024 * 1024
 # As Arena retries a score run on judge_error or judge_timeout up to attempt 3,
-# all within the single grade deadline, ledger, quotas and dollar cap.
+# all within the single grade deadline, ledger, quotas and dollar cap. Both the
+# worker's no-output codes and the scorer's own failure documents count.
 MAX_GRADE_ATTEMPTS = 3
 RETRYABLE_WORKER_CODES = frozenset({"worker_judge_error", "worker_judge_timeout"})
 BUDGET_ENV = "LAB_ARENA_RESEARCH_GRADE_BUDGET_MICROUSD"
@@ -975,9 +976,29 @@ def _relay_attempts(reader, writer, lease, broker, transcript, record, clock):
                     or broker.ledger.budget_exhausted or broker.ledger.quota_exhausted):
                 raise
             continue
-        attempts.append({"attempt": attempt, "run_id": current["run_id"], "outcome": "grade_result"})
+        failure = _retryable_scorer_failure(document)
+        if (failure and attempt < MAX_GRADE_ATTEMPTS and deadline > clock()
+                and not broker.ledger.budget_exhausted and not broker.ledger.quota_exhausted):
+            # The scorer's own terminal judge failure, as Arena's runner reports it.
+            attempts.append({"attempt": attempt, "run_id": current["run_id"], "outcome": "scorer_" + failure})
+            continue
+        attempts.append({"attempt": attempt, "run_id": current["run_id"],
+                         "outcome": "scorer_" + failure if failure else "grade_result"})
+        # On the last attempt a scorer failure is returned and fails validation closed.
         return document
-    raise GradeUnavailable("grade_attempts_exhausted")  # Unreachable: the last attempt raises.
+    raise GradeUnavailable("grade_attempts_exhausted")  # Unreachable: the last attempt returns or raises.
+
+
+def _retryable_scorer_failure(document):
+    """judge_error or judge_timeout from a valid scorer failure document, else None."""
+    from lab_arena import scoring
+
+    try:
+        output = scoring.validate_scoring_output_document(document)
+    except scoring.ScoringError:
+        return None
+    failure = output.get("failure")
+    return failure if failure in ("judge_error", "judge_timeout") else None
 
 
 def run_grade(case, companies, channel, *, job_id, broker_factory, save=None, clock=time.monotonic):

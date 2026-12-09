@@ -223,3 +223,28 @@ def test_deepline_only_job_without_a_signed_response_receipt_is_not_paid(pool):
     # A provider error is signed with a non-response outcome: it can never support a target.
     call(p, job, token, tool_payer, "evidence-news", PREDICTLEADS, PREDICTLEADS, "dl-error", outcome="tool_error")
     assert p.sql("select public.collection_pool_target_v1(%s)", (job["job_id"],), owner=True) is None
+
+
+def test_vault_consume_binds_a_request_to_its_own_job_slot_and_batch(pool):
+    """The vault gate passes the approving slot's scenario. A request approved for another slot is refused."""
+    p = pool
+    research_chain(p)
+    install_900(p)
+    enroll(p, 1, "openrouter")
+    tool_payer = enroll(p, 2, "deepline")
+    token = "sha256:" + digest("evidence-slots")
+    scenarios = ["research-evidence-" + "1" * 16, "research-evidence-" + "2" * 16]
+    job = lease(p, token, "evidence-slots", scenarios)
+    assert job is not None
+    other = scenarios[1] if job["scenario_id"] == scenarios[0] else scenarios[0]
+    request_hash = digest("request:evidence-info")
+    assert p.rpc("reserve_call", job["job_id"], token, "evidence-info", "deepline", request_hash, PDL_FOUND)["status"] == "reserved"
+
+    def consume(scenario, batch=job["batch_id"]):
+        return p.rpc("consume_research_request", job["job_id"], token, "evidence-info", str(uuid4()),
+                     digest(tool_payer["envelope"]), tool_payer["hotkey"], request_hash, None, batch, scenario,
+                     job["model"], None, PDL_FOUND)
+
+    assert (consume(other) or {}).get("authorized") is not True
+    assert (consume(job["scenario_id"], "pool-" + digest("another-block")) or {}).get("authorized") is not True
+    assert consume(job["scenario_id"])["authorized"] is True

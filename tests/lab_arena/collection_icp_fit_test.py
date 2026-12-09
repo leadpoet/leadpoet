@@ -71,7 +71,7 @@ def test_vault_and_gateway_accept_exact_wire_only(monkeypatch, model, path):
     token = "fixture-token"*4
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT","1")
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN",token)
-    monkeypatch.setattr(gateway,"route_prices",lambda *args:dict.fromkeys(broker.PRICED_COMPONENTS,"0"))
+    monkeypatch.setattr(gateway,"route_prices",lambda *args,**kwargs:dict.fromkeys(broker.PRICED_COMPONENTS,"0"))
     def native(name, params):
         assert name == "collection_consume_vault_call_v1" and 0 < params["p_minimum"] <= study.CAP
         assert params["p_request"] == scope["request"] and params["p_route"] == study.ROUTES[model]
@@ -159,7 +159,7 @@ def test_frontier_icp_vault_gateway_worker_and_report(tmp_path, monkeypatch, cap
     token = "x" * 40
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
-    monkeypatch.setattr(gateway, "route_prices", lambda *a: {
+    monkeypatch.setattr(gateway, "route_prices", lambda *a, **kw: {
         **dict.fromkeys(broker.PRICED_COMPONENTS, "0"), "prompt": "0.000002", "completion": "0.00001"})
     model = ranked_campaign.SOL
     wire = ranked_campaign.wire_bytes(measure.frontier_request(model, "ICP-s1"))

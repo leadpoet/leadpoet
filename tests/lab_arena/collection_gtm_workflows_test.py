@@ -296,3 +296,36 @@ def test_gtm_report_and_blind_draft_export():
     rep2 = gtm.report(jobs, objects, roster="gate0")
     assert rep2["models"][ranked_campaign.MINI]["verified"] == 2
     assert rep2["models"][ranked_campaign.MINI]["passed"] == 1
+
+
+@pytest.mark.parametrize("roster", gtm.ROSTERS)
+def test_every_gtm_roster_prices_each_model_at_its_frozen_ceiling(roster):
+    # A roster whose route map the pricing path does not know can never claim a slot:
+    # every lane that reached the Open-27B pack stopped with "incomplete collection route set".
+    import io
+    from lab_arena.collection_broker import batch_versions
+    from lab_arena.collection_prices import endpoint_prices
+
+    _, models, routes = gtm.roster_config(roster)
+    assert set(routes) == set(models)
+    assert batch_versions(routes) == {m: ranked_campaign.REVISIONS[m] for m in routes}
+    rows = {}
+    for model, tag in routes.items():
+        limits = ranked_campaign.provider_policy(model)["max_price"]
+        rows[model] = dict(
+            model_id=model, tag=tag, name="Provider | " + ranked_campaign.REVISIONS[model], status=0,
+            safety_retention=False, quantization="fp8", provider_name="Provider " + tag,
+            supported_parameters=sorted(ranked_campaign.REQUIRED_PARAMETERS),
+            pricing={"prompt": str(limits["prompt"] / 1e6), "completion": str(limits["completion"] / 1e6)},
+        )
+
+    def catalog(request, timeout):
+        url = request.full_url
+        if url.endswith("/zdr"):
+            return io.BytesIO(json.dumps({"data": list(rows.values())}).encode())
+        model = url.split("/models/", 1)[1].rsplit("/endpoints", 1)[0]
+        return io.BytesIO(json.dumps({"data": {"id": model, "endpoints": [rows[model]]}}).encode())
+
+    for model in routes:
+        priced = endpoint_prices(routes, models=[model], open_url=catalog)
+        assert priced["endpoint_providers"] == {model: "Provider " + routes[model]}

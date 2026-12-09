@@ -106,8 +106,11 @@ def load(raw):
     sol_sonnet = cohort == SOL_SONNET_COHORT
     submit_checks = cohort == SUBMIT_CHECKS_COHORT
     fixed = gate0 or sol_sonnet or submit_checks
-    public_actions = not fixed and isinstance(settings, dict) and settings.get("response_policy") == PUBLIC_ACTION_POLICY
     bounded = not fixed and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
+    # plan(bounded_actions=True) also writes the public response policy, so a bounded
+    # offer (the December 5 canary) carries both fields. It is one mode, not two.
+    public_actions = (not fixed and not bounded and isinstance(settings, dict)
+                      and settings.get("response_policy") == PUBLIC_ACTION_POLICY)
     manifest, batch, _ = plan(
         public_actions=public_actions,
         bounded_actions=bounded,

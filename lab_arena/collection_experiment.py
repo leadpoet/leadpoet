@@ -9,6 +9,8 @@ import re
 import base64
 import os
 from pathlib import Path
+import sys
+import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
@@ -726,15 +728,42 @@ class ExperimentMeter:
         return result
 
 
+# A chain 429 puts every lane's reader into a shared cooldown of 60 to 600 seconds
+# (collection_chain_access._hold). Wait a little longer than the longest cooldown,
+# well inside the two-hour lease. The first retry stays immediate.
+SETTLEMENT_WAIT_SECONDS = 1200
+SETTLEMENT_RETRY_SECONDS = (0, 5, 15, 30, 60)
+
+
 def _settlement_read(read, *args):
-    """Read the same settlement input once more on a transient infrastructure error."""
+    """Read a settlement input, waiting out a transient chain or store outage.
+
+    Only the worker holding the in-memory lease can record a finished job's
+    outcome. On 2026-12-09 at 00:51 UTC a chain cooldown outlasted the single
+    immediate retry for every finishing job: 62 verified jobs and 4 failed ones
+    kept running leases for two hours and blocked a canonical gateway restart.
+    Repeat the same read until the outage passes or the wait ends. Never
+    repeat a write here.
+    """
     from lab_arena.chain import ArenaChainError
     from lab_arena.store import ArenaStoreUnavailable
 
-    try:
-        return read(*args)
-    except (ArenaChainError, ArenaStoreUnavailable):
-        return read(*args)
+    deadline = time.monotonic() + SETTLEMENT_WAIT_SECONDS
+    attempt = 0
+    while True:
+        try:
+            return read(*args)
+        except (ArenaChainError, ArenaStoreUnavailable) as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            delay = SETTLEMENT_RETRY_SECONDS[min(attempt, len(SETTLEMENT_RETRY_SECONDS) - 1)]
+            attempt += 1
+            if delay:
+                print(json.dumps({"event": "collection_settlement_wait", "reason": type(exc).__name__,
+                                  "attempt": attempt, "remaining_s": int(remaining)}),
+                      file=sys.stderr, flush=True)
+                time.sleep(min(delay, remaining))
 
 
 def finish_pool_job(intake, database, job, status, quality, artifact, epoch):
@@ -750,14 +779,14 @@ def finish_pool_job(intake, database, job, status, quality, artifact, epoch):
                 raise
             # A partial run can have no manifest. Confirm the original lease with
             # the idempotent finish RPC, including when the first reply was lost.
-            return intake.complete(*args, epoch())
+            return intake.complete(*args, _settlement_read(epoch))
         rows = _settlement_read(database.rpc, "collection_batch_jobs_v1", {"p_batch": job["batch_id"]})
         prior = next((j for j in rows if j["job_id"] == job["job_id"]), {})
         if prior.get("status") == status and prior.get("artifact_sha256") == artifact:
             return prior
         if prior.get("status") != "running":
             raise
-        return intake.complete(*args, epoch())
+        return intake.complete(*args, _settlement_read(epoch))
 
 
 def candidate_workflow(spec, database, load):

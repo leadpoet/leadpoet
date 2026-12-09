@@ -77,7 +77,11 @@ def replay(db, objects, job_id, prompt):
     if (
         failure["job_id"] != job_id
         or failure.get("generator_finished") is not True
-        or failure.get("cause") not in ("ArenaStoreError", "ArenaStoreUnavailable", "ArenaChainError")
+        or failure.get("cause") not in (
+            "ArenaStoreError", "ArenaStoreUnavailable", "ArenaChainError",
+            # The chain reader's shared cooldown, an ArenaChainError subclass.
+            "ChainHandshakeThrottled",
+        )
     ):
         raise ValueError(
             "source is not a finished generator interrupted by an infrastructure failure"

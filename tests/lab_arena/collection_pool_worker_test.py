@@ -260,7 +260,7 @@ def pool_fixture(tmp_path, monkeypatch, request):
         yield env
 
 
-def simulation(env, raw, scripts, *, on_pool_failure=None, on_pool_settled=None):
+def simulation(env, raw, scripts, *, on_pool_failure=None, on_pool_settled=None, epoch=lambda: 123):
     spec = xp.load_experiment(raw, PROMPT)
     env.scripts.extend(scripts)
     sources = env.sources
@@ -279,7 +279,7 @@ def simulation(env, raw, scripts, *, on_pool_failure=None, on_pool_settled=None)
         owner_lookup=lambda _: SimpleNamespace(coldkey=env.key.ss58_address),
         judge_key=None,
         max_jobs=len(scripts),
-        epoch=lambda: 123,
+        epoch=epoch,
         prompt=PROMPT,
         on_pool_failure=on_pool_failure,
         on_pool_settled=on_pool_settled,
@@ -1260,6 +1260,101 @@ def test_transient_epoch_read_and_lost_receipt_readback_keep_the_same_completion
                                  "accepted", {}, "original-manifest", epoch)
     assert receipt["artifact_sha256"] == "original-manifest"
     assert len(epoch_reads) == len(readbacks) == 2 and len(submissions) == 1
+
+
+class _OutageClock:
+    """Fake monotonic clock: each sleep advances it, so waits cost no real time."""
+
+    def __init__(self):
+        self.now, self.sleeps = 1000.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_chain_cooldown_at_settlement_keeps_the_lease_until_the_outcome_is_recorded(pool_fixture, monkeypatch):
+    # 2026-12-09 00:51 UTC: a chain 429 put the shard reader into its shared
+    # cooldown just as verified jobs finished. One immediate retry also hit the
+    # cooldown, the lane stopped, and 62 verified jobs kept running leases for
+    # two hours. Replay it: the worker must wait out the cooldown and record
+    # the original outcome once, under its own lease.
+    from lab_arena.collection_chain_access import ChainHandshakeThrottled
+
+    env = pool_fixture
+    clock = _OutageClock()
+    monkeypatch.setattr(xp, "time", clock)
+    cooling_until = clock.now + 400  # inside the reader's 60 to 600 second hold
+    reads, completions = [], []
+
+    def epoch():
+        reads.append(clock.now)
+        if clock.now < cooling_until:
+            raise ChainHandshakeThrottled("sandbox chain connection is cooling down")
+        return 123
+
+    complete = env.intake.complete
+
+    def recorded(*args):
+        completions.append(args[2])
+        return complete(*args)
+
+    monkeypatch.setattr(env.intake, "complete", recorded)
+    good, _ = scripts_for(env, "P9")
+    simulation(env, pool_raw(repeats=1), [good], epoch=epoch)
+    job, = env.jobs
+    assert job["status"] == "accepted" and job["price_microusd"] > 0
+    assert completions == ["accepted"]
+    assert len(reads) > 2 and reads[-1] >= cooling_until
+    assert 0 < sum(clock.sleeps) <= xp.SETTLEMENT_WAIT_SECONDS
+
+
+def test_settlement_wait_is_bounded_and_never_repeats_a_write(monkeypatch):
+    from lab_arena.collection_chain_access import ChainHandshakeThrottled
+
+    clock = _OutageClock()
+    monkeypatch.setattr(xp, "time", clock)
+    submissions = []
+
+    def epoch():
+        raise ChainHandshakeThrottled("sandbox chain connection is cooling down")
+
+    job = {"job_id": "id", "lease_token": "lease", "batch_id": "pool"}
+    with pytest.raises(ChainHandshakeThrottled):
+        xp.finish_pool_job(SimpleNamespace(complete=lambda *a: submissions.append(a)), None, job,
+                           "accepted", {}, "manifest", epoch)
+    assert submissions == []
+    # Ends well inside the two-hour lease so the interruption path can still settle.
+    assert sum(clock.sleeps) == xp.SETTLEMENT_WAIT_SECONDS < 2 * 3600
+    assert max(clock.sleeps) <= max(xp.SETTLEMENT_RETRY_SECONDS)
+
+
+def test_failed_finish_retry_waits_out_a_cooldown_instead_of_orphaning_the_lease(monkeypatch):
+    from lab_arena.collection_chain_access import ChainHandshakeThrottled
+
+    clock = _OutageClock()
+    monkeypatch.setattr(xp, "time", clock)
+    calls, reads = [], []
+
+    def complete(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise ConnectionError("finish response unavailable")
+        return {"status": "failed", "job_id": args[0]}
+
+    def epoch():
+        reads.append(1)
+        if 1 < len(reads) < 5:
+            raise ChainHandshakeThrottled("sandbox chain connection is cooling down")
+        return 200
+
+    job = {"job_id": "id", "lease_token": "lease", "batch_id": "pool"}
+    assert xp.finish_pool_job(SimpleNamespace(complete=complete), None, job, "failed", {}, None, epoch) == {
+        "status": "failed", "job_id": "id"}
+    assert len(calls) == 2 and calls[0] == calls[1] and len(reads) == 5
 
 
 def test_replay_uses_original_signed_slot_and_receipts(pool_fixture, monkeypatch):

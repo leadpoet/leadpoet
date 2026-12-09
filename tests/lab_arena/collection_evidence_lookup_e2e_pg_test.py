@@ -3,7 +3,7 @@
 The block is compiled by prepare_evidence_lookup_packs. Every Deepline request goes through
 the real TLS vault, so lead_order_vault/vault.py computes each parameters hash itself
 (lines ~794-802) and the real gateway gate binds it to its slot. Miner signatures, sealed
-keys, governed claims, reservations, signed receipts, migration 900, the funding guard,
+keys, governed claims, reservations, signed receipts, migration 903, the funding guard,
 run_evidence_pack and export_evidence_pack all run for real against PostgreSQL.
 """
 
@@ -28,7 +28,7 @@ from lab_arena.service import ArenaService, LocalObjectStore
 from lead_order_vault import envelope
 from lead_order_vault.vault import UpstreamResponse, make_handler
 from scripts import prepare_evidence_lookup_packs as compiler
-from tests.lab_arena.collection_evidence_lookup_payer_pg_test import install_900, research_chain
+from tests.lab_arena.collection_evidence_lookup_payer_pg_test import install_903, research_chain
 from tests.lab_arena.collection_evidence_lookup_test import APPROVALS, catalog
 from tests.lab_arena.collection_judge_test import PROMPT
 from tests.lab_arena.collection_live_gtm_research_pg_test import db, pool  # noqa: F401 (pytest fixtures)
@@ -79,7 +79,7 @@ def provider_reply(tool, payload, ident):
 def test_company_evidence_block_end_to_end(pool, tmp_path, monkeypatch):
     p = pool
     research_chain(p)
-    install_900(p)
+    install_903(p)
 
     def connect():
         conn = p.driver.connect(**p.dsn)
@@ -176,7 +176,7 @@ def test_company_evidence_block_end_to_end(pool, tmp_path, monkeypatch):
         outcomes = []
         with monkeypatch.context() as m:
             # Skip the runner's own zero-cost check so the zero-cost plan reaches the real funding
-            # guard (migration 900 still needs a nonzero settled call). The refusal must close the job.
+            # guard (migration 903 still needs a nonzero settled call). The refusal must close the job.
             m.setattr(ev, "settled_microusd", lambda evidence: 1)
             for _ in DOMAINS:
                 try:

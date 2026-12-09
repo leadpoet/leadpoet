@@ -6,7 +6,7 @@ claim, reservation, vault consume and receipt RPCs with no OpenRouter call at al
 
 Claim, reservation, vault consume, the verified bill, the target and the payee split already accepted
 such a job. Only the funding guard (``collection_verify_funding_v1``, scripts/728) refused ``accepted``
-without a paid OpenRouter call. Migration 900 relaxes it for ``research-evidence-<16 hex>`` pool jobs
+without a paid OpenRouter call. Migration 903 relaxes it for ``research-evidence-<16 hex>`` pool jobs
 paying from their own Deepline key, and nothing else.
 """
 
@@ -39,7 +39,7 @@ from tests.lab_arena.collection_v3_governor_pg_test import A, ROUTES  # noqa: E4
 
 ONE_PROVIDER_TERMS = "sha256:9d6e2a8814e18514a78b1961ab6fa7de744b95f84f6e318a146cc06d8fd828fd"
 PDL_FOUND, PREDICTLEADS = 100_000, 56_000  # 1 and 0.56 Deepline credits at $0.10 per credit
-MIGRATION_900 = SCRIPTS / "900-accept-deepline-only-evidence-lookups.sql"
+MIGRATION_903 = SCRIPTS / "903-accept-deepline-only-evidence-lookups.sql"
 GUARD = "public.collection_verify_funding_v1()"
 SEPARATE = {"_research_registration": None, "_research_payer_selection": "signed-provider-grants-v1"}
 
@@ -77,11 +77,11 @@ def guard_authority(p):
     return p.sql("select to_jsonb(pr)-'prosrc' from pg_proc pr where oid=%s::regprocedure", (GUARD,), owner=True)
 
 
-def install_900(p):
+def install_903(p):
     before = guard_authority(p)
-    apply(p, MIGRATION_900)
+    apply(p, MIGRATION_903)
     once = p.sql("select pg_get_functiondef(%s::regprocedure)", (GUARD,), owner=True)
-    apply(p, MIGRATION_900)  # A retried release changes nothing.
+    apply(p, MIGRATION_903)  # A retried release changes nothing.
     assert p.sql("select pg_get_functiondef(%s::regprocedure)", (GUARD,), owner=True) == once
     assert guard_authority(p) == before
     assert "research-evidence-[a-f0-9]{16}" in once
@@ -176,10 +176,10 @@ def test_deepline_only_evidence_job_pays_the_deepline_payer(pool):
         target = -(-settled * job["reward_rate_bps"] // 10000)
         assert p.sql("select public.collection_pool_target_v1(%s)", (job["job_id"],), owner=True) == target
         if slot == 0:
-            # Before 900 the guard (722, replaced in 728) requires one paid OpenRouter call.
+            # Before 903 the guard (722, replaced in 728) requires one paid OpenRouter call.
             with pytest.raises(p.driver.Error, match="missing verified collection funding"):
                 finish(p, job, token)
-            install_900(p)
+            install_903(p)
         assert finish(p, job, token)["status"] == "accepted"
         assert p.sql("select price_microusd from collection_jobs where job_id=%s", (job["job_id"],), owner=True) == target
         # The model payer funded nothing and receives nothing; the Deepline payer receives the whole target.
@@ -193,10 +193,10 @@ def test_deepline_only_evidence_job_pays_the_deepline_payer(pool):
     assert quotes["quotes_microusd"] == {tool_payer["hotkey"]: 654_000}
 
 
-def test_900_keeps_other_deepline_only_research_jobs_refused(pool):
+def test_903_keeps_other_deepline_only_research_jobs_refused(pool):
     p = pool
     research_chain(p)
-    install_900(p)
+    install_903(p)
     enroll(p, 1, "openrouter")
     tool_payer = enroll(p, 2, "deepline")
     token = "sha256:" + digest("non-evidence")
@@ -213,7 +213,7 @@ def test_900_keeps_other_deepline_only_research_jobs_refused(pool):
 def test_deepline_only_job_without_a_signed_response_receipt_is_not_paid(pool):
     p = pool
     research_chain(p)
-    install_900(p)
+    install_903(p)
     enroll(p, 1, "openrouter")
     tool_payer = enroll(p, 2, "deepline")
     token = "sha256:" + digest("evidence-unsigned")
@@ -229,7 +229,7 @@ def test_vault_consume_binds_a_request_to_its_own_job_slot_and_batch(pool):
     """The vault gate passes the approving slot's scenario. A request approved for another slot is refused."""
     p = pool
     research_chain(p)
-    install_900(p)
+    install_903(p)
     enroll(p, 1, "openrouter")
     tool_payer = enroll(p, 2, "deepline")
     token = "sha256:" + digest("evidence-slots")

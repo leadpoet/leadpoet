@@ -12,7 +12,7 @@ from tests.lab_arena.collection_evidence_lookup_payer_pg_test import (
     enroll,
     finish,
     full_plan,
-    install_900,
+    install_903,
     lease,
     payees,
 )
@@ -36,7 +36,7 @@ def test_current_rate_evidence_job_pays_deepline_payer_and_other_research_stays_
         connection.autocommit = True
         cursor.execute("SET ROLE rate_test_migrator")
         cursor.execute(next(SCRIPTS.glob("896-*.sql")).read_text())
-    install_900(p)
+    install_903(p)
     one_provider = research_terms_by_rate("openrouter")[13000][1]
     assert research_terms_by_rate("deepline")[13000][1] == one_provider
     model_payer = enroll(p, 5, "openrouter", terms=one_provider)

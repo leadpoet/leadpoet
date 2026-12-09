@@ -37,7 +37,7 @@ and a target on verified provider costs. No new miner terms, profile or vault im
 - **Claim, reservation, vault consume, bill and payees** were reused unchanged. A Postgres test drives
   them end to end. `collection_job_payees_v1` gives the whole target to the Deepline payer, because the
   generator cost is 0.
-- **Migration 900** changes one predicate in `collection_verify_funding_v1`. Before it, that guard
+- **Migration 903** changes one predicate in `collection_verify_funding_v1`. Before it, that guard
   refused any accepted job without a paid OpenRouter call. Now it also accepts paid Deepline calls
   from the job's own Deepline key, only for a `pool-<64 hex>` batch with a `research-evidence-<16 hex>`
   scenario. Every keyed call still needs a signed vault receipt (798).
@@ -83,14 +83,14 @@ and a target on verified provider costs. No new miner terms, profile or vault im
 
 ## Rollout
 
-1. Merge behind the closed gate and apply migration 900.
+1. Merge behind the closed gate and apply migration 903.
 2. Shadow on five public domains with Leadpoet's key: about $1.35 of credit. This records real
    Deepline reply shapes as fixtures. The miss rules are untested against real replies until then.
 3. Canary with one miner grant and 10 public domains. Stop on any unreconciled bill, missing receipt,
    request outside the grant, or unexpected person data in a payload.
 4. Run the 200-company block, then Poet's `node/evidence_pack.py build`.
 
-Rollback: remove the grant. Migration 900 only widens the guard for evidence scenarios, so leaving it
+Rollback: remove the grant. Migration 903 only widens the guard for evidence scenarios, so leaving it
 in place is safe.
 
 ## Known limits

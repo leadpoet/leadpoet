@@ -1955,6 +1955,14 @@ def registry_image_exporter(client: images.RegistryClient, *, rules: Optional[im
 # ---------------------------------------------------------------------------
 
 
+def _public_company_html_lease(lease: Mapping[str, Any]) -> bool:
+    """Only the collection research worker sets this, after it checks the job's
+    approved plain-HTML sources. The gateway still checks each request against
+    the signed grant and the payer's tariff; this only stops the local check from
+    refusing the vendor's basic mode before the request reaches it."""
+    return lease.get("kind") == "execute" and lease.get("public_company_html") is True
+
+
 def _full_thinking_lease(lease: Mapping[str, Any]) -> bool:
     if lease.get("kind") not in {"execute", "score"}:
         return False
@@ -3594,6 +3602,7 @@ class WorkerSocketServer:
             operation_id, parameters, timeout_ms = shim.decode_operation_frame(
                 raw, deepline_catalog=self._state.lease.get("deepline_catalog"),
                 allow_full_thinking=_full_thinking_lease(self._state.lease),
+                public_company_html=_public_company_html_lease(self._state.lease),
             )
         except shim.OperationFrameError as exc:
             code = str(exc) if str(exc) in shim.FRAME_ERROR_CODES else "invalid_frame"
@@ -3642,6 +3651,7 @@ class WorkerSocketServer:
                 method, url, body, headers,
                 deepline_catalog=self._state.lease.get("deepline_catalog"),
                 allow_full_thinking=_full_thinking_lease(self._state.lease),
+                public_company_html=_public_company_html_lease(self._state.lease),
             )
         except operations.OperationError as exc:
             code = getattr(exc, "code", "invalid_request")

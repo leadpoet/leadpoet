@@ -29,6 +29,22 @@ from lab_arena.collection_research_capture import (
 )
 
 
+def research_lease(identity, job, public_profile):
+    """The local run lease. A public-company job's approved sources are plain-HTML
+    Firecrawl scrapes in the vendor's basic mode, which the generic Deepline check
+    treats as a proxy setting. run_assignment has already checked those sources;
+    the gateway checks each request again against the signed grant and tariff."""
+    lease = {
+        "run_id": identity,
+        "kind": "execute",
+        "deepline_catalog": job["deepline_catalog"],
+        "reasoning_capture_policy": "full_generated_thinking_v1",
+    }
+    if public_profile:
+        lease["public_company_html"] = True
+    return lease
+
+
 def validated_completion(result, company_count):
     """A zero exit can accompany a failed native supervisor or partial checkpoint."""
     if result.stderr_truncated:
@@ -180,12 +196,7 @@ def run_assignment(config, job, api, sandbox):
         }
         path = sockets / runtime.SANDBOX_SOCKET_NAME
         state = runner.RunState(
-            lease={
-                "run_id": identity,
-                "kind": "execute",
-                "deepline_catalog": job["deepline_catalog"],
-                "reasoning_capture_policy": "full_generated_thinking_v1",
-            },
+            lease=research_lease(identity, job, public_profile),
             lease_token="local",
             worker_observations=ResearchObservations(api.observation),
         )

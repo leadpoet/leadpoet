@@ -1344,7 +1344,7 @@ def request_for(model: str, case_id: str) -> Dict[str, Any]:
         "model": model,
         "messages": messages_for_case(case_id),
         "response_format": RESPONSE_SCHEMA,
-        "max_tokens": ranked_campaign.GTM_WORKFLOW_MAX_TOKENS,
+        "max_tokens": ranked_campaign.gtm_workflow_max_tokens(model),
         "provider": ranked_campaign.provider_policy(model),
         "usage": {"include": True},
     }
@@ -1503,8 +1503,14 @@ def run(
         start = monotonic_ns()
         result = adapter.gtm_workflow_decision()
         elapsed_ms = (monotonic_ns() - start) // 1_000_000
-        action = choice(result)
-        grade = grade_decision(cid, action)
+        try:
+            action: Any = choice(result)
+            grade = grade_decision(cid, action)
+        except (ValueError, KeyError, TypeError):
+            if job["slot"] < 2:
+                raise
+            action = None
+            grade = {"family": cases()[cid][0], "passed": False, "contact_p9_hard_fail": False}
         usage = adapter.usage()
         if (
             not saved
@@ -1599,8 +1605,14 @@ def report(
             objects, spec.batch_id, job["job_id"], ARTIFACT_KIND, {"sha256": job["artifact_sha256"]}, 2_000_000
         )
         decoded = json.loads(receipt["response"])
-        parsed_action = choice(decoded)
-        regraded = grade_decision(cid, parsed_action)
+        try:
+            parsed_action: Any = choice(decoded)
+            regraded = grade_decision(cid, parsed_action)
+        except (ValueError, KeyError, TypeError):
+            if job["slot"] < 2:
+                raise
+            parsed_action = None
+            regraded = {"family": bank[cid][0], "passed": False, "contact_p9_hard_fail": False}
         if (
             (receipt["job_id"], receipt["batch_id"], receipt["slot"], receipt["model"], receipt["case_id"])
             != (job["job_id"], spec.batch_id, job["slot"], m, cid)

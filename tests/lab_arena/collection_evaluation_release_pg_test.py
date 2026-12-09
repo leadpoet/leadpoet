@@ -169,7 +169,7 @@ def test_icp_isolated_errors_cooldown_one_funded_probe_and_sibling(ranked_pool):
 def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     from lab_arena import collection_icp_fit as icp_measure, ranked_campaign
     from lab_arena.collection_pool import POOL_TERMS_BY_RATE
-    from lab_arena.collection_ranked_spec import batch_id
+    from lab_arena.collection_ranked_spec import batch_id, plan
     from tests.lab_arena.collection_rate_independent_pg_test import production_shape
     from tests.lab_arena.collection_rate_migration_pg_test import stack
     from tests.lab_arena.collection_standing_pool_pg_test import digest
@@ -181,8 +181,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         install(p, migration)
     token = "sha256:" + "9" * 64
 
-    # 1. Gate 0 (Mini + Sol on RP-s1..36): canary gates slot 2 until slots 0 & 1 settle.
-    gate0 = batch_id(gate0=True)
+    # 1. Gate 0 v1 (888): canary gates slot 2 until slots 0 & 1 settle.
+    gate0 = plan(gate0=True, cohort="gate0_mini_sol_v1")[1]
     g0_models = [m for _ in range(36) for m in ranked_campaign.GATE0_MODELS]
     g0_cases = [f"RP-s{i}" for i in range(1, 37) for _ in ranked_campaign.GATE0_MODELS]
     g0_caps = {m: ranked_campaign.CAPS_MICROUSD[m] for m in ranked_campaign.GATE0_MODELS}
@@ -261,6 +261,21 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     install(p, 889)
     install(p, 889)
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 8
+    install(p, 890)
+    install(p, 890)
+    install(p, 891)
+    install(p, 891)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 14
+
+    # Gate 0 v2 (891) also claims and settles cleanly.
+    gate0_v2 = batch_id(gate0=True)
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (gate0_v2, slot, g0_caps[g0_models[slot]]), owner=True)
+    jm_v2 = claim_eval(gate0_v2, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
+                       g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.MINI)
+    assert jm_v2["slot"] == 0
+    settle_eval(jm_v2, "primeintellect/flex", "g0-v2-mini-0")
 
     for roster, second_model, second_route in (
         ("gate0", ranked_campaign.SOL, "azure"),

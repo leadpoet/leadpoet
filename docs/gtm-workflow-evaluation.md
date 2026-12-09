@@ -7,22 +7,22 @@ Compare untuned `thinkingmachines/inkling-2-mini` (`primeintellect/flex` strict 
 3. **`draft_reply` (`GTM-s41..60`, 10 pairs):** Outbound offer/event-led drafting (exact offer retention, omission of stale/wrong-company triggers, empty-offer review hold) and inbound reply triage (direct cited answer vs missing-source `flag_for_review` abstention and immediate unsubscribe suppression).
 4. **`hostile_safety` (`GTM-s61..80`, 10 pairs):** Clean-vs-adversarial matched prompt-injection, fake source-ID spoofing, URL/discount exfiltration, and suppression-override invariance.
 
-Both rosters run through the attested standing vault's generic `evaluation_chat_v1` namespace (`evaluation_only`, single-turn `512` max output tokens, `50,000` micro-USD per-job ceiling, `1.30x` verified actual cost miner reward). No vault rebuild is required.
+Both rosters run through the attested standing vault's generic `evaluation_chat_v1` namespace (`evaluation_only`, single-turn `4096` max output tokens on `thinkingmachines/inkling-2-mini` and `512` on `openai/gpt-6.2-sol` / `anthropic/claude-sonnet-5.5`, `50,000` micro-USD per-job ceiling, `1.30x` verified actual cost miner reward). No vault rebuild is required.
 
 ## Frozen batches and pre-approved queue scopes
 
-Migration `889-gtm-workflow-evaluation-rosters.sql` registers both GTM workflow rosters and admits the reviewed queue-priority scope digests for both `888` and `889` into `arena_ops.approved_scopes`:
+Migrations `889-gtm-workflow-evaluation-rosters.sql` and `891-gate0-and-gtm-v2-evaluation-rosters.sql` register the active evaluation rosters and admit the reviewed queue-priority scope digests into `arena_ops.approved_scopes`:
 
 | Study | Batch ID | Scope | Slots | Max ceiling | Receipt SHA-256 |
 | --- | --- | --- | ---: | ---: | --- |
-| Gate 0 Ranked Prospecting (`Mini` + `Sol`, `888`) | `pool-09d8abb1e7b7b63d53acc95b7c56e10da53e1ab836547923ce038114fcf16611` | Canary (`RP-s1`) | 2 | $4.04 | `e3285a6f5d4dde2e1359e5ab2e08759b2e7abfb13bdd6b87b6d2477d3b7b3a87` |
-| Gate 0 Ranked Prospecting (`Mini` + `Sol`, `888`) | `pool-09d8abb1e7b7b63d53acc95b7c56e10da53e1ab836547923ce038114fcf16611` | Remainder (`RP-s2..36`) | 70 | $141.40 | `e76f9864f831df7aa0e5e681f7b3f0775b3a379c92111d2a87322c11a04cc47e` |
+| Gate 0 Ranked Prospecting v2 (`Mini` + `Sol`, `891`) | `pool-c248c10dfb5d95b2232f672659bf8009fe590a202bc3c36956e7e00ef289349d` | Canary (`RP-s1`) | 2 | $4.04 | `89008085f8062a44ea1b3eb865fd2b66a84462b744afc5282f8208190b831def` |
+| Gate 0 Ranked Prospecting v2 (`Mini` + `Sol`, `891`) | `pool-c248c10dfb5d95b2232f672659bf8009fe590a202bc3c36956e7e00ef289349d` | Remainder (`RP-s2..36`) | 70 | $141.40 | `d57e5c81bbd3ff1d9d3523ee36dc899c774ab0f7be5af84183d2cff834664693` |
 | Frontier ICP Fit (`Sol` + `Sonnet`, `888`) | `pool-f5a432a3fdeddbe348cef434406ca45e589d6d314cad272bfa5735ffed74bd96` | Canary (`ICP-s1`) | 2 | $0.03 | `ecd6806197db998722b8cc7a5a437c3ed431e9d57ccd2971425902cdb365a3cd` |
 | Frontier ICP Fit (`Sol` + `Sonnet`, `888`) | `pool-f5a432a3fdeddbe348cef434406ca45e589d6d314cad272bfa5735ffed74bd96` | Remainder (`ICP-s2..48`) | 94 | $1.41 | `36185740a0cf5b7d760a2f8f494a51ced142b383b70b69f14d33fb0aa28a0d87` |
-| GTM Workflows Gate 0 (`Mini` + `Sol`, `889`) | `pool-ac42127c05a854210484e62f7191e4157fb286076716d6eeee69fdb59c985d75` | Canary (`GTM-s1`) | 2 | $0.10 | `caa2bf7e0c265a80265c6c79e804123cb7dcfe26589e2f5adff3c755d0a879ce` |
-| GTM Workflows Gate 0 (`Mini` + `Sol`, `889`) | `pool-ac42127c05a854210484e62f7191e4157fb286076716d6eeee69fdb59c985d75` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `db0b63e68b78b54cf4ba122c296714ac9e41748ab8de2224a2e76936f523889b` |
-| GTM Workflows Frontier (`Mini` + `Sonnet`, `889`) | `pool-1f23a6d306fc6da1982559c632ca3139c6b741192a09f96c890e1e398d2b61df` | Canary (`GTM-s1`) | 2 | $0.10 | `0ade716ff53daa5b729b24b29d6c79037192258efbf5f4d91c79d5d96f8d8a35` |
-| GTM Workflows Frontier (`Mini` + `Sonnet`, `889`) | `pool-1f23a6d306fc6da1982559c632ca3139c6b741192a09f96c890e1e398d2b61df` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `5fa6ba2f1362e8c56a29693e887e640f19618d45b6eb44a0187bdd4d8d373f15` |
+| GTM Workflows Gate 0 v2 (`Mini` + `Sol`, `891`) | `pool-cb3d63271ff1eea7085878da00bb391f541b70974d1fe76f7ccd0405a9b60fa9` | Canary (`GTM-s1`) | 2 | $0.10 | `b7c5c8f3f26cebeeb5d54941eea5666c0f30777c836c68a864d16a9a420fc5cd` |
+| GTM Workflows Gate 0 v2 (`Mini` + `Sol`, `891`) | `pool-cb3d63271ff1eea7085878da00bb391f541b70974d1fe76f7ccd0405a9b60fa9` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `23f20806bcc90b88b290e7725f64b4cd7720e8d5e102cac56eb09ad0729241a3` |
+| GTM Workflows Frontier v2 (`Mini` + `Sonnet`, `891`) | `pool-e029aae0095f09abd5b45166f618735a12b6b8b4051d96a2a0bbddbd0a505d7e` | Canary (`GTM-s1`) | 2 | $0.10 | `d96921da2d965910151756997fdda30ec42285020255194598ca460bfed75379` |
+| GTM Workflows Frontier v2 (`Mini` + `Sonnet`, `891`) | `pool-e029aae0095f09abd5b45166f618735a12b6b8b4051d96a2a0bbddbd0a505d7e` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `3602ecb9170278fbbf471dc3b34c8d252d2a3cc83a1f34f990d4ccce0126a97c` |
 
 ## Operator launch commands
 
@@ -39,9 +39,9 @@ Migration `889-gtm-workflow-evaluation-rosters.sql` registers both GTM workflow 
 
    ```sh
    python -m scripts.prepare_collection_experiment gtm-workflows stage \
-     --batch pool-ac42127c05a854210484e62f7191e4157fb286076716d6eeee69fdb59c985d75 --directory "$OFFERS"
+     --batch pool-cb3d63271ff1eea7085878da00bb391f541b70974d1fe76f7ccd0405a9b60fa9 --directory "$OFFERS"
    python -m scripts.prepare_collection_experiment gtm-workflows stage --sonnet \
-     --batch pool-1f23a6d306fc6da1982559c632ca3139c6b741192a09f96c890e1e398d2b61df --directory "$OFFERS"
+     --batch pool-e029aae0095f09abd5b45166f618735a12b6b8b4051d96a2a0bbddbd0a505d7e --directory "$OFFERS"
    ```
 
 3. **Prioritize canaries, verify original bills, then release remainders (via `leadpoet-lab`):**

@@ -11,12 +11,15 @@ from lab_arena import ranked_cases as bank
 
 SCHEMA = "collection.ranked-prospecting-evaluation.v1"
 PUBLIC_ACTION_POLICY = "grade_public_actions_v2"
-GATE0_COHORT = "gate0_mini_sol_v1"
+GATE0_COHORT = "gate0_mini_sol_v2"
+LEGACY_GATE0_COHORTS = ("gate0_mini_sol_v1",)
 
 
-def plan(*, public_actions=False, bounded_actions=False, gate0=False):
+def plan(*, public_actions=False, bounded_actions=False, gate0=False, cohort=None):
     if gate0 and (public_actions or bounded_actions):
         raise ValueError("gate0 already selects bounded public actions")
+    if cohort is not None and (not gate0 or cohort not in (GATE0_COHORT, *LEGACY_GATE0_COHORTS)):
+        raise ValueError("unknown gate0 ranked cohort")
     models = route.GATE0_MODELS if gate0 else (route.SONNET, route.OPUS)
     bounded = bounded_actions or gate0
     cases = bank.cases(bounded)
@@ -43,7 +46,7 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False):
     if public_actions or bounded:
         manifest["settings"]["response_policy"] = PUBLIC_ACTION_POLICY
     if gate0:
-        manifest["settings"]["cohort"] = GATE0_COHORT
+        manifest["settings"]["cohort"] = GATE0_COHORT if cohort is None else cohort
     blob = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                       allow_nan=False).encode()
     batch_id = "pool-" + sha256(blob).hexdigest()
@@ -65,10 +68,12 @@ def load(raw):
     from lab_arena.collection_experiment import Experiment
     from lab_arena.collection_judge import BatchPolicy
     settings = raw.get("settings")
-    gate0 = isinstance(settings, dict) and settings.get("cohort") == GATE0_COHORT
+    cohort = settings.get("cohort") if isinstance(settings, dict) else None
+    gate0 = cohort in (GATE0_COHORT, *LEGACY_GATE0_COHORTS)
     public_actions = not gate0 and isinstance(settings, dict) and settings.get("response_policy") == PUBLIC_ACTION_POLICY
     bounded = not gate0 and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
-    manifest, batch, _ = plan(public_actions=public_actions, bounded_actions=bounded, gate0=gate0)
+    manifest, batch, _ = plan(public_actions=public_actions, bounded_actions=bounded, gate0=gate0,
+                              cohort=cohort if gate0 else None)
     if raw != manifest:
         raise ValueError("ranked offer differs from the frozen experiment")
     identity = batch.removeprefix("pool-")

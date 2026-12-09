@@ -346,7 +346,7 @@ def consume(database, document, caller):
                     or scenario is None or turn != 0
                     or model not in allowed_gtm
                     or allowed_gtm[model] != route
-                    or document["tokens"] != ranked_campaign.GTM_WORKFLOW_MAX_TOKENS
+                    or document["tokens"] != ranked_campaign.gtm_workflow_max_tokens(model)
                     or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             if (not isinstance(history, list) or history

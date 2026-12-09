@@ -247,7 +247,7 @@ def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str,
     """Execute the original tool loop against an injected, provider-neutral callback."""
 
     contract = _contract()
-    if model not in contract.MODELS or not callable(provider_call):
+    if model not in (*contract.MODELS, *getattr(contract, "GATE0_MODELS", ())) or not callable(provider_call):
         raise RankedCampaignError("unsupported frontier model or provider callback")
     return _run_case(case, model, provider_call, contract, public_actions)
 

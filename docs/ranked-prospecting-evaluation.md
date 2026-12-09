@@ -80,12 +80,12 @@ Transfer the Mini receipt only through approved private storage. The report repl
 
 ## December 8 Gate 0 Mini and Sol roster
 
-Migration 888 registers a matched bounded-action Gate 0 roster (`pool-09d8abb1e7b7b63d53acc95b7c56e10da53e1ab836547923ce038114fcf16611`) across all 36 frozen 20-lead campaigns (`RP-s1`..`RP-s36`) pairing `thinkingmachines/inkling-2-mini` (`primeintellect/flex` strict ZDR, `$0.15` ceiling) and `openai/gpt-6.2-sol` (`azure` strict ZDR, `$3.89` ceiling) on the generic `evaluation_chat_v1` vault namespace.
+Migrations 888 and 891 register the matched bounded-action Gate 0 v2 roster (`pool-c248c10dfb5d95b2232f672659bf8009fe590a202bc3c36956e7e00ef289349d`) across all 36 frozen 20-lead campaigns (`RP-s1`..`RP-s36`) pairing `thinkingmachines/inkling-2-mini` (`primeintellect/flex` strict ZDR, `$0.15` ceiling) and `openai/gpt-6.2-sol` (`azure` strict ZDR, `$3.89` ceiling) on the generic `evaluation_chat_v1` vault namespace.
 
 ```sh
 python -m scripts.collection_ranked_prospecting plan --gate0 --scope canary --receipt "$PRIVATE/gate0-canary.json"
 python -m scripts.collection_ranked_prospecting plan --gate0 --scope remainder --receipt "$PRIVATE/gate0-remainder.json"
-python -m scripts.collection_ranked_prospecting stage --gate0 --batch pool-09d8abb1e7b7b63d53acc95b7c56e10da53e1ab836547923ce038114fcf16611 --directory "$OFFERS"
+python -m scripts.collection_ranked_prospecting stage --gate0 --batch pool-c248c10dfb5d95b2232f672659bf8009fe590a202bc3c36956e7e00ef289349d --directory "$OFFERS"
 python -m scripts.collection_ranked_prospecting report --gate0 --experiment-inputs "$EXPERIMENT_INPUTS"
 ```
 

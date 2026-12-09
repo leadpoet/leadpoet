@@ -714,10 +714,10 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 # The Primary worker then grades the delivered company fresh,
                 # with one platform-funded judge call.
                 lease = grading_fixture.grading.build_grade_lease(case, original, job_id=job["job_id"])
-                send(source, {"type": "grade_provider", "frame": grading_fixture.JUDGE_FRAME})
+                send(source, {"type": "grade_provider", "frame": grading_fixture.judge_frame(original[0])})
                 send(source, {"type": "grade_result", "document": grading_fixture.grade_document(lease, [
                     grading_fixture.breakdown(0, qualified=True) if native == "qualified"
-                    else grading_fixture.breakdown(0, fit="mismatch")])})
+                    else grading_fixture.breakdown(0, fit="mismatch", dims=grading_fixture.MISMATCHED)])})
                 source.seek(0)
                 yield source, dest
                 if expected:
@@ -831,6 +831,10 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                     assert json.loads(archive.read("native-grade/ledger.json"))["committed_microusd"] == 20
                     assert json.loads(archive.read("native-grade/classes.json"))[0]["class"] == (
                         "qualified" if expected == "accepted" else "wrong_fit")
+                    # Only hashes of the private relay transcript leave the store.
+                    assert set(json.loads(archive.read("native-grade/transcript.json"))) == {
+                        "schema", "event_hashes"}
+                    assert json.loads(archive.read("native-grade/summary.json"))["export_redacted"] is False
                     rows = [json.loads(line) for line in archive.read(member).splitlines()]
                     assert all(
                         r["scenario_id"] == r["task"] == spec.raw["scenario_id"]

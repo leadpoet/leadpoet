@@ -17,7 +17,7 @@ from lab_arena.collection_experiment import Experiment, finish_pool_job
 from lab_arena.collection_intake import GENERATOR_ROUTES, RESEARCH_SCENARIO, MAX_MICROUSD
 from lead_order_vault.standing_credit import PLAIN_HTML_TARIFF
 from lab_arena.collection_research_capture import INDEPENDENT_PAYERS
-from lab_arena.collection_research_grading import GRADER
+from lab_arena.collection_research_grading import GRADER, exportable_grade
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
     RESEARCH_BATCH_RATE,
@@ -340,11 +340,14 @@ def export_research_pack(spec, database, objects, output):
                 # The complete journal contains private sources. Raw events remain
                 # in their rights-scoped store; only original hashes leave this gate.
             z.writestr("provenance.json", contracts.canonical_json(evidence))
+            grade = {}
             for name, link in sorted((manifest.get("native_grade") or {}).items()):
                 if not isinstance(link, dict) or not re.fullmatch(r"[a-z]{1,16}", name):
                     raise ValueError("invalid native grade artifact reference")
-                z.writestr(f"native-grade/{name}.json", contracts.canonical_json(
-                    load("research-grade-" + name, link, 128 << 20)))
+                grade[name] = load("research-grade-" + name, link, 128 << 20)
+            # Full grade artifacts stay in the private store; export the filtered copy.
+            for name, value in exportable_grade(grade).items():
+                z.writestr(f"native-grade/{name}.json", contracts.canonical_json(value))
         os.chmod(stage, 0o600)
         os.link(stage, output)
     return metadata

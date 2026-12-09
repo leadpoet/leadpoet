@@ -27,7 +27,14 @@ GRADE_SECONDS = 1800
 MAX_GRADE_EVENTS = 4000
 MAX_GRADE_TRACE_BYTES = 128 * 1024 * 1024
 BUDGET_ENV = "LAB_ARENA_RESEARCH_GRADE_BUDGET_MICROUSD"
-DEFAULT_BUDGET_MICROUSD = 1_000_000
+# A runaway-spend guard on settled plus in-flight reservations, not a work
+# limit. Arena bounds a score run's work with per-provider call quotas, and the
+# ledger applies the frozen round's same quotas. Single worst-case judge
+# reservations can be ~0.5 USD, so this cap stays well above one grade's need.
+# The cap applied is min(this ceiling or its env override, the round's
+# scoring_cap_microusd).
+DEFAULT_BUDGET_MICROUSD = 10_000_000
+QUOTA_PROVIDERS = ("scrapingdog", "deepline", "openrouter")
 SECRET_ID_ENV = "LEADPOET_GATEWAY_ENV_SECRET_ID"
 DEFAULT_SECRET_ID = "leadpoet/prod/gateway/env"
 PLATFORM_KEY_ENV = {
@@ -269,17 +276,90 @@ def company_classes(case, companies, output):
                 label_class, sub_reason = SIZE_OUTSIDE_ICP, bucket
             else:
                 sub_reason = "employee_size_unknown"
+        # The same retained-evidence gate the frozen labels passed: a verdict
+        # without its source proof (primary-signal page excerpt, identity
+        # observation, quoted fit dimensions) is not a native determination.
+        # A size band outside the ICP is decided from the submission alone.
+        gap = None if label_class == SIZE_OUTSIDE_ICP else training_dataset._evidence_gap(record)
         result.append({
             "company_index": index,
             "company": company.get("company_name"),
             "class": label_class,
             "sub_reason": sub_reason,
-            "covered": label_class in COVERED_CLASSES,
+            "covered": label_class in COVERED_CLASSES and gap is None,
             "source_evidence": record["input"]["source_evidence"],
+            **({"evidence_gap": gap} if gap else {}),
             **({"source_evidence_error": record["source_evidence_error"]}
                if record.get("source_evidence_error") else {}),
         })
     return result
+
+
+def _settled_judge_requests(transcript_events, ledger_document, judge_models):
+    """Judge-model requests this gateway relayed and settled in this grade's ledger."""
+    settled = {c["call_identity"] for c in ledger_document.get("calls", ())
+               if c.get("state") == "settled" and c.get("provider") == "openrouter"}
+    found, pending = [], None
+    for event in transcript_events:
+        if event["kind"] == "grade_provider_request":
+            pending = event["data"]
+            continue
+        request, pending = pending, None
+        if event["kind"] != "grade_provider_result" or not isinstance(request, dict):
+            continue
+        document = event["data"] if isinstance(event["data"], dict) else {}
+        call = document.get("call") if isinstance(document.get("call"), dict) else {}
+        parameters = request.get("parameters") if isinstance(request.get("parameters"), dict) else {}
+        status = document.get("status")
+        if (str(request.get("operation_id", "")).startswith("openrouter.")
+                and parameters.get("model") in judge_models
+                and type(status) is int and 200 <= status < 300
+                and call.get("outcome") == "settled"
+                and call.get("call_identity") in settled
+                and isinstance(call.get("response_hash"), str)):
+            found.append((encode(parameters).decode().casefold(), call["call_identity"]))
+    return found
+
+
+def _company_markers(company):
+    from urllib.parse import urlsplit
+
+    markers = set()
+    name = str(company.get("company_name") or "").strip().casefold()
+    if len(name) >= 3:
+        markers.add(name)
+    try:
+        host = (urlsplit(str(company.get("company_website") or "")).hostname or "").casefold()
+    except ValueError:
+        host = ""
+    host = host[4:] if host.startswith("www.") else host
+    if "." in host:
+        markers.add(host)
+    return markers
+
+
+def bind_judge_calls(case, companies, classes, transcript_events, ledger_document):
+    """Count a company as graded only when relayed, settled judge calls back it.
+
+    Each covered company must appear in at least one judge-model request that
+    this gateway relayed and settled in this grade's own ledger. A grade with
+    no settled judge call covers nothing.
+    """
+    _, configuration = _frozen(case)
+    judge_models = set((configuration["scorer_policy"].get("judge_models") or {}).values())
+    requests = _settled_judge_requests(transcript_events, ledger_document, judge_models)
+    bound = []
+    for item in classes:
+        markers = _company_markers(companies[item["company_index"]])
+        calls = sorted({identity for text, identity in requests
+                        if any(marker in text for marker in markers)})
+        backed = bool(requests) and (bool(calls) or item["class"] == SIZE_OUTSIDE_ICP)
+        bound.append(dict(
+            item, judge_calls=calls,
+            covered=item["covered"] and backed,
+            **({} if backed else {"judge_binding": "no_settled_judge_call"}),
+        ))
+    return bound
 
 
 def checked_from_classes(case, companies, classes, *, notes=""):
@@ -384,21 +464,61 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def scoring_call_quotas(configuration):
+    """The per-provider call quotas a score run of the frozen round receives.
+
+    As in Arena, a Deepline quota of 0 with a frozen catalog and a per-ICP
+    cost policy means budget-only Deepline: no call-count limit, bounded only
+    by the dollar cap. It is returned as None.
+    """
+    quotas = configuration.get("scoring_call_quotas")
+    if not isinstance(quotas, dict) or not all(
+            type(quotas.get(p)) is int and quotas[p] >= 0 for p in QUOTA_PROVIDERS):
+        raise GradeUnavailable("grade_quota_missing")
+    limits = {p: quotas[p] for p in QUOTA_PROVIDERS}
+    if limits["deepline"] == 0:
+        if (configuration.get("deepline_catalog") is None
+                or configuration.get("sourcing_cost_eligibility_policy")
+                not in contracts.PER_ICP_SUCCESSFUL_CALLS_COST_POLICIES):
+            raise GradeUnavailable("grade_quota_missing")
+        limits["deepline"] = None
+    return limits
+
+
+def grade_cap(configuration, ceiling_microusd):
+    """Runaway-spend cap: the platform ceiling, never above the round's scoring cap."""
+    cap = configuration.get("scoring_cap_microusd")
+    if cap is None:
+        return int(ceiling_microusd)
+    if type(cap) is not int or cap < 1:
+        raise GradeUnavailable("grade_cap_invalid")
+    return min(int(ceiling_microusd), cap)
+
+
 class GraderLedger:
     """Bounded in-memory CallStore for one research grade, funded by the platform.
 
-    It records every reservation, dispatch and settlement with amounts and
-    refuses a reservation that could exceed the grade's platform budget. An
-    uncertain call keeps its full reservation as committed spend.
+    Admission mirrors an Arena score run: each provider's call count (reserved,
+    dispatched, settled or uncertain) is limited by the frozen round's
+    ``scoring_call_quotas``. A platform dollar cap on settled plus in-flight
+    reservations guards only against runaway spend. Any refusal fails the
+    grade closed. Every reservation, dispatch and settlement is recorded with
+    amounts; an uncertain call keeps its full reservation as committed spend.
     """
 
-    def __init__(self, *, run_id, lease_token_hash, budget_microusd):
+    def __init__(self, *, run_id, lease_token_hash, budget_microusd, quotas):
         self.run_id, self.lease_token_hash = run_id, lease_token_hash
         self.budget_microusd = int(budget_microusd)
+        self.quotas = dict(quotas)
         self.lock = threading.Lock()
         self.calls = {}
         self.entries = []
         self.budget_exhausted = False
+        self.quota_exhausted = False
+
+    def _used(self, provider):
+        return sum(1 for c in self.calls.values() if c["provider"] == provider
+                   and c["state"] in ("reserved", "dispatched", "settled", "uncertain"))
 
     def _stale(self, run_id, lease_token_hash):
         return run_id != self.run_id or lease_token_hash != self.lease_token_hash
@@ -451,6 +571,9 @@ class GraderLedger:
             reason = None
             if funding_source != "host":
                 reason = "funding_source_not_platform"
+            elif self.quotas.get(provider, 0) is not None and self._used(provider) >= self.quotas.get(provider, 0):
+                reason = "per_icp_quota"
+                self.quota_exhausted = True
             elif (amount <= 0 and call_doc.get("reserve_remaining_budget") is True) or (
                     self._committed() + amount > self.budget_microusd):
                 reason = "provider_cost_cap"
@@ -520,10 +643,50 @@ class GraderLedger:
             self._entry("uncertain", call, call["amount"])
             return {"status": "uncertain", "idempotent": False, "amount_microusd": call["amount"]}
 
+    def recover_deepline_response(self, *, run_id, lease_token_hash, call_identity, request_hash,
+                                  execution_key, credential_fingerprint, request_id, operation,
+                                  actual_microusd, terminal_response, lease_ttl_seconds=None):
+        """Retain a completed Deepline response, as lab_arena_recover_deepline_response_v1 does."""
+        with self.lock:
+            if self._stale(run_id, lease_token_hash):
+                return {"status": "stale"}
+            call = self.calls.get(call_identity)
+            if (call is None or call["provider"] != "deepline"
+                    or call["state"] not in ("dispatched", "uncertain", "settled")
+                    or call.get("request_id", request_id) != request_id
+                    or (call["state"] == "dispatched" and actual_microusd is None)
+                    or (call["state"] == "settled" and actual_microusd is not None
+                        and call["actual"] != int(actual_microusd))):
+                return {"status": "conflict"}
+            call["request_id"] = request_id
+            if call["state"] in ("dispatched", "uncertain") and actual_microusd is not None:
+                actual = int(actual_microusd)
+                call.update(state="settled", actual=actual, terminal=terminal_response)
+                self._entry("settlement", call, actual, reserved_microusd=call["amount"],
+                            deepline_response_recovery=True)
+                return {"status": "settled", "idempotent": False, "call_identity": call_identity,
+                        "actual_microusd": actual, "amount_microusd": actual,
+                        "released_microusd": max(0, call["amount"] - actual),
+                        "terminal_response": terminal_response}
+            return self._view(call)
+
     def run_quota_snapshot(self, run_id, lease_token_hash):
+        """Arena's quota snapshot shape for this grade's counters."""
         if self._stale(run_id, lease_token_hash):
             return {"status": "stale"}
-        return {"status": "active"}
+        with self.lock:
+            providers = {}
+            for provider in QUOTA_PROVIDERS:
+                used = self._used(provider)
+                limit = self.quotas.get(provider, 0)
+                # Budget-only Deepline reports Arena's 0 limit with no count bound.
+                providers[provider] = {
+                    "limit": limit or 0, "used": used,
+                    "remaining": None if limit is None else max(0, limit - used),
+                    "inflight": sum(1 for c in self.calls.values() if c["provider"] == provider
+                                    and c["state"] in ("reserved", "dispatched")),
+                }
+        return {"schema_version": "leadpoet.lab_arena.quota_snapshot.v1", "providers": providers}
 
     def get_run(self, run_id):
         return None
@@ -547,6 +710,8 @@ class GraderLedger:
                 "funding_source": "host",
                 "run_id": self.run_id,
                 "budget_microusd": self.budget_microusd,
+                "scoring_call_quotas": dict(self.quotas),
+                "quota_exhausted": self.quota_exhausted,
                 "settled_microusd": settled,
                 "uncertain_microusd": uncertain,
                 "committed_microusd": settled + uncertain,
@@ -594,7 +759,9 @@ class PlatformGradeBroker:
 
         token_hash = "sha256:" + hashlib.sha256(secrets.token_bytes(32)).hexdigest()
         self.ledger = GraderLedger(run_id=lease["run_id"], lease_token_hash=token_hash,
-                                   budget_microusd=budget_microusd)
+                                   budget_microusd=grade_cap(configuration, budget_microusd),
+                                   quotas=scoring_call_quotas(configuration))
+        self.transport = transport
         self.context = grade_run_context(lease, configuration, token_hash)
 
         def key_for(provider):
@@ -632,6 +799,12 @@ class PlatformGradeBroker:
             action_sequence=frame["action_sequence"], timeout_ms=frame["timeout_ms"],
         )
         return result.to_document()
+
+    def close(self):
+        """Close the per-grade provider transport, if it holds connections."""
+        close = getattr(self.transport, "close", None)
+        if callable(close):
+            close()
 
 
 def platform_broker_factory(environ=None, secrets_client=None, transport=None, price_table=None):
@@ -674,13 +847,38 @@ class Transcript:
         return {"schema": "collection.research-grade-transcript.v1", "events": self.events}
 
 
+def _receive_by(reader, remaining):
+    """One frame, or GradeUnavailable("grade_timeout") when the worker is silent.
+
+    A hung worker never holds the gateway past the grade deadline; the caller
+    then abandons the channel, which ends the blocked read.
+    """
+    box = []
+
+    def read():
+        try:
+            box.append(("ok", receive(reader)))
+        except Exception as exc:  # Reported to the caller below.
+            box.append(("error", exc))
+
+    thread = threading.Thread(target=read, name="research-grade-read", daemon=True)
+    thread.start()
+    thread.join(max(0.0, remaining))
+    if not box:
+        raise GradeUnavailable("grade_timeout")
+    status, value = box[0]
+    if status == "error":
+        raise GradeUnavailable("grade_protocol")
+    return value
+
+
 def relay_grade(reader, writer, lease, provider, transcript, *, seconds=GRADE_SECONDS,
                 clock=time.monotonic):
     """Ask the Primary worker to grade, serving its provider frames, until a result."""
     send(writer, {"type": "grade_start", "lease": lease})
     deadline = clock() + seconds
     for _ in range(MAX_GRADE_EVENTS):
-        event = receive(reader)
+        event = _receive_by(reader, deadline - clock())
         if clock() > deadline:
             raise GradeUnavailable("grade_timeout")
         if set(event) == {"type", "frame"} and event["type"] == "grade_provider":
@@ -719,9 +917,12 @@ def run_grade(case, companies, channel, *, job_id, broker_factory, save=None):
         document = relay_grade(reader, writer, lease, broker, transcript)
         if broker.ledger.budget_exhausted:
             raise GradeUnavailable("grade_budget_exhausted")
+        if broker.ledger.quota_exhausted:
+            raise GradeUnavailable("grade_quota_exhausted")
         record["output"] = document
         output = validate_grade_output(lease, case, companies, document)
-        classes = company_classes(case, companies, output)
+        classes = bind_judge_calls(case, companies, company_classes(case, companies, output),
+                                   transcript.events, broker.ledger.document())
         record["classes"] = classes
         checked = checked_from_classes(case, companies, classes)
     except GradeUnavailable as exc:
@@ -733,7 +934,52 @@ def run_grade(case, companies, channel, *, job_id, broker_factory, save=None):
     record["transcript"] = transcript.document()
     if broker is not None:
         record["ledger"] = broker.ledger.document()
+        close = getattr(broker, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass  # The grade result never depends on closing a transport.
     return checked, record
+
+
+def exportable_grade(artifacts):
+    """The research-pack copy of a grade's artifacts, under the training privacy filter.
+
+    The private store keeps the full artifacts. The export keeps only hashes of
+    the relay transcript, and drops scorer output and class evidence text when
+    the filter redacted anything, as the judge packet does.
+    """
+    from lab_arena import training_capture
+
+    exported, redacted = {}, False
+    for name, value in sorted(artifacts.items()):
+        if name == "transcript":
+            events = value.get("events") or []
+            exported[name] = {
+                "schema": "collection.research-grade-transcript-hashes.v1",
+                "event_hashes": [contracts.hash_bytes(contracts.canonical_json(e).encode()) for e in events],
+            }
+            continue
+        clean, redactions = training_capture.sanitize_training_value(value)
+        redacted = redacted or bool(redactions)
+        exported[name] = clean
+    if redacted:
+        if "output" in exported:
+            exported["output"] = {
+                "scored_run_id": (artifacts["output"] or {}).get("scored_run_id"),
+                "output_sha256": contracts.document_hash(artifacts["output"]),
+                "redacted": True,
+            }
+        if isinstance(exported.get("classes"), list):
+            exported["classes"] = [
+                {k: v for k, v in item.items() if k not in ("source_evidence", "source_evidence_error")}
+                | {"source_evidence": [], "redacted": True}
+                for item in exported["classes"] if isinstance(item, dict)
+            ]
+    if isinstance(exported.get("summary"), dict):
+        exported["summary"] = dict(exported["summary"], export_redacted=redacted)
+    return exported
 
 
 def persist_grade(objects, batch_id, job_id, record):
@@ -747,7 +993,7 @@ def persist_grade(objects, batch_id, job_id, record):
     summary = {
         "schema": "collection.research-grade.v1",
         "grader": record["grader"],
-        "artifacts": refs,
+        "artifacts": [{"artifact": name, **link} for name, link in sorted(refs.items())],
         **({"error": record["error"]} if "error" in record else {}),
         **({"platform_cost_microusd": record["ledger"]["committed_microusd"]} if "ledger" in record else {}),
     }

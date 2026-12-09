@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -39,6 +40,7 @@ CONFIGURATION = {
     "integrity_policy": "arena_integrity_v1",
     "lease_ttl_seconds": 1500,
     "scoring_wall_clock_seconds": 900,
+    "scoring_call_quotas": dict(contracts.SCORING_CALL_QUOTAS_PER_WORK_ITEM),
     "scorer_image_digest": DIGEST,
     "scorer_image_reference": "registry/scorer@" + DIGEST,
     "scorer_policy": POLICY,
@@ -57,10 +59,16 @@ JUDGE_RESPONSE = {
                  "message": {"role": "assistant", "content": "match"}}],
     "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.00002},
 }
-JUDGE_FRAME = {
-    "operation_id": "openrouter.chat", "action_sequence": 0, "timeout_ms": 60000,
-    "parameters": {"model": MODEL, "messages": [{"role": "user", "content": "Judge."}], "max_tokens": 64},
-}
+MATCHED = {"identity": "match", "employee_size": "match", "industry": "match"}
+
+
+def judge_frame(company, sequence=0):
+    """A judge request that, like the scorer's, names the company it judges."""
+    text = "Judge %s (%s)." % (company["company_name"], company["company_website"])
+    return {
+        "operation_id": "openrouter.chat", "action_sequence": sequence, "timeout_ms": 60000,
+        "parameters": {"model": MODEL, "messages": [{"role": "user", "content": text}], "max_tokens": 64},
+    }
 
 
 def grading_case(*, labels=None):
@@ -91,11 +99,13 @@ def companies(count=1, **changes):
     )
 
 
-def breakdown(index, *, qualified=False, fit="match", failure_class=None, duplicate=False, reason=""):
+def breakdown(index, *, qualified=False, fit="match", failure_class=None, duplicate=False, reason="",
+              dims=None, evidence=True, site=None):
+    """A scorer breakdown; by default it retains the source proof the exporter requires."""
     receipt = {"gate": "company_fit", "decision": fit}
     if failure_class:
         receipt["failure_class"] = failure_class
-    return {
+    item = {
         "company_index": index, "final_score": 80.0 if qualified else 0.0,
         "company_identity_key": f"domain:acme{index}.com",
         "company_identity_alias_keys": [f"domain:acme{index}.com"],
@@ -103,17 +113,34 @@ def breakdown(index, *, qualified=False, fit="match", failure_class=None, duplic
         "failure_reason": reason, "verifier_gate_receipts": [receipt],
         "intent_signals_detail": [],
     }
+    if evidence:
+        site = site or f"https://acme{index}.com/"
+        receipt["company_fit_dimensions"] = dict(dims or MATCHED)
+        receipt["dimension_evidence"] = {
+            "identity": {"web_identity_receipt": {
+                "decision": "match", "evidence_source": "company_web_reverification",
+                "observed_name": f"Acme {index}", "observed_domain": f"acme{index}.com",
+                "observed_linkedin_slug": f"acme{index}"}},
+            "employee_size": {"web_evidence": {"url": site + "about", "quote": "11-50 employees"}},
+            "industry": {"web_evidence": {"url": site, "quote": "Acme supplies software."}},
+        }
+        item["intent_signals_detail"] = [{
+            "matched_icp_signal": 0,
+            "judge_verdict": {"decision": "match", "verification_trace": {"verified_source_context": [
+                {"url": site + "news/launch", "text": "Acme launched Atlas."}]}},
+        }]
+    return item
 
 
 def grade_document(lease, breakdowns):
     return scoring.build_scoring_output(lease["scored_run_id"], breakdowns)
 
 
-def fake_broker(budget=1_000_000, responses=None):
+def fake_broker(budget=grading.DEFAULT_BUDGET_MICROUSD, responses=None, calls=1):
     def build(lease, configuration):
         return grading.PlatformGradeBroker(
             lease, configuration, keys=bt.HOST_KEYS, price_table=bt.price_table(),
-            transport=bt.FakeTransport(responses or [(200, JUDGE_RESPONSE)]),
+            transport=bt.FakeTransport(responses or [(200, JUDGE_RESPONSE)] * calls),
             budget_microusd=budget,
         )
     return build
@@ -126,6 +153,23 @@ def scripted_channel(*events):
         send(reader, event)
     reader.seek(0)
     return reader, writer
+
+
+def graded(delivered, breakdowns, *, judged=None, case=None, budget=grading.DEFAULT_BUDGET_MICROUSD):
+    """Relay one judge call per judged company, then the scorer output."""
+    case = case or grading_case()
+    judged = range(len(delivered)) if judged is None else judged
+    lease = grading.build_grade_lease(case, delivered, job_id="job-1")
+    frames = [{"type": "grade_provider", "frame": judge_frame(delivered[i], n)} for n, i in enumerate(judged)]
+    channel = scripted_channel(*frames, {"type": "grade_result", "document": grade_document(lease, breakdowns)})
+    checked, record = grading.run_grade(case, delivered, channel, job_id="job-1",
+                                        broker_factory=fake_broker(budget, calls=max(1, len(frames))))
+    return checked, record, channel, lease
+
+
+def _status(checked):
+    return training_status(dict(checked["checks"], answered=True, shape=True, privacy=True,
+                                training_split=True, complete_authorized_research_capture=True))
 
 
 # -- lease --------------------------------------------------------------------
@@ -190,31 +234,23 @@ def test_validation_refuses_unbound_or_tampered_output():
 # -- class mapping ------------------------------------------------------------
 
 
-def _classes(delivered, breakdowns):
-    case = grading_case()
-    lease = grading.build_grade_lease(case, delivered, job_id="job-1")
-    out = grading.validate_grade_output(lease, case, delivered, grade_document(lease, breakdowns))
-    classes = grading.company_classes(case, delivered, out)
-    return classes, grading.checked_from_classes(case, delivered, classes)
-
-
-def _status(checked):
-    return training_status(dict(checked["checks"], answered=True, shape=True, privacy=True,
-                                training_split=True, complete_authorized_research_capture=True))
+MISMATCHED = dict(MATCHED, industry="mismatch")
+UNAVAILABLE = dict(MATCHED, industry="unavailable")
 
 
 @pytest.mark.parametrize("item,label,status", [
     (dict(qualified=True), "qualified", "accepted"),
-    (dict(fit="mismatch"), "wrong_fit", "code_rejected"),
-    (dict(fit="unavailable", failure_class="insufficient_fit_evidence"), "insufficient_evidence", "code_rejected"),
+    (dict(fit="mismatch", dims=MISMATCHED), "wrong_fit", "code_rejected"),
+    (dict(fit="unavailable", failure_class="insufficient_fit_evidence", dims=UNAVAILABLE),
+     "insufficient_evidence", "code_rejected"),
     (dict(fit="unavailable", failure_class="model_contract_incompatible"), "invalid_submission", "code_rejected"),
     (dict(reason="company_linkedin_required_or_invalid"), "invalid_submission", "code_rejected"),
     (dict(fit="unavailable"), "provider_error", None),
     (dict(fit="unavailable", failure_class="company_verification_exhausted"), "provider_error", None),
-    (dict(), "insufficient_evidence", "code_rejected"),  # No verified primary intent.
 ])
 def test_native_classes_map_to_training_status(item, label, status):
-    classes, checked = _classes(companies(), [breakdown(0, **item)])
+    checked, record, _, _ = graded(companies(), [breakdown(0, **item)])
+    classes = record["classes"]
     assert classes[0]["class"] == label
     assert classes[0]["covered"] is (status is not None)
     assert checked["checks"]["native_coverage"] is (status is not None)
@@ -222,53 +258,94 @@ def test_native_classes_map_to_training_status(item, label, status):
 
 
 def test_duplicate_company_is_a_determination_and_rejected():
-    delivered = companies(2)
-    classes, checked = _classes(delivered, [breakdown(0, qualified=True), breakdown(1, duplicate=True)])
-    assert [c["class"] for c in classes] == ["qualified", "duplicate"]
+    checked, record, _, _ = graded(companies(2), [breakdown(0, qualified=True), breakdown(1, duplicate=True)])
+    assert [c["class"] for c in record["classes"]] == ["qualified", "duplicate"]
     assert _status(checked) == "code_rejected"
 
 
 def test_size_band_outside_icp_is_rejected_but_unknown_size_is_unverified():
-    outside = companies(1, employee_count="1,001-5,000")
-    classes, checked = _classes(outside, [])
-    assert (classes[0]["class"], classes[0]["covered"]) == ("size_outside_icp", True)
+    # A judged neighbour keeps the grade backed by a settled judge call.
+    delivered = companies(2)
+    delivered[1] = dict(delivered[1], employee_count="1,001-5,000")
+    checked, record, _, _ = graded(delivered, [breakdown(0, fit="mismatch", dims=MISMATCHED)], judged=[0])
+    assert (record["classes"][1]["class"], record["classes"][1]["covered"]) == ("size_outside_icp", True)
     assert _status(checked) == "code_rejected"
-    unknown = companies(1, employee_count="")
-    classes, checked = _classes(unknown, [])
-    assert (classes[0]["class"], classes[0]["sub_reason"], classes[0]["covered"]) == (
+    unknown = companies(2)
+    unknown[1] = dict(unknown[1], employee_count="")
+    checked, record, _, _ = graded(unknown, [breakdown(0, qualified=True)], judged=[0])
+    assert (record["classes"][1]["class"], record["classes"][1]["sub_reason"], record["classes"][1]["covered"]) == (
         "bucket_skipped", "employee_size_unknown", False)
+    assert _status(checked) is None
+
+
+@pytest.mark.parametrize("item,gap", [
+    (dict(qualified=True, evidence=False), "missing_retained_source_evidence"),
+    (dict(fit="mismatch", dims=MISMATCHED, evidence=False), "missing_retained_source_evidence"),
+])
+def test_a_verdict_without_retained_source_proof_is_not_covered(item, gap):
+    checked, record, _, _ = graded(companies(), [breakdown(0, **item)])
+    assert record["classes"][0]["evidence_gap"] == gap and not record["classes"][0]["covered"]
+    assert _status(checked) is None
+
+
+def test_qualified_without_a_primary_signal_page_excerpt_is_not_covered():
+    item = breakdown(0, qualified=True)
+    item["intent_signals_detail"] = []
+    checked, record, _, _ = graded(companies(), [item])
+    assert record["classes"][0]["evidence_gap"] == "missing_primary_signal_source_evidence"
     assert _status(checked) is None
 
 
 def test_new_company_with_no_historical_label_can_be_accepted():
     case = grading_case(labels={contracts.document_hash({"company_name": "Old"}): {"class": "qualified"}})
     delivered = companies(1, company_name="Brand New Co")
-    checked, record = grading.run_grade(
-        case, delivered,
-        scripted_channel({"type": "grade_result", "document": grade_document(
-            grading.build_grade_lease(case, delivered, job_id="job-1"), [breakdown(0, qualified=True)])}),
-        job_id="job-1", broker_factory=fake_broker(),
-    )
+    checked, record, _, _ = graded(delivered, [breakdown(0, qualified=True)], case=case)
     assert record["classes"][0]["class"] == "qualified" and "error" not in record
     assert _status(checked) == "accepted"
     assert json.loads(checked["reference_answer"]) == [
         {"company": "Brand New Co", "class": "qualified", "sub_reason": None}]
 
 
-# -- relay, budget and failure ------------------------------------------------
+# -- judge-call binding -------------------------------------------------------
 
 
-def test_relayed_grade_calls_are_platform_funded_and_ledgered():
+def test_a_bare_grade_result_without_relayed_judge_calls_covers_nothing():
+    checked, record, _, _ = graded(companies(), [breakdown(0, qualified=True)], judged=[])
+    assert record["classes"][0]["judge_binding"] == "no_settled_judge_call"
+    assert record["ledger"]["calls"] == []
+    assert _status(checked) is None
+
+
+def test_each_covered_company_needs_its_own_settled_judge_call():
+    delivered = companies(2)
+    checked, record, _, _ = graded(delivered, [breakdown(0, qualified=True), breakdown(1, qualified=True)],
+                                   judged=[0])
+    first, second = record["classes"]
+    assert first["covered"] and len(first["judge_calls"]) == 1
+    assert not second["covered"] and second["judge_binding"] == "no_settled_judge_call"
+    assert _status(checked) is None
+
+
+def test_an_unsettled_judge_call_does_not_back_a_verdict():
     case, delivered = grading_case(), companies()
     lease = grading.build_grade_lease(case, delivered, job_id="job-1")
     channel = scripted_channel(
-        {"type": "grade_provider", "frame": JUDGE_FRAME},
-        {"type": "grade_result", "document": grade_document(lease, [breakdown(0, qualified=True)])},
-    )
-    checked, record = grading.run_grade(case, delivered, channel, job_id="job-1", broker_factory=fake_broker())
+        {"type": "grade_provider", "frame": judge_frame(delivered[0])},
+        {"type": "grade_result", "document": grade_document(lease, [breakdown(0, qualified=True)])})
+    checked, record = grading.run_grade(case, delivered, channel, job_id="job-1",
+                                        broker_factory=fake_broker(responses=[(500, {"error": "x"})]))
+    assert not record["classes"][0]["covered"] and _status(checked) is None
+
+
+# -- relay, quotas, budget and failure ----------------------------------------
+
+
+def test_relayed_grade_calls_are_platform_funded_and_ledgered():
+    checked, record, channel, lease = graded(companies(), [breakdown(0, qualified=True)])
     assert _status(checked) == "accepted"
     ledger = record["ledger"]
     assert ledger["funding_source"] == "host" and ledger["committed_microusd"] == 20
+    assert ledger["scoring_call_quotas"] == CONFIGURATION["scoring_call_quotas"]
     assert [e["entry_kind"] for e in ledger["entries"]] == ["reservation", "dispatch", "settlement"]
     channel[1].seek(0)
     start, answer = receive(channel[1]), receive(channel[1])
@@ -279,28 +356,204 @@ def test_relayed_grade_calls_are_platform_funded_and_ledgered():
     assert bt.HOST_KEYS["openrouter"] not in text and "Bearer" not in text
 
 
+def _replay(ledger, provider, operation, reserved, actual, count, start):
+    """Reserve, dispatch and settle calls one after another, as a scorer does."""
+    for n in range(count):
+        identity = "sha256:%064x" % (start + n)
+        args = dict(run_id="run", lease_token_hash="token", call_identity=identity)
+        state = ledger.reserve_call(**args, operation_id=operation, provider=provider, funding_source="host",
+                                    amount_microusd=reserved, call_doc={})
+        if state["status"] != "reserved":
+            return state
+        ledger.mark_dispatched(**args)
+        ledger.settle_call(**args, actual_microusd=actual, terminal_response={"status": 200})
+    return {"status": "settled"}
+
+
+def test_live_size_reservations_for_five_companies_fit_the_runaway_cap():
+    """The live proof's call mix: ~0.46 USD judge and ~0.62 USD search reservations."""
+    ledger = grading.GraderLedger(run_id="run", lease_token_hash="token",
+                                  budget_microusd=grading.DEFAULT_BUDGET_MICROUSD,
+                                  quotas=CONFIGURATION["scoring_call_quotas"])
+    for provider, operation, reserved, actual, count, start in (
+            ("openrouter", "openrouter.chat", 457_000, 23_681, 22, 0),
+            ("deepline", "exa.search", 620_000, 10_000, 8, 100),
+            ("deepline", "exa.contents", 457_000, 2_000, 4, 200),
+            ("scrapingdog", "scrapingdog.scrape", 5_000, 250, 13, 300)):
+        assert _replay(ledger, provider, operation, reserved, actual, count, start)["status"] == "settled"
+    document = ledger.document()
+    assert not document["budget_exhausted"] and not document["quota_exhausted"]
+    assert document["settled_microusd"] == 22 * 23_681 + 8 * 10_000 + 4 * 2_000 + 13 * 250
+    assert all(e["entry_kind"] != "refusal" for e in document["entries"])
+
+
+# The frozen research round (arena-2026-11-05): budget-only Deepline.
+FROZEN_ROUND = {
+    "scoring_call_quotas": {"deepline": 0, "openrouter": 2000, "scrapingdog": 2000},
+    "scoring_cap_microusd": 50_000_000,
+    "sourcing_cost_eligibility_policy": contracts.FLAT_PER_ICP_SUCCESSFUL_CALLS_COST_POLICY,
+    "deepline_catalog": {"frozen": True},
+}
+
+
+def _frozen_ledger(ceiling=grading.DEFAULT_BUDGET_MICROUSD):
+    return grading.GraderLedger(run_id="run", lease_token_hash="token",
+                                budget_microusd=grading.grade_cap(FROZEN_ROUND, ceiling),
+                                quotas=grading.scoring_call_quotas(FROZEN_ROUND))
+
+
+def test_frozen_round_budget_only_deepline_admits_live_size_calls_for_five_companies():
+    assert FROZEN_ROUND["sourcing_cost_eligibility_policy"] == "successful_calls_flat_per_icp_v1"
+    assert grading.scoring_call_quotas(FROZEN_ROUND) == {"scrapingdog": 2000, "deepline": None, "openrouter": 2000}
+    ledger = _frozen_ledger()
+    assert ledger.budget_microusd == 10_000_000  # min(platform ceiling, 50 USD scoring cap)
+    start = 0
+    for _company in range(5):
+        for provider, operation, reserved, actual, count in (
+                ("openrouter", "openrouter.chat", 457_000, 23_681, 5),
+                ("deepline", "exa.search", 620_000, 10_000, 2),
+                ("deepline", "exa.contents", 620_000, 2_000, 1),
+                ("deepline", "deepline.execute", 620_000, 5_000, 1),
+                ("scrapingdog", "scrapingdog.scrape", 5_000, 250, 3)):
+            assert _replay(ledger, provider, operation, reserved, actual, count, start)["status"] == "settled"
+            start += count
+    document = ledger.document()
+    assert not document["budget_exhausted"] and not document["quota_exhausted"]
+    assert sum(1 for c in document["calls"] if c["provider"] == "deepline" and c["state"] == "settled") == 20
+    assert document["settled_microusd"] == 5 * (5 * 23_681 + 2 * 10_000 + 2_000 + 5_000 + 3 * 250)
+    snapshot = ledger.run_quota_snapshot("run", "token")["providers"]["deepline"]
+    assert snapshot == {"limit": 0, "used": 20, "remaining": None, "inflight": 0}
+
+
+def test_frozen_round_deepline_spend_hits_the_dollar_cap_and_fails_closed():
+    ledger = _frozen_ledger()
+    # Expensive Deepline results: 620,000 reserved and settled for each call.
+    state = _replay(ledger, "deepline", "exa.search", 620_000, 620_000, 100, 0)
+    assert state["status"] == "refused" and state["reason"] == "provider_cost_cap"
+    document = ledger.document()
+    assert document["budget_exhausted"] and document["settled_microusd"] <= 10_000_000
+    assert sum(1 for c in document["calls"] if c["state"] == "settled") == 16  # 16 * 0.62 + 0.62 > 10 USD
+    # run_grade turns an exhausted cap into an unverified job.
+    case = grading_case()
+    case["grading"]["configuration"].update(FROZEN_ROUND)
+    checked, record, _, _ = graded(companies(), [breakdown(0, qualified=True)], case=case, budget=1)
+    assert record["error"] == "grade_budget_exhausted" and _status(checked) is None
+
+
+def test_grade_cap_takes_the_lower_of_platform_ceiling_and_round_scoring_cap():
+    assert grading.grade_cap(FROZEN_ROUND, 10_000_000) == 10_000_000
+    assert grading.grade_cap(FROZEN_ROUND, 20_000_000) == 20_000_000  # env override, under 50 USD
+    assert grading.grade_cap(dict(FROZEN_ROUND, scoring_cap_microusd=2_000_000), 10_000_000) == 2_000_000
+    assert grading.grade_cap({}, 10_000_000) == 10_000_000
+
+
+def test_zero_deepline_quota_without_budget_only_terms_fails_closed():
+    for missing in ("deepline_catalog", "sourcing_cost_eligibility_policy"):
+        config = {k: v for k, v in FROZEN_ROUND.items() if k != missing}
+        with pytest.raises(grading.GradeUnavailable, match="grade_quota_missing"):
+            grading.scoring_call_quotas(config)
+
+
+def test_provider_call_quota_mirrors_the_frozen_score_run_and_fails_closed():
+    quotas = dict(CONFIGURATION["scoring_call_quotas"], openrouter=2)
+    ledger = grading.GraderLedger(run_id="run", lease_token_hash="token", budget_microusd=10_000_000,
+                                  quotas=quotas)
+    refused = _replay(ledger, "openrouter", "openrouter.chat", 1_000, 10, 3, 0)
+    assert refused == {"status": "refused", "idempotent": False, "reason": "per_icp_quota",
+                       "call_identity": "sha256:%064x" % 2}
+    snapshot = ledger.run_quota_snapshot("run", "token")["providers"]["openrouter"]
+    assert snapshot == {"limit": 2, "used": 2, "remaining": 0, "inflight": 0}
+    case = grading_case()
+    case["grading"]["configuration"]["scoring_call_quotas"] = quotas
+    case["reference"]["scorer_policy_hash"] = contracts.document_hash(POLICY)
+    delivered = companies(3)
+    checked, record, _, _ = graded(delivered, [breakdown(i, qualified=True) for i in range(3)], case=case)
+    assert record["error"] == "grade_quota_exhausted" and record["ledger"]["quota_exhausted"]
+    assert _status(checked) is None
+
+
+def test_runaway_cap_counts_settled_plus_in_flight_reservations():
+    ledger = grading.GraderLedger(run_id="run", lease_token_hash="token", budget_microusd=1_000_000,
+                                  quotas=CONFIGURATION["scoring_call_quotas"])
+    args = dict(run_id="run", lease_token_hash="token", operation_id="openrouter.chat",
+                provider="openrouter", funding_source="host", call_doc={})
+    assert ledger.reserve_call(**args, call_identity="a", amount_microusd=600_000)["status"] == "reserved"
+    assert ledger.reserve_call(**args, call_identity="b", amount_microusd=600_000)["reason"] == "provider_cost_cap"
+    assert ledger.budget_exhausted
+
+
 def test_budget_cap_stops_the_grade_and_leaves_the_job_unverified():
-    case, delivered = grading_case(), companies()
-    lease = grading.build_grade_lease(case, delivered, job_id="job-1")
-    channel = scripted_channel(
-        {"type": "grade_provider", "frame": JUDGE_FRAME},
-        {"type": "grade_result", "document": grade_document(lease, [breakdown(0, qualified=True)])},
-    )
-    checked, record = grading.run_grade(case, delivered, channel, job_id="job-1", broker_factory=fake_broker(budget=1))
+    checked, record, _, _ = graded(companies(), [breakdown(0, qualified=True)], budget=1)
     assert record["error"] == "grade_budget_exhausted"
     assert record["ledger"]["committed_microusd"] == 0 and record["ledger"]["budget_exhausted"]
     assert checked["checks"]["native_coverage"] is False and _status(checked) is None
 
 
+def test_missing_frozen_quotas_fail_the_grade_closed():
+    case = grading_case()
+    del case["grading"]["configuration"]["scoring_call_quotas"]
+    checked, record, _, _ = graded(companies(), [breakdown(0, qualified=True)], case=case)
+    assert record["error"] == "grade_quota_missing" and _status(checked) is None
+
+
+def test_deepline_response_recovery_settles_once_and_detects_conflicts():
+    ledger = grading.GraderLedger(run_id="run", lease_token_hash="token", budget_microusd=10_000_000,
+                                  quotas=CONFIGURATION["scoring_call_quotas"])
+    args = dict(run_id="run", lease_token_hash="token", call_identity="c")
+    ledger.reserve_call(**args, operation_id="deepline.execute", provider="deepline", funding_source="host",
+                        amount_microusd=5_000, call_doc={})
+    ledger.mark_dispatched(**args)
+    recover = dict(args, request_hash="h", execution_key="e", credential_fingerprint="f",
+                   request_id="req-1", operation="tool", terminal_response={"status": 200})
+    assert ledger.recover_deepline_response(**recover, actual_microusd=None)["status"] == "conflict"
+    settled = ledger.recover_deepline_response(**recover, actual_microusd=1_200)
+    assert settled["status"] == "settled" and settled["actual_microusd"] == 1_200
+    assert ledger.recover_deepline_response(**recover, actual_microusd=1_200)["status"] == "settled"
+    assert ledger.recover_deepline_response(**dict(recover, request_id="req-2"), actual_microusd=1_200)[
+        "status"] == "conflict"
+    assert ledger.document()["settled_microusd"] == 1_200
+
+
+def test_the_per_grade_transport_is_closed():
+    closed = []
+
+    class Transport(bt.FakeTransport):
+        def close(self):
+            closed.append(True)
+
+    def build(lease, configuration):
+        return grading.PlatformGradeBroker(lease, configuration, keys=bt.HOST_KEYS, price_table=bt.price_table(),
+                                           transport=Transport([]), budget_microusd=1_000_000)
+
+    grading.run_grade(grading_case(), companies(), scripted_channel({"type": "grade_error", "code": "x"}),
+                      job_id="job-1", broker_factory=build)
+    assert closed == [True]
+
+
 @pytest.mark.parametrize("events,code", [
     ([{"type": "grade_error", "code": "judge_timeout"}], "worker_judge_timeout"),
     ([{"type": "research_result"}], "grade_protocol"),
+    ([], "grade_protocol"),  # The worker closed the channel.
 ])
 def test_grade_failure_finishes_the_job_unverified(events, code):
     checked, record = grading.run_grade(
         grading_case(), companies(), scripted_channel(*events), job_id="job-1", broker_factory=fake_broker())
     assert record["error"] == code
     assert checked["checks"]["native_coverage"] is False and _status(checked) is None
+
+
+def test_a_silent_worker_ends_in_grade_timeout(monkeypatch):
+    reader_fd, writer_fd = os.pipe()
+    reader = os.fdopen(reader_fd, "rb")
+    monkeypatch.setattr(grading, "GRADE_SECONDS", 0.3)
+    started = time.monotonic()
+    try:
+        with pytest.raises(grading.GradeUnavailable, match="grade_timeout"):
+            grading.relay_grade(reader, io.BytesIO(), {"run_id": "r"}, None, grading.Transcript(), seconds=0.3)
+    finally:
+        os.close(writer_fd)
+        reader.close()
+    assert time.monotonic() - started < 5
 
 
 def test_unavailable_platform_keys_leave_the_job_unverified():
@@ -312,21 +565,40 @@ def test_unavailable_platform_keys_leave_the_job_unverified():
     assert record["error"] == "platform_keys_unavailable" and _status(checked) is None
 
 
+# -- persistence and export ---------------------------------------------------
+
+
 def test_persisted_grade_artifacts_round_trip(tmp_path):
     from lab_arena.collection_workflow import read_artifact
     from lab_arena.service import LocalObjectStore
 
-    case, delivered = grading_case(), companies()
-    lease = grading.build_grade_lease(case, delivered, job_id="job-1")
-    _, record = grading.run_grade(
-        case, delivered,
-        scripted_channel({"type": "grade_result", "document": grade_document(lease, [breakdown(0, qualified=True)])}),
-        job_id="job-1", broker_factory=fake_broker())
+    _, record, _, _ = graded(companies(), [breakdown(0, qualified=True)])
     objects = LocalObjectStore(tmp_path)
     refs = grading.persist_grade(objects, "batch-1", "job-1", record)
     assert set(refs) == {"lease", "output", "classes", "ledger", "transcript", "summary"}
     summary = read_artifact(objects, "batch-1", "job-1", "research-grade-summary", refs["summary"], 1 << 20)
-    assert summary["grader"] == grading.GRADER and summary["platform_cost_microusd"] == 0
+    assert summary["grader"] == grading.GRADER and summary["platform_cost_microusd"] == 20
+
+
+def test_export_keeps_transcript_hashes_and_drops_evidence_text_after_redaction():
+    _, record, _, _ = graded(companies(), [breakdown(0, qualified=True)])
+    artifacts = {name: record[name] for name in ("lease", "output", "classes", "ledger", "transcript")}
+    artifacts["summary"] = {"grader": grading.GRADER}
+    clean = grading.exportable_grade(artifacts)
+    assert set(clean["transcript"]) == {"schema", "event_hashes"}
+    assert len(clean["transcript"]["event_hashes"]) == len(record["transcript"]["events"])
+    assert clean["output"] == record["output"] and clean["summary"]["export_redacted"] is False
+    assert clean["classes"][0]["source_evidence"]
+    secret = "sk-or-v1-" + "a" * 48
+    leaked = deepcopy(artifacts)
+    leaked["output"]["breakdowns"][0]["failure_reason"] = "Authorization: Bearer " + secret
+    leaked["classes"][0]["source_evidence"][0]["text"] = secret
+    redacted = grading.exportable_grade(leaked)
+    text = json.dumps(redacted)
+    assert secret not in text and "Bearer " + secret not in text
+    assert redacted["output"]["redacted"] and "breakdowns" not in redacted["output"]
+    assert redacted["classes"][0]["source_evidence"] == [] and redacted["classes"][0]["redacted"]
+    assert redacted["summary"]["export_redacted"] is True
 
 
 # -- platform keys ------------------------------------------------------------
@@ -364,11 +636,25 @@ def test_platform_keys_prefer_environment_then_secret(capsys):
 
 
 def test_grade_budget_is_configurable():
-    assert grading.grade_budget({}) == grading.DEFAULT_BUDGET_MICROUSD
+    assert grading.grade_budget({}) == grading.DEFAULT_BUDGET_MICROUSD == 10_000_000
     assert grading.grade_budget({grading.BUDGET_ENV: "250000"}) == 250000
 
 
 # -- Primary worker protocol --------------------------------------------------
+
+
+def _worker_config(root):
+    rootfs = root / "img" / "rootfs"
+    rootfs.mkdir(parents=True)
+    (rootfs.parent / ".exported").write_text(DIGEST)
+    return SimpleNamespace(rootfs=rootfs, image_digest=DIGEST, work_dir=root)
+
+
+def _sandbox_result(document):
+    return runtime.SandboxResult(
+        exit_code=0, timed_out=False, stdout=b"", stderr=b"", stdout_truncated=False,
+        stderr_truncated=False, wall_seconds=1.0, cpu_seconds=1.0, max_rss_bytes=0,
+        output_bytes=json.dumps(document).encode() if document is not None else None, output_path="")
 
 
 def test_worker_grade_round_trip_with_fake_scorer_sandbox(monkeypatch):
@@ -376,27 +662,19 @@ def test_worker_grade_round_trip_with_fake_scorer_sandbox(monkeypatch):
 
     case, delivered = grading_case(), companies()
     with tempfile.TemporaryDirectory(prefix="g", dir="/tmp") as short:
-        root = Path(short)
-        rootfs = root / "img" / "rootfs"
-        rootfs.mkdir(parents=True)
-        (rootfs.parent / ".exported").write_text(DIGEST)
-        config = SimpleNamespace(rootfs=rootfs, image_digest=DIGEST, work_dir=root)
+        config = _worker_config(Path(short))
         seen = {}
 
         class Sandbox:
-            def run_icp(self, spec):
+            def run_icp(self, spec, **kwargs):
                 document = json.loads((spec.input_dir / runtime.INPUT_FILE_NAME).read_bytes())
                 seen.update(entry=spec.entry_command, wall=spec.wall_clock_seconds,
                             trusted=spec.extra_environment.get(shim.TRUSTED_SCORER_ENV),
-                            companies=document["companies"])
+                            companies=document["companies"], clock=kwargs.get("clock"))
                 monkeypatch.setenv(shim.WORKER_SOCKET_ENV, str(spec.socket_path))
-                status, _, body = shim.dispatch("openrouter.chat", JUDGE_FRAME["parameters"], 60000)
+                status, _, body = shim.dispatch("openrouter.chat", judge_frame(delivered[0])["parameters"], 60000)
                 seen["judge"] = (status, json.loads(body)["choices"][0]["message"]["content"])
-                result = grade_document(lease, [breakdown(0, qualified=True)])
-                return runtime.SandboxResult(
-                    exit_code=0, timed_out=False, stdout=b"", stderr=b"", stdout_truncated=False,
-                    stderr_truncated=False, wall_seconds=1.0, cpu_seconds=1.0, max_rss_bytes=0,
-                    output_bytes=json.dumps(result).encode(), output_path="")
+                return _sandbox_result(grade_document(lease, [breakdown(0, qualified=True)]))
 
         to_worker_r, to_worker_w = os.pipe()
         to_gateway_r, to_gateway_w = os.pipe()
@@ -417,10 +695,33 @@ def test_worker_grade_round_trip_with_fake_scorer_sandbox(monkeypatch):
             stream.close()
     assert "error" not in record, record.get("error")
     assert seen["entry"] == runtime.SCORER_ENTRY_COMMAND and seen["trusted"] == "1"
-    assert seen["wall"] == 900 and seen["companies"] == delivered
+    assert seen["wall"] == 900 and seen["companies"] == delivered and callable(seen["clock"])
     assert seen["judge"] == (200, "match")
     assert record["classes"][0]["class"] == "qualified" and _status(checked) == "accepted"
     assert record["ledger"]["committed_microusd"] == 20
+
+
+def test_worker_stops_the_sandbox_promptly_when_the_relay_closes(monkeypatch):
+    from scripts import collection_research_worker as worker
+
+    lease = grading.build_grade_lease(grading_case(), companies(), job_id="job-1")
+    with tempfile.TemporaryDirectory(prefix="g", dir="/tmp") as short:
+        config = _worker_config(Path(short))
+        seen = {}
+
+        class Sandbox:
+            def run_icp(self, spec, *, clock):
+                monkeypatch.setenv(shim.WORKER_SOCKET_ENV, str(spec.socket_path))
+                with pytest.raises(shim.ShimError):
+                    shim.dispatch("openrouter.chat", judge_frame(companies()[0])["parameters"], 60000)
+                # The sandbox's deadline loop sees its clock pass the wall clock.
+                seen["past_deadline"] = clock() > time.monotonic() + spec.wall_clock_seconds
+                return _sandbox_result(None)
+
+        closed = io.BytesIO()  # EOF: the gateway is gone.
+        reply = worker._grade(config, {"type": "grade_start", "lease": lease}, closed, io.BytesIO(), Sandbox())
+    assert reply == {"type": "grade_error", "code": "relay_closed"}
+    assert seen["past_deadline"]
 
 
 def test_worker_refuses_a_grade_lease_that_is_not_research_scoped(tmp_path):

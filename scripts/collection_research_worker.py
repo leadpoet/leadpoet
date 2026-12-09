@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 from lab_arena import contracts, operations, output, runner, runtime, scoring, signal_judgments, source_bundle
@@ -286,14 +287,27 @@ class GradeAPI:
     def __init__(self, reader, writer, run_id):
         self.reader, self.writer, self.run_id = reader, writer, run_id
         self.lock = threading.Lock()
+        # Set once the relay is gone; the sandbox is then stopped promptly.
+        self.broken = threading.Event()
 
     def provider(self, run_id, lease_token, frame):
         with self.lock:
-            send(self.writer, {"type": "grade_provider", "frame": frame})
-            answer = receive(self.reader)
+            if self.broken.is_set():
+                raise runner.RunnerError("research grade relay closed")
+            try:
+                send(self.writer, {"type": "grade_provider", "frame": frame})
+                answer = receive(self.reader)
+            except (OSError, ValueError):
+                self.broken.set()  # EOF, broken pipe or a damaged frame.
+                raise runner.RunnerError("research grade relay closed") from None
         if set(answer) != {"type", "document"} or answer["type"] != "grade_provider_result":
+            self.broken.set()
             raise runner.RunnerError("research grader refused request")
         return answer["document"]
+
+    def clock(self):
+        """Sandbox clock that jumps past any deadline once the relay is gone."""
+        return time.monotonic() + (10.0 ** 9 if self.broken.is_set() else 0.0)
 
     def quota_usage(self, run_id, lease_token, *, include_sourcing_cost=False):
         raise runner.RunnerError("research grades have no sourcing quota")
@@ -363,9 +377,11 @@ def run_grade(config, start, api, sandbox):
         server = runner.WorkerSocketServer(path, api, state)
         server.start()
         try:
-            result = sandbox.run_icp(spec)
+            result = sandbox.run_icp(spec, clock=api.clock)
         finally:
             server.stop()
+    if api.broken.is_set():
+        return {"type": "grade_error", "code": "relay_closed"}
     if result.timed_out:
         return {"type": "grade_error", "code": "judge_timeout"}
     if result.output_error or result.output_bytes is None:

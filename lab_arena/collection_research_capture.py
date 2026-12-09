@@ -155,14 +155,12 @@ class ResearchGrant:
             raise ValueError("invalid licensed provider request list")
         if self.public_company:
             urls = document.get("public_urls")
+            from lead_order_vault.standing_credit import plain_html_payload, public_html_page_url
             if (not self.independent or not isinstance(urls, list) or not 1 <= len(urls) <= 16
-                    or any(not isinstance(url,str) or _host(url) not in document["hosts"]
-                           or urlsplit(url).query or urlsplit(url).fragment
-                           or not urlsplit(url).path.lower().endswith((".html", ".htm")) for url in urls)):
+                    or any(not public_html_page_url(url) or _host(url) not in document["hosts"] for url in urls)):
                 raise ValueError("public research requires exact approved corporate HTML sources")
             # The enclave compares normalized parameter hashes before paid dispatch.
             # Bind its allowlist to the very same URLs and request shape the miner signed.
-            from lead_order_vault.standing_credit import plain_html_payload
             allowed = {contracts.document_hash({"tool":"firecrawl_scrape","payload":plain_html_payload(url)}) for url in urls}
             if set(document["deepline_requests"]) != allowed:
                 raise ValueError("public scrape parameters differ from the frozen URLs")

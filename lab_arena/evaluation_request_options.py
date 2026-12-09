@@ -18,7 +18,7 @@ from copy import deepcopy
 from typing import Any, Dict, Mapping, Optional
 
 from lab_arena.ranked_campaign import wire_bytes
-from lead_order_vault.vault import EVALUATION_BODY_ERRORS, check_evaluation_body
+from lead_order_vault.vault import EVALUATION_BODY_ERRORS, EVALUATION_OPTIONAL_FIELDS, check_evaluation_body
 
 REASONING_OFF: Mapping[str, Any] = {"reasoning": {"enabled": False}}
 
@@ -28,9 +28,13 @@ def with_options(request: Mapping[str, Any], options: Optional[Mapping[str, Any]
 
     if not options:
         return deepcopy(dict(request))
-    # The vault's own check refuses fields outside its list; an option may not
-    # replace a field the roster already set.
-    if not isinstance(options, Mapping) or set(options) & set(request):
+    # Options never supply or replace a required field such as max_tokens or
+    # provider, and never replace a field the roster already set.
+    if (
+        not isinstance(options, Mapping)
+        or set(options) - EVALUATION_OPTIONAL_FIELDS
+        or set(options) & set(request)
+    ):
         raise ValueError("evaluation_request_options_invalid")
     reasoning = options.get("reasoning")
     if isinstance(reasoning, Mapping) and reasoning.get("exclude") is True:

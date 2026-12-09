@@ -157,10 +157,10 @@ def call_liability_microusd(prices: Mapping[str, Any], prompt_bytes: int, max_to
     """
     return (_micro_ceiling(_decimal(prices["prompt"], "provider_prompt_price") * prompt_bytes)
             + _micro_ceiling(_decimal(prices["completion"], "provider_completion_price") * max_tokens)
-            + _micro_ceiling(_decimal(prices.get("request", 0), "provider_request_price") * 1_000_000))
+            + _micro_ceiling(_decimal(prices["request"], "provider_request_price") * 1_000_000))
 
 
-def _strict_response_format(value: Any) -> bool:
+def strict_response_format(value: Any) -> bool:
     if value is None:
         return True
     if not isinstance(value, dict) or set(value) != {"type", "json_schema"} or value["type"] != "json_schema":
@@ -387,7 +387,7 @@ def _validate_openrouter_body(body: bytes, document: Mapping[str, Any], *, train
     ):
         raise InferenceError("tool_choice_invalid")
     _validate_openrouter_messages(document["messages"], tool_names, training=training)
-    if not _strict_response_format(document.get("response_format")):
+    if not strict_response_format(document.get("response_format")):
         raise InferenceError("response_format_invalid")
     policy = document["provider"]
     if not isinstance(policy, dict):

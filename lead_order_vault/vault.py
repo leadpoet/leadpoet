@@ -116,6 +116,10 @@ EVALUATION_PURPOSE = "evaluation_chat_v1"
 # request price. One spend limit for every model and output length, instead of
 # a token count that a new model or a longer answer would outgrow.
 MAX_EVALUATION_CALL_MICROUSD = 25_000_000
+# An absolute ceiling on output, above any model's output limit, so a charge
+# that max_price does not name (separately priced reasoning, say) stays bounded
+# even on a route priced at zero. Longer answers need no release below it.
+MAX_EVALUATION_OUTPUT_TOKENS = 1_048_576
 MAX_EVALUATION_MESSAGES = 128
 MAX_EVALUATION_TURNS = MAX_EVALUATION_MESSAGES // 2
 _EVALUATION_SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -245,8 +249,8 @@ def _evaluation_stop(value, max_tokens) -> bool:
 
 # Optional chat fields a roster may add without a vault release, each with its
 # check. They change how the model writes, not what a call may bill: the call
-# stays inside MAX_EVALUATION_CALL_MICROUSD and the gateway's reservation of
-# max_tokens at the route's max_price. OpenRouter bills reasoning as output
+# stays inside MAX_EVALUATION_CALL_MICROUSD, MAX_EVALUATION_OUTPUT_TOKENS and
+# the gateway's reservation for it. OpenRouter bills reasoning as output
 # inside max_tokens on most providers and derives each effort level from
 # max_tokens; a roster that turns reasoning on for a route whose provider bills
 # it separately takes that risk with its route choice. Every other field is
@@ -278,17 +282,8 @@ def _evaluation_prices(prices) -> bool:
 
 
 def _evaluation_response_format(value) -> bool:
-    if not isinstance(value, dict) or set(value) != {"type", "json_schema"} or value["type"] != "json_schema":
-        return False
-    schema = value["json_schema"]
-    return (
-        isinstance(schema, dict)
-        and set(schema) == {"name", "strict", "schema"}
-        and isinstance(schema["name"], str)
-        and 1 <= len(schema["name"]) <= 64
-        and schema["strict"] is True
-        and isinstance(schema["schema"], dict)
-    )
+    # Required here; provider_inference also admits no response_format at all.
+    return value is not None and provider_inference.strict_response_format(value)
 
 
 def check_evaluation_body(parsed, wire_bytes: int) -> None:
@@ -320,7 +315,7 @@ def check_evaluation_body(parsed, wire_bytes: int) -> None:
                for index in range(2, len(parsed["messages"])))
         or parsed.get("usage") != {"include": True}
         or type(parsed.get("max_tokens")) is not int
-        or not 1 <= parsed["max_tokens"] < _INT32_LIMIT
+        or not 1 <= parsed["max_tokens"] <= MAX_EVALUATION_OUTPUT_TOKENS
         or not _evaluation_response_format(parsed.get("response_format"))
         or any(not _EVALUATION_OPTIONS[name](parsed[name], parsed["max_tokens"])
                for name in set(parsed) - _EVALUATION_REQUIRED_FIELDS)

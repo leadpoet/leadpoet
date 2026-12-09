@@ -45,6 +45,16 @@ def cli(argv=None):
             action="store_true",
             help="select the Kimi-k3.1-Pro + Mistral-Large-4.0 open-weight teacher comparison roster",
         )
+        rosters.add_argument(
+            "--nemotron-flash",
+            action="store_true",
+            help="select the Nemotron-3.5-Super-VL + DeepSeek-v4.1-Flash standing generator roster",
+        )
+        rosters.add_argument(
+            "--small-mini",
+            action="store_true",
+            help="select the Inkling-2-Small + Inkling-2-Mini correction-teacher comparison roster",
+        )
     args = parser.parse_args(argv)
     roster = (
         "sonnet"
@@ -55,7 +65,19 @@ def cli(argv=None):
             else (
                 "opus_sol"
                 if args.opus_sol
-                else ("open27b" if args.open27b else ("kimi_mistral" if args.kimi_mistral else "gate0"))
+                else (
+                    "open27b"
+                    if args.open27b
+                    else (
+                        "kimi_mistral"
+                        if args.kimi_mistral
+                        else (
+                            "nemotron_flash"
+                            if args.nemotron_flash
+                            else ("small_mini" if args.small_mini else "gate0")
+                        )
+                    )
+                )
             )
         )
     )

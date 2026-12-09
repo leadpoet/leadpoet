@@ -1320,7 +1320,16 @@ def naive_rules_baseline(case_id: str) -> Dict[str, Any]:
     }
 
 
-ROSTERS = ("gate0", "sonnet", "sol_sonnet", "opus_sol", "open27b", "kimi_mistral")
+ROSTERS = (
+    "gate0",
+    "sonnet",
+    "sol_sonnet",
+    "opus_sol",
+    "open27b",
+    "kimi_mistral",
+    "nemotron_flash",
+    "small_mini",
+)
 
 
 def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str, str]]:
@@ -1360,6 +1369,18 @@ def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str
             ranked_campaign.GTM_KIMI_MISTRAL_MODELS,
             dict(ranked_campaign.GTM_KIMI_MISTRAL_ROUTES),
         )
+    if roster == "nemotron_flash":
+        return (
+            "gtm-workflows-standing-nemotron-flash-v1",
+            ranked_campaign.GTM_NEMOTRON_FLASH_MODELS,
+            dict(ranked_campaign.GTM_NEMOTRON_FLASH_ROUTES),
+        )
+    if roster == "small_mini":
+        return (
+            "gtm-workflows-inkling-small-mini-v1",
+            ranked_campaign.GTM_SMALL_MINI_MODELS,
+            dict(ranked_campaign.GTM_SMALL_MINI_ROUTES),
+        )
     raise ValueError(f"unknown GTM workflow roster: {roster}")
 
 
@@ -1371,6 +1392,8 @@ def _allowed_gtm_models() -> set[str]:
         | set(ranked_campaign.GTM_OPUS_SOL_MODELS)
         | set(ranked_campaign.GTM_OPEN27B_MODELS)
         | set(ranked_campaign.GTM_KIMI_MISTRAL_MODELS)
+        | set(ranked_campaign.GTM_NEMOTRON_FLASH_MODELS)
+        | set(ranked_campaign.GTM_SMALL_MINI_MODELS)
     )
 
 
@@ -1433,7 +1456,7 @@ def manifest(roster: str = "gate0") -> Dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=16)
 def batch_id(roster: str = "gate0") -> str:
     return "pool-" + digest(manifest(roster))
 

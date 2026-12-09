@@ -456,7 +456,7 @@ class CollectionBroker:
         if result["status"] != "route_backoff" or provider != "openrouter":
             return result, timeout
         later_standing_turn = (
-            re.fullmatch(r"generate-(?:[2-9]|[1-9][0-9]+)", request_id) is not None
+            re.fullmatch(r"(?:generate-(?:[2-9]|[1-9][0-9]+)|eval-[1-9][0-9]*)", request_id) is not None
             and self.job.get("mode") == "live"
             and re.fullmatch(r"pool-[0-9a-f]{64}", str(self.job.get("batch_id"))) is not None
         )
@@ -882,6 +882,7 @@ class CollectionBroker:
         checks_batch = collection_ranked_spec.batch_id(submit_checks=True)
         open27b_batch = collection_ranked_spec.batch_id(open27b=True)
         qwen_sol_batch = collection_ranked_spec.batch_id(qwen_sol=True)
+        mini_qwen_batch = collection_ranked_spec.batch_id(mini_qwen=True)
         batch = self.job.get("batch_id")
         expected_routes = (
             ranked_campaign.GATE0_ROUTES
@@ -898,7 +899,11 @@ class CollectionBroker:
                         else (
                             ranked_campaign.RANKED_QWEN_SOL_ROUTES
                             if batch == qwen_sol_batch
-                            else ranked_campaign.ROUTES
+                            else (
+                                ranked_campaign.RANKED_MINI_QWEN_ROUTES
+                                if batch == mini_qwen_batch
+                                else ranked_campaign.ROUTES
+                            )
                         )
                     )
                 )
@@ -907,7 +912,7 @@ class CollectionBroker:
         if (self.job.get("mode") != "live" or batch not in (
                 collection_ranked_spec.batch_id(), collection_ranked_spec.batch_id(True),
                 collection_ranked_spec.batch_id(bounded_actions=True), gate0_batch, sol_sonnet_batch,
-                checks_batch, open27b_batch, qwen_sol_batch)
+                checks_batch, open27b_batch, qwen_sol_batch, mini_qwen_batch)
                 or self.routes != expected_routes or type(turn) is not int or not 0 <= turn < ranked_campaign.MAX_TURNS
                 or body.get("model") != model or body.get("provider") != ranked_campaign.provider_policy(model)
                 or self.job["budget_microusd"] != ranked_campaign.CAPS_MICROUSD[model]

@@ -100,7 +100,7 @@ def test_case_bank_grader_and_manifest_integrity():
     bank = gtm.cases()
     assert len(bank) == 80
     assert len(gtm.initial_hashes()) == 80
-    assert len(gtm.request_hashes()) == 640  # 80 cases x 8 distinct models (Mini, Sol, Sonnet, Opus, Qwen27B, DeepSeek-v4-Pro, Kimi-k3.1-Pro, Mistral-Large-4.0)
+    assert len(gtm.request_hashes()) == 880  # 80 cases x 11 distinct models
     for roster in ("gate0", "sonnet", "sol_sonnet", "opus_sol", "open27b", "kimi_mistral"):
         assert gtm.roster_for_batch(gtm.batch_id(roster)) == roster
         assert len(gtm.load(gtm.manifest(roster)).slots) == 160

@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager, nullcontext, redirect_stdout, Ex
 from pathlib import Path
 from uuid import UUID, uuid5
 
-from lab_arena import chain, collection_judge as judge
+from lab_arena import chain, collection_judge as judge, runtime_version
 from lab_arena.broker import HttpxProviderTransport
 from lab_arena.collection_prices import claim_at_current_price, endpoint_prices, prices_for_assignment
 from lab_arena.collection_broker import (
@@ -1428,7 +1428,9 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
         return tick_epoch
 
     def run(raw, *, before_claim):
-        if time.monotonic() >= deadline or not _worker_timer_active():
+        # A moved checkout would run this claim on a mix of two commits. Check before the preview and
+        # claim, outside the admission lock that every shard shares.
+        if time.monotonic() >= deadline or not _worker_timer_active() or runtime_version.checkout_moved():
             raise LaneDraining()
 
         def mark_claim():
@@ -1570,6 +1572,7 @@ def run_governed_lanes(
     clock=time.monotonic,
     sleep=time.sleep,
     timer_active=_worker_timer_active,
+    checkout_moved=runtime_version.checkout_moved,
 ):
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
     from lab_arena.collection_intake import register_signatures
@@ -1592,6 +1595,7 @@ def run_governed_lanes(
     stopped = set()
     if not timer_active():
         return 0
+    moved = False
     readers = nullcontext({})
     if executor is None and lanes >= 256 and shard is not None:
         from lab_arena.collection_shard_chain import shard_readers
@@ -1643,7 +1647,7 @@ def run_governed_lanes(
                 # The parent timer waits for *all* shards. An early-finishing
                 # shard must be able to pick up new work during its sibling's burst.
                 remaining = deadline - clock()
-                if remaining <= 0 or not timer_active() or all(
+                if moved or remaining <= 0 or not timer_active() or all(
                     lane in stopped or counts[lane] >= limits[lane] for lane in limits
                 ):
                     break
@@ -1682,11 +1686,17 @@ def run_governed_lanes(
                     ordinary += count
                 counts[lane] += count
                 progress |= bool(count)
-            if progress and clock() < deadline and timer_active():
+            if progress and not moved and clock() < deadline and timer_active():
                 busy = set(running.values())
                 ready = [lane for lane in limits
                          if lane not in busy and lane not in stopped and counts[lane] < limits[lane]]
-                if ready:
+                if ready and checkout_moved():
+                    # A release moved the checkout under this run. New ticks would import some modules from
+                    # the new commit on top of the old ones. Let running ticks finish; the shard loop restarts
+                    # this run on one commit.
+                    moved = True
+                    print(json.dumps({"status": "runner_checkout_moved", "shard": shard}), flush=True)
+                elif ready:
                     refill_tick = tick
                     if refill_poll is not None:
                         hint = refill_poll()
@@ -1808,6 +1818,9 @@ def main(argv=None):
                     args.offer_directory, database, shared=shard_directory is not None
                 )
                 if funds and not chain_cooling(args.offer_directory):
+                    if runtime_version.SOURCE_METADATA["validator_source_origin"] == "unknown":
+                        # Without a loaded commit, a release that moves the checkout cannot stop new claims.
+                        print(json.dumps({"status": "runner_checkout_unverified"}), file=sys.stderr, flush=True)
                     run_governed_lanes(
                         args, tier if tier is not None else database.rpc("collection_worker_lanes_v1", {}),
                         first_poll=(funds, selected) if selected else None,

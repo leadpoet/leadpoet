@@ -317,6 +317,7 @@ def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str,
         *contract.MODELS,
         *getattr(contract, "GATE0_MODELS", ()),
         *getattr(contract, "RANKED_SOL_SONNET_MODELS", ()),
+        *getattr(contract, "RANKED_OPEN27B_MODELS", ()),
     )
     if model not in allowed_models or not callable(provider_call):
         raise RankedCampaignError("unsupported frontier model or provider callback")
@@ -429,7 +430,11 @@ def _run_case(case, model, provider_call, contract, public_actions, checks=None)
             "training_export": False, "provider": contract.provider_policy(model),
             "settings": {"max_turns": contract.MAX_TURNS,
                          "seconds_per_episode": contract.SECONDS_PER_EPISODE,
-                         "max_output_tokens_per_request": contract.MAX_OUTPUT_TOKENS},
+                         "max_output_tokens_per_request": (
+                             contract.ranked_max_output_tokens(model)
+                             if hasattr(contract, "ranked_max_output_tokens")
+                             else contract.MAX_OUTPUT_TOKENS
+                         )},
             "provenance": {"manifest_sha256": ranked_cases.MANIFEST_SHA256,
                            "runner_sha256": ranked_cases.RUNNER_SHA256,
                            "harness_commit": ranked_cases.HARNESS_COMMIT,

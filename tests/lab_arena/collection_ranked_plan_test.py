@@ -100,8 +100,11 @@ def test_stage_verifies_all_cases_and_schedules_pack_through_the_existing_select
     ({"bounded_actions": True}, "pool-50a22ff5f7bd980be308923e983292e7966f47c076e73233894e2bc20ad6edf4"),
     ({"gate0": True, "cohort": "gate0_mini_sol_v1"}, "pool-09d8abb1e7b7b63d53acc95b7c56e10da53e1ab836547923ce038114fcf16611"),
     ({"gate0": True, "cohort": "gate0_mini_sol_v2"}, "pool-c248c10dfb5d95b2232f672659bf8009fe590a202bc3c36956e7e00ef289349d"),
-    ({"gate0": True}, "pool-0bc9f3454afd94cfd87f0c9451588c574898ed5d46446e1d7cda6a1bcd688d48"),
+    ({"gate0": True, "cohort": "gate0_mini_sol_v3"}, "pool-0bc9f3454afd94cfd87f0c9451588c574898ed5d46446e1d7cda6a1bcd688d48"),
+    ({"gate0": True}, "pool-79ede39b650e8d3d7eab18a9fdadaaf788b14c35216ad916f644afda44724234"),
     ({"sol_sonnet": True}, "pool-0fe37a6f2608c07ed25a9c32ac9ba286ef9566d183cf5f78c9c15ae7b9f72c43"),
+    ({"submit_checks": True}, "pool-8885bb585508c15cb30333027e7022b7271baa064125f70a5c9e9b939b465f2f"),
+    ({"open27b": True}, "pool-7372ef85eb63447f9eb9193557de089e45615dd7d56e4a71c4847b36f8a20333"),
 ])
 def test_every_production_ranked_offer_still_loads_under_its_frozen_id(kwargs, batch):
     # The exporter and follow-up staging load every offer on the gateway. One offer that

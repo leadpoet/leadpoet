@@ -249,15 +249,21 @@ def test_gate0_mini_sol_gateway_and_paired_report(monkeypatch):
     token = "unit-test-only-gateway-authentication"
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
     monkeypatch.setattr(gateway, "route_prices", lambda *args: {"internal_reasoning": "0"})
-    monkeypatch.setattr(gateway, "_ranked_wire_hash", lambda *args: "a" * 64)
+    monkeypatch.setattr(gateway, "_ranked_wire_hash", lambda *args, **kwargs: "a" * 64)
     case = ranked_cases.cases(True)[0]
-    for model, expected_route in ((ranked_campaign.MINI, "primeintellect/flex"), (ranked_campaign.SOL, "azure")):
+    for model, expected_route in (
+        (ranked_campaign.MINI, "primeintellect/flex"),
+        (ranked_campaign.SOL, "azure"),
+        (ranked_campaign.QWEN27B, "deepinfra/fp8"),
+        (ranked_campaign.DEEPSEEK_V4_PRO, "deepinfra/fp8"),
+    ):
         doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request="eval-0",
                    job="job-g0", lease="lease", boot="boot", envelope_hash="b" * 64, hotkey="miner",
                    request_hash="a" * 64, model=model, route=expected_route,
-                   limits=ranked_campaign.provider_policy(model)["max_price"], tokens=4096,
+                   limits=ranked_campaign.provider_policy(model)["max_price"],
+                   tokens=ranked_campaign.ranked_max_output_tokens(model),
                    initial_messages_sha256="sha256:" + case.ranked_initial_messages_sha256,
-                   response_schema_sha256="sha256:" + ranked_cases.ACTION_SCHEMA_SHA256, wire_bytes=512,
+                   response_schema_sha256="sha256:" + ranked_cases.STRICT_ACTION_SCHEMA_SHA256, wire_bytes=512,
                    assistant_history=[])
         calls = []
         def rpc(name, args):

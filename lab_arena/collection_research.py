@@ -22,6 +22,7 @@ from lab_arena import (
     output,
     store,
 )
+from lab_arena.collection_broker import ReservationExceedsBudget
 from lab_arena.collection_generation import visible_reply
 from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV
 from lead_order_vault.standing_credit import plain_html_payload
@@ -133,7 +134,7 @@ def _usage(broker):
     )
 
 
-def _worker_reply(job_id, sequence, op, body, *, code=200, actual=None):
+def _worker_reply(job_id, sequence, op, body, *, code=200, actual=None, error_code=None):
     provider = op.split(".", 1)[0]
     call = {
         "operation_id": op,
@@ -142,6 +143,8 @@ def _worker_reply(job_id, sequence, op, body, *, code=200, actual=None):
         "status": code,
         "outcome": "settled" if code == 200 else "refused",
     }
+    if error_code is not None:
+        call["error_code"] = error_code
     if actual is not None:
         call.update(
             actual_microusd=actual,
@@ -218,14 +221,30 @@ def _public_call(frame, broker, trace, *, journal=None):
         )
     request_id = f"generate-research-{sequence}"
     actual = None
-    if op in operations.CATALOG_OPERATIONS:
-        body = _catalog(broker.catalog, op, params)
-    elif op == "deepline.execute":
-        body, actual = broker.deepline(request_id, params, with_cost=True)
-    else:
-        if params.get("model") != j["model"]:
-            raise ValueError("unassigned generator")
-        body, actual = broker.model_call(request_id, params, api=op.split(".")[1], with_cost=True)
+    try:
+        if op in operations.CATALOG_OPERATIONS:
+            body = _catalog(broker.catalog, op, params)
+        elif op == "deepline.execute":
+            body, actual = broker.deepline(request_id, params, with_cost=True)
+        else:
+            if params.get("model") != j["model"]:
+                raise ValueError("unassigned generator")
+            body, actual = broker.model_call(request_id, params, api=op.split(".")[1], with_cost=True)
+    except ReservationExceedsBudget:
+        # The ledger refused the call's maximum charge before any provider dispatch, so
+        # nothing was charged. Give the agent the runner's budget refusal so it can finish
+        # from saved evidence, as in standing collection, instead of ending the job.
+        if journal is not None:
+            journal.append(
+                "gateway_refusal",
+                sequence,
+                {"operation": op, "request_id": request_id, "error": "budget_exhausted"},
+            )
+        # Same body as the runner's own HTTP budget refusal (runner._http_error_body).
+        return _worker_reply(
+            j["job_id"], sequence, op, {"error": {"code": "budget_exhausted"}},
+            code=402, error_code="budget_exhausted",
+        )
     # Preserve every exact provider-visible turn privately. Never send model
     # identifiers, prices, evaluator prompts or credentials to the judge.
     if journal is not None:

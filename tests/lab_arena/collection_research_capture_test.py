@@ -313,6 +313,47 @@ def test_codex_turns_with_reasoning_controls_are_journaled_but_hidden_reasoning_
     assert len(calls) == 2
 
 
+def test_budget_refusal_before_dispatch_reaches_the_agent_instead_of_ending_the_job(tmp_path):
+    # Live job 0028ddde ended when the ledger refused a call's maximum charge: the
+    # exception left the research loop and the gateway runner stopped. Nothing was
+    # charged, so the agent gets the runner's 402 budget refusal and can finish.
+    from types import SimpleNamespace
+    from lab_arena import collection_research as research
+    from lab_arena.collection_broker import CollectionCallError, ReservationExceedsBudget
+
+    grant, job, case, objects = licensed(tmp_path)
+    journal = grant.bind(job, case, objects)
+    request = {
+        "model": job["model"], "instructions": "You are a research agent.",
+        "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Research the company."}]}],
+        "max_output_tokens": 32000,
+    }
+    failure = ReservationExceedsBudget("budget_exhausted")
+
+    def model_call(request_id, params, *, api, with_cost=False):
+        raise failure
+
+    broker = SimpleNamespace(job=job, catalog=None, model_call=model_call)
+    trace = {}
+    frame = {"action_sequence": 0, "operation_id": "openrouter.responses", "parameters": request, "timeout_ms": 5000}
+    reply = research._public_call(frame, broker, trace, journal=journal)
+    assert reply["status"] == 402
+    assert json.loads(base64.b64decode(reply["body_b64"])) == {"error": {"code": "budget_exhausted"}}
+    assert reply["call"] == {"operation_id": "openrouter.responses", "provider": "openrouter", "action_sequence": 0,
+                             "status": 402, "outcome": "refused", "error_code": "budget_exhausted"}
+    assert trace == {}
+    frames = [json.loads(f.read_text()) for f in sorted(tmp_path.rglob("research-events/*.json"))]
+    assert [f["authority"] for f in frames] == ["gateway_request", "gateway_refusal"]
+    assert frames[1]["data"] == {"operation": "openrouter.responses", "request_id": "generate-research-0",
+                                 "error": "budget_exhausted"}
+    assert journal.complete
+
+    # Any other call failure, including one after dispatch, still ends the job.
+    failure = CollectionCallError("provider returned an uncertain charge")
+    with pytest.raises(CollectionCallError):
+        research._public_call(dict(frame, action_sequence=1), broker, trace, journal=journal)
+
+
 def test_codex_mcp_namespace_reaches_the_vault_as_plain_functions_and_returns_namespaced(tmp_path):
     # The standing vault admits only plain function tools on /api/v1/responses.
     # Send Codex's MCP namespace under the flat mcp__server__tool name, journal and

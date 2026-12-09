@@ -302,7 +302,7 @@ def consume(database, document, caller):
         raise ValueError("standing_vault_invalid")
     model, route = document["model"], document["route"]
     if evaluation:
-        from lab_arena import collection_icp_fit, ranked_campaign, ranked_cases
+        from lab_arena import collection_gtm_workflows, collection_icp_fit, ranked_campaign, ranked_cases
         turn = int(document["request"][5:])
         previous_fields = (
             "previous_transcript_prefix_sha256",
@@ -321,6 +321,9 @@ def consume(database, document, caller):
         icp_frontier = (
             document.get("response_schema_sha256") == "sha256:" + collection_icp_fit.FRONTIER_ACTION_SCHEMA_SHA256
         )
+        gtm_workflow = (
+            document.get("response_schema_sha256") == "sha256:" + collection_gtm_workflows.RESPONSE_SCHEMA_SHA256
+        )
         if icp_frontier:
             initial_digest = str(document.get("initial_messages_sha256", "")).removeprefix("sha256:")
             scenario = collection_icp_fit.frontier_initial_hashes().get(initial_digest)
@@ -333,6 +336,21 @@ def consume(database, document, caller):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             if (not isinstance(history, list) or history
                     or collection_icp_fit.frontier_request_hashes().get((model, scenario)) != document["request_hash"]):
+                raise ValueError("standing_vault_invalid_evaluation_wire")
+            matched = []
+        elif gtm_workflow:
+            initial_digest = str(document.get("initial_messages_sha256", "")).removeprefix("sha256:")
+            scenario = collection_gtm_workflows.initial_hashes().get(initial_digest)
+            allowed_gtm = {**ranked_campaign.GATE0_ROUTES, **ranked_campaign.GTM_SONNET_ROUTES}
+            if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
+                    or scenario is None or turn != 0
+                    or model not in allowed_gtm
+                    or allowed_gtm[model] != route
+                    or document["tokens"] != ranked_campaign.GTM_WORKFLOW_MAX_TOKENS
+                    or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
+                raise ValueError("standing_vault_invalid_evaluation_policy")
+            if (not isinstance(history, list) or history
+                    or collection_gtm_workflows.request_hashes().get((model, scenario)) != document["request_hash"]):
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             matched = []
         else:

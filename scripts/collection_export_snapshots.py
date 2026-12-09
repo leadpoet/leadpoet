@@ -502,15 +502,17 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         awaiting_reader = 0
         awaiting_jobs = 0
         from lead_order_vault import icp_fit
-        from lab_arena import collection_ranked_spec
+        from lab_arena import collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
         for path, roster in _manifest_rosters(manifests, old, db, reads):
             raw = json.loads(read_file(path))
             if raw.get("schema") == collection_ranked_spec.SCHEMA:
                 if path.stem != collection_ranked_spec.load(raw).batch_id:
                     raise ValueError("ranked evaluation file differs from its batch identity")
                 continue
-            if path.stem == icp_fit.batch_id() and raw.get("schema") == icp_fit.SCHEMA:
-                load_experiment(raw, prompt)  # Verify the frozen identity before excluding evaluation evidence.
+            if raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA, collection_gtm_workflows.SCHEMA):
+                verified_eval = load_experiment(raw, prompt)  # Verify the frozen identity before excluding evaluation evidence.
+                if path.stem != verified_eval.batch_id:
+                    raise ValueError("evaluation file differs from its batch identity")
                 continue
             try:
                 experiment = load_experiment(raw, prompt, for_archive=True) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None

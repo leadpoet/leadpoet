@@ -145,6 +145,7 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False):
         ranked_campaign.ROUTES,
         ranked_campaign.GATE0_ROUTES,
         ranked_campaign.ICP_FRONTIER_ROUTES,
+        ranked_campaign.GTM_SONNET_ROUTES,
         ranked_campaign.ALL_ROUTES,
     )
     strict = _true_zdr_routes(open_url)

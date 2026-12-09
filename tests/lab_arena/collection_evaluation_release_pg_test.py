@@ -255,3 +255,35 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     jf_sonnet = claim_eval(icp_f, SOURCE, f_cases, f_models, f_caps, ranked_campaign.ICP_FRONTIER_ROUTES, SONNET)
     assert jf_sonnet["slot"] == 1
     settle_eval(jf_sonnet, "google-vertex/global", "icp-sonnet-1", extra_turn_blocked=True)
+
+    # 3. Migration 889 (GTM workflow Gate 0 Mini+Sol and Frontier Mini+Sonnet, 160 slots each).
+    from lab_arena import collection_gtm_workflows as gtm_measure
+    install(p, 889)
+    install(p, 889)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 8
+
+    for roster, second_model, second_route in (
+        ("gate0", ranked_campaign.SOL, "azure"),
+        ("sonnet", SONNET, "google-vertex/global"),
+    ):
+        g_batch = gtm_measure.batch_id(roster)
+        _, r_models, r_routes = gtm_measure.roster_config(roster)
+        all_models = [m for _ in range(80) for m in r_models]
+        all_cases = [f"GTM-s{i}" for i in range(1, 81) for _ in r_models]
+        caps = dict.fromkeys(r_models, ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD)
+        for slot in range(3):
+            p.sql(
+                "insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+                (g_batch, slot),
+                owner=True,
+            )
+        jm = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, ranked_campaign.MINI)
+        assert jm["slot"] == 0
+        settle_eval(jm, "primeintellect/flex", f"gtm-{roster}-mini-0")
+        assert claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, ranked_campaign.MINI) is None
+        js = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, second_model)
+        assert js["slot"] == 1
+        settle_eval(js, second_route, f"gtm-{roster}-other-1")
+        jm2 = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, ranked_campaign.MINI)
+        assert jm2["slot"] == 2
+        settle_eval(jm2, "primeintellect/flex", f"gtm-{roster}-mini-2", extra_turn_blocked=True)

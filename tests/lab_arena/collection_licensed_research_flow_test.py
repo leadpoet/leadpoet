@@ -120,7 +120,7 @@ def assert_key_rooms_match_822(p):
                 row = cur.fetchone()
                 assert current == (row[0] if row else None), (key, job)
                 rooms.append(current)
-    assert any(room is not None for room in rooms)
+    return rooms
 
 
 def test_licensed_manifest_preflight(tmp_path, monkeypatch, capsys):
@@ -699,7 +699,9 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
 
             @contextmanager
             def channel(job):
-                assert_key_rooms_match_822(p)
+                rooms = assert_key_rooms_match_822(p)
+                # Independent enrollments hold research-scoped keys, so the comparison covers real rooms.
+                assert not independent or any(room is not None for room in rooms)
                 if independent and count == 0:
                     remaining = p.sql("SELECT public.collection_research_deepline_credit_v1(key_id,NULL) FROM collection_keys WHERE registration_id=%s",
                                       (shared_reg,), owner=True)

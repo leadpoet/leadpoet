@@ -328,7 +328,7 @@ class ResearchJournal:
             raise ValueError("research journal index upload did not verify")
         return doc
 
-    def save_interruption(self, *, cause, trace=None):
+    def save_interruption(self, *, cause, trace=None, raw_responses=None):
         """Persist a deterministic private recovery pointer for interrupted research runs."""
         from lab_arena.collection_workflow import store_artifact
 
@@ -365,6 +365,9 @@ class ResearchJournal:
             "privacy_redacted": redacted,
             "provider_calls": calls,
         }
+        if raw_responses is not None:
+            # Hashes of raw provider replies kept in the private store, including refused ones.
+            payload["raw_responses"] = raw_responses
         ref = store_artifact(
             self.objects,
             self.job["batch_id"],

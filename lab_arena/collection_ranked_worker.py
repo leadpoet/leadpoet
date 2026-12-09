@@ -49,11 +49,11 @@ def replay(fixture, model, exchanges, *, public_actions=False, checks=None, seco
         seen.add(record["generation_id"])
         return json.loads(record["response"])
 
-    contract = _episode_contract(
-        ranked_campaign.SECONDS_PER_EPISODE if seconds_per_episode is None else seconds_per_episode
-    )
-    grade = native.run_case(fixture, model, original, contract=contract, public_actions=public_actions,
-                            **({"checks": checks} if checks else {}))
+    extra = {"contract": _episode_contract(seconds_per_episode)} if (
+        seconds_per_episode is not None and seconds_per_episode != ranked_campaign.SECONDS_PER_EPISODE
+    ) else {}
+    grade = native.run_case(fixture, model, original, public_actions=public_actions,
+                            **extra, **({"checks": checks} if checks else {}))
     if next(remaining, None) is not None or grade["counts"]["requests"] != len(exchanges):
         raise ValueError("ranked replay did not consume all original provider exchanges")
     return grade
@@ -130,9 +130,9 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
         artifact = read_artifact(objects, batch, job["job_id"], "ranked-evaluation",
                                  {"sha256": job["artifact_sha256"]}, 128 << 20)
         fixture = native.load_case(harness, case.market, case.seed, bounded_actions=bounded, strict_schema=strict_schema)
+        replay_kw = {"seconds_per_episode": episode_seconds} if episode_seconds != ranked_campaign.SECONDS_PER_EPISODE else {}
         grade = replay(
-            fixture, model, artifact["exchanges"], public_actions=public_actions or bounded,
-            seconds_per_episode=episode_seconds,
+            fixture, model, artifact["exchanges"], public_actions=public_actions or bounded, **replay_kw,
         )
         if ((artifact["slot"], artifact["job_id"]) != (slot, job["job_id"])
                 or any(grade[k] != artifact["grade"][k] for k in grade if k != "seconds")
@@ -335,15 +335,15 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
 
         public_actions = bounded or spec.batch_id == batch_id(True)
         arm_rule = {"checks": checks} if checks else {}
+        ext_run = {"contract": _episode_contract(episode_seconds)} if episode_seconds != ranked_campaign.SECONDS_PER_EPISODE else {}
+        ext_replay = {"seconds_per_episode": episode_seconds} if episode_seconds != ranked_campaign.SECONDS_PER_EPISODE else {}
         grade = native.run_case(
-            fixture, model, generate, contract=_episode_contract(episode_seconds),
-            public_actions=public_actions, **arm_rule,
+            fixture, model, generate, public_actions=public_actions, **ext_run, **arm_rule,
         )
         if grade["finish"] not in {"submitted", "step_limit", "invalid_actions", "output_limit"}:
             raise ValueError("ranked campaign ended with an operational failure")
         checked = replay(
-            fixture, model, exchanges, public_actions=public_actions,
-            seconds_per_episode=episode_seconds, **arm_rule,
+            fixture, model, exchanges, public_actions=public_actions, **ext_replay, **arm_rule,
         )
         if any(checked[key] != grade[key] for key in grade if key != "seconds"):
             raise ValueError("ranked campaign grade differs from replay")

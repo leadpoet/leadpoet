@@ -425,8 +425,11 @@ For recurring owner visits, use the same command with a fixed authorized `--sinc
 `--pending-state /private/operator/reimbursement-cursor.json`. Each invocation verifies
 at most 64 proof-bearing jobs with an uncredited positive charge. It scans bounded
 assignment windows up to seven days wide. A complete sweep returns to the authorized
-start so it can find late bills and targets deferred for capacity. Only `--apply`
-advances the cursor. A lost cursor can be rebuilt from the original receipts.
+start so it can find late bills and targets deferred for capacity. The cursor also
+keeps jobs that can never be reimbursed: the pinned interruption names another cause,
+or a generic call error's final call is not the required 429. Later sweeps skip them,
+so a sweep covers only payable and new jobs. Only `--apply` advances the cursor. A lost
+cursor can be rebuilt from the original receipts; the first sweep then reads every job again.
 Keep the cursor private on the existing owner operator and use its approved AWS profile.
 The gateway watcher and all validators keep their current database permissions.
 

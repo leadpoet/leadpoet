@@ -1559,6 +1559,18 @@ def _worker_process_context(shard):
     return context
 
 
+def _runner_commit(root=Path(__file__).resolve().parents[1]):
+    """The commit checked out in this runner, or None when git cannot say."""
+    import subprocess
+
+    try:
+        result = subprocess.run(("git", "rev-parse", "HEAD"), cwd=root, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    commit = result.stdout.strip()
+    return commit if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", commit) else None
+
+
 def run_governed_lanes(
     args,
     lanes,
@@ -1570,6 +1582,7 @@ def run_governed_lanes(
     clock=time.monotonic,
     sleep=time.sleep,
     timer_active=_worker_timer_active,
+    runner_commit=_runner_commit,
 ):
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
     from lab_arena.collection_intake import register_signatures
@@ -1592,6 +1605,12 @@ def run_governed_lanes(
     stopped = set()
     if not timer_active():
         return 0
+    # A release can move the runner checkout under a live run. Its lanes keep the modules they already imported and
+    # read the rest from the new commit, which can break every new claim. Start no work after a move; the shard
+    # loop restarts this run on one commit.
+    loaded = runner_commit()
+    moved = False
+    next_commit_check = clock()
     readers = nullcontext({})
     if executor is None and lanes >= 256 and shard is not None:
         from lab_arena.collection_shard_chain import shard_readers
@@ -1643,7 +1662,7 @@ def run_governed_lanes(
                 # The parent timer waits for *all* shards. An early-finishing
                 # shard must be able to pick up new work during its sibling's burst.
                 remaining = deadline - clock()
-                if remaining <= 0 or not timer_active() or all(
+                if moved or remaining <= 0 or not timer_active() or all(
                     lane in stopped or counts[lane] >= limits[lane] for lane in limits
                 ):
                     break
@@ -1682,7 +1701,12 @@ def run_governed_lanes(
                     ordinary += count
                 counts[lane] += count
                 progress |= bool(count)
-            if progress and clock() < deadline and timer_active():
+            if not moved and loaded is not None and clock() >= next_commit_check:
+                next_commit_check = clock() + 5
+                if runner_commit() not in (None, loaded):
+                    moved = True
+                    print(json.dumps({"status": "runner_checkout_moved", "shard": shard}), flush=True)
+            if progress and not moved and clock() < deadline and timer_active():
                 busy = set(running.values())
                 ready = [lane for lane in limits
                          if lane not in busy and lane not in stopped and counts[lane] < limits[lane]]

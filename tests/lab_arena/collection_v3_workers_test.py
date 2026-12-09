@@ -59,6 +59,19 @@ def test_regression_turns_are_earned_by_completed_work_across_lanes():
     assert not any(turns[:19])
 
 
+@pytest.mark.parametrize("later, expected", [("b" * 40, 4), ("a" * 40, 200), (None, 200)])
+def test_a_moved_runner_checkout_starts_no_new_work(later, expected):
+    # A lane that already imported some modules would read the rest from the new commit.
+    # An unreadable checkout keeps the previous behaviour.
+    reads = iter(["a" * 40])
+    total = worker.run_governed_lanes(
+        argparse.Namespace(max_jobs=50), 4, executor=ThreadPoolExecutor(4),
+        tick=lambda args, lane, deadline: 1, timer_active=lambda: True,
+        runner_commit=lambda: next(reads, later),
+    )
+    assert total == expected
+
+
 @pytest.mark.parametrize("ambiguous", [True, False])
 def test_only_confirmed_empty_regression_turns_are_refunded(ambiguous):
     checks = []
@@ -978,6 +991,26 @@ def test_idle_shard_obeys_timer_drain_without_resubmitting_work():
             timer_active=active.is_set, sleep=lambda _: active.clear(),
         )
     assert result == 0
+
+
+def test_idle_shard_exits_for_a_restart_once_its_checkout_moves(capsys):
+    reads = iter(["a" * 40])
+    with ThreadPoolExecutor(4) as executor:
+        result = worker.run_governed_lanes(
+            argparse.Namespace(max_jobs=1, worker_shard=0), 4, executor=executor,
+            tick=lambda *args, **kwargs: 0, first_poll=(20, {"stale"}),
+            refill_poll=lambda: pytest.fail("polled after the checkout moved"),
+            timer_active=lambda: True, sleep=lambda _: pytest.fail("waited after the checkout moved"),
+            runner_commit=lambda: next(reads, "b" * 40),
+        )
+    assert result == 0
+    assert json.loads(capsys.readouterr().out) == {"status": "runner_checkout_moved", "shard": 0}
+
+
+def test_runner_commit_reads_this_checkout_and_tolerates_a_missing_git(tmp_path):
+    commit = worker._runner_commit()
+    assert commit is None or len(commit) == 40
+    assert worker._runner_commit(tmp_path) is None
 
 
 @pytest.mark.parametrize(

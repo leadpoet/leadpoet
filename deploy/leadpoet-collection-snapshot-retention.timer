@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the SN71 export snapshot directory bounded
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

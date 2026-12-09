@@ -331,6 +331,8 @@ class CollectionBroker:
         self.panel_qualification = None
         self.record_generation = None
         self.record_exchange = None
+        # Off by default. Company evidence lookups keep every raw Deepline reply privately.
+        self.raw_response_sink = None
 
     def _approved_generator_route(self, model, route):
         batch, mode = self.job.get("batch_id"), self.job.get("mode")
@@ -498,6 +500,16 @@ class CollectionBroker:
             else:
                 watch.add(request_id, generation_id, read, audit=audit, eligible=eligible)
 
+    def _capture_raw(self, provider, request_id, status, body):
+        """Hand a raw Deepline reply to the optional private sink. True means the capture failed."""
+        if self.raw_response_sink is None or provider != "deepline":
+            return False
+        try:
+            self.raw_response_sink(request_id, status, bytes(body))
+        except Exception:
+            return True
+        return False
+
     def _call(
         self, request_id, provider, url, content, reserve, *, model=None, timeout=120, deepline_entry=None, with_cost=False
     ):
@@ -597,6 +609,7 @@ class CollectionBroker:
                 p_provider_id=provider_id,
                 p_hash=digest(exc.observed_body or b""),
             )
+            self._capture_raw(provider, request_id, 0, exc.observed_body or b"")
             if provider == "openrouter":
                 trusted = exc.observed_status == 200 and secret.encode() not in (exc.observed_body or b"")
                 generation = provider_id if trusted else None
@@ -705,6 +718,8 @@ class CollectionBroker:
             request_id, scoped, p_hash=digest(response.body), p_cost=cost,
             p_status=response.status, p_provider_id=upstream_id,
         )
+        if self._capture_raw(provider, request_id, response.status, response.body):
+            raise CollectionCallError("provider response capture failed after billing was recorded") from None
         if provider == "openrouter":
             if response.status == 200:
                 trusted = response.internal_provenance is None and not identity_mismatch and not contains_credential

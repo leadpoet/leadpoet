@@ -339,6 +339,8 @@ def _save(directory, data):
         except FileExistsError:
             if read_file(target) != encoded:
                 raise ValueError("private snapshot manifest hash changed")
+            # An older index published again is current from now on.
+            os.utime(target)
     # The current pointer is published only after all referenced files and the manifest exist.
     with tempfile.NamedTemporaryFile(dir=directory, mode="w", delete=False) as pointer:
         json.dump({"snapshot": digest}, pointer)
@@ -488,6 +490,8 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             contents = read_file(directory / "snapshots" / (old_digest + ".json"))
             if hashlib.sha256(contents).hexdigest() != old_digest:
                 raise ValueError("private export index changed")
+            # Snapshot retention reads an index's time as when it was last current.
+            os.utime(directory / "snapshots" / (old_digest + ".json"))
             old = json.loads(contents)["offers"]
         checked = scans.enter_context(_sealed_interruptions(objects, old))
         prompt = json.loads(read_file(private_root / "prompt.json"))

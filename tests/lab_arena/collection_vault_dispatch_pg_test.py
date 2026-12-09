@@ -111,7 +111,12 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path)
     price.update(prompt="0.0000001", completion="0.0000001")
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
-    monkeypatch.setattr(funding, "route_prices", lambda m, r, minute: price)
+    def standing_price(m, r, minute, **kwargs):
+        # Qwen's standing route is also an evaluation route; a standing call keeps standing pricing.
+        assert kwargs == {"standing": True}
+        return price
+
+    monkeypatch.setattr(funding, "route_prices", standing_price)
     from functools import partial
     from lead_order_vault import chain as base_chain
     from scripts.prepare_collection_experiment import lock_pool_vault_request

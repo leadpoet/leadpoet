@@ -26,6 +26,10 @@ LOW_USE_ALERT = ("collection used under 25% of its 90% emission limit for 3 fina
 RESERVE_HOURS = 24
 RESERVE_ALERT = ("approved queue windows cover under 24 hours of starts; "
                  "prepare and approve the next auto-refill windows")
+# A bounded snapshot directory holds under 10 GB. Without cleanup it grows about 1.4 GB an hour.
+RETENTION_BYTES = 40 << 30
+RETENTION_ALERT = ("private export snapshots use over 40 GB; "
+                   "check leadpoet-collection-snapshot-retention.service before the gateway disk fills")
 
 VALIDATORS = {
     "primary": "5FNVgRnrxMibhcBGEAaajGrYjsaCn441a5HuGUBUNnxEBLo9",
@@ -266,6 +270,23 @@ def reserve_short(runway):
     return bool(starts) and runway["draws"] + runway["ready"] < starts * 2 * RESERVE_HOURS
 
 
+def retention_snapshot(directory):
+    """Count and size of the private export indexes; None where none were ever published."""
+    snapshots = directory / "exports" / "snapshots"
+    if not snapshots.is_dir():
+        return None
+    count = size = 0
+    with os.scandir(snapshots) as entries:
+        for entry in entries:
+            try:
+                if entry.name.endswith(".json") and entry.is_file(follow_symlinks=False):
+                    size += entry.stat(follow_symlinks=False).st_size
+                    count += 1
+            except FileNotFoundError:  # Removed by the cleanup pass during this read.
+                continue
+    return {"indexes": count, "bytes": size}
+
+
 def utilization_snapshot(directory):
     """Share of the emission limit used in the latest closed epochs, from the stored finalized receipts.
 
@@ -314,6 +335,8 @@ def notices(data):
     signals[LOW_USE_ALERT] = len(recent) == LOW_USE_EPOCHS and all(v < LOW_USE_SHARE for v in recent.values())
     if "reserve" in data:
         signals[RESERVE_ALERT] = reserve_short(data["reserve"])
+    if "retention" in data:
+        signals[RETENTION_ALERT] = data["retention"]["bytes"] > RETENTION_BYTES
     policy = data.get("logging_enforcement", {})
     if policy:
         signals["stored-prompt policy active"] = policy["enforcing"]
@@ -392,7 +415,7 @@ def save(directory, data):
     # An unread source means unknown. Keep its last signals until it can be read again.
     previous_observations = previous.get("last_read", {})
     last_read = {name: data.get(name, previous_observations.get(name)) for name in ("collection", "worker", "weights", "edge", "distribution", "settlement")}
-    for name in ("exports", "logging_enforcement", "utilization", "reserve"):
+    for name in ("exports", "logging_enforcement", "utilization", "reserve", "retention"):
         if name in data or name in previous_observations or name in data.get("read_errors", {}):
             last_read[name] = data.get(name, previous_observations.get(name))
     current = notices({name: value for name, value in last_read.items() if value is not None})
@@ -527,6 +550,12 @@ def main():
             data["reserve"] = reserve_snapshot(db)
     except Exception as exc:
         data["read_errors"]["reserve"] = type(exc).__name__
+    try:
+        retention = retention_snapshot(args.state_directory)
+        if retention is not None:
+            data["retention"] = retention
+    except Exception as exc:
+        data["read_errors"]["retention"] = type(exc).__name__
     prior = {}
     try:
         status = args.state_directory / "status.json"
@@ -588,7 +617,8 @@ def main():
                 print(json.dumps({"collection_export_read_error": detail}), flush=True)
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
-    return bool(data["read_errors"].keys() - {"settlement", "exports", "logging_enforcement", "utilization", "reserve"})
+    return bool(data["read_errors"].keys() - {"settlement", "exports", "logging_enforcement", "utilization", "reserve",
+                                              "retention"})
 
 
 if __name__ == "__main__":

@@ -281,22 +281,86 @@ def scorer_contract_reject(index):
     return reject
 
 
+def _true_duplicate_pair():
+    """Two submissions of one company: the same registrable domain and normalized name."""
+    first = companies()[0]
+    return [first, dict(first, company_name="Acme 0, Inc.", company_website="https://www.acme0.com/about")]
+
+
 def test_duplicate_company_is_a_determination_and_rejected():
     # Only the first company is judged; the scorer flags the duplicate before any call.
-    checked, record, _, _ = graded(companies(2), [breakdown(0, qualified=True), scorer_duplicate(1, of=0)],
+    checked, record, _, _ = graded(_true_duplicate_pair(), [breakdown(0, qualified=True), scorer_duplicate(1, of=0)],
                                    judged=[0])
     first, second = record["classes"]
     assert (first["class"], first["covered"]) == ("qualified", True)
-    assert (second["class"], second["covered"], second["judge_calls"]) == ("duplicate", True, [])
+    assert (second["class"], second["covered"]) == ("duplicate", True)
     assert "evidence_gap" not in second and "judge_binding" not in second
     assert _status(checked) == "code_rejected"
 
 
-def test_pre_provider_contract_rejection_is_covered_without_a_judge_call():
-    checked, record, _, _ = graded(companies(), [scorer_contract_reject(0)], judged=[])
+def test_a_duplicate_the_gateway_cannot_reproduce_needs_its_own_judge_call():
+    # Two different companies: the second is not a duplicate of the first.
+    checked, record, _, _ = graded(companies(2), [breakdown(0, qualified=True), scorer_duplicate(1, of=0)],
+                                   judged=[0])
+    first, second = record["classes"]
+    assert first["covered"]
+    assert (second["class"], second["covered"], second["judge_binding"]) == (
+        "duplicate", False, "no_relayed_judge_call")
+    assert _status(checked) is None
+
+
+def test_a_bare_grade_of_duplicates_is_unverified():
+    # No provider call at all: nothing reserved the identity, so nothing is a duplicate.
+    checked, record, _, _ = graded(_true_duplicate_pair(), [scorer_duplicate(0, of=0), scorer_duplicate(1, of=0)],
+                                   judged=[])
+    assert [(c["class"], c["covered"]) for c in record["classes"]] == [("duplicate", False)] * 2
+    assert record["ledger"]["calls"] == [] and _status(checked) is None
+
+
+def test_the_gateway_duplicate_rule_needs_an_earlier_judged_company_that_reserved_the_identity():
+    delivered = _true_duplicate_pair()
+    reserved = breakdown(0, qualified=True)
+    prior = {"company_index": 0, "class": "qualified", "judge_calls": ["call-1"]}
+    duplicate = {"company_index": 1, "class": "duplicate"}
+
+    def reproduced(prior_item, judgment, pair=delivered):
+        return grading._duplicate_reproduced(duplicate["company_index"], pair, {0: judgment}, [prior_item])
+
+    assert reproduced(prior, reserved)
+    assert not reproduced(dict(prior, judge_calls=[]), reserved)
+    assert not reproduced(prior, breakdown(0, fit="mismatch", dims=MISMATCHED))
+    assert not reproduced(prior, breakdown(0, qualified=True, duplicate=True))
+    paragraph_failed = breakdown(0, qualified=True)
+    paragraph_failed["verifier_gate_receipts"].append({"gate": "intent_details", "decision": "mismatch"})
+    assert not reproduced(prior, paragraph_failed)
+    assert not reproduced(prior, reserved, pair=companies(2))
+    # Only an earlier company can reserve the identity.
+    assert not grading._duplicate_reproduced(0, delivered, {1: reserved}, [dict(prior, company_index=1)])
+
+
+def test_pre_provider_claim_rejection_is_covered_without_a_judge_call():
+    delivered = companies(1, company_linkedin="https://example.com/acme")
+    reject = dict(scorer_contract_reject(0), failure_reason="company_linkedin_required_or_invalid")
+    checked, record, _, _ = graded(delivered, [reject], judged=[])
     assert (record["classes"][0]["class"], record["classes"][0]["covered"]) == ("invalid_submission", True)
     assert record["ledger"]["calls"] == []
     assert _status(checked) == "code_rejected"
+
+
+def test_a_claim_code_the_gateway_cannot_reproduce_is_unverified():
+    # Valid LinkedIn pages: the scorer never returns this claim code for them.
+    checked, record, _, _ = graded(companies(2), [
+        breakdown(i, reason="company_linkedin_required_or_invalid", evidence=False) for i in range(2)], judged=[])
+    assert [(c["class"], c["covered"], c["judge_binding"]) for c in record["classes"]] == [
+        ("invalid_submission", False, "no_relayed_judge_call")] * 2
+    assert _status(checked) is None
+
+
+def test_a_model_contract_rejection_without_a_judge_call_is_unverified():
+    # The gateway does not recompute the model contract, so it needs the judge binding.
+    checked, record, _, _ = graded(companies(), [scorer_contract_reject(0)], judged=[])
+    assert (record["classes"][0]["class"], record["classes"][0]["covered"]) == ("invalid_submission", False)
+    assert _status(checked) is None
 
 
 def test_a_grade_where_every_size_band_is_outside_the_icp_is_rejected():
@@ -686,6 +750,24 @@ def test_judge_error_is_retried_like_arena_and_then_graded():
     # One shared ledger: both attempts' judge calls, each under its own run id.
     assert {e["run_id"] for e in ledger["entries"]} == {"research-grade-score:job-1:2", "research-grade-score:job-1:3"}
     assert ledger["committed_microusd"] == 40
+
+
+def test_an_earlier_attempts_judge_calls_do_not_back_the_final_attempt():
+    # Attempt 1 judges both companies and fails; attempt 2 returns verdicts without any call.
+    case, delivered = grading_case(), companies(2)
+    lease = grading.build_grade_lease(case, delivered, job_id="job-1")
+    channel = scripted_channel(
+        {"type": "grade_provider", "frame": judge_frame(delivered[0], 0)},
+        {"type": "grade_provider", "frame": judge_frame(delivered[1], 1)},
+        {"type": "grade_error", "code": "judge_error"},
+        {"type": "grade_result", "document": grade_document(
+            lease, [breakdown(0, qualified=True), breakdown(1, qualified=True)])})
+    checked, record = grading.run_grade(case, delivered, channel, job_id="job-1",
+                                        broker_factory=fake_broker(calls=2))
+    assert [a["outcome"] for a in record["attempts"]] == ["worker_judge_error", "grade_result"]
+    assert len(record["ledger"]["calls"]) == 2
+    assert [(c["covered"], c["judge_calls"]) for c in record["classes"]] == [(False, [])] * 2
+    assert _status(checked) is None
 
 
 def test_three_judge_errors_leave_the_job_unverified():

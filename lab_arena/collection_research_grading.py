@@ -57,8 +57,9 @@ QUALIFIED = "qualified"
 SIZE_OUTSIDE_ICP = "size_outside_icp"
 # Classes the scorer decides by its own deterministic rules, before or without
 # a judge call: a duplicate identity, a model or claim contract rejection, and
-# a submitted size band outside the ICP. They carry no source evidence or judge
-# call, so only judgment classes face the evidence gate and judge-call binding.
+# a submitted size band outside the ICP. They carry no source evidence, so they
+# skip the evidence gate. The gateway recomputes each one it accepts without a
+# judge call (see bind_judge_calls); any other is held to the judge binding.
 DETERMINISTIC_CLASSES = frozenset({"duplicate", "invalid_submission", SIZE_OUTSIDE_ICP})
 COVERED_CLASSES = frozenset({
     QUALIFIED, "wrong_fit", "insufficient_evidence", "duplicate",
@@ -241,18 +242,26 @@ def validate_grade_output(lease, case, companies, document):
     return output
 
 
+def _scored_judgments(case, companies, output):
+    """The scored slice and each scored company's breakdown, by company index."""
+    from lab_arena import verify
+
+    grading, configuration = _frozen(case)
+    breakdowns = output["breakdowns"]
+    scored = verify.scored_row(
+        "research", 0, output["scored_run_id"], grading["evaluation_icp"], companies, breakdowns,
+        configuration["scorer_policy"],
+    )
+    return scored, dict(zip(scored["scored_company_indexes"], breakdowns))
+
+
 def company_classes(case, companies, output):
     """Each delivered company's native class, derived as the training exporter does."""
     from lab_arena import training_dataset, verify
 
     grading, configuration = _frozen(case)
     icp = grading["evaluation_icp"]
-    policy = configuration["scorer_policy"]
-    breakdowns = output["breakdowns"]
-    scored = verify.scored_row(
-        "research", 0, output["scored_run_id"], icp, companies, breakdowns, policy,
-    )
-    indexed = dict(zip(scored["scored_company_indexes"], breakdowns))
+    scored, indexed = _scored_judgments(case, companies, output)
     skipped = set(scored["skipped_company_indexes"])
     rows = [
         {
@@ -366,14 +375,77 @@ def _company_markers(company):
     return {m for m in markers if len(m) >= 3}
 
 
-def bind_judge_calls(case, companies, classes, transcript_events, ledger_document):
-    """Count a judgment verdict only when a relayed judge call named the company.
+def _final_attempt_events(transcript_events):
+    """Transcript events after the last grade_start: the attempt whose output was graded."""
+    starts = [n for n, event in enumerate(transcript_events) if event["kind"] == "grade_start"]
+    return transcript_events[starts[-1] + 1:] if starts else list(transcript_events)
 
-    A company with a judgment class (qualified, wrong_fit, insufficient
-    evidence, contact) counts as covered only when at least one judge-model
-    request that this gateway relayed and answered (2xx, settled or uncertain
-    in this grade's own ledger) names it by submitted name, normalized name or
-    website host. Deterministic classes need no judge call.
+
+def _alias_keys(company):
+    from qualification.scoring.arena_integrity import canonical_company_identity, company_identity_alias_keys
+
+    return set(company_identity_alias_keys(canonical_company_identity(company)))
+
+
+def _duplicate_reproduced(index, companies, judgments, bound):
+    """The scorer's pre-provider duplicate rule, recomputed from the submitted companies.
+
+    The scorer flags a company as a duplicate when its submitted identity alias
+    matches an earlier company that reserved it: one whose fit gate matched,
+    whose paragraph gate passed and that was not itself a duplicate. The
+    earlier company must also be backed by its own relayed judge call here.
+    """
+    from qualification.scoring.arena_integrity import company_fit_verified
+    from qualification.scoring.competition import _intent_details_gate_passed
+
+    aliases = _alias_keys(companies[index])
+    for prior in bound:
+        judgment = judgments.get(prior["company_index"])
+        if (prior["company_index"] < index and prior["judge_calls"] and isinstance(judgment, dict)
+                and company_fit_verified(judgment) and _intent_details_gate_passed(judgment)
+                and judgment.get("duplicate_company") is not True
+                and aliases & _alias_keys(companies[prior["company_index"]])):
+            return True
+    return False
+
+
+def _claim_rejection_reproduced(company, judgment):
+    """The scorer's pre-provider claim-contract codes, recomputed from the submitted company."""
+    from lab_arena.training_dataset import _CLAIM_CODES
+    from qualification.company_quality import normalize_company_claim
+
+    reason = str((judgment or {}).get("failure_reason") or "")
+    claimed = {code for code in _CLAIM_CODES if code in reason}
+    return bool(claimed) and claimed <= set(normalize_company_claim(company)[1])
+
+
+def _deterministic_reproduced(item, companies, judgments, bound):
+    index, label_class = item["company_index"], item["class"]
+    if label_class == SIZE_OUTSIDE_ICP:
+        return True  # company_classes derives it from the submitted band and the ICP.
+    if label_class == "duplicate":
+        return _duplicate_reproduced(index, companies, judgments, bound)
+    if label_class == "invalid_submission":
+        return _claim_rejection_reproduced(companies[index], judgments.get(index))
+    return False
+
+
+def bind_judge_calls(case, companies, classes, transcript_events, ledger_document, judgments=None):
+    """Count a verdict only when a relayed judge call named the company, or the gateway reproduces it.
+
+    A company counts as covered only when at least one judge-model request
+    that this gateway relayed and answered (2xx, settled or uncertain in this
+    grade's own ledger) during the final attempt names it by submitted name,
+    normalized name or website host. Earlier attempts' calls never back the
+    final attempt's verdicts.
+
+    Three deterministic rejections need no judge call when the gateway
+    reproduces them from the submitted companies: a size band outside the ICP,
+    a pre-provider duplicate of an earlier judged company with the same
+    submitted identity alias, and a claim-contract code that
+    normalize_company_claim also returns. Any other duplicate or invalid
+    submission (a post-judgment duplicate, a model-contract rejection) is held
+    to the judge binding.
 
     This stops bare or lazy grades that never judged the companies. It cannot
     prove which call produced which verdict: breakdowns do not name their
@@ -384,13 +456,15 @@ def bind_judge_calls(case, companies, classes, transcript_events, ledger_documen
     """
     _, configuration = _frozen(case)
     judge_models = set((configuration["scorer_policy"].get("judge_models") or {}).values())
-    requests = _relayed_judge_requests(transcript_events, ledger_document, judge_models)
+    requests = _relayed_judge_requests(_final_attempt_events(transcript_events), ledger_document, judge_models)
+    judgments = judgments or {}
     bound = []
     for item in classes:
         markers = _company_markers(companies[item["company_index"]])
         calls = sorted({identity for text, identity in requests
                         if any(marker in text for marker in markers)})
-        backed = item["class"] in DETERMINISTIC_CLASSES or bool(calls)
+        backed = bool(calls) or (item["class"] in DETERMINISTIC_CLASSES
+                                 and _deterministic_reproduced(item, companies, judgments, bound))
         bound.append(dict(
             item, judge_calls=calls,
             covered=item["covered"] and backed,
@@ -1025,7 +1099,8 @@ def run_grade(case, companies, channel, *, job_id, broker_factory, save=None, cl
         record["output"] = document
         output = validate_grade_output(lease, case, companies, document)
         classes = bind_judge_calls(case, companies, company_classes(case, companies, output),
-                                   transcript.events, broker.ledger.document())
+                                   transcript.events, broker.ledger.document(),
+                                   judgments=_scored_judgments(case, companies, output)[1])
         record["classes"] = classes
         checked = checked_from_classes(case, companies, classes)
     except GradeUnavailable as exc:

@@ -33,7 +33,7 @@ from lab_arena.collection_checkpoint import (
 CHAMPION_REV = "1f3b2039bdd1234b69ecfa5d6ef8c61c549948ff"
 POET_REV = "2c9a9ab870f2e8f15a4c81615d91876a4c80c874"
 # Licensed public-company research: hosted search off, only the grant's approved pages.
-PUBLIC_COMPANY_AGENT_REV = "4633ad646f49fcc059a4fbeceedc2aba56444d9c"
+PUBLIC_COMPANY_AGENT_REV = "42fd0a14746e60d9ae6b419c3604781f6531c21e"
 # Existing comparison batches retain both pinned revisions in their batch identity.
 CORRECTION_CHAMPION_REV = "a9be241e0060b5ae8eefe55b79779eb6e73bd863"
 LONG_TURN_CHAMPION_REV = "99cae28fc6c705414c71aa6ea03e8134b0add4cb"

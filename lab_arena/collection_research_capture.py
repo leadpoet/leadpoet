@@ -311,6 +311,76 @@ class ResearchJournal:
         self.append("sandbox_http", row["after_action_sequence"], row)
         self.last_agent_id = row["id"]
 
+    def finish(self, status, *, cause=None):
+        """Seal the research event index on normal completion or trapped interruption."""
+        if status not in {"completed", "interrupted"}:
+            raise ValueError("invalid research journal terminal status")
+        doc = {
+            "schema": "collection.research-index.v1",
+            "status": status,
+            "grant_sha256": self.grant.sha256,
+            "event_hashes": list(self.hashes),
+            "complete": bool(self.complete and status == "completed"),
+            **({"cause": str(cause)} if cause else {}),
+        }
+        raw = contracts.canonical_json(doc).encode()
+        key = f"collection/{self.job['batch_id']}/{self.job['job_id']}/research-events/index.json"
+        self.objects.put(key, raw)
+        if self.objects.get_bounded(key, len(raw)) != raw:
+            raise ValueError("research journal index upload did not verify")
+        return doc
+
+    def save_interruption(self, *, cause, trace=None):
+        """Persist a deterministic private recovery pointer for interrupted research runs."""
+        from lab_arena.collection_workflow import store_artifact
+
+        calls = []
+        redacted = False
+        if trace:
+            wire, redactions = training_capture.sanitize_training_value(
+                {
+                    "provider_calls": [
+                        {
+                            "action_sequence": seq,
+                            "operation_id": x["op"],
+                            "request": {"outbound": {"body": x["request"]}},
+                            "response": x["response"],
+                        }
+                        for seq, x in sorted(trace.items())
+                    ]
+                },
+                aggregate_parts=True,
+            )
+            redacted = bool(redactions)
+            if not redacted:
+                calls = wire["provider_calls"]
+        payload = {
+            "schema": "collection.research-interruption.v1",
+            "batch_id": self.job["batch_id"],
+            "job_id": self.job["job_id"],
+            "scenario_id": self.job["scenario_id"],
+            "model": self.job.get("model"),
+            "grant_sha256": self.grant.sha256,
+            "cause": str(cause),
+            "event_hashes": list(self.hashes),
+            "complete": False,
+            "privacy_redacted": redacted,
+            "provider_calls": calls,
+        }
+        ref = store_artifact(
+            self.objects,
+            self.job["batch_id"],
+            self.job["job_id"],
+            "research-interruption",
+            payload,
+        )
+        raw_ref = contracts.canonical_json(ref).encode()
+        ptr_key = f"collection/{self.job['batch_id']}/{self.job['job_id']}/saved/research-interruption.json"
+        self.objects.put(ptr_key, raw_ref)
+        if self.objects.get_bounded(ptr_key, len(raw_ref)) != raw_ref:
+            raise ValueError("research interruption recovery pointer failed readback")
+        return ref
+
 
 class ResearchObservations(training_observations.Buffer):
     """Relay the existing sanitized host-side observation at the point of capture."""

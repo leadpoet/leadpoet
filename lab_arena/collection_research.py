@@ -426,11 +426,20 @@ class RemoteResearch:
                 "research source or model differs from the frozen assignment"
             )
         journal = self.grant.bind(job, case, self.objects)
+        trace = {}
+        try:
+            return self._execute_bound(job, case, broker, journal, trace)
+        except Exception as exc:
+            journal.complete = False
+            journal.finish("interrupted", cause=type(exc).__name__)
+            journal.save_interruption(cause=type(exc).__name__, trace=trace)
+            raise
+
+    def _execute_bound(self, job, case, broker, journal, trace):
         journal.append(
             "gateway_input", None, {"icp": case["icp"], "case_ref": case["reference"]}
         )
         broker.catalog = case["deepline_catalog"]
-        trace = {}
         trace_bytes = 0
         public_input = {}
         if job["harness_commit"] == PUBLIC_COMPANY_AGENT_REV:
@@ -649,6 +658,7 @@ class RemoteResearch:
                 "final_output": "",
                 "reference_answer": "",
             }
+        journal.finish("completed")
         return result, packet
 
 

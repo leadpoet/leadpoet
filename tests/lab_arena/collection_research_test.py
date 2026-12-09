@@ -377,3 +377,207 @@ def test_codex_mcp_namespace_trains_as_flat_functions():
     with pytest.raises(ValueError, match="ambiguous"):
         research.decision_row({"op": "openrouter.responses", "request": dict(request, tools=[clash, namespace]),
                                "response": {"status": "completed", "output": []}})
+
+
+def test_interrupted_remote_research_persists_event_index_and_recovery_pointer(tmp_path):
+    from lab_arena.collection_research_capture import ResearchGrant, REQUIRED_APPROVALS
+    from lab_arena.service import LocalObjectStore
+
+    j = job()
+    c = {
+        "reference": {"scorer_image_digest": "sha256:" + "1" * 64},
+        "icp": {"output_schema_version": "leadpoet.lab_arena.output.v6"},
+        "deepline_catalog": None,
+        "evaluation_date": "2026-11-23",
+    }
+    j.update(
+        task_scope="licensed_research",
+        deepline_key_id="test",
+        terms_sha256="sha256:" + "b" * 64,
+        miner_hotkey="5" + "A" * 47,
+        owner_coldkey="5" + "B" * 47,
+        registration_id=str(uuid.uuid4()),
+    )
+    grant_doc = {
+        "schema": "collection.research-grant.v1",
+        "approvals": dict.fromkeys(REQUIRED_APPROVALS, "sha256:" + "b" * 64),
+        **{
+            k: j[k]
+            for k in (
+                "batch_id",
+                "registration_id",
+                "miner_hotkey",
+                "owner_coldkey",
+                "terms_sha256",
+                "scenario_id",
+                "model",
+            )
+        },
+        "expires_at": 4102444800,
+        "hosts": ["example.com"],
+        "deepline_requests": [],
+        "icp_sha256": contracts.document_hash(c["icp"]),
+    }
+    grant = ResearchGrant(grant_doc, contracts.document_hash(grant_doc))
+    objects = LocalObjectStore(tmp_path)
+    source = io.BytesIO()
+    research.send(
+        source,
+        {
+            "type": "provider",
+            "frame": {
+                "operation_id": "openrouter.responses",
+                "parameters": params(j["model"]),
+                "action_sequence": 0,
+                "timeout_ms": 90000,
+            },
+        },
+    )
+    # Truncate stream without research_result to simulate mid-run worker crash after a paid turn.
+    source.seek(0)
+    upstream = io.BytesIO()
+
+    @contextmanager
+    def channel(_):
+        yield source, upstream
+
+    def fetch(request_id, body, *, api, with_cost):
+        return {
+            "model": j["model"],
+            "status": "completed",
+            "usage": {"cost": 0.4},
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Partial turn."}],
+                }
+            ],
+        }, 400000
+
+    run = research.RemoteResearch(
+        channel,
+        lambda _: c,
+        lambda *_a: pytest.fail("grade should not run after channel interruption"),
+        grant=grant,
+        objects=objects,
+    )
+    with pytest.raises(ValueError, match="missing or oversized research frame"):
+        run(j, SimpleNamespace(job=j, model_call=fetch))
+
+    base = tmp_path / "collection" / j["batch_id"] / j["job_id"]
+    idx_doc = json.loads((base / "research-events" / "index.json").read_text())
+    assert idx_doc["status"] == "interrupted"
+    assert idx_doc["cause"] == "ValueError"
+    assert idx_doc["complete"] is False
+    assert len(idx_doc["event_hashes"]) == 3  # gateway_input, gateway_request, gateway_result
+
+    ptr_doc = json.loads((base / "saved" / "research-interruption.json").read_text())
+    interruption_doc = json.loads((tmp_path / ptr_doc["key"]).read_text())
+    assert interruption_doc["cause"] == "ValueError"
+    assert interruption_doc["event_hashes"] == idx_doc["event_hashes"]
+    assert len(interruption_doc["provider_calls"]) == 1
+    assert interruption_doc["provider_calls"][0]["action_sequence"] == 0
+
+
+def test_process_job_research_interruption_and_pre_judge_recovery_pointers(tmp_path):
+    from lab_arena import collection_judge as judge
+    from lab_arena.collection_worker import process_job
+    from lab_arena.service import LocalObjectStore
+    from tests.lab_arena.collection_judge_test import PROMPT
+
+    objects = LocalObjectStore(tmp_path)
+    j = dict(job(), batch_id="research-recovery-batch", deepline_key_id="dl-1", mode="pilot")
+    policy = judge.BatchPolicy(j["batch_id"], "fixed", judge.digest(PROMPT), pilot=True)
+    assignment = {"run_id": j["job_id"]}
+
+    def failing_research(_job, _broker):
+        raise TimeoutError("worker timed out")
+
+    with pytest.raises(TimeoutError):
+        process_job(
+            job=j,
+            assignment=assignment,
+            policy=policy,
+            prompt=PROMPT,
+            intake=None,
+            broker=SimpleNamespace(judge=lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("judge boom"))),
+            objects=objects,
+            sources=(None, None),
+            epoch=lambda: 1,
+            research=failing_research,
+        )
+
+    base = tmp_path / "collection" / j["batch_id"] / j["job_id"]
+    err_ptr = json.loads((base / "saved" / "interruption.json").read_text())
+    err_doc = json.loads((tmp_path / err_ptr["key"]).read_text())
+    assert err_doc == {"cause": "TimeoutError", "job_id": j["job_id"], "scenario_id": j["scenario_id"]}
+
+    # Now succeed in `research(...)` and fail in `judge`, proving `saved/generator.json` preserves the trajectory.
+    j2 = dict(j, job_id=str(uuid.uuid4()))
+
+    def succeeding_research(cur_job, _broker):
+        row = {
+            "run": cur_job["job_id"],
+            "teacher": cur_job["model"],
+            "research_rows": [
+                {
+                    "run": cur_job["job_id"],
+                    "teacher": cur_job["model"],
+                    "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"}],
+                }
+            ],
+        }
+        pkt = {
+            "run_id": cur_job["job_id"],
+            "scenario_id": cur_job["scenario_id"],
+            "task": "{}",
+            "steps": [{"step": 1, "action": "ok", "evidence": ""}],
+            "final_output": "[]",
+            "facts": "",
+            "reference_answer": "",
+            "grading_notes": "",
+            "checks": {"answered": True, "shape": True, "privacy": True, "training_split": True},
+        }
+        return row, pkt
+
+    assigned2 = judge.assign_judges(
+        policy,
+        [
+            {
+                "run_id": j2["job_id"],
+                "generator": j2["model"],
+                "harness": j2["harness_commit"],
+                "miner": "5" + "A" * 47,
+                "slot": 0,
+                "cohort": 0,
+            }
+        ],
+    )[j2["job_id"]]
+    class FailingPostJudgeBroker:
+        def judge(self, *_a, **_kw):
+            raise RuntimeError("judge boom")
+
+        @property
+        def database(self):
+            raise RuntimeError("post-judge db boom")
+
+    with pytest.raises(RuntimeError, match="post-judge db boom"):
+        process_job(
+            job=j2,
+            assignment=assigned2,
+            policy=policy,
+            prompt=PROMPT,
+            intake=None,
+            broker=FailingPostJudgeBroker(),
+            objects=objects,
+            sources=(None, None),
+            epoch=lambda: 1,
+            research=succeeding_research,
+        )
+
+    base2 = tmp_path / "collection" / j2["batch_id"] / j2["job_id"]
+    gen_ptr = json.loads((base2 / "saved" / "generator.json").read_text())
+    gen_doc = json.loads((tmp_path / gen_ptr["key"]).read_text())
+    assert gen_doc["run"] == j2["job_id"]
+    assert len(gen_doc["research_rows"]) == 1

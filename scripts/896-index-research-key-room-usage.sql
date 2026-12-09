@@ -10,7 +10,8 @@
 -- 55P03 and rolls back, so no licensed research job can be admitted.
 --
 -- Probe collection_calls by key through collection_calls_key_time and each
--- receipt by its primary key instead. The rows, the OR filter, the grouping
+-- receipt by its primary key instead. Both lateral reads carry OFFSET 0 so the
+-- planner cannot flatten them back into whole-table hash joins. The rows, the OR filter, the grouping
 -- and the result are unchanged: a receipt is unique on (job_id, request_id),
 -- so the lateral lookup returns the same zero or one row as the LEFT JOIN.
 -- Only the function body changes; its signature, owner, SECURITY DEFINER,
@@ -49,7 +50,7 @@ DECLARE
   CROSS JOIN LATERAL (SELECT c.job_id,c.request_id,c.key_id,c.reserved_microusd
                       FROM public.collection_calls c WHERE c.key_id=old.key_id OFFSET 0) c
   LEFT JOIN LATERAL (SELECT rc.cost_microusd FROM public.collection_call_receipts rc
-                     WHERE rc.job_id=c.job_id AND rc.request_id=c.request_id) rc ON true
+                     WHERE rc.job_id=c.job_id AND rc.request_id=c.request_id OFFSET 0) rc ON true
   WHERE c.key_id=p_key OR rc.cost_microusd IS NULL GROUP BY c.job_id
  ), running AS (
   SELECT j.job_id,j.budget_microusd FROM public.collection_jobs j,key k

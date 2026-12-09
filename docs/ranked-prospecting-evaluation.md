@@ -96,7 +96,7 @@ python -m scripts.collection_ranked_prospecting report --gate0 --experiment-inpu
 
 ## December 9 Mini submit-checks roster
 
-Migration 893 registers `pool-8885bb585508c15cb30333027e7022b7271baa064125f70a5c9e9b939b465f2f`: untuned `thinkingmachines/inkling-2-mini` twice on each of the 36 frozen campaigns under the Gate 0 v3 prompt, strict action schema, route and `$0.15` ceiling. It requires migration 892. The even slot is the original loop. The odd slot runs the same loop behind `lab_arena/ranked_checks.py` (`submit_checks_v1`). It asks one question: does a deterministic check in front of the final submit raise accepted minus wrong leads without training?
+Migration 893 registered `pool-8885bb585508c15cb30333027e7022b7271baa064125f70a5c9e9b939b465f2f`, and migration 900 registers the same roster again as `pool-a0599b154360bbcf83801e5e77724d8f91f4850a85cd1576b55e0ed1d3e57945` (cohort `mini_submit_checks_v2`). The 893 canary failed before any provider call on December 9, when a release moved the runner checkout under a running worker, so its remainder could never be released. The roster: untuned `thinkingmachines/inkling-2-mini` twice on each of the 36 frozen campaigns under the Gate 0 v3 prompt, strict action schema, route and `$0.15` ceiling. It requires migration 892. The even slot is the original loop. The odd slot runs the same loop behind `lab_arena/ranked_checks.py` (`submit_checks_v1`). It asks one question: does a deterministic check in front of the final submit raise accepted minus wrong leads without training?
 
 The checks read the public brief and what the campaign's tools returned to the model in that run. They never read the planted truth or the grader. Each rule marks a lead the frozen grader rejects: a malformed lead or handoff, a repeated company, a criterion with no ref, a ref no lookup returned, a ref that belongs to another company, a ref of the wrong kind for its criterion, a buyer no people lookup listed, a buyer without a buyer role, a buyer a lookup showed as suppressed, and an account a CRM lookup showed as blocked. Two rules are stricter than the grader on paper: a ref no lookup returned and a buyer no people lookup listed. A lookup is the only place either appears, so such a lead could pass only on a guess. The grader reads the first 20 leads of a list, so only those are checked.
 
@@ -107,14 +107,14 @@ The roster's identity includes the SHA-256 of `lab_arena/ranked_checks.py`, so a
 ```sh
 python -m scripts.collection_ranked_prospecting plan --submit-checks --scope canary --receipt "$PRIVATE/submit-checks-canary.json"
 python -m scripts.collection_ranked_prospecting plan --submit-checks --scope remainder --receipt "$PRIVATE/submit-checks-remainder.json"
-python -m scripts.collection_ranked_prospecting stage --submit-checks --batch pool-8885bb585508c15cb30333027e7022b7271baa064125f70a5c9e9b939b465f2f --directory "$OFFERS"
+python -m scripts.collection_ranked_prospecting stage --submit-checks --batch pool-a0599b154360bbcf83801e5e77724d8f91f4850a85cd1576b55e0ed1d3e57945 --directory "$OFFERS"
 python -m scripts.collection_ranked_prospecting report --submit-checks --experiment-inputs "$EXPERIMENT_INPUTS"
 ```
 
 | Scope | Jobs | Maximum inference cost | SHA-256 of queue receipt |
 | --- | ---: | ---: | --- |
-| Canary (`RP-s1`, control and checks) | 2 | $0.30 | `240c05fc18dfddd172d280db09cb3f8fb6475bc53e67112356bce6a9782c8ee3` |
-| Remainder (`RP-s2`..`RP-s36`) | 70 | $10.50 | `75db568fa26e97a2ec955dbdfa2629a325a709fe3a9f66b4bd0a4c6bf63411b2` |
+| Canary (`RP-s1`, control and checks) | 2 | $0.30 | `955fdc62ef1399ed9654faa3c2ddb1edfde441a54e937da0bbd9bfe37c4d1f62` |
+| Remainder (`RP-s2`..`RP-s36`) | 70 | $10.50 | `73f1ab7d46a32ac9b6a5334a38749d2bd26c62a534b69b0938c3e65fca8f7297` |
 
 The report gives each arm's returned, accepted and wrong leads, violations and settled cost, the difference on campaigns both arms finished, and what each arm's first list broke by rule. The control arm's count comes from replaying its own exchanges with the checks only counting. It also names each campaign an arm ended without a verified result, and gives a second difference that keeps those campaigns and counts that arm as no leads. Read both: an arm that fails more often must not look better for it.
 

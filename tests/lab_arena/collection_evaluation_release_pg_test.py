@@ -328,7 +328,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     install(p, 893)
     install(p, 893)
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 24
-    checks = batch_id(submit_checks=True)
+    checks = plan(submit_checks=True, cohort="mini_submit_checks_v1")[1]
     sc_models = [ranked_campaign.MINI] * 72
     sc_cases = [f"RP-s{i}" for i in range(1, 37) for _ in range(2)]
     sc_caps = {ranked_campaign.MINI: ranked_campaign.CAPS_MICROUSD[ranked_campaign.MINI]}
@@ -593,3 +593,34 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         j1 = claim_eval(rb, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rm, rc, r_routes_map, r_models_pair[1])
         assert j1["slot"] == 1
         settle_eval(j1, r_routes_map[r_models_pair[1]], f"{tag}-1")
+
+    # 11. Migration 900: a fresh submit-checks roster after the 893 canary was lost before dispatch.
+    for slot in range(3, 6):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,150000)",
+              (checks, slot), owner=True)
+    install(p, 900)
+    install(p, 900)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (checks,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=%s", (checks,), owner=True) == 3
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 60
+    checks_v2 = batch_id(submit_checks=True)
+    assert checks_v2 != checks
+    for slot in range(3):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,150000)",
+              (checks_v2, slot), owner=True)
+
+    def claim_checks_v2():
+        return claim_eval(checks_v2, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", sc_cases, sc_models, sc_caps,
+                          ranked_campaign.SUBMIT_CHECKS_ROUTES, ranked_campaign.MINI)
+
+    control = claim_checks_v2()
+    assert (control["slot"], control["scenario_id"], control["budget_microusd"]) == (0, "RP-s1", 150_000)
+    settle_eval(control, "primeintellect/flex", "checks-v2-control-0")
+    checked = claim_checks_v2()
+    assert (checked["slot"], checked["scenario_id"]) == (1, "RP-s1")
+    # The same rule as 893: slot 2 stays shut until both canary arms have settled.
+    assert claim_checks_v2() is None
+    settle_eval(checked, "primeintellect/flex", "checks-v2-arm-1", roster=checks_v2, other_roster=gate0_v3)
+    third = claim_checks_v2()
+    assert third["slot"] == 2
+    settle_eval(third, "primeintellect/flex", "checks-v2-control-2")

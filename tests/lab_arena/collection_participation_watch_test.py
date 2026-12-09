@@ -496,7 +496,8 @@ def test_low_emission_use_over_three_finalized_epochs_raises_one_queue_alert(tmp
         watch.save(tmp_path, {"utilization": watch.utilization_snapshot(tmp_path)})
         return json.loads((tmp_path / "status.json").read_text())["signals"]
 
-    alert = "collection used under 25% of its 90% emission limit for 3 finalized epochs; refill the selected queue"
+    alert = ("collection used under 25% of its 90% emission limit for 3 finalized epochs; fund only"
+             " decision-changing work, never more repeats of the 200 V3 patterns; otherwise let it burn")
     close(100, 40000)  # ~68% of the limit
     close(101, 0)      # burn-only epoch: no collection work at all
     close(102, 3000)
@@ -525,7 +526,8 @@ def test_approved_queue_reserve_warns_a_day_before_it_runs_out(tmp_path):
     import pytest
     from scripts import collection_participation_watch as watch
 
-    alert = "approved queue windows cover under 24 hours of starts; prepare and approve the next auto-refill windows"
+    alert = ("approved queue windows cover under 24 hours of starts; fund only decision-changing work,"
+             " never more repeats of the 200 V3 patterns; otherwise let it burn")
 
     def signals(runway=None, error=None):
         data = {"reserve": runway} if runway is not None else {"read_errors": {"reserve": error}}

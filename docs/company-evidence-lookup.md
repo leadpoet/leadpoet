@@ -71,8 +71,10 @@ and a target on verified provider costs. No new miner terms, profile or vault im
 - Inputs are public company domains only. A partner's or customer's account list needs that owner's OK.
 - Each funder's Deepline history shows the domains, so the benchmark's company set is treated as public.
 - Responses are not scrubbed. Raw replies stay in private lab storage and never enter Git.
-- 🔹 Deepline licenses output for internal use without sublicensing. Whether miner-funded output may
-  come to Leadpoet needs Gavin's call, or Deepline's written OK, before a live block.
+- Deepline licenses output for internal use without sublicensing. On 2026-12-09 Gavin decided that
+  miner-funded output may come to Leadpoet ("Yes, allowed"). That settles the licence question only:
+  canary and live blocks still follow the rollout below and need their own spend OK, and inputs stay
+  public company domains.
 
 ## Operating prerequisites
 

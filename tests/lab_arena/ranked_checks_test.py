@@ -373,7 +373,7 @@ def test_gateway_admits_only_the_checked_request_and_binds_it_to_the_checks_rost
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     token = "unit-test-only-gateway-authentication"
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
-    monkeypatch.setattr(gateway, "route_prices", lambda *args: {"internal_reasoning": "0"})
+    monkeypatch.setattr(gateway, "route_prices", lambda *args, **kwargs: {"internal_reasoning": "0"})
     case = ranked_cases.cases(True)[0]
     terminal = []
 

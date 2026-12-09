@@ -148,7 +148,7 @@ def test_vault_and_gateway_authorize_exact_gtm_evaluation_wire(monkeypatch, mode
     token = "fixture-token" * 4
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
-    monkeypatch.setattr(gateway, "route_prices", lambda *args: dict.fromkeys(broker.PRICED_COMPONENTS, "0"))
+    monkeypatch.setattr(gateway, "route_prices", lambda *args, **kwargs: dict.fromkeys(broker.PRICED_COMPONENTS, "0"))
 
     def native(name, params):
         assert name == "collection_consume_evaluation_request_v2"

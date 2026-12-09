@@ -88,15 +88,19 @@ def client():
 
 
 @lru_cache(maxsize=48)
-def route_prices(model, route, minute, *, correction=False):
+def route_prices(model, route, minute, *, correction=False, standing=False):
     # Only a bounded roster of approved models may reach this public catalog lookup.
+    # A standing (or research) call is priced as standing collection even when an
+    # evaluation roster pins the same model on the same route: the evaluation
+    # tariff and structured-output checks apply to evaluation requests only.
     from lab_arena.collection_broker import VERSIONS
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
     from lead_order_vault import icp_fit
-    if not correction and icp_fit.ROUTES.get(model) == route:
+    if not correction and not standing and icp_fit.ROUTES.get(model) == route:
         return endpoint_prices(icp_fit.ROUTES, models=[model])["models"][model]
     from lab_arena import ranked_campaign
-    if not correction and model not in CORRECTION_TEACHERS and ranked_campaign.ALL_ROUTES.get(model) == route:
+    if (not correction and not standing and model not in CORRECTION_TEACHERS
+            and ranked_campaign.ALL_ROUTES.get(model) == route):
         return endpoint_prices(ranked_campaign.ALL_ROUTES, models=[model])["models"][model]
 
     if model in HOSTED_STUDENT_ROUTES or model in CORRECTION_TEACHERS:
@@ -436,7 +440,7 @@ def consume(database, document, caller):
 
         if model != REFERENCE_MODEL or route != REFERENCE_ROUTE:
             raise ValueError("standing_vault_invalid_route")
-    price = route_prices(model, route, int(time.time() // 60)).copy()
+    price = route_prices(model, route, int(time.time() // 60), standing=not (measurement or evaluation)).copy()
     limits = document["limits"]
     if not isinstance(limits, dict) or set(limits) != {
         "prompt",

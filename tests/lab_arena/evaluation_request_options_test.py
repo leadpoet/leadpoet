@@ -60,10 +60,9 @@ RANKED_BATCHES = {
     "sol_sonnet": "pool-0fe37a6f2608c07ed25a9c32ac9ba286ef9566d183cf5f78c9c15ae7b9f72c43",
     "open27b": "pool-7372ef85eb63447f9eb9193557de089e45615dd7d56e4a71c4847b36f8a20333",
     "qwen_sol": "pool-945962594a38a22e6f8bb255d00cf42c62aaa1ac9d5ac011d973b638639f8d2d",
-    "mini_qwen": "pool-f24367a961d0d8bfd796cd3f9658bfdcffba0855432740cb210bb21b5535b7c8",
-    "kimi_flash": "pool-2219de1e8ef1b6d279011be9a3ca41c3cba020079969443bab322f97f93c6748",
-    "small_nemotron": "pool-8756a21a912daebcff87061d1a5bf66b85c225e7157a990d9be9f6c76959246e",
-    # Re-registered as v2 by #1768 (migration 900), which merged first.
+    "mini_qwen": "pool-eecc3652f1b9e6b13dcae3d9621c7c5c98cd6ebd1588d52e7dba8eb8f2f2400c",
+    "kimi_flash": "pool-ade865f1c0c30f5375f96c41224b114085a360d08485cd562f6f0258de3dcc04",
+    "small_nemotron": "pool-7d5a00261af76a0f2d5fc9d7e9ba6770a9c0d10e5d8ec8d3fc0e144504e98c26",
     "submit_checks": "pool-a0599b154360bbcf83801e5e77724d8f91f4850a85cd1576b55e0ed1d3e57945",
 }
 ICP_FIT_BATCH = "pool-e1230b4a3b15ef6dbf9646881e33235e67ed1b9161f7d46541c4609034b3183d"
@@ -145,7 +144,7 @@ def _authorize_through_gateway(monkeypatch, wire, *, rpc):
 
 
 def test_gateway_refuses_reasoning_for_a_roster_that_did_not_build_it_in(monkeypatch):
-    # mini_off_luna (905) freezes reasoning off for Mini; no roster freezes low effort.
+    # mini_off_luna (906) freezes reasoning off for Mini; no roster freezes low effort.
     request = with_options(gtm.request_for(ranked_campaign.MINI, CASE), {"reasoning": {"effort": "low"}})
 
     def never(name, params):

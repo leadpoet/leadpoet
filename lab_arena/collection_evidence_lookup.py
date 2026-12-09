@@ -93,11 +93,12 @@ def _missing(body):
 def _inner_status(body):
     """Classify a status carried inside a verified HTTP 200 Deepline reply.
 
-    UNVERIFIED against real Deepline, People Data Labs and PredictLeads shapes; a
-    five-domain shadow run will record real fixtures. An inner 404 or a "not_found"
-    error is a terminal miss. Any other inner numeric status except 200 is an error,
-    which leaves the job incomplete and unpaid. Deepline's own "completed" text status
-    is not numeric and is ignored.
+    Checked against real raw-intent replies on 2026-12-09: a found record arrives as
+    status "completed" with result.data; a People Data Labs miss as status "no_result",
+    result.data null and a zero bill (classified a miss by _missing); an empty PredictLeads
+    list as result.data []. An inner 404 or a "not_found" error is a terminal miss. Any
+    other inner numeric status except 200 is an error, which leaves the job incomplete
+    and unpaid. Deepline's own text statuses are not numeric and are ignored.
     """
     for level in (body, body.get("result") if isinstance(body, dict) else None):
         if not isinstance(level, dict):

@@ -325,13 +325,19 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             "seconds_per_campaign", ranked_campaign.SECONDS_PER_EPISODE
         )
         deadline = monotonic() + episode_seconds
-        min_call_window = 45 if episode_seconds > ranked_campaign.SECONDS_PER_EPISODE else 1
+        extended_episode = episode_seconds > ranked_campaign.SECONDS_PER_EPISODE
+        min_call_window = 45 if extended_episode else 1
+        max_call_seconds = (
+            (300 if model == ranked_campaign.QWEN27B else 240)
+            if extended_episode
+            else 100
+        )
 
         def generate(body):
             remaining = deadline - monotonic()
             if remaining < min_call_window:
                 raise TimeoutError("campaign time limit")
-            return adapter.ranked_evaluation_call(len(exchanges), body, min(100, remaining))
+            return adapter.ranked_evaluation_call(len(exchanges), body, min(max_call_seconds, remaining))
 
         public_actions = bounded or spec.batch_id == batch_id(True)
         arm_rule = {"checks": checks} if checks else {}
@@ -355,8 +361,10 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             raise ValueError("ranked campaign has an incomplete miner bill")
         cohort = spec.raw.get("settings", {}).get("cohort")
         require_canary_submit = cohort not in (
-            "gate0_mini_sol_v5", "qwen_sol_v1", "mini_qwen_v1", "mini_qwen_v2", "mini_qwen_v3",
-            "kimi_flash_v1", "kimi_flash_v2", "small_nemotron_v1", "small_nemotron_v2",
+            "gate0_mini_sol_v5", "qwen_sol_v1",
+            "mini_qwen_v1", "mini_qwen_v2", "mini_qwen_v3", "mini_qwen_v4",
+            "kimi_flash_v1", "kimi_flash_v2", "kimi_flash_v3",
+            "small_nemotron_v1", "small_nemotron_v2", "small_nemotron_v3",
             # The control arm is the untuned Mini that Gate 0 v5 exempted after its RP-s1 canaries.
             "mini_submit_checks_v2",
         )

@@ -25,10 +25,10 @@ Migrations `889-gtm-workflow-evaluation-rosters.sql`, `891-gate0-and-gtm-v2-eval
 | GTM Workflows Gate 0 v2 (`Mini` + `Sol`, `891`) | `pool-cb3d63271ff1eea7085878da00bb391f541b70974d1fe76f7ccd0405a9b60fa9` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `23f20806bcc90b88b290e7725f64b4cd7720e8d5e102cac56eb09ad0729241a3` |
 | GTM Workflows Frontier v2 (`Mini` + `Sonnet`, `891`) | `pool-e029aae0095f09abd5b45166f618735a12b6b8b4051d96a2a0bbddbd0a505d7e` | Canary (`GTM-s1`) | 2 | $0.10 | `d96921da2d965910151756997fdda30ec42285020255194598ca460bfed75379` |
 | GTM Workflows Frontier v2 (`Mini` + `Sonnet`, `891`) | `pool-e029aae0095f09abd5b45166f618735a12b6b8b4051d96a2a0bbddbd0a505d7e` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `3602ecb9170278fbbf471dc3b34c8d252d2a3cc83a1f34f990d4ccce0126a97c` |
-| GTM Workflows Cost (`Mini` + `GPT-6 Luna`, `905`) | `pool-4c21987dc38a55826ff28a80b4f1ab50bf26a5c2d1afba64d6de61c3fba4a640` | Canary (`GTM-s1`) | 2 | $0.10 | `9f347da672ef47cd748b0ee44cee20f0683b5db7dabe1125869a7907791cd3c0` |
-| GTM Workflows Cost (`Mini` + `GPT-6 Luna`, `905`) | `pool-4c21987dc38a55826ff28a80b4f1ab50bf26a5c2d1afba64d6de61c3fba4a640` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `60ff80aff3b8c4c99eaf4beb8f5296c786efad3139686fe3c4b82ce46146db82` |
-| GTM Workflows Cost (reasoning-off `Mini` + `GPT-6 Luna`, `905`) | `pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb` | Canary (`GTM-s1`) | 2 | $0.10 | `752040c78a93329a661e1e38b8095b28c40ac527ca01af70657f4c89fc21c558` |
-| GTM Workflows Cost (reasoning-off `Mini` + `GPT-6 Luna`, `905`) | `pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `19043b908be578125796202875e02d689e29ede082a7bca18977254c71701c0a` |
+| GTM Workflows Cost (`Mini` + `GPT-6 Luna`, `906`) | `pool-4c21987dc38a55826ff28a80b4f1ab50bf26a5c2d1afba64d6de61c3fba4a640` | Canary (`GTM-s1`) | 2 | $0.10 | `9f347da672ef47cd748b0ee44cee20f0683b5db7dabe1125869a7907791cd3c0` |
+| GTM Workflows Cost (`Mini` + `GPT-6 Luna`, `906`) | `pool-4c21987dc38a55826ff28a80b4f1ab50bf26a5c2d1afba64d6de61c3fba4a640` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `60ff80aff3b8c4c99eaf4beb8f5296c786efad3139686fe3c4b82ce46146db82` |
+| GTM Workflows Cost (reasoning-off `Mini` + `GPT-6 Luna`, `906`) | `pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb` | Canary (`GTM-s1`) | 2 | $0.10 | `752040c78a93329a661e1e38b8095b28c40ac527ca01af70657f4c89fc21c558` |
+| GTM Workflows Cost (reasoning-off `Mini` + `GPT-6 Luna`, `906`) | `pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `19043b908be578125796202875e02d689e29ede082a7bca18977254c71701c0a` |
 
 ## Operator launch commands
 
@@ -66,7 +66,7 @@ Migrations `889-gtm-workflow-evaluation-rosters.sql`, `891-gate0-and-gtm-v2-eval
    python -m scripts.prepare_collection_experiment gtm-workflows report --sonnet --blind-drafts
    ```
 
-## Mini + GPT-6 Luna cost rosters (Migration 905)
+## Mini + GPT-6 Luna cost rosters (Migration 906)
 
 `--mini-luna` pairs `thinkingmachines/inkling-2-mini` (`primeintellect/flex`) with `openai/gpt-6-luna` (`azure`, the only Luna endpoint in OpenRouter's strict zero-retention inventory, revision `openai/gpt-6-luna-20260922`) on `GTM-s1..80`. Both arms run at provider-default reasoning with `4096` max output tokens; Luna's price ceiling is Azure's 272k-prompt tier (`$0.20` / `$0.75` per million), as Sol's is. Luna is the cheapest frontier reference in the December 9 Poet-26B cost tests (PRs 119 and 120), where Mini with reasoning disabled plus a host-filled target column cost about 0.57x Luna per correct answer on 60 held-out cases.
 

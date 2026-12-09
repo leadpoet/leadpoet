@@ -82,7 +82,7 @@ def test_gtm_operator_receipts_match_pinned_digests(tmp_path, capsys, sonnet, ca
         (False, 158, "60ff80aff3b8c4c99eaf4beb8f5296c786efad3139686fe3c4b82ce46146db82"),
     ],
 )
-def test_mini_luna_receipts_match_migration_905(tmp_path, capsys, canary, count, expected_sha):
+def test_mini_luna_receipts_match_migration_906(tmp_path, capsys, canary, count, expected_sha):
     from scripts.collection_gtm_workflows import cli
 
     path = tmp_path / "scope.json"
@@ -101,7 +101,7 @@ def test_mini_luna_receipts_match_migration_905(tmp_path, capsys, canary, count,
         (False, 158, "19043b908be578125796202875e02d689e29ede082a7bca18977254c71701c0a"),
     ],
 )
-def test_mini_off_luna_receipts_match_migration_905(tmp_path, capsys, canary, count, expected_sha):
+def test_mini_off_luna_receipts_match_migration_906(tmp_path, capsys, canary, count, expected_sha):
     from scripts.collection_gtm_workflows import cli
 
     path = tmp_path / "scope.json"

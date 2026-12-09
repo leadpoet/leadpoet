@@ -43,9 +43,9 @@ def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, 
               "ranked-prospecting-frontier-sol-sonnet-v1-" if sol_sonnet else
               "ranked-prospecting-open27b-qwen-deepseek-v1-" if open27b else
               "ranked-prospecting-open27b-qwen-sol-v1-" if qwen_sol else
-              "ranked-prospecting-open27b-mini-qwen-v3-" if mini_qwen else
-              "ranked-prospecting-open-kimi-flash-v2-" if kimi_flash else
-              "ranked-prospecting-open-small-nemotron-v2-" if small_nemotron else
+              "ranked-prospecting-open27b-mini-qwen-v4-" if mini_qwen else
+              "ranked-prospecting-open-kimi-flash-v3-" if kimi_flash else
+              "ranked-prospecting-open-small-nemotron-v3-" if small_nemotron else
               "ranked-prospecting-bounded-actions-v3-" if bounded_actions else
               "ranked-prospecting-public-actions-v2-" if public_actions else "ranked-prospecting-20261204-")
     receipt = {

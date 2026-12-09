@@ -578,12 +578,14 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                  (rmq2_batch, rkf1_batch, rsn1_batch), owner=True) == 0
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 58
 
-    for r_kwargs, r_models_pair, r_routes_map, tag in (
-        ({"mini_qwen": True}, ranked_campaign.RANKED_MINI_QWEN_MODELS, ranked_campaign.RANKED_MINI_QWEN_ROUTES, "rmq3"),
-        ({"kimi_flash": True}, ranked_campaign.RANKED_KIMI_FLASH_MODELS, ranked_campaign.RANKED_KIMI_FLASH_ROUTES, "rkf2"),
-        ({"small_nemotron": True}, ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS, ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES, "rsn2"),
+    rmq3_batch = plan(mini_qwen=True, cohort="mini_qwen_v3")[1]
+    rkf2_batch = plan(kimi_flash=True, cohort="kimi_flash_v2")[1]
+    rsn2_batch = plan(small_nemotron=True, cohort="small_nemotron_v2")[1]
+    for rb, r_models_pair, r_routes_map, tag in (
+        (rmq3_batch, ranked_campaign.RANKED_MINI_QWEN_MODELS, ranked_campaign.RANKED_MINI_QWEN_ROUTES, "rmq3"),
+        (rkf2_batch, ranked_campaign.RANKED_KIMI_FLASH_MODELS, ranked_campaign.RANKED_KIMI_FLASH_ROUTES, "rkf2"),
+        (rsn2_batch, ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS, ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES, "rsn2"),
     ):
-        rb = batch_id(**r_kwargs)
         rm = [m for _ in range(36) for m in r_models_pair]
         rc = {m: ranked_campaign.CAPS_MICROUSD[m] for m in r_models_pair}
         for slot in range(2):
@@ -627,10 +629,35 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert third["slot"] == 2
     settle_eval(third, "primeintellect/flex", "checks-v2-control-2")
 
-    # 12. Migration 905: Inkling-2-Mini + GPT-6 Luna on the 80 v1 GTM cases, default and reasoning-off Mini.
+    # 12. Migration 905: fresh 900s Ranked Prospecting rosters (v4/v3/v3) after per-call timeout + gateway cutover.
     install(p, 905)
     install(p, 905)
-    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 64
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id IN (%s,%s,%s)",
+                 (rmq3_batch, rkf2_batch, rsn2_batch), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 66
+
+    for r_kwargs, r_models_pair, r_routes_map, tag in (
+        ({"mini_qwen": True}, ranked_campaign.RANKED_MINI_QWEN_MODELS, ranked_campaign.RANKED_MINI_QWEN_ROUTES, "rmq4"),
+        ({"kimi_flash": True}, ranked_campaign.RANKED_KIMI_FLASH_MODELS, ranked_campaign.RANKED_KIMI_FLASH_ROUTES, "rkf3"),
+        ({"small_nemotron": True}, ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS, ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES, "rsn3"),
+    ):
+        rb = batch_id(**r_kwargs)
+        rm = [m for _ in range(36) for m in r_models_pair]
+        rc = {m: ranked_campaign.CAPS_MICROUSD[m] for m in r_models_pair}
+        for slot in range(2):
+            p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+                  (rb, slot, rc[rm[slot]]), owner=True)
+        j0 = claim_eval(rb, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rm, rc, r_routes_map, r_models_pair[0])
+        assert j0["slot"] == 0
+        settle_eval(j0, r_routes_map[r_models_pair[0]], f"{tag}-0")
+        j1 = claim_eval(rb, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rm, rc, r_routes_map, r_models_pair[1])
+        assert j1["slot"] == 1
+        settle_eval(j1, r_routes_map[r_models_pair[1]], f"{tag}-1")
+
+    # 13. Migration 906: Inkling-2-Mini + GPT-6 Luna on the 80 v1 GTM cases, default and reasoning-off Mini.
+    install(p, 906)
+    install(p, 906)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 70
     gml = gtm_measure.batch_id("mini_luna")
     _, gml_models, gml_routes = gtm_measure.roster_config("mini_luna")
     assert gml_routes == {ranked_campaign.MINI: "primeintellect/flex", ranked_campaign.LUNA: "azure"}

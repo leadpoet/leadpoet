@@ -626,7 +626,7 @@ def main():
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
     return bool(data["read_errors"].keys() - {"settlement", "exports", "logging_enforcement", "utilization", "reserve",
-                                              "retention"})
+                                              "retention", "settled_usage_sweep"})
 
 
 if __name__ == "__main__":

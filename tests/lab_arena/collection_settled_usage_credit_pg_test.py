@@ -33,8 +33,8 @@ def settled(current):
     p.record(before, before_token, "generate-1", 3, "gen-before", status=200)
     p.rpc("finish", before["job_id"], before_token, "failed", Json({}), None, 201)
     install(p, 866)
-    install(p, 906)
-    install(p, 906)  # A second apply is a no-op.
+    install(p, 907)
+    install(p, 907)  # A second apply is a no-op.
     return p, before
 
 

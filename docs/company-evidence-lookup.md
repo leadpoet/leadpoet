@@ -49,7 +49,7 @@ and a target on verified provider costs. No new miner terms, profile or vault im
   journals each one. A verified 200 reply with no result is `miss` and is paid. A non-200 reply, an
   inner error, an uncertain cost, a budget refusal or a privacy-refused reply ends the plan. The job is
   then incomplete and stays out of the export, but every settled call is still paid to its key owner
-  (migration 906). A plan that settles at 0 closes as failed.
+  (migration 907). A plan that settles at 0 closes as failed.
 - **Capture:** each raw Deepline reply, non-200 and refused replies included, is stored as a private
   artifact before any privacy check (`raw_response_sink` on the broker, off by default). Interruption
   records list every raw reply by hash.

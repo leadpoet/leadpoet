@@ -277,6 +277,31 @@ def test_876_withdraws_only_dead_retired_draws_and_approves_reserves(refill):
     assert audits(p) == []
 
 
+def test_904_approves_the_next_48_fresh_frontier_reserves(refill):
+    p = refill
+    scripts = Path(__file__).resolve().parents[2].joinpath("scripts")
+    sql = next(scripts.glob("904-*.sql")).read_text()
+    approved = re.findall(
+        r"\('([0-9a-f]{64})',\n   'auto-refill: fresh C1 base window, P7-P10 ordinals (\d+)-(\d+) ", sql
+    )
+    checked = re.findall(r"\('([0-9a-f]{64})',(\d+),(\d+)::bigint\)", sql)
+    assert len(approved) == len({h for h, _, _ in approved}) == 48
+    assert [h for h, _, _ in approved] == [h for h, _, _ in checked]
+    spans = [(int(a), int(b)) for _, a, b in approved]
+    assert spans[0] == (2400, 2425) and spans[-1] == (3576, 3599)
+    assert all(nxt[0] == prev[1] + 1 for prev, nxt in zip(spans, spans[1:]))
+    earlier = re.findall(r"'([0-9a-f]{64})'", next(scripts.glob("876-*.sql")).read_text())
+    assert not {h for h, _, _ in approved} & set(earlier)
+    install(p, 904)
+    install(p, 904)
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd))"
+        " from arena_ops.approved_scopes where enabled and purpose like 'auto-refill:%%'",
+        owner=True,
+    ) == [48, 134_400, 13_728_000_000]
+    assert audits(p) == []
+
+
 def runway(p, *, role="lab_arena_service"):
     with closing(p.driver.connect(**p.dsn)) as conn, conn, conn.cursor() as c:
         c.execute("set local role " + role)

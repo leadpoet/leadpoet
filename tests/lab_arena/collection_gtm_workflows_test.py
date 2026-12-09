@@ -164,7 +164,7 @@ def test_vault_binds_reasoning_off_wire_to_its_own_batch(monkeypatch):
     url = urlsplit("/api/v1/chat/completions")
     assert Vault._authorize_standing(vault, scope, "POST", url, wire, "sealed", header) is False
     assert calls == [("collection_consume_evaluation_request_v1", off_batch)]
-    # The plain Mini request still resolves its batch from the job row.
+    # The plain Mini request resolves its batch from the job row (v2), which refuses reasoning-off jobs.
     plain = ranked_campaign.wire_bytes(gtm.request_for(model, cid))
     assert Vault._authorize_standing(vault, scope, "POST", url, plain, "sealed", header) is False
     assert calls[-1] == ("collection_consume_evaluation_request_v2", None)
@@ -457,7 +457,7 @@ def test_every_gtm_roster_prices_each_model_at_its_frozen_ceiling(roster):
         collection_prices.broker._DIRECT_URLOPEN = orig_open
 
 
-def _accepted_job(spec, slot, action, store, cost):
+def _accepted_job(spec, slot, action, store, cost, request_sha256=None):
     hashes = gtm.roster_request_hashes(spec.raw["roster"])
     case, arm, _ = spec.slots[slot]
     cid, model = case["scenario_id"], arm["model"]
@@ -469,7 +469,7 @@ def _accepted_job(spec, slot, action, store, cost):
         "job_id": f"job-{slot}", "batch_id": spec.batch_id, "slot": slot, "case_id": cid,
         "family": gtm.cases()[cid][0], "model": model, "action": action,
         "passed": gtm.grade_decision(cid, action)["passed"], "contact_p9_hard_fail": False,
-        "request_sha256": hashes[model, cid],
+        "request_sha256": request_sha256 or hashes[model, cid],
         "response_sha256": sha256(resp_str.encode()).hexdigest(),
         "cost_microusd": cost, "generation_id": f"gen-{slot}", "response": resp_str, "elapsed_ms": 700,
     }
@@ -520,6 +520,11 @@ def test_mini_off_luna_report_reads_its_own_frozen_requests():
     objects = SimpleNamespace(get_bounded=lambda k, limit: store[k])
     rep = gtm.report(jobs, objects, roster="mini_off_luna")
     assert rep["models"][ranked_campaign.MINI]["passed"] == rep["models"][ranked_campaign.LUNA]["passed"] == 1
-    # A receipt carrying the default Mini request does not verify under the reasoning-off roster.
+    # Jobs of this batch are not read as another roster's.
     with pytest.raises(ValueError):
         gtm.report(jobs, objects, roster="mini_luna")
+    # A receipt carrying the default Mini request does not verify under the reasoning-off roster.
+    plain = _accepted_job(spec, 40, _oracle_answer("GTM-s21"), store, 40,
+                          request_sha256=gtm.request_hashes()[ranked_campaign.MINI, "GTM-s21"])
+    with pytest.raises(ValueError):
+        gtm.report([plain, jobs[1]], objects, roster="mini_off_luna")

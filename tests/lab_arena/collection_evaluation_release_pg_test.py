@@ -195,7 +195,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                      Json(cases), Json(models), Json(dict.fromkeys(routes, 0)), Json(caps),
                      POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
 
-    def settle_eval(job, route, label, *, extra_turn_blocked=False, roster=None, other_roster=None):
+    def settle_eval(job, route, label, *, extra_turn_blocked=False, roster=None, other_roster=None, plain_refused=False):
         req_hash = digest("req-" + label)
         sealed = "lov1.ranked-evaluation-fixture"
         env_hash = digest(sealed)
@@ -205,6 +205,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         sql = "select public.collection_consume_evaluation_request_v2(" + ",".join(["%s"] * 13) + ")"
         if roster:  # the gateway names the roster itself for a request only the checked loop can make
             named = "select public.collection_consume_evaluation_request_v1(" + ",".join(["%s"] * 14) + ")"
+            if plain_refused:  # the job-row path refuses this roster's jobs
+                assert p.sql(sql, (*core, job["scenario_id"], None, None)) is None
             assert p.sql(named, (*core, other_roster, job["scenario_id"], None, None)) is None
             receipt = p.sql(named, (*core, roster, job["scenario_id"], None, None))
         else:
@@ -652,7 +654,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
               (gmo, slot), owner=True)
     jo0 = claim_eval(gmo, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.MINI)
     assert (jo0["batch_id"], jo0["slot"]) == (gmo, 0)
-    settle_eval(jo0, "primeintellect/flex", "gtm-mini-off-luna-0")
+    # Mini's reasoning-off request is bound to this batch by the gateway (v1); the job-row path (v2) refuses it,
+    # and so does v1 named with the default-reasoning roster.
+    settle_eval(jo0, "primeintellect/flex", "gtm-mini-off-luna-0", roster=gmo, other_roster=gml, plain_refused=True)
     jo1 = claim_eval(gmo, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.LUNA)
     assert (jo1["batch_id"], jo1["slot"]) == (gmo, 1)
     settle_eval(jo1, "azure", "gtm-mini-off-luna-1")

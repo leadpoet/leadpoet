@@ -317,4 +317,4 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         settle_eval(js, second_route, f"gtm-{roster}-second-1")
         jm2 = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, first_model)
         assert jm2["slot"] == 2
-        settle_eval(jm2, first_route, f"gtm-{roster}-first-2", extra_turn_blocked=True)
+        settle_eval(jm2, first_route, f"gtm-{roster}-first-2", extra_turn_blocked=(roster in ("gate0", "open27b")))

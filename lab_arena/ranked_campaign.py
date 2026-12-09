@@ -27,6 +27,8 @@ ALL_ROUTES = {
 }
 GATE0_ROUTES = {model: ALL_ROUTES[model] for model in GATE0_MODELS}
 RANKED_SOL_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in RANKED_SOL_SONNET_MODELS}
+SUBMIT_CHECKS_MODELS = (MINI, MINI)  # the same model twice: the original loop, then the checked one
+SUBMIT_CHECKS_ROUTES = {MINI: ALL_ROUTES[MINI]}
 ICP_FRONTIER_ROUTES = {model: ALL_ROUTES[model] for model in ICP_FRONTIER_MODELS}
 GTM_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in GTM_SONNET_MODELS}
 GTM_SOL_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in GTM_SOL_SONNET_MODELS}

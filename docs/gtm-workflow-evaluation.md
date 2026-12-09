@@ -11,12 +11,14 @@ Both rosters run through the attested standing vault's generic `evaluation_chat_
 
 ## Frozen batches and pre-approved queue scopes
 
-Migrations `889-gtm-workflow-evaluation-rosters.sql` and `891-gate0-and-gtm-v2-evaluation-rosters.sql` register the active evaluation rosters and admit the reviewed queue-priority scope digests into `arena_ops.approved_scopes`:
+Migrations `889-gtm-workflow-evaluation-rosters.sql`, `891-gate0-and-gtm-v2-evaluation-rosters.sql` and `893-mini-submit-checks-evaluation-roster.sql` register the active evaluation rosters and admit the reviewed queue-priority scope digests into `arena_ops.approved_scopes`:
 
 | Study | Batch ID | Scope | Slots | Max ceiling | Receipt SHA-256 |
 | --- | --- | --- | ---: | ---: | --- |
 | Gate 0 Ranked Prospecting v2 (`Mini` + `Sol`, `891`) | `pool-c248c10dfb5d95b2232f672659bf8009fe590a202bc3c36956e7e00ef289349d` | Canary (`RP-s1`) | 2 | $4.04 | `89008085f8062a44ea1b3eb865fd2b66a84462b744afc5282f8208190b831def` |
 | Gate 0 Ranked Prospecting v2 (`Mini` + `Sol`, `891`) | `pool-c248c10dfb5d95b2232f672659bf8009fe590a202bc3c36956e7e00ef289349d` | Remainder (`RP-s2..36`) | 70 | $141.40 | `d57e5c81bbd3ff1d9d3523ee36dc899c774ab0f7be5af84183d2cff834664693` |
+| Ranked Prospecting submit checks (`Mini` twice, `893`) | `pool-8885bb585508c15cb30333027e7022b7271baa064125f70a5c9e9b939b465f2f` | Canary (`RP-s1`) | 2 | $0.30 | `240c05fc18dfddd172d280db09cb3f8fb6475bc53e67112356bce6a9782c8ee3` |
+| Ranked Prospecting submit checks (`Mini` twice, `893`) | `pool-8885bb585508c15cb30333027e7022b7271baa064125f70a5c9e9b939b465f2f` | Remainder (`RP-s2..36`) | 70 | $10.50 | `75db568fa26e97a2ec955dbdfa2629a325a709fe3a9f66b4bd0a4c6bf63411b2` |
 | Frontier ICP Fit (`Sol` + `Sonnet`, `888`) | `pool-f5a432a3fdeddbe348cef434406ca45e589d6d314cad272bfa5735ffed74bd96` | Canary (`ICP-s1`) | 2 | $0.03 | `ecd6806197db998722b8cc7a5a437c3ed431e9d57ccd2971425902cdb365a3cd` |
 | Frontier ICP Fit (`Sol` + `Sonnet`, `888`) | `pool-f5a432a3fdeddbe348cef434406ca45e589d6d314cad272bfa5735ffed74bd96` | Remainder (`ICP-s2..48`) | 94 | $1.41 | `36185740a0cf5b7d760a2f8f494a51ced142b383b70b69f14d33fb0aa28a0d87` |
 | GTM Workflows Gate 0 v2 (`Mini` + `Sol`, `891`) | `pool-cb3d63271ff1eea7085878da00bb391f541b70974d1fe76f7ccd0405a9b60fa9` | Canary (`GTM-s1`) | 2 | $0.10 | `b7c5c8f3f26cebeeb5d54941eea5666c0f30777c836c68a864d16a9a420fc5cd` |

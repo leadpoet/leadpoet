@@ -144,6 +144,7 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False):
     ranked_eval_routes = routes in (
         ranked_campaign.ROUTES,
         ranked_campaign.GATE0_ROUTES,
+        ranked_campaign.SUBMIT_CHECKS_ROUTES,
         ranked_campaign.ICP_FRONTIER_ROUTES,
         ranked_campaign.GTM_SONNET_ROUTES,
         ranked_campaign.ALL_ROUTES,

@@ -7,6 +7,7 @@ import json
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 from lab_arena import ranked_campaign as route
 from lab_arena import ranked_cases as bank
+from lab_arena import ranked_checks
 
 
 SCHEMA = "collection.ranked-prospecting-evaluation.v1"
@@ -14,11 +15,13 @@ PUBLIC_ACTION_POLICY = "grade_public_actions_v2"
 GATE0_COHORT = "gate0_mini_sol_v3"
 LEGACY_GATE0_COHORTS = ("gate0_mini_sol_v1", "gate0_mini_sol_v2")
 SOL_SONNET_COHORT = "frontier_sol_sonnet_v1"
-STRICT_SCHEMA_COHORTS = (GATE0_COHORT, SOL_SONNET_COHORT)
+SUBMIT_CHECKS_COHORT = "mini_submit_checks_v1"
+STRICT_SCHEMA_COHORTS = (GATE0_COHORT, SOL_SONNET_COHORT, SUBMIT_CHECKS_COHORT)
 
 
-def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, cohort=None):
-    if sum(map(bool, (public_actions, bounded_actions, gate0, sol_sonnet))) > 1:
+def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, cohort=None,
+         submit_checks=False):
+    if sum(map(bool, (public_actions, bounded_actions, gate0, sol_sonnet, submit_checks))) > 1:
         raise ValueError("ranked campaign modes are mutually exclusive")
     if cohort is not None:
         if gate0 and cohort not in (GATE0_COHORT, *LEGACY_GATE0_COHORTS):
@@ -30,15 +33,16 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
     effective_cohort = (
         (GATE0_COHORT if cohort is None else cohort)
         if gate0
-        else (SOL_SONNET_COHORT if sol_sonnet else None)
+        else (SOL_SONNET_COHORT if sol_sonnet else SUBMIT_CHECKS_COHORT if submit_checks else None)
     )
     strict_schema = effective_cohort in STRICT_SCHEMA_COHORTS
     models = (
         route.GATE0_MODELS
         if gate0
-        else (route.RANKED_SOL_SONNET_MODELS if sol_sonnet else (route.SONNET, route.OPUS))
+        else (route.RANKED_SOL_SONNET_MODELS if sol_sonnet
+              else route.SUBMIT_CHECKS_MODELS if submit_checks else (route.SONNET, route.OPUS))
     )
-    bounded = bounded_actions or gate0 or sol_sonnet
+    bounded = bounded_actions or gate0 or sol_sonnet or submit_checks
     cases = bank.cases(bounded)
     schema_sha = bank.STRICT_ACTION_SCHEMA_SHA256 if strict_schema else bank.ACTION_SCHEMA_SHA256
     manifest = {
@@ -65,6 +69,11 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
         manifest["settings"]["response_policy"] = PUBLIC_ACTION_POLICY
     if effective_cohort is not None:
         manifest["settings"]["cohort"] = effective_cohort
+    if submit_checks:
+        # Untuned Mini twice on each campaign: slot 2n is the original loop, slot 2n+1 runs behind the checks.
+        manifest["arms"][0]["arm"], manifest["arms"][1]["arm"] = "control", "checks"
+        manifest["arms"][1]["checks"] = ranked_checks.POLICY
+        manifest["settings"]["checks_sha256"] = ranked_checks.source_sha256()
     blob = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                       allow_nan=False).encode()
     batch_id = "pool-" + sha256(blob).hexdigest()
@@ -78,12 +87,13 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
 
 
 @lru_cache(maxsize=16)
-def batch_id(public_actions=False, *, bounded_actions=False, gate0=False, sol_sonnet=False):
+def batch_id(public_actions=False, *, bounded_actions=False, gate0=False, sol_sonnet=False, submit_checks=False):
     return plan(
         public_actions=public_actions,
         bounded_actions=bounded_actions,
         gate0=gate0,
         sol_sonnet=sol_sonnet,
+        submit_checks=submit_checks,
     )[1]
 
 
@@ -94,14 +104,17 @@ def load(raw):
     cohort = settings.get("cohort") if isinstance(settings, dict) else None
     gate0 = cohort in (GATE0_COHORT, *LEGACY_GATE0_COHORTS)
     sol_sonnet = cohort == SOL_SONNET_COHORT
-    public_actions = not (gate0 or sol_sonnet) and isinstance(settings, dict) and settings.get("response_policy") == PUBLIC_ACTION_POLICY
-    bounded = not (gate0 or sol_sonnet) and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
+    submit_checks = cohort == SUBMIT_CHECKS_COHORT
+    fixed = gate0 or sol_sonnet or submit_checks
+    public_actions = not fixed and isinstance(settings, dict) and settings.get("response_policy") == PUBLIC_ACTION_POLICY
+    bounded = not fixed and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
     manifest, batch, _ = plan(
         public_actions=public_actions,
         bounded_actions=bounded,
         gate0=gate0,
         sol_sonnet=sol_sonnet,
         cohort=cohort if (gate0 or sol_sonnet) else None,
+        submit_checks=submit_checks,
     )
     if raw != manifest:
         raise ValueError("ranked offer differs from the frozen experiment")
@@ -110,7 +123,8 @@ def load(raw):
     routes = (
         route.GATE0_ROUTES
         if gate0
-        else (route.RANKED_SOL_SONNET_ROUTES if sol_sonnet else route.ROUTES)
+        else (route.RANKED_SOL_SONNET_ROUTES if sol_sonnet
+              else route.SUBMIT_CHECKS_ROUTES if submit_checks else route.ROUTES)
     )
     return Experiment(raw, "sha256:" + identity, batch, dict(routes), slots,
                       BatchPolicy(batch, identity, raw["action_schema_sha256"]))

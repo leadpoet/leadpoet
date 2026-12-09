@@ -305,8 +305,12 @@ def load_case(
 
 
 def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
-             *, public_actions: bool = False) -> dict[str, Any]:
-    """Execute the original tool loop against an injected, provider-neutral callback."""
+             *, public_actions: bool = False, checks: str | None = None) -> dict[str, Any]:
+    """Execute the original tool loop against an injected, provider-neutral callback.
+
+    ``checks`` puts the reviewed submit checks in front of the campaign: "block" sends a list that breaks
+    a rule back to the model, "shadow" only counts. None is the original loop, byte for byte.
+    """
 
     contract = _contract()
     allowed_models = (
@@ -316,12 +320,18 @@ def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str,
     )
     if model not in allowed_models or not callable(provider_call):
         raise RankedCampaignError("unsupported frontier model or provider callback")
-    return _run_case(case, model, provider_call, contract, public_actions)
+    return _run_case(case, model, provider_call, contract, public_actions, checks)
 
 
-def _run_case(case, model, provider_call, contract, public_actions):
+def _run_case(case, model, provider_call, contract, public_actions, checks=None):
     desk = case.harness.policy.Desk(case.task)
     desk.list_directory()
+    gate = None
+    if checks is not None:
+        from lab_arena import ranked_checks
+        if checks not in ranked_checks.MODES:
+            raise RankedCampaignError("unknown ranked checks mode")
+        gate = ranked_checks.SubmitChecks(case.harness, case.brief, checks)
     messages = json.loads(json.dumps(case.messages, ensure_ascii=False))
     counts = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "tool_errors": 0}
     tool_counts: dict[str, int] = {}
@@ -383,7 +393,11 @@ def _run_case(case, model, provider_call, contract, public_actions):
                 break
             name = call["name"]
             tool_counts[name] = tool_counts.get(name, 0) + 1
-            result = case.harness.run.dispatch(desk.world, name, call["arguments"])
+            if gate is None:
+                result = case.harness.run.dispatch(desk.world, name, call["arguments"])
+            else:
+                result = gate.call(lambda arguments, name=name: case.harness.run.dispatch(desk.world, name, arguments),
+                                   name, call["arguments"], step)
             counts["tool_errors"] += int(result.get("status") == "error")
             case.harness.run._assert_public(result)
             results.append({"name": name, "result": result})
@@ -396,6 +410,8 @@ def _run_case(case, model, provider_call, contract, public_actions):
                          {"role": "user", "content": json.dumps({"tool_results": results,
                           "turns_remaining": contract.MAX_TURNS - 1 - step}, ensure_ascii=False,
                           sort_keys=True, separators=(",", ":"))}])
+    if gate is not None:
+        gate.close(lambda arguments: case.harness.run.dispatch(desk.world, "submit", arguments))
     grade = case.harness.score.grade(case.task, desk.world)
     if not isinstance(grade, Mapping):
         raise RankedCampaignError("native scorer returned no grade")
@@ -417,7 +433,8 @@ def _run_case(case, model, provider_call, contract, public_actions):
             "provenance": {"manifest_sha256": ranked_cases.MANIFEST_SHA256,
                            "runner_sha256": ranked_cases.RUNNER_SHA256,
                            "harness_commit": ranked_cases.HARNESS_COMMIT,
-                           "action_schema_sha256": _digest(case.response_format)}}
+                           "action_schema_sha256": _digest(case.response_format)},
+            **({"checks": gate.report()} if gate is not None else {})}
 
 
 __all__ = ["COMPONENT_SHA256", "FrozenCase", "NativeHarness", "RankedCampaignError", "load_case", "load_harness", "run_case"]

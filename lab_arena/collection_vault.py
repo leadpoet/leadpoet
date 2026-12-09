@@ -394,6 +394,7 @@ def consume(database, document, caller):
                 **ranked_campaign.GTM_KIMI_MISTRAL_ROUTES,
                 **ranked_campaign.GTM_NEMOTRON_FLASH_ROUTES,
                 **ranked_campaign.GTM_SMALL_MINI_ROUTES,
+                **ranked_campaign.GTM_MINI_LUNA_ROUTES,
             }
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or scenario is None or turn != 0

@@ -1,4 +1,5 @@
 import copy
+from decimal import Decimal
 from hashlib import sha256
 import json
 from types import SimpleNamespace
@@ -74,6 +75,25 @@ def test_gtm_operator_receipts_match_pinned_digests(tmp_path, capsys, sonnet, ca
     assert [row[1] for row in slots] == expected_indices
 
 
+@pytest.mark.parametrize(
+    "canary,count,expected_sha",
+    [
+        (True, 2, "9f347da672ef47cd748b0ee44cee20f0683b5db7dabe1125869a7907791cd3c0"),
+        (False, 158, "60ff80aff3b8c4c99eaf4beb8f5296c786efad3139686fe3c4b82ce46146db82"),
+    ],
+)
+def test_mini_luna_receipts_match_migration_905(tmp_path, capsys, canary, count, expected_sha):
+    from scripts.collection_gtm_workflows import cli
+
+    path = tmp_path / "scope.json"
+    assert cli(["plan", "--mini-luna", "--receipt", str(path)] + (["--canary"] if canary else [])) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["batch"] == "pool-4c21987dc38a55826ff28a80b4f1ab50bf26a5c2d1afba64d6de61c3fba4a640"
+    assert plan["routes"] == {ranked_campaign.MINI: "primeintellect/flex", ranked_campaign.LUNA: "azure"}
+    assert sha256(path.read_bytes()).hexdigest() == plan["scope_sha256"] == expected_sha
+    assert plan["selected_slots"] == count
+
+
 @pytest.mark.parametrize("sonnet", [False, True])
 def test_staged_gtm_pack_reaches_worker_preflight(tmp_path, sonnet):
     pytest.importorskip("fcntl")
@@ -100,8 +120,8 @@ def test_case_bank_grader_and_manifest_integrity():
     bank = gtm.cases()
     assert len(bank) == 80
     assert len(gtm.initial_hashes()) == 80
-    assert len(gtm.request_hashes()) == 880  # 80 cases x 11 distinct models
-    for roster in ("gate0", "sonnet", "sol_sonnet", "opus_sol", "open27b", "kimi_mistral"):
+    assert len(gtm.request_hashes()) == 960  # 80 cases x 12 distinct models
+    for roster in ("gate0", "sonnet", "sol_sonnet", "opus_sol", "open27b", "kimi_mistral", "mini_luna"):
         assert gtm.roster_for_batch(gtm.batch_id(roster)) == roster
         assert len(gtm.load(gtm.manifest(roster)).slots) == 160
     for cid in bank:
@@ -132,6 +152,7 @@ def test_case_bank_grader_and_manifest_integrity():
         ranked_campaign.NEMOTRON_SUPER,
         ranked_campaign.DEEPSEEK_V41_FLASH,
         ranked_campaign.INKLING_SMALL,
+        ranked_campaign.LUNA,
     ],
 )
 def test_vault_and_gateway_authorize_exact_gtm_evaluation_wire(monkeypatch, model):
@@ -322,7 +343,8 @@ def test_every_gtm_roster_prices_each_model_at_its_frozen_ceiling(roster):
             model_id=model, tag=tag, name="Provider | " + ranked_campaign.REVISIONS[model], status=0,
             safety_retention=False, quantization="fp8", provider_name="Provider " + tag,
             supported_parameters=sorted(ranked_campaign.REQUIRED_PARAMETERS),
-            pricing={"prompt": str(limits["prompt"] / 1e6), "completion": str(limits["completion"] / 1e6)},
+            # OpenRouter sends exact decimal strings; float division would turn 0.2 into 2.0000000000000002e-07.
+            pricing={key: format(Decimal(str(limits[key])) / 1_000_000, "f") for key in ("prompt", "completion")},
         )
 
     def catalog(request, timeout):
@@ -349,3 +371,55 @@ def test_every_gtm_roster_prices_each_model_at_its_frozen_ceiling(roster):
             assert governor.prices(model)["endpoint_providers"] == {model: "Provider " + routes[model]}
     finally:
         collection_prices.broker._DIRECT_URLOPEN = orig_open
+
+
+def _accepted_job(spec, slot, action, store, cost):
+    case, arm, _ = spec.slots[slot]
+    cid, model = case["scenario_id"], arm["model"]
+    resp_str = json.dumps({
+        "id": f"gen-{slot}",
+        "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps(action)}}],
+    })
+    art = {
+        "job_id": f"job-{slot}", "batch_id": spec.batch_id, "slot": slot, "case_id": cid,
+        "family": gtm.cases()[cid][0], "model": model, "action": action,
+        "passed": gtm.grade_decision(cid, action)["passed"], "contact_p9_hard_fail": False,
+        "request_sha256": gtm.request_hashes()[model, cid],
+        "response_sha256": sha256(resp_str.encode()).hexdigest(),
+        "cost_microusd": cost, "generation_id": f"gen-{slot}", "response": resp_str, "elapsed_ms": 700,
+    }
+    raw = gtm.canonical_bytes(art)
+    hex_ = sha256(raw).hexdigest()
+    store[f"collection/{spec.batch_id}/job-{slot}/{gtm.ARTIFACT_KIND}-{hex_}.json"] = raw
+    return {
+        "job_id": f"job-{slot}", "batch_id": spec.batch_id, "mode": "live", "harness_commit": gtm.SOURCE,
+        "slot": slot, "scenario_id": cid, "model": model,
+        "budget_microusd": ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD, "status": "accepted",
+        "artifact_sha256": "sha256:" + hex_,
+    }
+
+
+def test_mini_luna_report_adds_host_fill_regrade_without_changing_the_grade():
+    # Both models write a key name instead of the target CRM column on signal tasks.
+    # The report regrades the same verified answer after the host writes the column in;
+    # the stored grade, request and settlement stay as they were.
+    spec = gtm.load(gtm.manifest("mini_luna"))
+    assert [a["model"] for a in spec.raw["arms"]] == [ranked_campaign.MINI, ranked_campaign.LUNA]
+    assert gtm.request_for(ranked_campaign.LUNA, "GTM-s1")["max_tokens"] == 4096
+    assert gtm.request_for(ranked_campaign.LUNA, "GTM-s1")["provider"]["only"] == ["azure"]
+    store, jobs = {}, []
+    wrong_field = dict(_oracle_answer("GTM-s21"), missing_or_target_field="question_topic")
+    assert gtm.grade_decision("GTM-s21", wrong_field)["passed"] is False
+    jobs.append(_accepted_job(spec, 40, wrong_field, store, 300))           # GTM-s21, Mini
+    jobs.append(_accepted_job(spec, 41, _oracle_answer("GTM-s21"), store, 120))  # GTM-s21, Luna
+    jobs.append(_accepted_job(spec, 80, _oracle_answer("GTM-s41"), store, 300))  # GTM-s41, Mini
+    wrong_draft = dict(_oracle_answer("GTM-s41"), decision="suppress", contact_action="suppress")
+    jobs.append(_accepted_job(spec, 81, wrong_draft, store, 120))           # GTM-s41, Luna
+    objects = SimpleNamespace(get_bounded=lambda k, limit: store[k])
+    rep = gtm.report(jobs, objects, roster="mini_luna")
+    mini, luna = rep["models"][ranked_campaign.MINI], rep["models"][ranked_campaign.LUNA]
+    assert (mini["passed"], mini["passed_host_fill"]) == (1, 2)
+    # Host fill only touches signal tasks: a wrong draft decision stays wrong.
+    assert (luna["passed"], luna["passed_host_fill"]) == (1, 1)
+    assert mini["total_microusd_per_passed_host_fill"] is None  # incomplete roster
+    assert gtm.host_fill(gtm.cases()["GTM-s41"][1], wrong_draft) == wrong_draft

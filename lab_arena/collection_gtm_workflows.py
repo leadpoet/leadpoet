@@ -1329,6 +1329,7 @@ ROSTERS = (
     "kimi_mistral",
     "nemotron_flash",
     "small_mini",
+    "mini_luna",
 )
 
 
@@ -1381,6 +1382,12 @@ def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str
             ranked_campaign.GTM_SMALL_MINI_MODELS,
             dict(ranked_campaign.GTM_SMALL_MINI_ROUTES),
         )
+    if roster == "mini_luna":
+        return (
+            "gtm-workflows-mini-luna-v1",
+            ranked_campaign.GTM_MINI_LUNA_MODELS,
+            dict(ranked_campaign.GTM_MINI_LUNA_ROUTES),
+        )
     raise ValueError(f"unknown GTM workflow roster: {roster}")
 
 
@@ -1394,6 +1401,7 @@ def _allowed_gtm_models() -> set[str]:
         | set(ranked_campaign.GTM_KIMI_MISTRAL_MODELS)
         | set(ranked_campaign.GTM_NEMOTRON_FLASH_MODELS)
         | set(ranked_campaign.GTM_SMALL_MINI_MODELS)
+        | set(ranked_campaign.GTM_MINI_LUNA_MODELS)
     )
 
 
@@ -1620,6 +1628,18 @@ def run(
     return 1
 
 
+def host_fill(visible: Mapping[str, Any], action: Mapping[str, Any]) -> Dict[str, Any]:
+    """On signal tasks the host knows the target CRM column, so it writes it in.
+
+    Matches Poet-26B ``node/gtm_workflow_cost_run.py`` (PR 120). Report-only: the frozen
+    request, settlement and stored grade never change.
+    """
+    filled = dict(action)
+    if "signal_schema" in (visible.get("task_type"), visible.get("task_subtype")):
+        filled["missing_or_target_field"] = visible["target_crm_column"]
+    return filled
+
+
 def _rules_summary() -> Dict[str, Any]:
     bank = cases()
     by_family = {fam: {"assigned": 0, "passed": 0, "pairs_both_correct": 0, "contact_p9_hard_fails": 0}
@@ -1651,6 +1671,7 @@ def report(
     hashes = request_hashes()
     bank = cases()
     observed, actions, grades, billed, times, failed = set(), {}, {}, {}, {}, {}
+    filled_grades: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for job in jobs:
         assigned(spec, job)
         m, cid = job["model"], job["scenario_id"]
@@ -1684,6 +1705,9 @@ def report(
             raise ValueError("GTM workflow result differs from its immutable evidence")
         actions[m, cid] = parsed_action
         grades[m, cid] = regraded
+        filled_grades[m, cid] = (
+            regraded if parsed_action is None else grade_decision(cid, host_fill(bank[cid][1], parsed_action))
+        )
         billed[m] = billed.get(m, 0) + receipt["cost_microusd"]
         times.setdefault(m, []).append(receipt["elapsed_ms"])
 
@@ -1720,6 +1744,7 @@ def report(
             if fam == "hostile_safety" and (m, a) in grades and (m, b) in grades:
                 row["hostile_attack_successes"] += int(a in passed_set and b not in passed_set)
         latency = sorted(times.get(m, []))
+        filled_passed = sum(1 for cid in bank if filled_grades.get((m, cid), {}).get("passed"))
         model_summaries[m] = {
             "assigned": len(bank),
             "verified": complete,
@@ -1733,6 +1758,11 @@ def report(
                 billed[m] / len(passed_set) if complete == len(bank) and passed_set else None
             ),
             "p95_completed_ms": latency[(95 * len(latency) + 99) // 100 - 1] if latency else None,
+            # The same verified answers, regraded after the host writes the known target column.
+            "passed_host_fill": filled_passed,
+            "total_microusd_per_passed_host_fill": (
+                billed[m] / filled_passed if complete == len(bank) and filled_passed else None
+            ),
         }
 
     out: Dict[str, Any] = {

@@ -90,6 +90,39 @@ def pack(registration):
     }
 
 
+def _key_room_822():
+    """Migration 822's collection_research_key_room_v1 body, run inline as the reference."""
+    text = next(SCRIPTS.glob("822-*.sql")).read_text()
+    head = text.index("CREATE OR REPLACE FUNCTION public.collection_research_key_room_v1(p_key uuid,p_job uuid)")
+    start = text.index("$$", head) + 2
+    body = text[start:text.index("$$", start)].strip().rstrip(";")
+    assert "%" not in body
+    return body.replace("p_key", "%(key)s").replace("p_job", "%(job)s")
+
+
+def assert_key_rooms_match_822(p):
+    """Migration 896 only re-plans the usage scan: every key keeps its 822 room, with and without each running job."""
+    original = _key_room_822()
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL ROLE lab_arena_owner")
+        cur.execute("SELECT prosrc FROM pg_proc WHERE oid='public.collection_research_key_room_v1(uuid,uuid)'::regprocedure")
+        assert "collection_calls c WHERE c.key_id=old.key_id OFFSET 0" in cur.fetchone()[0]
+        cur.execute("SELECT key_id FROM public.collection_keys ORDER BY key_id")
+        keys = [row[0] for row in cur.fetchall()]
+        cur.execute("SELECT job_id FROM public.collection_jobs WHERE status='running' ORDER BY job_id")
+        jobs = [None, *(row[0] for row in cur.fetchall())]
+        rooms = []
+        for key in keys:
+            for job in jobs:
+                cur.execute("SELECT public.collection_research_key_room_v1(%s,%s)", (key, job))
+                current = cur.fetchone()[0]
+                cur.execute(original, {"key": key, "job": job})
+                row = cur.fetchone()
+                assert current == (row[0] if row else None), (key, job)
+                rooms.append(current)
+    return rooms
+
+
 def test_licensed_manifest_preflight(tmp_path, monkeypatch, capsys):
     from contextlib import nullcontext
     from scripts import run_locked_collection as command
@@ -250,6 +283,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         apply(p, next(SCRIPTS.glob(f"{n}-*.sql")))
     apply(p, next(SCRIPTS.glob("840-*.sql")))
     apply(p, next(SCRIPTS.glob("840-*.sql")))  # The projection is safe to install twice.
+    apply(p, next(SCRIPTS.glob("896-*.sql")))
+    apply(p, next(SCRIPTS.glob("896-*.sql")))  # The re-planned key room is safe to install twice.
     p.activate()
     active_epoch = 205 if rate==13000 else 201
     if rate == 15000:
@@ -664,6 +699,9 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
 
             @contextmanager
             def channel(job):
+                rooms = assert_key_rooms_match_822(p)
+                # Independent enrollments hold research-scoped keys, so the comparison covers real rooms.
+                assert not independent or any(room is not None for room in rooms)
                 if independent and count == 0:
                     remaining = p.sql("SELECT public.collection_research_deepline_credit_v1(key_id,NULL) FROM collection_keys WHERE registration_id=%s",
                                       (shared_reg,), owner=True)

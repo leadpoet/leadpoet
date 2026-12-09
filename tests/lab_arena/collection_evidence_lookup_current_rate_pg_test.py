@@ -1,4 +1,4 @@
-"""Evidence lookups on the current schema: the 1.30x cutover (859/860), rate-free grants (882) and 900."""
+"""Evidence lookups on the current schema: the 1.30x cutover (859/860), rate-free grants (882) and 903."""
 
 from contextlib import closing
 

@@ -108,7 +108,7 @@ _DIRECT_LICENSE_CHAT_ROUTES = frozenset({("thinkingmachines/inkling-2-mini", "pr
 
 # Evaluation is a generic, non-training namespace.  It deliberately contains
 # no model, campaign, or case allowlist; the gateway acknowledgement binds the
-# exact model and route for each request.
+# exact model, route and request bytes for each request.
 EVALUATION_NAMESPACE = "evaluation"
 EVALUATION_PURPOSE = "evaluation_chat_v1"
 MAX_EVALUATION_OUTPUT_TOKENS = 8192
@@ -116,6 +116,31 @@ MAX_EVALUATION_REQUEST_PRICE_USD = 10.0
 MAX_EVALUATION_MESSAGES = 128
 MAX_EVALUATION_TURNS = MAX_EVALUATION_MESSAGES // 2
 _EVALUATION_SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_EVALUATION_REQUIRED_FIELDS = frozenset({"model", "messages", "max_tokens", "usage", "provider", "response_format"})
+# Optional chat fields a roster may add without a vault release. Each one
+# changes how the model writes, never how much a request may bill. OpenRouter
+# bills reasoning as output inside max_tokens and derives every reasoning
+# effort from max_tokens, and the gateway reserves max_tokens of output at the
+# route's max_price. Every other field is refused, including fields OpenRouter
+# adds later: new fields have brought paid work (plugins, web search, fallback
+# models, service tiers, predicted outputs, a second token limit) that
+# max_tokens and max_price do not bound.
+_EVALUATION_SAMPLING_RANGES = {
+    "temperature": (0.0, 2.0),
+    "top_p": (0.0, 1.0),
+    "frequency_penalty": (-2.0, 2.0),
+    "presence_penalty": (-2.0, 2.0),
+    "repetition_penalty": (0.0, 2.0),
+    "min_p": (0.0, 1.0),
+    "top_a": (0.0, 1.0),
+}
+_EVALUATION_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+EVALUATION_OPTIONAL_FIELDS = frozenset(_EVALUATION_SAMPLING_RANGES) | {"top_k", "seed", "stop", "reasoning"}
+MAX_EVALUATION_STOP_SEQUENCES = 4
+MAX_EVALUATION_STOP_CHARS = 256
+# Anthropic raises any reasoning budget to 1,024 tokens. Reasoning that is on
+# needs a request limit above that floor, so no provider has to raise it.
+MIN_EVALUATION_REASONING_OUTPUT_TOKENS = 1025
 
 
 class VaultError(Exception):
@@ -188,6 +213,107 @@ def _evaluation_response_binding(messages, body: bytes):
         }
     except (TypeError, ValueError, UnicodeError, RecursionError, OverflowError):
         return None
+
+
+def _evaluation_number(value, low, high) -> bool:
+    return (not isinstance(value, bool) and isinstance(value, (int, float))
+            and math.isfinite(value) and low <= value <= high)
+
+
+def _evaluation_reasoning(value, max_tokens: int) -> bool:
+    """Reasoning settings that keep reasoning inside the request's own output limit."""
+
+    if not isinstance(value, dict) or not value or set(value) - {"enabled", "effort", "max_tokens", "exclude"}:
+        return False
+    if any(key in value and type(value[key]) is not bool for key in ("enabled", "exclude")):
+        return False
+    if "effort" in value and (not isinstance(value["effort"], str)
+                              or value["effort"] not in _EVALUATION_REASONING_EFFORTS):
+        return False
+    if "max_tokens" in value and ("effort" in value or type(value["max_tokens"]) is not int
+                                  or not 0 <= value["max_tokens"] < max_tokens):
+        return False
+    if value.get("enabled") is False:
+        # Off means off: no budget or effort rides along with it.
+        return not {"effort", "max_tokens"} & set(value)
+    return value.get("effort") == "none" or max_tokens >= MIN_EVALUATION_REASONING_OUTPUT_TOKENS
+
+
+def _evaluation_object(pairs):
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        # The vault checks one value of a repeated member; a provider might read another.
+        raise ValueError
+    return document
+
+
+def _evaluation_option(name: str, value, max_tokens: int) -> bool:
+    if name in _EVALUATION_SAMPLING_RANGES:
+        return _evaluation_number(value, *_EVALUATION_SAMPLING_RANGES[name])
+    if name == "top_k":
+        return type(value) is int and 0 <= value < 2**31
+    if name == "seed":
+        return type(value) is int and -(2**63) <= value < 2**63
+    if name == "stop":
+        stops = [value] if isinstance(value, str) else value
+        return (isinstance(stops, list) and 1 <= len(stops) <= MAX_EVALUATION_STOP_SEQUENCES
+                and all(isinstance(stop, str) and 1 <= len(stop) <= MAX_EVALUATION_STOP_CHARS for stop in stops))
+    if name == "reasoning":
+        return _evaluation_reasoning(value, max_tokens)
+    return False
+
+
+def check_evaluation_body(parsed) -> None:
+    """Raise unless the vault forwards this evaluation chat body.
+
+    Pure, so the gateway runs the same check on a roster's requests before it
+    freezes them. Malformed values raise ValueError, TypeError or
+    OverflowError. The caller checks the request number against the scope.
+    """
+
+    if (
+        not isinstance(parsed, dict)
+        or set(parsed) - _EVALUATION_REQUIRED_FIELDS - EVALUATION_OPTIONAL_FIELDS
+        or not isinstance(parsed.get("model"), str)
+        or not 1 <= len(parsed["model"]) <= 256
+        or not isinstance(parsed.get("messages"), list)
+        or len(parsed["messages"]) < 2
+        or len(parsed["messages"]) > MAX_EVALUATION_MESSAGES
+        or any(not isinstance(message, dict)
+               or set(message) - {"role", "content"}
+               or message.get("role") not in {"system", "user", "assistant"}
+               or not isinstance(message.get("content"), str)
+               for message in parsed["messages"])
+        or parsed["messages"][0].get("role") != "system"
+        or parsed["messages"][1].get("role") != "user"
+        or (len(parsed["messages"]) - 2) % 2
+        or any(parsed["messages"][index].get("role")
+               != ("assistant" if index % 2 == 0 else "user")
+               for index in range(2, len(parsed["messages"])))
+        or parsed.get("usage") != {"include": True}
+        or not isinstance(parsed.get("max_tokens"), int)
+        or isinstance(parsed["max_tokens"], bool)
+        or not 1 <= parsed["max_tokens"] <= MAX_EVALUATION_OUTPUT_TOKENS
+        or not Vault._evaluation_response_format(parsed.get("response_format"))
+        or any(not _evaluation_option(name, parsed[name], parsed["max_tokens"])
+               for name in set(parsed) - _EVALUATION_REQUIRED_FIELDS)
+    ):
+        raise ValueError
+    policy = parsed.get("provider")
+    if (
+        not isinstance(policy, dict)
+        or set(policy) - {"only", "zdr", "allow_fallbacks", "data_collection",
+                          "max_price", "require_parameters"}
+        or not isinstance(policy.get("only"), list)
+        or len(policy["only"]) != 1
+        or not isinstance(policy["only"][0], str)
+        or policy.get("zdr") is not True
+        or policy.get("allow_fallbacks") is not False
+        or policy.get("data_collection") != "deny"
+        or policy.get("require_parameters") is not True
+        or not Vault._evaluation_prices(policy.get("max_price"))
+    ):
+        raise ValueError
 
 
 def _evaluation_request_binding(messages, turn: int):
@@ -625,50 +751,11 @@ class Vault:
         ):
             raise VaultError("evaluation_request_invalid")
         try:
-            parsed = json.loads(body)
-            allowed = {"model", "messages", "max_tokens", "usage", "provider", "response_format"}
-            if (
-                not isinstance(parsed, dict)
-                or set(parsed) - allowed
-                or not isinstance(parsed.get("model"), str)
-                or not 1 <= len(parsed["model"]) <= 256
-                or not isinstance(parsed.get("messages"), list)
-                or len(parsed["messages"]) < 2
-                or len(parsed["messages"]) > MAX_EVALUATION_MESSAGES
-                or any(not isinstance(message, dict)
-                       or set(message) - {"role", "content"}
-                       or message.get("role") not in {"system", "user", "assistant"}
-                       or not isinstance(message.get("content"), str)
-                       for message in parsed["messages"])
-                or parsed["messages"][0].get("role") != "system"
-                or parsed["messages"][1].get("role") != "user"
-                or (len(parsed["messages"]) - 2) % 2
-                or any(parsed["messages"][index].get("role")
-                       != ("assistant" if index % 2 == 0 else "user")
-                       for index in range(2, len(parsed["messages"])))
-                or int(scope["request"][5:]) != (len(parsed["messages"]) - 2) // 2
-                or parsed.get("usage") != {"include": True}
-                or not isinstance(parsed.get("max_tokens"), int)
-                or isinstance(parsed["max_tokens"], bool)
-                or not 1 <= parsed["max_tokens"] <= MAX_EVALUATION_OUTPUT_TOKENS
-                or not self._evaluation_response_format(parsed.get("response_format"))
-            ):
+            parsed = json.loads(body, object_pairs_hook=_evaluation_object)
+            check_evaluation_body(parsed)
+            if int(scope["request"][5:]) != (len(parsed["messages"]) - 2) // 2:
                 raise ValueError
-            policy = parsed.get("provider")
-            if (
-                not isinstance(policy, dict)
-                or set(policy) - {"only", "zdr", "allow_fallbacks", "data_collection",
-                                  "max_price", "require_parameters"}
-                or not isinstance(policy.get("only"), list)
-                or len(policy["only"]) != 1
-                or not isinstance(policy["only"][0], str)
-                or policy.get("zdr") is not True
-                or policy.get("allow_fallbacks") is not False
-                or policy.get("data_collection") != "deny"
-                or policy.get("require_parameters") is not True
-                or not self._evaluation_prices(policy.get("max_price"))
-            ):
-                raise ValueError
+            policy = parsed["provider"]
             digest = hashlib.sha256(body).hexdigest()
             # The evaluation roster pins UTF-8 JSON, matching the runner's
             # manifest hash. Keep the legacy envelope canonicalization

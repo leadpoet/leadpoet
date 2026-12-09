@@ -110,11 +110,14 @@ def test_stage_verifies_all_cases_and_schedules_pack_through_the_existing_select
     ({"qwen_sol": True}, "pool-945962594a38a22e6f8bb255d00cf42c62aaa1ac9d5ac011d973b638639f8d2d"),
     ({"mini_qwen": True, "cohort": "mini_qwen_v1"}, "pool-7531b48ce0e6e73e21aede6fcadbb7cc767ef90c2f1cb7ee9fcc51847e0883f5"),
     ({"mini_qwen": True, "cohort": "mini_qwen_v2"}, "pool-ea99822650e3a11c8d2b7ed44a0d2194cfba2f0ed9218cc5401141b62d1eb33e"),
-    ({"mini_qwen": True}, "pool-f24367a961d0d8bfd796cd3f9658bfdcffba0855432740cb210bb21b5535b7c8"),
+    ({"mini_qwen": True, "cohort": "mini_qwen_v3"}, "pool-f24367a961d0d8bfd796cd3f9658bfdcffba0855432740cb210bb21b5535b7c8"),
+    ({"mini_qwen": True}, "pool-eecc3652f1b9e6b13dcae3d9621c7c5c98cd6ebd1588d52e7dba8eb8f2f2400c"),
     ({"kimi_flash": True, "cohort": "kimi_flash_v1"}, "pool-3a70221c43c6f17afa3409fd67438262dd52dba628846e25ea517713f6f033ee"),
-    ({"kimi_flash": True}, "pool-2219de1e8ef1b6d279011be9a3ca41c3cba020079969443bab322f97f93c6748"),
+    ({"kimi_flash": True, "cohort": "kimi_flash_v2"}, "pool-2219de1e8ef1b6d279011be9a3ca41c3cba020079969443bab322f97f93c6748"),
+    ({"kimi_flash": True}, "pool-ade865f1c0c30f5375f96c41224b114085a360d08485cd562f6f0258de3dcc04"),
     ({"small_nemotron": True, "cohort": "small_nemotron_v1"}, "pool-d236d347d9037313586578a6f3d121e2665befb4ab740775bbf8d56def1bb20a"),
-    ({"small_nemotron": True}, "pool-8756a21a912daebcff87061d1a5bf66b85c225e7157a990d9be9f6c76959246e"),
+    ({"small_nemotron": True, "cohort": "small_nemotron_v2"}, "pool-8756a21a912daebcff87061d1a5bf66b85c225e7157a990d9be9f6c76959246e"),
+    ({"small_nemotron": True}, "pool-7d5a00261af76a0f2d5fc9d7e9ba6770a9c0d10e5d8ec8d3fc0e144504e98c26"),
 ])
 def test_every_production_ranked_offer_still_loads_under_its_frozen_id(kwargs, batch):
     # The exporter and follow-up staging load every offer on the gateway. One offer that

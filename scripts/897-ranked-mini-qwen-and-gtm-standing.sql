@@ -144,11 +144,11 @@ BEGIN
 
  SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs
  FROM pg_proc p WHERE p.oid=claim_fn AND p.proowner='lab_arena_owner'::regrole;
- old_small:='OR (m.id=''thinkingmachines/inkling-2-small'' AND (';
- new_small:='OR (NOT ranked_wave AND m.id=''thinkingmachines/inkling-2-small'' AND (';
+ old_small:='SELECT * INTO training_pair FROM public.collection_correction_pairs WHERE teacher=p_models->>0;';
+ new_small:='SELECT * INTO training_pair FROM public.collection_correction_pairs WHERE NOT (icp_wave OR ranked_wave) AND teacher=p_models->>0;';
  IF strpos(body,old_small)>0 AND strpos(body,new_small)=0 THEN
   IF cardinality(string_to_array(body,old_small))<>2 THEN
-   RAISE EXCEPTION 'unexpected inkling-2-small guard in %',claim_fn;
+   RAISE EXCEPTION 'unexpected training_pair lookup in %',claim_fn;
   END IF;
   EXECUTE replace(body,old_small,new_small);
   IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=claim_fn) IS DISTINCT FROM attrs

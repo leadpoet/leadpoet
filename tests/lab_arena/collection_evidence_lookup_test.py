@@ -357,3 +357,17 @@ def test_incomplete_run_is_unpaid_and_never_exported(block, tmp_path, monkeypatc
     with pytest.raises(ValueError, match="no accepted"):
         ev.export_evidence_pack(block.spec, SimpleNamespace(rpc=lambda *a: [dict(job, status="failed")]),
                                 lookup.objects, tmp_path / "none.zip")
+
+
+def test_locked_worker_preflight_dispatches_evidence_packs_without_model_sources(block, tmp_path, capsys):
+    from scripts import run_locked_collection
+
+    prompt = tmp_path / "prompt.json"
+    prompt.write_text(json.dumps(PROMPT))
+    assert run_locked_collection.main([
+        "--batch", str(block.out / "packs" / f"{block.spec.batch_id}.json"), "--prompt", str(prompt),
+        "--research-case-index", str(block.out / "index.json"), "--preflight",
+    ]) in (0, None)
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert report == {"batch": block.spec.batch_id, "models": 1, "scenarios": 2,
+                      "champion": ev.EVIDENCE_LOOKUP_REV, "builder": ev.EVIDENCE_LOOKUP_REV}

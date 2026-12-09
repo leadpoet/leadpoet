@@ -74,6 +74,9 @@ def test_rate_changes_keep_every_funded_grant_eligible_at_its_agreed_rate(ranked
     install(p, 885)
     install(p, 885)
     assert p.sql(proof, owner=True) == before
+    install(p, 890)
+    install(p, 890)
+    assert p.sql(proof, owner=True) == before
     (old,) = grants(p, OLD)
     (fixed,) = grants(p, FIXED)
     before = history(p)
@@ -155,3 +158,53 @@ def test_reserve_takes_over_from_empty_shared_wallet_and_hands_back(ranked_pool)
     read(p, normal["key"], 0)
     read(p, reserve[6].adapted["key_id"], 0)
     assert done(p, draw(p, "reserve", 4)) is None
+
+
+def test_stale_credit_and_fresh_spare_phase_floors_after_890(ranked_pool):
+    p = ranked_pool
+    stack(p)
+    production_shape(p)
+    install(p, 880)
+    install(p, 882)
+    install(p, 885)
+    prior_prosrc = p.sql(
+        "select prosrc from pg_proc where oid='public.collection_phase_grant_map_v1(text)'::regprocedure",
+        owner=True,
+    ).replace("p_batch", "%(batch)s::text")
+    install(p, 890)
+    install(p, 890)
+
+    def check_equivalent(*batches):
+        for batch in (None, *batches):
+            expected = p.sql(prior_prosrc, {"batch": batch}, owner=True)
+            actual = p.sql("select public.collection_phase_grant_map_v1(%s)", (batch,), owner=True)
+            assert actual == expected
+
+    (old,) = grants(p, OLD)
+    (normal,) = grants(p, FIXED)
+    spare = enroll(p, 3, 40, "small-spare-miner")
+    select(p, "rank1-pack", 0, 1, 30)
+    select(p, "rank2-pack", 0, 2, 20)
+    b0, b1, b2 = ("pool-" + digest(n) for n in ("rank0-pack", "rank1-pack", "rank2-pack"))
+    check_equivalent(b0, b1, b2)
+
+    # Unregistered rank-0 pack closes all lower ranks without wallet evaluation.
+    select(p, "rank0-pack", 0, 0, 100)
+    check_equivalent(b0, b1, b2)
+
+    # Register rank-0 pack via preview claim, then compare under fresh vs stale credit.
+    read(p, old["key"], 20_000_000)
+    read(p, normal["key"], 20_000_000)
+    read(p, spare[6].adapted["key_id"], 40)
+    assert claim(p, "rank0-pack", cost=100, epoch=205, expected=None) == {"model": "deepseek/deepseek-v4-pro-0813"}
+    check_equivalent(b0, b1, b2)
+    assert p.sql("select public.collection_phase_grant_map_v1(NULL)", owner=True)["1"]["maximum"] == 40
+
+    # Expire all provider credit observations (> 15m): cold-start fast path matches exact map.
+    p.sql("update collection_provider_credit set observed_at=now()-interval '20 minutes'", owner=True)
+    assert p.sql("select public.collection_hint_lower_ranks_closed_v1()", owner=True) is False
+    check_equivalent(b0, b1, b2)
+    assert p.sql("select public.collection_phase_grant_map_v1(NULL)", owner=True) == {
+        "1": {"keys": {}, "normal": 0, "maximum": 0},
+        "2": {"keys": {}, "normal": 0, "maximum": 0},
+    }

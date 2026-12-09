@@ -516,6 +516,9 @@ CLOSED_PROVIDER_RECONCILIATION_READ_TIMEOUT_SECONDS = 20.0
 # Submission totals validate stored response receipts across every retry.
 # A large, valid history can exceed the ordinary eight-second read deadline.
 SUBMISSION_COSTS_READ_TIMEOUT_SECONDS = 20.0
+# Coalesced collection queue discovery and reserve refill RPCs scan the standing
+# slot queue and historical ledger bounds once per shard wave.
+COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS = 25.0
 
 
 STORE_TRANSPORT_ERRORS = frozenset({
@@ -760,6 +763,14 @@ class PostgrestTransport(StoreTransport):
             read_timeout = CLOSED_PROVIDER_RECONCILIATION_READ_TIMEOUT_SECONDS
         elif function == "lab_arena_submission_costs":
             read_timeout = SUBMISSION_COSTS_READ_TIMEOUT_SECONDS
+        elif function in {
+            "collection_routable_packs_v1",
+            "collection_selected_packs_v1",
+            "collection_auto_refill_v1",
+            "collection_worker_funding_v1",
+            "collection_pool_fundable_v1",
+        }:
+            read_timeout = COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS
         if read_timeout is not None:
             timeout = self._client.timeout
             request_options["timeout"] = httpx.Timeout(

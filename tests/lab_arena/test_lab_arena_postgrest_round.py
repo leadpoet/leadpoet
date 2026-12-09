@@ -30,7 +30,8 @@ psycopg2 = pytest.importorskip("psycopg2")
 # transports must report the same missing function; remove an entry once the
 # stack installs it.
 LATER_THAN_STACK = frozenset({"collection_auto_refill_v1", "collection_auto_refill_runway_v1",
-                              "collection_cap_increases_v1", "collection_increase_cap_v1"})
+                              "collection_cap_increases_v1", "collection_increase_cap_v1",
+                              "collection_credit_settled_usage_sweep_v1"})
 ROUTING_OR_COERCION_MARKERS = ("code=42883", "code=42P01", "code=22P02", "code=22003", "code=22007", "PGRST", "HTTP 404", "HTTP 400 code=None")
 
 

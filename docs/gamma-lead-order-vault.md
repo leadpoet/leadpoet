@@ -39,6 +39,15 @@ The [miner-funded inference guide](provider-inference.md) describes the consent 
   logging, data-sharing and trace-destination settings with the management
   key, and reports a workspace that keeps prompts as invalid. Deepline: `POST /api/v2/integrations/<tool>/execute`, any tool.
   Billing, plays, monitors and key management are out of reach.
+- Evaluation chat (`evaluation_chat_v1`): one pinned route with ZDR,
+  `data_collection: deny`, `require_parameters` and no fallbacks, a
+  `max_price`, and at most 8,192 output tokens. A roster may also set
+  `reasoning`, `temperature`, `top_p`, `top_k`, `frequency_penalty`,
+  `presence_penalty`, `repetition_penalty`, `min_p`, `top_a`, `seed` and
+  `stop`, each type- and range-checked. Reasoning stays inside the request's
+  `max_tokens`, which OpenRouter bills it against. Every other field is
+  refused. The gateway authorizes only the exact bytes of a frozen roster
+  request.
 - HTTPS on 443, no redirects, and a key works only on its own provider.
 - The key goes only into `authorization: Bearer`. A response that contains
   the whole key, plain, URL-encoded or JSON-escaped, is withheld.
@@ -134,6 +143,7 @@ of the candidate source. Verify the running boot before assigning traffic.
 | Change | What needs to change |
 | --- | --- |
 | OpenRouter model on the supported chat contract | Update the gateway model and route pins, approved tariff, license and job scope. Verify consent and the training capability before leasing. No image update for a compatible model. |
+| Chat option on an evaluation roster | Build it into the roster's frozen requests with `lab_arena.evaluation_request_options.with_options`. No image update for the options listed under Rules in the vault. A field that can add paid work (plugins, web search, fallback models, service tiers, predicted output, a second token limit) needs measured review. |
 | OpenRouter Responses or Decisions | Use the existing authorized workflow only. The synthetic ICP Decisions path is bound to exact cases. A different decision protocol or broader workflow needs measured review. |
 | Deepline operation on the existing integration execute contract | Register the operation, payload, cost and reconciliation in the gateway. A new operation name alone needs no image update. |
 | Direct DecisionModels SystemOne | Paid forwarding remains disabled until the vault can enforce a provider spend ceiling. A gateway estimate or operator signature cannot substitute for that proof. |

@@ -214,7 +214,6 @@ def test_evaluation_hashes_use_utf8_canonical_messages_and_schema():
         lambda body: body["provider"].update(enforce_distillable_text=True),
         lambda body: body["provider"].pop("max_price"),
         lambda body: body.update(tools=[]),
-        lambda body: body.update(reasoning={"effort": "high"}),
         lambda body: body["response_format"]["json_schema"].update(strict=False),
         lambda body: body.update(max_tokens=8193),
     ],
@@ -279,4 +278,123 @@ def test_evaluation_request_id_is_reserved(request_id):
     scope = {**SCOPE, "request": request_id}
     with pytest.raises(VaultError, match="evaluation_request_invalid"):
         _authorize(vault, scope=scope)
+    assert claims == []
+
+
+def _echo_ack(claim):
+    return {"authorized": True, **{key: claim[key] for key in (
+        "namespace", "purpose", "job", "lease", "request", "request_hash",
+        "boot", "model", "route", "limits", "tokens", "response_schema_sha256",
+        "initial_messages_sha256")}}
+
+
+def test_reasoning_off_mini_wire_passes_with_the_unchanged_gateway_claim():
+    plain = wire()
+    plain["model"] = "thinkingmachines/inkling-2-mini"
+    plain["provider"]["only"] = ["primeintellect/flex"]
+    reasoning_off = {**plain, "reasoning": {"enabled": False}}
+
+    vault, claims = _vault(_echo_ack)
+    assert _authorize(vault, payload=plain) is False
+    assert _authorize(vault, payload=reasoning_off) is False
+
+    # The live gateway checks the claim's exact field set. Options change only
+    # the request bytes, which the request hash binds.
+    assert set(claims[0]) == set(claims[1])
+    assert claims[1]["request_hash"] == hashlib.sha256(canonical(reasoning_off)).hexdigest()
+    assert claims[1]["request_hash"] != claims[0]["request_hash"]
+    assert claims[1]["tokens"] == claims[0]["tokens"]
+    assert claims[1]["limits"] == claims[0]["limits"]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"reasoning": {"enabled": False}},
+        {"reasoning": {"enabled": False, "exclude": True}},
+        {"reasoning": {"effort": "none"}},
+        {"reasoning": {"effort": "minimal"}},
+        {"reasoning": {"effort": "high"}},
+        {"reasoning": {"enabled": True, "effort": "max"}},
+        {"reasoning": {"max_tokens": 0}},
+        {"reasoning": {"max_tokens": 255}},
+        {"temperature": 0, "top_p": 1, "top_k": 40, "seed": 7},
+        {"frequency_penalty": -2, "presence_penalty": 2, "repetition_penalty": 1.1, "min_p": 0.05, "top_a": 0},
+        {"stop": "END"},
+        {"stop": ["END", "STOP", "</answer>", "\n\n"]},
+    ],
+)
+def test_evaluation_chat_admits_bounded_options(options):
+    vault, claims = _vault(_echo_ack)
+    assert _authorize(vault, payload={**wire(), **options}) is False
+    assert len(claims) == 1
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        # Paid work that max_tokens and max_price do not bound.
+        {"plugins": [{"id": "web"}]},
+        {"web_search_options": {"search_context_size": "high"}},
+        {"models": ["provider/other-model"]},
+        {"route": "fallback"},
+        {"n": 4},
+        {"service_tier": "priority"},
+        {"prediction": {"type": "content", "content": "x" * 1000}},
+        {"max_completion_tokens": 8192},
+        {"modalities": ["image", "text"]},
+        {"image_config": {"aspect_ratio": "16:9"}},
+        {"tools": [{"type": "function", "function": {"name": "search"}}]},
+        {"tool_choice": "required"},
+        {"stream": True},
+        {"prompt_cache_key": "k"},
+        {"cache_control": {"type": "ephemeral"}},
+        {"transforms": ["middle-out"]},
+        {"user": "miner"},
+        # Aliases outside the one checked reasoning object.
+        {"reasoning_effort": "high"},
+        {"include_reasoning": True},
+        # A field OpenRouter adds later is refused until the vault reviews it.
+        {"future_paid_option": True},
+        # Reasoning that could reach past the request's own output limit.
+        {"reasoning": {"max_tokens": 256}},
+        {"reasoning": {"max_tokens": 100_000}},
+        {"reasoning": {"max_tokens": True}},
+        {"reasoning": {"effort": "high", "max_tokens": 100}},
+        {"reasoning": {"effort": "ultra"}},
+        {"reasoning": {"effort": ["high"]}},
+        {"reasoning": {"enabled": False, "effort": "high"}},
+        {"reasoning": {"enabled": False, "max_tokens": 100}},
+        {"reasoning": {"enabled": "false"}},
+        {"reasoning": {"summary": "detailed"}},
+        {"reasoning": {}},
+        {"reasoning": "off"},
+        # Sampling values outside their documented ranges or types.
+        {"temperature": 2.5},
+        {"temperature": True},
+        {"temperature": float("nan")},
+        {"top_p": -0.1},
+        {"top_k": -1},
+        {"top_k": 1.5},
+        {"seed": 2**63},
+        {"stop": []},
+        {"stop": ["a", "b", "c", "d", "e"]},
+        {"stop": ["x" * 257]},
+        {"stop": [""]},
+    ],
+)
+def test_evaluation_option_outside_the_bounded_set_never_reaches_the_gateway(options):
+    vault, claims = _vault({"authorized": True})
+    with pytest.raises(VaultError, match="evaluation_reservation_unavailable"):
+        _authorize(vault, payload={**wire(), **options})
+    assert claims == []
+
+
+def test_paid_option_with_a_complete_gateway_ack_is_still_refused():
+    """The vault, not the gateway, keeps unbounded spend away from a miner's key."""
+
+    vault, claims = _vault(lambda claim: {**_echo_ack(claim), "observe_credit": True})
+    for options in ({"plugins": [{"id": "web"}]}, {"models": ["a/b"]}, {"n": 2}, {"max_completion_tokens": 9000}):
+        with pytest.raises(VaultError, match="evaluation_reservation_unavailable"):
+            _authorize(vault, payload={**wire(), **options})
     assert claims == []

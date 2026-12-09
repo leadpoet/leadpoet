@@ -171,7 +171,8 @@ def build_operation_frame(operation_id: str, parameters: Mapping[str, Any], time
 
 
 def validate_operation_frame(frame: Any, *, deepline_catalog: Optional[Mapping[str, Any]] = None,
-                             allow_full_thinking: bool = False) -> Tuple[str, Dict[str, Any], int]:
+                             allow_full_thinking: bool = False,
+                             public_company_html: bool = False) -> Tuple[str, Dict[str, Any], int]:
     """Worker-side frame check: exact keys, known operation, bounded timeout,
     and a full re-validation of the parameters. Extra keys such as
     ``round_id``, ``lease_token`` or ``miner`` are rejected outright."""
@@ -191,13 +192,14 @@ def validate_operation_frame(frame: Any, *, deepline_catalog: Optional[Mapping[s
         raise OperationFrameError("invalid_frame")
     parameters = operations.validate_operation_request(
         operation_id, frame["parameters"], deepline_catalog=deepline_catalog,
-        allow_full_thinking=allow_full_thinking,
+        allow_full_thinking=allow_full_thinking, public_company_html=public_company_html,
     )
     return operation_id, parameters, timeout_ms
 
 
 def decode_operation_frame(data: bytes, *, deepline_catalog: Optional[Mapping[str, Any]] = None,
-                           allow_full_thinking: bool = False) -> Tuple[str, Dict[str, Any], int]:
+                           allow_full_thinking: bool = False,
+                           public_company_html: bool = False) -> Tuple[str, Dict[str, Any], int]:
     if len(data) > MAX_FRAME_BYTES:
         raise OperationFrameError("frame_too_large")
     try:
@@ -206,7 +208,7 @@ def decode_operation_frame(data: bytes, *, deepline_catalog: Optional[Mapping[st
         raise OperationFrameError("invalid_frame") from exc
     return validate_operation_frame(
         frame, deepline_catalog=deepline_catalog,
-        allow_full_thinking=allow_full_thinking,
+        allow_full_thinking=allow_full_thinking, public_company_html=public_company_html,
     )
 
 

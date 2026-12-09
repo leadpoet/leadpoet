@@ -2147,6 +2147,7 @@ def match_request(
     *,
     deepline_catalog: Optional[Mapping[str, Any]] = None,
     allow_full_thinking: bool = False,
+    public_company_html: bool = False,
 ) -> Tuple[str, Dict[str, Any]]:
     """Map one client request to ``(operation_id, normalized_parameters)``.
 
@@ -2222,7 +2223,7 @@ def match_request(
             raise OperationRequestError("invalid_request")
     return operation.operation_id, validate_operation_request(
         operation.operation_id, parameters, deepline_catalog=deepline_catalog,
-        allow_full_thinking=allow_full_thinking,
+        allow_full_thinking=allow_full_thinking, public_company_html=public_company_html,
     )
 
 

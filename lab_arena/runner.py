@@ -1955,6 +1955,41 @@ def registry_image_exporter(client: images.RegistryClient, *, rules: Optional[im
 # ---------------------------------------------------------------------------
 
 
+def _approved_public_company_requests(lease: Mapping[str, Any]) -> frozenset:
+    """Request hashes of a public-company research job's approved plain-HTML scrapes.
+
+    Only the collection research worker sets them, after it checks the job's
+    approved sources. The gateway checks each request again against the signed
+    grant and the payer's tariff, and ends the job on any other source, so the
+    local check must admit exactly these requests and nothing more."""
+    approved = lease.get("public_company_requests") if lease.get("kind") == "execute" else None
+    if not isinstance(approved, (list, tuple)):
+        return frozenset()
+    return frozenset(item for item in approved if isinstance(item, str))
+
+
+def _validate_with_public_company_sources(lease: Mapping[str, Any], validate: Callable[[bool], Tuple[Any, ...]]) -> Tuple[Any, ...]:
+    """Validate as before; only an exact approved plain-HTML scrape gets the vendor's basic mode.
+
+    The generic Deepline check treats ``proxy`` as a secret field, so the approved
+    payload fails it. Retry that one case with the public-company rule and admit
+    it only when the normalized request is one of the job's approved requests.
+    Every other request keeps its original outcome and error code."""
+    try:
+        return validate(False)
+    except operations.OperationError as refused:
+        approved = _approved_public_company_requests(lease)
+        if not approved:
+            raise
+        try:
+            result = validate(True)
+        except operations.OperationError:
+            raise refused from None
+        if result[0] != "deepline.execute" or contracts.document_hash(result[1]) not in approved:
+            raise refused from None
+        return result
+
+
 def _full_thinking_lease(lease: Mapping[str, Any]) -> bool:
     if lease.get("kind") not in {"execute", "score"}:
         return False
@@ -3591,9 +3626,13 @@ class WorkerSocketServer:
         if control_response is not None:
             return control_response
         try:
-            operation_id, parameters, timeout_ms = shim.decode_operation_frame(
-                raw, deepline_catalog=self._state.lease.get("deepline_catalog"),
-                allow_full_thinking=_full_thinking_lease(self._state.lease),
+            operation_id, parameters, timeout_ms = _validate_with_public_company_sources(
+                self._state.lease,
+                lambda public_company_html: shim.decode_operation_frame(
+                    raw, deepline_catalog=self._state.lease.get("deepline_catalog"),
+                    allow_full_thinking=_full_thinking_lease(self._state.lease),
+                    public_company_html=public_company_html,
+                ),
             )
         except shim.OperationFrameError as exc:
             code = str(exc) if str(exc) in shim.FRAME_ERROR_CODES else "invalid_frame"
@@ -3638,10 +3677,14 @@ class WorkerSocketServer:
         """The miner contract: a provider's own HTTP request, sent over the socket without a credential."""
 
         try:
-            operation_id, parameters = operations.match_request(
-                method, url, body, headers,
-                deepline_catalog=self._state.lease.get("deepline_catalog"),
-                allow_full_thinking=_full_thinking_lease(self._state.lease),
+            operation_id, parameters = _validate_with_public_company_sources(
+                self._state.lease,
+                lambda public_company_html: operations.match_request(
+                    method, url, body, headers,
+                    deepline_catalog=self._state.lease.get("deepline_catalog"),
+                    allow_full_thinking=_full_thinking_lease(self._state.lease),
+                    public_company_html=public_company_html,
+                ),
             )
         except operations.OperationError as exc:
             code = getattr(exc, "code", "invalid_request")

@@ -366,7 +366,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             "kimi_flash_v1", "kimi_flash_v2", "kimi_flash_v3",
             "small_nemotron_v1", "small_nemotron_v2", "small_nemotron_v3",
             # The control arm is the untuned Mini that Gate 0 v5 exempted after its RP-s1 canaries.
-            "mini_submit_checks_v2",
+            "mini_submit_checks_v2", "mini_submit_checks_v3",
         )
         if slot < 2 and require_canary_submit and not _handed_in(grade):
             raise ValueError("ranked canary did not produce a terminal submission")

@@ -607,7 +607,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (checks,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=%s", (checks,), owner=True) == 3
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 60
-    checks_v2 = batch_id(submit_checks=True)
+    checks_v2 = plan(submit_checks=True, cohort="mini_submit_checks_v2")[1]
     assert checks_v2 != checks
     for slot in range(3):
         p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,150000)",
@@ -687,3 +687,37 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     jo1 = claim_eval(gmo, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.LUNA)
     assert (jo1["batch_id"], jo1["slot"]) == (gmo, 1)
     settle_eval(jo1, "azure", "gtm-mini-off-luna-1")
+
+    # 14. Migration 908: a third submit-checks roster after the 900 canary's checked arm failed on a provider error.
+    install(p, 908)
+    install(p, 908)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (checks_v2,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=%s", (checks_v2,), owner=True) == 3
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 72
+    checks_v3 = batch_id(submit_checks=True)
+    assert checks_v3 not in (checks, checks_v2)
+    for slot in range(3):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,150000)",
+              (checks_v3, slot), owner=True)
+
+    def claim_checks_v3():
+        return claim_eval(checks_v3, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", sc_cases, sc_models, sc_caps,
+                          ranked_campaign.SUBMIT_CHECKS_ROUTES, ranked_campaign.MINI)
+
+    control = claim_checks_v3()
+    assert (control["slot"], control["scenario_id"], control["budget_microusd"]) == (0, "RP-s1", 150_000)
+    settle_eval(control, "primeintellect/flex", "checks-v3-control-0")
+    checked = claim_checks_v3()
+    assert (checked["slot"], checked["scenario_id"]) == (1, "RP-s1")
+    assert claim_checks_v3() is None
+    settle_eval(checked, "primeintellect/flex", "checks-v3-arm-1", roster=checks_v3, other_roster=checks_v2)
+    third = claim_checks_v3()
+    assert third["slot"] == 2
+    settle_eval(third, "primeintellect/flex", "checks-v3-control-2")
+
+    # 908 replaces consume_v2 wholesale: 906's reasoning-off Mini roster still refuses the job-row path.
+    p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+          (gmo, 2), owner=True)
+    jo2 = claim_eval(gmo, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.MINI)
+    assert (jo2["batch_id"], jo2["slot"], jo2["scenario_id"]) == (gmo, 2, "GTM-s2")
+    settle_eval(jo2, "primeintellect/flex", "gtm-mini-off-luna-2", roster=gmo, other_roster=gml, plain_refused=True)

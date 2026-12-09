@@ -23,8 +23,8 @@ KIMI_FLASH_COHORT = "kimi_flash_v3"
 LEGACY_KIMI_FLASH_COHORTS = ("kimi_flash_v1", "kimi_flash_v2")
 SMALL_NEMOTRON_COHORT = "small_nemotron_v3"
 LEGACY_SMALL_NEMOTRON_COHORTS = ("small_nemotron_v1", "small_nemotron_v2")
-SUBMIT_CHECKS_COHORT = "mini_submit_checks_v2"
-LEGACY_SUBMIT_CHECKS_COHORTS = ("mini_submit_checks_v1",)
+SUBMIT_CHECKS_COHORT = "mini_submit_checks_v3"
+LEGACY_SUBMIT_CHECKS_COHORTS = ("mini_submit_checks_v1", "mini_submit_checks_v2")
 STRICT_SCHEMA_COHORTS = (
     GATE0_COHORT,
     "gate0_mini_sol_v3",

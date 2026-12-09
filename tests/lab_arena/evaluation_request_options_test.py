@@ -63,7 +63,7 @@ RANKED_BATCHES = {
     "mini_qwen": "pool-eecc3652f1b9e6b13dcae3d9621c7c5c98cd6ebd1588d52e7dba8eb8f2f2400c",
     "kimi_flash": "pool-ade865f1c0c30f5375f96c41224b114085a360d08485cd562f6f0258de3dcc04",
     "small_nemotron": "pool-7d5a00261af76a0f2d5fc9d7e9ba6770a9c0d10e5d8ec8d3fc0e144504e98c26",
-    "submit_checks": "pool-a0599b154360bbcf83801e5e77724d8f91f4850a85cd1576b55e0ed1d3e57945",
+    "submit_checks": "pool-dd46f28bfe73a48cc64a9728c40fb8357345ee720e68c96875b8a68c5a21f16a",
 }
 ICP_FIT_BATCH = "pool-e1230b4a3b15ef6dbf9646881e33235e67ed1b9161f7d46541c4609034b3183d"
 CASE = "GTM-s41"

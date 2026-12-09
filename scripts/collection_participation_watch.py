@@ -551,6 +551,14 @@ def main():
     except Exception as exc:
         data["read_errors"]["reserve"] = type(exc).__name__
     try:
+        # Pay settled usage that a finish-time credit deferred (migration 906).
+        if db is None:
+            data["read_errors"]["settled_usage_sweep"] = "StoreUnavailable"
+        else:
+            data["settled_usage_sweep"] = db.rpc("collection_credit_settled_usage_sweep_v1", {"p_limit": 50})
+    except Exception as exc:
+        data["read_errors"]["settled_usage_sweep"] = type(exc).__name__
+    try:
         retention = retention_snapshot(args.state_directory)
         if retention is not None:
             data["retention"] = retention

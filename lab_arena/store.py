@@ -395,6 +395,7 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "collection_working_credential_v1": (("p_job", "uuid"), ("p_token_hash", "text"), ("p_provider", "text")),
     "collection_observe_job_credit_v1": (("p_job", "uuid"), ("p_token_hash", "text"), ("p_proof", "jsonb")),
     "collection_worker_funding_v1": (),
+    "collection_credit_settled_usage_sweep_v1": (("p_limit", "integer"),),
     "collection_auto_refill_v1": (),
     "collection_auto_refill_runway_v1": (),
     "collection_pool_fundable_v1": (("p_priority", "integer"),),
@@ -768,6 +769,7 @@ class PostgrestTransport(StoreTransport):
             "collection_selected_packs_v1",
             "collection_auto_refill_v1",
             "collection_worker_funding_v1",
+            "collection_credit_settled_usage_sweep_v1",
             "collection_pool_fundable_v1",
         }:
             read_timeout = COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS

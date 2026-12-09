@@ -48,7 +48,8 @@ and a target on verified provider costs. No new miner terms, profile or vault im
 - **Runner** (`collection_evidence_lookup.py`): runs the four calls in order through the broker and
   journals each one. A verified 200 reply with no result is `miss` and is paid. A non-200 reply, an
   inner error, an uncertain cost, a budget refusal or a privacy-refused reply ends the plan. The job is
-  then incomplete and unpaid. A plan that settles at 0 closes as failed.
+  then incomplete and stays out of the export, but every settled call is still paid to its key owner
+  (migration 906). A plan that settles at 0 closes as failed.
 - **Capture:** each raw Deepline reply, non-200 and refused replies included, is stored as a private
   artifact before any privacy check (`raw_response_sink` on the broker, off by default). Interruption
   records list every raw reply by hash.
@@ -100,8 +101,8 @@ in place is safe.
 - Reply shapes were checked on 2026-12-09 against 20 CLI calls on five domains and four calls made
   the gateway's way (raw intent). The end-to-end test uses those envelopes. Full replies stayed under
   the 2 MiB cap: the largest, Stripe's 100 open roles, was 845 KB.
-- The shared privacy filter refuses any reply it would redact, and the job then goes unpaid, as in
-  the research lane. In the shadow run it fired on 1 of 20 replies: HubSpot's stock job text
+- The shared privacy filter refuses any reply it would redact, and the job then stays out of the
+  export (its settled calls are still paid). In the shadow run it fired on 1 of 20 replies: HubSpot's stock job text
   "let you in on a secret: there's…" reads as a `secret:` credential.
 - PredictLeads job rows carry `recruiter_data` (name, title, contact). It was empty in all 217 rows
   sampled; a non-empty value would reach the export unless the privacy filter catches it.

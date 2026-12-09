@@ -1332,6 +1332,29 @@ def test_settlement_wait_is_bounded_and_never_repeats_a_write(monkeypatch):
     assert max(clock.sleeps) <= max(xp.SETTLEMENT_RETRY_SECONDS)
 
 
+def test_one_finish_shares_one_settlement_wait(monkeypatch):
+    from lab_arena.store import ArenaStoreUnavailable
+
+    clock = _OutageClock()
+    monkeypatch.setattr(xp, "time", clock)
+    submissions, readbacks = [], []
+
+    def complete(*args):
+        submissions.append(args)
+        raise ConnectionError("finish response unavailable")
+
+    def readback(*args):
+        readbacks.append(clock.now)
+        raise ArenaStoreUnavailable("read unavailable")
+
+    job = {"job_id": "id", "lease_token": "lease", "batch_id": "pool"}
+    with pytest.raises(ArenaStoreUnavailable):
+        xp.finish_pool_job(SimpleNamespace(complete=complete), SimpleNamespace(rpc=readback), job,
+                           "accepted", {}, "manifest", lambda: 200)
+    assert len(submissions) == 1
+    assert sum(clock.sleeps) == xp.SETTLEMENT_WAIT_SECONDS
+
+
 def test_failed_finish_retry_waits_out_a_cooldown_instead_of_orphaning_the_lease(monkeypatch):
     from lab_arena.collection_chain_access import ChainHandshakeThrottled
 

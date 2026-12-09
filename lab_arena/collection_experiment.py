@@ -728,14 +728,16 @@ class ExperimentMeter:
         return result
 
 
-# A chain 429 puts every lane's reader into a shared cooldown of 60 to 600 seconds
-# (collection_chain_access._hold). Wait a little longer than the longest cooldown,
-# well inside the two-hour lease. The first retry stays immediate.
-SETTLEMENT_WAIT_SECONDS = 1200
+# A chain 429 usually puts every lane's reader into a shared cooldown of 60 to
+# 600 seconds (collection_chain_access._hold). A longer Retry-After still ends in
+# the interruption path and recover_verified_collection. One finish shares one
+# wait, so a job's settlement waits at most about 45 minutes in all (usage read,
+# finish, interruption finish), inside the two-hour lease. First retry immediate.
+SETTLEMENT_WAIT_SECONDS = 900
 SETTLEMENT_RETRY_SECONDS = (0, 5, 15, 30, 60)
 
 
-def _settlement_read(read, *args):
+def _settlement_read(read, *args, deadline=None):
     """Read a settlement input, waiting out a transient chain or store outage.
 
     Only the worker holding the in-memory lease can record a finished job's
@@ -748,7 +750,8 @@ def _settlement_read(read, *args):
     from lab_arena.chain import ArenaChainError
     from lab_arena.store import ArenaStoreUnavailable
 
-    deadline = time.monotonic() + SETTLEMENT_WAIT_SECONDS
+    if deadline is None:
+        deadline = time.monotonic() + SETTLEMENT_WAIT_SECONDS
     attempt = 0
     while True:
         try:
@@ -770,7 +773,8 @@ def finish_pool_job(intake, database, job, status, quality, artifact, epoch):
     # A lost HTTP response or epoch-boundary race never warrants a second model
     # call. Check for the immutable original completion before retrying settlement.
     args = (job["job_id"], job["lease_token"], status, quality, artifact)
-    current_epoch = _settlement_read(epoch)
+    deadline = time.monotonic() + SETTLEMENT_WAIT_SECONDS  # one wait for this whole finish
+    current_epoch = _settlement_read(epoch, deadline=deadline)
     try:
         return intake.complete(*args, current_epoch)
     except Exception as exc:
@@ -779,14 +783,15 @@ def finish_pool_job(intake, database, job, status, quality, artifact, epoch):
                 raise
             # A partial run can have no manifest. Confirm the original lease with
             # the idempotent finish RPC, including when the first reply was lost.
-            return intake.complete(*args, _settlement_read(epoch))
-        rows = _settlement_read(database.rpc, "collection_batch_jobs_v1", {"p_batch": job["batch_id"]})
+            return intake.complete(*args, _settlement_read(epoch, deadline=deadline))
+        rows = _settlement_read(database.rpc, "collection_batch_jobs_v1", {"p_batch": job["batch_id"]},
+                                deadline=deadline)
         prior = next((j for j in rows if j["job_id"] == job["job_id"]), {})
         if prior.get("status") == status and prior.get("artifact_sha256") == artifact:
             return prior
         if prior.get("status") != "running":
             raise
-        return intake.complete(*args, _settlement_read(epoch))
+        return intake.complete(*args, _settlement_read(epoch, deadline=deadline))
 
 
 def candidate_workflow(spec, database, load):

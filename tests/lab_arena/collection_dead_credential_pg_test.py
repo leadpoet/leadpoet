@@ -51,11 +51,12 @@ def test_dead_priority_one_key_gives_work_to_healthy_then_priority_zero_keys(ran
     job = draw(p, "dead-credential", 0)
     assert job["registration_id"] == dead[0]
 
-    # As in production: refused since a day ago, last refused two hours ago, and its
-    # credit reading is stale because nothing has succeeded on it since.
-    answer(p, job["job_id"], dead_key, "refused-first", 30, 401)
-    answer(p, job["job_id"], dead_key, "refused-latest", 2, 401)
-    read(p, dead_key, 20_000_000, minutes_ago=20)
+    # As in production: refused for over a day while OpenRouter served another key,
+    # and its credit reading predates the latest refusal.
+    for turn, hours_ago in enumerate((30, 20, 2)):
+        answer(p, job["job_id"], dead_key, f"refused-{turn}", hours_ago, 401)
+    answer(p, job["job_id"], healthy_key, "served-elsewhere", 10, 200)
+    read(p, dead_key, 20_000_000, minutes_ago=180)
     read(p, healthy_key, 0)
 
     # Before 900, the stale priority-1 key wins the fallback over the funded priority-0 key.
@@ -84,33 +85,41 @@ def test_dead_priority_one_key_gives_work_to_healthy_then_priority_zero_keys(ran
     assert p.sql(body, owner=True) == before
 
 
-def test_only_a_refusal_lasting_a_day_without_success_marks_a_key_dead(ranked_pool):
+def test_only_a_credential_refused_for_a_day_while_openrouter_works_is_dead(ranked_pool):
     p = ranked_pool
     stack(p, 880)
-    job = draw(p, "refusal-patterns", 0)
+    job = draw(p, "refusal-patterns", 0)["job_id"]
     install(p, 900)
+    # OpenRouter served another key 25 h and 10 h ago, but not 100-60 h ago.
+    up = enroll(p, 9, 5_000_000, "account-up")[6].adapted["key_id"]
+    answer(p, job, up, "up-0", 25, 200)
+    answer(p, job, up, "up-1", 10, 200)
+    refused = [(30, 401), (20, 401), (2, 401)]
     cases = {
-        # Refused 30 h and 2 h ago, nothing in between: dead.
-        "dead": [(30, 401), (2, 401)],
-        # One refusal two hours ago: the existing one-hour pause has passed.
-        "single": [(2, 401)],
-        # Refused twice within a day: not yet confirmed.
-        "same_day": [(20, 401), (2, 401)],
-        # A success between the refusals: the credential worked in between.
-        "recovered": [(30, 401), (10, 200), (2, 401)],
+        "dead": refused,
+        # Two refusals are not enough.
+        "two_refusals": [(30, 401), (2, 401)],
+        # Refusals within one day: the existing one-hour pause only.
+        "same_day": [(20, 401), (10, 401), (2, 401)],
+        # The credential worked between the refusals.
+        "recovered": [(30, 401), (20, 401), (10, 200), (2, 401)],
         # Latest refusal more than 7 days ago: offered again to recheck it.
-        "recheck": [(200, 401), (170, 401)],
+        "recheck": [(200, 401), (190, 401), (170, 401)],
         # A success after the refusals.
-        "restored": [(30, 401), (2, 401), (1, 200)],
+        "restored": refused + [(1, 200)],
+        # A fresh credit reading after the latest refusal.
+        "fresh_reading": refused,
+        # No other key was served while this one was refused: an outage, not the credential.
+        "outage": [(100, 401), (80, 401), (60, 401)],
     }
     keys = {}
     for index, (name, history) in enumerate(cases.items(), start=10):
-        args = enroll(p, index, 5_000_000, "account-" + name)
-        keys[name] = args[6].adapted["key_id"]
-        read(p, keys[name], 5_000_000)
+        keys[name] = enroll(p, index, 5_000_000, "account-" + name)[6].adapted["key_id"]
+        read(p, keys[name], 5_000_000, minutes_ago=180 if name != "fresh_reading" else 0)
         for turn, (hours_ago, status) in enumerate(history):
-            answer(p, job["job_id"], keys[name], f"{name}-{turn}", hours_ago, status)
+            answer(p, job, keys[name], f"{name}-{turn}", hours_ago, status)
+    # A stale reading leaves a live key unknown (no row); only the dead key reads 0.
     assert {name: room(p, key) for name, key in keys.items()} == {
-        "dead": [0], "single": [5_000_000], "same_day": [5_000_000],
-        "recovered": [5_000_000], "recheck": [5_000_000], "restored": [5_000_000],
+        "dead": [0], "two_refusals": [], "same_day": [], "recovered": [], "recheck": [],
+        "restored": [], "fresh_reading": [5_000_000], "outage": [],
     }

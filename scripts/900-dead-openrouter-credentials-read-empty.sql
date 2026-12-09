@@ -8,13 +8,20 @@
 -- priority-0 key.
 --
 -- Such a key now reads as empty (room 0), as a key whose wallet refused a charge
--- already does, once it was refused with 401 at least 24 hours apart and nothing
--- succeeded on it in between. Both payer queries skip a key with no room, so work
--- goes to the next healthy priority-1 key, then to priority 0. The key stays empty
--- until 7 days after its latest 401; its next assignment after that rechecks it. A
--- replacement grant (collection-topup --replace-registration-id) has a new key and
--- starts clean. A single refusal, or refusals within one day, keep the existing
--- one-hour pause. Priority order, prices, caps, consent and rewards are unchanged.
+-- already does, when all of these hold:
+--   * it was refused (401) at least three times in the last 7 days;
+--   * since its last success, its refusals span at least 24 hours;
+--   * no credit reading of the key was taken after its latest refusal;
+--   * OpenRouter accepted another key's call during that span, so the refusals are
+--     about this credential and not a provider outage.
+-- Both standing payer queries and the research payer queries skip a key with no
+-- room, so work goes to the next healthy priority-1 key, then to priority 0. The
+-- key stays empty until 7 days after its latest 401; its next assignment after that
+-- rechecks it. A fresh credit reading also restores it, and a replacement grant
+-- (collection-topup --replace-registration-id) has a new key that starts clean.
+-- Fewer refusals, refusals within one day, or refusals during an outage keep the
+-- existing one-hour pause. Priority order, prices, caps, consent and rewards are
+-- unchanged.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='4s';
@@ -33,20 +40,26 @@ DECLARE rooms regprocedure:='public.collection_provider_rooms_v1()'::regprocedur
 $prior$;
  replacement constant text:=$replacement$ WHERE k.fingerprint=d.fingerprint
  UNION
- -- A credential refused (401) at least a day apart, with no success in between,
+ -- A credential refused (401) for over a day while OpenRouter served other keys
  -- reads as empty for 7 days after its latest refusal.
  SELECT refused.key_id FROM (
    SELECT c.key_id,max(c.created_at) latest FROM public.collection_call_receipts r
    JOIN public.collection_calls c USING(job_id,request_id)
    WHERE r.http_status=401 AND c.provider='openrouter' AND c.created_at>statement_timestamp()-interval '7 days'
-   GROUP BY c.key_id) refused
+   GROUP BY c.key_id HAVING count(*)>=3) refused
  LEFT JOIN LATERAL (SELECT ok.created_at FROM public.collection_calls ok JOIN public.collection_call_receipts answer USING(job_id,request_id)
    WHERE ok.key_id=refused.key_id AND answer.http_status BETWEEN 200 AND 299
    ORDER BY ok.created_at DESC LIMIT 1) worked ON true
- WHERE EXISTS(SELECT FROM public.collection_call_receipts r JOIN public.collection_calls first_refused USING(job_id,request_id)
-   WHERE r.http_status=401 AND first_refused.key_id=refused.key_id
-     AND first_refused.created_at<=refused.latest-interval '24 hours'
-     AND first_refused.created_at>coalesce(worked.created_at,'-infinity'))
+ CROSS JOIN LATERAL (SELECT min(c.created_at) since FROM public.collection_call_receipts r
+   JOIN public.collection_calls c USING(job_id,request_id)
+   WHERE r.http_status=401 AND c.key_id=refused.key_id AND c.created_at>coalesce(worked.created_at,'-infinity')) first
+ WHERE first.since<=refused.latest-interval '24 hours'
+   AND NOT EXISTS(SELECT FROM public.collection_provider_credit reading
+     WHERE reading.key_id=refused.key_id AND reading.observed_at>refused.latest)
+   AND EXISTS(SELECT FROM public.collection_keys other WHERE other.provider='openrouter' AND other.key_id<>refused.key_id
+     AND EXISTS(SELECT FROM public.collection_calls served JOIN public.collection_call_receipts accepted USING(job_id,request_id)
+       WHERE served.key_id=other.key_id AND served.created_at>first.since AND served.created_at<refused.latest
+         AND accepted.http_status BETWEEN 200 AND 299))
  ) denied USING(key_id)
 $replacement$;
 BEGIN

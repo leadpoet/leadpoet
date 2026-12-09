@@ -138,6 +138,9 @@ _EVALUATION_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "
 EVALUATION_OPTIONAL_FIELDS = frozenset(_EVALUATION_SAMPLING_RANGES) | {"top_k", "seed", "stop", "reasoning"}
 MAX_EVALUATION_STOP_SEQUENCES = 4
 MAX_EVALUATION_STOP_CHARS = 256
+# Anthropic raises any reasoning budget to 1,024 tokens. Reasoning that is on
+# needs a request limit above that floor, so no provider has to raise it.
+MIN_EVALUATION_REASONING_OUTPUT_TOKENS = 1025
 
 
 class VaultError(Exception):
@@ -230,8 +233,18 @@ def _evaluation_reasoning(value, max_tokens: int) -> bool:
     if "max_tokens" in value and ("effort" in value or type(value["max_tokens"]) is not int
                                   or not 0 <= value["max_tokens"] < max_tokens):
         return False
-    # Off means off: no budget or effort rides along with it.
-    return value.get("enabled") is not False or not {"effort", "max_tokens"} & set(value)
+    if value.get("enabled") is False:
+        # Off means off: no budget or effort rides along with it.
+        return not {"effort", "max_tokens"} & set(value)
+    return value.get("effort") == "none" or max_tokens >= MIN_EVALUATION_REASONING_OUTPUT_TOKENS
+
+
+def _evaluation_object(pairs):
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        # The vault checks one value of a repeated member; a provider might read another.
+        raise ValueError
+    return document
 
 
 def _evaluation_option(name: str, value, max_tokens: int) -> bool:
@@ -251,10 +264,11 @@ def _evaluation_option(name: str, value, max_tokens: int) -> bool:
 
 
 def check_evaluation_body(parsed) -> None:
-    """Raise ValueError unless the vault forwards this evaluation chat body.
+    """Raise unless the vault forwards this evaluation chat body.
 
     Pure, so the gateway runs the same check on a roster's requests before it
-    freezes them. The caller checks the request number against the scope.
+    freezes them. Malformed values raise ValueError, TypeError or
+    OverflowError. The caller checks the request number against the scope.
     """
 
     if (
@@ -737,7 +751,7 @@ class Vault:
         ):
             raise VaultError("evaluation_request_invalid")
         try:
-            parsed = json.loads(body)
+            parsed = json.loads(body, object_pairs_hook=_evaluation_object)
             check_evaluation_body(parsed)
             if int(scope["request"][5:]) != (len(parsed["messages"]) - 2) // 2:
                 raise ValueError

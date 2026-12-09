@@ -117,6 +117,7 @@ def test_reasoning_off_option_passes_the_vault_body_check():
         ({"max_tokens": 10}, "evaluation_request_options_invalid"),
         ({"reasoning": {"max_tokens": 100_000}}, "evaluation_request_options_invalid"),
         ({"temperature": 3}, "evaluation_request_options_invalid"),
+        ({"temperature": 10**400}, "evaluation_request_options_invalid"),
     ],
 )
 def test_roster_options_the_vault_would_refuse_fail_before_freezing(options, reason):

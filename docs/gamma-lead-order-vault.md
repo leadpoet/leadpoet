@@ -45,9 +45,10 @@ The [miner-funded inference guide](provider-inference.md) describes the consent 
   `reasoning`, `temperature`, `top_p`, `top_k`, `frequency_penalty`,
   `presence_penalty`, `repetition_penalty`, `min_p`, `top_a`, `seed` and
   `stop`, each type- and range-checked. Reasoning stays inside the request's
-  `max_tokens`, which OpenRouter bills it against. Every other field is
-  refused. The gateway authorizes only the exact bytes of a frozen roster
-  request.
+  `max_tokens`, which OpenRouter bills it against, and reasoning that is on
+  needs `max_tokens` above 1,024. Every other field and any repeated JSON
+  member is refused. The gateway authorizes only the exact bytes of a frozen
+  roster request.
 - HTTPS on 443, no redirects, and a key works only on its own provider.
 - The key goes only into `authorization: Bearer`. A response that contains
   the whole key, plain, URL-encoded or JSON-escaped, is withheld.

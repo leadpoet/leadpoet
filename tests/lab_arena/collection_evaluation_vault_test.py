@@ -313,11 +313,11 @@ def test_reasoning_off_mini_wire_passes_with_the_unchanged_gateway_claim():
         {"reasoning": {"enabled": False}},
         {"reasoning": {"enabled": False, "exclude": True}},
         {"reasoning": {"effort": "none"}},
-        {"reasoning": {"effort": "minimal"}},
-        {"reasoning": {"effort": "high"}},
-        {"reasoning": {"enabled": True, "effort": "max"}},
-        {"reasoning": {"max_tokens": 0}},
-        {"reasoning": {"max_tokens": 255}},
+        {"max_tokens": 1025, "reasoning": {"effort": "minimal"}},
+        {"max_tokens": 4096, "reasoning": {"effort": "high"}},
+        {"max_tokens": 8192, "reasoning": {"enabled": True, "effort": "max"}},
+        {"max_tokens": 4096, "reasoning": {"max_tokens": 0}},
+        {"max_tokens": 4096, "reasoning": {"max_tokens": 4095}},
         {"temperature": 0, "top_p": 1, "top_k": 40, "seed": 7},
         {"frequency_penalty": -2, "presence_penalty": 2, "repetition_penalty": 1.1, "min_p": 0.05, "top_a": 0},
         {"stop": "END"},
@@ -357,10 +357,15 @@ def test_evaluation_chat_admits_bounded_options(options):
         # A field OpenRouter adds later is refused until the vault reviews it.
         {"future_paid_option": True},
         # Reasoning that could reach past the request's own output limit.
-        {"reasoning": {"max_tokens": 256}},
-        {"reasoning": {"max_tokens": 100_000}},
-        {"reasoning": {"max_tokens": True}},
-        {"reasoning": {"effort": "high", "max_tokens": 100}},
+        {"max_tokens": 4096, "reasoning": {"max_tokens": 4096}},
+        {"max_tokens": 4096, "reasoning": {"max_tokens": 100_000}},
+        {"max_tokens": 4096, "reasoning": {"max_tokens": True}},
+        {"max_tokens": 4096, "reasoning": {"effort": "high", "max_tokens": 100}},
+        # Reasoning that is on needs room above Anthropic's 1,024-token floor.
+        {"max_tokens": 1024, "reasoning": {"effort": "minimal"}},
+        {"reasoning": {"max_tokens": 0}},
+        {"reasoning": {"enabled": True}},
+        {"reasoning": {"exclude": False}},
         {"reasoning": {"effort": "ultra"}},
         {"reasoning": {"effort": ["high"]}},
         {"reasoning": {"enabled": False, "effort": "high"}},
@@ -373,6 +378,7 @@ def test_evaluation_chat_admits_bounded_options(options):
         {"temperature": 2.5},
         {"temperature": True},
         {"temperature": float("nan")},
+        {"temperature": 10**400},
         {"top_p": -0.1},
         {"top_k": -1},
         {"top_k": 1.5},
@@ -398,3 +404,24 @@ def test_paid_option_with_a_complete_gateway_ack_is_still_refused():
         with pytest.raises(VaultError, match="evaluation_reservation_unavailable"):
             _authorize(vault, payload={**wire(), **options})
     assert claims == []
+
+
+@pytest.mark.parametrize(
+    "original, repeated",
+    [
+        (b'"max_tokens":4096', b'"max_tokens":8192,"max_tokens":4096'),
+        (b'"reasoning":{"enabled":false}', b'"reasoning":{"enabled":true,"enabled":false}'),
+        (b'"reasoning":{"enabled":false}', b'"reasoning":{"effort":"max"},"reasoning":{"enabled":false}'),
+    ],
+)
+def test_evaluation_body_with_a_repeated_member_is_refused(original, repeated):
+    plain = canonical({**wire(), "max_tokens": 4096, "reasoning": {"enabled": False}})
+    assert plain.count(original) == 1
+    header = SimpleNamespace(provider="openrouter", miner_hotkey="miner-evaluation")
+    path = urlsplit("/api/v1/chat/completions")
+    vault, claims = _vault(_echo_ack)
+    assert Vault._authorize_standing(vault, SCOPE, "POST", path, plain, "sealed-envelope", header) is False
+    with pytest.raises(VaultError, match="evaluation_reservation_unavailable"):
+        Vault._authorize_standing(vault, SCOPE, "POST", path, plain.replace(original, repeated),
+                                  "sealed-envelope", header)
+    assert len(claims) == 1

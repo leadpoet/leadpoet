@@ -40,6 +40,6 @@ def with_options(request: Mapping[str, Any], options: Optional[Mapping[str, Any]
     combined = {**deepcopy(dict(request)), **deepcopy(dict(options))}
     try:
         check_evaluation_body(combined)
-    except (ValueError, TypeError, KeyError) as exc:
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
         raise ValueError("evaluation_request_options_invalid") from exc
     return combined

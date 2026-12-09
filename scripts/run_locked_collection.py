@@ -2108,7 +2108,11 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                 )
                 from lab_arena.store import ArenaStore
 
-                cases = FrozenResearchCases(ArenaStore(db), objects, research_index)
+                from lab_arena.collection_research_grading import platform_broker_factory
+
+                # Fresh native grades run on platform keys, resolved at grade time.
+                cases = FrozenResearchCases(ArenaStore(db), objects, research_index,
+                                            grade_broker=platform_broker_factory())
 
                 @contextmanager
                 def open_channel(job):

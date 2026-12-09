@@ -128,7 +128,7 @@ def test_gateway_projects_only_bound_model_turns_and_keeps_labels_separate(
     run = research.RemoteResearch(
         channel,
         lambda _: c,
-        lambda _j, x, companies: {
+        lambda _j, x, companies, _channel: {
             "icp_sha256": contracts.document_hash(x["icp"]),
             "output_sha256": contracts.document_hash(companies),
             "facts": "No evidence",
@@ -234,17 +234,15 @@ def test_research_exports_one_sample_for_each_independent_conversation():
     )
 
 
-def test_frozen_native_labels_require_identical_evidence():
+def test_historical_labels_never_supply_a_native_verdict(tmp_path):
+    """Even a byte-identical historical company is unverified without a fresh grade."""
+    from lab_arena.service import LocalObjectStore
+
+    same = [{"company_name": "Exact", "company_website": "a.com", "intent": "funded"}]
     c = {
         "icp": {},
         "labels": {
-            contracts.document_hash(
-                {
-                    "company_name": "Exact",
-                    "company_website": "a.com",
-                    "intent": "funded",
-                }
-            ): {
+            contracts.document_hash(same[0]): {
                 "company": "Exact",
                 "class": "qualified",
                 "source_evidence": ["independently verified source"],
@@ -252,12 +250,12 @@ def test_frozen_native_labels_require_identical_evidence():
         },
     }
     checker = object.__new__(research.FrozenResearchCases)
-    same = [{"company_name": "Exact", "company_website": "a.com", "intent": "funded"}]
-    assert all(checker.grade(job(), c, same)["checks"].values())
-    assert not checker.grade(job(), c, [dict(same[0], intent="hiring")])["checks"][
-        "native_coverage"
-    ]
-    assert not checker.grade(job(), c, same + same)["checks"]["distinct_companies"]
+    checker.objects, checker.grade_broker = LocalObjectStore(tmp_path), None
+    checked = checker.grade(job(), c, same, None)
+    assert checked["checks"]["native_coverage"] is False
+    assert checked["native_grade"]["summary"]
+    empty = checker.grade(job(), c, [], None)
+    assert empty["checks"]["native_coverage"] and "native_grade" not in empty
 
 
 def test_wire_rejects_bad_frames_and_image_identity(tmp_path):
@@ -296,7 +294,7 @@ def test_research_worker_gives_the_agent_the_arena_checkpoint_wall_clock(tmp_pat
     rootfs = tmp_path / "images" / "digest" / "rootfs"
     rootfs.mkdir(parents=True)
     seen = []
-    monkeypatch.setattr(worker, "receive", lambda stream: {"type": "research_start"})
+    monkeypatch.setattr(worker, "receive", lambda stream, allow_eof=False: None if allow_eof else {"type": "research_start"})
     monkeypatch.setattr(worker, "send", lambda wire, value: None)
     monkeypatch.setattr(worker.runtime, "RunscRuntime", lambda config: None)
     monkeypatch.setattr(worker, "workspace_cache_lock", lambda *a, **kw: contextmanager(lambda: (yield))())

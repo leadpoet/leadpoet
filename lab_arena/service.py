@@ -63,6 +63,64 @@ def _score_item_output_ref(round_id: str, run_id: str, output_hash: str) -> str:
     digest = contracts.require_sha256(output_hash, "score output hash").split(":", 1)[1]
     return "arena/%s/scores/items/%s-%s.json" % (round_id, run_id, digest)
 
+
+def lease_icp(icp: Mapping[str, Any], configuration: Mapping[str, Any]) -> Dict[str, Any]:
+    """The ICP a lease carries under its frozen round contract."""
+    result = (integrity.agent_visible_icp(icp, contacts_required=contact_policy.enabled(configuration))
+              if integrity.enabled(configuration) else dict(icp))
+    # Generation can be enabled before round activation. Only the frozen
+    # round contract can request v2 output, including for legacy rounds.
+    if not contact_policy.enabled(configuration):
+        result.pop("contact_policy", None)
+    return result
+
+
+def frozen_lease_policy_fields(
+    configuration: Mapping[str, Any], *, kind: Any,
+    capture_configuration: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Lease fields selected only by the frozen round configuration.
+
+    Arena claims and research grades share this projection, so a research
+    grade runs the scorer under the same frozen policy as the original round.
+    """
+    fields: Dict[str, Any] = {}
+    fields["icp_wall_clock_seconds"] = int(configuration.get(
+        "icp_wall_clock_seconds", contracts.ICP_WALL_CLOCK_SECONDS
+    ))
+    fields["scoring_wall_clock_seconds"] = int(configuration.get(
+        "scoring_wall_clock_seconds", contracts.SCORING_WALL_CLOCK_SECONDS
+    ))
+    fields["lease_ttl_seconds"] = int(configuration["lease_ttl_seconds"])
+    if kind == "execute" and reasoning_capture.enabled(capture_configuration):
+        # The worker's request validator receives the frozen round policy
+        # through the gateway lease, never through a miner operation frame.
+        fields["reasoning_capture_policy"] = reasoning_capture.POLICY
+    if (kind == "score"
+            and (configuration.get("scorer_policy") or {}).get("env_bindings", {}).get(
+                "ARENA_JUDGE_REASONING_CAPTURE_POLICY") == reasoning_capture.POLICY):
+        fields["judge_reasoning_capture_policy"] = reasoning_capture.POLICY
+    if configuration.get("deepline_catalog") is not None:
+        fields["deepline_catalog"] = configuration["deepline_catalog"]
+    checkpoint_policy = configuration.get("checkpoint_deadline_policy")
+    if checkpoint_policy in contracts.CHECKPOINT_DEADLINE_PROFILES:
+        fields["checkpoint_deadline_policy"] = checkpoint_policy
+    if integrity.enabled(configuration):
+        fields["integrity_policy"] = integrity.POLICY
+    if contact_policy.enabled(configuration):
+        fields["contact_policy"] = contact_policy.POLICY
+    if quality_policy.enabled(configuration):
+        fields["company_quality_policy"] = quality_policy.POLICY
+    if configuration.get("company_judgment_policy"):
+        fields["company_judgment_policy"] = company_judgments.POLICY
+    if intent_details_policy.enabled(configuration):
+        fields["intent_details_policy"] = intent_details_policy.POLICY
+    fields.update({
+        "image_digest": configuration["scorer_image_digest"],
+        "image_reference": configuration["scorer_image_reference"],
+    })
+    return fields
+
 # Final observation uploads already have two 60-second I/O attempts. Allow
 # their exact lease to finish after expiry without extending execution authority.
 _OBSERVATION_FINALIZATION_GRACE = timedelta(seconds=180)
@@ -6873,12 +6931,7 @@ class ArenaService:
         position = int(response["icp_position"])
         if not 0 <= position < len(icps):
             raise ServiceError("benchmark_data_invalid", 500)
-        lease_icp = integrity.agent_visible_icp(icps[position], contacts_required=contact_policy.enabled(configuration)) if integrity.enabled(configuration) else dict(icps[position])
-        # Generation can be enabled before round activation. Only the frozen
-        # round contract can request v2 output, including for legacy rounds.
-        if not contact_policy.enabled(configuration):
-            lease_icp.pop("contact_policy", None)
-        lease = dict(response, icp=lease_icp, lease_token=token, round_id=round_id,
+        lease = dict(response, icp=lease_icp(icps[position], configuration), lease_token=token, round_id=round_id,
                      claim_request_hash=contracts.request_bytes_hash(claim),
                      evaluation_date=str(round_row.get("evaluation_date") or ""))
         if original is not None:
@@ -6890,41 +6943,10 @@ class ArenaService:
         # Reader support is independent of the frozen scoring/capture policy.
         # Older gateways omit this field, so new runners use legacy failure tags.
         lease[training_observations.OPTIONAL_FAILURE_TAG_CAPABILITY] = True
-        lease["icp_wall_clock_seconds"] = int(configuration.get(
-            "icp_wall_clock_seconds", contracts.ICP_WALL_CLOCK_SECONDS
+        lease.update(frozen_lease_policy_fields(
+            configuration, kind=response.get("kind"),
+            capture_configuration=baseline_reasoning.for_run(round_row, response),
         ))
-        lease["scoring_wall_clock_seconds"] = int(configuration.get(
-            "scoring_wall_clock_seconds", contracts.SCORING_WALL_CLOCK_SECONDS
-        ))
-        lease["lease_ttl_seconds"] = int(configuration["lease_ttl_seconds"])
-        capture_configuration = baseline_reasoning.for_run(round_row, response)
-        if response.get("kind") == "execute" and reasoning_capture.enabled(capture_configuration):
-            # The worker's request validator receives the frozen round policy
-            # through the gateway lease, never through a miner operation frame.
-            lease["reasoning_capture_policy"] = reasoning_capture.POLICY
-        if (response.get("kind") == "score"
-                and (configuration.get("scorer_policy") or {}).get("env_bindings", {}).get(
-                    "ARENA_JUDGE_REASONING_CAPTURE_POLICY") == reasoning_capture.POLICY):
-            lease["judge_reasoning_capture_policy"] = reasoning_capture.POLICY
-        if configuration.get("deepline_catalog") is not None:
-            lease["deepline_catalog"] = configuration["deepline_catalog"]
-        checkpoint_policy = configuration.get("checkpoint_deadline_policy")
-        if checkpoint_policy in contracts.CHECKPOINT_DEADLINE_PROFILES:
-            lease["checkpoint_deadline_policy"] = checkpoint_policy
-        if integrity.enabled(configuration):
-            lease["integrity_policy"] = integrity.POLICY
-        if contact_policy.enabled(configuration):
-            lease["contact_policy"] = contact_policy.POLICY
-        if quality_policy.enabled(configuration):
-            lease["company_quality_policy"] = quality_policy.POLICY
-        if configuration.get("company_judgment_policy"):
-            lease["company_judgment_policy"] = company_judgments.POLICY
-        if intent_details_policy.enabled(configuration):
-            lease["intent_details_policy"] = intent_details_policy.POLICY
-        lease.update({
-            "image_digest": configuration["scorer_image_digest"],
-            "image_reference": configuration["scorer_image_reference"],
-        })
         if response.get("kind") == "score":
             # A scoring assignment: the validator runs the pinned judge image on
             # the scored output with the signed scorer policy.

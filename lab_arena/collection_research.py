@@ -24,7 +24,7 @@ from lab_arena import (
 )
 from lab_arena.collection_broker import ReservationExceedsBudget
 from lab_arena.collection_generation import visible_reply
-from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV
+from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV, store_artifact
 from lead_order_vault.standing_credit import plain_html_payload
 
 MAX_FRAME = 20 * 1024 * 1024
@@ -51,8 +51,10 @@ def send(stream, message):
     stream.flush()
 
 
-def receive(stream):
+def receive(stream, *, allow_eof=False):
     line = stream.readline(MAX_FRAME + 2)
+    if allow_eof and line == b"":
+        return None  # The gateway closed the channel without another request.
     if len(line) > MAX_FRAME + 1 or not line.endswith(b"\n"):
         raise ValueError("missing or oversized research frame")
     value = json.loads(line)
@@ -410,6 +412,57 @@ def decision_row(entry):
     }
 
 
+def _decisions(job, trace):
+    """Training rows and judge steps for each verified generator decision."""
+    rows = []
+    steps = []
+    for seq, entry in sorted(trace.items()):
+        if not entry["op"].startswith("openrouter."):
+            continue
+        try:
+            r = decision_row(entry)
+        except (ValueError, KeyError, TypeError, IndexError):
+            rows.append(None)
+            steps.append(
+                {
+                    "step": len(rows),
+                    "action": "Unsupported or incomplete provider turn.",
+                    "evidence": "",
+                }
+            )
+            continue
+        target = r["messages"][-1]
+        rows.append(
+            dict(
+                r,
+                run=job["job_id"],
+                source="locked_research",
+                teacher=job["model"],
+                task=job["scenario_id"],
+                action_sequence=seq,
+            )
+        )
+        action = encode(target.get("tool_calls") or target["content"]).decode()
+        evidence = "\n".join(
+            _content(m["content"])
+            for m in r["messages"][:-1]
+            if m["role"] == "tool"
+        )
+        steps.append(
+            {
+                "step": len(rows),
+                "action": action[:8192],
+                "evidence": evidence[-8192:],
+                **(
+                    {"reasoning": target["reasoning_content"][:8192]}
+                    if target.get("reasoning_content")
+                    else {}
+                ),
+            }
+        )
+    return rows, steps
+
+
 class RemoteResearch:
     def __init__(self, open_channel, load_case, grade, *, grant, objects):
         self.open_channel, self.load_case, self.grade = open_channel, load_case, grade
@@ -532,59 +585,17 @@ class RemoteResearch:
                     raise ValueError("research worker did not deliver a result")
             else:
                 raise ValueError("research event limit")
-        rows = []
-        steps = []
-        for seq, entry in sorted(trace.items()):
-            if not entry["op"].startswith("openrouter."):
-                continue
-            try:
-                r = decision_row(entry)
-            except (ValueError, KeyError, TypeError, IndexError):
-                rows.append(None)
-                steps.append(
-                    {
-                        "step": len(rows),
-                        "action": "Unsupported or incomplete provider turn.",
-                        "evidence": "",
-                    }
-                )
-                continue
-            target = r["messages"][-1]
-            rows.append(
-                dict(
-                    r,
-                    run=job["job_id"],
-                    source="locked_research",
-                    teacher=job["model"],
-                    task=job["scenario_id"],
-                    action_sequence=seq,
-                )
-            )
-            action = encode(target.get("tool_calls") or target["content"]).decode()
-            evidence = "\n".join(
-                _content(m["content"])
-                for m in r["messages"][:-1]
-                if m["role"] == "tool"
-            )
-            steps.append(
-                {
-                    "step": len(rows),
-                    "action": action[:8192],
-                    "evidence": evidence[-8192:],
-                    **(
-                        {"reasoning": target["reasoning_content"][:8192]}
-                        if target.get("reasoning_content")
-                        else {}
-                    ),
-                }
-            )
-        if not rows:
-            raise ValueError("research has no verified generator decisions")
-        checked = self.grade(job, case, companies)
-        if not checked["checks"].get("native_coverage") and companies:
-            from lab_arena.collection_research_evidence import apply_fresh_evidence
-
-            checked = apply_fresh_evidence(checked, case, companies, trace)
+            rows, steps = _decisions(job, trace)
+            if not rows:
+                raise ValueError("research has no verified generator decisions")
+            # Grade the delivered companies on the same private channel. The
+            # worker runs the frozen scorer; judge calls are platform funded.
+            checked = self.grade(job, case, companies, (reader, writer))
+        native_grade = checked.pop("native_grade", None)
+        if native_grade is not None:
+            # Link the stored grade artifacts from the lossless research journal.
+            journal.append("native_grade", None, {"artifacts": [
+                {"artifact": name, **link} for name, link in sorted(native_grade.items())]})
         if (
             checked["icp_sha256"] != contracts.document_hash(case["icp"])
             or checked["output_sha256"] != contracts.document_hash(companies)
@@ -638,10 +649,10 @@ class RemoteResearch:
                 "complete": journal.complete,
             },
             "capture": wire,
-            "native_review_required": not checked["checks"].get(
-                "source_coverage", checked["checks"].get("native_coverage", True)
-            ),
+            "native_review_required": not checked["checks"].get("native_coverage", True),
         }
+        if native_grade is not None:
+            result["native_grade"] = native_grade
         # Apply the same privacy boundary to the derived judge packet, including
         # native verifier evidence. Retain no raw secret in the operator store.
         clean_packet, packet_redactions = training_capture.sanitize_training_value(
@@ -721,14 +732,18 @@ def original_example_hash(raw, original_observed_at):
 class FrozenResearchCases:
     """Verified real ICP cases. Read private canonical source/label authorities once.
 
-    An unknown new company is an uncovered claim. A repeated company name
-    without identical effective evidence never supplies a native verdict.
+    Delivered companies are graded fresh by the case's frozen Arena scorer.
+    Historical labels stay in the case for index selection only; they never
+    supply a verdict for a delivered company.
     """
 
-    def __init__(self, arena_store, objects, index):
+    def __init__(self, arena_store, objects, index, grade_broker=None):
         from lab_arena import training_reader
 
         self.fetch = lambda rid: training_reader.export_run(arena_store, objects, rid)
+        self.objects = objects
+        # Builds the platform-funded broker for one fresh grade (lease, configuration).
+        self.grade_broker = grade_broker
         if (
             type(index) is not dict
             or not 1 <= len(index) <= 1024
@@ -763,6 +778,7 @@ class FrozenResearchCases:
 
     def load(self, job):
         from lab_arena import training_dataset
+        from lab_arena.collection_research_grading import grading_inputs
 
         ref = self.index[job["scenario_id"]]
         raw = self.fetch(ref["run_id"])
@@ -808,33 +824,29 @@ class FrozenResearchCases:
             "reference": ref,
             "scored_run_id": raw["score_run_id"],
             "deepline_catalog": deepline_catalog.validate_catalog(catalog),
+            "grading": grading_inputs(raw, ref),
         }
 
-    def grade(self, job, case, companies):
-        matches = [case["labels"].get(contracts.document_hash(c)) for c in companies]
-        uncovered = any(m is None for m in matches)
-        rows = [m for m in matches if m is not None]
-        evidence = encode([r["source_evidence"] for r in rows]).decode()
-        if len(evidence) > 65536:
-            # A clipped quote is never proof. Preserve the row for review.
-            evidence = "Retained native evidence exceeds the judge packet limit."
-            uncovered = True
-        return {
-            "icp_sha256": contracts.document_hash(case["icp"]),
-            "output_sha256": contracts.document_hash(companies),
-            "facts": evidence,
-            "reference_answer": encode(
-                [{k: r[k] for k in ("company", "class")} for r in rows]
-            ).decode(),
-            "grading_notes": "Existing same-ICP/date native company judgments. Unmatched or unavailable evidence needs a fresh native judgment.",
-            "checks": {
-                "nonempty_output": bool(companies),
-                "native_coverage": not uncovered,
-                "distinct_companies": len(
-                    {str(c.get("company_website", "")).lower() for c in companies}
-                )
-                == len(companies),
-                "native_qualified": bool(rows)
-                and all(r["class"] == "qualified" for r in rows),
-            },
-        }
+    def grade(self, job, case, companies, channel):
+        """Freshly grade the delivered companies with the case's frozen Arena scorer.
+
+        A failed or unavailable grade leaves native coverage false, so the job
+        finishes as unverified research. No historical label is consulted.
+        """
+        from lab_arena import collection_research_grading as grading
+
+        if not companies:
+            return grading.checked_from_classes(case, companies, [])
+        if self.grade_broker is None:
+            checked, record = grading.unverified(case, companies, "grader_unavailable"), {
+                "grader": grading.GRADER, "error": "grader_unavailable"}
+        else:
+            save = (lambda kind, value: store_artifact(
+                self.objects, job["batch_id"], job["job_id"], kind, value))
+            checked, record = grading.run_grade(
+                case, companies, channel, job_id=job["job_id"],
+                broker_factory=self.grade_broker, save=save,
+            )
+        checked["native_grade"] = grading.persist_grade(
+            self.objects, job["batch_id"], job["job_id"], record)
+        return checked

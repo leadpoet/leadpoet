@@ -64,16 +64,32 @@ class InterruptingStore(LocalObjectStore):
 
 
 def provider_reply(tool, payload, ident):
+    """Envelopes as Deepline returned them to the gateway's raw-intent request on 2026-12-09.
+
+    Only the provider records are shortened; status, result.meta, billing and meta keep the
+    recorded shape. A People Data Labs miss is a top-level "no_result" with a zero bill.
+    """
     domain = payload.get("domain") or payload.get("company_id_or_domain")
-    zero = domain == "zerocost.com"
     step = next(s for s, t in ev.TOOLS.items() if t == tool)
+    if step == "info" and domain == "globex.com":
+        return {"job_id": ident, "status": "no_result",
+                "result": {"data": None, "meta": {"status": 404, "creditsSpent": 0}},
+                "billing": {"credits_charged": 0, "cost_usd": 0, "pricing_status": "final",
+                            "settlement_status": "released", "billing_outcome_reason": "provider_reported_zero_usage",
+                            "credential_source": "managed"},
+                "meta": {"resultFound": False}}
     if step == "info":
-        result = ({"status": 404, "error": {"type": "not_found", "message": "No records were found"}}
-                  if domain == "globex.com" else {"status": 200, "name": domain.split(".")[0].title(), "website": domain})
+        result = {"data": {"name": domain.split(".")[0].title(), "website": domain},
+                  "meta": {"status": 200, "creditsSpent": 1}}
     else:
-        result = {"data": [{"id": f"{step}-{domain}-1", "type": step}]}
-    cost = 0 if zero or result.get("status") == 404 else COST[step]
-    return {"status": "completed", "request_id": ident, "billing": {"cost_usd": cost}, "result": result}
+        result = {"data": [{"id": f"{step}-{domain}-1", "type": step, "attributes": {}}],
+                  "meta": {"schema_version": "3.3", "record_state": "active", "count": 1, "message_type": "ok",
+                           "redirects_to_domain": None, "parent_company_domain": None}}
+    cost = 0 if domain == "zerocost.com" else COST[step]
+    return {"job_id": ident, "status": "completed", "result": result,
+            "billing": {"credits_charged": round(cost * 10, 2), "cost_usd": cost, "pricing_status": "final",
+                        "settlement_status": "queued", "credential_source": "managed"},
+            "meta": {"resultFound": True}}
 
 
 def test_company_evidence_block_end_to_end(pool, tmp_path, monkeypatch):

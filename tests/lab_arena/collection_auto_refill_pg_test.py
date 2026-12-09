@@ -292,13 +292,17 @@ def test_904_approves_the_next_48_fresh_frontier_reserves(refill):
     assert all(nxt[0] == prev[1] + 1 for prev, nxt in zip(spans, spans[1:]))
     earlier = re.findall(r"'([0-9a-f]{64})'", next(scripts.glob("876-*.sql")).read_text())
     assert not {h for h, _, _ in approved} & set(earlier)
-    install(p, 904)
-    install(p, 904)
-    assert p.sql(
+    totals = (
         "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd))"
-        " from arena_ops.approved_scopes where enabled and purpose like 'auto-refill:%%'",
-        owner=True,
-    ) == [48, 134_400, 13_728_000_000]
+        " from arena_ops.approved_scopes where enabled and purpose like 'auto-refill:%%'"
+    )
+    install(p, 904)
+    install(p, 904)
+    assert p.sql(totals, owner=True) == [48, 134_400, 13_728_000_000]
+    # Production also holds 876's reserves; both sets stay approved side by side.
+    install(p, 876)
+    install(p, 904)
+    assert p.sql(totals, owner=True) == [96, 268_800, 27_456_000_000]
     assert audits(p) == []
 
 

@@ -325,8 +325,10 @@ def test_roster_is_untuned_mini_twice_per_campaign_inside_the_approved_scope():
     assert [slot[2] for slot in slots] == [f"RP-s{n // 2 + 1}" for n in range(72)]
     assert [(arm["model"], arm["arm"], arm.get("checks")) for arm in manifest["arms"]] == [
         (MINI, "control", None), (MINI, "checks", "submit_checks_v1")]
-    assert manifest["settings"]["cohort"] == "mini_submit_checks_v2"
+    assert manifest["settings"]["cohort"] == "mini_submit_checks_v3"
     assert manifest["settings"]["prompt_policy"] == "bounded_actions_v3"
+    assert manifest["settings"]["seconds_per_campaign"] == 900
+    assert manifest["settings"]["max_output_tokens"] == 8192
     loaded = spec.load(manifest)
     assert loaded.batch_id == batch and loaded.routes == {MINI: "primeintellect/flex"}
     assert [arm.get("checks") for _, arm, _ in loaded.slots[:2]] == [None, "submit_checks_v1"]
@@ -337,12 +339,12 @@ def test_roster_is_untuned_mini_twice_per_campaign_inside_the_approved_scope():
     canary, first = preview("canary", submit_checks=True)
     remainder, later = preview("remainder", submit_checks=True)
     assert canary["slots"] + remainder["slots"] == slots
-    assert canary["scope"] == "ranked-prospecting-mini-submit-checks-v2-canary"
+    assert canary["scope"] == "ranked-prospecting-mini-submit-checks-v3-canary"
     assert (first["selected_slots"], first["maximum_inference_microusd"]) == (2, 300_000)
     assert (later["selected_slots"], later["maximum_inference_microusd"]) == (70, 10_500_000)
     # The registration names this exact roster and these two receipts. An edit to the checks changes all three.
     registration = Path(__file__).resolve().parents[2].joinpath(
-        "scripts", "900-mini-submit-checks-fresh-canary.sql").read_text(encoding="utf-8")
+        "scripts", "908-mini-submit-checks-900s-episode.sql").read_text(encoding="utf-8")
     assert registration.count(batch) == 2
     assert registration.count(first["scope_sha256"]) == registration.count(later["scope_sha256"]) == 2
 
@@ -444,7 +446,7 @@ def test_paired_report_reads_each_arm_and_what_its_first_list_broke(monkeypatch)
         settled_microusd=10 + int(job)))
     monkeypatch.setattr(worker.native, "load_case", lambda *args, **kwargs: None)
 
-    def replay(fixture, model, exchanges, *, public_actions, checks):
+    def replay(fixture, model, exchanges, *, public_actions, checks, seconds_per_episode=None):
         modes.append((exchanges[0]["job"], checks))
         grade = grades[exchanges[0]["job"]]
         return dict(grade, checks=dict(shadow, attempts=shadow["attempts"] if grade["violations"] else [])) \

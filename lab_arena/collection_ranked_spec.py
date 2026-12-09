@@ -17,14 +17,14 @@ LEGACY_GATE0_COHORTS = ("gate0_mini_sol_v1", "gate0_mini_sol_v2", "gate0_mini_so
 SOL_SONNET_COHORT = "frontier_sol_sonnet_v1"
 OPEN27B_COHORT = "open27b_qwen_deepseek_v1"
 QWEN_SOL_COHORT = "qwen_sol_v1"
-MINI_QWEN_COHORT = "mini_qwen_v4"
-LEGACY_MINI_QWEN_COHORTS = ("mini_qwen_v1", "mini_qwen_v2", "mini_qwen_v3")
+MINI_QWEN_COHORT = "mini_qwen_v5"
+LEGACY_MINI_QWEN_COHORTS = ("mini_qwen_v1", "mini_qwen_v2", "mini_qwen_v3", "mini_qwen_v4")
 KIMI_FLASH_COHORT = "kimi_flash_v3"
 LEGACY_KIMI_FLASH_COHORTS = ("kimi_flash_v1", "kimi_flash_v2")
 SMALL_NEMOTRON_COHORT = "small_nemotron_v3"
 LEGACY_SMALL_NEMOTRON_COHORTS = ("small_nemotron_v1", "small_nemotron_v2")
-SUBMIT_CHECKS_COHORT = "mini_submit_checks_v2"
-LEGACY_SUBMIT_CHECKS_COHORTS = ("mini_submit_checks_v1",)
+SUBMIT_CHECKS_COHORT = "mini_submit_checks_v3"
+LEGACY_SUBMIT_CHECKS_COHORTS = ("mini_submit_checks_v1", "mini_submit_checks_v2")
 STRICT_SCHEMA_COHORTS = (
     GATE0_COHORT,
     "gate0_mini_sol_v3",
@@ -52,15 +52,20 @@ EXTENDED_OUTPUT_COHORTS = (
     *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
     *LEGACY_SMALL_NEMOTRON_COHORTS,
+    SUBMIT_CHECKS_COHORT,
+)
+LONG_EPISODE_COHORTS = (
+    MINI_QWEN_COHORT,
 )
 EXTENDED_EPISODE_COHORTS = (
-    MINI_QWEN_COHORT,
     "mini_qwen_v2",
     "mini_qwen_v3",
+    "mini_qwen_v4",
     KIMI_FLASH_COHORT,
     *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
     *LEGACY_SMALL_NEMOTRON_COHORTS,
+    SUBMIT_CHECKS_COHORT,
 )
 
 
@@ -156,7 +161,11 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
         if effective_cohort in EXTENDED_OUTPUT_COHORTS
         else 4096
     )
-    episode_seconds = route.EXTENDED_SECONDS_PER_EPISODE if effective_cohort in EXTENDED_EPISODE_COHORTS else 300
+    episode_seconds = (
+        route.LONG_SECONDS_PER_EPISODE
+        if effective_cohort in LONG_EPISODE_COHORTS
+        else (route.EXTENDED_SECONDS_PER_EPISODE if effective_cohort in EXTENDED_EPISODE_COHORTS else 300)
+    )
     manifest = {
         "schema": SCHEMA,
         "mode": "live",

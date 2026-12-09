@@ -900,12 +900,15 @@ class CollectionBroker:
         gate0_batch = collection_ranked_spec.batch_id(gate0=True)
         sol_sonnet_batch = collection_ranked_spec.batch_id(sol_sonnet=True)
         checks_batch = collection_ranked_spec.batch_id(submit_checks=True)
+        checks_v1_batch = collection_ranked_spec.plan(submit_checks=True, cohort="mini_submit_checks_v1")[1]
+        checks_v2_batch = collection_ranked_spec.plan(submit_checks=True, cohort="mini_submit_checks_v2")[1]
         open27b_batch = collection_ranked_spec.batch_id(open27b=True)
         qwen_sol_batch = collection_ranked_spec.batch_id(qwen_sol=True)
         mini_qwen_batch = collection_ranked_spec.batch_id(mini_qwen=True)
         mini_qwen_v1_batch = collection_ranked_spec.plan(mini_qwen=True, cohort="mini_qwen_v1")[1]
         mini_qwen_v2_batch = collection_ranked_spec.plan(mini_qwen=True, cohort="mini_qwen_v2")[1]
         mini_qwen_v3_batch = collection_ranked_spec.plan(mini_qwen=True, cohort="mini_qwen_v3")[1]
+        mini_qwen_v4_batch = collection_ranked_spec.plan(mini_qwen=True, cohort="mini_qwen_v4")[1]
         kimi_flash_batch = collection_ranked_spec.batch_id(kimi_flash=True)
         kimi_flash_v1_batch = collection_ranked_spec.plan(kimi_flash=True, cohort="kimi_flash_v1")[1]
         kimi_flash_v2_batch = collection_ranked_spec.plan(kimi_flash=True, cohort="kimi_flash_v2")[1]
@@ -921,7 +924,7 @@ class CollectionBroker:
                 if batch == sol_sonnet_batch
                 else (
                     ranked_campaign.SUBMIT_CHECKS_ROUTES
-                    if batch == checks_batch
+                    if batch in (checks_batch, checks_v1_batch, checks_v2_batch)
                     else (
                         ranked_campaign.RANKED_OPEN27B_ROUTES
                         if batch == open27b_batch
@@ -930,7 +933,7 @@ class CollectionBroker:
                             if batch == qwen_sol_batch
                             else (
                                 ranked_campaign.RANKED_MINI_QWEN_ROUTES
-                                if batch in (mini_qwen_batch, mini_qwen_v1_batch, mini_qwen_v2_batch, mini_qwen_v3_batch)
+                                if batch in (mini_qwen_batch, mini_qwen_v1_batch, mini_qwen_v2_batch, mini_qwen_v3_batch, mini_qwen_v4_batch)
                                 else (
                                     ranked_campaign.RANKED_KIMI_FLASH_ROUTES
                                     if batch in (kimi_flash_batch, kimi_flash_v1_batch, kimi_flash_v2_batch)
@@ -949,8 +952,8 @@ class CollectionBroker:
         if (self.job.get("mode") != "live" or batch not in (
                 collection_ranked_spec.batch_id(), collection_ranked_spec.batch_id(True),
                 collection_ranked_spec.batch_id(bounded_actions=True), gate0_batch, sol_sonnet_batch,
-                checks_batch, open27b_batch, qwen_sol_batch, mini_qwen_batch, mini_qwen_v1_batch,
-                mini_qwen_v2_batch, mini_qwen_v3_batch, kimi_flash_batch, kimi_flash_v1_batch,
+                checks_batch, checks_v1_batch, checks_v2_batch, open27b_batch, qwen_sol_batch, mini_qwen_batch, mini_qwen_v1_batch,
+                mini_qwen_v2_batch, mini_qwen_v3_batch, mini_qwen_v4_batch, kimi_flash_batch, kimi_flash_v1_batch,
                 kimi_flash_v2_batch, small_nemotron_batch, small_nemotron_v1_batch,
                 small_nemotron_v2_batch)
                 or self.routes != expected_routes or type(turn) is not int or not 0 <= turn < ranked_campaign.MAX_TURNS

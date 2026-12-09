@@ -355,8 +355,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             raise ValueError("ranked campaign has an incomplete miner bill")
         cohort = spec.raw.get("settings", {}).get("cohort")
         require_canary_submit = cohort not in (
-            "gate0_mini_sol_v5", "qwen_sol_v1", "mini_qwen_v1", "mini_qwen_v2",
-            "kimi_flash_v1", "small_nemotron_v1",
+            "gate0_mini_sol_v5", "qwen_sol_v1", "mini_qwen_v1", "mini_qwen_v2", "mini_qwen_v3",
+            "kimi_flash_v1", "kimi_flash_v2", "small_nemotron_v1", "small_nemotron_v2",
         )
         if slot < 2 and require_canary_submit and not _handed_in(grade):
             raise ValueError("ranked canary did not produce a terminal submission")

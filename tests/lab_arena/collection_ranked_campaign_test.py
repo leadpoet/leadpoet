@@ -241,3 +241,50 @@ def test_public_action_campaign_ignores_private_fields_and_counts_all_usage(monk
         return reply
 
     assert adapter.run_case(case, model, private_only, public_actions=True)["finish"] == "invalid_actions"
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        ranked_campaign.MINI,
+        ranked_campaign.QWEN27B,
+        ranked_campaign.KIMI_K31_PRO,
+        ranked_campaign.DEEPSEEK_V41_FLASH,
+        ranked_campaign.INKLING_SMALL,
+        ranked_campaign.NEMOTRON_SUPER,
+    ],
+)
+def test_extended_contract_run_case_supports_all_open_weight_ranked_models(monkeypatch, model):
+    from lab_arena import collection_ranked_worker as worker
+
+    case = _stub_case(monkeypatch)
+    stub_identity = ranked_cases.RankedCase(
+        1, "Testmarket", 1, 10, "a" * 64, ranked_campaign.digest(case.messages)
+    )
+    case.case = stub_identity
+    monkeypatch.setattr(ranked_cases, "cases", lambda bounded=False: (stub_identity,))
+    monkeypatch.setattr(ranked_cases, "ACTION_SCHEMA_SHA256", ranked_campaign.digest(case.response_format))
+    seen = []
+
+    def provider(request):
+        seen.append(request)
+        call = {"name": "directory", "arguments": {}} if len(seen) == 1 else {
+            "name": "submit", "arguments": {"slots": ["qualified"]}}
+        return {
+            "model": model,
+            "usage": {"prompt_tokens": 5, "completion_tokens": 4},
+            "choices": [{"finish_reason": "stop", "message": {
+                "role": "assistant", "content": json.dumps({"calls": [call]})}}],
+        }
+
+    contract = worker._episode_contract(ranked_campaign.EXTENDED_SECONDS_PER_EPISODE)
+    grade = adapter.run_case(
+        case,
+        model,
+        provider,
+        public_actions=True,
+        contract=contract,
+    )
+    assert (grade["finish"], grade["accepted"], grade["counts"]["requests"]) == ("submitted", 1, 2)
+    assert all(req["max_tokens"] == ranked_campaign.MINI_RANKED_MAX_OUTPUT_TOKENS for req in seen)
+

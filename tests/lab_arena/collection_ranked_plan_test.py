@@ -108,9 +108,12 @@ def test_stage_verifies_all_cases_and_schedules_pack_through_the_existing_select
     ({"open27b": True}, "pool-7372ef85eb63447f9eb9193557de089e45615dd7d56e4a71c4847b36f8a20333"),
     ({"qwen_sol": True}, "pool-945962594a38a22e6f8bb255d00cf42c62aaa1ac9d5ac011d973b638639f8d2d"),
     ({"mini_qwen": True, "cohort": "mini_qwen_v1"}, "pool-7531b48ce0e6e73e21aede6fcadbb7cc767ef90c2f1cb7ee9fcc51847e0883f5"),
-    ({"mini_qwen": True}, "pool-ea99822650e3a11c8d2b7ed44a0d2194cfba2f0ed9218cc5401141b62d1eb33e"),
-    ({"kimi_flash": True}, "pool-3a70221c43c6f17afa3409fd67438262dd52dba628846e25ea517713f6f033ee"),
-    ({"small_nemotron": True}, "pool-d236d347d9037313586578a6f3d121e2665befb4ab740775bbf8d56def1bb20a"),
+    ({"mini_qwen": True, "cohort": "mini_qwen_v2"}, "pool-ea99822650e3a11c8d2b7ed44a0d2194cfba2f0ed9218cc5401141b62d1eb33e"),
+    ({"mini_qwen": True}, "pool-f24367a961d0d8bfd796cd3f9658bfdcffba0855432740cb210bb21b5535b7c8"),
+    ({"kimi_flash": True, "cohort": "kimi_flash_v1"}, "pool-3a70221c43c6f17afa3409fd67438262dd52dba628846e25ea517713f6f033ee"),
+    ({"kimi_flash": True}, "pool-2219de1e8ef1b6d279011be9a3ca41c3cba020079969443bab322f97f93c6748"),
+    ({"small_nemotron": True, "cohort": "small_nemotron_v1"}, "pool-d236d347d9037313586578a6f3d121e2665befb4ab740775bbf8d56def1bb20a"),
+    ({"small_nemotron": True}, "pool-8756a21a912daebcff87061d1a5bf66b85c225e7157a990d9be9f6c76959246e"),
 ])
 def test_every_production_ranked_offer_still_loads_under_its_frozen_id(kwargs, batch):
     # The exporter and follow-up staging load every offer on the gateway. One offer that

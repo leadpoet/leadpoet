@@ -11,18 +11,36 @@ from lab_arena import ranked_cases as bank
 
 SCHEMA = "collection.ranked-prospecting-evaluation.v1"
 PUBLIC_ACTION_POLICY = "grade_public_actions_v2"
-GATE0_COHORT = "gate0_mini_sol_v2"
-LEGACY_GATE0_COHORTS = ("gate0_mini_sol_v1",)
+GATE0_COHORT = "gate0_mini_sol_v3"
+LEGACY_GATE0_COHORTS = ("gate0_mini_sol_v1", "gate0_mini_sol_v2")
+SOL_SONNET_COHORT = "frontier_sol_sonnet_v1"
+STRICT_SCHEMA_COHORTS = (GATE0_COHORT, SOL_SONNET_COHORT)
 
 
-def plan(*, public_actions=False, bounded_actions=False, gate0=False, cohort=None):
-    if gate0 and (public_actions or bounded_actions):
-        raise ValueError("gate0 already selects bounded public actions")
-    if cohort is not None and (not gate0 or cohort not in (GATE0_COHORT, *LEGACY_GATE0_COHORTS)):
-        raise ValueError("unknown gate0 ranked cohort")
-    models = route.GATE0_MODELS if gate0 else (route.SONNET, route.OPUS)
-    bounded = bounded_actions or gate0
+def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, cohort=None):
+    if sum(map(bool, (public_actions, bounded_actions, gate0, sol_sonnet))) > 1:
+        raise ValueError("ranked campaign modes are mutually exclusive")
+    if cohort is not None:
+        if gate0 and cohort not in (GATE0_COHORT, *LEGACY_GATE0_COHORTS):
+            raise ValueError("unknown gate0 ranked cohort")
+        if sol_sonnet and cohort != SOL_SONNET_COHORT:
+            raise ValueError("unknown sol_sonnet ranked cohort")
+        if not (gate0 or sol_sonnet):
+            raise ValueError("cohort requires gate0 or sol_sonnet")
+    effective_cohort = (
+        (GATE0_COHORT if cohort is None else cohort)
+        if gate0
+        else (SOL_SONNET_COHORT if sol_sonnet else None)
+    )
+    strict_schema = effective_cohort in STRICT_SCHEMA_COHORTS
+    models = (
+        route.GATE0_MODELS
+        if gate0
+        else (route.RANKED_SOL_SONNET_MODELS if sol_sonnet else (route.SONNET, route.OPUS))
+    )
+    bounded = bounded_actions or gate0 or sol_sonnet
     cases = bank.cases(bounded)
+    schema_sha = bank.STRICT_ACTION_SCHEMA_SHA256 if strict_schema else bank.ACTION_SCHEMA_SHA256
     manifest = {
         "schema": SCHEMA,
         "mode": "live",
@@ -34,7 +52,7 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, cohort=Non
         "source_manifest_sha256": bank.MANIFEST_SHA256,
         "runner_sha256": bank.RUNNER_SHA256,
         "harness_commit": bank.HARNESS_COMMIT,
-        "action_schema_sha256": bank.ACTION_SCHEMA_SHA256,
+        "action_schema_sha256": schema_sha,
         "settings": {"requested_leads": 20, "max_turns": 64, "max_output_tokens": 4096,
                      "seconds_per_campaign": 300, "provider_temperature": "provider_default"},
         "arms": [{"model": model, "revision": route.REVISIONS[model], "route": route.ALL_ROUTES[model], "repeats": 1,
@@ -45,8 +63,8 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, cohort=Non
         manifest["settings"]["prompt_policy"] = "bounded_actions_v3"
     if public_actions or bounded:
         manifest["settings"]["response_policy"] = PUBLIC_ACTION_POLICY
-    if gate0:
-        manifest["settings"]["cohort"] = GATE0_COHORT if cohort is None else cohort
+    if effective_cohort is not None:
+        manifest["settings"]["cohort"] = effective_cohort
     blob = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                       allow_nan=False).encode()
     batch_id = "pool-" + sha256(blob).hexdigest()
@@ -59,9 +77,14 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, cohort=Non
     return manifest, batch_id, slots
 
 
-@lru_cache(maxsize=8)
-def batch_id(public_actions=False, *, bounded_actions=False, gate0=False):
-    return plan(public_actions=public_actions, bounded_actions=bounded_actions, gate0=gate0)[1]
+@lru_cache(maxsize=16)
+def batch_id(public_actions=False, *, bounded_actions=False, gate0=False, sol_sonnet=False):
+    return plan(
+        public_actions=public_actions,
+        bounded_actions=bounded_actions,
+        gate0=gate0,
+        sol_sonnet=sol_sonnet,
+    )[1]
 
 
 def load(raw):
@@ -70,14 +93,24 @@ def load(raw):
     settings = raw.get("settings")
     cohort = settings.get("cohort") if isinstance(settings, dict) else None
     gate0 = cohort in (GATE0_COHORT, *LEGACY_GATE0_COHORTS)
-    public_actions = not gate0 and isinstance(settings, dict) and settings.get("response_policy") == PUBLIC_ACTION_POLICY
-    bounded = not gate0 and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
-    manifest, batch, _ = plan(public_actions=public_actions, bounded_actions=bounded, gate0=gate0,
-                              cohort=cohort if gate0 else None)
+    sol_sonnet = cohort == SOL_SONNET_COHORT
+    public_actions = not (gate0 or sol_sonnet) and isinstance(settings, dict) and settings.get("response_policy") == PUBLIC_ACTION_POLICY
+    bounded = not (gate0 or sol_sonnet) and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
+    manifest, batch, _ = plan(
+        public_actions=public_actions,
+        bounded_actions=bounded,
+        gate0=gate0,
+        sol_sonnet=sol_sonnet,
+        cohort=cohort if (gate0 or sol_sonnet) else None,
+    )
     if raw != manifest:
         raise ValueError("ranked offer differs from the frozen experiment")
     identity = batch.removeprefix("pool-")
     slots = tuple((case, arm, 1) for case in raw["cases"] for arm in raw["arms"])
-    routes = route.GATE0_ROUTES if gate0 else route.ROUTES
+    routes = (
+        route.GATE0_ROUTES
+        if gate0
+        else (route.RANKED_SOL_SONNET_ROUTES if sol_sonnet else route.ROUTES)
+    )
     return Experiment(raw, "sha256:" + identity, batch, dict(routes), slots,
-                      BatchPolicy(batch, identity, bank.ACTION_SCHEMA_SHA256))
+                      BatchPolicy(batch, identity, raw["action_schema_sha256"]))

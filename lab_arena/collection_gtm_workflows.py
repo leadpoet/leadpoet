@@ -1320,6 +1320,9 @@ def naive_rules_baseline(case_id: str) -> Dict[str, Any]:
     }
 
 
+ROSTERS = ("gate0", "sonnet", "sol_sonnet", "open27b")
+
+
 def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str, str]]:
     if roster == "gate0":
         return (
@@ -1333,12 +1336,32 @@ def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str
             ranked_campaign.GTM_SONNET_MODELS,
             dict(ranked_campaign.GTM_SONNET_ROUTES),
         )
+    if roster == "sol_sonnet":
+        return (
+            "gtm-workflows-frontier-sol-sonnet-v1",
+            ranked_campaign.GTM_SOL_SONNET_MODELS,
+            dict(ranked_campaign.GTM_SOL_SONNET_ROUTES),
+        )
+    if roster == "open27b":
+        return (
+            "gtm-workflows-open27b-qwen-deepseek-v1",
+            ranked_campaign.GTM_OPEN27B_MODELS,
+            dict(ranked_campaign.GTM_OPEN27B_ROUTES),
+        )
     raise ValueError(f"unknown GTM workflow roster: {roster}")
 
 
+def _allowed_gtm_models() -> set[str]:
+    return (
+        set(ranked_campaign.GATE0_MODELS)
+        | set(ranked_campaign.GTM_SONNET_MODELS)
+        | set(ranked_campaign.GTM_SOL_SONNET_MODELS)
+        | set(ranked_campaign.GTM_OPEN27B_MODELS)
+    )
+
+
 def request_for(model: str, case_id: str) -> Dict[str, Any]:
-    allowed_models = set(ranked_campaign.GATE0_MODELS) | set(ranked_campaign.GTM_SONNET_MODELS)
-    if model not in allowed_models or case_id not in cases():
+    if model not in _allowed_gtm_models() or case_id not in cases():
         raise ValueError("unregistered GTM workflow model or case")
     return {
         "model": model,
@@ -1357,7 +1380,7 @@ def initial_hashes() -> Dict[str, str]:
 
 @lru_cache(maxsize=1)
 def request_hashes() -> Dict[Tuple[str, str], str]:
-    models = sorted(set(ranked_campaign.GATE0_MODELS) | set(ranked_campaign.GTM_SONNET_MODELS))
+    models = sorted(_allowed_gtm_models())
     return {(model, cid): digest(request_for(model, cid)) for cid in cases() for model in models}
 
 
@@ -1396,13 +1419,13 @@ def manifest(roster: str = "gate0") -> Dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=8)
 def batch_id(roster: str = "gate0") -> str:
     return "pool-" + digest(manifest(roster))
 
 
 def roster_for_batch(bid: str) -> str:
-    for name in ("gate0", "sonnet"):
+    for name in ROSTERS:
         if bid == batch_id(name):
             return name
     raise ValueError("unregistered GTM workflow batch")
@@ -1419,7 +1442,7 @@ def load(raw: Mapping[str, Any]) -> Experiment:
     if raw.get("schema") != SCHEMA:
         raise ValueError("unrecognized GTM workflow schema")
     roster = str(raw.get("roster") or "")
-    if roster not in ("gate0", "sonnet"):
+    if roster not in ROSTERS:
         raise ValueError("unknown GTM workflow roster")
     expected = manifest(roster)
     bid = batch_id(roster)

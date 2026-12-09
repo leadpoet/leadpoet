@@ -19,13 +19,28 @@ def cli(argv=None):
     report_cmd = commands.add_parser("report")
     report_cmd.add_argument("--blind-drafts", action="store_true", help="include anonymized code-passing draft pairs")
     for sub in (plan, stage, report_cmd):
-        sub.add_argument(
+        rosters = sub.add_mutually_exclusive_group()
+        rosters.add_argument(
             "--sonnet",
             action="store_true",
             help="select the Mini + Sonnet frontier roster (default is Gate 0 Mini + Sol)",
         )
+        rosters.add_argument(
+            "--sol-sonnet",
+            action="store_true",
+            help="select the Sol + Sonnet direct frontier comparison roster",
+        )
+        rosters.add_argument(
+            "--open27b",
+            action="store_true",
+            help="select the Qwen3.8-27B + DeepSeek-v4-Pro open-weight teacher comparison roster",
+        )
     args = parser.parse_args(argv)
-    roster = "sonnet" if args.sonnet else "gate0"
+    roster = (
+        "sonnet"
+        if args.sonnet
+        else ("sol_sonnet" if args.sol_sonnet else ("open27b" if args.open27b else "gate0"))
+    )
     raw = measure.manifest(roster)
     cap = ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD
     spec = measure.load(raw)

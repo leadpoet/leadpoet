@@ -31,6 +31,11 @@ def cli(argv=None):
             help="select the Sol + Sonnet direct frontier comparison roster",
         )
         rosters.add_argument(
+            "--opus-sol",
+            action="store_true",
+            help="select the Sol + Opus 5.5 direct frontier ceiling comparison roster",
+        )
+        rosters.add_argument(
             "--open27b",
             action="store_true",
             help="select the Qwen3.8-27B + DeepSeek-v4-Pro open-weight teacher comparison roster",
@@ -47,7 +52,11 @@ def cli(argv=None):
         else (
             "sol_sonnet"
             if args.sol_sonnet
-            else ("open27b" if args.open27b else ("kimi_mistral" if args.kimi_mistral else "gate0"))
+            else (
+                "opus_sol"
+                if args.opus_sol
+                else ("open27b" if args.open27b else ("kimi_mistral" if args.kimi_mistral else "gate0"))
+            )
         )
     )
     raw = measure.manifest(roster)

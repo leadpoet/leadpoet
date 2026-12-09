@@ -377,7 +377,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (gate0_v3,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 30
 
-    gate0_v4 = batch_id(gate0=True)
+    gate0_v4 = plan(gate0=True, cohort="gate0_mini_sol_v4")[1]
     for slot in range(2):
         p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
               (gate0_v4, slot, g0_caps[g0_models[slot]]), owner=True)
@@ -413,3 +413,69 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                            ranked_campaign.MISTRAL_LARGE_4)
     assert j_mistral["slot"] == 1
     settle_eval(j_mistral, "mistral/zdr", "gtm-km-mistral-1")
+
+    # 7. Migration 895: Gate 0 v5, Ranked Qwen+Sol, and GTM Sol+Opus 5.5.
+    install(p, 895)
+    install(p, 895)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id IN (%s,%s,%s)",
+                 (gate0_v4, ro27_batch, checks), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 36
+
+    gate0_v5 = batch_id(gate0=True)
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (gate0_v5, slot, g0_caps[g0_models[slot]]), owner=True)
+    jm_v5 = claim_eval(gate0_v5, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
+                       g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.MINI)
+    assert jm_v5["slot"] == 0
+    settle_eval(jm_v5, "primeintellect/flex", "g0-v5-mini-0")
+
+    rqs_batch = batch_id(qwen_sol=True)
+    rqs_models = [m for _ in range(36) for m in ranked_campaign.RANKED_QWEN_SOL_MODELS]
+    rqs_caps = {m: ranked_campaign.CAPS_MICROUSD[m] for m in ranked_campaign.RANKED_QWEN_SOL_MODELS}
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (rqs_batch, slot, rqs_caps[rqs_models[slot]]), owner=True)
+    jr_qs = claim_eval(rqs_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rqs_models,
+                       rqs_caps, ranked_campaign.RANKED_QWEN_SOL_ROUTES, ranked_campaign.QWEN27B)
+    assert jr_qs["slot"] == 0
+    settle_eval(jr_qs, "deepinfra/fp8", "rqs-qwen-0")
+
+    g_os = gtm_measure.batch_id("opus_sol")
+    _, os_models, os_routes = gtm_measure.roster_config("opus_sol")
+    os_all_models = [m for _ in range(80) for m in os_models]
+    os_all_cases = [f"GTM-s{i}" for i in range(1, 81) for _ in os_models]
+    os_caps = dict.fromkeys(os_models, ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD)
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+              (g_os, slot), owner=True)
+    j_os_sol = claim_eval(g_os, gtm_measure.SOURCE, os_all_cases, os_all_models, os_caps, os_routes,
+                          ranked_campaign.SOL)
+    assert j_os_sol["slot"] == 0
+    settle_eval(j_os_sol, "azure", "gtm-os-sol-0")
+    j_os_opus = claim_eval(g_os, gtm_measure.SOURCE, os_all_cases, os_all_models, os_caps, os_routes,
+                           ranked_campaign.OPUS)
+    assert j_os_opus["slot"] == 1
+    settle_eval(j_os_opus, "google-vertex/global", "gtm-os-opus-1")
+
+    # An unbilled pre-generation OpenRouter 429 refusal counts as http_429 (3-of-10
+    # circuit breaker) rather than freezing the evaluation lane on unsettled_charge.
+    for slot in (2, 4):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+              (g_os, slot), owner=True)
+    j_429 = claim_eval(g_os, gtm_measure.SOURCE, os_all_cases, os_all_models, os_caps, os_routes, ranked_campaign.SOL)
+    assert j_429["slot"] == 2
+    req_429, resp_429, boot_429 = digest("req-429"), digest("resp-429"), str(uuid4())
+    env_429 = digest("lov1.ranked-evaluation-fixture")
+    assert p.rpc("reserve_call", j_429["job_id"], token, "eval-0", "openrouter", req_429, 80)["status"] == "reserved"
+    consume_sql = "select public.collection_consume_evaluation_request_v2(" + ",".join(["%s"] * 13) + ")"
+    assert p.sql(consume_sql, (j_429["job_id"], token, "eval-0", req_429, env_429, j_429["miner_hotkey"],
+                               j_429["model"], "azure", 50, boot_429, j_429["scenario_id"], None, None))["authorized"]
+    doc_429 = {"boot_id": boot_429, "standing_job": j_429["job_id"], "standing_request": "eval-0",
+               "provider": "openrouter", "outcome": "response", "request_sha256": req_429,
+               "response_sha256": resp_429, "response_status": 429, "generation_id": "gen-429"}
+    assert p.rpc("record_vault_call", j_429["job_id"], token, "eval-0", resp_429, "gen-429", None, 429,
+                 Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc_429}))
+    assert p.rpc("finish", j_429["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+    sol_state = state(p, g_os, ranked_campaign.SOL)
+    assert sol_state["reason"] == "wave_open" and sol_state["eligible_slots"] == [4]

@@ -353,6 +353,7 @@ def consume(database, document, caller):
                 **ranked_campaign.GATE0_ROUTES,
                 **ranked_campaign.GTM_SONNET_ROUTES,
                 **ranked_campaign.GTM_SOL_SONNET_ROUTES,
+                **ranked_campaign.GTM_OPUS_SOL_ROUTES,
                 **ranked_campaign.GTM_OPEN27B_ROUTES,
                 **ranked_campaign.GTM_KIMI_MISTRAL_ROUTES,
             }

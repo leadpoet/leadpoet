@@ -1320,7 +1320,7 @@ def naive_rules_baseline(case_id: str) -> Dict[str, Any]:
     }
 
 
-ROSTERS = ("gate0", "sonnet", "sol_sonnet", "open27b", "kimi_mistral")
+ROSTERS = ("gate0", "sonnet", "sol_sonnet", "opus_sol", "open27b", "kimi_mistral")
 
 
 def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str, str]]:
@@ -1342,6 +1342,12 @@ def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str
             ranked_campaign.GTM_SOL_SONNET_MODELS,
             dict(ranked_campaign.GTM_SOL_SONNET_ROUTES),
         )
+    if roster == "opus_sol":
+        return (
+            "gtm-workflows-frontier-sol-opus-v1",
+            ranked_campaign.GTM_OPUS_SOL_MODELS,
+            dict(ranked_campaign.GTM_OPUS_SOL_ROUTES),
+        )
     if roster == "open27b":
         return (
             "gtm-workflows-open27b-qwen-deepseek-v1",
@@ -1362,6 +1368,7 @@ def _allowed_gtm_models() -> set[str]:
         set(ranked_campaign.GATE0_MODELS)
         | set(ranked_campaign.GTM_SONNET_MODELS)
         | set(ranked_campaign.GTM_SOL_SONNET_MODELS)
+        | set(ranked_campaign.GTM_OPUS_SOL_MODELS)
         | set(ranked_campaign.GTM_OPEN27B_MODELS)
         | set(ranked_campaign.GTM_KIMI_MISTRAL_MODELS)
     )

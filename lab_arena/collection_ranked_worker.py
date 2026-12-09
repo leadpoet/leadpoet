@@ -43,10 +43,18 @@ def replay(fixture, model, exchanges, *, public_actions=False, checks=None):
     return grade
 
 
-def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, open27b=False, mini_canary=None):
-    batch = batch_id(public_actions, bounded_actions=bounded_actions, gate0=gate0, sol_sonnet=sol_sonnet, open27b=open27b)
-    bounded = bounded_actions or gate0 or sol_sonnet or open27b
-    strict_schema = gate0 or sol_sonnet or open27b
+def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
+                open27b=False, qwen_sol=False, mini_canary=None):
+    batch = batch_id(
+        public_actions,
+        bounded_actions=bounded_actions,
+        gate0=gate0,
+        sol_sonnet=sol_sonnet,
+        open27b=open27b,
+        qwen_sol=qwen_sol,
+    )
+    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol
+    strict_schema = gate0 or sol_sonnet or open27b or qwen_sol
     cases = ranked_cases.cases(bounded)
     models = (
         ranked_campaign.GATE0_MODELS
@@ -54,7 +62,11 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
         else (
             ranked_campaign.RANKED_SOL_SONNET_MODELS
             if sol_sonnet
-            else (ranked_campaign.RANKED_OPEN27B_MODELS if open27b else ranked_campaign.MODELS)
+            else (
+                ranked_campaign.RANKED_OPEN27B_MODELS
+                if open27b
+                else (ranked_campaign.RANKED_QWEN_SOL_MODELS if qwen_sol else ranked_campaign.MODELS)
+            )
         )
     )
     results = {model: {"assigned": 0, "finished_verified": 0, "lead_slots_graded": 0, "accepted_leads": 0,
@@ -244,6 +256,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             batch_id(gate0=True),
             batch_id(sol_sonnet=True),
             batch_id(open27b=True),
+            batch_id(qwen_sol=True),
             batch_id(submit_checks=True),
         ) or spec.raw.get("settings", {}).get("prompt_policy") == "bounded_actions_v3"
         checks = None
@@ -287,7 +300,9 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                 or usage["reserved_or_uncertain_microusd"] or usage["inflight_calls"]
                 or usage["providers"] != {"openrouter": {"used": len(exchanges), "inflight": 0}}):
             raise ValueError("ranked campaign has an incomplete miner bill")
-        if slot < 2 and not _handed_in(grade):
+        cohort = spec.raw.get("settings", {}).get("cohort")
+        require_canary_submit = cohort not in ("gate0_mini_sol_v5", "qwen_sol_v1")
+        if slot < 2 and require_canary_submit and not _handed_in(grade):
             raise ValueError("ranked canary did not produce a terminal submission")
         ref = store_artifact(objects, spec.batch_id, job["job_id"], "ranked-evaluation",
                              {"job_id": job["job_id"], "slot": slot, "grade": grade,

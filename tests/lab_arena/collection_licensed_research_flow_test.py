@@ -430,7 +430,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     _base(monkeypatch)
     price = dict.fromkeys(broker.PRICED_COMPONENTS, "0")
     price.update(prompt="0.000001", completion="0.000001")
-    monkeypatch.setattr(collection_vault, "route_prices", lambda *args: price)
+    monkeypatch.setattr(collection_vault, "route_prices", lambda *args, **kwargs: price)
     upstream_auth = _openrouter_provider(
         current={
             "data": {

@@ -73,7 +73,7 @@ def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch, bounded):
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     token = "unit-test-only-gateway-authentication"
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
-    monkeypatch.setattr(gateway, "route_prices", lambda *args: {"internal_reasoning": "0"})
+    monkeypatch.setattr(gateway, "route_prices", lambda *args, **kwargs: {"internal_reasoning": "0"})
     monkeypatch.setattr(gateway, "_ranked_wire_hash", lambda *args: "a" * 64)
     case = ranked_cases.cases(bounded)[0]
     model = ranked_campaign.SONNET
@@ -184,7 +184,7 @@ def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch, bo
     token = "unit-test-only-gateway-authentication"
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
-    monkeypatch.setattr(gateway, "route_prices", lambda *args: {"internal_reasoning": "0"})
+    monkeypatch.setattr(gateway, "route_prices", lambda *args, **kwargs: {"internal_reasoning": "0"})
     paid = []
 
     def consume(name, args):
@@ -248,7 +248,7 @@ def test_gate0_mini_sol_gateway_and_paired_report(monkeypatch):
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     token = "unit-test-only-gateway-authentication"
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
-    monkeypatch.setattr(gateway, "route_prices", lambda *args: {"internal_reasoning": "0"})
+    monkeypatch.setattr(gateway, "route_prices", lambda *args, **kwargs: {"internal_reasoning": "0"})
     monkeypatch.setattr(gateway, "_ranked_wire_hash", lambda *args, **kwargs: "a" * 64)
     case = ranked_cases.cases(True)[0]
     for model, expected_route in (

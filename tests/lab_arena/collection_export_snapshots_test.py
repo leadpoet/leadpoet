@@ -818,6 +818,38 @@ def test_prior_pool_rosters_share_fresh_pages_and_a_failed_read_preserves_the_in
     assert lab.index() == expected
 
 
+def test_roster_pages_are_read_ahead_in_order(lab, monkeypatch):
+    """Roster reads overlap manifest checks, stay bounded, and keep the published index unchanged."""
+    import threading
+    batches = ["pool-" + f"{number:064x}" for number in range(70)]
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _, *, for_archive: SimpleNamespace(batch_id=raw["id"]))
+    for batch in batches:
+        private(lab.root / "paid/offers" / (batch + ".json"), {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE})
+        lab.jobs[batch] = []
+        lab.add(batch, batch + "-job", status="running")
+    original = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=lab.rpc), None, None, max_groups=100)
+    expected = lab.index()
+    calls, lock = [], threading.Lock()
+    flight = {"now": 0, "max": 0}
+
+    def transport(name, args):
+        if name != "collection_export_rosters_v1":
+            return lab.rpc(name, args)
+        with lock:
+            flight["now"] += 1
+            flight["max"] = max(flight["max"], flight["now"])
+            calls.append(tuple(args["p_batches"]))
+        time.sleep(0.05)
+        with lock:
+            flight["now"] -= 1
+        return lab.rpc(name, args)
+
+    result = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=transport), None, original, max_groups=100)
+    assert sorted(key for page in calls for key in page) == batches
+    assert 2 < flight["max"] <= snapshots.ROSTER_PAGES_AHEAD
+    assert result["snapshot"] == original["snapshot"] and lab.index() == expected
+
+
 def test_only_signed_p8_corrections_refresh_their_archived_pair_policy(lab, monkeypatch):
     target = "pool-" + "b" * 64
     teacher = "pool-" + "c" * 64
@@ -1277,3 +1309,49 @@ def test_settled_diagnostic_bill_restores_published_paid_sibling_first(lab, prio
     assert lab.builds[-1] == ["interrupted", "paid"]
     assert lab.index()[FIRST]["P7-s1"]["queued"]
     assert lab.tick(current)["released"] == 3
+
+
+def test_a_withdrawn_offer_without_jobs_leaves_the_index_and_paid_history_still_stops(lab, monkeypatch):
+    """An operator may withdraw a staged pool offer before any job runs. Nothing else can vanish."""
+    staged, paid = "pool-" + "c" * 64, "pool-" + "d" * 64
+    raws = {}
+    for batch in (staged, paid):
+        raws[batch] = {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE, "split_sha256": "sha256:" + "b" * 64}
+        private(lab.root / "paid/offers" / (batch + ".json"), raws[batch])
+        lab.jobs[batch] = []
+    specs = {batch: SimpleNamespace(raw=raw, batch_id=batch) for batch, raw in raws.items()}
+    monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt, *, for_archive: specs[doc["id"]])
+
+    def dataset(experiment, db, objs, output, *, only_jobs, full_trajectories, publish, prompt, _prior_source_free_row=None):
+        result = dict(rows=len(only_jobs), preference_pairs=0,
+                      dataset_sha256="sha256:" + sha256(json.dumps(sorted(only_jobs)).encode()).hexdigest())
+        with ZipFile(output, "x") as archive:
+            archive.writestr("metadata.json", json.dumps(result))
+            for run in only_jobs:
+                archive.writestr(f"trajectories/{run}.jsonl", json.dumps({"run_id": run, "scenario_id": "P9-s1", "messages": []}))
+        output.chmod(0o600)
+        return result
+
+    monkeypatch.setattr(snapshots, "write_dataset", dataset)
+    from lab_arena import collection_workflow
+    monkeypatch.setattr(collection_workflow, "read_artifact", lambda *_: {"split": "registered"})
+    lab.add(paid, "done", case="P9-s1")
+    first = lab.tick()
+    assert lab.index()[staged] == {} and lab.index()[paid]["P9-s1"]["released"] == ["done"]
+
+    # A job claimed after the last publication still blocks a silent removal.
+    (lab.root / "paid/offers" / (staged + ".json")).unlink()
+    lab.add(staged, "late", case="P9-s1")
+    with pytest.raises(ValueError, match="historical paid export manifest is missing"):
+        lab.tick(first)
+    lab.jobs[staged].clear()
+
+    second = lab.tick(first)
+    assert staged not in lab.index() and lab.index()[paid]["P9-s1"]["released"] == ["done"]
+    assert second["released"] == first["released"] == 1
+
+    # A withdrawn manifest with exported work keeps stopping publication.
+    (lab.root / "paid/offers" / (paid + ".json")).unlink()
+    with pytest.raises(ValueError, match="historical paid export manifest is missing"):
+        lab.tick(second)
+    assert paid in lab.index()

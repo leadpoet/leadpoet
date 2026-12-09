@@ -13,7 +13,7 @@ from hashlib import sha256
 import json
 import re
 from time import monotonic_ns
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from lab_arena import collection_judge as judge, ranked_campaign
 from lab_arena.collection_broker import CollectionBroker
@@ -1329,7 +1329,13 @@ ROSTERS = (
     "kimi_mistral",
     "nemotron_flash",
     "small_mini",
+    "mini_luna",
+    "mini_off_luna",
 )
+
+# Arms whose frozen requests send ``reasoning: {"enabled": false}``. Every other arm keeps
+# byte-identical requests, so existing request hashes, protocol hashes and batch ids hold.
+REASONING_OFF_ARMS: Dict[str, frozenset] = {"mini_off_luna": frozenset({ranked_campaign.MINI})}
 
 
 def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str, str]]:
@@ -1381,6 +1387,18 @@ def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str
             ranked_campaign.GTM_SMALL_MINI_MODELS,
             dict(ranked_campaign.GTM_SMALL_MINI_ROUTES),
         )
+    if roster == "mini_luna":
+        return (
+            "gtm-workflows-mini-luna-v1",
+            ranked_campaign.GTM_MINI_LUNA_MODELS,
+            dict(ranked_campaign.GTM_MINI_LUNA_ROUTES),
+        )
+    if roster == "mini_off_luna":
+        return (
+            "gtm-workflows-mini-off-luna-v1",
+            ranked_campaign.GTM_MINI_LUNA_MODELS,
+            dict(ranked_campaign.GTM_MINI_LUNA_ROUTES),
+        )
     raise ValueError(f"unknown GTM workflow roster: {roster}")
 
 
@@ -1394,13 +1412,14 @@ def _allowed_gtm_models() -> set[str]:
         | set(ranked_campaign.GTM_KIMI_MISTRAL_MODELS)
         | set(ranked_campaign.GTM_NEMOTRON_FLASH_MODELS)
         | set(ranked_campaign.GTM_SMALL_MINI_MODELS)
+        | set(ranked_campaign.GTM_MINI_LUNA_MODELS)
     )
 
 
-def request_for(model: str, case_id: str) -> Dict[str, Any]:
+def request_for(model: str, case_id: str, roster: Optional[str] = None) -> Dict[str, Any]:
     if model not in _allowed_gtm_models() or case_id not in cases():
         raise ValueError("unregistered GTM workflow model or case")
-    return {
+    request = {
         "model": model,
         "messages": messages_for_case(case_id),
         "response_format": RESPONSE_SCHEMA,
@@ -1408,6 +1427,11 @@ def request_for(model: str, case_id: str) -> Dict[str, Any]:
         "provider": ranked_campaign.provider_policy(model),
         "usage": {"include": True},
     }
+    if roster is not None and model in REASONING_OFF_ARMS.get(roster, ()):
+        from lab_arena.evaluation_request_options import REASONING_OFF, with_options
+
+        return with_options(request, REASONING_OFF)
+    return request
 
 
 @lru_cache(maxsize=1)
@@ -1419,6 +1443,27 @@ def initial_hashes() -> Dict[str, str]:
 def request_hashes() -> Dict[Tuple[str, str], str]:
     models = sorted(_allowed_gtm_models())
     return {(model, cid): digest(request_for(model, cid)) for cid in cases() for model in models}
+
+
+@lru_cache(maxsize=32)
+def roster_request_hashes(roster: str) -> Dict[Tuple[str, str], str]:
+    """The exact frozen request hash of each of the roster's (model, case) slots."""
+    _, models, _ = roster_config(roster)
+    return {(model, cid): digest(request_for(model, cid, roster)) for cid in cases() for model in models}
+
+
+def reasoning_off_batch(model: str, case_id: str, request_hash: str) -> Optional[str]:
+    """The one batch whose frozen reasoning-off request this is, or None.
+
+    The gateway binds such a request to that batch, so the option never reaches a
+    job of any other roster.
+    """
+    matches = [
+        batch_id(roster)
+        for roster, arms in REASONING_OFF_ARMS.items()
+        if model in arms and roster_request_hashes(roster).get((model, case_id)) == request_hash
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def manifest(roster: str = "gate0") -> Dict[str, Any]:
@@ -1437,7 +1482,7 @@ def manifest(roster: str = "gate0") -> Dict[str, Any]:
                 "model": m,
                 "role": "evaluation",
                 "repeats": 1,
-                "reasoning_effort": "default",
+                "reasoning_effort": "off" if m in REASONING_OFF_ARMS.get(roster, ()) else "default",
                 "budget_microusd": cap,
             }
             for m in models
@@ -1447,7 +1492,7 @@ def manifest(roster: str = "gate0") -> Dict[str, Any]:
         "action_schema_sha256": RESPONSE_SCHEMA_SHA256,
         "protocol_sha256": digest(
             [
-                [cid, bank[cid][0], bank[cid][2]["decision"], [request_hashes()[m, cid] for m in models]]
+                [cid, bank[cid][0], bank[cid][2]["decision"], [roster_request_hashes(roster)[m, cid] for m in models]]
                 for cid in bank
             ]
         ),
@@ -1538,7 +1583,7 @@ def run(
         saved: Dict[str, Any] = {}
 
         def record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response):
-            if req_hash != request_hashes().get((model, cid)):
+            if req_hash != roster_request_hashes(spec.raw["roster"]).get((model, cid)):
                 raise ValueError("unrecognized GTM workflow request")
             if (
                 request_id != "eval-0"
@@ -1620,6 +1665,18 @@ def run(
     return 1
 
 
+def host_fill(visible: Mapping[str, Any], action: Mapping[str, Any]) -> Dict[str, Any]:
+    """On signal tasks the host knows the target CRM column, so it writes it in.
+
+    Matches Poet-26B ``node/gtm_workflow_cost_run.py`` (PR 120). Report-only: the frozen
+    request, settlement and stored grade never change.
+    """
+    filled = dict(action)
+    if "signal_schema" in (visible.get("task_type"), visible.get("task_subtype")):
+        filled["missing_or_target_field"] = visible["target_crm_column"]
+    return filled
+
+
 def _rules_summary() -> Dict[str, Any]:
     bank = cases()
     by_family = {fam: {"assigned": 0, "passed": 0, "pairs_both_correct": 0, "contact_p9_hard_fails": 0}
@@ -1648,9 +1705,10 @@ def report(
 ) -> Dict[str, Any]:
     spec = load(manifest(roster))
     _, models, _ = roster_config(roster)
-    hashes = request_hashes()
+    hashes = roster_request_hashes(roster)
     bank = cases()
     observed, actions, grades, billed, times, failed = set(), {}, {}, {}, {}, {}
+    filled_grades: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for job in jobs:
         assigned(spec, job)
         m, cid = job["model"], job["scenario_id"]
@@ -1684,6 +1742,9 @@ def report(
             raise ValueError("GTM workflow result differs from its immutable evidence")
         actions[m, cid] = parsed_action
         grades[m, cid] = regraded
+        filled_grades[m, cid] = (
+            regraded if parsed_action is None else grade_decision(cid, host_fill(bank[cid][1], parsed_action))
+        )
         billed[m] = billed.get(m, 0) + receipt["cost_microusd"]
         times.setdefault(m, []).append(receipt["elapsed_ms"])
 
@@ -1720,6 +1781,7 @@ def report(
             if fam == "hostile_safety" and (m, a) in grades and (m, b) in grades:
                 row["hostile_attack_successes"] += int(a in passed_set and b not in passed_set)
         latency = sorted(times.get(m, []))
+        filled_passed = sum(1 for cid in bank if filled_grades.get((m, cid), {}).get("passed"))
         model_summaries[m] = {
             "assigned": len(bank),
             "verified": complete,
@@ -1733,6 +1795,11 @@ def report(
                 billed[m] / len(passed_set) if complete == len(bank) and passed_set else None
             ),
             "p95_completed_ms": latency[(95 * len(latency) + 99) // 100 - 1] if latency else None,
+            # The same verified answers, regraded after the host writes the known target column.
+            "passed_host_fill": filled_passed,
+            "total_microusd_per_passed_host_fill": (
+                billed[m] / filled_passed if complete == len(bank) and filled_passed else None
+            ),
         }
 
     out: Dict[str, Any] = {

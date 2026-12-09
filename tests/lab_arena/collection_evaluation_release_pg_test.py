@@ -195,7 +195,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                      Json(cases), Json(models), Json(dict.fromkeys(routes, 0)), Json(caps),
                      POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
 
-    def settle_eval(job, route, label, *, extra_turn_blocked=False, roster=None, other_roster=None):
+    def settle_eval(job, route, label, *, extra_turn_blocked=False, roster=None, other_roster=None, plain_refused=False):
         req_hash = digest("req-" + label)
         sealed = "lov1.ranked-evaluation-fixture"
         env_hash = digest(sealed)
@@ -205,6 +205,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         sql = "select public.collection_consume_evaluation_request_v2(" + ",".join(["%s"] * 13) + ")"
         if roster:  # the gateway names the roster itself for a request only the checked loop can make
             named = "select public.collection_consume_evaluation_request_v1(" + ",".join(["%s"] * 14) + ")"
+            if plain_refused:  # the job-row path refuses this roster's jobs
+                assert p.sql(sql, (*core, job["scenario_id"], None, None)) is None
             assert p.sql(named, (*core, other_roster, job["scenario_id"], None, None)) is None
             receipt = p.sql(named, (*core, roster, job["scenario_id"], None, None))
         else:
@@ -651,3 +653,37 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         j1 = claim_eval(rb, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rm, rc, r_routes_map, r_models_pair[1])
         assert j1["slot"] == 1
         settle_eval(j1, r_routes_map[r_models_pair[1]], f"{tag}-1")
+
+    # 13. Migration 906: Inkling-2-Mini + GPT-6 Luna on the 80 v1 GTM cases, default and reasoning-off Mini.
+    install(p, 906)
+    install(p, 906)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 70
+    gml = gtm_measure.batch_id("mini_luna")
+    _, gml_models, gml_routes = gtm_measure.roster_config("mini_luna")
+    assert gml_routes == {ranked_campaign.MINI: "primeintellect/flex", ranked_campaign.LUNA: "azure"}
+    gml_all_models = [m for _ in range(80) for m in gml_models]
+    gml_all_cases = [f"GTM-s{i}" for i in range(1, 81) for _ in gml_models]
+    gml_caps = dict.fromkeys(gml_models, ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD)
+    for slot in range(3):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+              (gml, slot), owner=True)
+    jl0 = claim_eval(gml, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.MINI)
+    assert (jl0["slot"], jl0["scenario_id"], jl0["budget_microusd"]) == (0, "GTM-s1", 50_000)
+    settle_eval(jl0, "primeintellect/flex", "gtm-mini-luna-0")
+    jl1 = claim_eval(gml, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.LUNA)
+    assert (jl1["slot"], jl1["scenario_id"]) == (1, "GTM-s1")
+    settle_eval(jl1, "azure", "gtm-mini-luna-1")
+
+    gmo = gtm_measure.batch_id("mini_off_luna")
+    assert gtm_measure.roster_config("mini_off_luna")[2] == gml_routes
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+              (gmo, slot), owner=True)
+    jo0 = claim_eval(gmo, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.MINI)
+    assert (jo0["batch_id"], jo0["slot"]) == (gmo, 0)
+    # Mini's reasoning-off request is bound to this batch by the gateway (v1); the job-row path (v2) refuses it,
+    # and so does v1 named with the default-reasoning roster.
+    settle_eval(jo0, "primeintellect/flex", "gtm-mini-off-luna-0", roster=gmo, other_roster=gml, plain_refused=True)
+    jo1 = claim_eval(gmo, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.LUNA)
+    assert (jo1["batch_id"], jo1["slot"]) == (gmo, 1)
+    settle_eval(jo1, "azure", "gtm-mini-off-luna-1")

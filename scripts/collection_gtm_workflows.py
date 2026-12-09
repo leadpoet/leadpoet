@@ -55,6 +55,16 @@ def cli(argv=None):
             action="store_true",
             help="select the Inkling-2-Small + Inkling-2-Mini correction-teacher comparison roster",
         )
+        rosters.add_argument(
+            "--mini-luna",
+            action="store_true",
+            help="select the Inkling-2-Mini + GPT-6 Luna cost comparison roster",
+        )
+        rosters.add_argument(
+            "--mini-off-luna",
+            action="store_true",
+            help="select the reasoning-off Inkling-2-Mini + GPT-6 Luna cost comparison roster",
+        )
     args = parser.parse_args(argv)
     roster = (
         "sonnet"
@@ -74,7 +84,15 @@ def cli(argv=None):
                         else (
                             "nemotron_flash"
                             if args.nemotron_flash
-                            else ("small_mini" if args.small_mini else "gate0")
+                            else (
+                                "small_mini"
+                                if args.small_mini
+                                else (
+                                    "mini_luna"
+                                    if args.mini_luna
+                                    else ("mini_off_luna" if args.mini_off_luna else "gate0")
+                                )
+                            )
                         )
                     )
                 )

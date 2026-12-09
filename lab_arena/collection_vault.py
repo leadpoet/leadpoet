@@ -360,6 +360,7 @@ def consume(database, document, caller):
             raise ValueError("standing_vault_invalid_evaluation_prefix")
         history = document.get("assistant_history")
         submit_checks = False
+        gtm_reasoning_off_batch = None
         icp_frontier = (
             document.get("response_schema_sha256") == "sha256:" + collection_icp_fit.FRONTIER_ACTION_SCHEMA_SHA256
         )
@@ -394,6 +395,7 @@ def consume(database, document, caller):
                 **ranked_campaign.GTM_KIMI_MISTRAL_ROUTES,
                 **ranked_campaign.GTM_NEMOTRON_FLASH_ROUTES,
                 **ranked_campaign.GTM_SMALL_MINI_ROUTES,
+                **ranked_campaign.GTM_MINI_LUNA_ROUTES,
             }
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or scenario is None or turn != 0
@@ -402,9 +404,15 @@ def consume(database, document, caller):
                     or document["tokens"] != ranked_campaign.gtm_workflow_max_tokens(model)
                     or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
-            if (not isinstance(history, list) or history
-                    or collection_gtm_workflows.request_hashes().get((model, scenario)) != document["request_hash"]):
+            if not isinstance(history, list) or history:
                 raise ValueError("standing_vault_invalid_evaluation_wire")
+            if collection_gtm_workflows.request_hashes().get((model, scenario)) != document["request_hash"]:
+                # A frozen reasoning-off request is valid only for its own roster's jobs.
+                gtm_reasoning_off_batch = collection_gtm_workflows.reasoning_off_batch(
+                    model, scenario, document["request_hash"]
+                )
+                if gtm_reasoning_off_batch is None:
+                    raise ValueError("standing_vault_invalid_evaluation_wire")
             matched = []
             strict_ranked = False
         else:
@@ -507,6 +515,9 @@ def consume(database, document, caller):
             from lab_arena.collection_ranked_spec import batch_id
             rpc = "collection_consume_evaluation_request_v1"
             grant_binding = {"p_batch": batch_id(submit_checks=True)}
+        elif gtm_reasoning_off_batch:
+            rpc = "collection_consume_evaluation_request_v1"
+            grant_binding = {"p_batch": gtm_reasoning_off_batch}
     result = database.rpc(
         rpc,
         {

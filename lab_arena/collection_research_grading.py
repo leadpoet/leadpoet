@@ -50,6 +50,11 @@ RESEARCH_NETUID = 71
 # classes was graded: either qualified or a definite failure of the ICP.
 QUALIFIED = "qualified"
 SIZE_OUTSIDE_ICP = "size_outside_icp"
+# Classes the scorer decides by its own deterministic rules, before or without
+# a judge call: a duplicate identity, a model or claim contract rejection, and
+# a submitted size band outside the ICP. They carry no source evidence or judge
+# call, so only judgment classes face the evidence gate and judge-call binding.
+DETERMINISTIC_CLASSES = frozenset({"duplicate", "invalid_submission", SIZE_OUTSIDE_ICP})
 COVERED_CLASSES = frozenset({
     QUALIFIED, "wrong_fit", "insufficient_evidence", "duplicate",
     "invalid_submission", "contact_failed", SIZE_OUTSIDE_ICP,
@@ -279,8 +284,8 @@ def company_classes(case, companies, output):
         # The same retained-evidence gate the frozen labels passed: a verdict
         # without its source proof (primary-signal page excerpt, identity
         # observation, quoted fit dimensions) is not a native determination.
-        # A size band outside the ICP is decided from the submission alone.
-        gap = None if label_class == SIZE_OUTSIDE_ICP else training_dataset._evidence_gap(record)
+        # Deterministic rejections are decided from the submission alone.
+        gap = None if label_class in DETERMINISTIC_CLASSES else training_dataset._evidence_gap(record)
         result.append({
             "company_index": index,
             "company": company.get("company_name"),
@@ -295,10 +300,25 @@ def company_classes(case, companies, output):
     return result
 
 
-def _settled_judge_requests(transcript_events, ledger_document, judge_models):
-    """Judge-model requests this gateway relayed and settled in this grade's ledger."""
-    settled = {c["call_identity"] for c in ledger_document.get("calls", ())
-               if c.get("state") == "settled" and c.get("provider") == "openrouter"}
+def _request_text(value):
+    """All text in a provider request, casefolded, as the judge model received it."""
+    if isinstance(value, str):
+        return [value.casefold()]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _request_text(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _request_text(item)]
+    return []
+
+
+def _relayed_judge_requests(transcript_events, ledger_document, judge_models):
+    """Judge-model requests this gateway relayed that returned a 2xx response.
+
+    The call must be in this grade's ledger as settled, or uncertain while
+    OpenRouter's delayed generation cost is pending, never refused or released.
+    """
+    answered = {c["call_identity"] for c in ledger_document.get("calls", ())
+                if c.get("state") in ("settled", "uncertain") and c.get("provider") == "openrouter"}
     found, pending = [], None
     for event in transcript_events:
         if event["kind"] == "grade_provider_request":
@@ -314,50 +334,59 @@ def _settled_judge_requests(transcript_events, ledger_document, judge_models):
         if (str(request.get("operation_id", "")).startswith("openrouter.")
                 and parameters.get("model") in judge_models
                 and type(status) is int and 200 <= status < 300
-                and call.get("outcome") == "settled"
-                and call.get("call_identity") in settled
-                and isinstance(call.get("response_hash"), str)):
-            found.append((encode(parameters).decode().casefold(), call["call_identity"]))
+                and isinstance(document.get("body_b64"), str) and document["body_b64"]
+                and call.get("call_identity") in answered):
+            found.append(("\n".join(_request_text(parameters)), call["call_identity"]))
     return found
 
 
 def _company_markers(company):
+    """The company's submitted name, the scorer's normalized name and its website host."""
     from urllib.parse import urlsplit
 
-    markers = set()
-    name = str(company.get("company_name") or "").strip().casefold()
-    if len(name) >= 3:
-        markers.add(name)
+    markers = {str(company.get("company_name") or "").strip().casefold()}
     try:
         host = (urlsplit(str(company.get("company_website") or "")).hostname or "").casefold()
     except ValueError:
         host = ""
-    host = host[4:] if host.startswith("www.") else host
-    if "." in host:
-        markers.add(host)
-    return markers
+    markers.add(host.removeprefix("www."))
+    from qualification.scoring.arena_integrity import canonical_company_identity
+
+    identity = canonical_company_identity(company)
+    markers |= {identity.normalized_name.casefold(), identity.website_host.casefold(),
+                identity.registrable_domain.casefold()}
+    return {m for m in markers if len(m) >= 3}
 
 
 def bind_judge_calls(case, companies, classes, transcript_events, ledger_document):
-    """Count a company as graded only when relayed, settled judge calls back it.
+    """Count a judgment verdict only when a relayed judge call named the company.
 
-    Each covered company must appear in at least one judge-model request that
-    this gateway relayed and settled in this grade's own ledger. A grade with
-    no settled judge call covers nothing.
+    A company with a judgment class (qualified, wrong_fit, insufficient
+    evidence, contact) counts as covered only when at least one judge-model
+    request that this gateway relayed and answered (2xx, settled or uncertain
+    in this grade's own ledger) names it by submitted name, normalized name or
+    website host. Deterministic classes need no judge call.
+
+    This stops bare or lazy grades that never judged the companies. It cannot
+    prove which call produced which verdict: breakdowns do not name their
+    calls, so a worker could name every company in one cheap call and
+    fabricate verdicts. The residual trust is in the Primary host that runs
+    the pinned worker and the frozen scorer image, the same trust Arena places
+    in a score run's validator.
     """
     _, configuration = _frozen(case)
     judge_models = set((configuration["scorer_policy"].get("judge_models") or {}).values())
-    requests = _settled_judge_requests(transcript_events, ledger_document, judge_models)
+    requests = _relayed_judge_requests(transcript_events, ledger_document, judge_models)
     bound = []
     for item in classes:
         markers = _company_markers(companies[item["company_index"]])
         calls = sorted({identity for text, identity in requests
                         if any(marker in text for marker in markers)})
-        backed = bool(requests) and (bool(calls) or item["class"] == SIZE_OUTSIDE_ICP)
+        backed = item["class"] in DETERMINISTIC_CLASSES or bool(calls)
         bound.append(dict(
             item, judge_calls=calls,
             covered=item["covered"] and backed,
-            **({} if backed else {"judge_binding": "no_settled_judge_call"}),
+            **({} if backed else {"judge_binding": "no_relayed_judge_call"}),
         ))
     return bound
 

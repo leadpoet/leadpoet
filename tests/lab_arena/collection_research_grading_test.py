@@ -257,9 +257,52 @@ def test_native_classes_map_to_training_status(item, label, status):
     assert _status(checked) == status
 
 
+def scorer_duplicate(index, of):
+    """The real scorer's pre-provider duplicate: no evidence and no judge call."""
+    from qualification.scoring import competition
+
+    duplicate = competition._model_contract_incompatible_breakdown()
+    duplicate.update({
+        "failure_reason": "Duplicate company identity", "company_index": index,
+        "company_identity_key": f"domain:acme{of}.com", "company_identity_alias_keys": [f"domain:acme{index}.com"],
+        "company_qualified": False, "duplicate_company": True,
+    })
+    return duplicate
+
+
+def scorer_contract_reject(index):
+    """The real scorer's pre-provider model-contract rejection."""
+    from qualification.scoring import competition
+
+    reject = competition._model_contract_incompatible_breakdown()
+    reject.update({"company_index": index, "company_identity_key": f"domain:acme{index}.com",
+                   "company_identity_alias_keys": [f"domain:acme{index}.com"], "company_qualified": False,
+                   "duplicate_company": False})
+    return reject
+
+
 def test_duplicate_company_is_a_determination_and_rejected():
-    checked, record, _, _ = graded(companies(2), [breakdown(0, qualified=True), breakdown(1, duplicate=True)])
-    assert [c["class"] for c in record["classes"]] == ["qualified", "duplicate"]
+    # Only the first company is judged; the scorer flags the duplicate before any call.
+    checked, record, _, _ = graded(companies(2), [breakdown(0, qualified=True), scorer_duplicate(1, of=0)],
+                                   judged=[0])
+    first, second = record["classes"]
+    assert (first["class"], first["covered"]) == ("qualified", True)
+    assert (second["class"], second["covered"], second["judge_calls"]) == ("duplicate", True, [])
+    assert "evidence_gap" not in second and "judge_binding" not in second
+    assert _status(checked) == "code_rejected"
+
+
+def test_pre_provider_contract_rejection_is_covered_without_a_judge_call():
+    checked, record, _, _ = graded(companies(), [scorer_contract_reject(0)], judged=[])
+    assert (record["classes"][0]["class"], record["classes"][0]["covered"]) == ("invalid_submission", True)
+    assert record["ledger"]["calls"] == []
+    assert _status(checked) == "code_rejected"
+
+
+def test_a_grade_where_every_size_band_is_outside_the_icp_is_rejected():
+    delivered = companies(3, employee_count="1,001-5,000")
+    checked, record, _, _ = graded(delivered, [], judged=[])
+    assert [(c["class"], c["covered"]) for c in record["classes"]] == [("size_outside_icp", True)] * 3
     assert _status(checked) == "code_rejected"
 
 
@@ -311,7 +354,7 @@ def test_new_company_with_no_historical_label_can_be_accepted():
 
 def test_a_bare_grade_result_without_relayed_judge_calls_covers_nothing():
     checked, record, _, _ = graded(companies(), [breakdown(0, qualified=True)], judged=[])
-    assert record["classes"][0]["judge_binding"] == "no_settled_judge_call"
+    assert record["classes"][0]["judge_binding"] == "no_relayed_judge_call"
     assert record["ledger"]["calls"] == []
     assert _status(checked) is None
 
@@ -322,8 +365,42 @@ def test_each_covered_company_needs_its_own_settled_judge_call():
                                    judged=[0])
     first, second = record["classes"]
     assert first["covered"] and len(first["judge_calls"]) == 1
-    assert not second["covered"] and second["judge_binding"] == "no_settled_judge_call"
+    assert not second["covered"] and second["judge_binding"] == "no_relayed_judge_call"
     assert _status(checked) is None
+
+
+def _transcript(company_text, *, status=200, body="e30=", state="settled", model=MODEL):
+    request = {"operation_id": "openrouter.chat", "action_sequence": 0, "timeout_ms": 60000,
+               "parameters": {"model": model, "messages": [{"role": "user", "content": company_text}]}}
+    result = {"status": status, "headers": {}, "body_b64": body, "call": {"call_identity": "call-1"}}
+    events = [{"kind": "grade_provider_request", "data": request},
+              {"kind": "grade_provider_result", "data": result}]
+    ledger = {"calls": [{"call_identity": "call-1", "provider": "openrouter", "state": state}]}
+    return events, ledger
+
+
+@pytest.mark.parametrize("text,state,status,body,model,backed", [
+    ("Judge Acme 0 (https://acme0.com/).", "settled", 200, "e30=", MODEL, True),
+    # OpenRouter's delayed generation cost leaves a judged call uncertain.
+    ("Judge Acme 0.", "uncertain", 200, "e30=", MODEL, True),
+    # The scorer's normalized name, without the legal suffix.
+    ("Review the company ACME 0 for fit.", "settled", 200, "e30=", MODEL, True),
+    ("Website: acme0.com", "settled", 200, "e30=", MODEL, True),
+    ("Judge Acme 0.", "refused", 200, "e30=", MODEL, False),
+    ("Judge Acme 0.", "recovered", 200, "e30=", MODEL, False),
+    ("Judge Acme 0.", "settled", 500, "e30=", MODEL, False),
+    ("Judge Acme 0.", "settled", 200, "", MODEL, False),
+    ("Judge Acme 0.", "settled", 200, "e30=", "other/model", False),
+    ("Judge another company.", "settled", 200, "e30=", MODEL, False),
+])
+def test_judge_binding_needs_a_relayed_answered_judge_call_naming_the_company(text, state, status, body, model,
+                                                                               backed):
+    delivered = companies(1, company_name="Acme 0, Inc.")
+    classes = [{"company_index": 0, "class": "qualified", "covered": True}]
+    events, ledger = _transcript(text, status=status, body=body, state=state, model=model)
+    bound = grading.bind_judge_calls(grading_case(), delivered, classes, events, ledger)
+    assert bound[0]["covered"] is backed
+    assert bound[0]["judge_calls"] == (["call-1"] if backed else [])
 
 
 def test_an_unsettled_judge_call_does_not_back_a_verdict():

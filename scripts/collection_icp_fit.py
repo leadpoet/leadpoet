@@ -18,16 +18,25 @@ def cli(argv):
     stage.add_argument("--directory", type=Path, required=True)
     report_cmd = commands.add_parser("report")
     for sub in (plan, stage, report_cmd):
-        sub.add_argument("--frontier", action="store_true", help="select the Sol + Sonnet ZDR frontier ICP roster")
+        rosters = sub.add_mutually_exclusive_group()
+        rosters.add_argument("--frontier", action="store_true", help="select the Sol + Sonnet ZDR frontier ICP roster")
+        rosters.add_argument("--open-qwen-kimi", action="store_true", help="select the Qwen3.8-27B + Kimi-k3.1-Pro ICP roster")
+        rosters.add_argument("--small-flash", action="store_true", help="select the Inkling-2-Small + DeepSeek-v4.1-Flash ICP roster")
     args = parser.parse_args(argv)
-    raw = measure.frontier_manifest() if args.frontier else icp.manifest()
-    cap = ranked_campaign.ICP_FRONTIER_CAP_MICROUSD if args.frontier else icp.CAP
-    spec = measure.load_frontier(raw) if args.frontier else measure.load(raw)
+    roster = (
+        "frontier"
+        if args.frontier
+        else ("open_qwen_kimi" if args.open_qwen_kimi else ("small_flash" if args.small_flash else None))
+    )
+    is_frontier_schema = roster is not None
+    raw = measure.frontier_manifest(roster) if is_frontier_schema else icp.manifest()
+    cap = measure.frontier_roster_config(roster)[3] if is_frontier_schema else icp.CAP
+    spec = measure.load_frontier(raw) if is_frontier_schema else measure.load(raw)
     if args.command == "report":
         from scripts.run_locked_collection import evidence_stores
         db, objects = evidence_stores()
         jobs = db.rpc("collection_batch_jobs_v1", {"p_batch": spec.batch_id})
-        result = measure.report(jobs, objects, frontier=args.frontier)
+        result = measure.report(jobs, objects, frontier=is_frontier_schema, roster=roster)
     else:
         result = {"batch": spec.batch_id, "pairs": len(raw["cases"]) // 2, "slots": len(spec.slots),
                   "per_job_cap_microusd": cap, "miner_cap_microusd": len(spec.slots) * cap,
@@ -35,15 +44,15 @@ def cli(argv):
         if args.command == "plan":
             from hashlib import sha256
             from scripts.prepare_prospecting_campaign import _write_new
-            canary_slots = 2 if args.frontier else 4
+            canary_slots = 2 if is_frontier_schema else 4
             count = canary_slots if args.canary else len(spec.slots)
-            prefix = "paired-icp-actions-frontier-v1-" if args.frontier else "paired-icp-actions-v1-"
-            slots = spec.slots[:2] if (args.frontier and args.canary) else (
-                spec.slots[2:] if (args.frontier and not args.canary) else spec.slots[:count]
+            prefix = (measure.frontier_roster_config(roster)[0] + "-") if is_frontier_schema else "paired-icp-actions-v1-"
+            slots = spec.slots[:2] if (is_frontier_schema and args.canary) else (
+                spec.slots[2:] if (is_frontier_schema and not args.canary) else spec.slots[:count]
             )
-            receipt = {"scope": prefix + ("canary" if args.canary else ("remainder" if args.frontier else "full")),
+            receipt = {"scope": prefix + ("canary" if args.canary else ("remainder" if is_frontier_schema else "full")),
                        "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
-                       "slots": [[spec.batch_id, (i if (not args.frontier or args.canary) else i + 2),
+                       "slots": [[spec.batch_id, (i if (not is_frontier_schema or args.canary) else i + 2),
                                   c["scenario_id"], a["model"], n, cap]
                                  for i, (c, a, n) in enumerate(slots)]}
             payload = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()

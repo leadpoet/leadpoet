@@ -334,11 +334,12 @@ def consume(database, document, caller):
         if icp_frontier:
             initial_digest = str(document.get("initial_messages_sha256", "")).removeprefix("sha256:")
             scenario = collection_icp_fit.frontier_initial_hashes().get(initial_digest)
+            allowed_icp = collection_icp_fit.all_frontier_routes()
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or scenario is None or turn != 0
-                    or model not in ranked_campaign.ICP_FRONTIER_ROUTES
-                    or ranked_campaign.ICP_FRONTIER_ROUTES[model] != route
-                    or document["tokens"] != ranked_campaign.ICP_FRONTIER_MAX_TOKENS
+                    or model not in allowed_icp
+                    or allowed_icp[model] != route
+                    or document["tokens"] != ranked_campaign.icp_frontier_max_tokens(model)
                     or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             if (not isinstance(history, list) or history

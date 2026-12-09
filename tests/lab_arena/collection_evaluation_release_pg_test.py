@@ -488,7 +488,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                  (gate0_v5, rqs_batch), owner=True) == 0
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 42
 
-    rmq_batch = batch_id(mini_qwen=True)
+    rmq_batch = plan(mini_qwen=True, cohort="mini_qwen_v1")[1]
     rmq_models = [m for _ in range(36) for m in ranked_campaign.RANKED_MINI_QWEN_MODELS]
     rmq_caps = {m: ranked_campaign.CAPS_MICROUSD[m] for m in ranked_campaign.RANKED_MINI_QWEN_MODELS}
     for slot in range(2):
@@ -524,3 +524,45 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         jg1 = claim_eval(gb, gtm_measure.SOURCE, g_all_cases, g_all_models, g_caps, gr, m1)
         assert jg1["slot"] == 1
         settle_eval(jg1, r1, f"gtm-{roster_name}-1")
+
+    # 9. Migration 898: 900s open-weight Ranked Prospecting (Mini+Qwen v2, Kimi+Flash, Small+Nemotron)
+    # and open-weight Counterfactual ICP Fit (Qwen+Kimi, Small+Flash).
+    from lab_arena import collection_icp_fit as icp_measure
+    install(p, 898)
+    install(p, 898)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (rmq_batch,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 52
+
+    for r_kwargs, r_models_pair, r_routes_map, tag in (
+        ({"mini_qwen": True}, ranked_campaign.RANKED_MINI_QWEN_MODELS, ranked_campaign.RANKED_MINI_QWEN_ROUTES, "rmq2"),
+        ({"kimi_flash": True}, ranked_campaign.RANKED_KIMI_FLASH_MODELS, ranked_campaign.RANKED_KIMI_FLASH_ROUTES, "rkf"),
+        ({"small_nemotron": True}, ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS, ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES, "rsn"),
+    ):
+        rb = batch_id(**r_kwargs)
+        rm = [m for _ in range(36) for m in r_models_pair]
+        rc = {m: ranked_campaign.CAPS_MICROUSD[m] for m in r_models_pair}
+        for slot in range(2):
+            p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+                  (rb, slot, rc[rm[slot]]), owner=True)
+        j0 = claim_eval(rb, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rm, rc, r_routes_map, r_models_pair[0])
+        assert j0["slot"] == 0
+        settle_eval(j0, r_routes_map[r_models_pair[0]], f"{tag}-0")
+        j1 = claim_eval(rb, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rm, rc, r_routes_map, r_models_pair[1])
+        assert j1["slot"] == 1
+        settle_eval(j1, r_routes_map[r_models_pair[1]], f"{tag}-1")
+
+    for icp_roster in ("open_qwen_kimi", "small_flash"):
+        ib = icp_measure.frontier_batch_id(icp_roster)
+        _, im_pair, ir_map, icap = icp_measure.frontier_roster_config(icp_roster)
+        i_all_models = [m for _ in range(48) for m in im_pair]
+        i_all_cases = [f"ICP-s{i}" for i in range(1, 49) for _ in im_pair]
+        i_caps = dict.fromkeys(im_pair, icap)
+        for slot in range(2):
+            p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+                  (ib, slot, icap), owner=True)
+        ji0 = claim_eval(ib, icp_measure.SOURCE, i_all_cases, i_all_models, i_caps, ir_map, im_pair[0])
+        assert ji0["slot"] == 0
+        settle_eval(ji0, ir_map[im_pair[0]], f"icp-{icp_roster}-0")
+        ji1 = claim_eval(ib, icp_measure.SOURCE, i_all_cases, i_all_models, i_caps, ir_map, im_pair[1])
+        assert ji1["slot"] == 1
+        settle_eval(ji1, ir_map[im_pair[1]], f"icp-{icp_roster}-1")

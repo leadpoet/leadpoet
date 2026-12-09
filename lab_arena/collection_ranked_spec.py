@@ -17,7 +17,10 @@ LEGACY_GATE0_COHORTS = ("gate0_mini_sol_v1", "gate0_mini_sol_v2", "gate0_mini_so
 SOL_SONNET_COHORT = "frontier_sol_sonnet_v1"
 OPEN27B_COHORT = "open27b_qwen_deepseek_v1"
 QWEN_SOL_COHORT = "qwen_sol_v1"
-MINI_QWEN_COHORT = "mini_qwen_v1"
+MINI_QWEN_COHORT = "mini_qwen_v2"
+LEGACY_MINI_QWEN_COHORTS = ("mini_qwen_v1",)
+KIMI_FLASH_COHORT = "kimi_flash_v1"
+SMALL_NEMOTRON_COHORT = "small_nemotron_v1"
 SUBMIT_CHECKS_COHORT = "mini_submit_checks_v1"
 STRICT_SCHEMA_COHORTS = (
     GATE0_COHORT,
@@ -27,14 +30,27 @@ STRICT_SCHEMA_COHORTS = (
     OPEN27B_COHORT,
     QWEN_SOL_COHORT,
     MINI_QWEN_COHORT,
+    *LEGACY_MINI_QWEN_COHORTS,
+    KIMI_FLASH_COHORT,
+    SMALL_NEMOTRON_COHORT,
     SUBMIT_CHECKS_COHORT,
 )
-EXTENDED_OUTPUT_COHORTS = (GATE0_COHORT, "gate0_mini_sol_v4", OPEN27B_COHORT, QWEN_SOL_COHORT, MINI_QWEN_COHORT)
+EXTENDED_OUTPUT_COHORTS = (
+    GATE0_COHORT,
+    "gate0_mini_sol_v4",
+    OPEN27B_COHORT,
+    QWEN_SOL_COHORT,
+    MINI_QWEN_COHORT,
+    *LEGACY_MINI_QWEN_COHORTS,
+    KIMI_FLASH_COHORT,
+    SMALL_NEMOTRON_COHORT,
+)
+EXTENDED_EPISODE_COHORTS = (MINI_QWEN_COHORT, KIMI_FLASH_COHORT, SMALL_NEMOTRON_COHORT)
 
 
 def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, open27b=False,
-         qwen_sol=False, mini_qwen=False, cohort=None, submit_checks=False):
-    if sum(map(bool, (public_actions, bounded_actions, gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, submit_checks))) > 1:
+         qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, cohort=None, submit_checks=False):
+    if sum(map(bool, (public_actions, bounded_actions, gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, small_nemotron, submit_checks))) > 1:
         raise ValueError("ranked campaign modes are mutually exclusive")
     if cohort is not None:
         if gate0 and cohort not in (GATE0_COHORT, *LEGACY_GATE0_COHORTS):
@@ -45,10 +61,14 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
             raise ValueError("unknown open27b ranked cohort")
         if qwen_sol and cohort != QWEN_SOL_COHORT:
             raise ValueError("unknown qwen_sol ranked cohort")
-        if mini_qwen and cohort != MINI_QWEN_COHORT:
+        if mini_qwen and cohort not in (MINI_QWEN_COHORT, *LEGACY_MINI_QWEN_COHORTS):
             raise ValueError("unknown mini_qwen ranked cohort")
-        if not (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen):
-            raise ValueError("cohort requires gate0, sol_sonnet, open27b, qwen_sol, or mini_qwen")
+        if kimi_flash and cohort != KIMI_FLASH_COHORT:
+            raise ValueError("unknown kimi_flash ranked cohort")
+        if small_nemotron and cohort != SMALL_NEMOTRON_COHORT:
+            raise ValueError("unknown small_nemotron ranked cohort")
+        if not (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron):
+            raise ValueError("cohort requires gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, or small_nemotron")
     effective_cohort = (
         (GATE0_COHORT if cohort is None else cohort)
         if gate0
@@ -61,7 +81,19 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
                 else (
                     QWEN_SOL_COHORT
                     if qwen_sol
-                    else (MINI_QWEN_COHORT if mini_qwen else (SUBMIT_CHECKS_COHORT if submit_checks else None))
+                    else (
+                        (MINI_QWEN_COHORT if cohort is None else cohort)
+                        if mini_qwen
+                        else (
+                            KIMI_FLASH_COHORT
+                            if kimi_flash
+                            else (
+                                SMALL_NEMOTRON_COHORT
+                                if small_nemotron
+                                else (SUBMIT_CHECKS_COHORT if submit_checks else None)
+                            )
+                        )
+                    )
                 )
             )
         )
@@ -82,13 +114,21 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
                     else (
                         route.RANKED_MINI_QWEN_MODELS
                         if mini_qwen
-                        else (route.SUBMIT_CHECKS_MODELS if submit_checks else (route.SONNET, route.OPUS))
+                        else (
+                            route.RANKED_KIMI_FLASH_MODELS
+                            if kimi_flash
+                            else (
+                                route.RANKED_SMALL_NEMOTRON_MODELS
+                                if small_nemotron
+                                else (route.SUBMIT_CHECKS_MODELS if submit_checks else (route.SONNET, route.OPUS))
+                            )
+                        )
                     )
                 )
             )
         )
     )
-    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or submit_checks
+    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or submit_checks
     cases = bank.cases(bounded)
     schema_sha = bank.STRICT_ACTION_SCHEMA_SHA256 if strict_schema else bank.ACTION_SCHEMA_SHA256
     max_output_tokens = (
@@ -96,6 +136,7 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
         if effective_cohort in EXTENDED_OUTPUT_COHORTS
         else 4096
     )
+    episode_seconds = route.EXTENDED_SECONDS_PER_EPISODE if effective_cohort in EXTENDED_EPISODE_COHORTS else 300
     manifest = {
         "schema": SCHEMA,
         "mode": "live",
@@ -109,7 +150,7 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
         "harness_commit": bank.HARNESS_COMMIT,
         "action_schema_sha256": schema_sha,
         "settings": {"requested_leads": 20, "max_turns": 64, "max_output_tokens": max_output_tokens,
-                     "seconds_per_campaign": 300, "provider_temperature": "provider_default"},
+                     "seconds_per_campaign": episode_seconds, "provider_temperature": "provider_default"},
         "arms": [{"model": model, "revision": route.REVISIONS[model], "route": route.ALL_ROUTES[model], "repeats": 1,
                   "budget_microusd": route.CAPS_MICROUSD[model]} for model in models],
         "cases": [dict(asdict(case), scenario_id=f"RP-s{case.ordinal}") for case in cases],
@@ -137,9 +178,9 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
     return manifest, batch_id, slots
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=32)
 def batch_id(public_actions=False, *, bounded_actions=False, gate0=False, sol_sonnet=False, open27b=False,
-             qwen_sol=False, mini_qwen=False, submit_checks=False):
+             qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, submit_checks=False):
     return plan(
         public_actions=public_actions,
         bounded_actions=bounded_actions,
@@ -148,6 +189,8 @@ def batch_id(public_actions=False, *, bounded_actions=False, gate0=False, sol_so
         open27b=open27b,
         qwen_sol=qwen_sol,
         mini_qwen=mini_qwen,
+        kimi_flash=kimi_flash,
+        small_nemotron=small_nemotron,
         submit_checks=submit_checks,
     )[1]
 
@@ -161,9 +204,11 @@ def load(raw):
     sol_sonnet = cohort == SOL_SONNET_COHORT
     open27b = cohort == OPEN27B_COHORT
     qwen_sol = cohort == QWEN_SOL_COHORT
-    mini_qwen = cohort == MINI_QWEN_COHORT
+    mini_qwen = cohort in (MINI_QWEN_COHORT, *LEGACY_MINI_QWEN_COHORTS)
+    kimi_flash = cohort == KIMI_FLASH_COHORT
+    small_nemotron = cohort == SMALL_NEMOTRON_COHORT
     submit_checks = cohort == SUBMIT_CHECKS_COHORT
-    fixed = gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or submit_checks
+    fixed = gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or submit_checks
     bounded = not fixed and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
     # plan(bounded_actions=True) also writes the public response policy, so a bounded
     # offer (the December 5 canary) carries both fields. It is one mode, not two.
@@ -177,7 +222,9 @@ def load(raw):
         open27b=open27b,
         qwen_sol=qwen_sol,
         mini_qwen=mini_qwen,
-        cohort=cohort if (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen) else None,
+        kimi_flash=kimi_flash,
+        small_nemotron=small_nemotron,
+        cohort=cohort if (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron) else None,
         submit_checks=submit_checks,
     )
     if raw != manifest:
@@ -199,7 +246,15 @@ def load(raw):
                     else (
                         route.RANKED_MINI_QWEN_ROUTES
                         if mini_qwen
-                        else (route.SUBMIT_CHECKS_ROUTES if submit_checks else route.ROUTES)
+                        else (
+                            route.RANKED_KIMI_FLASH_ROUTES
+                            if kimi_flash
+                            else (
+                                route.RANKED_SMALL_NEMOTRON_ROUTES
+                                if small_nemotron
+                                else (route.SUBMIT_CHECKS_ROUTES if submit_checks else route.ROUTES)
+                            )
+                        )
                     )
                 )
             )

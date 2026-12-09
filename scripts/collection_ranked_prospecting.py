@@ -20,7 +20,7 @@ def _write_new(path, value):
 
 
 def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
-            open27b=False, qwen_sol=False, mini_qwen=False, submit_checks=False):
+            open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, submit_checks=False):
     if scope not in ("canary", "remainder"):
         raise ValueError("unknown ranked campaign scope")
     if bounded_actions and scope != "canary":
@@ -33,6 +33,8 @@ def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, 
         open27b=open27b,
         qwen_sol=qwen_sol,
         mini_qwen=mini_qwen,
+        kimi_flash=kimi_flash,
+        small_nemotron=small_nemotron,
         submit_checks=submit_checks,
     )
     slots = all_slots[:2] if scope == "canary" else all_slots[2:]
@@ -41,7 +43,9 @@ def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, 
               "ranked-prospecting-frontier-sol-sonnet-v1-" if sol_sonnet else
               "ranked-prospecting-open27b-qwen-deepseek-v1-" if open27b else
               "ranked-prospecting-open27b-qwen-sol-v1-" if qwen_sol else
-              "ranked-prospecting-open27b-mini-qwen-v1-" if mini_qwen else
+              "ranked-prospecting-open27b-mini-qwen-v2-" if mini_qwen else
+              "ranked-prospecting-open-kimi-flash-v1-" if kimi_flash else
+              "ranked-prospecting-open-small-nemotron-v1-" if small_nemotron else
               "ranked-prospecting-bounded-actions-v3-" if bounded_actions else
               "ranked-prospecting-public-actions-v2-" if public_actions else "ranked-prospecting-20261204-")
     receipt = {
@@ -74,6 +78,8 @@ def cli(argv=None):
         versions.add_argument("--open27b", action="store_true", help="matched Qwen3.8-27B + DeepSeek-v4-Pro bounded-action open-weight roster")
         versions.add_argument("--qwen-sol", action="store_true", help="matched Qwen3.8-27B + Sol bounded-action comparison roster")
         versions.add_argument("--mini-qwen", action="store_true", help="matched Mini + Qwen3.8-27B bounded-action comparison roster")
+        versions.add_argument("--kimi-flash", action="store_true", help="matched Kimi-k3.1-Pro + DeepSeek-v4.1-Flash bounded-action comparison roster")
+        versions.add_argument("--small-nemotron", action="store_true", help="matched Inkling-2-Small + Nemotron-3.5-Super-VL bounded-action comparison roster")
         versions.add_argument("--submit-checks", action="store_true",
                               help="untuned Mini twice per campaign: the original loop and the one behind the submit checks")
         versions.add_argument("--bounded-actions", action="store_true", help="matched prompt with the explicit 24-action limit")
@@ -91,6 +97,8 @@ def cli(argv=None):
             open27b=args.open27b,
             qwen_sol=args.qwen_sol,
             mini_qwen=args.mini_qwen,
+            kimi_flash=args.kimi_flash,
+            small_nemotron=args.small_nemotron,
             submit_checks=args.submit_checks,
         )
         if args.batch != batch:
@@ -101,8 +109,11 @@ def cli(argv=None):
                 harness,
                 case["market"],
                 case["seed"],
-                bounded_actions=args.bounded_actions or args.gate0 or args.sol_sonnet or args.open27b or args.qwen_sol or args.mini_qwen or args.submit_checks,
-                strict_schema=args.gate0 or args.sol_sonnet or args.open27b or args.qwen_sol or args.mini_qwen or args.submit_checks,
+                bounded_actions=(args.bounded_actions or args.gate0 or args.sol_sonnet or args.open27b
+                                 or args.qwen_sol or args.mini_qwen or args.kimi_flash or args.small_nemotron
+                                 or args.submit_checks),
+                strict_schema=(args.gate0 or args.sol_sonnet or args.open27b or args.qwen_sol
+                               or args.mini_qwen or args.kimi_flash or args.small_nemotron or args.submit_checks),
             )
         with lock_pool_directory(args.directory):
             store_private_json(args.directory / (batch + ".json"), manifest)
@@ -136,6 +147,8 @@ def cli(argv=None):
                     open27b=args.open27b,
                     qwen_sol=args.qwen_sol,
                     mini_qwen=args.mini_qwen,
+                    kimi_flash=args.kimi_flash,
+                    small_nemotron=args.small_nemotron,
                 )
             },
         )
@@ -150,6 +163,8 @@ def cli(argv=None):
             open27b=args.open27b,
             qwen_sol=args.qwen_sol,
             mini_qwen=args.mini_qwen,
+            kimi_flash=args.kimi_flash,
+            small_nemotron=args.small_nemotron,
             mini_canary=mini,
         ), sort_keys=True))
         return 0
@@ -162,6 +177,8 @@ def cli(argv=None):
         open27b=args.open27b,
         qwen_sol=args.qwen_sol,
         mini_qwen=args.mini_qwen,
+        kimi_flash=args.kimi_flash,
+        small_nemotron=args.small_nemotron,
         submit_checks=args.submit_checks,
     )
     if args.receipt:

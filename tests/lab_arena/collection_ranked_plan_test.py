@@ -107,7 +107,10 @@ def test_stage_verifies_all_cases_and_schedules_pack_through_the_existing_select
     ({"submit_checks": True}, "pool-8885bb585508c15cb30333027e7022b7271baa064125f70a5c9e9b939b465f2f"),
     ({"open27b": True}, "pool-7372ef85eb63447f9eb9193557de089e45615dd7d56e4a71c4847b36f8a20333"),
     ({"qwen_sol": True}, "pool-945962594a38a22e6f8bb255d00cf42c62aaa1ac9d5ac011d973b638639f8d2d"),
-    ({"mini_qwen": True}, "pool-7531b48ce0e6e73e21aede6fcadbb7cc767ef90c2f1cb7ee9fcc51847e0883f5"),
+    ({"mini_qwen": True, "cohort": "mini_qwen_v1"}, "pool-7531b48ce0e6e73e21aede6fcadbb7cc767ef90c2f1cb7ee9fcc51847e0883f5"),
+    ({"mini_qwen": True}, "pool-ea99822650e3a11c8d2b7ed44a0d2194cfba2f0ed9218cc5401141b62d1eb33e"),
+    ({"kimi_flash": True}, "pool-3a70221c43c6f17afa3409fd67438262dd52dba628846e25ea517713f6f033ee"),
+    ({"small_nemotron": True}, "pool-d236d347d9037313586578a6f3d121e2665befb4ab740775bbf8d56def1bb20a"),
 ])
 def test_every_production_ranked_offer_still_loads_under_its_frozen_id(kwargs, batch):
     # The exporter and follow-up staging load every offer on the gateway. One offer that

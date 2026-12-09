@@ -683,10 +683,17 @@ def test_worker_runs_both_arms_and_the_report_replays_each_under_its_own_rule(mo
     assert (report["arms"]["checks"]["ended_with_a_list_held_back"], report["arms"]["checks"]["left_out"]) == (1, 1)
     control, checks = (report["on_matched_cases"][arm] for arm in ("control", "checks"))
     assert (checks["accepted_leads"], checks["wrong_leads"]) == (control["accepted_leads"], control["wrong_leads"] - 1)
-    # The original loop gets no such help: a control canary that never submits still fails and keeps the roster shut.
-    failed = run(0, [lookups, "no calls"])
+    # The original loop gets no such help. Its canary can end without a list, as untuned Mini's Gate 0 v3 and v4
+    # canaries did on RP-s1. That is a result of this study, so it settles and the roster still opens (as in v5).
+    unsubmitted = run(0, [lookups, "no calls"])
+    report = worker.report_submit_checks(native, [unsubmitted, jobs[1]], objects)
+    assert unsubmitted["status"] == "accepted" and report["matched_cases_verified"] == 1
+    assert report["both_canary_submissions_and_bills_verified"] is False
+    assert report["arms"]["control"]["finishes"] == {"invalid_actions": 1}
+    # A control slot that fails outright leaves its campaign without a verified pair.
+    failed = dict(jobs[0], status="failed", artifact_sha256=None)
     report = worker.report_submit_checks(native, [failed, jobs[1]], objects)
-    assert failed["status"] == "failed" and report["matched_cases_verified"] == 0
+    assert report["matched_cases_verified"] == 0
     assert report["ended_without_a_verified_result"] == {"control": ["RP-s1"], "checks": []}
     assert (report["checks_minus_control_counting_an_unverified_arm_as_no_leads"]["accepted_leads"]
             == report["arms"]["checks"]["accepted_leads"])

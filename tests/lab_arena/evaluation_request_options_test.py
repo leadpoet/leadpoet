@@ -63,7 +63,7 @@ RANKED_BATCHES = {
     "mini_qwen": "pool-f24367a961d0d8bfd796cd3f9658bfdcffba0855432740cb210bb21b5535b7c8",
     "kimi_flash": "pool-2219de1e8ef1b6d279011be9a3ca41c3cba020079969443bab322f97f93c6748",
     "small_nemotron": "pool-8756a21a912daebcff87061d1a5bf66b85c225e7157a990d9be9f6c76959246e",
-    # Migration 900 re-registered the submit-checks roster as cohort v2.
+    # Re-registered as v2 by #1768 (migration 900), which merged first.
     "submit_checks": "pool-a0599b154360bbcf83801e5e77724d8f91f4850a85cd1576b55e0ed1d3e57945",
 }
 ICP_FIT_BATCH = "pool-e1230b4a3b15ef6dbf9646881e33235e67ed1b9161f7d46541c4609034b3183d"

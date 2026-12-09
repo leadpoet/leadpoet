@@ -1,0 +1,286 @@
+"""Keep the private export index directory bounded.
+
+The exporter publishes a complete, content-addressed index on every tick (about 80 MB
+every few minutes) and never removed the older ones. Readers use the current pointer,
+and a few private inputs pin an older index by digest: pass-rate selection and
+frontier-effort proofs, training freezes and daily case maps.
+
+Each pass keeps the current index, every index that was current within KEEP_SECONDS and
+every index whose digest appears in any private JSON file under the collection root. The
+exporter refreshes the current index's time on every tick, so an index's time is when it
+was last current. Before each delete batch the pass rescans files changed since its scan
+began, under the exporter's lock. It then archives each pinned index once, gzipped, to the
+versioned, delete-denied Arena bucket at collection/export-snapshots/<digest>.json.gz.
+Pinned indexes also stay on disk, because workers verify selection proofs against them.
+
+Restore an index that was removed or lost, as ec2-user with the gateway environment loaded:
+
+    umask 077
+    aws s3 cp "s3://$LAB_ARENA_BUCKET/${LAB_ARENA_OBJECT_PREFIX:+$LAB_ARENA_OBJECT_PREFIX/}collection/export-snapshots/<digest>.json.gz" - \
+        | gunzip > ~/.local/share/leadpoet/collection/watch/exports/snapshots/<digest>.json
+
+``leadpoet-collection-snapshot-retention.timer`` runs a pass every hour. Preview a pass
+from the watch runner (the default changes nothing):
+
+    python -m scripts.collection_snapshot_retention \
+        --environment-file ~/.config/leadpoet/gateway.env \
+        --state-directory ~/.local/share/leadpoet/collection/watch
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager, nullcontext
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import time
+import zlib
+
+ARCHIVE_PREFIX = "collection/export-snapshots/"
+# Pins are written within minutes of reading the current pointer, and a training freeze
+# rereads its index while it runs. Three hours covers both with a wide margin.
+KEEP_SECONDS = 3 * 3600
+# The readers of an index accept at most 128 MiB.
+MAX_INDEX_BYTES = 128 << 20
+# Release the exporter's lock between batches so a long first pass never stalls a tick.
+DELETE_BATCH = 256
+STATE_FILE = "snapshot-retention.json"
+_CHUNK = 16 << 20
+# File change times use a coarse kernel clock; rescan anything this close to the scan start.
+_CLOCK_MARGIN = 2.0
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_TOKEN = re.compile(rb"[0-9a-f]{64}")
+
+
+class RetentionError(Exception):
+    """The pass could not prove what is pinned, so it removed nothing."""
+
+
+def _snapshots(snapshots):
+    found = {}
+    with os.scandir(snapshots) as entries:
+        for entry in entries:
+            name = entry.name
+            if name.endswith(".json") and _DIGEST.fullmatch(name[:-5]) and entry.is_file(follow_symlinks=False):
+                found[name[:-5]] = entry.stat(follow_symlinks=False)
+    return found
+
+
+def _walk_error(error):
+    raise RetentionError("could not list a private directory") from error
+
+
+def _check_link(root, path):
+    # The walk does not follow links. A link inside the root is scanned at its target.
+    target = os.path.realpath(path)
+    if os.path.exists(target) and os.path.commonpath([root, target]) != root:
+        raise RetentionError("a private link leads outside the collection directory")
+
+
+def _tokens(path):
+    tail = b""
+    with path.open("rb") as stream:
+        while block := stream.read(_CHUNK):
+            data = tail + block
+            yield from _TOKEN.findall(data)
+            tail = data[-63:]
+
+
+def referenced(root, candidates, skip, *, since=None):
+    """Return the candidate digests named in private JSON files under root, except skip.
+
+    With since, read only files whose status changed at or after that time.
+    """
+    root = os.path.realpath(root)
+    skip = {os.path.realpath(path) for path in skip}
+    hits = set()
+    counts = {"scanned_files": 0, "scanned_bytes": 0}
+    for top, dirs, names in os.walk(root, onerror=_walk_error):
+        kept = []
+        for d in dirs:
+            path = os.path.join(top, d)
+            if path in skip:
+                continue
+            if os.path.islink(path):
+                _check_link(root, path)
+                continue
+            kept.append(d)
+        dirs[:] = kept
+        for name in names:
+            path = os.path.join(top, name)
+            if not name.endswith(".json") or path in skip:
+                continue
+            try:
+                info = os.lstat(path)
+                if stat.S_ISLNK(info.st_mode):
+                    _check_link(root, path)
+                    continue
+                if not stat.S_ISREG(info.st_mode) or (since is not None and info.st_ctime < since):
+                    continue
+                for token in _tokens(Path(path)):
+                    digest = token.decode()
+                    if digest in candidates:
+                        hits.add(digest)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise RetentionError("could not read a private JSON file") from exc
+            counts["scanned_files"] += 1
+            counts["scanned_bytes"] += info.st_size
+    return hits, counts
+
+
+def _inflate(packed):
+    stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    data = stream.decompress(packed, MAX_INDEX_BYTES + 1)
+    if len(data) > MAX_INDEX_BYTES or stream.unconsumed_tail or not stream.eof:
+        raise RetentionError("archived export index is incomplete or too large")
+    return data
+
+
+def archive(objects, path, digest):
+    """Store one pinned index once under its digest; return its object key."""
+    key = ARCHIVE_PREFIX + digest + ".json.gz"
+    existing = objects.get_optional_bounded(key, MAX_INDEX_BYTES)
+    if existing is not None:
+        if hashlib.sha256(_inflate(existing)).hexdigest() != digest:
+            raise RetentionError("archived export index differs from its digest")
+        return key
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise RetentionError("private export index changed on disk")
+    packer = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    packed = packer.compress(data) + packer.flush()
+    objects.put(key, packed)
+    if objects.get_bounded(key, len(packed)) != packed:
+        raise RetentionError("archived export index could not be read back")
+    return key
+
+
+def _read_state(directory):
+    # The state only caches which pins are archived; without it they are checked again.
+    try:
+        state = json.loads((directory / STATE_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _write_state(directory, state):
+    with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as stream:
+        json.dump(state, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(stream.name, directory / STATE_FILE)
+
+
+def _current(directory):
+    digest = json.loads((directory / "current.json").read_text())["snapshot"]
+    if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+        raise RetentionError("invalid current export pointer")
+    return digest
+
+
+@contextmanager
+def _publication_lock(directory):
+    # observe() holds this lock while it reads the current index and publishes the next.
+    with (directory / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def prune(directory, scan_root, archive_store=None, *, now=None, dry_run=False, keep_seconds=KEEP_SECONDS):
+    """One retention pass over directory/snapshots. archive_store is a zero-argument factory."""
+    started = time.monotonic()
+    directory = Path(directory)
+    snapshots = directory / "snapshots"
+    if not (directory / "current.json").is_file():
+        return {"skipped": "no_current_index"}
+    now = time.time() if now is None else now
+    skip = (snapshots, directory / STATE_FILE)
+    current = _current(directory)
+    listing = _snapshots(snapshots)
+    old = {d for d, info in listing.items() if d != current and now - info.st_mtime >= keep_seconds}
+    scan_started = time.time() - _CLOCK_MARGIN
+    pins, counts = referenced(scan_root, old, skip)
+    state = _read_state(directory)
+    summary = dict(counts, dry_run=dry_run, indexes=len(listing), kept_recent=len(listing) - len(old),
+                   kept_pinned=len(pins), late_pins=0, removed=0, freed_bytes=0, archived_now=0,
+                   archive_errors=0)
+    doomed = sorted(old - pins)
+    removed = set()
+    for start in range(0, len(doomed), DELETE_BATCH):
+        batch = set(doomed[start:start + DELETE_BATCH])
+        with nullcontext() if dry_run else _publication_lock(directory):
+            # A pin written since the scan began keeps its index.
+            late, _ = referenced(scan_root, batch, skip, since=scan_started)
+            pins |= late
+            summary["late_pins"] += len(late)
+            current = _current(directory)
+            for digest in sorted(batch - late):
+                path = snapshots / (digest + ".json")
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    continue
+                # An index current again since the listing has a fresh time.
+                if digest == current or now - info.st_mtime < keep_seconds:
+                    continue
+                if not dry_run:
+                    path.unlink()
+                removed.add(digest)
+                summary["removed"] += 1
+                summary["freed_bytes"] += info.st_size
+    summary["kept_pinned"] = len(pins)
+    archived = set(state.get("archived", ())) & (set(listing) - removed)
+    store = None
+    for digest in sorted(pins - archived):
+        if dry_run or archive_store is None:
+            continue
+        try:
+            store = store or archive_store()
+            archive(store, snapshots / (digest + ".json"), digest)
+        except Exception as exc:  # The pinned index stays on disk; the next pass retries.
+            summary["archive_errors"] += 1
+            summary["last_archive_error"] = type(exc).__name__
+            continue
+        archived.add(digest)
+        summary["archived_now"] += 1
+    summary["archived_total"] = len(archived)
+    summary["seconds"] = round(time.monotonic() - started, 1)
+    if not dry_run:
+        _write_state(directory, {"archived": sorted(archived), "last_run": now, "summary": summary})
+    return summary
+
+
+def object_store_factory(env):
+    def build():
+        from lab_arena.service import S3ObjectStore
+
+        return S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
+    return build
+
+
+def main(argv=None):
+    from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--environment-file", type=Path, required=True)
+    parser.add_argument("--state-directory", type=Path, required=True)
+    parser.add_argument("--apply", action="store_true", help="remove unpinned indexes and archive pinned ones")
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    env = _read_scoped_environment(args.environment_file)
+    state = args.state_directory
+    summary = prune(state / "exports", state.parent, object_store_factory(env), dry_run=not args.apply)
+    print(json.dumps({"snapshot_retention": summary}, sort_keys=True), flush=True)
+    return 1 if summary.get("archive_errors") else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

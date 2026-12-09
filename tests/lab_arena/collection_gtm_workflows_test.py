@@ -48,10 +48,10 @@ def _oracle_answer(cid: str):
 @pytest.mark.parametrize(
     "sonnet,canary,count,expected_sha",
     [
-        (False, True, 2, "caa2bf7e0c265a80265c6c79e804123cb7dcfe26589e2f5adff3c755d0a879ce"),
-        (False, False, 158, "db0b63e68b78b54cf4ba122c296714ac9e41748ab8de2224a2e76936f523889b"),
-        (True, True, 2, "0ade716ff53daa5b729b24b29d6c79037192258efbf5f4d91c79d5d96f8d8a35"),
-        (True, False, 158, "5fa6ba2f1362e8c56a29693e887e640f19618d45b6eb44a0187bdd4d8d373f15"),
+        (False, True, 2, "b7c5c8f3f26cebeeb5d54941eea5666c0f30777c836c68a864d16a9a420fc5cd"),
+        (False, False, 158, "23f20806bcc90b88b290e7725f64b4cd7720e8d5e102cac56eb09ad0729241a3"),
+        (True, True, 2, "d96921da2d965910151756997fdda30ec42285020255194598ca460bfed75379"),
+        (True, False, 158, "3602ecb9170278fbbf471dc3b34c8d252d2a3cc83a1f34f990d4ccce0126a97c"),
     ],
 )
 def test_gtm_operator_receipts_match_pinned_digests(tmp_path, capsys, sonnet, canary, count, expected_sha):
@@ -153,7 +153,7 @@ def test_vault_and_gateway_authorize_exact_gtm_evaluation_wire(monkeypatch, mode
             "model": model,
             "route": params["p_route"],
             "limits": ranked_campaign.provider_policy(model)["max_price"],
-            "tokens": ranked_campaign.GTM_WORKFLOW_MAX_TOKENS,
+            "tokens": ranked_campaign.gtm_workflow_max_tokens(model),
             "response_schema_sha256": "sha256:" + gtm.RESPONSE_SCHEMA_SHA256,
             "initial_messages_sha256": "sha256:" + gtm.digest(gtm.messages_for_case(cid)),
         }
@@ -245,3 +245,45 @@ def test_gtm_report_and_blind_draft_export():
     assert rep["models"][ranked_campaign.SOL]["passed"] == 1
     assert len(rep["blind_draft_pairs"]) == 1
     assert rep["blind_draft_pairs"][0]["case_id"] == "GTM-s41"
+    assert gtm.request_for(ranked_campaign.MINI, "GTM-s1")["max_tokens"] == 4096
+    assert gtm.request_for(ranked_campaign.SOL, "GTM-s1")["max_tokens"] == 512
+
+    # Post-canary (slot >= 2) clipped HTTP-200 responses verify as passed=False rather than crashing report().
+    clipped_str = json.dumps({"id": "gen-2", "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "{"}}]})
+    clipped_art = {
+        "job_id": "job-2",
+        "batch_id": spec.batch_id,
+        "slot": 2,
+        "case_id": "GTM-s2",
+        "family": "qualify_restraint",
+        "model": ranked_campaign.MINI,
+        "action": None,
+        "passed": False,
+        "contact_p9_hard_fail": False,
+        "request_sha256": gtm.request_hashes()[ranked_campaign.MINI, "GTM-s2"],
+        "response_sha256": sha256(clipped_str.encode()).hexdigest(),
+        "cost_microusd": 144,
+        "generation_id": "gen-2",
+        "response": clipped_str,
+        "elapsed_ms": 900,
+    }
+    raw_c = gtm.canonical_bytes(clipped_art)
+    c_hex = sha256(raw_c).hexdigest()
+    store[f"collection/{spec.batch_id}/job-2/{gtm.ARTIFACT_KIND}-{c_hex}.json"] = raw_c
+    jobs.append(
+        {
+            "job_id": "job-2",
+            "batch_id": spec.batch_id,
+            "mode": "live",
+            "harness_commit": gtm.SOURCE,
+            "slot": 2,
+            "scenario_id": "GTM-s2",
+            "model": ranked_campaign.MINI,
+            "budget_microusd": ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD,
+            "status": "accepted",
+            "artifact_sha256": "sha256:" + c_hex,
+        }
+    )
+    rep2 = gtm.report(jobs, objects, roster="gate0")
+    assert rep2["models"][ranked_campaign.MINI]["verified"] == 2
+    assert rep2["models"][ranked_campaign.MINI]["passed"] == 1

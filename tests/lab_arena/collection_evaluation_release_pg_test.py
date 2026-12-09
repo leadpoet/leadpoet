@@ -177,7 +177,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     p = ranked_pool
     stack(p)
     production_shape(p)
-    for migration in (880, 882, 885, 888, 888):
+    for migration in (880, 882, 885, 888, 888, 889, 889, 890, 890, 891, 891):
         install(p, migration)
     token = "sha256:" + "9" * 64
 
@@ -260,7 +260,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     from lab_arena import collection_gtm_workflows as gtm_measure
     install(p, 889)
     install(p, 889)
-    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 8
+    install(p, 891)
+    install(p, 891)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 14
 
     for roster, second_model, second_route in (
         ("gate0", ranked_campaign.SOL, "azure"),

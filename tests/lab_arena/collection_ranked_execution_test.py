@@ -229,6 +229,19 @@ def test_original_two_turn_wire_is_accepted_by_vault_and_gateway(monkeypatch, bo
     grade = worker.native.run_case(fixture, ranked_campaign.SONNET, recorded_provider, public_actions=True)
     assert grade["finish"] == "submitted" and paid == ["eval-0", "eval-1"]
     assert grade["counts"]["output_tokens"] == 4 and "private provider metadata" not in json.dumps(grade)
+    for g0_model in ranked_campaign.GATE0_MODELS:
+        g0_grade = worker.native.run_case(
+            fixture,
+            g0_model,
+            lambda body: {
+                "model": body["model"],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+                "choices": [{"finish_reason": "stop", "message": {"role": "assistant",
+                              "content": json.dumps({"calls": [{"name": "submit", "arguments": {"slots": []}}]})}}],
+            },
+            public_actions=True,
+        )
+        assert g0_grade["finish"] == "submitted" and g0_grade["model"] == g0_model
 
 
 def test_gate0_mini_sol_gateway_and_paired_report(monkeypatch):
@@ -272,3 +285,5 @@ def test_gate0_mini_sol_gateway_and_paired_report(monkeypatch):
     assert rep["both_canary_submissions_and_bills_verified"] is True
     assert rep["matched_cases_verified"] == 1 and rep["mini_accepted_on_matched_cases"] == 5
     assert rep["accepted_lead_difference_vs_mini"] == {ranked_campaign.MINI: 0, ranked_campaign.SOL: 7}
+    v1_manifest, v1_batch, _ = spec.plan(gate0=True, cohort="gate0_mini_sol_v1")
+    assert spec.load(v1_manifest).batch_id == v1_batch != batch

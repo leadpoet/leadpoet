@@ -339,6 +339,8 @@ def _save(directory, data):
         except FileExistsError:
             if read_file(target) != encoded:
                 raise ValueError("private snapshot manifest hash changed")
+            # Snapshot retention keeps an index for hours after it was last current.
+            os.utime(target)
     # The current pointer is published only after all referenced files and the manifest exist.
     with tempfile.NamedTemporaryFile(dir=directory, mode="w", delete=False) as pointer:
         json.dump({"snapshot": digest}, pointer)

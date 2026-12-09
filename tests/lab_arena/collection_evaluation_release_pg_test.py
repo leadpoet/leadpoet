@@ -625,10 +625,10 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert third["slot"] == 2
     settle_eval(third, "primeintellect/flex", "checks-v2-control-2")
 
-    # 12. Migration 905: Inkling-2-Mini + GPT-6 Luna on the 80 v1 GTM cases.
+    # 12. Migration 905: Inkling-2-Mini + GPT-6 Luna on the 80 v1 GTM cases, default and reasoning-off Mini.
     install(p, 905)
     install(p, 905)
-    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 62
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 64
     gml = gtm_measure.batch_id("mini_luna")
     _, gml_models, gml_routes = gtm_measure.roster_config("mini_luna")
     assert gml_routes == {ranked_campaign.MINI: "primeintellect/flex", ranked_campaign.LUNA: "azure"}
@@ -644,3 +644,15 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     jl1 = claim_eval(gml, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.LUNA)
     assert (jl1["slot"], jl1["scenario_id"]) == (1, "GTM-s1")
     settle_eval(jl1, "azure", "gtm-mini-luna-1")
+
+    gmo = gtm_measure.batch_id("mini_off_luna")
+    assert gtm_measure.roster_config("mini_off_luna")[2] == gml_routes
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+              (gmo, slot), owner=True)
+    jo0 = claim_eval(gmo, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.MINI)
+    assert (jo0["batch_id"], jo0["slot"]) == (gmo, 0)
+    settle_eval(jo0, "primeintellect/flex", "gtm-mini-off-luna-0")
+    jo1 = claim_eval(gmo, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.LUNA)
+    assert (jo1["batch_id"], jo1["slot"]) == (gmo, 1)
+    settle_eval(jo1, "azure", "gtm-mini-off-luna-1")

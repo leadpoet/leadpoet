@@ -1,9 +1,11 @@
--- Register the Inkling-2-Mini + GPT-6 Luna GTM workflow evaluation roster on the
--- 80 v1 cases (GTM-s1..80): Mini on primeintellect/flex and Luna on Azure, both
--- strict ZDR and both at provider-default reasoning, 50,000 micro-USD per job.
--- Luna is the cheapest frontier reference for the December 9 Poet cost tests;
--- the report adds a host-fill regrade of the same verified answers. Admits the
--- roster's two reviewed queue-priority scope digests. Requires migration 900.
+-- Register two Inkling-2-Mini + GPT-6 Luna GTM workflow evaluation rosters on the
+-- 80 v1 cases (GTM-s1..80), Mini on primeintellect/flex and Luna on Azure, both
+-- strict ZDR, 50,000 micro-USD per job:
+--   * mini_luna: both arms at provider-default reasoning;
+--   * mini_off_luna: Mini's frozen requests send reasoning {"enabled": false}
+--     (vault #1772); Luna's are byte-identical to mini_luna's.
+-- Luna is the cheapest frontier reference for the December 9 Poet cost tests.
+-- Admits the four reviewed queue-priority scope digests. Requires migration 900.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='5s';
@@ -52,6 +54,7 @@ DECLARE
  ranked_small_nemotron_v2 constant text:='pool-8756a21a912daebcff87061d1a5bf66b85c225e7157a990d9be9f6c76959246e';
  submit_checks_v2 constant text:='pool-a0599b154360bbcf83801e5e77724d8f91f4850a85cd1576b55e0ed1d3e57945';
  gtm_mini_luna constant text:='pool-4c21987dc38a55826ff28a80b4f1ab50bf26a5c2d1afba64d6de61c3fba4a640';
+ gtm_mini_off_luna constant text:='pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb';
  gtm_commit constant text:='4201777e66e812221986fb4ea0f5ba58d15e9cd0';
  terms constant text:='sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1';
  mini constant text:='thinkingmachines/inkling-2-mini';
@@ -59,10 +62,10 @@ DECLARE
  gml_routes constant jsonb:=jsonb_build_object(mini,'primeintellect/flex',luna,'azure');
  gml_caps constant jsonb:=jsonb_build_object(mini,50000,luna,50000);
  gml_prices constant jsonb:=jsonb_build_object(mini,0,luna,0);
- gtm_scenarios jsonb; gml_models jsonb;
+ gtm_scenarios jsonb; gml_models jsonb; batch text;
  known text:=quote_literal(original)||','||quote_literal(public_v2)||','||quote_literal(bounded_v3)||','||quote_literal(gate0)||','||quote_literal(icp_frontier)||','||quote_literal(gtm_gate0)||','||quote_literal(gtm_sonnet_full)||','||quote_literal(gate0_v2)||','||quote_literal(gtm_gate0_v2)||','||quote_literal(gtm_sonnet_v2)||','||quote_literal(gate0_v3)||','||quote_literal(ranked_sol_sonnet)||','||quote_literal(gtm_sol_sonnet)||','||quote_literal(gtm_open27b)||','||quote_literal(submit_checks)||','||quote_literal(gate0_v4)||','||quote_literal(ranked_open27b)||','||quote_literal(gtm_kimi_mistral)||','||quote_literal(gate0_v5)||','||quote_literal(ranked_qwen_sol)||','||quote_literal(gtm_opus_sol)||','||quote_literal(ranked_mini_qwen)||','||quote_literal(gtm_nemotron_flash)||','||quote_literal(gtm_small_mini)||','||quote_literal(ranked_mini_qwen_v2)||','||quote_literal(ranked_kimi_flash)||','||quote_literal(ranked_small_nemotron)||','||quote_literal(icp_open_qk)||','||quote_literal(icp_small_flash)||','||quote_literal(ranked_mini_qwen_v3)||','||quote_literal(ranked_kimi_flash_v2)||','||quote_literal(ranked_small_nemotron_v2)||','||quote_literal(submit_checks_v2);
  marker text:=known||')';
- extended text:=known||','||quote_literal(gtm_mini_luna)||')';
+ extended text:=known||','||quote_literal(gtm_mini_luna)||','||quote_literal(gtm_mini_off_luna)||')';
  claim_fn regprocedure:='public.collection_governed_claim_v1(uuid,text,text,text,text,jsonb,jsonb,jsonb,jsonb,text,text,bigint,jsonb)'::regprocedure;
  dispatch_fn regprocedure:='public.collection_dispatch_vault_reservation_v1(uuid,text,text,text,text,text,text,text,bigint,uuid)'::regprocedure;
  f regprocedure; body text; attrs jsonb; expected integer;
@@ -75,19 +78,21 @@ BEGIN
         jsonb_agg(CASE WHEN slot%2=0 THEN mini ELSE luna END ORDER BY slot)
  INTO gtm_scenarios,gml_models FROM generate_series(0,159) slots(slot);
 
- INSERT INTO public.collection_evaluation_rosters(batch_id,namespace,purpose,route_map,slot_caps,canary_slots,max_unique_requests)
- VALUES(gtm_mini_luna,'evaluation','evaluation_chat_v1',gml_routes,gml_caps,ARRAY[0,1],64) ON CONFLICT (batch_id) DO NOTHING;
- IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters r WHERE r.batch_id=gtm_mini_luna
-    AND (r.namespace,r.purpose,r.route_map,r.slot_caps,r.canary_slots,r.max_unique_requests)=
-        ('evaluation','evaluation_chat_v1',gml_routes,gml_caps,ARRAY[0,1],64))
- THEN RAISE EXCEPTION 'gtm mini luna evaluation roster conflict'; END IF;
+ FOREACH batch IN ARRAY ARRAY[gtm_mini_luna,gtm_mini_off_luna] LOOP
+  INSERT INTO public.collection_evaluation_rosters(batch_id,namespace,purpose,route_map,slot_caps,canary_slots,max_unique_requests)
+  VALUES(batch,'evaluation','evaluation_chat_v1',gml_routes,gml_caps,ARRAY[0,1],64) ON CONFLICT (batch_id) DO NOTHING;
+  IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters r WHERE r.batch_id=batch
+     AND (r.namespace,r.purpose,r.route_map,r.slot_caps,r.canary_slots,r.max_unique_requests)=
+         ('evaluation','evaluation_chat_v1',gml_routes,gml_caps,ARRAY[0,1],64))
+  THEN RAISE EXCEPTION 'gtm mini luna evaluation roster conflict for %',batch; END IF;
 
- INSERT INTO public.collection_batches(batch_id,mode,harness_commit,scenario_ids,models,prices,budgets,experiment_terms_hash)
- VALUES(gtm_mini_luna,'live',gtm_commit,gtm_scenarios,gml_models,gml_prices,gml_caps,terms) ON CONFLICT (batch_id) DO NOTHING;
- IF NOT EXISTS (SELECT FROM public.collection_batches r WHERE r.batch_id=gtm_mini_luna
-    AND (r.mode,r.harness_commit,r.scenario_ids,r.models,r.prices,r.budgets,r.experiment_terms_hash)=
-        ('live',gtm_commit,gtm_scenarios,gml_models,gml_prices,gml_caps,terms))
- THEN RAISE EXCEPTION 'gtm mini luna batch conflict'; END IF;
+  INSERT INTO public.collection_batches(batch_id,mode,harness_commit,scenario_ids,models,prices,budgets,experiment_terms_hash)
+  VALUES(batch,'live',gtm_commit,gtm_scenarios,gml_models,gml_prices,gml_caps,terms) ON CONFLICT (batch_id) DO NOTHING;
+  IF NOT EXISTS (SELECT FROM public.collection_batches r WHERE r.batch_id=batch
+     AND (r.mode,r.harness_commit,r.scenario_ids,r.models,r.prices,r.budgets,r.experiment_terms_hash)=
+         ('live',gtm_commit,gtm_scenarios,gml_models,gml_prices,gml_caps,terms))
+  THEN RAISE EXCEPTION 'gtm mini luna batch conflict for %',batch; END IF;
+ END LOOP;
 
  FOR f,expected IN SELECT * FROM (VALUES
   (claim_fn,1),
@@ -100,6 +105,7 @@ BEGIN
   FROM pg_proc p WHERE p.oid=f AND p.proowner='lab_arena_owner'::regrole;
   IF cardinality(string_to_array(body,extended))=expected+1 AND strpos(body,marker)=0 THEN CONTINUE; END IF;
   IF cardinality(string_to_array(body,marker))<>expected+1 OR strpos(body,gtm_mini_luna)>0
+     OR strpos(body,gtm_mini_off_luna)>0
    THEN RAISE EXCEPTION 'unexpected evaluation predicates in %',f; END IF;
   EXECUTE replace(body,marker,extended);
   IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM attrs
@@ -109,7 +115,7 @@ BEGIN
  SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs
  FROM pg_proc p WHERE p.oid=dispatch_fn AND p.proowner='lab_arena_owner'::regrole;
  old_dispatch:=format('(p_model=%L AND p_route=''primeintellect/flex'' AND j.batch_id NOT IN (%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L))',mini,gate0,gtm_gate0,gtm_sonnet_full,gate0_v2,gtm_gate0_v2,gtm_sonnet_v2,gate0_v3,submit_checks,gate0_v4,gate0_v5,ranked_mini_qwen,gtm_small_mini,ranked_mini_qwen_v2,ranked_mini_qwen_v3,submit_checks_v2);
- new_dispatch:=format('(p_model=%L AND p_route=''primeintellect/flex'' AND j.batch_id NOT IN (%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L))',mini,gate0,gtm_gate0,gtm_sonnet_full,gate0_v2,gtm_gate0_v2,gtm_sonnet_v2,gate0_v3,submit_checks,gate0_v4,gate0_v5,ranked_mini_qwen,gtm_small_mini,ranked_mini_qwen_v2,ranked_mini_qwen_v3,submit_checks_v2,gtm_mini_luna);
+ new_dispatch:=format('(p_model=%L AND p_route=''primeintellect/flex'' AND j.batch_id NOT IN (%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L))',mini,gate0,gtm_gate0,gtm_sonnet_full,gate0_v2,gtm_gate0_v2,gtm_sonnet_v2,gate0_v3,submit_checks,gate0_v4,gate0_v5,ranked_mini_qwen,gtm_small_mini,ranked_mini_qwen_v2,ranked_mini_qwen_v3,submit_checks_v2,gtm_mini_luna,gtm_mini_off_luna);
  IF strpos(body,new_dispatch)=0 THEN
   IF cardinality(string_to_array(body,old_dispatch))<>2 THEN
    RAISE EXCEPTION 'unexpected mini dispatch guard in %',dispatch_fn;
@@ -127,8 +133,11 @@ BEGIN
   EXECUTE format($c$ALTER TABLE public.collection_jobs ADD CONSTRAINT collection_synthetic_key_scope CHECK ((%s)
     OR (batch_id=%L AND mode='live' AND slot BETWEEN 0 AND 159 AND scenario_id='GTM-s'||(slot/2+1)::text
         AND model=CASE WHEN slot%%2=0 THEN %L ELSE %L END AND budget_microusd=50000
+        AND deepline_key_id IS NULL AND reward_rate_bps IS NOT DISTINCT FROM 13000)
+    OR (batch_id=%L AND mode='live' AND slot BETWEEN 0 AND 159 AND scenario_id='GTM-s'||(slot/2+1)::text
+        AND model=CASE WHEN slot%%2=0 THEN %L ELSE %L END AND budget_microusd=50000
         AND deepline_key_id IS NULL AND reward_rate_bps IS NOT DISTINCT FROM 13000)) NOT VALID$c$,
-    body,gtm_mini_luna,mini,luna);
+    body,gtm_mini_luna,mini,luna,gtm_mini_off_luna,mini,luna);
  END IF;
 
  IF to_regclass('arena_ops.approved_scopes') IS NOT NULL THEN
@@ -136,14 +145,20 @@ BEGIN
    ('9f347da672ef47cd748b0ee44cee20f0683b5db7dabe1125869a7907791cd3c0',
     'SN71 GTM Workflows Cost Inkling-2-Mini+GPT-6-Luna canary (2 slots, GTM-s1)',2,100000),
    ('60ff80aff3b8c4c99eaf4beb8f5296c786efad3139686fe3c4b82ce46146db82',
-    'SN71 GTM Workflows Cost Inkling-2-Mini+GPT-6-Luna remainder (158 slots, GTM-s2..80)',158,7900000)
+    'SN71 GTM Workflows Cost Inkling-2-Mini+GPT-6-Luna remainder (158 slots, GTM-s2..80)',158,7900000),
+   ('752040c78a93329a661e1e38b8095b28c40ac527ca01af70657f4c89fc21c558',
+    'SN71 GTM Workflows Cost reasoning-off Inkling-2-Mini+GPT-6-Luna canary (2 slots, GTM-s1)',2,100000),
+   ('19043b908be578125796202875e02d689e29ede082a7bca18977254c71701c0a',
+    'SN71 GTM Workflows Cost reasoning-off Inkling-2-Mini+GPT-6-Luna remainder (158 slots, GTM-s2..80)',158,7900000)
   ON CONFLICT (scope_sha256) DO NOTHING;
 
   IF (SELECT count(*) FROM arena_ops.approved_scopes
       WHERE enabled AND (scope_sha256,slot_count,max_spend_microusd) IN (
         ('9f347da672ef47cd748b0ee44cee20f0683b5db7dabe1125869a7907791cd3c0',2,100000::bigint),
-        ('60ff80aff3b8c4c99eaf4beb8f5296c786efad3139686fe3c4b82ce46146db82',158,7900000::bigint)))
-     <> 2 THEN
+        ('60ff80aff3b8c4c99eaf4beb8f5296c786efad3139686fe3c4b82ce46146db82',158,7900000::bigint),
+        ('752040c78a93329a661e1e38b8095b28c40ac527ca01af70657f4c89fc21c558',2,100000::bigint),
+        ('19043b908be578125796202875e02d689e29ede082a7bca18977254c71701c0a',158,7900000::bigint)))
+     <> 4 THEN
    RAISE EXCEPTION 'approved 905 evaluation scopes differ';
   END IF;
  END IF;
@@ -190,7 +205,8 @@ RETURNS jsonb LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog 
    'pool-2219de1e8ef1b6d279011be9a3ca41c3cba020079969443bab322f97f93c6748',
    'pool-8756a21a912daebcff87061d1a5bf66b85c225e7157a990d9be9f6c76959246e',
    'pool-a0599b154360bbcf83801e5e77724d8f91f4850a85cd1576b55e0ed1d3e57945',
-   'pool-4c21987dc38a55826ff28a80b4f1ab50bf26a5c2d1afba64d6de61c3fba4a640')
+   'pool-4c21987dc38a55826ff28a80b4f1ab50bf26a5c2d1afba64d6de61c3fba4a640',
+   'pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb')
 $$;
 ALTER FUNCTION public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text) OWNER TO lab_arena_owner;
 REVOKE ALL ON FUNCTION public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)

@@ -27,6 +27,8 @@ Migrations `889-gtm-workflow-evaluation-rosters.sql`, `891-gate0-and-gtm-v2-eval
 | GTM Workflows Frontier v2 (`Mini` + `Sonnet`, `891`) | `pool-e029aae0095f09abd5b45166f618735a12b6b8b4051d96a2a0bbddbd0a505d7e` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `3602ecb9170278fbbf471dc3b34c8d252d2a3cc83a1f34f990d4ccce0126a97c` |
 | GTM Workflows Cost (`Mini` + `GPT-6 Luna`, `905`) | `pool-4c21987dc38a55826ff28a80b4f1ab50bf26a5c2d1afba64d6de61c3fba4a640` | Canary (`GTM-s1`) | 2 | $0.10 | `9f347da672ef47cd748b0ee44cee20f0683b5db7dabe1125869a7907791cd3c0` |
 | GTM Workflows Cost (`Mini` + `GPT-6 Luna`, `905`) | `pool-4c21987dc38a55826ff28a80b4f1ab50bf26a5c2d1afba64d6de61c3fba4a640` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `60ff80aff3b8c4c99eaf4beb8f5296c786efad3139686fe3c4b82ce46146db82` |
+| GTM Workflows Cost (reasoning-off `Mini` + `GPT-6 Luna`, `905`) | `pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb` | Canary (`GTM-s1`) | 2 | $0.10 | `752040c78a93329a661e1e38b8095b28c40ac527ca01af70657f4c89fc21c558` |
+| GTM Workflows Cost (reasoning-off `Mini` + `GPT-6 Luna`, `905`) | `pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb` | Remainder (`GTM-s2..80`) | 158 | $7.90 | `19043b908be578125796202875e02d689e29ede082a7bca18977254c71701c0a` |
 
 ## Operator launch commands
 
@@ -64,9 +66,11 @@ Migrations `889-gtm-workflow-evaluation-rosters.sql`, `891-gate0-and-gtm-v2-eval
    python -m scripts.prepare_collection_experiment gtm-workflows report --sonnet --blind-drafts
    ```
 
-## Mini + GPT-6 Luna cost roster (Migration 905)
+## Mini + GPT-6 Luna cost rosters (Migration 905)
 
-`--mini-luna` pairs `thinkingmachines/inkling-2-mini` (`primeintellect/flex`) with `openai/gpt-6-luna` (`azure`, the only Luna endpoint in OpenRouter's strict zero-retention inventory, revision `openai/gpt-6-luna-20260922`) on `GTM-s1..80`. Both arms run at provider-default reasoning with `4096` max output tokens; Luna's price ceiling is Azure's 272k-prompt tier (`$0.20` / `$0.75` per million), as Sol's is. Luna is the cheapest frontier reference in the December 9 Poet-26B cost tests (PRs 119 and 120), where Mini with reasoning disabled plus a host-filled target column cost about 0.57x Luna per correct answer on 60 held-out cases. The evaluation vault does not yet accept a `reasoning` field, so this roster measures Mini at its default reasoning; a reasoning-off Mini roster follows once the vault does.
+`--mini-luna` pairs `thinkingmachines/inkling-2-mini` (`primeintellect/flex`) with `openai/gpt-6-luna` (`azure`, the only Luna endpoint in OpenRouter's strict zero-retention inventory, revision `openai/gpt-6-luna-20260922`) on `GTM-s1..80`. Both arms run at provider-default reasoning with `4096` max output tokens; Luna's price ceiling is Azure's 272k-prompt tier (`$0.20` / `$0.75` per million), as Sol's is. Luna is the cheapest frontier reference in the December 9 Poet-26B cost tests (PRs 119 and 120), where Mini with reasoning disabled plus a host-filled target column cost about 0.57x Luna per correct answer on 60 held-out cases.
+
+`--mini-off-luna` is the same pairing with Mini's frozen requests built by `with_options(request, REASONING_OFF)`, so they send `reasoning: {"enabled": false}`; Luna's requests are byte-identical to `--mini-luna`'s. The gateway binds a reasoning-off request to this roster's batch alone (`collection_consume_evaluation_request_v1` with `p_batch`), so the option never reaches a job of another roster. Queue its canary only after the vault build from #1772 is the live attested boot: an older vault refuses the field and the canary slot cannot be retried.
 
 Every GTM report now also returns `passed_host_fill` and `total_microusd_per_passed_host_fill` per model: the same verified answers regraded after the host writes the task's known `target_crm_column` into `missing_or_target_field` on signal tasks (`task_type` or `task_subtype` `signal_schema`). The frozen request, settlement and stored grade are unchanged.
 
@@ -77,3 +81,5 @@ python -m scripts.prepare_collection_experiment gtm-workflows stage --mini-luna 
 python -m scripts.queue_priority --receipt "$PRIVATE/gtm-mini-luna-canary.json" --local-port "$PORT" --ca-file "$CA" --apply
 python -m scripts.prepare_collection_experiment gtm-workflows report --mini-luna
 ```
+
+For the reasoning-off roster, use `--mini-off-luna`, the `gtm-mini-off-luna-*` receipt names and batch `pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb`.

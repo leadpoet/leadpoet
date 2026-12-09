@@ -96,7 +96,7 @@ def route_prices(model, route, minute, *, correction=False):
     if not correction and icp_fit.ROUTES.get(model) == route:
         return endpoint_prices(icp_fit.ROUTES, models=[model])["models"][model]
     from lab_arena import ranked_campaign
-    if not correction and ranked_campaign.ALL_ROUTES.get(model) == route:
+    if not correction and model not in CORRECTION_TEACHERS and ranked_campaign.ALL_ROUTES.get(model) == route:
         return endpoint_prices(ranked_campaign.ALL_ROUTES, models=[model])["models"][model]
 
     if model in HOSTED_STUDENT_ROUTES or model in CORRECTION_TEACHERS:
@@ -356,6 +356,8 @@ def consume(database, document, caller):
                 **ranked_campaign.GTM_OPUS_SOL_ROUTES,
                 **ranked_campaign.GTM_OPEN27B_ROUTES,
                 **ranked_campaign.GTM_KIMI_MISTRAL_ROUTES,
+                **ranked_campaign.GTM_NEMOTRON_FLASH_ROUTES,
+                **ranked_campaign.GTM_SMALL_MINI_ROUTES,
             }
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or scenario is None or turn != 0
@@ -419,7 +421,7 @@ def consume(database, document, caller):
             raise ValueError("standing_vault_invalid_icp_request")
     if (
         (not measurement and not evaluation and model not in STANDING_ROUTES)
-        or (model in CORRECTION_TEACHERS)
+        or (not evaluation and model in CORRECTION_TEACHERS)
         or not isinstance(route, str)
         or type(document["tokens"]) is not int
         or not 1 <= document["tokens"] <= (32768 if research_responses else 16384)

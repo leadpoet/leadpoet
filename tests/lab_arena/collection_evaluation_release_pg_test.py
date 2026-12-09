@@ -479,3 +479,47 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.rpc("finish", j_429["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
     sol_state = state(p, g_os, ranked_campaign.SOL)
     assert sol_state["reason"] == "wave_open" and sol_state["eligible_slots"] == [4]
+
+    # 8. Migration 897: Ranked Mini+Qwen, GTM Nemotron+Flash, and GTM Inkling-Small+Mini.
+    install(p, 896)
+    install(p, 897)
+    install(p, 897)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id IN (%s,%s)",
+                 (gate0_v5, rqs_batch), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 42
+
+    rmq_batch = batch_id(mini_qwen=True)
+    rmq_models = [m for _ in range(36) for m in ranked_campaign.RANKED_MINI_QWEN_MODELS]
+    rmq_caps = {m: ranked_campaign.CAPS_MICROUSD[m] for m in ranked_campaign.RANKED_MINI_QWEN_MODELS}
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (rmq_batch, slot, rmq_caps[rmq_models[slot]]), owner=True)
+    jr_mq_mini = claim_eval(rmq_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rmq_models,
+                            rmq_caps, ranked_campaign.RANKED_MINI_QWEN_ROUTES, ranked_campaign.MINI)
+    assert jr_mq_mini["slot"] == 0
+    settle_eval(jr_mq_mini, "primeintellect/flex", "rmq-mini-0")
+    jr_mq_qwen = claim_eval(rmq_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rmq_models,
+                            rmq_caps, ranked_campaign.RANKED_MINI_QWEN_ROUTES, ranked_campaign.QWEN27B)
+    assert jr_mq_qwen["slot"] == 1
+    settle_eval(jr_mq_qwen, "deepinfra/fp8", "rmq-qwen-1")
+
+    for roster_name, m0, r0, m1, r1 in (
+        ("nemotron_flash", ranked_campaign.NEMOTRON_SUPER, "deepinfra/fp4",
+         ranked_campaign.DEEPSEEK_V41_FLASH, "particle-ai/us/flex"),
+        ("small_mini", ranked_campaign.INKLING_SMALL, "deepinfra/fp4",
+         ranked_campaign.MINI, "primeintellect/flex"),
+    ):
+        gb = gtm_measure.batch_id(roster_name)
+        _, gm, gr = gtm_measure.roster_config(roster_name)
+        g_all_models = [m for _ in range(80) for m in gm]
+        g_all_cases = [f"GTM-s{i}" for i in range(1, 81) for _ in gm]
+        g_caps = dict.fromkeys(gm, ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD)
+        for slot in range(2):
+            p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+                  (gb, slot), owner=True)
+        jg0 = claim_eval(gb, gtm_measure.SOURCE, g_all_cases, g_all_models, g_caps, gr, m0)
+        assert jg0["slot"] == 0
+        settle_eval(jg0, r0, f"gtm-{roster_name}-0")
+        jg1 = claim_eval(gb, gtm_measure.SOURCE, g_all_cases, g_all_models, g_caps, gr, m1)
+        assert jg1["slot"] == 1
+        settle_eval(jg1, r1, f"gtm-{roster_name}-1")

@@ -44,7 +44,7 @@ def replay(fixture, model, exchanges, *, public_actions=False, checks=None):
 
 
 def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
-                open27b=False, qwen_sol=False, mini_canary=None):
+                open27b=False, qwen_sol=False, mini_qwen=False, mini_canary=None):
     batch = batch_id(
         public_actions,
         bounded_actions=bounded_actions,
@@ -52,9 +52,10 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
         sol_sonnet=sol_sonnet,
         open27b=open27b,
         qwen_sol=qwen_sol,
+        mini_qwen=mini_qwen,
     )
-    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol
-    strict_schema = gate0 or sol_sonnet or open27b or qwen_sol
+    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen
+    strict_schema = gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen
     cases = ranked_cases.cases(bounded)
     models = (
         ranked_campaign.GATE0_MODELS
@@ -65,7 +66,11 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
             else (
                 ranked_campaign.RANKED_OPEN27B_MODELS
                 if open27b
-                else (ranked_campaign.RANKED_QWEN_SOL_MODELS if qwen_sol else ranked_campaign.MODELS)
+                else (
+                    ranked_campaign.RANKED_QWEN_SOL_MODELS
+                    if qwen_sol
+                    else (ranked_campaign.RANKED_MINI_QWEN_MODELS if mini_qwen else ranked_campaign.MODELS)
+                )
             )
         )
     )
@@ -109,7 +114,7 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
     paired_slots = [slot for slot in range(0, 72, 2) if slot in accepted_by_slot and slot+1 in accepted_by_slot]
     paired = {model: sum(accepted_by_slot[slot+i] for slot in paired_slots)
               for i, model in enumerate(models)}
-    if gate0:
+    if gate0 or mini_qwen:
         mini = paired[ranked_campaign.MINI] if paired_slots else None
     else:
         mini = None if bounded_actions else sum(ranked_cases.MINI_RANKED_ACCEPTED[slot // 2] for slot in paired_slots)
@@ -257,6 +262,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             batch_id(sol_sonnet=True),
             batch_id(open27b=True),
             batch_id(qwen_sol=True),
+            batch_id(mini_qwen=True),
             batch_id(submit_checks=True),
         ) or spec.raw.get("settings", {}).get("prompt_policy") == "bounded_actions_v3"
         checks = None
@@ -301,7 +307,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                 or usage["providers"] != {"openrouter": {"used": len(exchanges), "inflight": 0}}):
             raise ValueError("ranked campaign has an incomplete miner bill")
         cohort = spec.raw.get("settings", {}).get("cohort")
-        require_canary_submit = cohort not in ("gate0_mini_sol_v5", "qwen_sol_v1")
+        require_canary_submit = cohort not in ("gate0_mini_sol_v5", "qwen_sol_v1", "mini_qwen_v1")
         if slot < 2 and require_canary_submit and not _handed_in(grade):
             raise ValueError("ranked canary did not produce a terminal submission")
         ref = store_artifact(objects, spec.batch_id, job["job_id"], "ranked-evaluation",

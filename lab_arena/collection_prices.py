@@ -145,7 +145,7 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False):
     strict = _true_zdr_routes(open_url)
     for model, route in selected.items():
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)
-        if correction or model in CORRECTION_TEACHERS:
+        if not ranked_eval_routes and (correction or model in CORRECTION_TEACHERS):
             _teacher_permission(model, route, revisions[model], endpoint, open_url)
         if ranked_eval_routes:
             # _pinned_endpoint joined this exact endpoint to the separate strict ZDR inventory.

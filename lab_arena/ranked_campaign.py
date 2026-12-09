@@ -33,6 +33,12 @@ ICP_FRONTIER_ROUTES = {model: ALL_ROUTES[model] for model in ICP_FRONTIER_MODELS
 GTM_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in GTM_SONNET_MODELS}
 GTM_SOL_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in GTM_SOL_SONNET_MODELS}
 GTM_OPEN27B_ROUTES = {model: ALL_ROUTES[model] for model in GTM_OPEN27B_MODELS}
+# Every frozen evaluation route map. Pricing and revision pins accept exactly these;
+# a roster whose routes are missing here can never be priced, so its lanes stop.
+EVALUATION_ROUTE_SETS = (
+    ROUTES, GATE0_ROUTES, SUBMIT_CHECKS_ROUTES, RANKED_SOL_SONNET_ROUTES, ICP_FRONTIER_ROUTES,
+    GTM_SONNET_ROUTES, GTM_SOL_SONNET_ROUTES, GTM_OPEN27B_ROUTES, ALL_ROUTES,
+)
 REVISIONS = {
     SONNET: SONNET + "-20260928",
     OPUS: OPUS + "-20260921",

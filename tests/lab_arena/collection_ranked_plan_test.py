@@ -91,3 +91,24 @@ def test_stage_verifies_all_cases_and_schedules_pack_through_the_existing_select
             return "open"
 
     assert _fundable_program(offers, Database(), 7_770_000)
+
+
+@pytest.mark.parametrize("kwargs,batch", [
+    ({}, "pool-cdee88411edaf34cfb9253409c5296d564935aeaf0d4bd493682514521a6c8aa"),
+    ({"public_actions": True}, "pool-278d246327e615b545d1c6c16f5999784e8d1f44db49e6227adaabfb33668afd"),
+    # The December 5 bounded canary carries both the bounded prompt and the public response policy.
+    ({"bounded_actions": True}, "pool-50a22ff5f7bd980be308923e983292e7966f47c076e73233894e2bc20ad6edf4"),
+    ({"gate0": True, "cohort": "gate0_mini_sol_v1"}, "pool-09d8abb1e7b7b63d53acc95b7c56e10da53e1ab836547923ce038114fcf16611"),
+    ({"gate0": True, "cohort": "gate0_mini_sol_v2"}, "pool-c248c10dfb5d95b2232f672659bf8009fe590a202bc3c36956e7e00ef289349d"),
+    ({"gate0": True}, "pool-0bc9f3454afd94cfd87f0c9451588c574898ed5d46446e1d7cda6a1bcd688d48"),
+    ({"sol_sonnet": True}, "pool-0fe37a6f2608c07ed25a9c32ac9ba286ef9566d183cf5f78c9c15ae7b9f72c43"),
+])
+def test_every_production_ranked_offer_still_loads_under_its_frozen_id(kwargs, batch):
+    # The exporter and follow-up staging load every offer on the gateway. One offer that
+    # no longer loads stops all publication, so each published ID must keep loading.
+    from lab_arena import collection_ranked_spec as spec
+
+    manifest, planned, _ = spec.plan(**kwargs)
+    assert planned == batch
+    assert spec.load(manifest).batch_id == batch
+    assert spec.load(json.loads(json.dumps(manifest))).batch_id == batch

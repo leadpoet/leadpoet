@@ -434,16 +434,19 @@ def main(argv=None):
         with workspace_cache_lock(cache_root, exclusive=False, create=False):
             if job.get("type") == "grade_start":
                 # Grade-only operator check: no research assignment runs.
-                graded = _grade(args, job, sys.stdin.buffer, wire, sandbox)
+                start = job
+            else:
+                result = run_assignment(args, job, PipeAPI(sys.stdin.buffer, wire), sandbox)
+                send(wire, result)
+                # The gateway may now ask for a fresh native grade of the result.
+                start = receive(sys.stdin.buffer, allow_eof=True)
+            graded = None
+            # Answer each grade attempt (Arena-style retries) until the gateway closes.
+            while start is not None:
+                graded = _grade(args, start, sys.stdin.buffer, wire, sandbox)
                 send(wire, graded)
-                return 0 if graded["type"] == "grade_result" else 1
-            result = run_assignment(args, job, PipeAPI(sys.stdin.buffer, wire), sandbox)
-            send(wire, result)
-            # The gateway may now ask for a fresh native grade of the result.
-            start = receive(sys.stdin.buffer, allow_eof=True)
-            if start is not None:
-                send(wire, _grade(args, start, sys.stdin.buffer, wire, sandbox))
-        return 0
+                start = receive(sys.stdin.buffer, allow_eof=True)
+        return 0 if graded is None or graded["type"] == "grade_result" else 1
     except Exception as exc:
         send(wire, {"type": "research_error", "code": type(exc).__name__})
         return 1

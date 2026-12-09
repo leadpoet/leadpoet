@@ -26,6 +26,10 @@ GRADER = "native_fresh_company_grade_v1"
 GRADE_SECONDS = 1800
 MAX_GRADE_EVENTS = 4000
 MAX_GRADE_TRACE_BYTES = 128 * 1024 * 1024
+# As Arena retries a score run on judge_error or judge_timeout up to attempt 3,
+# all within the single grade deadline, ledger, quotas and dollar cap.
+MAX_GRADE_ATTEMPTS = 3
+RETRYABLE_WORKER_CODES = frozenset({"worker_judge_error", "worker_judge_timeout"})
 BUDGET_ENV = "LAB_ARENA_RESEARCH_GRADE_BUDGET_MICROUSD"
 # A runaway-spend guard on settled plus in-flight reservations, not a work
 # limit. Arena bounds a score run's work with per-provider call quotas, and the
@@ -281,17 +285,20 @@ def company_classes(case, companies, output):
                 label_class, sub_reason = SIZE_OUTSIDE_ICP, bucket
             else:
                 sub_reason = "employee_size_unknown"
-        # The same retained-evidence gate the frozen labels passed: a verdict
-        # without its source proof (primary-signal page excerpt, identity
-        # observation, quoted fit dimensions) is not a native determination.
-        # Deterministic rejections are decided from the submission alone.
+        # The retained-evidence gate the frozen labels passed. A positive label
+        # must keep its proof (primary-signal page excerpt, identity
+        # observation, quoted fit dimensions), so it gates coverage for
+        # qualified only. A negative verdict stands on its judge binding; an
+        # "insufficient evidence" verdict lacks quoted proof by definition, and
+        # a structured provider fact is real evidence. Its gap is still
+        # recorded for export. Deterministic rejections have no evidence.
         gap = None if label_class in DETERMINISTIC_CLASSES else training_dataset._evidence_gap(record)
         result.append({
             "company_index": index,
             "company": company.get("company_name"),
             "class": label_class,
             "sub_reason": sub_reason,
-            "covered": label_class in COVERED_CLASSES and gap is None,
+            "covered": label_class in COVERED_CLASSES and (label_class != QUALIFIED or gap is None),
             "source_evidence": record["input"]["source_evidence"],
             **({"evidence_gap": gap} if gap else {}),
             **({"source_evidence_error": record["source_evidence_error"]}
@@ -537,6 +544,8 @@ class GraderLedger:
 
     def __init__(self, *, run_id, lease_token_hash, budget_microusd, quotas):
         self.run_id, self.lease_token_hash = run_id, lease_token_hash
+        # Every attempt's run id; all attempts share this ledger and its limits.
+        self.run_ids = [run_id]
         self.budget_microusd = int(budget_microusd)
         self.quotas = dict(quotas)
         self.lock = threading.Lock()
@@ -550,7 +559,12 @@ class GraderLedger:
                    and c["state"] in ("reserved", "dispatched", "settled", "uncertain"))
 
     def _stale(self, run_id, lease_token_hash):
-        return run_id != self.run_id or lease_token_hash != self.lease_token_hash
+        return run_id not in self.run_ids or lease_token_hash != self.lease_token_hash
+
+    def add_attempt(self, run_id):
+        with self.lock:
+            if run_id not in self.run_ids:
+                self.run_ids.append(run_id)
 
     def _committed(self):
         return sum(
@@ -563,7 +577,7 @@ class GraderLedger:
         self.entries.append({
             "entry_id": len(self.entries) + 1,
             "entry_kind": kind,
-            "run_id": self.run_id,
+            "run_id": call.get("run_id", self.run_id),
             "call_identity": call["identity"],
             "operation_id": call["operation_id"],
             "provider": call["provider"],
@@ -593,7 +607,7 @@ class GraderLedger:
             if existing is not None:
                 return self._view(existing)
             call = {"identity": call_identity, "operation_id": operation_id, "provider": provider,
-                    "amount": 0, "actual": 0, "call_doc": dict(call_doc)}
+                    "amount": 0, "actual": 0, "call_doc": dict(call_doc), "run_id": run_id}
             amount = int(amount_microusd)
             if call_doc.get("reserve_remaining_budget") is True:
                 amount = max(0, self.budget_microusd - self._committed())
@@ -738,6 +752,7 @@ class GraderLedger:
                 "schema": "collection.research-grade-ledger.v1",
                 "funding_source": "host",
                 "run_id": self.run_id,
+                "attempt_run_ids": list(self.run_ids),
                 "budget_microusd": self.budget_microusd,
                 "scoring_call_quotas": dict(self.quotas),
                 "quota_exhausted": self.quota_exhausted,
@@ -762,7 +777,7 @@ def grade_run_context(lease, configuration, lease_token_hash):
 
     policy = configuration.get("scorer_policy") or {}
     return broker_module.RunContext(
-        run_id=lease["run_id"], assignment_id=lease["assignment_id"], attempt=1, icp_position=0,
+        run_id=lease["run_id"], assignment_id=lease["assignment_id"], attempt=int(lease.get("attempt", 1)), icp_position=0,
         lease_token_hash=lease_token_hash, miner_hotkey="", submission_id=lease["scored_run_id"],
         stage=1, kind="score", round_id=lease["scored_run_id"],
         judgment_cache_scope={
@@ -792,6 +807,7 @@ class PlatformGradeBroker:
                                    quotas=scoring_call_quotas(configuration))
         self.transport = transport
         self.context = grade_run_context(lease, configuration, token_hash)
+        self.configuration, self.token_hash = configuration, token_hash
 
         def key_for(provider):
             if not keys.get(provider):
@@ -828,6 +844,11 @@ class PlatformGradeBroker:
             action_sequence=frame["action_sequence"], timeout_ms=frame["timeout_ms"],
         )
         return result.to_document()
+
+    def start_attempt(self, lease):
+        """Serve a retry under its own run id, on the same ledger and limits."""
+        self.ledger.add_attempt(lease["run_id"])
+        self.context = grade_run_context(lease, self.configuration, self.token_hash)
 
     def close(self):
         """Close the per-grade provider transport, if it holds connections."""
@@ -904,6 +925,9 @@ def _receive_by(reader, remaining):
 def relay_grade(reader, writer, lease, provider, transcript, *, seconds=GRADE_SECONDS,
                 clock=time.monotonic):
     """Ask the Primary worker to grade, serving its provider frames, until a result."""
+    if seconds <= 0:
+        raise GradeUnavailable("grade_timeout")
+    transcript.append("grade_start", {"run_id": lease.get("run_id"), "attempt": lease.get("attempt", 1)})
     send(writer, {"type": "grade_start", "lease": lease})
     deadline = clock() + seconds
     for _ in range(MAX_GRADE_EVENTS):
@@ -927,7 +951,36 @@ def relay_grade(reader, writer, lease, provider, transcript, *, seconds=GRADE_SE
     raise GradeUnavailable("grade_event_limit")
 
 
-def run_grade(case, companies, channel, *, job_id, broker_factory, save=None):
+def attempt_lease(lease, attempt):
+    """Arena's retry identity: a distinct run id (and sandbox) per attempt."""
+    if attempt == 1:
+        return lease
+    return dict(lease, run_id=f"{lease['run_id']}:{attempt}", attempt=attempt)
+
+
+def _relay_attempts(reader, writer, lease, broker, transcript, record, clock):
+    """Relay up to three attempts on one channel, retrying only judge failures."""
+    deadline = clock() + GRADE_SECONDS
+    attempts = record.setdefault("attempts", [])
+    for attempt in range(1, MAX_GRADE_ATTEMPTS + 1):
+        current = attempt_lease(lease, attempt)
+        if attempt > 1:
+            broker.start_attempt(current)
+        try:
+            document = relay_grade(reader, writer, current, broker, transcript,
+                                   seconds=deadline - clock(), clock=clock)
+        except GradeUnavailable as exc:
+            attempts.append({"attempt": attempt, "run_id": current["run_id"], "outcome": exc.code})
+            if (exc.code not in RETRYABLE_WORKER_CODES or attempt == MAX_GRADE_ATTEMPTS
+                    or broker.ledger.budget_exhausted or broker.ledger.quota_exhausted):
+                raise
+            continue
+        attempts.append({"attempt": attempt, "run_id": current["run_id"], "outcome": "grade_result"})
+        return document
+    raise GradeUnavailable("grade_attempts_exhausted")  # Unreachable: the last attempt raises.
+
+
+def run_grade(case, companies, channel, *, job_id, broker_factory, save=None, clock=time.monotonic):
     """Grade delivered companies with the frozen scorer; never raises for a failed grade.
 
     Returns (checked, record). ``record`` holds the lease, output, classes,
@@ -943,7 +996,7 @@ def run_grade(case, companies, channel, *, job_id, broker_factory, save=None):
             save("research-grade-lease", lease)
         broker = broker_factory(lease, case["grading"]["configuration"])
         reader, writer = channel
-        document = relay_grade(reader, writer, lease, broker, transcript)
+        document = _relay_attempts(reader, writer, lease, broker, transcript, record, clock)
         if broker.ledger.budget_exhausted:
             raise GradeUnavailable("grade_budget_exhausted")
         if broker.ledger.quota_exhausted:

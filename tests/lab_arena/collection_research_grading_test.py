@@ -321,14 +321,45 @@ def test_size_band_outside_icp_is_rejected_but_unknown_size_is_unverified():
     assert _status(checked) is None
 
 
-@pytest.mark.parametrize("item,gap", [
-    (dict(qualified=True, evidence=False), "missing_retained_source_evidence"),
-    (dict(fit="mismatch", dims=MISMATCHED, evidence=False), "missing_retained_source_evidence"),
+def test_a_qualified_verdict_without_retained_source_proof_is_not_covered():
+    checked, record, _, _ = graded(companies(), [breakdown(0, qualified=True, evidence=False)])
+    assert record["classes"][0]["evidence_gap"] == "missing_retained_source_evidence"
+    assert not record["classes"][0]["covered"] and _status(checked) is None
+
+
+def _structured_size_wrong_fit():
+    """Live shape (Happy Money): LinkedIn band from harvestapi contradicts the ICP size."""
+    item = breakdown(0, fit="mismatch", dims=dict(MATCHED, employee_size="mismatch"))
+    item["verifier_gate_receipts"][0]["dimension_evidence"]["employee_size"] = {"web_evidence": {
+        "employee_count": "51-200", "provider": "harvestapi_get_company", "source_field": "employeeCountRange",
+        "url": "https://www.linkedin.com/company/acme0/", "website": "https://acme0.com/"}}
+    return item
+
+
+def _unquoted_fit_gap():
+    """Live shape (Figure, Prosper): the judge found too little fit evidence to quote."""
+    item = breakdown(0, fit="unavailable", failure_class="insufficient_fit_evidence", dims=UNAVAILABLE)
+    del item["verifier_gate_receipts"][0]["dimension_evidence"]["industry"]
+    return item
+
+
+@pytest.mark.parametrize("item,label,gap", [
+    (_structured_size_wrong_fit(), "wrong_fit", "missing_wrong_fit_source_evidence"),
+    (_unquoted_fit_gap(), "insufficient_evidence", "missing_fit_gap_source_evidence"),
+    (breakdown(0, fit="mismatch", dims=MISMATCHED, evidence=False), "wrong_fit",
+     "missing_retained_source_evidence"),
 ])
-def test_a_verdict_without_retained_source_proof_is_not_covered(item, gap):
-    checked, record, _, _ = graded(companies(), [breakdown(0, **item)])
-    assert record["classes"][0]["evidence_gap"] == gap and not record["classes"][0]["covered"]
-    assert _status(checked) is None
+def test_judge_bound_negative_verdicts_are_covered_and_keep_their_evidence_note(item, label, gap):
+    checked, record, _, _ = graded(companies(), [item])
+    graded_class = record["classes"][0]
+    assert (graded_class["class"], graded_class["evidence_gap"], graded_class["covered"]) == (label, gap, True)
+    assert graded_class["judge_calls"]
+    assert _status(checked) == "code_rejected"
+
+
+def test_an_unbound_negative_verdict_is_still_not_covered():
+    checked, record, _, _ = graded(companies(), [_structured_size_wrong_fit()], judged=[])
+    assert not record["classes"][0]["covered"] and _status(checked) is None
 
 
 def test_qualified_without_a_primary_signal_page_excerpt_is_not_covered():
@@ -608,7 +639,8 @@ def test_the_per_grade_transport_is_closed():
 
 
 @pytest.mark.parametrize("events,code", [
-    ([{"type": "grade_error", "code": "judge_timeout"}], "worker_judge_timeout"),
+    ([{"type": "grade_error", "code": "judge_timeout"}] * 3, "worker_judge_timeout"),
+    ([{"type": "grade_error", "code": "scoring_output_invalid"}], "worker_scoring_output_invalid"),
     ([{"type": "research_result"}], "grade_protocol"),
     ([], "grade_protocol"),  # The worker closed the channel.
 ])
@@ -617,6 +649,76 @@ def test_grade_failure_finishes_the_job_unverified(events, code):
         grading_case(), companies(), scripted_channel(*events), job_id="job-1", broker_factory=fake_broker())
     assert record["error"] == code
     assert checked["checks"]["native_coverage"] is False and _status(checked) is None
+
+
+def _starts(channel):
+    channel[1].seek(0)
+    frames = []
+    while True:
+        line = channel[1].readline()
+        if not line:
+            return frames
+        frame = json.loads(line)
+        if frame["type"] == "grade_start":
+            frames.append(frame["lease"])
+
+
+def test_judge_error_is_retried_like_arena_and_then_graded():
+    case, delivered = grading_case(), companies()
+    lease = grading.build_grade_lease(case, delivered, job_id="job-1")
+    channel = scripted_channel(
+        {"type": "grade_error", "code": "judge_error"},
+        {"type": "grade_provider", "frame": judge_frame(delivered[0], 0)},
+        {"type": "grade_error", "code": "judge_timeout"},
+        {"type": "grade_provider", "frame": judge_frame(delivered[0], 1)},
+        {"type": "grade_result", "document": grade_document(lease, [breakdown(0, qualified=True)])})
+    checked, record = grading.run_grade(case, delivered, channel, job_id="job-1",
+                                        broker_factory=fake_broker(calls=2))
+    assert "error" not in record and _status(checked) == "accepted"
+    assert [a["outcome"] for a in record["attempts"]] == ["worker_judge_error", "worker_judge_timeout",
+                                                         "grade_result"]
+    starts = _starts(channel)
+    assert [(s["run_id"], s["attempt"]) for s in starts] == [
+        ("research-grade-score:job-1", 1), ("research-grade-score:job-1:2", 2), ("research-grade-score:job-1:3", 3)]
+    assert all(s["scored_run_id"] == "research-grade:job-1" for s in starts)
+    ledger = record["ledger"]
+    assert ledger["attempt_run_ids"] == [s["run_id"] for s in starts]
+    # One shared ledger: both attempts' judge calls, each under its own run id.
+    assert {e["run_id"] for e in ledger["entries"]} == {"research-grade-score:job-1:2", "research-grade-score:job-1:3"}
+    assert ledger["committed_microusd"] == 40
+
+
+def test_three_judge_errors_leave_the_job_unverified():
+    channel = scripted_channel(*[{"type": "grade_error", "code": "judge_error"}] * 3)
+    checked, record = grading.run_grade(grading_case(), companies(), channel, job_id="job-1",
+                                        broker_factory=fake_broker())
+    assert record["error"] == "worker_judge_error" and len(record["attempts"]) == 3
+    assert len(_starts(channel)) == 3 and _status(checked) is None
+
+
+def test_a_cap_refusal_is_never_retried():
+    delivered = companies()
+    channel = scripted_channel(
+        {"type": "grade_provider", "frame": judge_frame(delivered[0])},
+        {"type": "grade_error", "code": "judge_error"})
+    checked, record = grading.run_grade(grading_case(), delivered, channel, job_id="job-1",
+                                        broker_factory=fake_broker(budget=1))
+    assert record["error"] == "worker_judge_error" and record["ledger"]["budget_exhausted"]
+    assert len(record["attempts"]) == 1 and len(_starts(channel)) == 1 and _status(checked) is None
+
+
+def test_retries_share_the_single_grade_deadline(monkeypatch):
+    now = [0.0]
+
+    def clock():
+        now[0] += 700.0  # Each read takes a long while.
+        return now[0]
+
+    channel = scripted_channel(*[{"type": "grade_error", "code": "judge_timeout"}] * 3)
+    checked, record = grading.run_grade(grading_case(), companies(), channel, job_id="job-1",
+                                        broker_factory=fake_broker(), clock=clock)
+    assert record["error"] == "grade_timeout" and len(record["attempts"]) < 3
+    assert _status(checked) is None
 
 
 def test_a_silent_worker_ends_in_grade_timeout(monkeypatch):
@@ -820,3 +922,30 @@ def test_worker_signal_judgments_are_local_misses():
     assert api.signal_judgment("r", "t", {"operation": "candidates"}) == {"candidates": []}
     done = api.signal_judgment("r", "t", {"operation": "complete", "reference": claim["reference"], "judgment": {}})
     assert done == {"status": "stored", "reference": claim["reference"]}
+
+
+@pytest.mark.parametrize("first", ["grade_start", "research_start"])
+def test_worker_answers_every_grade_attempt_until_the_gateway_closes(tmp_path, monkeypatch, first):
+    from contextlib import contextmanager
+    from scripts import collection_research_worker as worker
+
+    rootfs = tmp_path / "images" / "digest" / "rootfs"
+    rootfs.mkdir(parents=True)
+    incoming = [{"type": "grade_start", "lease": {"attempt": 1}}, {"type": "grade_start", "lease": {"attempt": 2}}]
+    if first == "research_start":
+        incoming.insert(0, {"type": "research_start"})
+    sent = []
+    replies = iter([{"type": "grade_error", "code": "judge_error"}, {"type": "grade_result", "document": {}}])
+    monkeypatch.setattr(worker, "receive", lambda stream, allow_eof=False: incoming.pop(0) if incoming else None)
+    monkeypatch.setattr(worker, "send", lambda wire, value: sent.append(value["type"]))
+    monkeypatch.setattr(worker.runtime, "RunscRuntime", lambda config: None)
+    monkeypatch.setattr(worker, "workspace_cache_lock", lambda *a, **kw: contextmanager(lambda: (yield))())
+    monkeypatch.setattr(worker, "run_assignment", lambda *a: {"type": "research_result"})
+    monkeypatch.setattr(worker, "_grade", lambda args, start, *rest: next(replies))
+    monkeypatch.setattr(worker.sys, "stdout", io.TextIOWrapper(io.BytesIO()))
+    monkeypatch.setattr(worker.sys, "stdin", io.TextIOWrapper(io.BytesIO()))
+    base = ["--champion-checkout", str(tmp_path), "--rootfs", str(rootfs), "--image-digest", "sha256:" + "0" * 64,
+            "--dependencies", str(tmp_path), "--work-dir", str(tmp_path)]
+    assert worker.main(base) == 0
+    expected = ["grade_error", "grade_result"]
+    assert sent == (["research_result"] + expected if first == "research_start" else expected)

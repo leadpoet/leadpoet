@@ -8,38 +8,69 @@ SONNET = "anthropic/claude-sonnet-5.5"
 OPUS = "anthropic/claude-opus-5.5"
 MINI = "thinkingmachines/inkling-2-mini"
 SOL = "openai/gpt-6.2-sol"
+QWEN27B = "qwen/qwen3.8-27b"
+DEEPSEEK_V4_PRO = "deepseek/deepseek-v4-pro-0813"
 MODELS = (SONNET, OPUS)
 GATE0_MODELS = (MINI, SOL)
+RANKED_SOL_SONNET_MODELS = (SOL, SONNET)
 ICP_FRONTIER_MODELS = (SOL, SONNET)
 GTM_SONNET_MODELS = (MINI, SONNET)
+GTM_SOL_SONNET_MODELS = (SOL, SONNET)
+GTM_OPEN27B_MODELS = (QWEN27B, DEEPSEEK_V4_PRO)
 ROUTES = dict.fromkeys(MODELS, "google-vertex/global")
-ALL_ROUTES = {**ROUTES, MINI: "primeintellect/flex", SOL: "azure"}
+ALL_ROUTES = {
+    **ROUTES,
+    MINI: "primeintellect/flex",
+    SOL: "azure",
+    QWEN27B: "deepinfra/fp8",
+    DEEPSEEK_V4_PRO: "deepinfra/fp8",
+}
 GATE0_ROUTES = {model: ALL_ROUTES[model] for model in GATE0_MODELS}
+RANKED_SOL_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in RANKED_SOL_SONNET_MODELS}
 ICP_FRONTIER_ROUTES = {model: ALL_ROUTES[model] for model in ICP_FRONTIER_MODELS}
 GTM_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in GTM_SONNET_MODELS}
+GTM_SOL_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in GTM_SOL_SONNET_MODELS}
+GTM_OPEN27B_ROUTES = {model: ALL_ROUTES[model] for model in GTM_OPEN27B_MODELS}
 REVISIONS = {
     SONNET: SONNET + "-20260928",
     OPUS: OPUS + "-20260921",
     MINI: MINI + "-20261120",
     SOL: SOL + "-20261117",
+    QWEN27B: "qwen/qwen3.8-27b-20260814",
+    DEEPSEEK_V4_PRO: "deepseek/deepseek-v4-pro-20260813",
 }
-CAPS_MICROUSD = {SONNET: 3_890_000, OPUS: 7_770_000, MINI: 150_000, SOL: 3_890_000}
+CAPS_MICROUSD = {
+    SONNET: 3_890_000,
+    OPUS: 7_770_000,
+    MINI: 150_000,
+    SOL: 3_890_000,
+    QWEN27B: 500_000,
+    DEEPSEEK_V4_PRO: 1_500_000,
+}
 ICP_FRONTIER_CAP_MICROUSD = 15_000
 ICP_FRONTIER_MAX_TOKENS = 256
 GTM_WORKFLOW_CAP_MICROUSD = 50_000
 GTM_WORKFLOW_MAX_TOKENS = 512
 GTM_WORKFLOW_MINI_MAX_TOKENS = 4096
+GTM_WORKFLOW_REASONING_MODELS = (MINI, QWEN27B, DEEPSEEK_V4_PRO)
 
 
 def gtm_workflow_max_tokens(model):
-    return GTM_WORKFLOW_MINI_MAX_TOKENS if model == MINI else GTM_WORKFLOW_MAX_TOKENS
+    return GTM_WORKFLOW_MINI_MAX_TOKENS if model in GTM_WORKFLOW_REASONING_MODELS else GTM_WORKFLOW_MAX_TOKENS
 MAX_TURNS = 64
 MAX_OUTPUT_TOKENS = 4096
 SECONDS_PER_EPISODE = 300
 # OpenRouter's request prices are dollars per million tokens and per request.
 # Sol's ceiling covers Azure's published >=272k long-context tier ($4/$15) while
 # normal <272k turns settle at the base $2/$10 rate.
-PRICE_LIMITS = {SONNET: (2, 10), OPUS: (4, 20), MINI: (0.0375, 0.15), SOL: (4, 15)}
+PRICE_LIMITS = {
+    SONNET: (2, 10),
+    OPUS: (4, 20),
+    MINI: (0.0375, 0.15),
+    SOL: (4, 15),
+    QWEN27B: (0.25, 2.5),
+    DEEPSEEK_V4_PRO: (1.5, 3.0),
+}
 REQUIRED_PARAMETERS = {"response_format", "structured_outputs", "max_tokens"}
 
 
@@ -101,9 +132,15 @@ def build_request(fixture, model, messages, response_format):
     case = fixture.case
     if case not in ranked_cases.cases() + ranked_cases.cases(True) or model not in ALL_ROUTES:
         raise ValueError("unregistered ranked case or model")
+    allowed_schemas = (
+        ranked_cases.ACTION_SCHEMA_SHA256,
+        getattr(ranked_cases, "STRICT_ACTION_SCHEMA_SHA256", ranked_cases.ACTION_SCHEMA_SHA256),
+    )
+    expected_schema = digest(fixture.response_format) if hasattr(fixture, "response_format") else ranked_cases.ACTION_SCHEMA_SHA256
     if (len(messages) % 2 or not 2 <= len(messages) <= 2 * MAX_TURNS
             or digest(messages[:2]) != case.ranked_initial_messages_sha256
-            or digest(response_format) != ranked_cases.ACTION_SCHEMA_SHA256):
+            or expected_schema not in allowed_schemas
+            or digest(response_format) != expected_schema):
         raise ValueError("ranked request differs from the pinned input or schema")
     for index, message in enumerate(messages[2:]):
         if (message.get("role") != ("user" if index % 2 else "assistant")

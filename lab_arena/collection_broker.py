@@ -880,11 +880,20 @@ class CollectionBroker:
         from lab_arena import ranked_campaign, collection_ranked_spec
         model = self.job["model"]
         gate0_batch = collection_ranked_spec.batch_id(gate0=True)
-        expected_routes = (ranked_campaign.GATE0_ROUTES if self.job.get("batch_id") == gate0_batch
-                           else ranked_campaign.ROUTES)
-        if (self.job.get("mode") != "live" or self.job.get("batch_id") not in (
+        sol_sonnet_batch = collection_ranked_spec.batch_id(sol_sonnet=True)
+        batch = self.job.get("batch_id")
+        expected_routes = (
+            ranked_campaign.GATE0_ROUTES
+            if batch == gate0_batch
+            else (
+                ranked_campaign.RANKED_SOL_SONNET_ROUTES
+                if batch == sol_sonnet_batch
+                else ranked_campaign.ROUTES
+            )
+        )
+        if (self.job.get("mode") != "live" or batch not in (
                 collection_ranked_spec.batch_id(), collection_ranked_spec.batch_id(True),
-                collection_ranked_spec.batch_id(bounded_actions=True), gate0_batch)
+                collection_ranked_spec.batch_id(bounded_actions=True), gate0_batch, sol_sonnet_batch)
                 or self.routes != expected_routes or type(turn) is not int or not 0 <= turn < ranked_campaign.MAX_TURNS
                 or body.get("model") != model or body.get("provider") != ranked_campaign.provider_policy(model)
                 or self.job["budget_microusd"] != ranked_campaign.CAPS_MICROUSD[model]

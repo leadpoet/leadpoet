@@ -42,11 +42,16 @@ def replay(fixture, model, exchanges, *, public_actions=False):
     return grade
 
 
-def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, mini_canary=None):
-    batch = batch_id(public_actions, bounded_actions=bounded_actions, gate0=gate0)
-    bounded = bounded_actions or gate0
+def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, mini_canary=None):
+    batch = batch_id(public_actions, bounded_actions=bounded_actions, gate0=gate0, sol_sonnet=sol_sonnet)
+    bounded = bounded_actions or gate0 or sol_sonnet
+    strict_schema = gate0 or sol_sonnet
     cases = ranked_cases.cases(bounded)
-    models = ranked_campaign.GATE0_MODELS if gate0 else ranked_campaign.MODELS
+    models = (
+        ranked_campaign.GATE0_MODELS
+        if gate0
+        else (ranked_campaign.RANKED_SOL_SONNET_MODELS if sol_sonnet else ranked_campaign.MODELS)
+    )
     results = {model: {"assigned": 0, "finished_verified": 0, "lead_slots_graded": 0, "accepted_leads": 0,
                        "violations": 0, "settled_microusd_on_verified": 0, "outcomes": {}}
                for model in models}
@@ -70,7 +75,7 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
             continue
         artifact = read_artifact(objects, batch, job["job_id"], "ranked-evaluation",
                                  {"sha256": job["artifact_sha256"]}, 128 << 20)
-        fixture = native.load_case(harness, case.market, case.seed, bounded_actions=bounded)
+        fixture = native.load_case(harness, case.market, case.seed, bounded_actions=bounded, strict_schema=strict_schema)
         grade = replay(fixture, model, artifact["exchanges"], public_actions=public_actions or bounded)
         if ((artifact["slot"], artifact["job_id"]) != (slot, job["job_id"])
                 or any(grade[k] != artifact["grade"][k] for k in grade if k != "seconds")
@@ -131,8 +136,13 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
              ranked_campaign.CAPS_MICROUSD[model], 0)
                 or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
             raise ValueError("ranked job differs from its original lease")
-        bounded = spec.batch_id in (batch_id(bounded_actions=True), batch_id(gate0=True))
-        fixture = native.load_case(harness, case["market"], case["seed"], bounded_actions=bounded)
+        bounded = spec.batch_id in (
+            batch_id(bounded_actions=True),
+            batch_id(gate0=True),
+            batch_id(sol_sonnet=True),
+        )
+        strict_schema = spec.raw.get("action_schema_sha256") == ranked_cases.STRICT_ACTION_SCHEMA_SHA256
+        fixture = native.load_case(harness, case["market"], case["seed"], bounded_actions=bounded, strict_schema=strict_schema)
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
 
         def capture(req, req_hash, resp_hash, status, cost, generation, wire, response):

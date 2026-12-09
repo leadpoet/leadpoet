@@ -181,6 +181,7 @@ class Objects:
         return value
 
 
+NOT_FOUND_RAW = b'{"status":404,"error":{"type":"not_found"}}'
 PDL_BODY = {"status": 200, "name": "Acme", "website": "acme.com", "employee_count": 120}
 REPLIES = {"info": (PDL_BODY, 100_000), "news": ({"data": [{"id": "n1", "type": "news_event"}]}, 56_000),
            "jobs": ({"data": [{"id": "j1", "title": "Platform Engineer"}]}, 56_000),
@@ -189,14 +190,19 @@ REPLIES = {"info": (PDL_BODY, 100_000), "news": ({"data": [{"id": "n1", "type": 
 
 class Broker:
     def __init__(self, replies=REPLIES):
-        self.replies, self.sent, self.catalog = dict(replies), [], None
+        self.replies, self.sent, self.catalog, self.raw_response_sink = dict(replies), [], None, None
 
     def deepline(self, request_id, params, *, with_cost=False):
+        """Like CollectionBroker: the raw reply reaches the private sink after billing, before any check."""
         assert with_cost and self.catalog is not None
         self.sent.append((request_id, params))
         reply = self.replies[request_id.removeprefix("evidence-")]
+        if isinstance(reply, CollectionCallError):
+            self.raw_response_sink(request_id, 404, NOT_FOUND_RAW)
+            raise reply
         if isinstance(reply, Exception):
             raise reply
+        self.raw_response_sink(request_id, 200, json.dumps(reply[0]).encode())
         return reply
 
 
@@ -216,6 +222,11 @@ def run(block, broker, job=None):
     return lookup(job or job_for(block), broker), objects
 
 
+def raw_reply(objects, sha256):
+    (key,) = [k for k in objects.data if k.endswith(sha256.removeprefix("sha256:") + ".json") and "/evidence-raw-" in k]
+    return json.loads(objects.data[key])
+
+
 def journal_index(objects, job):
     return json.loads(objects.data[f"collection/{job['batch_id']}/{job['job_id']}/research-events/index.json"])
 
@@ -228,7 +239,9 @@ def test_runner_calls_the_four_fixed_requests_in_order_and_journals_everything(b
     assert ev.accepted(evidence) and evidence["checks"] == dict.fromkeys(
         ("complete_plan", "receipts", "privacy", "catalog_match"), True)
     assert {s: p["status"] for s, p in evidence["parts"].items()} == dict.fromkeys(ev.STEPS, "ok")
-    assert evidence["parts"]["info"]["result"] == PDL_BODY and evidence["parts"]["tech"]["actual_microusd"] == 56_000
+    assert evidence["parts"]["info"] == {"status": "ok", "error": None, "result": PDL_BODY}
+    assert evidence["provenance"]["tech"]["cost_microusd"] == 56_000 and "truncated" not in evidence["provenance"]["news"]
+    assert ev.company_name(evidence) == "Acme"
     index = journal_index(objects, job_for(block))
     assert index["status"] == "completed" and index["complete"] and len(index["event_hashes"]) == 9
     kinds = [json.loads(objects.data[k])["authority"] for k in sorted(objects.data) if "/research-events/0" in k]
@@ -238,7 +251,8 @@ def test_runner_calls_the_four_fixed_requests_in_order_and_journals_everything(b
 def test_a_verified_people_data_labs_miss_is_a_terminal_answer(block):
     evidence, _ = run(block, Broker({**REPLIES, "info": ({"data": None}, 0)}))
     assert ev.accepted(evidence)
-    assert evidence["parts"]["info"]["status"] == "miss" and evidence["parts"]["info"]["actual_microusd"] == 0
+    assert evidence["parts"]["info"]["status"] == "miss" and evidence["provenance"]["info"]["cost_microusd"] == 0
+    assert ev.company_name(evidence) is None
 
 
 @pytest.mark.parametrize("reply,error", [
@@ -253,6 +267,10 @@ def test_provider_error_or_uncertain_cost_leaves_the_job_incomplete_without_furt
     assert len(broker.sent) == 1 and not ev.accepted(evidence)
     assert evidence["parts"]["info"]["status"] == "error" and evidence["parts"]["info"]["error"] == error
     assert list(evidence["parts"]) == ["info"] and evidence["checks"]["complete_plan"] is False
+    assert evidence["parts"]["info"]["result"] is None
+    if error != "budget_exhausted":  # A refused reservation never reached the provider.
+        raw = raw_reply(objects, evidence["provenance"]["info"]["raw_sha256"])
+        assert raw["http_status"] in (200, 404) and raw["body_b64"]
     index = journal_index(objects, job_for(block))
     assert index["status"] == "completed" and index["complete"] is False
 
@@ -334,11 +352,15 @@ def test_governed_run_and_export_shape(block, tmp_path, monkeypatch):
         assert sorted(z.namelist()) == ["metadata.json", "provenance.json", "records.jsonl"]
         (record,) = [json.loads(line) for line in z.read("records.jsonl").decode().splitlines()]
         provenance = json.loads(z.read("provenance.json"))
-    assert set(record) == {"pack_version", "domain", "company_name", "fetched_at", *ev.STEPS}
-    assert record["domain"] == "acme.com" and record["company_name"] is None
-    assert record["info"] == {"status": "ok", "error": None, "result": PDL_BODY, "cost_microusd": 100_000,
-                              "parameters_hash": ev.request_hash(ev.frozen_requests("acme.com", catalog())["info"]),
-                              "response_sha256": contracts.document_hash(PDL_BODY)}
+    assert set(record) == {"pack_version", "domain", "company_name", "fetched_at", "provenance", *ev.STEPS}
+    assert record["domain"] == "acme.com" and record["company_name"] == "Acme"
+    assert all(set(record[step]) == {"status", "error", "result"} for step in ev.STEPS)
+    assert record["info"] == {"status": "ok", "error": None, "result": PDL_BODY}
+    info = record["provenance"]["info"]
+    assert {k: info[k] for k in ("cost_microusd", "parameters_hash", "response_sha256")} == {
+        "cost_microusd": 100_000, "parameters_hash": ev.request_hash(ev.frozen_requests("acme.com", catalog())["info"]),
+        "response_sha256": contracts.document_hash(PDL_BODY)}
+    assert info["raw_sha256"].startswith("sha256:")
     assert provenance[0]["cost_microusd"] == 268_000 and len(provenance[0]["event_hashes"]) == 9
 
 
@@ -353,7 +375,7 @@ def test_incomplete_run_is_unpaid_and_never_exported(block, tmp_path, monkeypatc
     lookup = ev.EvidenceLookup(ev.EvidenceCases(block.index), grant=block.grant, objects=Objects())
     ev.run_evidence_pack(block.spec, lookup, intake(block, job), None, lookup.objects, None, None,
                          lambda hk: SimpleNamespace(coldkey="c"), None)
-    assert finished == [("failed", {"training_status": "incomplete", "completion_reason": "evidence_lookup_incomplete"})]
+    assert finished == [("failed", {"training_status": "incomplete", "completion_reason": "research_evidence_unverified"})]
     with pytest.raises(ValueError, match="no accepted"):
         ev.export_evidence_pack(block.spec, SimpleNamespace(rpc=lambda *a: [dict(job, status="failed")]),
                                 lookup.objects, tmp_path / "none.zip")
@@ -371,3 +393,125 @@ def test_locked_worker_preflight_dispatches_evidence_packs_without_model_sources
     report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert report == {"batch": block.spec.batch_id, "models": 1, "scenarios": 2,
                       "champion": ev.EVIDENCE_LOOKUP_REV, "builder": ev.EVIDENCE_LOOKUP_REV}
+
+
+# --- review fixes: lossless capture, inner statuses, truncation, zero cost, narrow vault import --
+
+
+def test_a_credential_shaped_reply_is_kept_raw_but_never_trained_on_or_exported(block, tmp_path, monkeypatch):
+    leaked = {"data": [{"id": "n1", "note": "password: hunter22", "url": "https://x.example/?api_key=abcdef123456"}]}
+    broker = Broker({**REPLIES, "news": (leaked, 56_000)})
+    evidence, objects = run(block, broker)
+    assert len(broker.sent) == 2 and not ev.accepted(evidence) and evidence["checks"]["privacy"] is False
+    assert evidence["parts"]["news"] == {"status": "error", "error": "privacy_refused", "result": None}
+    # The paid reply is persisted byte for byte in the private store before the privacy check.
+    raw = raw_reply(objects, evidence["provenance"]["news"]["raw_sha256"])
+    import base64
+    assert json.loads(base64.b64decode(raw["body_b64"])) == leaked and raw["http_status"] == 200
+    assert evidence["provenance"]["news"]["cost_microusd"] == 56_000
+    journal = b"".join(v for k, v in objects.data.items() if "/research-events/" in k)
+    assert b"hunter22" not in journal and b"abcdef123456" not in journal
+
+    job = job_for(block)
+    funder = {"registration_id": "r", "miner_hotkey": "h", "owner_coldkey": "c", "consent": {"body": {}}}
+    finished = []
+    monkeypatch.setattr(ev, "verified_grants", lambda *a, **k: {job["job_id"]: {"deepline_funder": funder}})
+    monkeypatch.setattr(ev, "CollectionBroker", lambda *a, **k: Broker({**REPLIES, "news": (leaked, 56_000)}))
+    monkeypatch.setattr(ev, "finish_pool_job", lambda intake_, db, j, status, quality, artifact, epoch:
+                        finished.append((status, quality)))
+    lookup = ev.EvidenceLookup(ev.EvidenceCases(block.index), grant=block.grant, objects=Objects())
+    ev.run_evidence_pack(block.spec, lookup, intake(block, job), None, lookup.objects, None, None,
+                         lambda hk: SimpleNamespace(coldkey="c"), None)
+    assert finished == [("failed", {"training_status": "incomplete", "completion_reason": "research_evidence_unverified"})]
+    with pytest.raises(ValueError, match="no accepted"):
+        ev.export_evidence_pack(block.spec, SimpleNamespace(rpc=lambda *a: [dict(job, status="failed")]),
+                                lookup.objects, tmp_path / "none.zip")
+
+
+def test_interruption_record_references_every_raw_reply(block):
+    broker = Broker({**REPLIES, "jobs": RuntimeError("worker stopped")})
+    objects = Objects()
+    job = job_for(block)
+    with pytest.raises(RuntimeError):
+        ev.EvidenceLookup(ev.EvidenceCases(block.index), grant=block.grant, objects=objects)(job, broker)
+    pointer = json.loads(objects.data[f"collection/{job['batch_id']}/{job['job_id']}/saved/research-interruption.json"])
+    saved = json.loads(objects.data[pointer["key"]])
+    assert [r["step"] for r in saved["raw_responses"]] == ["info", "news"]
+    assert all(raw_reply(objects, r["sha256"])["http_status"] == 200 for r in saved["raw_responses"])
+
+
+@pytest.mark.parametrize("body,status,error", [
+    ({"status": 404, "error": {"type": "not_found"}}, "miss", None),
+    ({"status": "completed", "result": {"status": 404, "error": {"type": "not_found", "message": "No match"}}}, "miss", None),
+    ({"status": "completed", "result": {"error": {"type": "not_found"}}}, "miss", None),
+    ({"status": 500, "error": {"type": "server_error"}}, "error", "provider_inner_status"),
+    ({"status": "completed", "result": {"status": "402"}}, "error", "provider_inner_status"),
+    ({"status": "completed", "result": {"status": 200, "name": "Acme"}}, "ok", None),
+])
+def test_inner_provider_status_inside_a_200_reply(block, body, status, error):
+    """UNVERIFIED shapes: these inner People Data Labs statuses are assumed, not recorded from Deepline.
+
+    A five-domain shadow run will record real fixtures. An inner not-found is a terminal miss;
+    any other inner non-200 status leaves the job incomplete and unpaid.
+    """
+    evidence, _ = run(block, Broker({**REPLIES, "info": (body, 0 if status == "miss" else 100_000)}))
+    assert (evidence["parts"]["info"]["status"], evidence["parts"]["info"]["error"]) == (status, error)
+    assert ev.accepted(evidence) is (error is None)
+
+
+def test_a_full_page_is_flagged_as_truncated(block):
+    page = {"data": [{"id": f"j{i}"} for i in range(100)]}
+    evidence, _ = run(block, Broker({**REPLIES, "jobs": (page, 56_000), "tech": ({"data": [{"id": "t"}] * 99}, 56_000)}))
+    assert evidence["provenance"]["jobs"]["truncated"] is True and "truncated" not in evidence["provenance"]["tech"]
+    assert ev.accepted(evidence)
+
+
+def _governed(block, monkeypatch, replies, finish):
+    job = job_for(block)
+    funder = {"registration_id": "r", "miner_hotkey": "h", "owner_coldkey": "c", "consent": {"body": {}}}
+    monkeypatch.setattr(ev, "verified_grants", lambda *a, **k: {job["job_id"]: {"deepline_funder": funder}})
+    monkeypatch.setattr(ev, "CollectionBroker", lambda *a, **k: Broker(replies))
+    monkeypatch.setattr(ev, "finish_pool_job", finish)
+    lookup = ev.EvidenceLookup(ev.EvidenceCases(block.index), grant=block.grant, objects=Objects())
+    return ev.run_evidence_pack(block.spec, lookup, intake(block, job), None, lookup.objects, None, None,
+                                lambda hk: SimpleNamespace(coldkey="c"), None)
+
+
+def test_a_zero_cost_plan_is_closed_unpaid(block, monkeypatch):
+    finished = []
+    zero = {step: (body, 0) for step, (body, _) in REPLIES.items()}
+    _governed(block, monkeypatch, zero, lambda i, d, j, status, quality, a, e: finished.append((status, quality)))
+    assert finished == [("failed", {"training_status": "incomplete", "completion_reason": "research_evidence_unverified"})]
+
+
+def test_a_funding_guard_refusal_closes_the_job_instead_of_leaving_it_leased(block, monkeypatch):
+    finished = []
+
+    def finish(i, d, j, status, quality, a, e):
+        finished.append((status, quality))
+        if status == "accepted":
+            raise RuntimeError("P0001: missing verified collection funding")
+
+    assert _governed(block, monkeypatch, REPLIES, finish) == 1
+    assert [s for s, _ in finished] == ["accepted", "failed"]
+    assert finished[1][1] == {"training_status": "incomplete", "completion_reason": "research_evidence_unverified"}
+
+
+def test_ordinary_research_vault_requests_never_import_the_evidence_module(tmp_path, vault, monkeypatch):
+    import sys
+    params = {"tool": "exa_search", "payload": {"query": "acme"}}
+    doc = {"schema": "collection.research-grant.v1", "approvals": {k: "sha256:" + "a" * 64 for k in
+           ("delegated_funding", "provider_zero_retention", "source_reuse", "personal_data")},
+           "batch_id": "pool-" + "b" * 64, "registration_id": None, "miner_hotkey": None, "owner_coldkey": None,
+           "payer_selection": "signed-provider-grants-v1", "terms_sha256": "sha256:" + "c" * 64,
+           "scenario_id": "research-acme", "icp_sha256": "sha256:" + "d" * 64,
+           "model": "deepseek/deepseek-v4.1-flash-1017", "expires_at": int(time.time()) + 600,
+           "hosts": ["acme.com"], "deepline_requests": [contracts.document_hash(params)]}
+    path = tmp_path / "grant.json"
+    path.write_text(json.dumps(doc))
+    path.chmod(0o600)
+    monkeypatch.setenv("LAB_ARENA_COLLECTION_RESEARCH_GRANT_FILE", str(path))
+    monkeypatch.setenv("LAB_ARENA_COLLECTION_RESEARCH_GRANT_SHA256", contracts.document_hash(doc))
+    monkeypatch.setitem(sys.modules, "lab_arena.collection_evidence_grant", None)  # any import of it now fails
+    ((_, args),) = consume(tool_document("exa_search", contracts.document_hash(params)))
+    assert args["p_scenario"] == "research-acme"

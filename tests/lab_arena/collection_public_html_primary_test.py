@@ -12,7 +12,7 @@ import uuid
 
 import pytest
 
-from lab_arena import operations, runner, shim
+from lab_arena import contracts, operations, runner, shim
 from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV
 from lead_order_vault import standing_credit
 from scripts import collection_research_worker as worker
@@ -49,8 +49,12 @@ class Api:
                 "body_b64": base64.b64encode(b'{"markdown":"page"}').decode(), "call": {}}
 
 
-def _job(harness):
-    return {"deepline_catalog": CATALOG, "harness_commit": harness}
+def _job(harness, requests=(APPROVED,)):
+    return {"deepline_catalog": CATALOG, "harness_commit": harness, "public_company_requests": list(requests)}
+
+
+def _public_lease():
+    return worker.research_lease(str(uuid.uuid4()), _job(PUBLIC_COMPANY_AGENT_REV), True)
 
 
 def _server(tmp_path, lease):
@@ -59,56 +63,72 @@ def _server(tmp_path, lease):
     return api, runner.WorkerSocketServer(tmp_path / "worker.sock", api, state)
 
 
-def _error(raw):
-    return json.loads(raw).get("error")
+def _frame(server, request):
+    return json.loads(server.handle_frame(shim.build_operation_frame("deepline.execute", request, 60_000)))
+
+
+def _scrape(url, **changes):
+    return {"tool": "firecrawl_scrape", "payload": dict(standing_credit.plain_html_payload(url), **changes)}
 
 
 def test_public_company_lease_relays_the_approved_scrape(tmp_path):
-    lease = worker.research_lease(str(uuid.uuid4()), _job(PUBLIC_COMPANY_AGENT_REV), True)
-    assert lease["public_company_html"] is True
+    lease = _public_lease()
+    assert lease["public_company_requests"] == [contracts.document_hash(APPROVED)]
     api, server = _server(tmp_path, lease)
     for request in (APPROVED, AGENT_ORDER):
-        reply = json.loads(server.handle_frame(shim.build_operation_frame("deepline.execute", request, 60_000)))
-        assert reply["status"] == 200
+        assert _frame(server, request)["status"] == 200
     assert len(api.frames) == 2
     for frame in api.frames:
         assert frame["operation_id"] == "deepline.execute"
         assert frame["parameters"] == APPROVED
 
 
-@pytest.mark.parametrize("payload", [
-    dict(APPROVED["payload"], proxy="stealth"),
-    dict(APPROVED["payload"], url=PAGE + "?page=2"),
-    dict(APPROVED["payload"], url="https://www.example.com/filings/report.pdf"),
-    dict(APPROVED["payload"], onlyMainContent=False),
-    dict(APPROVED["payload"], formats=["markdown", "rawHtml"]),
+@pytest.mark.parametrize("request_", [
+    # Another plain-HTML page, such as an exhibit linked from the approved filing. The gateway would
+    # end the whole job on it, so the Primary refuses it locally and the agent can carry on.
+    _scrape("https://www.example.com/filings/ex99-1.htm"),
+    _scrape("https://other.example.net/anything/exhibit-99.html"),
+    _scrape(PAGE, proxy="stealth"),
+    _scrape(PAGE + "?page=2"),
+    _scrape("https://www.example.com/filings/report.pdf"),
+    _scrape(PAGE, onlyMainContent=False),
+    _scrape(PAGE, formats=["markdown", "rawHtml"]),
+    _scrape(PAGE, waitFor=1000),
+    {"tool": "firecrawl_scrape", "payload": {"url": PAGE, "formats": ["markdown"], "onlyMainContent": True,
+                                             "parsers": [], "location": {"proxy": "basic"}}},
 ])
-def test_public_company_lease_still_refuses_anything_but_plain_html(tmp_path, payload):
-    lease = worker.research_lease(str(uuid.uuid4()), _job(PUBLIC_COMPANY_AGENT_REV), True)
-    api, server = _server(tmp_path, lease)
-    reply = server.handle_frame(shim.build_operation_frame(
-        "deepline.execute", {"tool": "firecrawl_scrape", "payload": payload}, 60_000))
-    assert _error(reply) == "invalid_request"
+def test_public_company_lease_refuses_everything_but_the_approved_requests(tmp_path, request_):
+    api, server = _server(tmp_path, _public_lease())
+    assert _frame(server, request_).get("error") == "invalid_request"
     assert api.frames == []
 
 
 def test_other_leases_keep_refusing_the_proxy_field(tmp_path):
     lease = worker.research_lease(str(uuid.uuid4()), _job(CHAMPION_REV), False)
-    assert "public_company_html" not in lease
-    for refused in (lease, {**lease, "kind": "score", "public_company_html": True},
-                    {**lease, "public_company_html": "true"}):
+    assert "public_company_requests" not in lease
+    approved = [contracts.document_hash(APPROVED)]
+    for refused in (lease, {**lease, "kind": "score", "public_company_requests": approved},
+                    {**lease, "public_company_requests": approved[0]},
+                    {**lease, "public_company_requests": [None, 7]}):
         api, server = _server(tmp_path, refused)
-        reply = server.handle_frame(shim.build_operation_frame("deepline.execute", APPROVED, 60_000))
-        assert _error(reply) == "invalid_request"
+        assert _frame(server, APPROVED).get("error") == "invalid_request"
         assert api.frames == []
 
 
-def test_http_route_follows_the_same_rule():
+def test_http_route_follows_the_same_rule(tmp_path):
     url = "https://code.deepline.com/api/v2/integrations/firecrawl_scrape/execute"
-    body = json.dumps({"payload": AGENT_ORDER["payload"]}).encode()
+    body = lambda request: json.dumps({"payload": request["payload"]}).encode()
+    api, server = _server(tmp_path, _public_lease())
+    status, _headers, _payload = server.handle_http("POST", url, body(AGENT_ORDER), {})
+    assert status == 200 and len(api.frames) == 1 and api.frames[0]["parameters"] == APPROVED
+    status, _headers, _payload = server.handle_http(
+        "POST", url, body(_scrape("https://www.example.com/filings/ex99-1.htm")), {})
+    assert status >= 400 and len(api.frames) == 1
+    api, server = _server(tmp_path, worker.research_lease(str(uuid.uuid4()), _job(CHAMPION_REV), False))
+    status, _headers, _payload = server.handle_http("POST", url, body(APPROVED), {})
+    assert status >= 400 and api.frames == []
+    # The validator flag alone admits any plain-HTML page; only the runner narrows it to the job.
     with pytest.raises(operations.OperationRequestError):
-        operations.match_request("POST", url, body, {}, deepline_catalog=CATALOG)
-    operation, parameters = operations.match_request(
-        "POST", url, body, {}, deepline_catalog=CATALOG, public_company_html=True)
-    assert operation == "deepline.execute"
-    assert parameters["tool"] == "firecrawl_scrape" and parameters["payload"] == APPROVED["payload"]
+        operations.match_request("POST", url, body(APPROVED), {}, deepline_catalog=CATALOG)
+    assert operations.match_request("POST", url, body(APPROVED), {}, deepline_catalog=CATALOG,
+                                    public_company_html=True) == ("deepline.execute", APPROVED)

@@ -32,8 +32,9 @@ from lab_arena.collection_research_capture import (
 def research_lease(identity, job, public_profile):
     """The local run lease. A public-company job's approved sources are plain-HTML
     Firecrawl scrapes in the vendor's basic mode, which the generic Deepline check
-    treats as a proxy setting. run_assignment has already checked those sources;
-    the gateway checks each request again against the signed grant and tariff."""
+    treats as a proxy setting. run_assignment has already checked those sources.
+    The runner admits exactly these request hashes, and the gateway checks each
+    request again against the signed grant and tariff."""
     lease = {
         "run_id": identity,
         "kind": "execute",
@@ -41,7 +42,9 @@ def research_lease(identity, job, public_profile):
         "reasoning_capture_policy": "full_generated_thinking_v1",
     }
     if public_profile:
-        lease["public_company_html"] = True
+        lease["public_company_requests"] = sorted(
+            {contracts.document_hash(request) for request in job["public_company_requests"]}
+        )
     return lease
 
 

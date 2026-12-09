@@ -194,6 +194,19 @@ def _check_training_claim(document):
         raise ValueError("training_liability_too_low")
 
 
+def _evidence_grant_deployed():
+    """Whether the deployed research grant file is a company evidence grant. Any doubt: no."""
+    import json
+    from scripts.collection_review import read_file
+
+    path = os.environ.get("LAB_ARENA_COLLECTION_RESEARCH_GRANT_FILE")
+    try:
+        document = json.loads(read_file(path, maximum=1024 * 1024)) if path else None
+    except Exception:  # The original research loader then reports its own refusal.
+        return False
+    return isinstance(document, dict) and document.get("schema") == "collection.company-evidence-grant.v1"
+
+
 def consume(database, document, caller):
     token = os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")
     if (
@@ -257,12 +270,18 @@ def consume(database, document, caller):
     research_responses = document.get("research_responses") is True
     evidence_grant = False
     if "tool" in document or research_responses:
-        from lab_arena import collection_evidence_lookup as evidence
+        from lab_arena.collection_research_capture import ResearchGrant
 
-        grant = evidence.deployed_grant()
+        evidence_grant = _evidence_grant_deployed()
+        if evidence_grant:
+            # Imported only for a deployed company evidence grant; ordinary research never loads it.
+            from lab_arena.collection_evidence_grant import EvidenceGrant
+
+            grant = EvidenceGrant.deployed()
+        else:
+            grant = ResearchGrant.deployed()
         grant.active()
         approved = grant.document
-        evidence_grant = isinstance(grant, evidence.EvidenceGrant)
         if evidence_grant:
             # Company evidence lookups call no model and make only their four fixed tool requests.
             if research_responses or "tool" not in document:

@@ -424,7 +424,9 @@ def test_checkout_moved_compares_the_loaded_commit_with_the_checkout_now(tmp_pat
     assert moved(str(module), loaded) is False
     git("commit", "-qam", "two")
     assert moved(str(module), loaded) is True
-    # A detached release checkout moves the same way.
+    # A release checks out a detached HEAD: moved while it points at "two", unmoved back at "one".
+    git("checkout", "-q", "--detach", "HEAD")
+    assert moved(str(module), loaded) is True
     git("checkout", "-q", "--detach", "HEAD~1")
     assert moved(str(module), loaded) is False
     # Release markers, verified archives and unreadable checkouts never count as moved.

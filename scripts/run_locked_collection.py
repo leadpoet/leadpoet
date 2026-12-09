@@ -1428,12 +1428,13 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
         return tick_epoch
 
     def run(raw, *, before_claim):
-        if time.monotonic() >= deadline or not _worker_timer_active():
+        # A moved checkout would run this claim on a mix of two commits. Check before the preview and
+        # claim, outside the admission lock that every shard shares.
+        if time.monotonic() >= deadline or not _worker_timer_active() or runtime_version.checkout_moved():
             raise LaneDraining()
 
         def mark_claim():
-            # A moved checkout would run this claim on a mix of two commits.
-            if time.monotonic() >= deadline or not _worker_timer_active() or runtime_version.checkout_moved():
+            if time.monotonic() >= deadline or not _worker_timer_active():
                 raise LaneDraining()
             before_claim()
 
@@ -1814,6 +1815,9 @@ def main(argv=None):
                     args.offer_directory, database, shared=shard_directory is not None
                 )
                 if funds and not chain_cooling(args.offer_directory):
+                    if runtime_version.SOURCE_METADATA["validator_source_origin"] == "unknown":
+                        # Without a loaded commit, a release that moves the checkout cannot stop new claims.
+                        print(json.dumps({"status": "runner_checkout_unverified"}), file=sys.stderr, flush=True)
                     run_governed_lanes(
                         args, tier if tier is not None else database.rpc("collection_worker_lanes_v1", {}),
                         first_poll=(funds, selected) if selected else None,

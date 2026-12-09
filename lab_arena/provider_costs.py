@@ -77,6 +77,9 @@ _DEEPLINE_FIXED_CREDITS = {
     "predictleads_company_financing_events": Decimal("0.56"),
     "predictleads_company_job_openings": Decimal("0.56"),
     "predictleads_company_news_events": Decimal("0.56"),
+    # Company evidence lookup hints; the frozen catalog price is used first.
+    "peopledatalabs_enrich_company": Decimal("1"),
+    "predictleads_company_technology_detections": Decimal("0.56"),
 }
 
 _OPENROUTER_ERROR_TOP_LEVEL_FIELDS = frozenset(

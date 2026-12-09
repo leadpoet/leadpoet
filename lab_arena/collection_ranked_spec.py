@@ -23,7 +23,8 @@ KIMI_FLASH_COHORT = "kimi_flash_v2"
 LEGACY_KIMI_FLASH_COHORTS = ("kimi_flash_v1",)
 SMALL_NEMOTRON_COHORT = "small_nemotron_v2"
 LEGACY_SMALL_NEMOTRON_COHORTS = ("small_nemotron_v1",)
-SUBMIT_CHECKS_COHORT = "mini_submit_checks_v1"
+SUBMIT_CHECKS_COHORT = "mini_submit_checks_v2"
+LEGACY_SUBMIT_CHECKS_COHORTS = ("mini_submit_checks_v1",)
 STRICT_SCHEMA_COHORTS = (
     GATE0_COHORT,
     "gate0_mini_sol_v3",
@@ -38,6 +39,7 @@ STRICT_SCHEMA_COHORTS = (
     SMALL_NEMOTRON_COHORT,
     *LEGACY_SMALL_NEMOTRON_COHORTS,
     SUBMIT_CHECKS_COHORT,
+    *LEGACY_SUBMIT_CHECKS_COHORTS,
 )
 EXTENDED_OUTPUT_COHORTS = (
     GATE0_COHORT,
@@ -80,8 +82,12 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
             raise ValueError("unknown kimi_flash ranked cohort")
         if small_nemotron and cohort not in (SMALL_NEMOTRON_COHORT, *LEGACY_SMALL_NEMOTRON_COHORTS):
             raise ValueError("unknown small_nemotron ranked cohort")
-        if not (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron):
-            raise ValueError("cohort requires gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, or small_nemotron")
+        if submit_checks and cohort not in (SUBMIT_CHECKS_COHORT, *LEGACY_SUBMIT_CHECKS_COHORTS):
+            raise ValueError("unknown submit_checks ranked cohort")
+        if not (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or submit_checks):
+            raise ValueError(
+                "cohort requires gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, small_nemotron, or submit_checks"
+            )
     effective_cohort = (
         (GATE0_COHORT if cohort is None else cohort)
         if gate0
@@ -103,7 +109,7 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
                             else (
                                 (SMALL_NEMOTRON_COHORT if cohort is None else cohort)
                                 if small_nemotron
-                                else (SUBMIT_CHECKS_COHORT if submit_checks else None)
+                                else ((SUBMIT_CHECKS_COHORT if cohort is None else cohort) if submit_checks else None)
                             )
                         )
                     )
@@ -220,7 +226,7 @@ def load(raw):
     mini_qwen = cohort in (MINI_QWEN_COHORT, *LEGACY_MINI_QWEN_COHORTS)
     kimi_flash = cohort in (KIMI_FLASH_COHORT, *LEGACY_KIMI_FLASH_COHORTS)
     small_nemotron = cohort in (SMALL_NEMOTRON_COHORT, *LEGACY_SMALL_NEMOTRON_COHORTS)
-    submit_checks = cohort == SUBMIT_CHECKS_COHORT
+    submit_checks = cohort in (SUBMIT_CHECKS_COHORT, *LEGACY_SUBMIT_CHECKS_COHORTS)
     fixed = gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or submit_checks
     bounded = not fixed and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
     # plan(bounded_actions=True) also writes the public response policy, so a bounded
@@ -237,7 +243,7 @@ def load(raw):
         mini_qwen=mini_qwen,
         kimi_flash=kimi_flash,
         small_nemotron=small_nemotron,
-        cohort=cohort if (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron) else None,
+        cohort=cohort if fixed else None,
         submit_checks=submit_checks,
     )
     if raw != manifest:

@@ -325,7 +325,7 @@ def test_roster_is_untuned_mini_twice_per_campaign_inside_the_approved_scope():
     assert [slot[2] for slot in slots] == [f"RP-s{n // 2 + 1}" for n in range(72)]
     assert [(arm["model"], arm["arm"], arm.get("checks")) for arm in manifest["arms"]] == [
         (MINI, "control", None), (MINI, "checks", "submit_checks_v1")]
-    assert manifest["settings"]["cohort"] == "mini_submit_checks_v1"
+    assert manifest["settings"]["cohort"] == "mini_submit_checks_v2"
     assert manifest["settings"]["prompt_policy"] == "bounded_actions_v3"
     loaded = spec.load(manifest)
     assert loaded.batch_id == batch and loaded.routes == {MINI: "primeintellect/flex"}
@@ -337,12 +337,12 @@ def test_roster_is_untuned_mini_twice_per_campaign_inside_the_approved_scope():
     canary, first = preview("canary", submit_checks=True)
     remainder, later = preview("remainder", submit_checks=True)
     assert canary["slots"] + remainder["slots"] == slots
-    assert canary["scope"] == "ranked-prospecting-mini-submit-checks-v1-canary"
+    assert canary["scope"] == "ranked-prospecting-mini-submit-checks-v2-canary"
     assert (first["selected_slots"], first["maximum_inference_microusd"]) == (2, 300_000)
     assert (later["selected_slots"], later["maximum_inference_microusd"]) == (70, 10_500_000)
     # The registration names this exact roster and these two receipts. An edit to the checks changes all three.
     registration = Path(__file__).resolve().parents[2].joinpath(
-        "scripts", "893-mini-submit-checks-evaluation-roster.sql").read_text(encoding="utf-8")
+        "scripts", "900-mini-submit-checks-fresh-canary.sql").read_text(encoding="utf-8")
     assert registration.count(batch) == 2
     assert registration.count(first["scope_sha256"]) == registration.count(later["scope_sha256"]) == 2
 
@@ -683,10 +683,17 @@ def test_worker_runs_both_arms_and_the_report_replays_each_under_its_own_rule(mo
     assert (report["arms"]["checks"]["ended_with_a_list_held_back"], report["arms"]["checks"]["left_out"]) == (1, 1)
     control, checks = (report["on_matched_cases"][arm] for arm in ("control", "checks"))
     assert (checks["accepted_leads"], checks["wrong_leads"]) == (control["accepted_leads"], control["wrong_leads"] - 1)
-    # The original loop gets no such help: a control canary that never submits still fails and keeps the roster shut.
-    failed = run(0, [lookups, "no calls"])
+    # The original loop gets no such help. Its canary can end without a list, as untuned Mini's Gate 0 v3 and v4
+    # canaries did on RP-s1. That is a result of this study, so it settles and the roster still opens (as in v5).
+    unsubmitted = run(0, [lookups, "no calls"])
+    report = worker.report_submit_checks(native, [unsubmitted, jobs[1]], objects)
+    assert unsubmitted["status"] == "accepted" and report["matched_cases_verified"] == 1
+    assert report["both_canary_submissions_and_bills_verified"] is False
+    assert report["arms"]["control"]["finishes"] == {"invalid_actions": 1}
+    # A control slot that fails outright leaves its campaign without a verified pair.
+    failed = dict(jobs[0], status="failed", artifact_sha256=None)
     report = worker.report_submit_checks(native, [failed, jobs[1]], objects)
-    assert failed["status"] == "failed" and report["matched_cases_verified"] == 0
+    assert report["matched_cases_verified"] == 0
     assert report["ended_without_a_verified_result"] == {"control": ["RP-s1"], "checks": []}
     assert (report["checks_minus_control_counting_an_unverified_arm_as_no_leads"]["accepted_leads"]
             == report["arms"]["checks"]["accepted_leads"])

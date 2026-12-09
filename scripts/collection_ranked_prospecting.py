@@ -38,7 +38,7 @@ def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, 
         submit_checks=submit_checks,
     )
     slots = all_slots[:2] if scope == "canary" else all_slots[2:]
-    prefix = ("ranked-prospecting-mini-submit-checks-v1-" if submit_checks else
+    prefix = ("ranked-prospecting-mini-submit-checks-v2-" if submit_checks else
               "ranked-prospecting-gate0-mini-sol-v1-" if gate0 else
               "ranked-prospecting-frontier-sol-sonnet-v1-" if sol_sonnet else
               "ranked-prospecting-open27b-qwen-deepseek-v1-" if open27b else

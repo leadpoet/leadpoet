@@ -177,3 +177,50 @@ def test_each_read_proves_the_current_head_and_reuses_only_its_verified_fields(t
     graph = SimpleNamespace(finalized_head=head, finalized_block_hash=lambda number, *, head: head.hash)
     assert read("epoch", True) == 92
     assert proof["snapshots"] == [a, b, b, b]
+
+
+class _Clock:
+    def __init__(self):
+        self.now, self.sleeps = 0.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_settlement_waits_out_the_shared_reader_cooldown_instead_of_stopping_the_lane(tmp_path, monkeypatch):
+    # 2026-12-09 00:51 UTC: the shard reader answered "cooling" to every lane
+    # finishing a job. Settlement must wait for the reader, then record the
+    # original outcome once under the same lease.
+    from functools import partial
+    from types import SimpleNamespace
+
+    from lab_arena import collection_experiment as xp
+    from lab_arena.collection_chain_access import ChainHandshakeThrottled
+    from lab_arena.collection_shard_chain import shard_readers
+
+    clock = _Clock()
+    monkeypatch.setattr(xp, "time", clock)
+    reads, submitted = [], []
+
+    def read(op, arg):
+        reads.append(op)
+        if clock.now < 300:
+            raise ChainHandshakeThrottled("cooling")
+        return 26881
+
+    def complete(*args):
+        submitted.append(args)
+        return {"status": "accepted", "job_id": args[0]}
+
+    job = {"job_id": "id", "lease_token": "lease", "batch_id": "pool"}
+    with shard_readers((7,), tmp_path, read=read) as readers:
+        epoch = partial(readers[7].epoch, batch_storage=True)
+        assert xp.finish_pool_job(SimpleNamespace(complete=complete), None, job, "accepted",
+                                  {"training_status": "accepted"}, "manifest", epoch) == {
+            "status": "accepted", "job_id": "id"}
+    assert submitted == [("id", "lease", "accepted", {"training_status": "accepted"}, "manifest", 26881)]
+    assert len(reads) > 2 and set(reads) == {"epoch"} and clock.now >= 300

@@ -30,7 +30,7 @@ DECLARE
  ranked_sol_sonnet constant text:='pool-0fe37a6f2608c07ed25a9c32ac9ba286ef9566d183cf5f78c9c15ae7b9f72c43';
  gtm_sol_sonnet constant text:='pool-879940d5f045db2df1ff9227bf5bec13e8046b26691cc5b398ac92556631a6f6';
  gtm_open27b constant text:='pool-fa9c7b002b5dff1b51c6df13b0c264cedda16103a8c938e1f2ee9eaaa5ef0415';
- submit_checks constant text:='pool-3c07b3f6e6de271923829aaece140a706ebd4dfe25f33f4ce13400ca804b2175';
+ submit_checks constant text:='pool-8885bb585508c15cb30333027e7022b7271baa064125f70a5c9e9b939b465f2f';
  ranked_commit constant text:='eb6e0f79399c87782ad12f0c1749a2e66efb9736';
  terms constant text:='sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1';
  mini constant text:='thinkingmachines/inkling-2-mini';
@@ -107,16 +107,16 @@ BEGIN
 
  IF to_regclass('arena_ops.approved_scopes') IS NOT NULL THEN
   INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd) VALUES
-   ('e56a0c56f207d16be066b63192935891287115daef5781f7f38f0e223a5210b2',
+   ('240c05fc18dfddd172d280db09cb3f8fb6475bc53e67112356bce6a9782c8ee3',
     'SN71 Ranked Prospecting Mini submit checks v1 canary (2 slots, RP-s1)',2,300000),
-   ('02f3cf5702289b2b9fc73005edd1f9d0dd8216bf74755927c8d9a78d706943b4',
+   ('75db568fa26e97a2ec955dbdfa2629a325a709fe3a9f66b4bd0a4c6bf63411b2',
     'SN71 Ranked Prospecting Mini submit checks v1 remainder (70 slots, RP-s2..36)',70,10500000)
   ON CONFLICT (scope_sha256) DO NOTHING;
 
   IF (SELECT count(*) FROM arena_ops.approved_scopes
       WHERE enabled AND (scope_sha256,slot_count,max_spend_microusd) IN (
-        ('e56a0c56f207d16be066b63192935891287115daef5781f7f38f0e223a5210b2',2,300000::bigint),
-        ('02f3cf5702289b2b9fc73005edd1f9d0dd8216bf74755927c8d9a78d706943b4',70,10500000::bigint)))
+        ('240c05fc18dfddd172d280db09cb3f8fb6475bc53e67112356bce6a9782c8ee3',2,300000::bigint),
+        ('75db568fa26e97a2ec955dbdfa2629a325a709fe3a9f66b4bd0a4c6bf63411b2',70,10500000::bigint)))
      <> 2 THEN
    RAISE EXCEPTION 'approved 893 evaluation scopes differ';
   END IF;
@@ -145,7 +145,7 @@ RETURNS jsonb LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog 
    'pool-0fe37a6f2608c07ed25a9c32ac9ba286ef9566d183cf5f78c9c15ae7b9f72c43',
    'pool-879940d5f045db2df1ff9227bf5bec13e8046b26691cc5b398ac92556631a6f6',
    'pool-fa9c7b002b5dff1b51c6df13b0c264cedda16103a8c938e1f2ee9eaaa5ef0415',
-   'pool-3c07b3f6e6de271923829aaece140a706ebd4dfe25f33f4ce13400ca804b2175')
+   'pool-8885bb585508c15cb30333027e7022b7271baa064125f70a5c9e9b939b465f2f')
 $$;
 ALTER FUNCTION public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text) OWNER TO lab_arena_owner;
 REVOKE ALL ON FUNCTION public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)

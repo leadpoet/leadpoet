@@ -14,7 +14,10 @@ A list with such leads goes back to the model with the reason for each one, at m
 times. After that the leads still breaking a rule are left out and the rest of the first ``SLOTS`` are
 submitted. A later lead does not move up into a freed place, so what is submitted is always part of what
 the grader would have read. If the campaign ends while a list is held back, that list is submitted the same
-way, so a send-back never costs the campaign the leads that passed.
+way. The original loop stops at a turn's first submit, so a later submit in the turn of a send-back is not read.
+
+A send-back adds at least one model call. A worker fails a job that ends on a provider error or the time
+limit, in every arm, so a send-back that runs into one loses that job's result, the held list included.
 
 Left to the model, because they need judgment or a lookup it did not make: whether the company meets the
 target market, which headcount figure is the later one, whether a filing is this company's parent's, and a
@@ -40,6 +43,8 @@ SETTLED_BY = {
 }
 LABELS = {"directory": "directory record", "home": "home page", "about": "about page",
           "signal": "careers or locations page", "filing": "parent filing"}
+LATER = ("blocked by the campaign checks: an earlier submit in this turn was sent back, so this list was not read. "
+         "Fix or drop the leads named there, then submit one list.")
 
 
 def source_sha256():
@@ -164,6 +169,10 @@ class SubmitChecks:
             except Exception:  # noqa: BLE001 - a check never stops a paid campaign; the grade reports the count
                 self.errors += 1
             return result
+        # The original loop stops at a turn's first submit. So a later submit in the turn of a send-back is not
+        # read: the list sent back stays the one on hold, and the model has not seen the reasons yet.
+        if turn is not None and turn == self.sent_turn:
+            return {"status": "error", "error": LATER}
         slots = arguments.get("slots")
         found = self._found(slots)
         if isinstance(slots, list):
@@ -171,11 +180,8 @@ class SubmitChecks:
             for _, _, rule, _ in found:
                 rules[rule] = rules.get(rule, 0) + 1
             self.attempts.append({"slots": len(slots), "rules": dict(sorted(rules.items()))})
-        # A second submit in the turn that was just sent back is the same attempt: the model has not read the reasons.
-        again = turn is not None and turn == self.sent_turn
-        if self.mode == "block" and found and (again or self.sent_back < MAX_SEND_BACKS):
-            if not again:
-                self.sent_back += 1
+        if self.mode == "block" and found and self.sent_back < MAX_SEND_BACKS:
+            self.sent_back += 1
             self.sent_turn, self.held = turn, arguments
             judged = min(len(slots), self.limit)
             return {"status": "error", "error": (

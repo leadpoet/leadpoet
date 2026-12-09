@@ -185,18 +185,26 @@ def test_only_the_leads_the_grader_reads_are_checked_and_nothing_moves_up():
     assert sent[-1]["slots"] == leads[:3] + leads[4:20] and gate.report()["removed"] == 1
 
 
-def test_a_second_submit_in_one_turn_is_one_attempt_and_odd_text_is_safe_to_repeat():
+def test_a_later_submit_in_the_turn_of_a_send_back_is_not_read_and_odd_text_is_safe_to_repeat():
     gate, sent = _gate(), []
 
     def submit(arguments):
         sent.append(arguments)
         return {"received": len(arguments["slots"])}
 
-    bad = {"slots": [_lead(signal=[])]}
-    # The model has not read the reasons yet, so a second submit in the same turn does not use up a send-back.
+    bad, first = {"slots": [_lead(signal=[])]}, {"slots": [_lead(), _lead(signal=[])]}
+    # The original loop stops at a turn's first submit. So after a send-back, a later submit in that turn neither
+    # replaces the list on hold nor ends the campaign, and it does not use up a send-back.
+    assert "slots[1] (a.com)" in gate.call(submit, "submit", first, 3)["error"]
+    for later in ({"slots": [_lead()]}, bad, {"slots": []}):
+        assert gate.call(submit, "submit", later, 3) == {"status": "error", "error": ranked_checks.LATER}
+    assert gate.sent_back == 1 and gate.held is first and sent == [] and len(gate.attempts) == 1
+    gate.close(submit)
+    assert sent == [{"slots": [first["slots"][0]]}] and gate.report()["closed"]
+    gate, sent = _gate(), []
     for turn in (3, 3, 4, 4):
         assert gate.call(submit, "submit", bad, turn)["status"] == "error"
-    assert gate.sent_back == 2 and sent == []
+    assert gate.sent_back == 2 and sent == [] and len(gate.attempts) == 2
     assert gate.call(submit, "submit", bad, 5) == {"received": 0} and gate.report()["removed"] == 1
     # A reason repeats what the model wrote only as valid text of a bounded length.
     odd = _gate().call(submit, "submit", {"slots": [_lead(domain="\ud800.com", country=["x" * 5000])]})["error"]
@@ -291,10 +299,17 @@ def test_campaign_loop_holds_the_list_open_and_the_original_loop_is_unchanged(mo
     # A list the checks handed in at the end counts as handed in, so a canary that ends this way still passes.
     assert worker._handed_in(lost) and worker._handed_in(plain)
     assert not worker._handed_in(dict(lost, checks=dict(lost["checks"], closed=False)))
-    # Two submits in one turn are one attempt: the second send-back comes a turn later, as it would for one submit.
-    twice, _ = _campaign(monkeypatch, [lookups, [bad, bad], [bad], [bad]], "block")
-    assert (twice["finish"], twice["counts"]["requests"], twice["submitted"]) == ("submitted", 4, 1)
-    assert twice["checks"]["sent_back"] == 2 and len(twice["checks"]["attempts"]) == 4
+    # The original loop stops at a turn's first submit. The checked loop does not read a later one in the turn of
+    # a send-back either, so the first list stays on hold whatever follows it.
+    empty = {"name": "submit", "arguments": {"slots": []}}
+    first, _ = _campaign(monkeypatch, [lookups, [bad, empty]], None)
+    twice, _ = _campaign(monkeypatch, [lookups, [bad, empty], lookups, lookups, lookups], "block")
+    assert (first["finish"], first["submitted"]) == ("submitted", 2)
+    assert (twice["finish"], twice["submitted"], twice["accepted"]) == ("step_limit", 1, 1)
+    assert twice["checks"]["sent_back"] == 1 and len(twice["checks"]["attempts"]) == 1 and twice["checks"]["closed"]
+    again, _ = _campaign(monkeypatch, [lookups, [bad, bad], [bad], [bad]], "block")
+    assert (again["finish"], again["counts"]["requests"], again["submitted"]) == ("submitted", 4, 1)
+    assert again["checks"]["sent_back"] == 2 and len(again["checks"]["attempts"]) == 3
     with pytest.raises(adapter.RankedCampaignError, match="unknown ranked checks mode"):
         _campaign(monkeypatch, [lookups], "strict")
 

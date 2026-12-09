@@ -841,15 +841,20 @@ class CollectionBroker:
     def icp_frontier_decision(self):
         from lab_arena import collection_icp_fit, ranked_campaign
         job = self.job
-        if (job.get("batch_id") != collection_icp_fit.frontier_batch_id() or job.get("mode") != "live"
-                or self.routes != ranked_campaign.ICP_FRONTIER_ROUTES
-                or job.get("budget_microusd") != ranked_campaign.ICP_FRONTIER_CAP_MICROUSD):
+        try:
+            roster = collection_icp_fit.frontier_roster_for_batch(str(job.get("batch_id") or ""))
+        except ValueError as exc:
+            raise CollectionCallError("wrong frontier ICP assignment") from exc
+        _, _, expected_routes, expected_cap = collection_icp_fit.frontier_roster_config(roster)
+        if (job.get("mode") != "live"
+                or self.routes != expected_routes
+                or job.get("budget_microusd") != expected_cap):
             raise CollectionCallError("wrong frontier ICP assignment")
         model, cid = job["model"], job["scenario_id"]
         body = collection_icp_fit.frontier_request(model, cid)
         wire = ranked_campaign.wire_bytes(body)
         reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body, max_output_tokens=body["max_tokens"])
-        if reserve > ranked_campaign.ICP_FRONTIER_CAP_MICROUSD:
+        if reserve > expected_cap:
             raise CollectionCallError("frontier ICP reservation exceeds the frozen job cap")
         return self._call("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
                           wire, reserve, model=model)
@@ -883,6 +888,9 @@ class CollectionBroker:
         open27b_batch = collection_ranked_spec.batch_id(open27b=True)
         qwen_sol_batch = collection_ranked_spec.batch_id(qwen_sol=True)
         mini_qwen_batch = collection_ranked_spec.batch_id(mini_qwen=True)
+        mini_qwen_v1_batch = collection_ranked_spec.plan(mini_qwen=True, cohort="mini_qwen_v1")[1]
+        kimi_flash_batch = collection_ranked_spec.batch_id(kimi_flash=True)
+        small_nemotron_batch = collection_ranked_spec.batch_id(small_nemotron=True)
         batch = self.job.get("batch_id")
         expected_routes = (
             ranked_campaign.GATE0_ROUTES
@@ -901,8 +909,16 @@ class CollectionBroker:
                             if batch == qwen_sol_batch
                             else (
                                 ranked_campaign.RANKED_MINI_QWEN_ROUTES
-                                if batch == mini_qwen_batch
-                                else ranked_campaign.ROUTES
+                                if batch in (mini_qwen_batch, mini_qwen_v1_batch)
+                                else (
+                                    ranked_campaign.RANKED_KIMI_FLASH_ROUTES
+                                    if batch == kimi_flash_batch
+                                    else (
+                                        ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES
+                                        if batch == small_nemotron_batch
+                                        else ranked_campaign.ROUTES
+                                    )
+                                )
                             )
                         )
                     )
@@ -912,7 +928,8 @@ class CollectionBroker:
         if (self.job.get("mode") != "live" or batch not in (
                 collection_ranked_spec.batch_id(), collection_ranked_spec.batch_id(True),
                 collection_ranked_spec.batch_id(bounded_actions=True), gate0_batch, sol_sonnet_batch,
-                checks_batch, open27b_batch, qwen_sol_batch, mini_qwen_batch)
+                checks_batch, open27b_batch, qwen_sol_batch, mini_qwen_batch, mini_qwen_v1_batch,
+                kimi_flash_batch, small_nemotron_batch)
                 or self.routes != expected_routes or type(turn) is not int or not 0 <= turn < ranked_campaign.MAX_TURNS
                 or body.get("model") != model or body.get("provider") != ranked_campaign.provider_policy(model)
                 or self.job["budget_microusd"] != ranked_campaign.CAPS_MICROUSD[model]

@@ -22,7 +22,20 @@ def installed_harness(inputs):
                                / "harness" / "campaign-fixtures")
 
 
-def replay(fixture, model, exchanges, *, public_actions=False, checks=None):
+def _episode_contract(seconds):
+    if seconds == ranked_campaign.SECONDS_PER_EPISODE:
+        return ranked_campaign
+
+    class _ExtendedContract:
+        SECONDS_PER_EPISODE = seconds
+
+        def __getattr__(self, name):
+            return getattr(ranked_campaign, name)
+
+    return _ExtendedContract()
+
+
+def replay(fixture, model, exchanges, *, public_actions=False, checks=None, seconds_per_episode=None):
     remaining = iter(exchanges)
     seen = set()
 
@@ -36,7 +49,10 @@ def replay(fixture, model, exchanges, *, public_actions=False, checks=None):
         seen.add(record["generation_id"])
         return json.loads(record["response"])
 
-    grade = native.run_case(fixture, model, original, public_actions=public_actions,
+    contract = _episode_contract(
+        ranked_campaign.SECONDS_PER_EPISODE if seconds_per_episode is None else seconds_per_episode
+    )
+    grade = native.run_case(fixture, model, original, contract=contract, public_actions=public_actions,
                             **({"checks": checks} if checks else {}))
     if next(remaining, None) is not None or grade["counts"]["requests"] != len(exchanges):
         raise ValueError("ranked replay did not consume all original provider exchanges")
@@ -44,18 +60,22 @@ def replay(fixture, model, exchanges, *, public_actions=False, checks=None):
 
 
 def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
-                open27b=False, qwen_sol=False, mini_qwen=False, mini_canary=None):
-    batch = batch_id(
-        public_actions,
+                open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, mini_canary=None):
+    from lab_arena.collection_ranked_spec import plan
+    manifest, batch, _ = plan(
+        public_actions=public_actions,
         bounded_actions=bounded_actions,
         gate0=gate0,
         sol_sonnet=sol_sonnet,
         open27b=open27b,
         qwen_sol=qwen_sol,
         mini_qwen=mini_qwen,
+        kimi_flash=kimi_flash,
+        small_nemotron=small_nemotron,
     )
-    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen
-    strict_schema = gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen
+    episode_seconds = manifest["settings"]["seconds_per_campaign"]
+    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron
+    strict_schema = gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron
     cases = ranked_cases.cases(bounded)
     models = (
         ranked_campaign.GATE0_MODELS
@@ -69,7 +89,19 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
                 else (
                     ranked_campaign.RANKED_QWEN_SOL_MODELS
                     if qwen_sol
-                    else (ranked_campaign.RANKED_MINI_QWEN_MODELS if mini_qwen else ranked_campaign.MODELS)
+                    else (
+                        ranked_campaign.RANKED_MINI_QWEN_MODELS
+                        if mini_qwen
+                        else (
+                            ranked_campaign.RANKED_KIMI_FLASH_MODELS
+                            if kimi_flash
+                            else (
+                                ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS
+                                if small_nemotron
+                                else ranked_campaign.MODELS
+                            )
+                        )
+                    )
                 )
             )
         )
@@ -98,7 +130,10 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
         artifact = read_artifact(objects, batch, job["job_id"], "ranked-evaluation",
                                  {"sha256": job["artifact_sha256"]}, 128 << 20)
         fixture = native.load_case(harness, case.market, case.seed, bounded_actions=bounded, strict_schema=strict_schema)
-        grade = replay(fixture, model, artifact["exchanges"], public_actions=public_actions or bounded)
+        grade = replay(
+            fixture, model, artifact["exchanges"], public_actions=public_actions or bounded,
+            seconds_per_episode=episode_seconds,
+        )
         if ((artifact["slot"], artifact["job_id"]) != (slot, job["job_id"])
                 or any(grade[k] != artifact["grade"][k] for k in grade if k != "seconds")
                 or sum(exchange["cost_microusd"] for exchange in artifact["exchanges"]) != artifact["settled_microusd"]):
@@ -263,6 +298,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             batch_id(open27b=True),
             batch_id(qwen_sol=True),
             batch_id(mini_qwen=True),
+            batch_id(kimi_flash=True),
+            batch_id(small_nemotron=True),
             batch_id(submit_checks=True),
         ) or spec.raw.get("settings", {}).get("prompt_policy") == "bounded_actions_v3"
         checks = None
@@ -284,20 +321,30 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                               "cost_microusd": cost, "generation_id": generation, "response": response.decode()})
 
         adapter.record_exchange = capture
-        deadline = monotonic() + ranked_campaign.SECONDS_PER_EPISODE
+        episode_seconds = spec.raw.get("settings", {}).get(
+            "seconds_per_campaign", ranked_campaign.SECONDS_PER_EPISODE
+        )
+        deadline = monotonic() + episode_seconds
+        min_call_window = 45 if episode_seconds > ranked_campaign.SECONDS_PER_EPISODE else 1
 
         def generate(body):
-            timeout = min(100, deadline - monotonic())
-            if timeout < 1:
+            remaining = deadline - monotonic()
+            if remaining < min_call_window:
                 raise TimeoutError("campaign time limit")
-            return adapter.ranked_evaluation_call(len(exchanges), body, timeout)
+            return adapter.ranked_evaluation_call(len(exchanges), body, min(100, remaining))
 
         public_actions = bounded or spec.batch_id == batch_id(True)
         arm_rule = {"checks": checks} if checks else {}
-        grade = native.run_case(fixture, model, generate, public_actions=public_actions, **arm_rule)
+        grade = native.run_case(
+            fixture, model, generate, contract=_episode_contract(episode_seconds),
+            public_actions=public_actions, **arm_rule,
+        )
         if grade["finish"] not in {"submitted", "step_limit", "invalid_actions", "output_limit"}:
             raise ValueError("ranked campaign ended with an operational failure")
-        checked = replay(fixture, model, exchanges, public_actions=public_actions, **arm_rule)
+        checked = replay(
+            fixture, model, exchanges, public_actions=public_actions,
+            seconds_per_episode=episode_seconds, **arm_rule,
+        )
         if any(checked[key] != grade[key] for key in grade if key != "seconds"):
             raise ValueError("ranked campaign grade differs from replay")
         total = sum(row["cost_microusd"] for row in exchanges)
@@ -307,7 +354,10 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                 or usage["providers"] != {"openrouter": {"used": len(exchanges), "inflight": 0}}):
             raise ValueError("ranked campaign has an incomplete miner bill")
         cohort = spec.raw.get("settings", {}).get("cohort")
-        require_canary_submit = cohort not in ("gate0_mini_sol_v5", "qwen_sol_v1", "mini_qwen_v1")
+        require_canary_submit = cohort not in (
+            "gate0_mini_sol_v5", "qwen_sol_v1", "mini_qwen_v1", "mini_qwen_v2",
+            "kimi_flash_v1", "small_nemotron_v1",
+        )
         if slot < 2 and require_canary_submit and not _handed_in(grade):
             raise ValueError("ranked canary did not produce a terminal submission")
         ref = store_artifact(objects, spec.batch_id, job["job_id"], "ranked-evaluation",

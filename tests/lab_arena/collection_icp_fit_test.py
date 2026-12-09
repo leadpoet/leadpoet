@@ -221,3 +221,49 @@ def test_frontier_icp_vault_gateway_worker_and_report(tmp_path, monkeypatch, cap
     assert status == "accepted" and quality["training_status"] == "evaluation_only"
     summary = measure.report([dict(job, status=status, artifact_sha256=artifact)], objects, frontier=True)["models"][model]
     assert (summary["verified"], summary["correct"], summary["verified_call_cost_microusd"]) == (1, 1, 1200)
+
+
+@pytest.mark.parametrize("roster", tuple(measure.FRONTIER_ROSTERS))
+def test_every_frontier_icp_roster_loads_and_prices_cleanly(roster):
+    import io
+    from lab_arena import collection_prices, ranked_campaign
+    from lab_arena.collection_governor import GovernedIntake
+    from lab_arena.collection_intake import correction_pair
+
+    _, models, routes, cap = measure.frontier_roster_config(roster)
+    raw = measure.frontier_manifest(roster)
+    spec = measure.load_frontier(raw)
+    assert spec.batch_id == measure.frontier_batch_id(roster)
+    assert measure.frontier_roster_for_batch(spec.batch_id) == roster
+    assert len(spec.slots) == 96
+    assert correction_pair(routes) is None
+
+    rows = {}
+    for model, tag in routes.items():
+        limits = ranked_campaign.provider_policy(model)["max_price"]
+        rows[model] = dict(
+            model_id=model, tag=tag, name="Provider | " + ranked_campaign.REVISIONS[model], status=0,
+            safety_retention=False, quantization="fp8", provider_name="Provider " + tag,
+            supported_parameters=sorted(ranked_campaign.REQUIRED_PARAMETERS),
+            pricing={"prompt": str(limits["prompt"] / 1e6), "completion": str(limits["completion"] / 1e6)},
+        )
+
+    def catalog(request, timeout):
+        url = request.full_url
+        if url.endswith("/zdr"):
+            return io.BytesIO(json.dumps({"data": list(rows.values())}).encode())
+        model = url.split("/models/", 1)[1].rsplit("/endpoints", 1)[0]
+        return io.BytesIO(json.dumps({"data": {"id": model, "endpoints": [rows[model]]}}).encode())
+
+    governor = GovernedIntake(SimpleNamespace(), SimpleNamespace(), 1, routes, lambda: 1)
+    orig_open = collection_prices.broker._DIRECT_URLOPEN
+    collection_prices.broker._DIRECT_URLOPEN = catalog
+    try:
+        for model in models:
+            priced = governor.prices(model)
+            assert priced["endpoint_providers"] == {model: "Provider " + routes[model]}
+            body = measure.frontier_request(model, "ICP-s1")
+            reserve = broker.max_openrouter_cost_microusd(priced, model, body, max_output_tokens=body["max_tokens"])
+            assert 0 < reserve <= cap
+    finally:
+        collection_prices.broker._DIRECT_URLOPEN = orig_open

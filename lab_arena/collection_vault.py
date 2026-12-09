@@ -45,14 +45,20 @@ def _ranked_harness(path):
     return native.load_harness(path)
 
 
-def _ranked_wire_hash(case, model, history):
+def _ranked_wire_hash(case, model, history, *, strict_schema=False):
     from lab_arena import collection_ranked_campaign as native, ranked_campaign
     path = os.getenv("LAB_ARENA_RANKED_HARNESS")
     if not path:
         raise ValueError("ranked_gateway_fixture_unavailable")
     with _RANKED_IMPORT_LOCK:
         harness = _ranked_harness(path)
-    fixture = native.load_case(harness, case.market, case.seed, bounded_actions=case in native.ranked_cases.cases(True))
+    fixture = native.load_case(
+        harness,
+        case.market,
+        case.seed,
+        bounded_actions=case in native.ranked_cases.cases(True),
+        strict_schema=strict_schema,
+    )
     actions = iter(history)
 
     class AtRequestedTurn(Exception):
@@ -338,10 +344,16 @@ def consume(database, document, caller):
                     or collection_icp_fit.frontier_request_hashes().get((model, scenario)) != document["request_hash"]):
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             matched = []
+            strict_ranked = False
         elif gtm_workflow:
             initial_digest = str(document.get("initial_messages_sha256", "")).removeprefix("sha256:")
             scenario = collection_gtm_workflows.initial_hashes().get(initial_digest)
-            allowed_gtm = {**ranked_campaign.GATE0_ROUTES, **ranked_campaign.GTM_SONNET_ROUTES}
+            allowed_gtm = {
+                **ranked_campaign.GATE0_ROUTES,
+                **ranked_campaign.GTM_SONNET_ROUTES,
+                **ranked_campaign.GTM_SOL_SONNET_ROUTES,
+                **ranked_campaign.GTM_OPEN27B_ROUTES,
+            }
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or scenario is None or turn != 0
                     or model not in allowed_gtm
@@ -353,20 +365,29 @@ def consume(database, document, caller):
                     or collection_gtm_workflows.request_hashes().get((model, scenario)) != document["request_hash"]):
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             matched = []
+            strict_ranked = False
         else:
             matched = [case for case in ranked_cases.cases() + ranked_cases.cases(True) if
                        document.get("initial_messages_sha256") == "sha256:" + case.ranked_initial_messages_sha256]
+            strict_ranked = (
+                document.get("response_schema_sha256") == "sha256:" + ranked_cases.STRICT_ACTION_SCHEMA_SHA256
+            )
+            allowed_ranked_schemas = (
+                "sha256:" + ranked_cases.ACTION_SCHEMA_SHA256,
+                "sha256:" + ranked_cases.STRICT_ACTION_SCHEMA_SHA256,
+            )
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or len(matched) != 1
                     or model not in ranked_campaign.ALL_ROUTES or ranked_campaign.ALL_ROUTES[model] != route
-                    or document.get("response_schema_sha256") != "sha256:" + ranked_cases.ACTION_SCHEMA_SHA256
+                    or document.get("response_schema_sha256") not in allowed_ranked_schemas
                     or document["tokens"] != ranked_campaign.MAX_OUTPUT_TOKENS
                     or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             scenario = f"RP-s{matched[0].ordinal}"
+            wire_kwargs = {"strict_schema": True} if strict_ranked else {}
             if (not isinstance(history, list) or len(history) != turn
                     or any(not isinstance(content, str) for content in history)
-                    or _ranked_wire_hash(matched[0], model, history) != document["request_hash"]):
+                    or _ranked_wire_hash(matched[0], model, history, **wire_kwargs) != document["request_hash"]):
                 raise ValueError("standing_vault_invalid_evaluation_wire")
     from lead_order_vault import icp_fit
     measurement = isinstance(document["request"], str) and document["request"].startswith("icp-")
@@ -421,7 +442,7 @@ def consume(database, document, caller):
         # Old prompt variants and multi-batch rosters resolve their immutable
         # batch from the job row; keep the pinned bounded Claude canary on v1.
         rpc = "collection_consume_evaluation_request_v2"
-        if matched and matched[0] in ranked_cases.cases(True) and model in ranked_campaign.MODELS:
+        if matched and not strict_ranked and matched[0] in ranked_cases.cases(True) and model in ranked_campaign.MODELS:
             from lab_arena.collection_ranked_spec import batch_id
             rpc = "collection_consume_evaluation_request_v1"
             grant_binding = {"p_batch": batch_id(bounded_actions=True)}

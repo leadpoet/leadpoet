@@ -100,7 +100,10 @@ def test_case_bank_grader_and_manifest_integrity():
     bank = gtm.cases()
     assert len(bank) == 80
     assert len(gtm.initial_hashes()) == 80
-    assert len(gtm.request_hashes()) == 240  # 80 cases x 3 distinct models (Mini, Sol, Sonnet)
+    assert len(gtm.request_hashes()) == 400  # 80 cases x 5 distinct models (Mini, Sol, Sonnet, Qwen27B, DeepSeek-v4-Pro)
+    for roster in ("gate0", "sonnet", "sol_sonnet", "open27b"):
+        assert gtm.roster_for_batch(gtm.batch_id(roster)) == roster
+        assert len(gtm.load(gtm.manifest(roster)).slots) == 160
     for cid in bank:
         ans = _oracle_answer(cid)
         g = gtm.grade_decision(cid, ans)
@@ -117,7 +120,13 @@ def test_case_bank_grader_and_manifest_integrity():
 
 @pytest.mark.parametrize(
     "model",
-    [ranked_campaign.MINI, ranked_campaign.SOL, ranked_campaign.SONNET],
+    [
+        ranked_campaign.MINI,
+        ranked_campaign.SOL,
+        ranked_campaign.SONNET,
+        ranked_campaign.QWEN27B,
+        ranked_campaign.DEEPSEEK_V4_PRO,
+    ],
 )
 def test_vault_and_gateway_authorize_exact_gtm_evaluation_wire(monkeypatch, model):
     cid = "GTM-s41"

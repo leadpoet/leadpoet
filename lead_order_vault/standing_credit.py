@@ -126,7 +126,7 @@ PUBLIC_PAGE_SUFFIXES = frozenset({"htm", "html", "shtml", "xhtml", "asp", "aspx"
 
 def public_html_page_url(value):
     """True for an exact https corporate page URL that the public profile may fetch."""
-    from urllib.parse import urlsplit
+    from urllib.parse import unquote, urlsplit
 
     if not isinstance(value, str) or len(value) > 2048 or any(c.isspace() for c in value):
         return False
@@ -137,9 +137,20 @@ def public_html_page_url(value):
             return False
     except ValueError:
         return False
-    name = url.path.rsplit("/", 1)[-1]
-    if name.startswith("."):
-        return False  # dotfiles and hidden server files are not pages
+    # Judge the path the server will see: decode escapes (%2E, %66) first.
+    path = unquote(url.path)
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c in ";\\" for c in path):
+        return False  # path parameters and separators servers strip or remap
+    segments = path.split("/")
+    if any(part.startswith(".") for part in segments):
+        return False  # hidden files and folders, "." and ".." are not pages
+    names = [part for part in segments if part]
+    if not names:
+        return True  # the site root
+    # A trailing slash does not hide the file it follows (/report.pdf/).
+    name = names[-1]
+    if name != name.rstrip(".~"):
+        return False  # servers drop a trailing dot or tilde and serve the file
     stem, dot, suffix = name.rpartition(".")
     if not dot or not suffix.isalnum():
         return True  # no file suffix: an ordinary page or directory path

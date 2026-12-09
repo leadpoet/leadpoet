@@ -266,20 +266,36 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     install(p, 891)
     install(p, 891)
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 14
+    install(p, 892)
+    install(p, 892)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 22
 
-    # Gate 0 v2 (891) also claims and settles cleanly.
-    gate0_v2 = batch_id(gate0=True)
+    # Gate 0 v3 (892) and Ranked Sol+Sonnet (892) claim and settle cleanly.
+    gate0_v3 = batch_id(gate0=True)
     for slot in range(2):
         p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
-              (gate0_v2, slot, g0_caps[g0_models[slot]]), owner=True)
-    jm_v2 = claim_eval(gate0_v2, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
+              (gate0_v3, slot, g0_caps[g0_models[slot]]), owner=True)
+    jm_v3 = claim_eval(gate0_v3, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
                        g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.MINI)
-    assert jm_v2["slot"] == 0
-    settle_eval(jm_v2, "primeintellect/flex", "g0-v2-mini-0")
+    assert jm_v3["slot"] == 0
+    settle_eval(jm_v3, "primeintellect/flex", "g0-v3-mini-0")
 
-    for roster, second_model, second_route in (
-        ("gate0", ranked_campaign.SOL, "azure"),
-        ("sonnet", SONNET, "google-vertex/global"),
+    rss_batch = batch_id(sol_sonnet=True)
+    rss_models = [m for _ in range(36) for m in ranked_campaign.RANKED_SOL_SONNET_MODELS]
+    rss_caps = {m: ranked_campaign.CAPS_MICROUSD[m] for m in ranked_campaign.RANKED_SOL_SONNET_MODELS}
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (rss_batch, slot, rss_caps[rss_models[slot]]), owner=True)
+    jr_sol = claim_eval(rss_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rss_models,
+                        rss_caps, ranked_campaign.RANKED_SOL_SONNET_ROUTES, ranked_campaign.SOL)
+    assert jr_sol["slot"] == 0
+    settle_eval(jr_sol, "azure", "rss-sol-0")
+
+    for roster, first_model, first_route, second_model, second_route in (
+        ("gate0", ranked_campaign.MINI, "primeintellect/flex", ranked_campaign.SOL, "azure"),
+        ("sonnet", ranked_campaign.MINI, "primeintellect/flex", SONNET, "google-vertex/global"),
+        ("sol_sonnet", ranked_campaign.SOL, "azure", SONNET, "google-vertex/global"),
+        ("open27b", ranked_campaign.QWEN27B, "deepinfra/fp8", ranked_campaign.DEEPSEEK_V4_PRO, "deepinfra/fp8"),
     ):
         g_batch = gtm_measure.batch_id(roster)
         _, r_models, r_routes = gtm_measure.roster_config(roster)
@@ -292,13 +308,13 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                 (g_batch, slot),
                 owner=True,
             )
-        jm = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, ranked_campaign.MINI)
+        jm = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, first_model)
         assert jm["slot"] == 0
-        settle_eval(jm, "primeintellect/flex", f"gtm-{roster}-mini-0")
-        assert claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, ranked_campaign.MINI) is None
+        settle_eval(jm, first_route, f"gtm-{roster}-first-0")
+        assert claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, first_model) is None
         js = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, second_model)
         assert js["slot"] == 1
-        settle_eval(js, second_route, f"gtm-{roster}-other-1")
-        jm2 = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, ranked_campaign.MINI)
+        settle_eval(js, second_route, f"gtm-{roster}-second-1")
+        jm2 = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, first_model)
         assert jm2["slot"] == 2
-        settle_eval(jm2, "primeintellect/flex", f"gtm-{roster}-mini-2", extra_turn_blocked=True)
+        settle_eval(jm2, first_route, f"gtm-{roster}-first-2", extra_turn_blocked=(roster in ("gate0", "open27b")))

@@ -121,6 +121,60 @@ def _response_format(tools: list[dict[str, Any]]) -> dict[str, Any]:
         "additionalProperties": False}}}
 
 
+def _strict_parameters(params: dict[str, Any]) -> dict[str, Any]:
+    required = set(params.get("required") or ())
+    props = {}
+    for key, spec in params.get("properties", {}).items():
+        cleaned = {k: v for k, v in spec.items() if k not in ("minimum", "maximum", "minItems", "maxItems")}
+        if "items" in cleaned and isinstance(cleaned["items"], dict):
+            item_spec = cleaned["items"]
+            if item_spec.get("type") == "object" or "properties" in item_spec:
+                cleaned["items"] = _strict_parameters(item_spec)
+            else:
+                cleaned["items"] = {k: v for k, v in item_spec.items() if k not in ("minimum", "maximum", "minItems", "maxItems")}
+        if cleaned.get("type") == "object" or "properties" in cleaned:
+            cleaned = _strict_parameters(cleaned)
+        if key not in required and key != "page":
+            t = cleaned.get("type")
+            if isinstance(t, str):
+                cleaned = {**cleaned, "type": [t, "null"]}
+        props[key] = cleaned
+    return {
+        "type": "object",
+        "properties": props,
+        "required": list(props.keys()),
+        "additionalProperties": False,
+    }
+
+
+def _strict_response_format(tools: list[dict[str, Any]]) -> dict[str, Any]:
+    choices = [
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "enum": [tool["function"]["name"]]},
+                "arguments": _strict_parameters(tool["function"]["parameters"]),
+            },
+            "required": ["name", "arguments"],
+            "additionalProperties": False,
+        }
+        for tool in tools
+    ]
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "actions",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {"calls": {"type": "array", "items": {"anyOf": choices}}},
+                "required": ["calls"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
 @dataclass(frozen=True)
 class NativeHarness:
     """Modules from the exact campaign-fixtures commit; no copied scorer."""
@@ -210,7 +264,14 @@ def load_harness(root: str | Path) -> NativeHarness:
                 sys.modules[name] = previous
 
 
-def load_case(harness: NativeHarness, market: str, seed: int, *, bounded_actions=False) -> FrozenCase:
+def load_case(
+    harness: NativeHarness,
+    market: str,
+    seed: int,
+    *,
+    bounded_actions: bool = False,
+    strict_schema: bool = False,
+) -> FrozenCase:
     """Build one exact ranked development case and verify both frozen hashes."""
 
     found = {(case.market, case.seed): case for case in ranked_cases.cases(bounded_actions)}.get((market, seed))
@@ -236,8 +297,9 @@ def load_case(harness: NativeHarness, market: str, seed: int, *, bounded_actions
                  ensure_ascii=False, sort_keys=True, separators=(",", ":"))}]
     if _digest(messages) != found.ranked_initial_messages_sha256:
         raise RankedCampaignError("native first prompt hash changed")
-    response_format = _response_format(harness.run.TOOLS)
-    if _digest(response_format) != ranked_cases.ACTION_SCHEMA_SHA256:
+    response_format = _strict_response_format(harness.run.TOOLS) if strict_schema else _response_format(harness.run.TOOLS)
+    expected_schema = ranked_cases.STRICT_ACTION_SCHEMA_SHA256 if strict_schema else ranked_cases.ACTION_SCHEMA_SHA256
+    if _digest(response_format) != expected_schema:
         raise RankedCampaignError("native action schema hash changed")
     return FrozenCase(harness, found, task, brief, shortlist, messages, harness.run.TOOLS, response_format)
 
@@ -247,7 +309,12 @@ def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str,
     """Execute the original tool loop against an injected, provider-neutral callback."""
 
     contract = _contract()
-    if model not in (*contract.MODELS, *getattr(contract, "GATE0_MODELS", ())) or not callable(provider_call):
+    allowed_models = (
+        *contract.MODELS,
+        *getattr(contract, "GATE0_MODELS", ()),
+        *getattr(contract, "RANKED_SOL_SONNET_MODELS", ()),
+    )
+    if model not in allowed_models or not callable(provider_call):
         raise RankedCampaignError("unsupported frontier model or provider callback")
     return _run_case(case, model, provider_call, contract, public_actions)
 
@@ -350,7 +417,7 @@ def _run_case(case, model, provider_call, contract, public_actions):
             "provenance": {"manifest_sha256": ranked_cases.MANIFEST_SHA256,
                            "runner_sha256": ranked_cases.RUNNER_SHA256,
                            "harness_commit": ranked_cases.HARNESS_COMMIT,
-                           "action_schema_sha256": ranked_cases.ACTION_SCHEMA_SHA256}}
+                           "action_schema_sha256": _digest(case.response_format)}}
 
 
 __all__ = ["COMPONENT_SHA256", "FrozenCase", "NativeHarness", "RankedCampaignError", "load_case", "load_harness", "run_case"]

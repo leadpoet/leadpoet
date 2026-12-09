@@ -16,6 +16,8 @@ from lead_order_vault import standing_credit
     "https://www.sec.gov/Archives/edgar/data/1647639/000164763926000084/0001647639-26-000084-index.htm",
     "https://www.example.com/press/2026/acme-launches-x.html",
     "https://investors.example.com/news/default.aspx",
+    "https://ir.upstart.com/news-releases/news-release-details/usf-credit-union-selects-upstart-personal-lending",
+    "https://www.example.com/v2.1/about",
 ])
 def test_corporate_pages_are_public_html_requests(url):
     assert standing_credit.public_html_page_url(url)
@@ -34,6 +36,24 @@ def test_corporate_pages_are_public_html_requests(url):
     "https://www.example.com/files/export.tar.gz",
     "https://www.example.com/logo.png",
     "https://www.example.com/.env",
+    # Disguised file suffixes and hidden folders that servers resolve to files.
+    "https://www.example.com/x.pdf;jsessionid=1",
+    "https://www.example.com/x;y/about",
+    "https://www.example.com/x%2Epdf",
+    "https://www.example.com/x%2epdf",
+    "https://www.example.com/x.pd%66",
+    "https://www.example.com/x.pdf.",
+    "https://www.example.com/x.pdf%20",
+    "https://www.example.com/x.pdf~",
+    "https://www.example.com/x.json;",
+    "https://www.example.com/file.pdf/",
+    "https://www.example.com/file.pdf//",
+    "https://www.example.com/.git/config",
+    "https://www.example.com/a/./b",
+    "https://www.example.com/a/../b",
+    "https://www.example.com/x%5Cy.pdf",
+    "https://www.example.com/x%00.html",
+    "https://www.example.com/news/q3%20results",
     "https://www.example.com/news/acme launches",
     "https:///no-host",
     "ftp://www.example.com/file",

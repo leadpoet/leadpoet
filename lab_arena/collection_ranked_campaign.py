@@ -305,19 +305,23 @@ def load_case(
 
 
 def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
-             *, public_actions: bool = False, checks: str | None = None) -> dict[str, Any]:
+             *, public_actions: bool = False, checks: str | None = None,
+             contract: Any = None) -> dict[str, Any]:
     """Execute the original tool loop against an injected, provider-neutral callback.
 
     ``checks`` puts the reviewed submit checks in front of the campaign: "block" sends a list that breaks
     a rule back to the model, "shadow" only counts. None is the original loop, byte for byte.
     """
 
-    contract = _contract()
+    contract = _contract() if contract is None else contract
     allowed_models = (
         *contract.MODELS,
         *getattr(contract, "GATE0_MODELS", ()),
         *getattr(contract, "RANKED_SOL_SONNET_MODELS", ()),
         *getattr(contract, "RANKED_OPEN27B_MODELS", ()),
+        *getattr(contract, "RANKED_MINI_QWEN_MODELS", ()),
+        *getattr(contract, "RANKED_KIMI_FLASH_MODELS", ()),
+        *getattr(contract, "RANKED_SMALL_NEMOTRON_MODELS", ()),
     )
     if model not in allowed_models or not callable(provider_call):
         raise RankedCampaignError("unsupported frontier model or provider callback")

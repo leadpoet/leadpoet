@@ -194,6 +194,19 @@ def _check_training_claim(document):
         raise ValueError("training_liability_too_low")
 
 
+def _evidence_grant_deployed():
+    """Whether the deployed research grant file is a company evidence grant. Any doubt: no."""
+    import json
+    from scripts.collection_review import read_file
+
+    path = os.environ.get("LAB_ARENA_COLLECTION_RESEARCH_GRANT_FILE")
+    try:
+        document = json.loads(read_file(path, maximum=1024 * 1024)) if path else None
+    except Exception:  # The original research loader then reports its own refusal.
+        return False
+    return isinstance(document, dict) and document.get("schema") == "collection.company-evidence-grant.v1"
+
+
 def consume(database, document, caller):
     token = os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")
     if (
@@ -255,23 +268,41 @@ def consume(database, document, caller):
     if evaluation != bool(eval_request):
         raise ValueError("standing_vault_invalid_evaluation_scope")
     research_responses = document.get("research_responses") is True
+    evidence_grant = False
     if "tool" in document or research_responses:
         from lab_arena.collection_research_capture import ResearchGrant
 
-        grant = ResearchGrant.deployed()
+        evidence_grant = _evidence_grant_deployed()
+        if evidence_grant:
+            # Imported only for a deployed company evidence grant; ordinary research never loads it.
+            from lab_arena.collection_evidence_grant import EvidenceGrant
+
+            grant = EvidenceGrant.deployed()
+        else:
+            grant = ResearchGrant.deployed()
         grant.active()
         approved = grant.document
-        grant_binding = dict(p_registration=approved["registration_id"], p_batch=approved["batch_id"],
-                             p_scenario=approved["scenario_id"], p_model=approved["model"])
-        if not grant.independent and document["hotkey"] != approved["miner_hotkey"]:
-            raise ValueError("research funding holder differs")
+        if evidence_grant:
+            # Company evidence lookups call no model and make only their four fixed tool requests.
+            if research_responses or "tool" not in document:
+                raise ValueError("research request outside approved grant")
+        else:
+            grant_binding = dict(p_registration=approved["registration_id"], p_batch=approved["batch_id"],
+                                 p_scenario=approved["scenario_id"], p_model=approved["model"])
+            if not grant.independent and document["hotkey"] != approved["miner_hotkey"]:
+                raise ValueError("research funding holder differs")
     if "tool" in document:
         from lab_arena.collection_research_capture import PASSIVE
 
         if set(document) != {"job", "lease", "request", "boot", "envelope_hash", "hotkey",
                              "request_hash", "tool", "parameters_hash"}:
             raise ValueError("standing_vault_invalid_research")
-        if (document["tool"] not in PASSIVE
+        if evidence_grant:
+            # Bind the reservation to the one slot that approved this exact request. The
+            # consume function refuses a job whose own batch, scenario or model differs.
+            grant_binding = dict(p_registration=None, p_batch=approved["batch_id"], p_model=approved["model"],
+                                 p_scenario=grant.scenario_for_request(document["tool"], document["parameters_hash"]))
+        elif (document["tool"] not in PASSIVE
                 or document["parameters_hash"] not in approved["deepline_requests"]):
             raise ValueError("research request outside approved grant")
         args = {"p_" + k: document[k] for k in ("job", "lease", "request", "boot", "envelope_hash", "hotkey")}

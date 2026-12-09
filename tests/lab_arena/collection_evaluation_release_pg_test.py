@@ -533,12 +533,14 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (rmq_batch,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 52
 
-    for r_kwargs, r_models_pair, r_routes_map, tag in (
-        ({"mini_qwen": True}, ranked_campaign.RANKED_MINI_QWEN_MODELS, ranked_campaign.RANKED_MINI_QWEN_ROUTES, "rmq2"),
-        ({"kimi_flash": True}, ranked_campaign.RANKED_KIMI_FLASH_MODELS, ranked_campaign.RANKED_KIMI_FLASH_ROUTES, "rkf"),
-        ({"small_nemotron": True}, ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS, ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES, "rsn"),
+    rmq2_batch = plan(mini_qwen=True, cohort="mini_qwen_v2")[1]
+    rkf1_batch = plan(kimi_flash=True, cohort="kimi_flash_v1")[1]
+    rsn1_batch = plan(small_nemotron=True, cohort="small_nemotron_v1")[1]
+    for rb, r_models_pair, r_routes_map, tag in (
+        (rmq2_batch, ranked_campaign.RANKED_MINI_QWEN_MODELS, ranked_campaign.RANKED_MINI_QWEN_ROUTES, "rmq2"),
+        (rkf1_batch, ranked_campaign.RANKED_KIMI_FLASH_MODELS, ranked_campaign.RANKED_KIMI_FLASH_ROUTES, "rkf"),
+        (rsn1_batch, ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS, ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES, "rsn"),
     ):
-        rb = batch_id(**r_kwargs)
         rm = [m for _ in range(36) for m in r_models_pair]
         rc = {m: ranked_campaign.CAPS_MICROUSD[m] for m in r_models_pair}
         for slot in range(2):
@@ -566,3 +568,28 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         ji1 = claim_eval(ib, icp_measure.SOURCE, i_all_cases, i_all_models, i_caps, ir_map, im_pair[1])
         assert ji1["slot"] == 1
         settle_eval(ji1, ir_map[im_pair[1]], f"icp-{icp_roster}-1")
+
+    # 10. Migration 899: 900s Ranked Prospecting v3/v2 rosters after run_case contract + allowlist fix.
+    install(p, 899)
+    install(p, 899)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id IN (%s,%s,%s)",
+                 (rmq2_batch, rkf1_batch, rsn1_batch), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 58
+
+    for r_kwargs, r_models_pair, r_routes_map, tag in (
+        ({"mini_qwen": True}, ranked_campaign.RANKED_MINI_QWEN_MODELS, ranked_campaign.RANKED_MINI_QWEN_ROUTES, "rmq3"),
+        ({"kimi_flash": True}, ranked_campaign.RANKED_KIMI_FLASH_MODELS, ranked_campaign.RANKED_KIMI_FLASH_ROUTES, "rkf2"),
+        ({"small_nemotron": True}, ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS, ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES, "rsn2"),
+    ):
+        rb = batch_id(**r_kwargs)
+        rm = [m for _ in range(36) for m in r_models_pair]
+        rc = {m: ranked_campaign.CAPS_MICROUSD[m] for m in r_models_pair}
+        for slot in range(2):
+            p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+                  (rb, slot, rc[rm[slot]]), owner=True)
+        j0 = claim_eval(rb, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rm, rc, r_routes_map, r_models_pair[0])
+        assert j0["slot"] == 0
+        settle_eval(j0, r_routes_map[r_models_pair[0]], f"{tag}-0")
+        j1 = claim_eval(rb, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rm, rc, r_routes_map, r_models_pair[1])
+        assert j1["slot"] == 1
+        settle_eval(j1, r_routes_map[r_models_pair[1]], f"{tag}-1")

@@ -392,6 +392,8 @@ ARENA_DEEPLINE_TOOLS = frozenset(
         "predictleads_company_job_openings",
         "predictleads_company_news_events",
         "twitterapi_tweets_by_ids",
+        "peopledatalabs_enrich_company",
+        "predictleads_company_technology_detections",
     }
 )
 

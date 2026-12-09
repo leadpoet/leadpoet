@@ -503,6 +503,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert jr_mq_qwen["slot"] == 1
     settle_eval(jr_mq_qwen, "deepinfra/fp8", "rmq-qwen-1")
 
+    p.sql("UPDATE collection_worker_limit SET park_flash_flex=false", owner=True)
     for roster_name, m0, r0, m1, r1 in (
         ("nemotron_flash", ranked_campaign.NEMOTRON_SUPER, "deepinfra/fp4",
          ranked_campaign.DEEPSEEK_V41_FLASH, "particle-ai/us/flex"),

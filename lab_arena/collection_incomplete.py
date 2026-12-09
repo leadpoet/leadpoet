@@ -12,13 +12,21 @@ def incomplete_generator_proof(objects, batch, job_id):
     return proof[0] if proof else None
 
 
-def cooldown_interruption_cause(objects, batch, job_id, expected_digest):
-    """Verify the original interruption; a generic call error also needs a ledger 429."""
+COOLDOWN_CAUSES = ("CollectionRouteBackoff", "CollectionCallError")
+
+
+def verified_interruption_cause(objects, batch, job_id, expected_digest):
+    """Return the cause of the original interruption pinned by expected_digest."""
     proof = _verified_interruption(objects, batch, job_id)
     if not proof or proof[0] != expected_digest:
         return None
-    cause = proof[1]
-    return cause if cause in ("CollectionRouteBackoff", "CollectionCallError") else None
+    return proof[1]
+
+
+def cooldown_interruption_cause(objects, batch, job_id, expected_digest):
+    """Verify the original interruption; a generic call error also needs a ledger 429."""
+    cause = verified_interruption_cause(objects, batch, job_id, expected_digest)
+    return cause if cause in COOLDOWN_CAUSES else None
 
 
 def _verified_interruption(objects, batch, job_id):

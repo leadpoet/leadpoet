@@ -42,10 +42,8 @@ def test_window_is_positive_and_bounded():
 def test_verify_returns_only_pinned_system_interruptions(monkeypatch, cause, eligible):
     expected = "sha256:" + "b" * 64
     monkeypatch.setattr(
-        "scripts.reconcile_cooldown_reimbursements.cooldown_interruption_cause",
-        lambda objects, batch, job, digest: (
-            cause if eligible and digest == expected else None
-        ),
+        "scripts.reconcile_cooldown_reimbursements.verified_interruption_cause",
+        lambda objects, batch, job, digest: cause if digest == expected else None,
     )
     objects = object()
     row = (
@@ -114,7 +112,7 @@ class PagingDatabase(FakeDatabase):
 def test_reconcile_preview_uses_canonical_read_only_rpc(monkeypatch):
     expected = "sha256:" + "a" * 64
     monkeypatch.setattr(
-        "scripts.reconcile_cooldown_reimbursements.cooldown_interruption_cause",
+        "scripts.reconcile_cooldown_reimbursements.verified_interruption_cause",
         lambda objects, batch, job, digest: (
             "CollectionRouteBackoff" if digest == expected else None
         ),

@@ -13,6 +13,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 from tempfile import NamedTemporaryFile
 from uuid import UUID
 from pathlib import Path
@@ -20,7 +21,8 @@ from pathlib import Path
 from psycopg2.extras import Json
 
 from lab_arena.collection_incomplete import (
-    cooldown_interruption_cause,
+    COOLDOWN_CAUSES,
+    verified_interruption_cause,
 )
 from lab_arena.service import S3ObjectStore
 from scripts.arena_rds_migration import connect
@@ -81,7 +83,32 @@ def window(since, until):
 PAGE_SIZE = 256
 
 
-def candidate_page(db, since, until, cursor, limit, pending):
+# A pending sweep skips jobs whose pinned original evidence can never be reimbursed.
+SETTLED = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/sha256:[0-9a-f]{64}$")
+
+# A failed job takes no new calls and receipt statuses never change. Once every final
+# call has a receipt, a generic call error without the owner RPC's final 429 never
+# becomes eligible. Same 429 test as collection_reimburse_verified_interruption_v1.
+REFUSED_FINAL_CALL = """
+    SELECT j.job_id::text FROM public.collection_jobs j
+     WHERE j.job_id=ANY(%s::uuid[])
+       AND NOT EXISTS(SELECT FROM public.collection_calls c
+           JOIN public.collection_call_receipts r USING(job_id,request_id)
+           WHERE c.job_id=j.job_id AND c.provider='openrouter'
+             AND c.key_id=j.openrouter_key_id AND r.http_status=429
+             AND NOT EXISTS(SELECT FROM public.collection_calls later
+                            WHERE later.job_id=c.job_id AND later.request_id<>c.request_id
+                              AND later.created_at>=c.created_at))
+       AND NOT EXISTS(SELECT FROM public.collection_calls last
+           WHERE last.job_id=j.job_id
+             AND NOT EXISTS(SELECT FROM public.collection_call_receipts r
+                            WHERE (r.job_id,r.request_id)=(last.job_id,last.request_id))
+             AND NOT EXISTS(SELECT FROM public.collection_calls later
+                            WHERE later.job_id=last.job_id AND later.created_at>last.created_at))
+"""
+
+
+def candidate_page(db, since, until, cursor, limit, pending, settled=()):
     with db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
@@ -93,6 +120,10 @@ def candidate_page(db, since, until, cursor, limit, pending):
             else:
                 predicate = "AND (j.created_at,j.job_id) > (%s,%s::uuid)"
                 params = (since, until, cursor[0], cursor[1], limit)
+            if pending and settled:
+                predicate += """
+                    AND NOT (j.job_id::text||'/'||g.incomplete_generator_sha256)=ANY(%s::text[])"""
+                params = params[:-1] + (sorted(settled), limit)
             if pending:
                 # The owner RPC validates every original receipt. This hint removes
                 # free calls and already credited charges before fetching evidence.
@@ -127,27 +158,49 @@ def candidate_pages(db, since, until):
         cursor = page[-1][:2]
 
 
-def verify(objects, rows, workers):
-    """Hash-verify private evidence and return only eligible proof metadata."""
+def verify(objects, rows, workers, settled=None):
+    """Hash-verify private evidence and return only eligible proof metadata.
+
+    A pending sweep passes a set that collects jobs whose pinned evidence names
+    another cause; those can never be reimbursed.
+    """
 
     def inspect(row):
         _, job_id, batch, expected_digest = row
-        cause = cooldown_interruption_cause(objects, batch, job_id, expected_digest)
-        if cause is None:
-            return None
+        cause = verified_interruption_cause(objects, batch, job_id, expected_digest)
+        if cause not in COOLDOWN_CAUSES:
+            return None, cause is not None
         return {
             "job": job_id,
             "batch": batch,
             "proof": expected_digest,
             "cause": cause,
-        }
+        }, False
 
     verified = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for item in pool.map(inspect, rows):
+        for row, (item, never) in zip(rows, pool.map(inspect, rows)):
             if item is not None:
                 verified.append(item)
+            elif never and settled is not None:
+                settled.add(f"{row[1]}/{row[3]}")
     return verified
+
+
+def without_refused_final_calls(db, proofs, settled):
+    """Drop generic call errors whose final call can never be the required 429."""
+    generic = [item["job"] for item in proofs if item.get("cause") == "CollectionCallError"]
+    if not generic:
+        return proofs
+    with db:
+        with db.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute("SET LOCAL ROLE lab_arena_owner")
+            cur.execute("SET LOCAL statement_timeout='15s'")
+            cur.execute(REFUSED_FINAL_CALL, (generic,))
+            refused = {row[0] for row in cur.fetchall()}
+    settled.update(f"{item['job']}/{item['proof']}" for item in proofs if item["job"] in refused)
+    return [item for item in proofs if item["job"] not in refused]
 
 
 def record_reimbursements(db, proofs, *, apply):
@@ -234,6 +287,10 @@ def pending_visit(db, objects, since, until, state_file, *, apply, workers, limi
         position = {}
     if position and position["since"] != since.isoformat():
         raise ValueError("pending cursor belongs to a different authorization window")
+    settled = position.get("settled", [])
+    if not isinstance(settled, list) or not all(isinstance(key, str) and SETTLED.match(key) for key in settled):
+        raise ValueError("pending cursor has malformed settled jobs")
+    settled = set(settled)
     left = parse_utc(position["slice"]) if "slice" in position else since
     horizon = parse_utc(position["horizon"]) if "horizon" in position else until
     if not since <= left < horizon <= until:
@@ -245,8 +302,9 @@ def pending_visit(db, objects, since, until, state_file, *, apply, workers, limi
         cursor = (parse_utc(stamp), str(UUID(job)))
         if not left <= cursor[0] < stop:
             raise ValueError("pending cursor lies outside its slice")
-    page = candidate_page(db, left, stop, cursor, limit, True)
-    proofs = verify(objects, page, workers)
+    page = candidate_page(db, left, stop, cursor, limit, True, settled)
+    found = set()
+    proofs = without_refused_final_calls(db, verify(objects, page, workers, found), found)
     recorded, result = record_reimbursements(db, proofs, apply=apply)
     after = [page[-1][0].isoformat(), page[-1][1]] if len(page) == limit else None
     finished = after is None and stop == horizon
@@ -255,6 +313,8 @@ def pending_visit(db, objects, since, until, state_file, *, apply, workers, limi
         # The existing unique receipt keys make this safe. Freeze the upper bound
         # so continuous arrivals cannot prevent another scan for older late bills.
         next_position = {"since": since.isoformat()}
+        if settled | found:
+            next_position["settled"] = sorted(settled | found)
         if not finished:
             next_position.update(slice=(left if after else stop).isoformat(),
                                  horizon=horizon.isoformat(), after=after)
@@ -264,7 +324,7 @@ def pending_visit(db, objects, since, until, state_file, *, apply, workers, limi
             os.fsync(temp.fileno())
         os.replace(temp.name, state_file)
     return {"candidates": len(page), "verified": len(proofs), "recorded": recorded,
-            "sweep_complete": finished, "database": result or {}}
+            "never_eligible": len(found), "sweep_complete": finished, "database": result or {}}
 
 
 def build_parser():

@@ -265,7 +265,7 @@ def _append_chunked_packs(
 
 def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
     """Fail before publishing a changed purchase of a slot. Retries reuse the original immutable ID."""
-    from lab_arena import collection_icp_fit, collection_ranked_spec
+    from lab_arena import collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
     from lead_order_vault import icp_fit
     from scripts.prepare_collection_experiment import (
         lock_pool_directory,
@@ -273,6 +273,8 @@ def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
     )
 
     evaluation_loaders = {icp_fit.SCHEMA: collection_icp_fit.load,
+                          collection_icp_fit.FRONTIER_SCHEMA: collection_icp_fit.load,
+                          collection_gtm_workflows.SCHEMA: collection_gtm_workflows.load,
                           collection_ranked_spec.SCHEMA: collection_ranked_spec.load}
     staged = {}
     with lock_pool_directory(directory):

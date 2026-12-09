@@ -94,7 +94,8 @@ def batch_versions(routes):
         return dict(icp_fit.REVISIONS)
     from lab_arena import ranked_campaign
     if routes in (ranked_campaign.ROUTES, ranked_campaign.GATE0_ROUTES,
-                  ranked_campaign.ICP_FRONTIER_ROUTES, ranked_campaign.ALL_ROUTES):
+                  ranked_campaign.ICP_FRONTIER_ROUTES, ranked_campaign.GTM_SONNET_ROUTES,
+                  ranked_campaign.ALL_ROUTES):
         return {model: ranked_campaign.REVISIONS[model] for model in routes}
     if set(routes) == set(VERSIONS):
         return VERSIONS
@@ -852,6 +853,26 @@ class CollectionBroker:
         reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body, max_output_tokens=body["max_tokens"])
         if reserve > ranked_campaign.ICP_FRONTIER_CAP_MICROUSD:
             raise CollectionCallError("frontier ICP reservation exceeds the frozen job cap")
+        return self._call("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
+                          wire, reserve, model=model)
+
+    def gtm_workflow_decision(self):
+        from lab_arena import collection_gtm_workflows, ranked_campaign
+        job = self.job
+        try:
+            roster = collection_gtm_workflows.roster_for_batch(str(job.get("batch_id") or ""))
+        except ValueError as exc:
+            raise CollectionCallError("wrong GTM workflow assignment") from exc
+        _, _, expected_routes = collection_gtm_workflows.roster_config(roster)
+        if (job.get("mode") != "live" or self.routes != expected_routes
+                or job.get("budget_microusd") != ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD):
+            raise CollectionCallError("wrong GTM workflow assignment")
+        model, cid = job["model"], job["scenario_id"]
+        body = collection_gtm_workflows.request_for(model, cid)
+        wire = ranked_campaign.wire_bytes(body)
+        reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body, max_output_tokens=body["max_tokens"])
+        if reserve > ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD:
+            raise CollectionCallError("GTM workflow reservation exceeds the frozen job cap")
         return self._call("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
                           wire, reserve, model=model)
 

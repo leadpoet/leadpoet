@@ -553,11 +553,13 @@ def main(argv=None):
 
     from lab_arena import collection_research_pool
     from lead_order_vault import icp_fit
-    from lab_arena import collection_ranked_spec
+    from lab_arena import collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
     if raw.get("schema") == collection_ranked_spec.SCHEMA:
         p.error("ranked prospecting results are evaluation only")
-    if raw.get("schema") == icp_fit.SCHEMA:
+    if raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA):
         p.error("ICP comparison results are evaluation only; use prepare_collection_experiment icp-fit report")
+    if raw.get("schema") == collection_gtm_workflows.SCHEMA:
+        p.error("GTM workflow results are evaluation only; use prepare_collection_experiment gtm-workflows report")
     if raw.get("schema") == collection_research_pool.SCHEMA:
         if args.action != "export":
             p.error("licensed research supports export of independently verified completed jobs")

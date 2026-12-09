@@ -93,7 +93,7 @@ def batch_versions(routes):
     if routes == icp_fit.ROUTES:
         return dict(icp_fit.REVISIONS)
     from lab_arena import ranked_campaign
-    if routes in (ranked_campaign.ROUTES, ranked_campaign.GATE0_ROUTES,
+    if routes in (ranked_campaign.ROUTES, ranked_campaign.GATE0_ROUTES, ranked_campaign.SUBMIT_CHECKS_ROUTES,
                   ranked_campaign.ICP_FRONTIER_ROUTES, ranked_campaign.GTM_SONNET_ROUTES,
                   ranked_campaign.ALL_ROUTES):
         return {model: ranked_campaign.REVISIONS[model] for model in routes}
@@ -881,6 +881,7 @@ class CollectionBroker:
         model = self.job["model"]
         gate0_batch = collection_ranked_spec.batch_id(gate0=True)
         sol_sonnet_batch = collection_ranked_spec.batch_id(sol_sonnet=True)
+        checks_batch = collection_ranked_spec.batch_id(submit_checks=True)
         batch = self.job.get("batch_id")
         expected_routes = (
             ranked_campaign.GATE0_ROUTES
@@ -888,12 +889,12 @@ class CollectionBroker:
             else (
                 ranked_campaign.RANKED_SOL_SONNET_ROUTES
                 if batch == sol_sonnet_batch
-                else ranked_campaign.ROUTES
+                else ranked_campaign.SUBMIT_CHECKS_ROUTES if batch == checks_batch else ranked_campaign.ROUTES
             )
         )
         if (self.job.get("mode") != "live" or batch not in (
                 collection_ranked_spec.batch_id(), collection_ranked_spec.batch_id(True),
-                collection_ranked_spec.batch_id(bounded_actions=True), gate0_batch, sol_sonnet_batch)
+                collection_ranked_spec.batch_id(bounded_actions=True), gate0_batch, sol_sonnet_batch, checks_batch)
                 or self.routes != expected_routes or type(turn) is not int or not 0 <= turn < ranked_campaign.MAX_TURNS
                 or body.get("model") != model or body.get("provider") != ranked_campaign.provider_policy(model)
                 or self.job["budget_microusd"] != ranked_campaign.CAPS_MICROUSD[model]

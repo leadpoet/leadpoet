@@ -195,7 +195,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                      Json(cases), Json(models), Json(dict.fromkeys(routes, 0)), Json(caps),
                      POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
 
-    def settle_eval(job, route, label, *, extra_turn_blocked=False):
+    def settle_eval(job, route, label, *, extra_turn_blocked=False, roster=None, other_roster=None):
         req_hash = digest("req-" + label)
         sealed = "lov1.ranked-evaluation-fixture"
         env_hash = digest(sealed)
@@ -203,7 +203,12 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", req_hash, 80)["status"] == "reserved"
         core = (job["job_id"], token, "eval-0", req_hash, env_hash, job["miner_hotkey"], job["model"], route, 50, boot)
         sql = "select public.collection_consume_evaluation_request_v2(" + ",".join(["%s"] * 13) + ")"
-        receipt = p.sql(sql, (*core, job["scenario_id"], None, None))
+        if roster:  # the gateway names the roster itself for a request only the checked loop can make
+            named = "select public.collection_consume_evaluation_request_v1(" + ",".join(["%s"] * 14) + ")"
+            assert p.sql(named, (*core, other_roster, job["scenario_id"], None, None)) is None
+            receipt = p.sql(named, (*core, roster, job["scenario_id"], None, None))
+        else:
+            receipt = p.sql(sql, (*core, job["scenario_id"], None, None))
         assert receipt and receipt.get("authorized")
         gen = "gen-" + label
         resp_hash = digest("resp-" + label)
@@ -318,3 +323,29 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         jm2 = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, first_model)
         assert jm2["slot"] == 2
         settle_eval(jm2, first_route, f"gtm-{roster}-first-2", extra_turn_blocked=(roster in ("gate0", "open27b")))
+
+    # 4. Migration 893: untuned Mini twice per campaign, the second run behind the submit checks.
+    install(p, 893)
+    install(p, 893)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 24
+    checks = batch_id(submit_checks=True)
+    sc_models = [ranked_campaign.MINI] * 72
+    sc_cases = [f"RP-s{i}" for i in range(1, 37) for _ in range(2)]
+    sc_caps = {ranked_campaign.MINI: ranked_campaign.CAPS_MICROUSD[ranked_campaign.MINI]}
+    for slot in range(3):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,150000)",
+              (checks, slot), owner=True)
+
+    def claim_checks():
+        return claim_eval(checks, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", sc_cases, sc_models, sc_caps,
+                          ranked_campaign.SUBMIT_CHECKS_ROUTES, ranked_campaign.MINI)
+
+    control = claim_checks()
+    assert (control["slot"], control["scenario_id"], control["budget_microusd"]) == (0, "RP-s1", 150_000)
+    settle_eval(control, "primeintellect/flex", "checks-control-0")
+    checked = claim_checks()
+    assert (checked["slot"], checked["scenario_id"]) == (1, "RP-s1")
+    # Both arms are Mini, so slot 2 stays shut until the checked canary has settled too.
+    assert claim_checks() is None
+    settle_eval(checked, "primeintellect/flex", "checks-arm-1", roster=checks, other_roster=gate0_v3)
+    assert claim_checks()["slot"] == 2

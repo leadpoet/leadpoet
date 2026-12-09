@@ -93,3 +93,31 @@ python -m scripts.collection_ranked_prospecting report --gate0 --experiment-inpu
 | --- | ---: | ---: | --- |
 | Canary (`RP-s1` on Mini and Sol) | 2 | $4.04 | `e3285a6f5d4dde2e1359e5ab2e08759b2e7abfb13bdd6b87b6d2477d3b7b3a87` |
 | Remainder (`RP-s2`..`RP-s36`) | 70 | $141.40 | `e76f9864f831df7aa0e5e681f7b3f0775b3a379c92111d2a87322c11a04cc47e` |
+
+## December 9 Mini submit-checks roster
+
+Migration 893 registers `pool-3c07b3f6e6de271923829aaece140a706ebd4dfe25f33f4ce13400ca804b2175`: untuned `thinkingmachines/inkling-2-mini` twice on each of the 36 frozen campaigns under the Gate 0 v3 prompt, strict action schema, route and `$0.15` ceiling. It requires migration 892. The even slot is the original loop. The odd slot runs the same loop behind `lab_arena/ranked_checks.py` (`submit_checks_v1`). It asks one question: does a deterministic check in front of the final submit raise accepted minus wrong leads without training?
+
+The checks read the public brief and what the campaign's tools returned to the model in that run. They never read the planted truth or the grader. Each rule marks a lead the frozen grader rejects: a malformed lead or handoff, a repeated company, a criterion with no ref, a ref no lookup returned, a ref that belongs to another company, a ref of the wrong kind for its criterion, a buyer no people lookup listed, a buyer without a buyer role, a buyer a lookup showed as suppressed, and an account a CRM lookup showed as blocked. Two rules are stricter than the grader on paper: a ref no lookup returned and a buyer no people lookup listed. A lookup is the only place either appears, so such a lead could pass only on a guess. The grader reads the first 20 leads of a list, so only those are checked.
+
+A list with such leads is returned to the model with the reason for each, at most twice. A second submit in the same turn is the same attempt. After that, or when the campaign ends with a list still held back, those leads are left out and the rest of the first 20 are submitted. No later lead moves up into a freed place, so what is submitted is always part of what the grader would have read. A canary that ends with the checks handing in a held list counts as a submission. A failing check lets the list through and is counted.
+
+The roster's identity includes the SHA-256 of `lab_arena/ranked_checks.py`, so any edit to the checks is a new batch that needs its own registration. The loop around the checks is fixed by the released commit, not by that digest. The gateway admits a request that only the checked loop can make for Mini on these campaigns, and charges it only to a job in this roster. The worker and the report replay each job under its own arm's rule.
+
+```sh
+python -m scripts.collection_ranked_prospecting plan --submit-checks --scope canary --receipt "$PRIVATE/submit-checks-canary.json"
+python -m scripts.collection_ranked_prospecting plan --submit-checks --scope remainder --receipt "$PRIVATE/submit-checks-remainder.json"
+python -m scripts.collection_ranked_prospecting stage --submit-checks --batch pool-3c07b3f6e6de271923829aaece140a706ebd4dfe25f33f4ce13400ca804b2175 --directory "$OFFERS"
+python -m scripts.collection_ranked_prospecting report --submit-checks --experiment-inputs "$EXPERIMENT_INPUTS"
+```
+
+| Scope | Jobs | Maximum inference cost | SHA-256 of queue receipt |
+| --- | ---: | ---: | --- |
+| Canary (`RP-s1`, control and checks) | 2 | $0.30 | `e56a0c56f207d16be066b63192935891287115daef5781f7f38f0e223a5210b2` |
+| Remainder (`RP-s2`..`RP-s36`) | 70 | $10.50 | `02f3cf5702289b2b9fc73005edd1f9d0dd8216bf74755927c8d9a78d706943b4` |
+
+The report gives each arm's returned, accepted and wrong leads, violations and settled cost, the difference on campaigns both arms finished, and what each arm's first list broke by rule. The control arm's count comes from replaying its own exchanges with the checks only counting. It also names each campaign an arm ended without a verified result, and gives a second difference that keeps those campaigns and counts that arm as no leads. Read both: an arm that fails more often must not look better for it.
+
+Release order. Apply migration 892, then 893. Release the gateway and the worker at a commit that contains this roster. Only then stage the offer and apply the canary receipt, and apply the remainder receipt after both canary jobs are accepted. An offer staged earlier would meet a worker that cannot load it or a gateway that refuses the checked loop's request.
+
+Limits. One run per arm per campaign, so read the paired difference with its spread and treat a small gap as noise. The control arm is a fresh run of Gate 0 v3's Mini arm, not the archived Mini baseline. The rules mirror this simulator's brief, so the count of what they catch here does not carry to real accounts. The checks leave fit judgments, date order and statuses that were never looked up to the model. A send-back uses turns and time from the same 64-turn, 300-second budget. The gateway ties a checked request to the roster, not to the odd slot; the replay is what proves each job ran under its own arm.

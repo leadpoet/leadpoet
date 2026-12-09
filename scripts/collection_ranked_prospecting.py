@@ -19,7 +19,8 @@ def _write_new(path, value):
         raise ValueError(f"refusing to overwrite existing output: {target}") from exc
 
 
-def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False):
+def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
+            submit_checks=False):
     if scope not in ("canary", "remainder"):
         raise ValueError("unknown ranked campaign scope")
     if bounded_actions and scope != "canary":
@@ -29,9 +30,11 @@ def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, 
         bounded_actions=bounded_actions,
         gate0=gate0,
         sol_sonnet=sol_sonnet,
+        submit_checks=submit_checks,
     )
     slots = all_slots[:2] if scope == "canary" else all_slots[2:]
-    prefix = ("ranked-prospecting-gate0-mini-sol-v1-" if gate0 else
+    prefix = ("ranked-prospecting-mini-submit-checks-v1-" if submit_checks else
+              "ranked-prospecting-gate0-mini-sol-v1-" if gate0 else
               "ranked-prospecting-frontier-sol-sonnet-v1-" if sol_sonnet else
               "ranked-prospecting-bounded-actions-v3-" if bounded_actions else
               "ranked-prospecting-public-actions-v2-" if public_actions else "ranked-prospecting-20261204-")
@@ -62,6 +65,8 @@ def cli(argv=None):
         versions = command.add_mutually_exclusive_group()
         versions.add_argument("--gate0", action="store_true", help="matched Mini + Sol bounded-action Gate 0 roster")
         versions.add_argument("--sol-sonnet", action="store_true", help="matched Sol + Sonnet bounded-action frontier roster")
+        versions.add_argument("--submit-checks", action="store_true",
+                              help="untuned Mini twice per campaign: the original loop and the one behind the submit checks")
         versions.add_argument("--bounded-actions", action="store_true", help="matched prompt with the explicit 24-action limit")
         versions.add_argument("--public-actions", action="store_true", help="select the provider-default public-action comparison")
     args = parser.parse_args(argv)
@@ -74,6 +79,7 @@ def cli(argv=None):
             bounded_actions=args.bounded_actions,
             gate0=args.gate0,
             sol_sonnet=args.sol_sonnet,
+            submit_checks=args.submit_checks,
         )
         if args.batch != batch:
             parser.error("supplied batch differs from the frozen ranked campaign")
@@ -83,8 +89,8 @@ def cli(argv=None):
                 harness,
                 case["market"],
                 case["seed"],
-                bounded_actions=args.bounded_actions or args.gate0 or args.sol_sonnet,
-                strict_schema=args.gate0 or args.sol_sonnet,
+                bounded_actions=args.bounded_actions or args.gate0 or args.sol_sonnet or args.submit_checks,
+                strict_schema=args.gate0 or args.sol_sonnet or args.submit_checks,
             )
         with lock_pool_directory(args.directory):
             store_private_json(args.directory / (batch + ".json"), manifest)
@@ -92,7 +98,7 @@ def cli(argv=None):
         return 0
     if args.command == "report":
         from lab_arena.collection_ranked_spec import batch_id
-        from lab_arena.collection_ranked_worker import installed_harness, report_jobs
+        from lab_arena.collection_ranked_worker import installed_harness, report_jobs, report_submit_checks
         from scripts.run_locked_collection import evidence_stores
         harness = installed_harness(args.experiment_inputs)
         mini = None
@@ -103,6 +109,10 @@ def cli(argv=None):
             from scripts.collection_review import read_file
             mini = verify_receipt(harness, json.loads(read_file(args.mini_canary)))
         database, objects = evidence_stores()
+        if args.submit_checks:
+            jobs = database.rpc("collection_batch_jobs_v1", {"p_batch": batch_id(submit_checks=True)})
+            print(json.dumps(report_submit_checks(harness, jobs, objects), sort_keys=True))
+            return 0
         jobs = database.rpc(
             "collection_batch_jobs_v1",
             {
@@ -131,6 +141,7 @@ def cli(argv=None):
         bounded_actions=args.bounded_actions,
         gate0=args.gate0,
         sol_sonnet=args.sol_sonnet,
+        submit_checks=args.submit_checks,
     )
     if args.receipt:
         _write_new(args.receipt, receipt)

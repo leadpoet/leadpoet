@@ -141,14 +141,7 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False):
     selected = dict(routes) if models is None else {m: routes[m] for m in models}
     if not selected:
         raise ValueError("no collection endpoint selected")
-    ranked_eval_routes = routes in (
-        ranked_campaign.ROUTES,
-        ranked_campaign.GATE0_ROUTES,
-        ranked_campaign.SUBMIT_CHECKS_ROUTES,
-        ranked_campaign.ICP_FRONTIER_ROUTES,
-        ranked_campaign.GTM_SONNET_ROUTES,
-        ranked_campaign.ALL_ROUTES,
-    )
+    ranked_eval_routes = routes in ranked_campaign.EVALUATION_ROUTE_SETS
     strict = _true_zdr_routes(open_url)
     for model, route in selected.items():
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)

@@ -93,9 +93,7 @@ def batch_versions(routes):
     if routes == icp_fit.ROUTES:
         return dict(icp_fit.REVISIONS)
     from lab_arena import ranked_campaign
-    if routes in (ranked_campaign.ROUTES, ranked_campaign.GATE0_ROUTES, ranked_campaign.SUBMIT_CHECKS_ROUTES,
-                  ranked_campaign.ICP_FRONTIER_ROUTES, ranked_campaign.GTM_SONNET_ROUTES,
-                  ranked_campaign.ALL_ROUTES):
+    if routes in ranked_campaign.EVALUATION_ROUTE_SETS:
         return {model: ranked_campaign.REVISIONS[model] for model in routes}
     if set(routes) == set(VERSIONS):
         return VERSIONS

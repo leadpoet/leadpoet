@@ -354,6 +354,7 @@ def consume(database, document, caller):
                 **ranked_campaign.GTM_SONNET_ROUTES,
                 **ranked_campaign.GTM_SOL_SONNET_ROUTES,
                 **ranked_campaign.GTM_OPEN27B_ROUTES,
+                **ranked_campaign.GTM_KIMI_MISTRAL_ROUTES,
             }
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or scenario is None or turn != 0
@@ -381,7 +382,7 @@ def consume(database, document, caller):
                     or len(matched) != 1
                     or model not in ranked_campaign.ALL_ROUTES or ranked_campaign.ALL_ROUTES[model] != route
                     or document.get("response_schema_sha256") not in allowed_ranked_schemas
-                    or document["tokens"] != ranked_campaign.MAX_OUTPUT_TOKENS
+                    or document["tokens"] != ranked_campaign.ranked_max_output_tokens(model)
                     or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             scenario = f"RP-s{matched[0].ordinal}"

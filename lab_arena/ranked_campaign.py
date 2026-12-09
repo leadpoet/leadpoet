@@ -10,13 +10,17 @@ MINI = "thinkingmachines/inkling-2-mini"
 SOL = "openai/gpt-6.2-sol"
 QWEN27B = "qwen/qwen3.8-27b"
 DEEPSEEK_V4_PRO = "deepseek/deepseek-v4-pro-0813"
+KIMI_K31_PRO = "moonshotai/kimi-k3.1-pro"
+MISTRAL_LARGE_4 = "mistralai/mistral-large-4-0"
 MODELS = (SONNET, OPUS)
 GATE0_MODELS = (MINI, SOL)
 RANKED_SOL_SONNET_MODELS = (SOL, SONNET)
+RANKED_OPEN27B_MODELS = (QWEN27B, DEEPSEEK_V4_PRO)
 ICP_FRONTIER_MODELS = (SOL, SONNET)
 GTM_SONNET_MODELS = (MINI, SONNET)
 GTM_SOL_SONNET_MODELS = (SOL, SONNET)
 GTM_OPEN27B_MODELS = (QWEN27B, DEEPSEEK_V4_PRO)
+GTM_KIMI_MISTRAL_MODELS = (KIMI_K31_PRO, MISTRAL_LARGE_4)
 ROUTES = dict.fromkeys(MODELS, "google-vertex/global")
 ALL_ROUTES = {
     **ROUTES,
@@ -24,20 +28,25 @@ ALL_ROUTES = {
     SOL: "azure",
     QWEN27B: "deepinfra/fp8",
     DEEPSEEK_V4_PRO: "deepinfra/fp8",
+    KIMI_K31_PRO: "deepinfra/bf16",
+    MISTRAL_LARGE_4: "mistral/zdr",
 }
 GATE0_ROUTES = {model: ALL_ROUTES[model] for model in GATE0_MODELS}
 RANKED_SOL_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in RANKED_SOL_SONNET_MODELS}
+RANKED_OPEN27B_ROUTES = {model: ALL_ROUTES[model] for model in RANKED_OPEN27B_MODELS}
 SUBMIT_CHECKS_MODELS = (MINI, MINI)  # the same model twice: the original loop, then the checked one
 SUBMIT_CHECKS_ROUTES = {MINI: ALL_ROUTES[MINI]}
 ICP_FRONTIER_ROUTES = {model: ALL_ROUTES[model] for model in ICP_FRONTIER_MODELS}
 GTM_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in GTM_SONNET_MODELS}
 GTM_SOL_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in GTM_SOL_SONNET_MODELS}
 GTM_OPEN27B_ROUTES = {model: ALL_ROUTES[model] for model in GTM_OPEN27B_MODELS}
+GTM_KIMI_MISTRAL_ROUTES = {model: ALL_ROUTES[model] for model in GTM_KIMI_MISTRAL_MODELS}
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
 EVALUATION_ROUTE_SETS = (
-    ROUTES, GATE0_ROUTES, SUBMIT_CHECKS_ROUTES, RANKED_SOL_SONNET_ROUTES, ICP_FRONTIER_ROUTES,
-    GTM_SONNET_ROUTES, GTM_SOL_SONNET_ROUTES, GTM_OPEN27B_ROUTES, ALL_ROUTES,
+    ROUTES, GATE0_ROUTES, SUBMIT_CHECKS_ROUTES, RANKED_SOL_SONNET_ROUTES, RANKED_OPEN27B_ROUTES,
+    ICP_FRONTIER_ROUTES, GTM_SONNET_ROUTES, GTM_SOL_SONNET_ROUTES, GTM_OPEN27B_ROUTES,
+    GTM_KIMI_MISTRAL_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -46,27 +55,44 @@ REVISIONS = {
     SOL: SOL + "-20261117",
     QWEN27B: "qwen/qwen3.8-27b-20260814",
     DEEPSEEK_V4_PRO: "deepseek/deepseek-v4-pro-20260813",
+    KIMI_K31_PRO: "moonshotai/kimi-k3.1-pro-20261023",
+    MISTRAL_LARGE_4: "mistralai/mistral-large-4-0-20261006",
 }
 CAPS_MICROUSD = {
     SONNET: 3_890_000,
     OPUS: 7_770_000,
     MINI: 150_000,
     SOL: 3_890_000,
-    QWEN27B: 500_000,
-    DEEPSEEK_V4_PRO: 1_500_000,
+    QWEN27B: 1_000_000,
+    DEEPSEEK_V4_PRO: 2_000_000,
+    KIMI_K31_PRO: 2_500_000,
+    MISTRAL_LARGE_4: 1_500_000,
 }
 ICP_FRONTIER_CAP_MICROUSD = 15_000
 ICP_FRONTIER_MAX_TOKENS = 256
 GTM_WORKFLOW_CAP_MICROUSD = 50_000
 GTM_WORKFLOW_MAX_TOKENS = 512
+GTM_WORKFLOW_KIMI_MAX_TOKENS = 2048
 GTM_WORKFLOW_MINI_MAX_TOKENS = 4096
-GTM_WORKFLOW_REASONING_MODELS = (MINI, QWEN27B, DEEPSEEK_V4_PRO)
+GTM_WORKFLOW_REASONING_MODELS = (MINI, QWEN27B, DEEPSEEK_V4_PRO, MISTRAL_LARGE_4)
 
 
 def gtm_workflow_max_tokens(model):
+    if model == KIMI_K31_PRO:
+        return GTM_WORKFLOW_KIMI_MAX_TOKENS
     return GTM_WORKFLOW_MINI_MAX_TOKENS if model in GTM_WORKFLOW_REASONING_MODELS else GTM_WORKFLOW_MAX_TOKENS
+
+
 MAX_TURNS = 64
 MAX_OUTPUT_TOKENS = 4096
+MINI_RANKED_MAX_OUTPUT_TOKENS = 8192
+RANKED_REASONING_MODELS = (MINI, QWEN27B, DEEPSEEK_V4_PRO)
+
+
+def ranked_max_output_tokens(model):
+    return MINI_RANKED_MAX_OUTPUT_TOKENS if model in RANKED_REASONING_MODELS else MAX_OUTPUT_TOKENS
+
+
 SECONDS_PER_EPISODE = 300
 # OpenRouter's request prices are dollars per million tokens and per request.
 # Sol's ceiling covers Azure's published >=272k long-context tier ($4/$15) while
@@ -78,6 +104,8 @@ PRICE_LIMITS = {
     SOL: (4, 15),
     QWEN27B: (0.25, 2.5),
     DEEPSEEK_V4_PRO: (1.5, 3.0),
+    KIMI_K31_PRO: (2.5, 10.0),
+    MISTRAL_LARGE_4: (1.0, 3.0),
 }
 REQUIRED_PARAMETERS = {"response_format", "structured_outputs", "max_tokens"}
 
@@ -156,4 +184,4 @@ def build_request(fixture, model, messages, response_format):
             raise ValueError("invalid ranked campaign turn")
     # Vertex does not advertise temperature. Keep this difference visible in the manifest.
     return {"model": model, "messages": messages, "response_format": response_format,
-            "max_tokens": MAX_OUTPUT_TOKENS, "provider": provider_policy(model), "usage": {"include": True}}
+            "max_tokens": ranked_max_output_tokens(model), "provider": provider_policy(model), "usage": {"include": True}}

@@ -276,7 +276,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 22
 
     # Gate 0 v3 (892) and Ranked Sol+Sonnet (892) claim and settle cleanly.
-    gate0_v3 = batch_id(gate0=True)
+    gate0_v3 = plan(gate0=True, cohort="gate0_mini_sol_v3")[1]
     for slot in range(2):
         p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
               (gate0_v3, slot, g0_caps[g0_models[slot]]), owner=True)
@@ -370,3 +370,46 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                             dict.fromkeys(r_models, ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD), r_routes, SONNET)
     assert gtm_sonnet["slot"] == 3
     settle_eval(gtm_sonnet, "google-vertex/global", "gtm-sol_sonnet-second-3")
+
+    # 6. Migration 894: Gate 0 v4 (Mini 8192 + Sol), Ranked Open-27B, and GTM Kimi+Mistral.
+    install(p, 894)
+    install(p, 894)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (gate0_v3,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 30
+
+    gate0_v4 = batch_id(gate0=True)
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (gate0_v4, slot, g0_caps[g0_models[slot]]), owner=True)
+    jm_v4 = claim_eval(gate0_v4, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
+                       g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.MINI)
+    assert jm_v4["slot"] == 0
+    settle_eval(jm_v4, "primeintellect/flex", "g0-v4-mini-0")
+
+    ro27_batch = batch_id(open27b=True)
+    ro27_models = [m for _ in range(36) for m in ranked_campaign.RANKED_OPEN27B_MODELS]
+    ro27_caps = {m: ranked_campaign.CAPS_MICROUSD[m] for m in ranked_campaign.RANKED_OPEN27B_MODELS}
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (ro27_batch, slot, ro27_caps[ro27_models[slot]]), owner=True)
+    jr_q27 = claim_eval(ro27_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, ro27_models,
+                        ro27_caps, ranked_campaign.RANKED_OPEN27B_ROUTES, ranked_campaign.QWEN27B)
+    assert jr_q27["slot"] == 0
+    settle_eval(jr_q27, "deepinfra/fp8", "ro27-qwen-0")
+
+    g_km = gtm_measure.batch_id("kimi_mistral")
+    _, km_models, km_routes = gtm_measure.roster_config("kimi_mistral")
+    km_all_models = [m for _ in range(80) for m in km_models]
+    km_all_cases = [f"GTM-s{i}" for i in range(1, 81) for _ in km_models]
+    km_caps = dict.fromkeys(km_models, ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD)
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+              (g_km, slot), owner=True)
+    j_kimi = claim_eval(g_km, gtm_measure.SOURCE, km_all_cases, km_all_models, km_caps, km_routes,
+                        ranked_campaign.KIMI_K31_PRO)
+    assert j_kimi["slot"] == 0
+    settle_eval(j_kimi, "deepinfra/bf16", "gtm-km-kimi-0")
+    j_mistral = claim_eval(g_km, gtm_measure.SOURCE, km_all_cases, km_all_models, km_caps, km_routes,
+                           ranked_campaign.MISTRAL_LARGE_4)
+    assert j_mistral["slot"] == 1
+    settle_eval(j_mistral, "mistral/zdr", "gtm-km-mistral-1")

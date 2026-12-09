@@ -35,11 +35,20 @@ def cli(argv=None):
             action="store_true",
             help="select the Qwen3.8-27B + DeepSeek-v4-Pro open-weight teacher comparison roster",
         )
+        rosters.add_argument(
+            "--kimi-mistral",
+            action="store_true",
+            help="select the Kimi-k3.1-Pro + Mistral-Large-4.0 open-weight teacher comparison roster",
+        )
     args = parser.parse_args(argv)
     roster = (
         "sonnet"
         if args.sonnet
-        else ("sol_sonnet" if args.sol_sonnet else ("open27b" if args.open27b else "gate0"))
+        else (
+            "sol_sonnet"
+            if args.sol_sonnet
+            else ("open27b" if args.open27b else ("kimi_mistral" if args.kimi_mistral else "gate0"))
+        )
     )
     raw = measure.manifest(roster)
     cap = ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD

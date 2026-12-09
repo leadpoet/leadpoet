@@ -1320,7 +1320,7 @@ def naive_rules_baseline(case_id: str) -> Dict[str, Any]:
     }
 
 
-ROSTERS = ("gate0", "sonnet", "sol_sonnet", "open27b")
+ROSTERS = ("gate0", "sonnet", "sol_sonnet", "open27b", "kimi_mistral")
 
 
 def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str, str]]:
@@ -1348,6 +1348,12 @@ def roster_config(roster: str = "gate0") -> Tuple[str, Tuple[str, ...], Dict[str
             ranked_campaign.GTM_OPEN27B_MODELS,
             dict(ranked_campaign.GTM_OPEN27B_ROUTES),
         )
+    if roster == "kimi_mistral":
+        return (
+            "gtm-workflows-open-kimi-mistral-v1",
+            ranked_campaign.GTM_KIMI_MISTRAL_MODELS,
+            dict(ranked_campaign.GTM_KIMI_MISTRAL_ROUTES),
+        )
     raise ValueError(f"unknown GTM workflow roster: {roster}")
 
 
@@ -1357,6 +1363,7 @@ def _allowed_gtm_models() -> set[str]:
         | set(ranked_campaign.GTM_SONNET_MODELS)
         | set(ranked_campaign.GTM_SOL_SONNET_MODELS)
         | set(ranked_campaign.GTM_OPEN27B_MODELS)
+        | set(ranked_campaign.GTM_KIMI_MISTRAL_MODELS)
     )
 
 

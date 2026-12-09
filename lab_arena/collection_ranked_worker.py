@@ -43,15 +43,19 @@ def replay(fixture, model, exchanges, *, public_actions=False, checks=None):
     return grade
 
 
-def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, mini_canary=None):
-    batch = batch_id(public_actions, bounded_actions=bounded_actions, gate0=gate0, sol_sonnet=sol_sonnet)
-    bounded = bounded_actions or gate0 or sol_sonnet
-    strict_schema = gate0 or sol_sonnet
+def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, open27b=False, mini_canary=None):
+    batch = batch_id(public_actions, bounded_actions=bounded_actions, gate0=gate0, sol_sonnet=sol_sonnet, open27b=open27b)
+    bounded = bounded_actions or gate0 or sol_sonnet or open27b
+    strict_schema = gate0 or sol_sonnet or open27b
     cases = ranked_cases.cases(bounded)
     models = (
         ranked_campaign.GATE0_MODELS
         if gate0
-        else (ranked_campaign.RANKED_SOL_SONNET_MODELS if sol_sonnet else ranked_campaign.MODELS)
+        else (
+            ranked_campaign.RANKED_SOL_SONNET_MODELS
+            if sol_sonnet
+            else (ranked_campaign.RANKED_OPEN27B_MODELS if open27b else ranked_campaign.MODELS)
+        )
     )
     results = {model: {"assigned": 0, "finished_verified": 0, "lead_slots_graded": 0, "accepted_leads": 0,
                        "violations": 0, "settled_microusd_on_verified": 0, "outcomes": {}}
@@ -239,8 +243,9 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             batch_id(bounded_actions=True),
             batch_id(gate0=True),
             batch_id(sol_sonnet=True),
+            batch_id(open27b=True),
             batch_id(submit_checks=True),
-        )
+        ) or spec.raw.get("settings", {}).get("prompt_policy") == "bounded_actions_v3"
         checks = None
         if "checks" in arm:
             from lab_arena import ranked_checks

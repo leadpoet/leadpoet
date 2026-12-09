@@ -20,7 +20,7 @@ def _write_new(path, value):
 
 
 def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
-            submit_checks=False):
+            open27b=False, submit_checks=False):
     if scope not in ("canary", "remainder"):
         raise ValueError("unknown ranked campaign scope")
     if bounded_actions and scope != "canary":
@@ -30,12 +30,14 @@ def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, 
         bounded_actions=bounded_actions,
         gate0=gate0,
         sol_sonnet=sol_sonnet,
+        open27b=open27b,
         submit_checks=submit_checks,
     )
     slots = all_slots[:2] if scope == "canary" else all_slots[2:]
     prefix = ("ranked-prospecting-mini-submit-checks-v1-" if submit_checks else
               "ranked-prospecting-gate0-mini-sol-v1-" if gate0 else
               "ranked-prospecting-frontier-sol-sonnet-v1-" if sol_sonnet else
+              "ranked-prospecting-open27b-qwen-deepseek-v1-" if open27b else
               "ranked-prospecting-bounded-actions-v3-" if bounded_actions else
               "ranked-prospecting-public-actions-v2-" if public_actions else "ranked-prospecting-20261204-")
     receipt = {
@@ -65,6 +67,7 @@ def cli(argv=None):
         versions = command.add_mutually_exclusive_group()
         versions.add_argument("--gate0", action="store_true", help="matched Mini + Sol bounded-action Gate 0 roster")
         versions.add_argument("--sol-sonnet", action="store_true", help="matched Sol + Sonnet bounded-action frontier roster")
+        versions.add_argument("--open27b", action="store_true", help="matched Qwen3.8-27B + DeepSeek-v4-Pro bounded-action open-weight roster")
         versions.add_argument("--submit-checks", action="store_true",
                               help="untuned Mini twice per campaign: the original loop and the one behind the submit checks")
         versions.add_argument("--bounded-actions", action="store_true", help="matched prompt with the explicit 24-action limit")
@@ -79,6 +82,7 @@ def cli(argv=None):
             bounded_actions=args.bounded_actions,
             gate0=args.gate0,
             sol_sonnet=args.sol_sonnet,
+            open27b=args.open27b,
             submit_checks=args.submit_checks,
         )
         if args.batch != batch:
@@ -89,8 +93,8 @@ def cli(argv=None):
                 harness,
                 case["market"],
                 case["seed"],
-                bounded_actions=args.bounded_actions or args.gate0 or args.sol_sonnet or args.submit_checks,
-                strict_schema=args.gate0 or args.sol_sonnet or args.submit_checks,
+                bounded_actions=args.bounded_actions or args.gate0 or args.sol_sonnet or args.open27b or args.submit_checks,
+                strict_schema=args.gate0 or args.sol_sonnet or args.open27b or args.submit_checks,
             )
         with lock_pool_directory(args.directory):
             store_private_json(args.directory / (batch + ".json"), manifest)
@@ -121,6 +125,7 @@ def cli(argv=None):
                     bounded_actions=args.bounded_actions,
                     gate0=args.gate0,
                     sol_sonnet=args.sol_sonnet,
+                    open27b=args.open27b,
                 )
             },
         )
@@ -132,6 +137,7 @@ def cli(argv=None):
             bounded_actions=args.bounded_actions,
             gate0=args.gate0,
             sol_sonnet=args.sol_sonnet,
+            open27b=args.open27b,
             mini_canary=mini,
         ), sort_keys=True))
         return 0
@@ -141,6 +147,7 @@ def cli(argv=None):
         bounded_actions=args.bounded_actions,
         gate0=args.gate0,
         sol_sonnet=args.sol_sonnet,
+        open27b=args.open27b,
         submit_checks=args.submit_checks,
     )
     if args.receipt:

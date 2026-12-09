@@ -100,8 +100,8 @@ def test_case_bank_grader_and_manifest_integrity():
     bank = gtm.cases()
     assert len(bank) == 80
     assert len(gtm.initial_hashes()) == 80
-    assert len(gtm.request_hashes()) == 400  # 80 cases x 5 distinct models (Mini, Sol, Sonnet, Qwen27B, DeepSeek-v4-Pro)
-    for roster in ("gate0", "sonnet", "sol_sonnet", "open27b"):
+    assert len(gtm.request_hashes()) == 560  # 80 cases x 7 distinct models (Mini, Sol, Sonnet, Qwen27B, DeepSeek-v4-Pro, Kimi-k3.1-Pro, Mistral-Large-4.0)
+    for roster in ("gate0", "sonnet", "sol_sonnet", "open27b", "kimi_mistral"):
         assert gtm.roster_for_batch(gtm.batch_id(roster)) == roster
         assert len(gtm.load(gtm.manifest(roster)).slots) == 160
     for cid in bank:
@@ -126,6 +126,8 @@ def test_case_bank_grader_and_manifest_integrity():
         ranked_campaign.SONNET,
         ranked_campaign.QWEN27B,
         ranked_campaign.DEEPSEEK_V4_PRO,
+        ranked_campaign.KIMI_K31_PRO,
+        ranked_campaign.MISTRAL_LARGE_4,
     ],
 )
 def test_vault_and_gateway_authorize_exact_gtm_evaluation_wire(monkeypatch, model):

@@ -388,7 +388,8 @@ def test_gateway_admits_only_the_checked_request_and_binds_it_to_the_checks_rost
         doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request="eval-0", job="job-c",
                    lease="lease", boot="boot", envelope_hash="b" * 64, hotkey="miner", request_hash=request_hash,
                    model=model, route=ranked_campaign.ALL_ROUTES[model],
-                   limits=ranked_campaign.provider_policy(model)["max_price"], tokens=4096,
+                   limits=ranked_campaign.provider_policy(model)["max_price"],
+                   tokens=ranked_campaign.ranked_max_output_tokens(model),
                    initial_messages_sha256="sha256:" + case.ranked_initial_messages_sha256,
                    response_schema_sha256="sha256:" + schema, wire_bytes=512,
                    assistant_history=[])

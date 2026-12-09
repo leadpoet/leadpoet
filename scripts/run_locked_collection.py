@@ -1763,7 +1763,10 @@ def main(argv=None):
     if args.environment_file:
         from scripts.run_lab_arena_service import load_scoped_environment
 
-        if not args.preflight and (args.research_stdio or args.governed_workers):
+        from lab_arena.collection_evidence_lookup import SCHEMA as EVIDENCE_SCHEMA
+
+        evidence_batch = json.loads(args.batch.read_text()).get("schema") == EVIDENCE_SCHEMA
+        if not args.preflight and (args.research_stdio or args.governed_workers or evidence_batch):
             load_scoped_environment(args.environment_file, vault_caller=True)
         else:
             load_scoped_environment(args.environment_file)
@@ -1922,14 +1925,24 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     prompt = json.loads(args.prompt.read_text())
     from lab_arena import collection_experiment as experiments
     from lab_arena import collection_research_pool
+    from lab_arena import collection_evidence_lookup as evidence
     from lead_order_vault import icp_fit
     from lab_arena import collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
     ranked = raw.get("schema") == collection_ranked_spec.SCHEMA
     gtm_eval = raw.get("schema") == collection_gtm_workflows.SCHEMA
     measurement = ranked or gtm_eval or raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA)
     research_spec = None
+    evidence_spec = None
     experiment = None
-    if raw.get("schema") == collection_research_pool.SCHEMA:
+    if raw.get("schema") == evidence.SCHEMA:
+        # Company evidence lookups: four fixed Deepline calls in-process, no model and no relay.
+        evidence_spec = evidence.load_evidence_pack(raw, prompt)
+        if (args.offer_directory or args.pilot_only or args.rejudge_ready or args.claim_pack or args.control_pack
+                or args.next_correction or args.research_stdio):
+            p.error("company evidence lookups require their own bounded private worker")
+        policy = evidence_spec.policy
+        scenarios = list(raw["scenario_ids"])
+    elif raw.get("schema") == collection_research_pool.SCHEMA:
         research_spec = collection_research_pool.load_research_pack(raw, prompt)
         if args.offer_directory or args.pilot_only or args.rejudge_ready or args.claim_pack or args.control_pack or args.next_correction:
             p.error("licensed research requires its own bounded private worker")
@@ -1977,14 +1990,14 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         print(json.dumps({"job": job_id, "status": "verified"}))
         return 0
     standing = bool(experiment and experiment.batch_id.startswith("pool-"))
-    if not measurement and (not args.champion_repo or not args.poet_repo):
+    if not measurement and not evidence_spec and (not args.champion_repo or not args.poet_repo):
         p.error("running generators requires --champion-repo and --poet-repo")
     if args.pilot_only and (
         raw["mode"] != "pilot" or not policy.pilot or not policy.qualification
         or any(s.startswith("research-") for s in scenarios)
     ):
         p.error("the pilot worker requires a synthetic qualification batch")
-    controls = None if experiment or research_spec else ControlPack(
+    controls = None if experiment or research_spec or evidence_spec else ControlPack(
         raw,
         (
             json.loads(args.control_pack.read_text())
@@ -2013,7 +2026,10 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             s for s in scenarios if s.startswith("research-")
         } <= set(research_index):
             raise ValueError("research case index differs from frozen pack")
-        if not args.preflight and (not args.research_stdio or args.max_jobs != 1):
+        if evidence_spec:
+            if not args.preflight and args.max_jobs != 1:
+                raise ValueError("company evidence lookups run one governed job per invocation")
+        elif not args.preflight and (not args.research_stdio or args.max_jobs != 1):
             raise ValueError(
                 "research requires one authenticated validator relay per invocation"
             )
@@ -2028,6 +2044,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         agent = builder = collection_icp_fit.SOURCE
     elif research_spec:
         agent, builder = collection_research_pool.research_agent_revision(raw), POET_REV
+    elif evidence_spec:
+        agent = builder = evidence.EVIDENCE_LOOKUP_REV
     else:
         agent, builder = experiments.source_revisions(raw) if experiment else comparison_revisions(raw)
     source_args = (
@@ -2044,7 +2062,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             return pinned, inputs
 
         prepare_workflow = None
-        if measurement:
+        if measurement or evidence_spec:
             sources = experiment_inputs = None
         elif history_database is not None and standing and args.governed_workers and args.max_jobs == 1 and not args.preflight:
             sources, experiment_inputs, prepare_workflow = experiments.candidate_workflow(experiment, history_database, load_workflow)
@@ -2066,7 +2084,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                         "models": (
                             len({a["model"] for a in raw["arms"]})
                             if experiment
-                            else 1 if research_spec else len(raw["budgets_microusd"])
+                            else 1 if research_spec or evidence_spec else len(raw["budgets_microusd"])
                         ),
                         "scenarios": len(scenarios),
                         "champion": agent,
@@ -2101,7 +2119,10 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             resolve_owner = shared.owner if shared else partial(resolve_finalized_owner, client)
             research = None
             protocol_out = sys.stdout.buffer
-            if research_index is not None:
+            if research_index is not None and evidence_spec:
+                research = evidence.EvidenceLookup(evidence.EvidenceCases(research_index),
+                                                   grant=evidence.EvidenceGrant.deployed(), objects=objects)
+            elif research_index is not None:
                 from lab_arena.collection_research import (
                     FrozenResearchCases,
                     RemoteResearch,
@@ -2125,7 +2146,22 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             transport = stack.enter_context(closing(HttpxProviderTransport()))
             if args.research_stdio:
                 stack.enter_context(redirect_stdout(sys.stderr))
-            if research_spec:
+            if evidence_spec:
+                from lab_arena import collection_vault
+                from lab_arena.collection_governor import GovernedIntake, prepare_epoch
+                from scripts.prepare_collection_experiment import lock_pool_admission
+                if not collection_vault.enabled():
+                    p.error("company evidence lookups require the active attested vault")
+                epoch = lambda: chain.current_settlement_epoch(client, cutover)
+                lock = partial(lock_pool_admission, args.batch.parent.resolve())
+                epoch_id = prepare_epoch(client, cutover, db, lock)
+                intake = GovernedIntake(db, cm, epoch_id, evidence_spec.routes, epoch, admission_lock=lock,
+                                        vault_gate=_vault_gate(args), research_registration=None,
+                                        independent_research=True)
+                completed = evidence.run_evidence_pack(
+                    evidence_spec, research, intake, db, objects, transport, intake.prices,
+                    lambda hk: resolve_finalized_owner(client, hk), epoch)
+            elif research_spec:
                 from lab_arena import collection_vault
                 from lab_arena.collection_governor import GovernedIntake, prepare_epoch
                 from scripts.prepare_collection_experiment import lock_pool_admission

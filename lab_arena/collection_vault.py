@@ -255,23 +255,35 @@ def consume(database, document, caller):
     if evaluation != bool(eval_request):
         raise ValueError("standing_vault_invalid_evaluation_scope")
     research_responses = document.get("research_responses") is True
+    evidence_grant = False
     if "tool" in document or research_responses:
-        from lab_arena.collection_research_capture import ResearchGrant
+        from lab_arena import collection_evidence_lookup as evidence
 
-        grant = ResearchGrant.deployed()
+        grant = evidence.deployed_grant()
         grant.active()
         approved = grant.document
-        grant_binding = dict(p_registration=approved["registration_id"], p_batch=approved["batch_id"],
-                             p_scenario=approved["scenario_id"], p_model=approved["model"])
-        if not grant.independent and document["hotkey"] != approved["miner_hotkey"]:
-            raise ValueError("research funding holder differs")
+        evidence_grant = isinstance(grant, evidence.EvidenceGrant)
+        if evidence_grant:
+            # Company evidence lookups call no model and make only their four fixed tool requests.
+            if research_responses or "tool" not in document:
+                raise ValueError("research request outside approved grant")
+        else:
+            grant_binding = dict(p_registration=approved["registration_id"], p_batch=approved["batch_id"],
+                                 p_scenario=approved["scenario_id"], p_model=approved["model"])
+            if not grant.independent and document["hotkey"] != approved["miner_hotkey"]:
+                raise ValueError("research funding holder differs")
     if "tool" in document:
         from lab_arena.collection_research_capture import PASSIVE
 
         if set(document) != {"job", "lease", "request", "boot", "envelope_hash", "hotkey",
                              "request_hash", "tool", "parameters_hash"}:
             raise ValueError("standing_vault_invalid_research")
-        if (document["tool"] not in PASSIVE
+        if evidence_grant:
+            # Bind the reservation to the one slot that approved this exact request. The
+            # consume function refuses a job whose own batch, scenario or model differs.
+            grant_binding = dict(p_registration=None, p_batch=approved["batch_id"], p_model=approved["model"],
+                                 p_scenario=grant.scenario_for_request(document["tool"], document["parameters_hash"]))
+        elif (document["tool"] not in PASSIVE
                 or document["parameters_hash"] not in approved["deepline_requests"]):
             raise ValueError("research request outside approved grant")
         args = {"p_" + k: document[k] for k in ("job", "lease", "request", "boot", "envelope_hash", "hotkey")}

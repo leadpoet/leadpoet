@@ -259,6 +259,21 @@ def test_unfinished_sibling_does_not_rebuild_verified_rows(lab):
     assert lab.builds[-1] == ["next", "released"]
 
 
+def test_unchanged_tick_refreshes_the_current_index_time(lab):
+    import os
+
+    lab.add(FIRST, "released")
+    first = lab.tick()
+    link = json.loads((lab.out / "current.json").read_bytes())["snapshot"]
+    path = lab.out / "snapshots" / (link + ".json")
+    old = time.time() - 30 * 3600
+    os.utime(path, (old, old))
+    lab.tick(first)
+    # Snapshot retention reads this time as when the index was last current.
+    assert json.loads((lab.out / "current.json").read_bytes())["snapshot"] == link
+    assert time.time() - path.stat().st_mtime < 3600
+
+
 def test_growth_keeps_prior_zip_and_scenario_preference(lab):
     lab.add(FIRST, "a")
     s = lab.tick()

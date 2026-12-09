@@ -26,9 +26,9 @@ LOW_USE_ALERT = ("collection used under 25% of its 90% emission limit for 3 fina
 RESERVE_HOURS = 24
 RESERVE_ALERT = ("approved queue windows cover under 24 hours of starts; "
                  "prepare and approve the next auto-refill windows")
-# Unpruned export snapshots fill the gateway disk in about a day.
-RETENTION_HOURS = 6
-RETENTION_ALERT = ("export snapshot cleanup has not succeeded for 6 hours; "
+# A bounded snapshot directory holds under 10 GB. Without cleanup it grows about 1.4 GB an hour.
+RETENTION_BYTES = 40 << 30
+RETENTION_ALERT = ("private export snapshots use over 40 GB; "
                    "check leadpoet-collection-snapshot-retention.service before the gateway disk fills")
 
 VALIDATORS = {
@@ -271,17 +271,20 @@ def reserve_short(runway):
 
 
 def retention_snapshot(directory):
-    """Age of the last successful export snapshot cleanup; None where the cleanup unit never ran."""
-    path = directory / "exports" / "snapshot-retention.json"
-    if not path.exists():
+    """Count and size of the private export indexes; None where none were ever published."""
+    snapshots = directory / "exports" / "snapshots"
+    if not snapshots.is_dir():
         return None
-    state = json.loads(path.read_text())
-    last = state.get("last_run")
-    if isinstance(last, bool) or not isinstance(last, (int, float)):
-        raise ValueError("invalid snapshot retention state")
-    summary = state.get("summary") or {}
-    return {"age_hours": round(max(0.0, time.time() - last) / 3600, 2), "indexes": summary.get("indexes"),
-            "archive_errors": summary.get("archive_errors")}
+    count = size = 0
+    with os.scandir(snapshots) as entries:
+        for entry in entries:
+            try:
+                if entry.name.endswith(".json") and entry.is_file(follow_symlinks=False):
+                    size += entry.stat(follow_symlinks=False).st_size
+                    count += 1
+            except FileNotFoundError:  # Removed by the cleanup pass during this read.
+                continue
+    return {"indexes": count, "bytes": size}
 
 
 def utilization_snapshot(directory):
@@ -333,7 +336,7 @@ def notices(data):
     if "reserve" in data:
         signals[RESERVE_ALERT] = reserve_short(data["reserve"])
     if "retention" in data:
-        signals[RETENTION_ALERT] = data["retention"]["age_hours"] >= RETENTION_HOURS
+        signals[RETENTION_ALERT] = data["retention"]["bytes"] > RETENTION_BYTES
     policy = data.get("logging_enforcement", {})
     if policy:
         signals["stored-prompt policy active"] = policy["enforcing"]

@@ -6,14 +6,17 @@ and a few private inputs pin an older index by digest: pass-rate selection and
 frontier-effort proofs, training freezes and daily case maps.
 
 Each pass keeps the current index, every index that was current within KEEP_SECONDS and
-every index whose digest appears in any private JSON file under the collection root. It
-removes the other indexes, then archives each pinned index once, gzipped, to the
+every index whose digest appears in any private JSON file under the collection root. The
+exporter refreshes the current index's time on every tick, so an index's time is when it
+was last current. Before each delete batch the pass rescans files changed since its scan
+began, under the exporter's lock. It then archives each pinned index once, gzipped, to the
 versioned, delete-denied Arena bucket at collection/export-snapshots/<digest>.json.gz.
 Pinned indexes also stay on disk, because workers verify selection proofs against them.
 
-Restore an index that was removed or lost:
+Restore an index that was removed or lost, as ec2-user with the gateway environment loaded:
 
-    aws s3 cp s3://$LAB_ARENA_BUCKET/${LAB_ARENA_OBJECT_PREFIX}collection/export-snapshots/<digest>.json.gz - \
+    umask 077
+    aws s3 cp "s3://$LAB_ARENA_BUCKET/${LAB_ARENA_OBJECT_PREFIX:+$LAB_ARENA_OBJECT_PREFIX/}collection/export-snapshots/<digest>.json.gz" - \
         | gunzip > ~/.local/share/leadpoet/collection/watch/exports/snapshots/<digest>.json
 
 ``leadpoet-collection-snapshot-retention.timer`` runs a pass every hour. Preview a pass
@@ -45,9 +48,11 @@ KEEP_SECONDS = 3 * 3600
 # The readers of an index accept at most 128 MiB.
 MAX_INDEX_BYTES = 128 << 20
 # Release the exporter's lock between batches so a long first pass never stalls a tick.
-DELETE_BATCH = 64
+DELETE_BATCH = 256
 STATE_FILE = "snapshot-retention.json"
 _CHUNK = 16 << 20
+# File change times use a coarse kernel clock; rescan anything this close to the scan start.
+_CLOCK_MARGIN = 2.0
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _TOKEN = re.compile(rb"[0-9a-f]{64}")
 
@@ -70,6 +75,13 @@ def _walk_error(error):
     raise RetentionError("could not list a private directory") from error
 
 
+def _check_link(root, path):
+    # The walk does not follow links. A link inside the root is scanned at its target.
+    target = os.path.realpath(path)
+    if os.path.exists(target) and os.path.commonpath([root, target]) != root:
+        raise RetentionError("a private link leads outside the collection directory")
+
+
 def _tokens(path):
     tail = b""
     with path.open("rb") as stream:
@@ -79,21 +91,36 @@ def _tokens(path):
             tail = data[-63:]
 
 
-def referenced(root, candidates, skip):
-    """Return the candidate digests named in any private JSON file under root, except skip."""
-    root = os.path.abspath(root)
-    skip = {os.path.abspath(path) for path in skip}
+def referenced(root, candidates, skip, *, since=None):
+    """Return the candidate digests named in private JSON files under root, except skip.
+
+    With since, read only files whose status changed at or after that time.
+    """
+    root = os.path.realpath(root)
+    skip = {os.path.realpath(path) for path in skip}
     hits = set()
     counts = {"scanned_files": 0, "scanned_bytes": 0}
     for top, dirs, names in os.walk(root, onerror=_walk_error):
-        dirs[:] = [d for d in dirs if os.path.join(top, d) not in skip]
+        kept = []
+        for d in dirs:
+            path = os.path.join(top, d)
+            if path in skip:
+                continue
+            if os.path.islink(path):
+                _check_link(root, path)
+                continue
+            kept.append(d)
+        dirs[:] = kept
         for name in names:
             path = os.path.join(top, name)
             if not name.endswith(".json") or path in skip:
                 continue
             try:
                 info = os.lstat(path)
-                if not stat.S_ISREG(info.st_mode):
+                if stat.S_ISLNK(info.st_mode):
+                    _check_link(root, path)
+                    continue
+                if not stat.S_ISREG(info.st_mode) or (since is not None and info.st_ctime < since):
                     continue
                 for token in _tokens(Path(path)):
                     digest = token.decode()
@@ -136,9 +163,10 @@ def archive(objects, path, digest):
 
 
 def _read_state(directory):
+    # The state only caches which pins are archived; without it they are checked again.
     try:
         state = json.loads((directory / STATE_FILE).read_text())
-    except (FileNotFoundError, ValueError):
+    except (OSError, ValueError):
         return {}
     return state if isinstance(state, dict) else {}
 
@@ -174,26 +202,33 @@ def prune(directory, scan_root, archive_store=None, *, now=None, dry_run=False, 
     if not (directory / "current.json").is_file():
         return {"skipped": "no_current_index"}
     now = time.time() if now is None else now
+    skip = (snapshots, directory / STATE_FILE)
     current = _current(directory)
     listing = _snapshots(snapshots)
-    # The exporter refreshes an index's time whenever it publishes it again.
     old = {d for d, info in listing.items() if d != current and now - info.st_mtime >= keep_seconds}
-    pins, counts = referenced(scan_root, old, (snapshots, directory / STATE_FILE))
+    scan_started = time.time() - _CLOCK_MARGIN
+    pins, counts = referenced(scan_root, old, skip)
     state = _read_state(directory)
-    removed = set()
     summary = dict(counts, dry_run=dry_run, indexes=len(listing), kept_recent=len(listing) - len(old),
-                   kept_pinned=len(pins), removed=0, freed_bytes=0, archived_now=0, archive_errors=0)
+                   kept_pinned=len(pins), late_pins=0, removed=0, freed_bytes=0, archived_now=0,
+                   archive_errors=0)
     doomed = sorted(old - pins)
+    removed = set()
     for start in range(0, len(doomed), DELETE_BATCH):
+        batch = set(doomed[start:start + DELETE_BATCH])
         with nullcontext() if dry_run else _publication_lock(directory):
+            # A pin written since the scan began keeps its index.
+            late, _ = referenced(scan_root, batch, skip, since=scan_started)
+            pins |= late
+            summary["late_pins"] += len(late)
             current = _current(directory)
-            for digest in doomed[start:start + DELETE_BATCH]:
+            for digest in sorted(batch - late):
                 path = snapshots / (digest + ".json")
                 try:
                     info = path.lstat()
                 except FileNotFoundError:
                     continue
-                # An index published again since the listing is current or recent.
+                # An index current again since the listing has a fresh time.
                 if digest == current or now - info.st_mtime < keep_seconds:
                     continue
                 if not dry_run:
@@ -201,6 +236,7 @@ def prune(directory, scan_root, archive_store=None, *, now=None, dry_run=False, 
                 removed.add(digest)
                 summary["removed"] += 1
                 summary["freed_bytes"] += info.st_size
+    summary["kept_pinned"] = len(pins)
     archived = set(state.get("archived", ())) & (set(listing) - removed)
     store = None
     for digest in sorted(pins - archived):

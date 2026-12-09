@@ -130,20 +130,53 @@ def test_failed_archive_keeps_the_pin_and_retries(lab, tmp_path):
     assert json.loads((exports / retention.STATE_FILE).read_text())["archived"] == [d["freeze"]]
 
 
-def test_watch_alerts_when_cleanup_stops(tmp_path):
+def test_pin_written_after_the_scan_keeps_its_index(lab, monkeypatch):
+    root, exports, snapshots, d = lab
+    real = retention._publication_lock
+
+    def lock(directory):
+        # An operator publishes a proof naming an old index while the pass is running.
+        (root / "pilot" / "paid" / "experiment-inputs" / "late.json").write_text(
+            json.dumps({"snapshot": d["stale"]}))
+        return real(directory)
+
+    monkeypatch.setattr(retention, "_publication_lock", lock)
+    summary = retention.prune(exports, root)
+    assert summary["late_pins"] == 1 and summary["removed"] == 1
+    assert d["stale"] in present(snapshots) and d["state_only"] not in present(snapshots)
+
+
+def test_links_are_scanned_at_their_targets_and_never_lead_outside(lab, tmp_path):
+    root, exports, snapshots, d = lab
+    packet = root / "canary-packet" / "correction-inputs"
+    packet.mkdir(parents=True)
+    (packet / "proof.json").write_text(json.dumps({"snapshot": d["stale"]}))
+    (root / "pilot" / "correction-inputs").symlink_to(packet)
+    (root / "pilot" / "dangling").symlink_to(root / "missing")
+    retention.prune(exports, root, dry_run=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "pilot" / "elsewhere").symlink_to(outside)
+    with pytest.raises(retention.RetentionError, match="outside the collection"):
+        retention.prune(exports, root)
+    assert present(snapshots) == set(d.values())
+    (root / "pilot" / "elsewhere").unlink()
+    retention.prune(exports, root)
+    assert d["stale"] in present(snapshots) and d["state_only"] not in present(snapshots)
+
+
+def test_watch_alerts_when_snapshots_outgrow_the_bound(tmp_path, monkeypatch):
     from scripts import collection_participation_watch as watch
 
-    exports = tmp_path / "exports"
-    exports.mkdir()
     assert watch.retention_snapshot(tmp_path) is None
-    state = exports / retention.STATE_FILE
-    state.write_text(json.dumps({"last_run": time.time() - HOUR, "summary": {"indexes": 50}}))
-    assert watch.RETENTION_ALERT not in watch.notices({"retention": watch.retention_snapshot(tmp_path)})
-    state.write_text(json.dumps({"last_run": time.time() - 7 * HOUR, "summary": {}}))
-    assert watch.notices({"retention": watch.retention_snapshot(tmp_path)})[watch.RETENTION_ALERT] is True
-    state.write_text(json.dumps({"last_run": True}))
-    with pytest.raises(ValueError, match="invalid snapshot retention state"):
-        watch.retention_snapshot(tmp_path)
+    snapshots = tmp_path / "exports" / "snapshots"
+    snapshots.mkdir(parents=True)
+    (snapshots / ("a" * 64 + ".json")).write_bytes(b"x" * 100)
+    observed = watch.retention_snapshot(tmp_path)
+    assert observed == {"indexes": 1, "bytes": 100}
+    assert watch.RETENTION_ALERT not in watch.notices({"retention": observed})
+    monkeypatch.setattr(watch, "RETENTION_BYTES", 99)
+    assert watch.notices({"retention": observed})[watch.RETENTION_ALERT] is True
 
 
 def test_retention_units_share_the_release_lock_and_run_hourly():

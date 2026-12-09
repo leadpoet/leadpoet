@@ -907,11 +907,20 @@ def _prioritize_gtm(groups, active, regression):
 
 def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None, regression=None):
     """Try a disjoint healthy program after a pre-lease refusal, never after an ambiguous claim."""
+    from lab_arena import collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
     from lab_arena.collection_experiment import load_experiment, pool_program_id
+    from lead_order_vault import icp_fit
     from scripts.collection_review import read_file
     from lab_arena.collection_prices import CatalogError
     from lab_arena.collection_governor import HeldRoute
     from lab_arena.collection_chain_access import ChainHandshakeThrottled
+
+    evaluation_schemas = (
+        collection_ranked_spec.SCHEMA,
+        icp_fit.SCHEMA,
+        collection_icp_fit.FRONTIER_SCHEMA,
+        collection_gtm_workflows.SCHEMA,
+    )
 
     def unavailable(name, exc):
         reason = exc.code if isinstance(exc, CatalogError) else type(exc).__name__
@@ -928,7 +937,8 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         except (OSError, ValueError):
             pass  # The ordinary scan below isolates and reports missing or malformed files.
         # Series and auto-corrections need their peers to check for conflicts or supersession.
-        if loaded and all(isinstance(raw, dict) and raw.get("program")
+        if loaded and all(isinstance(raw, dict)
+                          and (raw.get("program") or raw.get("schema") in evaluation_schemas)
                           and not raw.get("successor_seeds") and not raw.get("auto_from_program")
                           for raw in loaded.values()):
             paths = named

@@ -645,6 +645,37 @@ def test_registered_selection_reads_and_validates_only_its_named_immutable_manif
     assert calls == [original]
 
 
+def test_finite_selection_with_evaluation_packs_does_not_scan_offer_directory(tmp_path, monkeypatch):
+    from lab_arena import collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
+    from lead_order_vault import icp_fit
+    from scripts import collection_review
+
+    eval_packs = [
+        collection_ranked_spec.plan(gate0=True)[0],
+        icp_fit.manifest(),
+        collection_icp_fit.frontier_manifest(),
+        collection_gtm_workflows.manifest(roster="gate0"),
+    ]
+    selected = set()
+    for raw in eval_packs:
+        batch = load_experiment(raw, PROMPT).batch_id
+        store_private_json(tmp_path / (batch + ".json"), raw)
+        selected.add(batch)
+
+    def unexpected_scan(*args, **kwargs):
+        pytest.fail("a finite evaluation selection must not enumerate the whole offer directory")
+
+    monkeypatch.setattr(type(tmp_path), "glob", unexpected_scan)
+    opens = []
+    native = collection_review.read_file
+    monkeypatch.setattr(collection_review, "read_file", lambda p, *a, **k: (opens.append(p), native(p, *a, **k))[1])
+    calls = []
+    db = SimpleNamespace(rpc=lambda name, params: "open")
+    assert worker.poll_pool_experiments(PROMPT, tmp_path, db, lambda raw, *, before_claim: (calls.append(raw), 1)[1],
+                                        lane=0, selected=selected) == 1
+    assert len(calls) == 1 and len(opens) == len(selected)
+
+
 def test_old_selected_series_member_cannot_skip_an_unselected_newer_peer(tmp_path):
     from copy import deepcopy
     older = pool_raw(family="P7", repeats=1)

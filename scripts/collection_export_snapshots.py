@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from functools import lru_cache
@@ -33,6 +33,9 @@ from scripts.run_locked_collection import load_batch, verify_live_panel
 
 # Shared across the independent case proofs. Database roster reads have a separate bound.
 EXPORT_READERS = 24
+# Roster pages read ahead of manifest checks. The serial two-page reads left one tick
+# about 70 seconds for proofs; see test_roster_pages_are_read_ahead_in_order.
+ROSTER_PAGES_AHEAD = 6
 # Local, already-released ZIPs only. Keep the original proof deadline and publication reserve.
 PAIR_BACKFILL_LIMIT = 256
 PAIR_BACKFILL_SECONDS = 1.0
@@ -85,12 +88,16 @@ def _manifest_rosters(manifests, prior_offers, db, reads):
             rosters[batch] = value["jobs"], value["consents"]
         return [(p, rosters.get(p.stem)) for p in paths]
 
-    # Two pages share the existing read pool. Limit memory and database concurrency,
-    # and retain manifest order. New offers still go through normal identity checks first.
-    pages = [manifests[i:i + 8] for i in range(0, len(manifests), 8)]
-    for i in range(0, len(pages), 2):
-        for page in reads.map(read_page, pages[i:i + 2]):
-            yield from page
+    # A few pages share the existing read pool and are read ahead while the caller checks
+    # earlier manifests. This bounds memory and database concurrency and retains manifest
+    # order. New offers still go through normal identity checks first.
+    ahead = deque()
+    for i in range(0, len(manifests), 8):
+        ahead.append(reads.submit(read_page, manifests[i:i + 8]))
+        if len(ahead) >= ROSTER_PAGES_AHEAD:
+            yield from ahead.popleft().result()
+    while ahead:
+        yield from ahead.popleft().result()
 
 
 def _reason(exc):
@@ -651,8 +658,19 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     for rid, member in members.items()
                 ):
                     work.append((1, batch, case))
-        if not set(old) <= set(offers):
-            raise ValueError("a historical paid export manifest is missing")
+        withdrawn = sorted(set(old) - set(offers))
+        if withdrawn:
+            # An operator can withdraw a staged pool offer before any job runs. Its index
+            # entry has no groups, so it can leave the index once the database also
+            # shows no job. Any other missing manifest still stops publication.
+            if any(old[batch] or not batch.startswith("pool-") for batch in withdrawn):
+                raise ValueError("a historical paid export manifest is missing")
+            for i in range(0, len(withdrawn), 8):
+                page = withdrawn[i:i + 8]
+                rosters = db.rpc("collection_export_rosters_v1", {"p_batches": page})
+                if (not isinstance(rosters, dict) or set(rosters) != set(page)
+                        or any(not isinstance(r, dict) or r.get("jobs") for r in rosters.values())):
+                    raise ValueError("a historical paid export manifest is missing")
 
         cursor = (previous or {}).get("last_group", "")
         pass_number = (previous or {}).get("pass", 0) + 1

@@ -129,6 +129,9 @@ def test_case_bank_grader_and_manifest_integrity():
         ranked_campaign.DEEPSEEK_V4_PRO,
         ranked_campaign.KIMI_K31_PRO,
         ranked_campaign.MISTRAL_LARGE_4,
+        ranked_campaign.NEMOTRON_SUPER,
+        ranked_campaign.DEEPSEEK_V41_FLASH,
+        ranked_campaign.INKLING_SMALL,
     ],
 )
 def test_vault_and_gateway_authorize_exact_gtm_evaluation_wire(monkeypatch, model):
@@ -332,3 +335,17 @@ def test_every_gtm_roster_prices_each_model_at_its_frozen_ceiling(roster):
     for model in routes:
         priced = endpoint_prices(routes, models=[model], open_url=catalog)
         assert priced["endpoint_providers"] == {model: "Provider " + routes[model]}
+
+    from lab_arena.collection_governor import GovernedIntake
+    from lab_arena.collection_intake import correction_pair
+    from lab_arena import collection_prices
+
+    assert correction_pair(routes) is None
+    governor = GovernedIntake(SimpleNamespace(), SimpleNamespace(), 1, routes, lambda: 1)
+    orig_open = collection_prices.broker._DIRECT_URLOPEN
+    collection_prices.broker._DIRECT_URLOPEN = catalog
+    try:
+        for model in routes:
+            assert governor.prices(model)["endpoint_providers"] == {model: "Provider " + routes[model]}
+    finally:
+        collection_prices.broker._DIRECT_URLOPEN = orig_open

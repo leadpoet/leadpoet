@@ -211,6 +211,12 @@ BEGIN
                JOIN public.collection_call_receipts r ON (r.job_id,r.request_id)=(c.job_id,c.request_id)
                WHERE c.job_id=j.job_id AND c.key_id IN (j.openrouter_key_id,j.deepline_key_id)
                  AND r.cost_microusd>0 AND r.cost_microusd<=c.reserved_microusd
+                 AND r.provider_id ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'
+                 AND NOT EXISTS(SELECT FROM public.collection_call_receipts other
+                                WHERE other.provider_id=r.provider_id
+                                  AND (other.job_id,other.request_id)<>(r.job_id,r.request_id))
+                 AND (c.provider<>'deepline' OR EXISTS(SELECT FROM public.collection_vault_dispatches d
+                                WHERE (d.job_id,d.request_id)=(c.job_id,c.request_id)))
                  AND NOT EXISTS(SELECT FROM public.collection_settled_usage_credits s
                                 WHERE (s.job_id,s.request_id)=(c.job_id,c.request_id)))
   ORDER BY j.finished_at DESC

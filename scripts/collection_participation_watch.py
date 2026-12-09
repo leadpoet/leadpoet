@@ -555,7 +555,7 @@ def main():
         if db is None:
             data["read_errors"]["settled_usage_sweep"] = "StoreUnavailable"
         else:
-            data["settled_usage_sweep"] = db.rpc("collection_credit_settled_usage_sweep_v1", {"p_limit": 50})
+            data["settled_usage_sweep"] = db.rpc("collection_credit_settled_usage_sweep_v1", {"p_limit": 20})
     except Exception as exc:
         data["read_errors"]["settled_usage_sweep"] = type(exc).__name__
     try:

@@ -68,6 +68,7 @@ from tests.lead_order_vault.vault_test import (
     OPENROUTER_KEY,
     MANAGEMENT_KEY,
 )
+from lab_arena import public_pages
 
 MODEL = "qwen/qwen3.8-27b"
 SID = "research-acme"
@@ -765,7 +766,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                     if raw.get("agent_revision"):
                         assert start["allowed_hosts"] == []
                         assert start["public_company_requests"] == [
-                            {"tool": "firecrawl_scrape", "payload": standing_credit.plain_html_payload(page)}
+                            {"tool": "firecrawl_scrape", "payload": public_pages.plain_html_payload(page)}
                         ]
                     else:
                         assert "public_company_requests" not in start

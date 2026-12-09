@@ -155,7 +155,7 @@ class ResearchGrant:
             raise ValueError("invalid licensed provider request list")
         if self.public_company:
             urls = document.get("public_urls")
-            from lead_order_vault.standing_credit import plain_html_payload, public_html_page_url
+            from lab_arena.public_pages import plain_html_payload, public_html_page_url
             if (not self.independent or not isinstance(urls, list) or not 1 <= len(urls) <= 16
                     or any(not public_html_page_url(url) or _host(url) not in document["hosts"] for url in urls)):
                 raise ValueError("public research requires exact approved corporate HTML sources")
@@ -216,7 +216,7 @@ class ResearchGrant:
         self.active()
         if op == "deepline.execute":
             if self.public_company:
-                from lead_order_vault.standing_credit import plain_html_request
+                from lab_arena.public_pages import plain_html_request
                 payload = params.get("payload")
                 if (params.get("tool") != "firecrawl_scrape" or not plain_html_request(payload)
                         or payload["url"] not in self.document["public_urls"]

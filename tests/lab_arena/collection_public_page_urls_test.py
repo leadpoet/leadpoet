@@ -4,7 +4,7 @@ import pytest
 
 from lab_arena import contracts
 from lab_arena.collection_research_capture import ResearchGrant
-from lead_order_vault import standing_credit
+from lab_arena import public_pages
 
 
 @pytest.mark.parametrize("url", [
@@ -20,8 +20,8 @@ from lead_order_vault import standing_credit
     "https://www.example.com/v2.1/about",
 ])
 def test_corporate_pages_are_public_html_requests(url):
-    assert standing_credit.public_html_page_url(url)
-    assert standing_credit.plain_html_request(standing_credit.plain_html_payload(url))
+    assert public_pages.public_html_page_url(url)
+    assert public_pages.plain_html_request(public_pages.plain_html_payload(url))
 
 
 @pytest.mark.parametrize("url", [
@@ -60,17 +60,17 @@ def test_corporate_pages_are_public_html_requests(url):
     None,
 ])
 def test_non_pages_and_unsafe_urls_stay_refused(url):
-    assert not standing_credit.public_html_page_url(url)
+    assert not public_pages.public_html_page_url(url)
     if isinstance(url, str):
-        assert not standing_credit.plain_html_request(standing_credit.plain_html_payload(url))
+        assert not public_pages.plain_html_request(public_pages.plain_html_payload(url))
 
 
 def test_request_shape_is_still_exact():
     url = "https://www.example.com/news/acme-launches-x"
-    payload = standing_credit.plain_html_payload(url)
-    assert standing_credit.plain_html_request(payload)
+    payload = public_pages.plain_html_payload(url)
+    assert public_pages.plain_html_request(payload)
     for change in ({"proxy": "stealth"}, {"parsers": ["pdf"]}, {"onlyMainContent": False}, {"formats": ["html"]}):
-        assert not standing_credit.plain_html_request(dict(payload, **change))
+        assert not public_pages.plain_html_request(dict(payload, **change))
 
 
 def _grant(urls, hosts):
@@ -91,7 +91,7 @@ def _grant(urls, hosts):
         "hosts": hosts,
         "public_urls": urls,
         "deepline_requests": sorted({
-            contracts.document_hash({"tool": "firecrawl_scrape", "payload": standing_credit.plain_html_payload(u)})
+            contracts.document_hash({"tool": "firecrawl_scrape", "payload": public_pages.plain_html_payload(u)})
             for u in urls
         }),
     }

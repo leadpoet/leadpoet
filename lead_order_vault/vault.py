@@ -111,31 +111,17 @@ _DIRECT_LICENSE_CHAT_ROUTES = frozenset({("thinkingmachines/inkling-2-mini", "pr
 # exact model, route and request bytes for each request.
 EVALUATION_NAMESPACE = "evaluation"
 EVALUATION_PURPOSE = "evaluation_chat_v1"
-MAX_EVALUATION_OUTPUT_TOKENS = 8192
-MAX_EVALUATION_REQUEST_PRICE_USD = 10.0
+# The most one evaluation call may be authorized to cost: the whole wire at
+# the prompt price ceiling, max_tokens at the completion price ceiling, and the
+# request price. One spend limit for every model and output length, instead of
+# a token count that a new model or a longer answer would outgrow.
+MAX_EVALUATION_CALL_MICROUSD = 25_000_000
 MAX_EVALUATION_MESSAGES = 128
 MAX_EVALUATION_TURNS = MAX_EVALUATION_MESSAGES // 2
 _EVALUATION_SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _EVALUATION_REQUIRED_FIELDS = frozenset({"model", "messages", "max_tokens", "usage", "provider", "response_format"})
-# Optional chat fields a roster may add without a vault release. Each one
-# changes how the model writes, never how much a request may bill. OpenRouter
-# bills reasoning as output inside max_tokens and derives every reasoning
-# effort from max_tokens, and the gateway reserves max_tokens of output at the
-# route's max_price. Every other field is refused, including fields OpenRouter
-# adds later: new fields have brought paid work (plugins, web search, fallback
-# models, service tiers, predicted outputs, a second token limit) that
-# max_tokens and max_price do not bound.
-_EVALUATION_SAMPLING_RANGES = {
-    "temperature": (0.0, 2.0),
-    "top_p": (0.0, 1.0),
-    "frequency_penalty": (-2.0, 2.0),
-    "presence_penalty": (-2.0, 2.0),
-    "repetition_penalty": (0.0, 2.0),
-    "min_p": (0.0, 1.0),
-    "top_a": (0.0, 1.0),
-}
+_INT32_LIMIT = 2**31  # a type bound on counts, not a roster limit
 _EVALUATION_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
-EVALUATION_OPTIONAL_FIELDS = frozenset(_EVALUATION_SAMPLING_RANGES) | {"top_k", "seed", "stop", "reasoning"}
 MAX_EVALUATION_STOP_SEQUENCES = 4
 MAX_EVALUATION_STOP_CHARS = 256
 # Anthropic raises any reasoning budget to 1,024 tokens. Reasoning that is on
@@ -247,28 +233,70 @@ def _evaluation_object(pairs):
     return document
 
 
-def _evaluation_option(name: str, value, max_tokens: int) -> bool:
-    if name in _EVALUATION_SAMPLING_RANGES:
-        return _evaluation_number(value, *_EVALUATION_SAMPLING_RANGES[name])
-    if name == "top_k":
-        return type(value) is int and 0 <= value < 2**31
-    if name == "seed":
-        return type(value) is int and -(2**63) <= value < 2**63
-    if name == "stop":
-        stops = [value] if isinstance(value, str) else value
-        return (isinstance(stops, list) and 1 <= len(stops) <= MAX_EVALUATION_STOP_SEQUENCES
-                and all(isinstance(stop, str) and 1 <= len(stop) <= MAX_EVALUATION_STOP_CHARS for stop in stops))
-    if name == "reasoning":
-        return _evaluation_reasoning(value, max_tokens)
-    return False
+def _evaluation_range(low, high):
+    return lambda value, max_tokens: _evaluation_number(value, low, high)
 
 
-def check_evaluation_body(parsed) -> None:
-    """Raise unless the vault forwards this evaluation chat body.
+def _evaluation_stop(value, max_tokens) -> bool:
+    stops = [value] if isinstance(value, str) else value
+    return (isinstance(stops, list) and 1 <= len(stops) <= MAX_EVALUATION_STOP_SEQUENCES
+            and all(isinstance(stop, str) and 1 <= len(stop) <= MAX_EVALUATION_STOP_CHARS for stop in stops))
 
-    Pure, so the gateway runs the same check on a roster's requests before it
-    freezes them. Malformed values raise ValueError, TypeError or
-    OverflowError. The caller checks the request number against the scope.
+
+# Optional chat fields a roster may add without a vault release, each with its
+# check. They change how the model writes, not what a call may bill: the call
+# stays inside MAX_EVALUATION_CALL_MICROUSD and the gateway's reservation of
+# max_tokens at the route's max_price. OpenRouter bills reasoning as output
+# inside max_tokens on most providers and derives each effort level from
+# max_tokens; a roster that turns reasoning on for a route whose provider bills
+# it separately takes that risk with its route choice. Every other field is
+# refused, including fields OpenRouter adds later: new fields have brought paid
+# work (plugins, web search, fallback models, service tiers, predicted outputs,
+# a second token limit) that max_tokens and max_price do not bound.
+_EVALUATION_OPTIONS = {
+    "temperature": _evaluation_range(0.0, 2.0),
+    "top_p": _evaluation_range(0.0, 1.0),
+    "top_k": lambda value, max_tokens: type(value) is int and 0 <= value < _INT32_LIMIT,
+    "frequency_penalty": _evaluation_range(-2.0, 2.0),
+    "presence_penalty": _evaluation_range(-2.0, 2.0),
+    "repetition_penalty": _evaluation_range(0.0, 2.0),
+    "min_p": _evaluation_range(0.0, 1.0),
+    "top_a": _evaluation_range(0.0, 1.0),
+    "seed": lambda value, max_tokens: type(value) is int and -(2**63) <= value < 2**63,
+    "stop": _evaluation_stop,
+    "reasoning": _evaluation_reasoning,
+}
+EVALUATION_OPTIONAL_FIELDS = frozenset(_EVALUATION_OPTIONS)
+# What check_evaluation_body raises for a body it refuses.
+EVALUATION_BODY_ERRORS = (ValueError, TypeError, KeyError, OverflowError, RecursionError)
+
+
+def _evaluation_prices(prices) -> bool:
+    return (isinstance(prices, dict) and set(prices) == {"prompt", "completion", "request"}
+            and all(not isinstance(value, bool) and isinstance(value, (int, float))
+                    and math.isfinite(value) and value >= 0 for value in prices.values()))
+
+
+def _evaluation_response_format(value) -> bool:
+    if not isinstance(value, dict) or set(value) != {"type", "json_schema"} or value["type"] != "json_schema":
+        return False
+    schema = value["json_schema"]
+    return (
+        isinstance(schema, dict)
+        and set(schema) == {"name", "strict", "schema"}
+        and isinstance(schema["name"], str)
+        and 1 <= len(schema["name"]) <= 64
+        and schema["strict"] is True
+        and isinstance(schema["schema"], dict)
+    )
+
+
+def check_evaluation_body(parsed, wire_bytes: int) -> None:
+    """Raise one of EVALUATION_BODY_ERRORS unless the vault forwards this body.
+
+    ``wire_bytes`` is the length of the exact wire. Pure, so the gateway runs
+    the same check on a roster's requests before it freezes them. The caller
+    checks the request number against the scope.
     """
 
     if (
@@ -291,11 +319,10 @@ def check_evaluation_body(parsed) -> None:
                != ("assistant" if index % 2 == 0 else "user")
                for index in range(2, len(parsed["messages"])))
         or parsed.get("usage") != {"include": True}
-        or not isinstance(parsed.get("max_tokens"), int)
-        or isinstance(parsed["max_tokens"], bool)
-        or not 1 <= parsed["max_tokens"] <= MAX_EVALUATION_OUTPUT_TOKENS
-        or not Vault._evaluation_response_format(parsed.get("response_format"))
-        or any(not _evaluation_option(name, parsed[name], parsed["max_tokens"])
+        or type(parsed.get("max_tokens")) is not int
+        or not 1 <= parsed["max_tokens"] < _INT32_LIMIT
+        or not _evaluation_response_format(parsed.get("response_format"))
+        or any(not _EVALUATION_OPTIONS[name](parsed[name], parsed["max_tokens"])
                for name in set(parsed) - _EVALUATION_REQUIRED_FIELDS)
     ):
         raise ValueError
@@ -311,7 +338,10 @@ def check_evaluation_body(parsed) -> None:
         or policy.get("allow_fallbacks") is not False
         or policy.get("data_collection") != "deny"
         or policy.get("require_parameters") is not True
-        or not Vault._evaluation_prices(policy.get("max_price"))
+        or not _evaluation_prices(policy.get("max_price"))
+        or type(wire_bytes) is not int or wire_bytes < 1
+        or provider_inference.call_liability_microusd(policy["max_price"], wire_bytes, parsed["max_tokens"])
+        > MAX_EVALUATION_CALL_MICROUSD
     ):
         raise ValueError
 
@@ -752,8 +782,9 @@ class Vault:
             raise VaultError("evaluation_request_invalid")
         try:
             parsed = json.loads(body, object_pairs_hook=_evaluation_object)
-            check_evaluation_body(parsed)
-            if int(scope["request"][5:]) != (len(parsed["messages"]) - 2) // 2:
+            check_evaluation_body(parsed, len(body))
+            turn = int(scope["request"][5:])
+            if turn != (len(parsed["messages"]) - 2) // 2:
                 raise ValueError
             policy = parsed["provider"]
             digest = hashlib.sha256(body).hexdigest()
@@ -766,9 +797,7 @@ class Vault:
             response_schema = _evaluation_sha256(
                 _evaluation_canonical(parsed["response_format"])
             )
-            request_binding = _evaluation_request_binding(
-                parsed["messages"], int(scope["request"][5:])
-            )
+            request_binding = _evaluation_request_binding(parsed["messages"], turn)
             claim = dict(scope, boot=self.boot_id, hotkey=header.miner_hotkey,
                          request_hash=digest, envelope_hash=hashlib.sha256(sealed.encode()).hexdigest(),
                          model=parsed["model"], route=policy["only"][0], wire_bytes=len(body),
@@ -797,29 +826,6 @@ class Vault:
             return answer.get("observe_credit") is True
         except (ValueError, TypeError, KeyError, UnicodeError, RecursionError, OverflowError):
             raise VaultError("evaluation_reservation_unavailable", 403) from None
-
-    @staticmethod
-    def _evaluation_prices(prices) -> bool:
-        if not isinstance(prices, dict) or set(prices) != {"prompt", "completion", "request"}:
-            return False
-        if any(isinstance(value, bool) or not isinstance(value, (int, float))
-               or not math.isfinite(value) or value < 0 for value in prices.values()):
-            return False
-        return prices["request"] <= MAX_EVALUATION_REQUEST_PRICE_USD
-
-    @staticmethod
-    def _evaluation_response_format(value) -> bool:
-        if not isinstance(value, dict) or set(value) != {"type", "json_schema"} or value["type"] != "json_schema":
-            return False
-        schema = value["json_schema"]
-        return (
-            isinstance(schema, dict)
-            and set(schema) == {"name", "strict", "schema"}
-            and isinstance(schema["name"], str)
-            and 1 <= len(schema["name"]) <= 64
-            and schema["strict"] is True
-            and isinstance(schema["schema"], dict)
-        )
 
     def _authorize_standing(self, scope, method, parts, body, sealed, header):
         if not isinstance(scope, dict):

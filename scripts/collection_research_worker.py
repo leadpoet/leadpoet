@@ -24,7 +24,7 @@ from lab_arena.collection_intake import MODELS
 from lab_arena.cache_retention import workspace_cache_lock
 from lab_arena.collection_research import PipeAPI, encode, receive, send
 from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV
-from lead_order_vault.standing_credit import plain_html_request
+from lab_arena.public_pages import plain_html_request
 from lab_arena.collection_research_capture import (
     ResearchObservations,
     ResearchWebEgress,

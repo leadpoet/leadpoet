@@ -669,7 +669,7 @@ def validate_payload(snapshot: Mapping[str, Any], tool_id: str, payload: Mapping
             for key, child in value.items():
                 name = _name(key)
                 if public_company_html and value is payload and tool_id == "firecrawl_scrape" and name == "proxy" and child == "basic":
-                    from lead_order_vault.standing_credit import plain_html_request
+                    from lab_arena.public_pages import plain_html_request
                     if plain_html_request(payload):
                         continue  # Only the vendor's basic mode, never an address or an enhanced proxy.
                 if name in _SECRET_FIELDS or _words(name) & _WRITE_WORDS:

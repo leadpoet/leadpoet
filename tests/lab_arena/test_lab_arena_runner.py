@@ -402,6 +402,40 @@ def test_runtime_checkout_identity_comes_from_loaded_module_repo(tmp_path, monke
     assert rn.runtime_version.source_metadata(str(module))["validator_source_dirty"] == "dirty"
 
 
+def test_checkout_moved_compares_the_loaded_commit_with_the_checkout_now(tmp_path, monkeypatch):
+    root = tmp_path / "checkout"
+    module = root / "lab_arena" / "runner.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("# runner\n")
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("add", "lab_arena/runner.py")
+    git("commit", "-qm", "one")
+    loaded = rn.runtime_version.source_metadata(str(module))
+    moved = rn.runtime_version.checkout_moved
+    # Edits without a new commit are not a release; a dirty tree keeps its HEAD.
+    module.write_text("# edited\n")
+    assert moved(str(module), loaded) is False
+    git("commit", "-qam", "two")
+    assert moved(str(module), loaded) is True
+    # A detached release checkout moves the same way.
+    git("checkout", "-q", "--detach", "HEAD~1")
+    assert moved(str(module), loaded) is False
+    # Release markers, verified archives and unreadable checkouts never count as moved.
+    for origin in ("release_marker", "verified_archive_environment", "unknown"):
+        assert moved(str(module), {**loaded, "validator_source_origin": origin, "validator_source_commit": "0" * 40}) is False
+    assert moved(str(tmp_path / "elsewhere" / "lab_arena" / "runner.py"), loaded) is False
+    monkeypatch.setattr(rn.runtime_version.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("git", 2)))
+    assert moved(str(module), {**loaded, "validator_source_commit": "0" * 40}) is False
+
+
 def test_runtime_unrelated_cwd_and_invalid_marker_are_unknown(tmp_path, monkeypatch):
     package = tmp_path / "installed" / "lab_arena"
     package.mkdir(parents=True)

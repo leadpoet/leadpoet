@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager, nullcontext, redirect_stdout, Ex
 from pathlib import Path
 from uuid import UUID, uuid5
 
-from lab_arena import chain, collection_judge as judge
+from lab_arena import chain, collection_judge as judge, runtime_version
 from lab_arena.broker import HttpxProviderTransport
 from lab_arena.collection_prices import claim_at_current_price, endpoint_prices, prices_for_assignment
 from lab_arena.collection_broker import (
@@ -1432,7 +1432,8 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
             raise LaneDraining()
 
         def mark_claim():
-            if time.monotonic() >= deadline or not _worker_timer_active():
+            # A moved checkout would run this claim on a mix of two commits.
+            if time.monotonic() >= deadline or not _worker_timer_active() or runtime_version.checkout_moved():
                 raise LaneDraining()
             before_claim()
 
@@ -1559,18 +1560,6 @@ def _worker_process_context(shard):
     return context
 
 
-def _runner_commit(root=Path(__file__).resolve().parents[1]):
-    """The commit checked out in this runner, or None when git cannot say."""
-    import subprocess
-
-    try:
-        result = subprocess.run(("git", "rev-parse", "HEAD"), cwd=root, capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    commit = result.stdout.strip()
-    return commit if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", commit) else None
-
-
 def run_governed_lanes(
     args,
     lanes,
@@ -1582,7 +1571,7 @@ def run_governed_lanes(
     clock=time.monotonic,
     sleep=time.sleep,
     timer_active=_worker_timer_active,
-    runner_commit=_runner_commit,
+    checkout_moved=runtime_version.checkout_moved,
 ):
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
     from lab_arena.collection_intake import register_signatures
@@ -1605,12 +1594,7 @@ def run_governed_lanes(
     stopped = set()
     if not timer_active():
         return 0
-    # A release can move the runner checkout under a live run. Its lanes keep the modules they already imported and
-    # read the rest from the new commit, which can break every new claim. Start no work after a move; the shard
-    # loop restarts this run on one commit.
-    loaded = runner_commit()
     moved = False
-    next_commit_check = clock()
     readers = nullcontext({})
     if executor is None and lanes >= 256 and shard is not None:
         from lab_arena.collection_shard_chain import shard_readers
@@ -1701,16 +1685,17 @@ def run_governed_lanes(
                     ordinary += count
                 counts[lane] += count
                 progress |= bool(count)
-            if not moved and loaded is not None and clock() >= next_commit_check:
-                next_commit_check = clock() + 5
-                if runner_commit() not in (None, loaded):
-                    moved = True
-                    print(json.dumps({"status": "runner_checkout_moved", "shard": shard}), flush=True)
             if progress and not moved and clock() < deadline and timer_active():
                 busy = set(running.values())
                 ready = [lane for lane in limits
                          if lane not in busy and lane not in stopped and counts[lane] < limits[lane]]
-                if ready:
+                if ready and checkout_moved():
+                    # A release moved the checkout under this run. New ticks would import some modules from
+                    # the new commit on top of the old ones. Let running ticks finish; the shard loop restarts
+                    # this run on one commit.
+                    moved = True
+                    print(json.dumps({"status": "runner_checkout_moved", "shard": shard}), flush=True)
+                elif ready:
                     refill_tick = tick
                     if refill_poll is not None:
                         hint = refill_poll()

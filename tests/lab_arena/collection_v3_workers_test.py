@@ -59,17 +59,53 @@ def test_regression_turns_are_earned_by_completed_work_across_lanes():
     assert not any(turns[:19])
 
 
-@pytest.mark.parametrize("later, expected", [("b" * 40, 4), ("a" * 40, 200), (None, 200)])
-def test_a_moved_runner_checkout_starts_no_new_work(later, expected):
-    # A lane that already imported some modules would read the rest from the new commit.
-    # An unreadable checkout keeps the previous behaviour.
-    reads = iter(["a" * 40])
+def test_unmoved_checkout_keeps_every_lane_working():
     total = worker.run_governed_lanes(
         argparse.Namespace(max_jobs=50), 4, executor=ThreadPoolExecutor(4),
-        tick=lambda args, lane, deadline: 1, timer_active=lambda: True,
-        runner_commit=lambda: next(reads, later),
+        tick=lambda args, lane, deadline: 1, timer_active=lambda: True, checkout_moved=lambda: False,
     )
-    assert total == expected
+    assert total == 200
+
+
+def test_a_checkout_moved_mid_run_stops_refills_and_lets_running_ticks_finish(capsys):
+    # A lane that already imported some modules would read the rest from the new commit.
+    checks = []
+
+    def moved():
+        checks.append(True)
+        return len(checks) >= 3
+
+    total = worker.run_governed_lanes(
+        argparse.Namespace(max_jobs=50), 4, executor=ThreadPoolExecutor(4),
+        tick=lambda args, lane, deadline: 1, timer_active=lambda: True, checkout_moved=moved,
+    )
+    # The opening wave plus two refill passes of one to four lanes each; nothing after the move.
+    assert len(checks) == 3 and 6 <= total <= 12
+    assert json.loads(capsys.readouterr().out) == {"status": "runner_checkout_moved", "shard": None}
+
+
+def test_a_lane_claims_nothing_once_its_checkout_moves(monkeypatch, tmp_path):
+    prompt = tmp_path / "prompt.json"
+    prompt.write_text("{}")
+    args = argparse.Namespace(prompt=prompt, offer_directory=tmp_path, successor_first_model=None)
+    claimed = []
+
+    def run_options(args, parser, raw, *, before_claim, on_pool_settled, epoch_for_tick, history_database):
+        before_claim()
+        return 1
+
+    db = SimpleNamespace(rpc=lambda name, _: None if name == "collection_routable_packs_v1" else 100, close=lambda: None)
+    monkeypatch.setattr(worker, "evidence_stores", lambda: (db, None))
+    monkeypatch.setattr(worker, "_worker_timer_active", lambda: True)
+    monkeypatch.setattr(worker, "_run_options", run_options)
+    monkeypatch.setattr(worker, "poll_pool_experiments",
+                        lambda p, d, db, run, **kwargs: run({}, before_claim=lambda: claimed.append(1)))
+    moved = [False]
+    monkeypatch.setattr(worker.runtime_version, "checkout_moved", lambda: moved[0])
+    assert worker.governed_tick(args, 0, time.monotonic() + 5) == 1 and claimed == [1]
+    moved[0] = True
+    # A confirmed empty turn: the lane drains without claiming and is not counted as an ambiguous stop.
+    assert worker.governed_tick(args, 0, time.monotonic() + 5) == 0 and claimed == [1]
 
 
 @pytest.mark.parametrize("ambiguous", [True, False])
@@ -994,23 +1030,16 @@ def test_idle_shard_obeys_timer_drain_without_resubmitting_work():
 
 
 def test_idle_shard_exits_for_a_restart_once_its_checkout_moves(capsys):
-    reads = iter(["a" * 40])
+    waits = []
     with ThreadPoolExecutor(4) as executor:
         result = worker.run_governed_lanes(
             argparse.Namespace(max_jobs=1, worker_shard=0), 4, executor=executor,
             tick=lambda *args, **kwargs: 0, first_poll=(20, {"stale"}),
             refill_poll=lambda: pytest.fail("polled after the checkout moved"),
-            timer_active=lambda: True, sleep=lambda _: pytest.fail("waited after the checkout moved"),
-            runner_commit=lambda: next(reads, "b" * 40),
+            timer_active=lambda: True, sleep=waits.append, checkout_moved=lambda: True,
         )
-    assert result == 0
+    assert result == 0 and waits == [30]
     assert json.loads(capsys.readouterr().out) == {"status": "runner_checkout_moved", "shard": 0}
-
-
-def test_runner_commit_reads_this_checkout_and_tolerates_a_missing_git(tmp_path):
-    commit = worker._runner_commit()
-    assert commit is None or len(commit) == 40
-    assert worker._runner_commit(tmp_path) is None
 
 
 @pytest.mark.parametrize(

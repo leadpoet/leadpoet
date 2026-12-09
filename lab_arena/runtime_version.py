@@ -53,28 +53,11 @@ def source_metadata(module_file: str) -> Dict[str, str]:
                 "validator_source_dirty": "unknown",
             }
 
-        # Ignore inherited Git routing variables so -C remains authoritative.
-        git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-
-        def git(*args: str) -> subprocess.CompletedProcess[str]:
-            return subprocess.run(
-                ["git", "--no-optional-locks", "-C", str(root), *args],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-                env=git_env,
-            )
-
-        top_level = git("rev-parse", "--show-toplevel")
-        if top_level.returncode or Path(top_level.stdout.strip()).resolve() != root:
-            return dict(_UNKNOWN)
-        head = git("rev-parse", "--verify", "HEAD^{commit}")
-        commit = head.stdout.strip()
-        if head.returncode or not _COMMIT_RE.fullmatch(commit):
+        commit = _checkout_head(root)
+        if commit is None:
             return dict(_UNKNOWN)
         try:
-            status = git("status", "--porcelain=v1", "--untracked-files=normal")
+            status = _git(root, "status", "--porcelain=v1", "--untracked-files=normal")
         except (OSError, UnicodeError, ValueError, subprocess.TimeoutExpired):
             dirty = "unknown"
         else:
@@ -89,6 +72,49 @@ def source_metadata(module_file: str) -> Dict[str, str]:
         }
     except (OSError, UnicodeError, ValueError, subprocess.TimeoutExpired):
         return dict(_UNKNOWN)
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    # Ignore inherited Git routing variables so -C remains authoritative.
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    return subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        timeout=2,
+        check=False,
+        env=git_env,
+    )
+
+
+def _checkout_head(root: Path) -> str | None:
+    """HEAD of the Git checkout rooted exactly at root, or None."""
+    top_level = _git(root, "rev-parse", "--show-toplevel")
+    if top_level.returncode or Path(top_level.stdout.strip()).resolve() != root:
+        return None
+    head = _git(root, "rev-parse", "--verify", "HEAD^{commit}")
+    commit = head.stdout.strip()
+    if head.returncode or not _COMMIT_RE.fullmatch(commit):
+        return None
+    return commit
+
+
+def checkout_moved(module_file: str = __file__, loaded: Dict[str, str] | None = None) -> bool:
+    """Whether the Git checkout this process loaded from now has a different HEAD.
+
+    A process keeps the modules it has imported, and imports the rest from the
+    files on disk. A release that moves the checkout under a running process can
+    therefore mix two commits. A release marker or verified archive does not move,
+    and an unreadable checkout counts as unmoved.
+    """
+    loaded = SOURCE_METADATA if loaded is None else loaded
+    if loaded.get("validator_source_origin") != "git_checkout":
+        return False
+    try:
+        current = _checkout_head(Path(module_file).resolve().parent.parent)
+    except (OSError, UnicodeError, ValueError, subprocess.TimeoutExpired):
+        return False
+    return current is not None and current != loaded["validator_source_commit"]
 
 
 def commit_or_unknown(value: object) -> str:

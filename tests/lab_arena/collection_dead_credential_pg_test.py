@@ -1,4 +1,4 @@
-"""A priority-1 key that OpenRouter keeps refusing (401) stops receiving work (900)."""
+"""A priority-1 key that OpenRouter keeps refusing (401) stops receiving work (901)."""
 
 from tests.lab_arena.collection_ordered_fallback_pg_test import install, select
 from tests.lab_arena.collection_rate_migration_pg_test import NEW, enroll, grants, read, stack
@@ -59,12 +59,12 @@ def test_dead_priority_one_key_gives_work_to_healthy_then_priority_zero_keys(ran
     read(p, dead_key, 20_000_000, minutes_ago=180)
     read(p, healthy_key, 0)
 
-    # Before 900, the stale priority-1 key wins the fallback over the funded priority-0 key.
+    # Before 901, the stale priority-1 key wins the fallback over the funded priority-0 key.
     assert room(p, dead_key) == []
     second = draw(p, "dead-credential", 1)
     assert second["registration_id"] == dead[0]
 
-    install(p, 900)
+    install(p, 901)
     assert room(p, dead_key) == [0]
     # The priority-0 key takes over while no healthy priority-1 key has room.
     assert draw(p, "dead-credential", 2)["registration_id"] == reserve[0]
@@ -81,7 +81,7 @@ def test_dead_priority_one_key_gives_work_to_healthy_then_priority_zero_keys(ran
 
     body = "select md5(prosrc) from pg_proc where oid='collection_provider_rooms_v1()'::regprocedure"
     before = p.sql(body, owner=True)
-    install(p, 900)
+    install(p, 901)
     assert p.sql(body, owner=True) == before
 
 
@@ -89,7 +89,7 @@ def test_only_a_credential_refused_for_a_day_while_openrouter_works_is_dead(rank
     p = ranked_pool
     stack(p, 880)
     job = draw(p, "refusal-patterns", 0)["job_id"]
-    install(p, 900)
+    install(p, 901)
     # OpenRouter served another key 25 h and 10 h ago, but not 100-60 h ago.
     up = enroll(p, 9, 5_000_000, "account-up")[6].adapted["key_id"]
     answer(p, job, up, "up-0", 25, 200)

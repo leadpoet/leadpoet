@@ -107,6 +107,9 @@ STANDING_ROUTES = {
 
 def correction_pair(routes):
     """Expanded route maps include all baseline models, even on student jobs."""
+    from lab_arena import ranked_campaign
+    if routes in ranked_campaign.EVALUATION_ROUTE_SETS:
+        return None
     extra = CORRECTION_TEACHERS.keys() & routes.keys()
     if not extra:
         return None

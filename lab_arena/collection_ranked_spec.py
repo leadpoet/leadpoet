@@ -17,12 +17,12 @@ LEGACY_GATE0_COHORTS = ("gate0_mini_sol_v1", "gate0_mini_sol_v2", "gate0_mini_so
 SOL_SONNET_COHORT = "frontier_sol_sonnet_v1"
 OPEN27B_COHORT = "open27b_qwen_deepseek_v1"
 QWEN_SOL_COHORT = "qwen_sol_v1"
-MINI_QWEN_COHORT = "mini_qwen_v3"
-LEGACY_MINI_QWEN_COHORTS = ("mini_qwen_v1", "mini_qwen_v2")
-KIMI_FLASH_COHORT = "kimi_flash_v2"
-LEGACY_KIMI_FLASH_COHORTS = ("kimi_flash_v1",)
-SMALL_NEMOTRON_COHORT = "small_nemotron_v2"
-LEGACY_SMALL_NEMOTRON_COHORTS = ("small_nemotron_v1",)
+MINI_QWEN_COHORT = "mini_qwen_v4"
+LEGACY_MINI_QWEN_COHORTS = ("mini_qwen_v1", "mini_qwen_v2", "mini_qwen_v3")
+KIMI_FLASH_COHORT = "kimi_flash_v3"
+LEGACY_KIMI_FLASH_COHORTS = ("kimi_flash_v1", "kimi_flash_v2")
+SMALL_NEMOTRON_COHORT = "small_nemotron_v3"
+LEGACY_SMALL_NEMOTRON_COHORTS = ("small_nemotron_v1", "small_nemotron_v2")
 SUBMIT_CHECKS_COHORT = "mini_submit_checks_v2"
 LEGACY_SUBMIT_CHECKS_COHORTS = ("mini_submit_checks_v1",)
 STRICT_SCHEMA_COHORTS = (
@@ -56,6 +56,7 @@ EXTENDED_OUTPUT_COHORTS = (
 EXTENDED_EPISODE_COHORTS = (
     MINI_QWEN_COHORT,
     "mini_qwen_v2",
+    "mini_qwen_v3",
     KIMI_FLASH_COHORT,
     *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,

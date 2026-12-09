@@ -293,3 +293,60 @@ def test_gate0_mini_sol_gateway_and_paired_report(monkeypatch):
     assert rep["accepted_lead_difference_vs_mini"] == {ranked_campaign.MINI: 0, ranked_campaign.SOL: 7}
     v1_manifest, v1_batch, _ = spec.plan(gate0=True, cohort="gate0_mini_sol_v1")
     assert spec.load(v1_manifest).batch_id == v1_batch != batch
+
+
+@pytest.mark.parametrize(
+    ("plan_kwargs", "slot", "expected_model", "expected_timeout"),
+    [
+        ({"mini_qwen": True}, 1, ranked_campaign.QWEN27B, 300),
+        ({"kimi_flash": True}, 0, ranked_campaign.KIMI_K31_PRO, 240),
+        ({"small_nemotron": True}, 1, ranked_campaign.NEMOTRON_SUPER, 240),
+    ],
+)
+def test_extended_ranked_episode_uses_reasoning_per_call_timeout_within_vault_ceiling(
+    monkeypatch, plan_kwargs, slot, expected_model, expected_timeout
+):
+    from lead_order_vault import provider_inference
+
+    experiment = spec.load(spec.plan(**plan_kwargs)[0])
+    case, arm, _ = experiment.slots[slot]
+    assert arm["model"] == expected_model
+    job = dict(
+        job_id="job-ext", lease_token="lease", slot=slot, mode="live", batch_id=experiment.batch_id,
+        model=expected_model, scenario_id=case["scenario_id"], harness_commit=ranked_cases.HARNESS_COMMIT,
+        price_microusd=0, budget_microusd=arm["budget_microusd"], reward_rate_bps=13000,
+        miner_hotkey="miner", owner_coldkey="owner",
+    )
+    completed = []
+    seen_timeouts = []
+    intake = SimpleNamespace(claim_pool=lambda *args, **kw: job, complete=lambda *args: completed.append(args))
+    objects = Objects()
+    monkeypatch.setattr(worker.native, "load_case", lambda *args, **kwargs: case)
+
+    def native_loop(fixture, model, call, *, public_actions, contract=None):
+        assert public_actions is True
+        assert contract is not None and contract.SECONDS_PER_EPISODE == ranked_campaign.EXTENDED_SECONDS_PER_EPISODE
+        call({"model": model, "messages": ["start"]})
+        return {"finish": "submitted", "counts": {"requests": 1}, "accepted": 2, "violations": []}
+
+    def routed(broker, index, body, timeout):
+        seen_timeouts.append(timeout)
+        assert expected_timeout - 5 < timeout <= expected_timeout <= provider_inference.MAX_TIMEOUT_SECONDS
+        response = {"accepted": 2}
+        wire, raw = ranked_campaign.wire_bytes(body), json.dumps(response).encode()
+        broker.record_exchange(f"eval-{index}", sha256(wire).hexdigest(), sha256(raw).hexdigest(),
+                               200, 25, f"gen-{index}", wire, raw)
+        return response
+
+    monkeypatch.setattr(worker.native, "run_case", native_loop)
+    monkeypatch.setattr(worker, "replay", lambda *a, **kw: {
+        "finish": "submitted", "counts": {"requests": 1}, "accepted": 2, "violations": []})
+    monkeypatch.setattr(worker.CollectionBroker, "ranked_evaluation_call", routed)
+    monkeypatch.setattr(worker.CollectionBroker, "usage", lambda _self: {
+        "providers": {"openrouter": {"used": 1, "inflight": 0}},
+        "settled_microusd": 25, "reserved_or_uncertain_microusd": 0, "inflight_calls": 0,
+    })
+    assert worker.execute(
+        experiment, None, intake, None, objects, None, {}, lambda _: SimpleNamespace(coldkey="owner"), lambda: 1
+    ) == 1
+    assert len(seen_timeouts) == 1 and completed[0][2] == "accepted"

@@ -95,7 +95,14 @@ in place is safe.
 
 ## Known limits
 
-- Real Deepline, People Data Labs and PredictLeads reply shapes are unverified until the shadow run.
+- Reply shapes were checked on 2026-12-09 against 20 CLI calls on five domains and four calls made
+  the gateway's way (raw intent). The end-to-end test uses those envelopes. Full replies stayed under
+  the 2 MiB cap: the largest, Stripe's 100 open roles, was 845 KB.
+- The shared privacy filter refuses any reply it would redact, and the job then goes unpaid, as in
+  the research lane. In the shadow run it fired on 1 of 20 replies: HubSpot's stock job text
+  "let you in on a secret: there's…" reads as a `secret:` credential.
+- PredictLeads job rows carry `recruiter_data` (name, title, contact). It was empty in all 217 rows
+  sampled; a non-empty value would reach the export unless the privacy filter catches it.
 - PredictLeads lists only roles open today. Pages are capped at 100, and a full page is flagged
   `truncated`.
 - A job proves Deepline answered, not that the answer is right.

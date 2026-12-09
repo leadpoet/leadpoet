@@ -517,6 +517,9 @@ DEEPLINE_TOOLS = (
     "predictleads_company_job_openings",
     "predictleads_company_news_events",
     "twitterapi_tweets_by_ids",
+    # Company evidence lookups: fixed public company firmographics and technographics.
+    "peopledatalabs_enrich_company",
+    "predictleads_company_technology_detections",
 )
 # Deepline's execute body names the upstream provider of each tool; pinned
 # from the official client (deepline_core 0.3.20) and the tool contracts.
@@ -549,6 +552,8 @@ DEEPLINE_TOOL_PROVIDERS: Mapping[str, str] = MappingProxyType({
     "predictleads_company_job_openings": "predictleads",
     "predictleads_company_news_events": "predictleads",
     "twitterapi_tweets_by_ids": "twitterapi",
+    "peopledatalabs_enrich_company": "peopledatalabs",
+    "predictleads_company_technology_detections": "predictleads",
 })
 CONTACT_FINDER_INPUT_SCHEMA_VERSION = "leadpoet.lab_arena.contact_finder_input.v1"
 DEEPLINE_CONTACT_FINDER_IDENTITY_FIELDS: Mapping[str, tuple[str, ...]] = MappingProxyType({

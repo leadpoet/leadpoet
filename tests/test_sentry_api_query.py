@@ -422,6 +422,8 @@ def test_repository_guides_match_and_sentry_runbook_keeps_safe_access_workflow()
     claude = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
 
     assert agents == claude
+    assert "Capture all experimental, collection, research, gateway and node traffic losslessly" in agents
+    assert "keep training-eligibility filtering separate from raw capture and archival" in agents
     runbook = (REPO_ROOT / "docs/sentry_error_monitoring.md").read_text(
         encoding="utf-8"
     )

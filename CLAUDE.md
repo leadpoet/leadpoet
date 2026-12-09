@@ -24,6 +24,8 @@ Preserve frozen sources, ICPs, scorers, policies, accepted judgments, provider c
 
 Keep original evidence, hashes, source/lease/receipt links, privacy, coverage rules and gaps. Apply separate checks for training eligibility, quality and permissions. Never fabricate historical evidence or pay to replay work solely to recreate proof.
 
+Capture all experimental, collection, research, gateway and node traffic losslessly before post-hoc validation, privacy, length or scoring filters can reject or raise. Never gate capture behind opt-in flags on live or pilot lanes, overwrite a prior attempt in place, or drop failed, interrupted, HTTP 429, timed-out, length-stopped, pre-repair, escalated or code-rejected attempts; preserve full reasoning traces, tool payloads, provider usage/cost, deterministic interruption recovery pointers (`saved/`) and raw human reviews/edits in approved private/object storage alongside accepted runs, and keep training-eligibility filtering separate from raw capture and archival.
+
 | Surface | Existing controls |
 | --- | --- |
 | Scoring | [Integrity and costs](docs/arena-score-integrity.md), [company quality](docs/arena-company-quality.md) |

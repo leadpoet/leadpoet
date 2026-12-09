@@ -23,6 +23,18 @@ from lab_arena.collection_workflow import (
 )
 
 
+def _save_recovery_pointer(objects, persist, batch, run_id, kind, value):
+    """Persist an artifact and publish its deterministic `saved/{kind}.json` recovery pointer."""
+    ref = persist(objects, batch, run_id, kind, value)
+    if hasattr(objects, "put") and hasattr(objects, "get_bounded"):
+        data = judge._json(ref).encode()
+        key = f"collection/{batch}/{run_id}/saved/{kind}.json"
+        objects.put(key, data)
+        if objects.get_bounded(key, len(data)) != data:
+            raise ValueError("private recovery pointer failed readback")
+    return ref
+
+
 def process_job(
     *,
     job,
@@ -120,10 +132,26 @@ def process_job(
             objects, batch, run_id, "control-case", control_packet["case"]
         )
     else:
-        if job["scenario_id"].startswith("research-"):
+        is_research = job["scenario_id"].startswith("research-")
+        if is_research:
             if research is None:
                 raise ValueError("missing trusted research runner")
-            row, packet = research(job, broker)
+            try:
+                row, packet = research(job, broker)
+            except Exception as exc:
+                _save_recovery_pointer(
+                    objects,
+                    persist,
+                    batch,
+                    run_id,
+                    "interruption",
+                    {
+                        "job_id": run_id,
+                        "scenario_id": job["scenario_id"],
+                        "cause": type(exc).__name__,
+                    },
+                )
+                raise
         else:
             if capture and (
                 getattr(sources[0], "source_revision", None),
@@ -172,7 +200,12 @@ def process_job(
             for x in row.get("research_rows", [])
         ):
             raise ValueError("incorrect research segment identity")
-        row_ref = persist(objects, batch, run_id, "generator", row)
+        if is_research:
+            row_ref = _save_recovery_pointer(
+                objects, persist, batch, run_id, "generator", row
+            )
+        else:
+            row_ref = persist(objects, batch, run_id, "generator", row)
     if split is not None:
         if control_ref and packet.get("split") != split:
             raise ValueError("control source does not belong to the approved split")

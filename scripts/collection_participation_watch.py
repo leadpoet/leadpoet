@@ -20,12 +20,15 @@ from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
 EMISSION_LIMIT = 0.9
 LOW_USE_EPOCHS = 3
 LOW_USE_SHARE = 0.25
+# Both alerts ask for an owner decision, not a refill at any price. Emission may fund only
+# decision-changing work; more draws on the 200 V3 case patterns do not count, and unused emission
+# burns (Poet-26B preregistration, collection item 4; owner decision of 2026-12-09).
+NO_PADDING = "fund only decision-changing work, never more repeats of the 200 V3 patterns; otherwise let it burn"
 LOW_USE_ALERT = ("collection used under 25% of its 90% emission limit for 3 finalized epochs; "
-                 "refill the selected queue")
+                 + NO_PADDING)
 # Approved auto-refill windows (875/878) need owner review before they run out.
 RESERVE_HOURS = 24
-RESERVE_ALERT = ("approved queue windows cover under 24 hours of starts; "
-                 "prepare and approve the next auto-refill windows")
+RESERVE_ALERT = "approved queue windows cover under 24 hours of starts; " + NO_PADDING
 # A bounded snapshot directory holds under 10 GB. Without cleanup it grows about 1.4 GB an hour.
 RETENTION_BYTES = 40 << 30
 RETENTION_ALERT = ("private export snapshots use over 40 GB; "

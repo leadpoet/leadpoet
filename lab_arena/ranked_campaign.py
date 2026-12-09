@@ -15,6 +15,7 @@ MISTRAL_LARGE_4 = "mistralai/mistral-large-4-0"
 NEMOTRON_SUPER = "nvidia/nemotron-3.5-super-vl"
 DEEPSEEK_V41_FLASH = "deepseek/deepseek-v4.1-flash-1017"
 INKLING_SMALL = "thinkingmachines/inkling-2-small"
+LUNA = "openai/gpt-6-luna"
 MODELS = (SONNET, OPUS)
 GATE0_MODELS = (MINI, SOL)
 RANKED_SOL_SONNET_MODELS = (SOL, SONNET)
@@ -33,6 +34,7 @@ GTM_OPEN27B_MODELS = (QWEN27B, DEEPSEEK_V4_PRO)
 GTM_KIMI_MISTRAL_MODELS = (KIMI_K31_PRO, MISTRAL_LARGE_4)
 GTM_NEMOTRON_FLASH_MODELS = (NEMOTRON_SUPER, DEEPSEEK_V41_FLASH)
 GTM_SMALL_MINI_MODELS = (INKLING_SMALL, MINI)
+GTM_MINI_LUNA_MODELS = (MINI, LUNA)
 ROUTES = dict.fromkeys(MODELS, "google-vertex/global")
 ALL_ROUTES = {
     **ROUTES,
@@ -45,6 +47,7 @@ ALL_ROUTES = {
     NEMOTRON_SUPER: "deepinfra/fp4",
     DEEPSEEK_V41_FLASH: "particle-ai/us/flex",
     INKLING_SMALL: "deepinfra/fp4",
+    LUNA: "azure",
 }
 GATE0_ROUTES = {model: ALL_ROUTES[model] for model in GATE0_MODELS}
 RANKED_SOL_SONNET_ROUTES = {model: ALL_ROUTES[model] for model in RANKED_SOL_SONNET_MODELS}
@@ -65,6 +68,7 @@ GTM_OPEN27B_ROUTES = {model: ALL_ROUTES[model] for model in GTM_OPEN27B_MODELS}
 GTM_KIMI_MISTRAL_ROUTES = {model: ALL_ROUTES[model] for model in GTM_KIMI_MISTRAL_MODELS}
 GTM_NEMOTRON_FLASH_ROUTES = {model: ALL_ROUTES[model] for model in GTM_NEMOTRON_FLASH_MODELS}
 GTM_SMALL_MINI_ROUTES = {model: ALL_ROUTES[model] for model in GTM_SMALL_MINI_MODELS}
+GTM_MINI_LUNA_ROUTES = {model: ALL_ROUTES[model] for model in GTM_MINI_LUNA_MODELS}
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
 EVALUATION_ROUTE_SETS = (
@@ -72,7 +76,7 @@ EVALUATION_ROUTE_SETS = (
     RANKED_QWEN_SOL_ROUTES, RANKED_MINI_QWEN_ROUTES, RANKED_KIMI_FLASH_ROUTES, RANKED_SMALL_NEMOTRON_ROUTES,
     ICP_FRONTIER_ROUTES, ICP_OPEN_QWEN_KIMI_ROUTES, ICP_SMALL_FLASH_ROUTES, GTM_SONNET_ROUTES,
     GTM_SOL_SONNET_ROUTES, GTM_OPUS_SOL_ROUTES, GTM_OPEN27B_ROUTES, GTM_KIMI_MISTRAL_ROUTES,
-    GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, ALL_ROUTES,
+    GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -86,6 +90,7 @@ REVISIONS = {
     NEMOTRON_SUPER: "nvidia/nemotron-3.5-super-vl-20261015",
     DEEPSEEK_V41_FLASH: "deepseek/deepseek-v4.1-flash-20261017",
     INKLING_SMALL: "thinkingmachines/inkling-2-small-20261107",
+    LUNA: LUNA + "-20260922",
 }
 CAPS_MICROUSD = {
     SONNET: 3_890_000,
@@ -109,7 +114,7 @@ GTM_WORKFLOW_MAX_TOKENS = 512
 GTM_WORKFLOW_KIMI_MAX_TOKENS = 2048
 GTM_WORKFLOW_MINI_MAX_TOKENS = 4096
 GTM_WORKFLOW_REASONING_MODELS = (
-    MINI, QWEN27B, DEEPSEEK_V4_PRO, MISTRAL_LARGE_4, NEMOTRON_SUPER, DEEPSEEK_V41_FLASH, INKLING_SMALL,
+    MINI, QWEN27B, DEEPSEEK_V4_PRO, MISTRAL_LARGE_4, NEMOTRON_SUPER, DEEPSEEK_V41_FLASH, INKLING_SMALL, LUNA,
 )
 
 
@@ -152,6 +157,8 @@ PRICE_LIMITS = {
     NEMOTRON_SUPER: (0.3, 1.0),
     DEEPSEEK_V41_FLASH: (0.3, 1.2),
     INKLING_SMALL: (0.5, 1.5),
+    # Azure's 272k-prompt tier is the ceiling, as for Sol.
+    LUNA: (0.2, 0.75),
 }
 REQUIRED_PARAMETERS = {"response_format", "structured_outputs", "max_tokens"}
 
@@ -175,7 +182,7 @@ def _check_tariff_tier(tier, limits):
 def validate_catalog(model, endpoint):
     """Called after the public catalog reader matched the revision and strict ZDR inventory."""
     supported = set(endpoint.get("supported_parameters") or ())
-    if model == SOL and "max_completion_tokens" in supported:
+    if model in (SOL, LUNA) and "max_completion_tokens" in supported:
         supported = supported | {"max_tokens"}
     if not REQUIRED_PARAMETERS.issubset(supported):
         raise ValueError("ranked endpoint is missing structured output or token limits")
@@ -187,7 +194,7 @@ def validate_catalog(model, endpoint):
     limits = provider_policy(model)["max_price"]
     overrides = prices.get("overrides")
     if overrides:
-        if model != SOL or not isinstance(overrides, list):
+        if model not in (SOL, LUNA) or not isinstance(overrides, list):
             raise ValueError("ranked endpoint has unknown or tiered pricing")
     try:
         _check_tariff_tier(prices, limits)

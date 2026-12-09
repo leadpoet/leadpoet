@@ -144,7 +144,8 @@ def _authorize_through_gateway(monkeypatch, wire, *, rpc):
 
 
 def test_gateway_refuses_reasoning_for_a_roster_that_did_not_build_it_in(monkeypatch):
-    request = with_options(gtm.request_for(ranked_campaign.MINI, CASE), REASONING_OFF)
+    # mini_off_luna (906) freezes reasoning off for Mini; no roster freezes low effort.
+    request = with_options(gtm.request_for(ranked_campaign.MINI, CASE), {"reasoning": {"effort": "low"}})
 
     def never(name, params):
         raise AssertionError("no reservation for a request outside every frozen roster")

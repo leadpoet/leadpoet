@@ -886,7 +886,7 @@ class CollectionBroker:
                 or job.get("budget_microusd") != ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD):
             raise CollectionCallError("wrong GTM workflow assignment")
         model, cid = job["model"], job["scenario_id"]
-        body = collection_gtm_workflows.request_for(model, cid)
+        body = collection_gtm_workflows.request_for(model, cid, roster)
         wire = ranked_campaign.wire_bytes(body)
         reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body, max_output_tokens=body["max_tokens"])
         if reserve > ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD:

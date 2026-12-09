@@ -60,10 +60,10 @@ RANKED_BATCHES = {
     "sol_sonnet": "pool-0fe37a6f2608c07ed25a9c32ac9ba286ef9566d183cf5f78c9c15ae7b9f72c43",
     "open27b": "pool-7372ef85eb63447f9eb9193557de089e45615dd7d56e4a71c4847b36f8a20333",
     "qwen_sol": "pool-945962594a38a22e6f8bb255d00cf42c62aaa1ac9d5ac011d973b638639f8d2d",
-    "mini_qwen": "pool-eecc3652f1b9e6b13dcae3d9621c7c5c98cd6ebd1588d52e7dba8eb8f2f2400c",
+    "mini_qwen": "pool-9adfd9ff37eb61ce071251137d1c0459d8759b12589e1c047158c447c35f9e13",
     "kimi_flash": "pool-ade865f1c0c30f5375f96c41224b114085a360d08485cd562f6f0258de3dcc04",
     "small_nemotron": "pool-7d5a00261af76a0f2d5fc9d7e9ba6770a9c0d10e5d8ec8d3fc0e144504e98c26",
-    "submit_checks": "pool-a0599b154360bbcf83801e5e77724d8f91f4850a85cd1576b55e0ed1d3e57945",
+    "submit_checks": "pool-0a56f3dab21db42cf5e9e5cee26980dd7d75daad8ab895d3dc8565201cb84ca3",
 }
 ICP_FIT_BATCH = "pool-e1230b4a3b15ef6dbf9646881e33235e67ed1b9161f7d46541c4609034b3183d"
 CASE = "GTM-s41"

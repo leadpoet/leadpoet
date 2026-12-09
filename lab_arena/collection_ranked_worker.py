@@ -178,7 +178,9 @@ def _handed_in(grade):
 def report_submit_checks(harness, jobs, objects):
     """Read the submit-checks roster as pairs: slot 2n is the original loop, slot 2n+1 ran behind the checks."""
     from lab_arena import ranked_checks
-    batch = batch_id(submit_checks=True)
+    from lab_arena.collection_ranked_spec import plan
+    manifest, batch, _ = plan(submit_checks=True)
+    episode_seconds = manifest["settings"]["seconds_per_campaign"]
     cases = ranked_cases.cases(True)
     arms = ("control", "checks")
     results = {arm: {"assigned": 0, "finished_verified": 0, "lead_slots_graded": 0, "returned_leads": 0,
@@ -207,7 +209,7 @@ def report_submit_checks(harness, jobs, objects):
                                  {"sha256": job["artifact_sha256"]}, 128 << 20)
         fixture = native.load_case(harness, case.market, case.seed, bounded_actions=True, strict_schema=True)
         grade = replay(fixture, ranked_campaign.MINI, artifact["exchanges"], public_actions=True,
-                       checks="block" if checked else None)
+                       checks="block" if checked else None, seconds_per_episode=episode_seconds)
         if ((artifact["slot"], artifact["job_id"]) != (slot, job["job_id"])
                 or any(grade[k] != artifact["grade"][k] for k in grade if k != "seconds")
                 or sum(exchange["cost_microusd"] for exchange in artifact["exchanges"]) != artifact["settled_microusd"]):
@@ -215,7 +217,8 @@ def report_submit_checks(harness, jobs, objects):
         # The original loop is replayed once more with the checks only counting, so both arms report what
         # their first list broke. That replay sends the same requests and changes nothing.
         counted = grade["checks"] if checked else replay(
-            fixture, ranked_campaign.MINI, artifact["exchanges"], public_actions=True, checks="shadow")["checks"]
+            fixture, ranked_campaign.MINI, artifact["exchanges"], public_actions=True, checks="shadow",
+            seconds_per_episode=episode_seconds)["checks"]
         returned = min(grade["submitted"], 20)
         outcome = {"accepted_leads": grade["accepted"], "wrong_leads": returned - grade["accepted"],
                    "violations": len(grade["violations"]), "settled_microusd": artifact["settled_microusd"]}
@@ -362,11 +365,11 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         cohort = spec.raw.get("settings", {}).get("cohort")
         require_canary_submit = cohort not in (
             "gate0_mini_sol_v5", "qwen_sol_v1",
-            "mini_qwen_v1", "mini_qwen_v2", "mini_qwen_v3", "mini_qwen_v4",
+            "mini_qwen_v1", "mini_qwen_v2", "mini_qwen_v3", "mini_qwen_v4", "mini_qwen_v5",
             "kimi_flash_v1", "kimi_flash_v2", "kimi_flash_v3",
             "small_nemotron_v1", "small_nemotron_v2", "small_nemotron_v3",
             # The control arm is the untuned Mini that Gate 0 v5 exempted after its RP-s1 canaries.
-            "mini_submit_checks_v2",
+            "mini_submit_checks_v2", "mini_submit_checks_v3",
         )
         if slot < 2 and require_canary_submit and not _handed_in(grade):
             raise ValueError("ranked canary did not produce a terminal submission")

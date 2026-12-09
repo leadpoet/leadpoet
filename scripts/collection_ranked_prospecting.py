@@ -38,12 +38,12 @@ def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, 
         submit_checks=submit_checks,
     )
     slots = all_slots[:2] if scope == "canary" else all_slots[2:]
-    prefix = ("ranked-prospecting-mini-submit-checks-v2-" if submit_checks else
+    prefix = ("ranked-prospecting-mini-submit-checks-v3-" if submit_checks else
               "ranked-prospecting-gate0-mini-sol-v1-" if gate0 else
               "ranked-prospecting-frontier-sol-sonnet-v1-" if sol_sonnet else
               "ranked-prospecting-open27b-qwen-deepseek-v1-" if open27b else
               "ranked-prospecting-open27b-qwen-sol-v1-" if qwen_sol else
-              "ranked-prospecting-open27b-mini-qwen-v4-" if mini_qwen else
+              "ranked-prospecting-open27b-mini-qwen-v5-" if mini_qwen else
               "ranked-prospecting-open-kimi-flash-v3-" if kimi_flash else
               "ranked-prospecting-open-small-nemotron-v3-" if small_nemotron else
               "ranked-prospecting-bounded-actions-v3-" if bounded_actions else

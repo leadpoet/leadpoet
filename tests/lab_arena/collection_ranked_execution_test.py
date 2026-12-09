@@ -296,15 +296,16 @@ def test_gate0_mini_sol_gateway_and_paired_report(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("plan_kwargs", "slot", "expected_model", "expected_timeout"),
+    ("plan_kwargs", "slot", "expected_model", "expected_timeout", "expected_episode_seconds"),
     [
-        ({"mini_qwen": True}, 1, ranked_campaign.QWEN27B, 300),
-        ({"kimi_flash": True}, 0, ranked_campaign.KIMI_K31_PRO, 240),
-        ({"small_nemotron": True}, 1, ranked_campaign.NEMOTRON_SUPER, 240),
+        ({"mini_qwen": True}, 1, ranked_campaign.QWEN27B, 300, ranked_campaign.LONG_SECONDS_PER_EPISODE),
+        ({"kimi_flash": True}, 0, ranked_campaign.KIMI_K31_PRO, 240, ranked_campaign.EXTENDED_SECONDS_PER_EPISODE),
+        ({"small_nemotron": True}, 1, ranked_campaign.NEMOTRON_SUPER, 240, ranked_campaign.EXTENDED_SECONDS_PER_EPISODE),
+        ({"submit_checks": True}, 1, ranked_campaign.MINI, 240, ranked_campaign.EXTENDED_SECONDS_PER_EPISODE),
     ],
 )
 def test_extended_ranked_episode_uses_reasoning_per_call_timeout_within_vault_ceiling(
-    monkeypatch, plan_kwargs, slot, expected_model, expected_timeout
+    monkeypatch, plan_kwargs, slot, expected_model, expected_timeout, expected_episode_seconds
 ):
     from lead_order_vault import provider_inference
 
@@ -323,9 +324,9 @@ def test_extended_ranked_episode_uses_reasoning_per_call_timeout_within_vault_ce
     objects = Objects()
     monkeypatch.setattr(worker.native, "load_case", lambda *args, **kwargs: case)
 
-    def native_loop(fixture, model, call, *, public_actions, contract=None):
+    def native_loop(fixture, model, call, *, public_actions, contract=None, checks=None):
         assert public_actions is True
-        assert contract is not None and contract.SECONDS_PER_EPISODE == ranked_campaign.EXTENDED_SECONDS_PER_EPISODE
+        assert contract is not None and contract.SECONDS_PER_EPISODE == expected_episode_seconds
         call({"model": model, "messages": ["start"]})
         return {"finish": "submitted", "counts": {"requests": 1}, "accepted": 2, "violations": []}
 

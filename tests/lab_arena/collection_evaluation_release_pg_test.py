@@ -607,7 +607,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (checks,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=%s", (checks,), owner=True) == 3
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 60
-    checks_v2 = batch_id(submit_checks=True)
+    checks_v2 = plan(submit_checks=True, cohort="mini_submit_checks_v2")[1]
     assert checks_v2 != checks
     for slot in range(3):
         p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,150000)",
@@ -637,11 +637,11 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 66
 
     for r_kwargs, r_models_pair, r_routes_map, tag in (
-        ({"mini_qwen": True}, ranked_campaign.RANKED_MINI_QWEN_MODELS, ranked_campaign.RANKED_MINI_QWEN_ROUTES, "rmq4"),
+        ({"mini_qwen": True, "cohort": "mini_qwen_v4"}, ranked_campaign.RANKED_MINI_QWEN_MODELS, ranked_campaign.RANKED_MINI_QWEN_ROUTES, "rmq4"),
         ({"kimi_flash": True}, ranked_campaign.RANKED_KIMI_FLASH_MODELS, ranked_campaign.RANKED_KIMI_FLASH_ROUTES, "rkf3"),
         ({"small_nemotron": True}, ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS, ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES, "rsn3"),
     ):
-        rb = batch_id(**r_kwargs)
+        rb = plan(**r_kwargs)[1]
         rm = [m for _ in range(36) for m in r_models_pair]
         rc = {m: ranked_campaign.CAPS_MICROUSD[m] for m in r_models_pair}
         for slot in range(2):
@@ -687,3 +687,38 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     jo1 = claim_eval(gmo, gtm_measure.SOURCE, gml_all_cases, gml_all_models, gml_caps, gml_routes, ranked_campaign.LUNA)
     assert (jo1["batch_id"], jo1["slot"]) == (gmo, 1)
     settle_eval(jo1, "azure", "gtm-mini-off-luna-1")
+
+    # 14. Migration 908: 900s submit_checks_v3 and 2400s mini_qwen_v5 rosters.
+    rmq4_batch = plan(mini_qwen=True, cohort="mini_qwen_v4")[1]
+    install(p, 908)
+    install(p, 908)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id IN (%s,%s)",
+                 (checks_v2, rmq4_batch), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 74
+    checks_v3 = batch_id(submit_checks=True)
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,150000)",
+              (checks_v3, slot), owner=True)
+    c3_0 = claim_eval(checks_v3, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", sc_cases, sc_models, sc_caps,
+                      ranked_campaign.SUBMIT_CHECKS_ROUTES, ranked_campaign.MINI)
+    assert c3_0["slot"] == 0
+    settle_eval(c3_0, "primeintellect/flex", "checks-v3-control-0")
+    c3_1 = claim_eval(checks_v3, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", sc_cases, sc_models, sc_caps,
+                      ranked_campaign.SUBMIT_CHECKS_ROUTES, ranked_campaign.MINI)
+    assert c3_1["slot"] == 1
+    settle_eval(c3_1, "primeintellect/flex", "checks-v3-arm-1", roster=checks_v3, other_roster=gate0_v3)
+
+    rmq5_batch = batch_id(mini_qwen=True)
+    rmq5_models = [m for _ in range(36) for m in ranked_campaign.RANKED_MINI_QWEN_MODELS]
+    rmq5_caps = {m: ranked_campaign.CAPS_MICROUSD[m] for m in ranked_campaign.RANKED_MINI_QWEN_MODELS}
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (rmq5_batch, slot, rmq5_caps[rmq5_models[slot]]), owner=True)
+    q5_0 = claim_eval(rmq5_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rmq5_models, rmq5_caps,
+                      ranked_campaign.RANKED_MINI_QWEN_ROUTES, ranked_campaign.MINI)
+    assert q5_0["slot"] == 0
+    settle_eval(q5_0, "primeintellect/flex", "rmq5-0")
+    q5_1 = claim_eval(rmq5_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rmq5_models, rmq5_caps,
+                      ranked_campaign.RANKED_MINI_QWEN_ROUTES, ranked_campaign.QWEN27B)
+    assert q5_1["slot"] == 1
+    settle_eval(q5_1, "deepinfra/fp8", "rmq5-1")

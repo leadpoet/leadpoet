@@ -142,6 +142,7 @@ def ranked_max_output_tokens(model):
 
 SECONDS_PER_EPISODE = 300
 EXTENDED_SECONDS_PER_EPISODE = 900
+LONG_SECONDS_PER_EPISODE = 2400
 # OpenRouter's request prices are dollars per million tokens and per request.
 # Sol's ceiling covers Azure's published >=272k long-context tier ($4/$15) while
 # normal <272k turns settle at the base $2/$10 rate.

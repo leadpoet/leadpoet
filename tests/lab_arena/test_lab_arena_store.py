@@ -321,6 +321,11 @@ def test_submission_costs_extends_only_its_read_deadline():
 @pytest.mark.parametrize(("function", "timeout_setting", "closing_stage"), [
     ("lab_arena_submission_costs", "SUBMISSION_COSTS_READ_TIMEOUT_SECONDS", 2),
     ("lab_arena_next_closed_provider_reconciliation_v1", "CLOSED_PROVIDER_RECONCILIATION_READ_TIMEOUT_SECONDS", 2),
+    ("collection_routable_packs_v1", "COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS", 2),
+    ("collection_selected_packs_v1", "COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS", 2),
+    ("collection_auto_refill_v1", "COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS", 2),
+    ("collection_worker_funding_v1", "COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS", 2),
+    ("collection_pool_fundable_v1", "COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS", 2),
     ("lab_arena_open_scoring", "BULK_ROUND_RPC_READ_TIMEOUT_SECONDS", 2),
     ("lab_arena_open_scoring_v2", "BULK_ROUND_RPC_READ_TIMEOUT_SECONDS", 2),
     ("lab_arena_open_scoring_v3", "BULK_ROUND_RPC_READ_TIMEOUT_SECONDS", 2),

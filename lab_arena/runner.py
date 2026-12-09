@@ -1998,6 +1998,31 @@ def _full_thinking_lease(lease: Mapping[str, Any]) -> bool:
     return lease.get(field) == shim.FULL_THINKING_POLICY
 
 
+def scoring_sandbox_input(
+    lease: Mapping[str, Any], icp: Mapping[str, Any], evaluation_date: str,
+) -> Tuple[Dict[str, Any], Dict[str, str]]:
+    """The trusted scorer's input document and environment for one score lease.
+
+    Arena score assignments and research grades run the frozen scorer image
+    with exactly this input, so both judge the same document for the same lease.
+    """
+
+    document = scoring.build_scoring_input(
+        scored_run_id=str(lease["scored_run_id"]), icp=icp,
+        companies=list((lease.get("scored_output") or {}).get("companies") or []),
+        policy=lease["scorer_policy"], evaluation_date=evaluation_date,
+        contact_source_evidence=lease.get("contact_source_evidence"),
+        company_judgment_cache=lease.get("company_judgment_cache"),
+        prior_terminal_breakdowns=lease.get("prior_terminal_breakdowns"),
+    )
+    environment = {shim.TRUSTED_SCORER_ENV: "1"}
+    if lease.get("deepline_catalog") is not None:
+        document["deepline_catalog"] = lease["deepline_catalog"]
+    if _full_thinking_lease(lease):
+        environment[shim.REASONING_POLICY_ENV] = shim.FULL_THINKING_POLICY
+    return document, environment
+
+
 @dataclass
 class RunState:
     lease: Dict[str, Any]
@@ -4772,14 +4797,9 @@ class AssignmentExecutor:
             if scoring_run:
                 # A scoring assignment runs the Arena judge image on one accepted
                 # output; the judge's provider calls cross the same socket.
-                input_document = scoring.build_scoring_input(
-                    scored_run_id=str(lease["scored_run_id"]), icp=icp, companies=list((lease.get("scored_output") or {}).get("companies") or []),
-                    policy=lease["scorer_policy"], evaluation_date=evaluation_date,
-                    contact_source_evidence=lease.get("contact_source_evidence"),
-                    company_judgment_cache=lease.get("company_judgment_cache"),
-                    prior_terminal_breakdowns=lease.get("prior_terminal_breakdowns"),
+                input_document, extra_environment = scoring_sandbox_input(
+                    lease, icp, evaluation_date
                 )
-                extra_environment = {shim.TRUSTED_SCORER_ENV: "1"}
             else:
                 input_document = {
                     "schema_version": "leadpoet.lab_arena.icp_input.v1",

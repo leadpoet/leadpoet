@@ -54,6 +54,7 @@ from tests.lab_arena.collection_live_gtm_research_pg_test import (
     capacity,
     SCRIPTS,
 )
+from tests.lab_arena import collection_research_grading_test as grading_fixture
 from tests.lab_arena.collection_research_evidence_test import case as fresh_case
 from tests.lab_arena.collection_research_test import params as response_request
 from tests.lead_order_vault.vault_test import (
@@ -641,7 +642,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 "icp": {"output_schema_version": "leadpoet.lab_arena.output.v6"},
                 "split": "train",
                 "evaluation_date": "2026-11-23",
-                "reference": {"scorer_image_digest": "sha256:" + "1" * 64},
+                "reference": grading_fixture.grading_case()["reference"],
+                "grading": grading_fixture.grading_case()["grading"],
                 "deepline_catalog": catalog,
             }
             lic = {
@@ -709,6 +711,13 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                         "http_capture": {"recorder_complete": True, "direct_connections": 0},
                     },
                 )
+                # The Primary worker then grades the delivered company fresh,
+                # with one platform-funded judge call.
+                lease = grading_fixture.grading.build_grade_lease(case, original, job_id=job["job_id"])
+                send(source, {"type": "grade_provider", "frame": grading_fixture.judge_frame(original[0])})
+                send(source, {"type": "grade_result", "document": grading_fixture.grade_document(lease, [
+                    grading_fixture.breakdown(0, qualified=True) if native == "qualified"
+                    else grading_fixture.breakdown(0, fit="mismatch", dims=grading_fixture.MISMATCHED)])})
                 source.seek(0)
                 yield source, dest
                 if expected:
@@ -727,6 +736,10 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                         for _ in range(3)
                     ]
                     assert amounts == [per_turn_cost, tool_cost, per_turn_cost]
+                    if closed:
+                        assert receive(dest) == {"type": "grade_start", "lease": lease}
+                        graded = receive(dest)["document"]["call"]
+                        assert graded["funding_source"] == "host" and graded["actual_microusd"] == 20
 
             if tool_funder:
                 lic.update(payer_selection="signed-provider-grants-v1", registration_id=None, miner_hotkey=None, owner_coldkey=None)
@@ -744,10 +757,12 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
             write_new(license_path, lic)
             monkeypatch.setenv("LAB_ARENA_COLLECTION_RESEARCH_GRANT_FILE", str(license_path))
             monkeypatch.setenv("LAB_ARENA_COLLECTION_RESEARCH_GRANT_SHA256", grant.sha256)
+            cases = object.__new__(FrozenResearchCases)
+            cases.objects, cases.grade_broker = objects, grading_fixture.fake_broker()
             remote = RemoteResearch(
                 channel,
                 lambda _: case,
-                object.__new__(FrozenResearchCases).grade,
+                cases.grade,
                 grant=grant,
                 objects=objects,
             )
@@ -809,7 +824,17 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                     assert len({f["registration_id"] for f in meta["funding"].values()})==2
                 with ZipFile(out) as archive:
                     member = "positive.jsonl" if expected == "accepted" else "negative.jsonl"
-                    assert set(archive.namelist()) == {member, "metadata.json", "provenance.json"}
+                    grade_members = {f"native-grade/{name}.json" for name in
+                                     ("lease", "output", "classes", "ledger", "transcript", "summary")}
+                    assert set(archive.namelist()) == {member, "metadata.json", "provenance.json"} | grade_members
+                    # The platform grader's spend is recorded, but never in the miner's price.
+                    assert json.loads(archive.read("native-grade/ledger.json"))["committed_microusd"] == 20
+                    assert json.loads(archive.read("native-grade/classes.json"))[0]["class"] == (
+                        "qualified" if expected == "accepted" else "wrong_fit")
+                    # Only hashes of the private relay transcript leave the store.
+                    assert set(json.loads(archive.read("native-grade/transcript.json"))) == {
+                        "schema", "event_hashes"}
+                    assert json.loads(archive.read("native-grade/summary.json"))["export_redacted"] is False
                     rows = [json.loads(line) for line in archive.read(member).splitlines()]
                     assert all(
                         r["scenario_id"] == r["task"] == spec.raw["scenario_id"]

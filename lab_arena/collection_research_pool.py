@@ -17,6 +17,7 @@ from lab_arena.collection_experiment import Experiment, finish_pool_job
 from lab_arena.collection_intake import GENERATOR_ROUTES, RESEARCH_SCENARIO, MAX_MICROUSD
 from lead_order_vault.standing_credit import PLAIN_HTML_TARIFF
 from lab_arena.collection_research_capture import INDEPENDENT_PAYERS
+from lab_arena.collection_research_grading import GRADER, exportable_grade
 from lab_arena.collection_pool import (
     LIVE_RESEARCH_POOL_SCOPE,
     RESEARCH_BATCH_RATE,
@@ -29,6 +30,7 @@ from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV
 
 
 SCHEMA = "collection.licensed-research-pool.v1"
+LEGACY_GRADER = "native_frozen_company_labels_v1"
 
 
 def research_agent_revision(raw):
@@ -74,8 +76,8 @@ def load_research_pack(raw, prompt):
         or not re.fullmatch(r"[a-f0-9]{64}", raw["research_index_sha256"])
     ):
         raise ValueError("invalid standing research pack")
-    # The existing native verifier grades the actual returned companies against the pinned
-    # research case. No independent model panel or judge charge is required for that grade.
+    # The pinned case's frozen Arena scorer grades the actual returned companies fresh.
+    # Its judge calls are platform funded; no miner-funded panel or judge charge exists.
     routes = {model: route.tag for model, route in GENERATOR_ROUTES.items()}
     routes.update({model: entry.route for model, entry in judge.QUALIFICATION_JUDGES.items()})
     settings = contracts.document_hash(
@@ -183,6 +185,7 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
             raise ValueError("research evidence differs from governed assignment")
         save = partial(store_artifact, objects, batch, rid)
         label = training_status(packet["checks"])
+        native_grade = row.pop("native_grade", None)
         manifest = {
             "training_status": label,
             "job_id": rid,
@@ -191,7 +194,10 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
             "license": save("license", license_doc),
             "generator": save("generator", row),
             "packet": save("judge-input", packet),
-            "grader": "native_frozen_company_labels_v1",
+            "grader": GRADER,
+            # Lease, scorer output, company classes and the platform grader
+            # ledger. The grader's spend is never part of the miner's cost.
+            **({"native_grade": native_grade} if native_grade is not None else {}),
         }
         artifact = save("manifest", manifest)["sha256"]
         status = "accepted" if label is not None else "failed"
@@ -246,7 +252,7 @@ def export_research_pack(spec, database, objects, output):
         manifest["job_id"] != rid
         or manifest["batch_id"] != batch
         or manifest["settings_sha256"] != spec.settings_hash
-        or manifest["grader"] != "native_frozen_company_labels_v1"
+        or manifest["grader"] not in (GRADER, LEGACY_GRADER)
         or ("payer_selection" not in spec.raw and auth["registration_id"] != spec.raw["registration_id"])
         or job["price_microusd"] != pool_target_microusd(job, auth["miner_cost_microusd"])
     ):
@@ -334,6 +340,14 @@ def export_research_pack(spec, database, objects, output):
                 # The complete journal contains private sources. Raw events remain
                 # in their rights-scoped store; only original hashes leave this gate.
             z.writestr("provenance.json", contracts.canonical_json(evidence))
+            grade = {}
+            for name, link in sorted((manifest.get("native_grade") or {}).items()):
+                if not isinstance(link, dict) or not re.fullmatch(r"[a-z]{1,16}", name):
+                    raise ValueError("invalid native grade artifact reference")
+                grade[name] = load("research-grade-" + name, link, 128 << 20)
+            # Full grade artifacts stay in the private store; export the filtered copy.
+            for name, value in exportable_grade(grade).items():
+                z.writestr(f"native-grade/{name}.json", contracts.canonical_json(value))
         os.chmod(stage, 0o600)
         os.link(stage, output)
     return metadata

@@ -15,9 +15,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import uuid
 
-from lab_arena import contracts, operations, output, runner, runtime, source_bundle
+from lab_arena import contracts, operations, output, runner, runtime, scoring, signal_judgments, source_bundle
 from lab_arena.collection_intake import MODELS
 from lab_arena.cache_retention import workspace_cache_lock
 from lab_arena.collection_research import PipeAPI, encode, receive, send
@@ -78,6 +80,20 @@ def validated_completion(result, company_count):
     )
 
 
+def trusted_rootfs(config, digest):
+    """The exported rootfs of the frozen scorer image this case was graded with."""
+    rootfs = config.rootfs.resolve(strict=True)
+    if (
+        config.image_digest != digest
+        or not re.fullmatch(r"sha256:[a-f0-9]{64}", config.image_digest)
+        or (rootfs.parent / ".exported").read_text().strip() != config.image_digest
+        or rootfs.name != "rootfs"
+        or not rootfs.is_dir()
+    ):
+        raise ValueError("trusted scorer image unavailable")
+    return rootfs
+
+
 def run_assignment(config, job, api, sandbox):
     public_profile = job.get("harness_commit") == PUBLIC_COMPANY_AGENT_REV
     if (
@@ -110,15 +126,7 @@ def run_assignment(config, job, api, sandbox):
                 or len({r["payload"]["url"] for r in requests}) != len(requests)):
             raise ValueError("unexpected public research sources")
     identity = str(uuid.UUID(job["job_id"]))
-    rootfs = config.rootfs.resolve(strict=True)
-    if (
-        config.image_digest != job["scorer_image_digest"]
-        or not re.fullmatch(r"sha256:[a-f0-9]{64}", config.image_digest)
-        or (rootfs.parent / ".exported").read_text().strip() != config.image_digest
-        or rootfs.name != "rootfs"
-        or not rootfs.is_dir()
-    ):
-        raise ValueError("trusted scorer image unavailable")
+    rootfs = trusted_rootfs(config, job["scorer_image_digest"])
     work = config.work_dir.resolve(strict=True)
     # The canonical execution host preinstalls the champion's pinned wheels.
     # Never install code supplied by the remote request or share writable mounts.
@@ -268,6 +276,130 @@ def run_assignment(config, job, api, sandbox):
         }
 
 
+GRADE_SECONDS = 1800
+GRADE_LEASE_FIELDS = {"run_id", "assignment_id", "kind", "scored_run_id", "scored_output",
+                      "scorer_policy", "icp", "evaluation_date", "image_digest", "image_reference"}
+
+
+class GradeAPI:
+    """Credential-free scorer API: provider frames go to the gateway's platform broker."""
+
+    def __init__(self, reader, writer, run_id):
+        self.reader, self.writer, self.run_id = reader, writer, run_id
+        self.lock = threading.Lock()
+        # Set once the relay is gone; the sandbox is then stopped promptly.
+        self.broken = threading.Event()
+
+    def provider(self, run_id, lease_token, frame):
+        with self.lock:
+            if self.broken.is_set():
+                raise runner.RunnerError("research grade relay closed")
+            try:
+                send(self.writer, {"type": "grade_provider", "frame": frame})
+                answer = receive(self.reader)
+            except (OSError, ValueError):
+                self.broken.set()  # EOF, broken pipe or a damaged frame.
+                raise runner.RunnerError("research grade relay closed") from None
+        if set(answer) != {"type", "document"} or answer["type"] != "grade_provider_result":
+            self.broken.set()
+            raise runner.RunnerError("research grader refused request")
+        return answer["document"]
+
+    def clock(self):
+        """Sandbox clock that jumps past any deadline once the relay is gone."""
+        return time.monotonic() + (10.0 ** 9 if self.broken.is_set() else 0.0)
+
+    def quota_usage(self, run_id, lease_token, *, include_sourcing_cost=False):
+        raise runner.RunnerError("research grades have no sourcing quota")
+
+    def signal_judgment(self, run_id, lease_token, request):
+        """A fresh grade neither reuses nor publishes Arena signal judgments.
+
+        Every claim is a local miss, so the scorer judges each signal natively.
+        """
+        operation = request.get("operation")
+        if operation == "candidates":
+            return {"candidates": []}
+        if operation == "complete":
+            return {"status": "released" if request.get("judgment") is None else "stored",
+                    "reference": request.get("reference")}
+        if operation != "claim":
+            raise runner.RunnerError("unsupported research signal operation")
+        key = contracts.document_hash(["research-grade", self.run_id, request.get("company_index"),
+                                       request.get("signal_index"), request.get("checkpoint_kind")])
+        return {"status": "miss", "reference": {
+            "schema_version": signal_judgments.REFERENCE_VERSION, "cache_key": key,
+            "signal_input_hash": key, "authority_slot": 0,
+        }}
+
+
+def run_grade(config, start, api, sandbox):
+    """Run the frozen scorer on one gateway grade lease, with no network but the socket."""
+    lease = start.get("lease") if set(start) == {"type", "lease"} else None
+    if (
+        start.get("type") != "grade_start"
+        or not isinstance(lease, dict)
+        or not GRADE_LEASE_FIELDS <= set(lease)
+        or lease["kind"] != "score"
+        or not all(isinstance(lease[k], str) and lease[k].startswith("research-grade")
+                   for k in ("run_id", "assignment_id", "scored_run_id"))
+    ):
+        raise ValueError("unexpected research grade")
+    rootfs = trusted_rootfs(config, lease["image_digest"])
+    signed = lease.get("scoring_wall_clock_seconds", contracts.SCORING_WALL_CLOCK_SECONDS)
+    if type(signed) is not int or signed < 30:
+        raise ValueError("invalid research grade time limit")
+    wall = min(signed, GRADE_SECONDS)
+    work = config.work_dir.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="grade-", dir=work) as td:
+        root = Path(td)
+        inp, out, sockets = (root / name for name in ["input", "output", "sockets"])
+        for d in (inp, out, sockets):
+            d.mkdir(mode=0o700)
+        document, environment = runner.scoring_sandbox_input(
+            lease, lease["icp"], str(lease["evaluation_date"]))
+        (inp / runtime.INPUT_FILE_NAME).write_bytes(encode(document))
+        path = sockets / runtime.SANDBOX_SOCKET_NAME
+        state = runner.RunState(lease=dict(lease), lease_token="local")
+        spec = runtime.SandboxSpec(
+            sandbox_id="grade-" + contracts.document_hash(lease["run_id"])[7:39],
+            rootfs_path=rootfs,
+            input_dir=inp,
+            output_dir=out,
+            socket_path=path,
+            entry_command=runtime.SCORER_ENTRY_COMMAND,
+            working_dir=runtime.SCORER_WORKING_DIR,
+            evaluation_date=str(lease["evaluation_date"]),
+            random_seed=int(contracts.document_hash(lease["assignment_id"])[7:15], 16) % (2 ** 32),
+            wall_clock_seconds=wall,
+            extra_environment=environment,
+        )
+        server = runner.WorkerSocketServer(path, api, state)
+        server.start()
+        try:
+            result = sandbox.run_icp(spec, clock=api.clock)
+        finally:
+            server.stop()
+    if api.broken.is_set():
+        return {"type": "grade_error", "code": "relay_closed"}
+    if result.timed_out:
+        return {"type": "grade_error", "code": "judge_timeout"}
+    if result.output_error or result.output_bytes is None:
+        return {"type": "grade_error", "code": "judge_error"}
+    try:
+        output_document = scoring.scoring_output_from_bytes(result.output_bytes)
+    except scoring.ScoringError:
+        return {"type": "grade_error", "code": "scoring_output_invalid"}
+    return {"type": "grade_result", "document": output_document}
+
+
+def _grade(args, start, reader, wire, sandbox):
+    try:
+        return run_grade(args, start, GradeAPI(reader, wire, (start.get("lease") or {}).get("run_id")), sandbox)
+    except Exception as exc:
+        return {"type": "grade_error", "code": type(exc).__name__}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--champion-checkout", type=Path, required=True)
@@ -300,9 +432,21 @@ def main(argv=None):
         )
         cache_root = args.rootfs.resolve(strict=True).parents[2]
         with workspace_cache_lock(cache_root, exclusive=False, create=False):
-            result = run_assignment(args, job, PipeAPI(sys.stdin.buffer, wire), sandbox)
-        send(wire, result)
-        return 0
+            if job.get("type") == "grade_start":
+                # Grade-only operator check: no research assignment runs.
+                start = job
+            else:
+                result = run_assignment(args, job, PipeAPI(sys.stdin.buffer, wire), sandbox)
+                send(wire, result)
+                # The gateway may now ask for a fresh native grade of the result.
+                start = receive(sys.stdin.buffer, allow_eof=True)
+            graded = None
+            # Answer each grade attempt (Arena-style retries) until the gateway closes.
+            while start is not None:
+                graded = _grade(args, start, sys.stdin.buffer, wire, sandbox)
+                send(wire, graded)
+                start = receive(sys.stdin.buffer, allow_eof=True)
+        return 0 if graded is None or graded["type"] == "grade_result" else 1
     except Exception as exc:
         send(wire, {"type": "research_error", "code": type(exc).__name__})
         return 1

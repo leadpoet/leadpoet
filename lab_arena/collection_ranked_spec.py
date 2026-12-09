@@ -17,10 +17,12 @@ LEGACY_GATE0_COHORTS = ("gate0_mini_sol_v1", "gate0_mini_sol_v2", "gate0_mini_so
 SOL_SONNET_COHORT = "frontier_sol_sonnet_v1"
 OPEN27B_COHORT = "open27b_qwen_deepseek_v1"
 QWEN_SOL_COHORT = "qwen_sol_v1"
-MINI_QWEN_COHORT = "mini_qwen_v2"
-LEGACY_MINI_QWEN_COHORTS = ("mini_qwen_v1",)
-KIMI_FLASH_COHORT = "kimi_flash_v1"
-SMALL_NEMOTRON_COHORT = "small_nemotron_v1"
+MINI_QWEN_COHORT = "mini_qwen_v3"
+LEGACY_MINI_QWEN_COHORTS = ("mini_qwen_v1", "mini_qwen_v2")
+KIMI_FLASH_COHORT = "kimi_flash_v2"
+LEGACY_KIMI_FLASH_COHORTS = ("kimi_flash_v1",)
+SMALL_NEMOTRON_COHORT = "small_nemotron_v2"
+LEGACY_SMALL_NEMOTRON_COHORTS = ("small_nemotron_v1",)
 SUBMIT_CHECKS_COHORT = "mini_submit_checks_v1"
 STRICT_SCHEMA_COHORTS = (
     GATE0_COHORT,
@@ -32,7 +34,9 @@ STRICT_SCHEMA_COHORTS = (
     MINI_QWEN_COHORT,
     *LEGACY_MINI_QWEN_COHORTS,
     KIMI_FLASH_COHORT,
+    *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
+    *LEGACY_SMALL_NEMOTRON_COHORTS,
     SUBMIT_CHECKS_COHORT,
 )
 EXTENDED_OUTPUT_COHORTS = (
@@ -43,9 +47,18 @@ EXTENDED_OUTPUT_COHORTS = (
     MINI_QWEN_COHORT,
     *LEGACY_MINI_QWEN_COHORTS,
     KIMI_FLASH_COHORT,
+    *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
+    *LEGACY_SMALL_NEMOTRON_COHORTS,
 )
-EXTENDED_EPISODE_COHORTS = (MINI_QWEN_COHORT, KIMI_FLASH_COHORT, SMALL_NEMOTRON_COHORT)
+EXTENDED_EPISODE_COHORTS = (
+    MINI_QWEN_COHORT,
+    "mini_qwen_v2",
+    KIMI_FLASH_COHORT,
+    *LEGACY_KIMI_FLASH_COHORTS,
+    SMALL_NEMOTRON_COHORT,
+    *LEGACY_SMALL_NEMOTRON_COHORTS,
+)
 
 
 def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, open27b=False,
@@ -63,9 +76,9 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
             raise ValueError("unknown qwen_sol ranked cohort")
         if mini_qwen and cohort not in (MINI_QWEN_COHORT, *LEGACY_MINI_QWEN_COHORTS):
             raise ValueError("unknown mini_qwen ranked cohort")
-        if kimi_flash and cohort != KIMI_FLASH_COHORT:
+        if kimi_flash and cohort not in (KIMI_FLASH_COHORT, *LEGACY_KIMI_FLASH_COHORTS):
             raise ValueError("unknown kimi_flash ranked cohort")
-        if small_nemotron and cohort != SMALL_NEMOTRON_COHORT:
+        if small_nemotron and cohort not in (SMALL_NEMOTRON_COHORT, *LEGACY_SMALL_NEMOTRON_COHORTS):
             raise ValueError("unknown small_nemotron ranked cohort")
         if not (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron):
             raise ValueError("cohort requires gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, or small_nemotron")
@@ -85,10 +98,10 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
                         (MINI_QWEN_COHORT if cohort is None else cohort)
                         if mini_qwen
                         else (
-                            KIMI_FLASH_COHORT
+                            (KIMI_FLASH_COHORT if cohort is None else cohort)
                             if kimi_flash
                             else (
-                                SMALL_NEMOTRON_COHORT
+                                (SMALL_NEMOTRON_COHORT if cohort is None else cohort)
                                 if small_nemotron
                                 else (SUBMIT_CHECKS_COHORT if submit_checks else None)
                             )
@@ -205,8 +218,8 @@ def load(raw):
     open27b = cohort == OPEN27B_COHORT
     qwen_sol = cohort == QWEN_SOL_COHORT
     mini_qwen = cohort in (MINI_QWEN_COHORT, *LEGACY_MINI_QWEN_COHORTS)
-    kimi_flash = cohort == KIMI_FLASH_COHORT
-    small_nemotron = cohort == SMALL_NEMOTRON_COHORT
+    kimi_flash = cohort in (KIMI_FLASH_COHORT, *LEGACY_KIMI_FLASH_COHORTS)
+    small_nemotron = cohort in (SMALL_NEMOTRON_COHORT, *LEGACY_SMALL_NEMOTRON_COHORTS)
     submit_checks = cohort == SUBMIT_CHECKS_COHORT
     fixed = gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or submit_checks
     bounded = not fixed and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"

@@ -338,7 +338,7 @@ def test_budget_refusal_before_dispatch_reaches_the_agent_instead_of_ending_the_
     frame = {"action_sequence": 0, "operation_id": "openrouter.responses", "parameters": request, "timeout_ms": 5000}
     reply = research._public_call(frame, broker, trace, journal=journal)
     assert reply["status"] == 402
-    assert json.loads(base64.b64decode(reply["body_b64"])) == {"error": "budget_exhausted"}
+    assert json.loads(base64.b64decode(reply["body_b64"])) == {"error": {"code": "budget_exhausted"}}
     assert reply["call"] == {"operation_id": "openrouter.responses", "provider": "openrouter", "action_sequence": 0,
                              "status": 402, "outcome": "refused", "error_code": "budget_exhausted"}
     assert trace == {}

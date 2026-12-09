@@ -240,8 +240,9 @@ def _public_call(frame, broker, trace, *, journal=None):
                 sequence,
                 {"operation": op, "request_id": request_id, "error": "budget_exhausted"},
             )
+        # Same body as the runner's own HTTP budget refusal (runner._http_error_body).
         return _worker_reply(
-            j["job_id"], sequence, op, {"error": "budget_exhausted"},
+            j["job_id"], sequence, op, {"error": {"code": "budget_exhausted"}},
             code=402, error_code="budget_exhausted",
         )
     # Preserve every exact provider-visible turn privately. Never send model

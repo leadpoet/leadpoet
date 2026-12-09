@@ -22,7 +22,7 @@ def installed_harness(inputs):
                                / "harness" / "campaign-fixtures")
 
 
-def replay(fixture, model, exchanges, *, public_actions=False):
+def replay(fixture, model, exchanges, *, public_actions=False, checks=None):
     remaining = iter(exchanges)
     seen = set()
 
@@ -36,7 +36,8 @@ def replay(fixture, model, exchanges, *, public_actions=False):
         seen.add(record["generation_id"])
         return json.loads(record["response"])
 
-    grade = native.run_case(fixture, model, original, public_actions=public_actions)
+    grade = native.run_case(fixture, model, original, public_actions=public_actions,
+                            **({"checks": checks} if checks else {}))
     if next(remaining, None) is not None or grade["counts"]["requests"] != len(exchanges):
         raise ValueError("ranked replay did not consume all original provider exchanges")
     return grade
@@ -113,6 +114,104 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
                 model: accepted - mini if paired_slots and mini is not None else None for model, accepted in paired.items()}}
 
 
+def _handed_in(grade):
+    """A list reached the campaign: the model's own submit, or the checks handing in the list they held back."""
+    return grade["finish"] == "submitted" or bool(grade.get("checks", {}).get("closed"))
+
+
+def report_submit_checks(harness, jobs, objects):
+    """Read the submit-checks roster as pairs: slot 2n is the original loop, slot 2n+1 ran behind the checks."""
+    from lab_arena import ranked_checks
+    batch = batch_id(submit_checks=True)
+    cases = ranked_cases.cases(True)
+    arms = ("control", "checks")
+    results = {arm: {"assigned": 0, "finished_verified": 0, "lead_slots_graded": 0, "returned_leads": 0,
+                     "accepted_leads": 0, "wrong_leads": 0, "violations": 0, "settled_microusd_on_verified": 0,
+                     "outcomes": {}, "finishes": {}, "campaigns_with_a_flagged_first_list": 0,
+                     "flagged_in_first_list": {}, "sent_back": 0, "left_out": 0,
+                     "ended_with_a_list_held_back": 0, "check_errors": 0}
+               for arm in arms}
+    seen, ended, by_slot, verified_submissions = set(), set(), {}, set()
+    for job in jobs:
+        slot = job["slot"]
+        if type(slot) is not int or not 0 <= slot < 72 or slot in seen:
+            raise ValueError("invalid or duplicated ranked job slot")
+        seen.add(slot)
+        if job["status"] != "running":
+            ended.add(slot)
+        case, checked = cases[slot // 2], bool(slot % 2)
+        if (job["batch_id"], job["model"], job["scenario_id"]) != (batch, ranked_campaign.MINI, f"RP-s{case.ordinal}"):
+            raise ValueError("ranked report job differs from native roster")
+        row = results[arms[slot % 2]]
+        row["assigned"] += 1
+        row["outcomes"][job["status"]] = row["outcomes"].get(job["status"], 0) + 1
+        if job["status"] != "accepted":
+            continue
+        artifact = read_artifact(objects, batch, job["job_id"], "ranked-evaluation",
+                                 {"sha256": job["artifact_sha256"]}, 128 << 20)
+        fixture = native.load_case(harness, case.market, case.seed, bounded_actions=True, strict_schema=True)
+        grade = replay(fixture, ranked_campaign.MINI, artifact["exchanges"], public_actions=True,
+                       checks="block" if checked else None)
+        if ((artifact["slot"], artifact["job_id"]) != (slot, job["job_id"])
+                or any(grade[k] != artifact["grade"][k] for k in grade if k != "seconds")
+                or sum(exchange["cost_microusd"] for exchange in artifact["exchanges"]) != artifact["settled_microusd"]):
+            raise ValueError("ranked report differs from original exchanges or costs")
+        # The original loop is replayed once more with the checks only counting, so both arms report what
+        # their first list broke. That replay sends the same requests and changes nothing.
+        counted = grade["checks"] if checked else replay(
+            fixture, ranked_campaign.MINI, artifact["exchanges"], public_actions=True, checks="shadow")["checks"]
+        returned = min(grade["submitted"], 20)
+        outcome = {"accepted_leads": grade["accepted"], "wrong_leads": returned - grade["accepted"],
+                   "violations": len(grade["violations"]), "settled_microusd": artifact["settled_microusd"]}
+        row["finished_verified"] += 1
+        row["lead_slots_graded"] += 20
+        row["returned_leads"] += returned
+        row["settled_microusd_on_verified"] += artifact["settled_microusd"]
+        for key in ("accepted_leads", "wrong_leads", "violations"):
+            row[key] += outcome[key]
+        row["finishes"][grade["finish"]] = row["finishes"].get(grade["finish"], 0) + 1
+        first = counted["attempts"][0]["rules"] if counted["attempts"] else {}
+        row["campaigns_with_a_flagged_first_list"] += bool(first)
+        for rule, count in first.items():
+            row["flagged_in_first_list"][rule] = row["flagged_in_first_list"].get(rule, 0) + count
+        row["sent_back"] += counted["sent_back"]
+        row["left_out"] += counted["removed"]
+        row["ended_with_a_list_held_back"] += counted["closed"]
+        row["check_errors"] += counted["errors"]
+        by_slot[slot] = outcome
+        if _handed_in(grade) and artifact["settled_microusd"] > 0:
+            verified_submissions.add(slot)
+    pairs = [slot for slot in range(0, 72, 2) if slot in by_slot and slot + 1 in by_slot]
+    keys = ("accepted_leads", "wrong_leads", "violations", "settled_microusd")
+    matched = {arm: {key: sum(by_slot[slot + i][key] for slot in pairs) for key in keys}
+               for i, arm in enumerate(arms)}
+    for totals in matched.values():
+        totals["accepted_minus_wrong"] = totals["accepted_leads"] - totals["wrong_leads"]
+    # The matched cases leave out a campaign that one arm did not finish. So that an arm cannot look better
+    # by failing on its worst campaigns, the second difference keeps every campaign both arms have ended and
+    # counts an arm that ended without a verified result as no leads.
+    both_ended = [slot for slot in range(0, 72, 2) if {slot, slot + 1} <= ended]
+    every = {arm: {key: sum(by_slot.get(slot + i, {}).get(key, 0) for slot in both_ended) for key in keys[:3]}
+             for i, arm in enumerate(arms)}
+    for totals in every.values():
+        totals["accepted_minus_wrong"] = totals["accepted_leads"] - totals["wrong_leads"]
+    return {"batch": batch, "use": "evaluation_only", "checks_policy": ranked_checks.POLICY, "total_slots": 72,
+            "arms": results, "both_canary_submissions_and_bills_verified": {0, 1} <= verified_submissions,
+            "matched_cases_verified": len(pairs), "on_matched_cases": matched,
+            "checks_minus_control_on_matched_cases": (
+                {key: matched["checks"][key] - matched["control"][key] for key in matched["checks"]}
+                if pairs else None),
+            "campaigns_ended_in_both_arms": len(both_ended),
+            "ended_without_a_verified_result": {
+                arm: [f"RP-s{slot // 2 + 1}" for slot in sorted(ended - set(by_slot)) if slot % 2 == i]
+                for i, arm in enumerate(arms)},
+            "checks_minus_control_counting_an_unverified_arm_as_no_leads": (
+                {key: every["checks"][key] - every["control"][key] for key in every["checks"]}
+                if both_ended else None),
+            "per_matched_case": [{"scenario_id": f"RP-s{slot // 2 + 1}",
+                                  "control": by_slot[slot], "checks": by_slot[slot + 1]} for slot in pairs]}
+
+
 def execute(spec, harness, intake, database, objects, transport, pricing, owner_lookup, epoch,
             before_claim=None, on_settled=None):
     job, prices = claim_at_current_price(partial(intake.claim_pool, spec, ranked_cases.HARNESS_COMMIT),
@@ -140,7 +239,14 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             batch_id(bounded_actions=True),
             batch_id(gate0=True),
             batch_id(sol_sonnet=True),
+            batch_id(submit_checks=True),
         )
+        checks = None
+        if "checks" in arm:
+            from lab_arena import ranked_checks
+            if arm["checks"] != ranked_checks.POLICY:
+                raise ValueError("unknown ranked checks policy")
+            checks = "block"
         strict_schema = spec.raw.get("action_schema_sha256") == ranked_cases.STRICT_ACTION_SCHEMA_SHA256
         fixture = native.load_case(harness, case["market"], case["seed"], bounded_actions=bounded, strict_schema=strict_schema)
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
@@ -163,10 +269,11 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             return adapter.ranked_evaluation_call(len(exchanges), body, timeout)
 
         public_actions = bounded or spec.batch_id == batch_id(True)
-        grade = native.run_case(fixture, model, generate, public_actions=public_actions)
+        arm_rule = {"checks": checks} if checks else {}
+        grade = native.run_case(fixture, model, generate, public_actions=public_actions, **arm_rule)
         if grade["finish"] not in {"submitted", "step_limit", "invalid_actions", "output_limit"}:
             raise ValueError("ranked campaign ended with an operational failure")
-        checked = replay(fixture, model, exchanges, public_actions=public_actions)
+        checked = replay(fixture, model, exchanges, public_actions=public_actions, **arm_rule)
         if any(checked[key] != grade[key] for key in grade if key != "seconds"):
             raise ValueError("ranked campaign grade differs from replay")
         total = sum(row["cost_microusd"] for row in exchanges)
@@ -175,7 +282,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                 or usage["reserved_or_uncertain_microusd"] or usage["inflight_calls"]
                 or usage["providers"] != {"openrouter": {"used": len(exchanges), "inflight": 0}}):
             raise ValueError("ranked campaign has an incomplete miner bill")
-        if slot < 2 and grade["finish"] != "submitted":
+        if slot < 2 and not _handed_in(grade):
             raise ValueError("ranked canary did not produce a terminal submission")
         ref = store_artifact(objects, spec.batch_id, job["job_id"], "ranked-evaluation",
                              {"job_id": job["job_id"], "slot": slot, "grade": grade,

@@ -195,7 +195,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                      Json(cases), Json(models), Json(dict.fromkeys(routes, 0)), Json(caps),
                      POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
 
-    def settle_eval(job, route, label, *, extra_turn_blocked=False):
+    def settle_eval(job, route, label, *, extra_turn_blocked=False, roster=None, other_roster=None):
         req_hash = digest("req-" + label)
         sealed = "lov1.ranked-evaluation-fixture"
         env_hash = digest(sealed)
@@ -203,7 +203,12 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", req_hash, 80)["status"] == "reserved"
         core = (job["job_id"], token, "eval-0", req_hash, env_hash, job["miner_hotkey"], job["model"], route, 50, boot)
         sql = "select public.collection_consume_evaluation_request_v2(" + ",".join(["%s"] * 13) + ")"
-        receipt = p.sql(sql, (*core, job["scenario_id"], None, None))
+        if roster:  # the gateway names the roster itself for a request only the checked loop can make
+            named = "select public.collection_consume_evaluation_request_v1(" + ",".join(["%s"] * 14) + ")"
+            assert p.sql(named, (*core, other_roster, job["scenario_id"], None, None)) is None
+            receipt = p.sql(named, (*core, roster, job["scenario_id"], None, None))
+        else:
+            receipt = p.sql(sql, (*core, job["scenario_id"], None, None))
         assert receipt and receipt.get("authorized")
         gen = "gen-" + label
         resp_hash = digest("resp-" + label)
@@ -318,3 +323,50 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         jm2 = claim_eval(g_batch, gtm_measure.SOURCE, all_cases, all_models, caps, r_routes, first_model)
         assert jm2["slot"] == 2
         settle_eval(jm2, first_route, f"gtm-{roster}-first-2", extra_turn_blocked=(roster in ("gate0", "open27b")))
+
+    # 4. Migration 893: untuned Mini twice per campaign, the second run behind the submit checks.
+    install(p, 893)
+    install(p, 893)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 24
+    checks = batch_id(submit_checks=True)
+    sc_models = [ranked_campaign.MINI] * 72
+    sc_cases = [f"RP-s{i}" for i in range(1, 37) for _ in range(2)]
+    sc_caps = {ranked_campaign.MINI: ranked_campaign.CAPS_MICROUSD[ranked_campaign.MINI]}
+    for slot in range(3):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,150000)",
+              (checks, slot), owner=True)
+
+    def claim_checks():
+        return claim_eval(checks, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", sc_cases, sc_models, sc_caps,
+                          ranked_campaign.SUBMIT_CHECKS_ROUTES, ranked_campaign.MINI)
+
+    control = claim_checks()
+    assert (control["slot"], control["scenario_id"], control["budget_microusd"]) == (0, "RP-s1", 150_000)
+    settle_eval(control, "primeintellect/flex", "checks-control-0")
+    checked = claim_checks()
+    assert (checked["slot"], checked["scenario_id"]) == (1, "RP-s1")
+    # Both arms are Mini, so slot 2 stays shut until the checked canary has settled too.
+    assert claim_checks() is None
+    settle_eval(checked, "primeintellect/flex", "checks-arm-1", roster=checks, other_roster=gate0_v3)
+    third = claim_checks()
+    assert third["slot"] == 2
+    settle_eval(third, "primeintellect/flex", "checks-control-2")
+
+    # 5. The rosters 892 registered still claim and settle after 893.
+    v3_sol = claim_eval(gate0_v3, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
+                        g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.SOL)
+    assert v3_sol["slot"] == 1
+    settle_eval(v3_sol, "azure", "g0-v3-sol-1")
+    rss_sonnet = claim_eval(rss_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rss_models,
+                            rss_caps, ranked_campaign.RANKED_SOL_SONNET_ROUTES, SONNET)
+    assert rss_sonnet["slot"] == 1
+    settle_eval(rss_sonnet, "google-vertex/global", "rss-sonnet-1")
+    g_batch = gtm_measure.batch_id("sol_sonnet")
+    _, r_models, r_routes = gtm_measure.roster_config("sol_sonnet")
+    p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,3,0,50000)",
+          (g_batch,), owner=True)
+    gtm_sonnet = claim_eval(g_batch, gtm_measure.SOURCE, [f"GTM-s{i}" for i in range(1, 81) for _ in r_models],
+                            [m for _ in range(80) for m in r_models],
+                            dict.fromkeys(r_models, ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD), r_routes, SONNET)
+    assert gtm_sonnet["slot"] == 3
+    settle_eval(gtm_sonnet, "google-vertex/global", "gtm-sol_sonnet-second-3")

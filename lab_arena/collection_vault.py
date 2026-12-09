@@ -45,7 +45,7 @@ def _ranked_harness(path):
     return native.load_harness(path)
 
 
-def _ranked_wire_hash(case, model, history, *, strict_schema=False):
+def _ranked_wire_hash(case, model, history, checks=None, *, strict_schema=False):
     from lab_arena import collection_ranked_campaign as native, ranked_campaign
     path = os.getenv("LAB_ARENA_RANKED_HARNESS")
     if not path:
@@ -72,7 +72,7 @@ def _ranked_wire_hash(case, model, history, *, strict_schema=False):
             "role": "assistant", "content": content}}], "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
 
     try:
-        native.run_case(fixture, model, replay)
+        native.run_case(fixture, model, replay, **({"checks": checks} if checks else {}))
     except AtRequestedTurn as result:
         return result.args[0]
     raise ValueError("ranked_evaluation_already_terminal")
@@ -324,6 +324,7 @@ def consume(database, document, caller):
         ):
             raise ValueError("standing_vault_invalid_evaluation_prefix")
         history = document.get("assistant_history")
+        submit_checks = False
         icp_frontier = (
             document.get("response_schema_sha256") == "sha256:" + collection_icp_fit.FRONTIER_ACTION_SCHEMA_SHA256
         )
@@ -386,9 +387,25 @@ def consume(database, document, caller):
             scenario = f"RP-s{matched[0].ordinal}"
             wire_kwargs = {"strict_schema": True} if strict_ranked else {}
             if (not isinstance(history, list) or len(history) != turn
-                    or any(not isinstance(content, str) for content in history)
-                    or _ranked_wire_hash(matched[0], model, history, **wire_kwargs) != document["request_hash"]):
+                    or any(not isinstance(content, str) for content in history)):
                 raise ValueError("standing_vault_invalid_evaluation_wire")
+            terminal = None
+            try:
+                plain = _ranked_wire_hash(matched[0], model, history, **wire_kwargs)
+            except ValueError as exc:
+                if exc.args != ("ranked_evaluation_already_terminal",):
+                    raise
+                plain, terminal = None, exc
+            if plain != document["request_hash"]:
+                # Once the reviewed checks send a list back, that arm's campaign is still open and its next
+                # request differs from the original loop's. Accept only that exact request, and bind it to
+                # the checks roster below.
+                submit_checks = (strict_ranked and model == ranked_campaign.MINI
+                                 and matched[0] in ranked_cases.cases(True)
+                                 and _ranked_wire_hash(matched[0], model, history, "block", **wire_kwargs)
+                                 == document["request_hash"])
+                if not submit_checks:
+                    raise terminal or ValueError("standing_vault_invalid_evaluation_wire")
     from lead_order_vault import icp_fit
     measurement = isinstance(document["request"], str) and document["request"].startswith("icp-")
     if measurement:
@@ -446,6 +463,10 @@ def consume(database, document, caller):
             from lab_arena.collection_ranked_spec import batch_id
             rpc = "collection_consume_evaluation_request_v1"
             grant_binding = {"p_batch": batch_id(bounded_actions=True)}
+        elif submit_checks:
+            from lab_arena.collection_ranked_spec import batch_id
+            rpc = "collection_consume_evaluation_request_v1"
+            grant_binding = {"p_batch": batch_id(submit_checks=True)}
     result = database.rpc(
         rpc,
         {

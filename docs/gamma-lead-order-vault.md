@@ -140,10 +140,16 @@ key. Compare it with what Leadpoet reports now and then.
 
 Classify the change before scheduling a Phala release. These are capabilities
 of the candidate source. Verify the running boot before assigning traffic.
+Adding or removing a miner key never needs a release: keys are sealed
+envelopes, enrolled and revoked through the gateway. A release is for a change
+to the code that handles keys. Keep models, routes, cases and request settings
+in gateway policy, inside the vault's key and spend checks.
 
 | Change | What needs to change |
 | --- | --- |
-| OpenRouter model on the supported chat contract | Update the gateway model and route pins, approved tariff, license and job scope. Verify consent and the training capability before leasing. No image update for a compatible model. |
+| OpenRouter model on the supported chat contract | Update the gateway model and route pins, approved tariff, license and job scope. Verify consent and the training capability before leasing. No image update for a compatible model. Teachers use consent-bound provider inference. `_DIRECT_LICENSE_CHAT_ROUTES` in `vault.py` holds only the legacy Mini student; do not add routes to it. |
+| Evaluation roster or case bank | Freeze the model, route, cases and exact requests in the gateway on `evaluation_chat_v1`, as the GTM and ICP frontier rosters do. No image update. A roster above 8,192 output tokens or 128 messages needs measured review. `lead_order_vault/icp_fit.py` predates this path and holds the frozen 24-pair Jev-versus-Mini study; do not add cases or models to it. |
+| Training chat setting | `provider_inference.training_chat` admits reasoning effort `low`, `medium` or `high` with `exclude: false`, plus `temperature`, `top_p`, `seed`, function tools, `tool_choice` and `parallel_tool_calls`. Any other setting needs a measured release. When one is first needed, reuse the evaluation chat option rules rather than adding a second list. |
 | Chat option on an evaluation roster | Build it into the roster's frozen requests with `lab_arena.evaluation_request_options.with_options`. No image update for the options listed under Rules in the vault. A field that can add paid work (plugins, web search, fallback models, service tiers, predicted output, a second token limit) needs measured review. |
 | OpenRouter Responses or Decisions | Use the existing authorized workflow only. The synthetic ICP Decisions path is bound to exact cases. A different decision protocol or broader workflow needs measured review. |
 | Deepline operation on the existing integration execute contract | Register the operation, payload, cost and reconciliation in the gateway. A new operation name alone needs no image update. |

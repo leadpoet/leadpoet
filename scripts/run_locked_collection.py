@@ -11,6 +11,7 @@ import re
 import sys
 import time
 from tempfile import NamedTemporaryFile
+from typing import NamedTuple
 from functools import partial
 from contextlib import closing, contextmanager, nullcontext, redirect_stdout, ExitStack
 from pathlib import Path
@@ -887,6 +888,12 @@ def _reserve_preview(stack, path):
     return True
 
 
+class _CorrectionCandidate(NamedTuple):
+    """Private routing metadata. The full manifest must pass validation before a preview."""
+    batch_id: str
+    raw: dict
+
+
 def _prioritize_gtm(groups, active, regression):
     """Rotate within each priority. Keep non-C1 work ahead of fallback packs."""
     primary, fallback, checks = [], [], []
@@ -911,6 +918,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
     from lab_arena.collection_experiment import load_experiment, pool_program_id
     from lead_order_vault import icp_fit
     from scripts.collection_review import read_file
+    from lab_arena.collection_programs import is_retired_program
     from lab_arena.collection_prices import CatalogError
     from lab_arena.collection_governor import HeldRoute
     from lab_arena.collection_chain_access import ChainHandshakeThrottled
@@ -928,7 +936,14 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         print(json.dumps({"batch": name, "status": "pool_unavailable", "reason": reason}),
               file=sys.stderr, flush=True)
 
+    def verified_spec(raw, batch_id):
+        spec = load_experiment(raw, prompt)
+        if spec.batch_id != batch_id:
+            raise ValueError("pool manifest differs from its frozen identity")
+        return spec
+
     paths = None
+    bounded_corrections = False
     loaded = {}
     if selected and all(isinstance(batch, str) and re.fullmatch(r"pool-[0-9a-f]{64}", batch)
                         for batch in selected):
@@ -943,6 +958,9 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
                           and not raw.get("successor_seeds") and not raw.get("auto_from_program")
                           for raw in loaded.values()):
             paths = named
+            # A finite lane inspects at most 32 paths. Flat correction packs are
+            # singleton groups, so unvisited packs need no slot expansion or replay.
+            bounded_corrections = lane is not None and len(named) > 32
     if paths is None:
         paths = sorted(directory.glob("pool-*.json"))
     active = {}
@@ -951,14 +969,15 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
     for path in paths:
         try:
             raw = loaded[path] if path in loaded else json.loads(read_file(path))
-            spec = load_experiment(raw, prompt)
-            if spec.batch_id != path.stem:
-                raise ValueError("pool manifest differs from its frozen identity")
-            if raw.get("program"):
-                from lab_arena.collection_programs import is_retired_program
-                if is_retired_program(raw["program"]):
-                    retired = True
-                    continue
+            program = raw.get("program")
+            if (bounded_corrections and isinstance(program, dict)
+                    and program.get("collection") == "C4" and not is_retired_program(program)):
+                active[path.stem] = (0, _CorrectionCandidate(path.stem, raw))
+                continue
+            spec = verified_spec(raw, path.stem)
+            if program and is_retired_program(program):
+                retired = True
+                continue
         except (OSError, ValueError, TypeError, KeyError) as exc:
             unavailable(path.stem, exc)
             failures = True
@@ -1043,6 +1062,8 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
                         return 0
 
         try:
+            if isinstance(spec, _CorrectionCandidate):
+                spec = verified_spec(spec.raw, spec.batch_id)
             if (
                 fundable is not None
                 and min(a["budget_microusd"] for a in spec.raw["arms"]) > fundable

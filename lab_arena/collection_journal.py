@@ -3,25 +3,96 @@
 from collections import deque
 from contextlib import contextmanager
 from itertools import islice
-from threading import local
+from pathlib import Path
+from threading import get_ident, local
+from datetime import date, timedelta
 import hashlib
 import json
+import os
 import re
+import shutil
 
 from lab_arena import collection_judge as judge
 
 MAX_EVENTS = 4096
 MAX_EVENT_BYTES = 128 * 1024 * 1024
 PREFETCH_BYTES = 2 * 1024 * 1024
+CACHE_MAX_OBJECT_BYTES = 1024 * 1024
+CACHE_KEEP_DAYS = 2
+_CONTENT_ADDRESSED = re.compile(r"collection/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}-([0-9a-f]{64})\.json")
+
+
+class VerifiedObjectCache:
+    """Local copies of collection objects whose key names their own SHA-256.
+
+    The exporter re-verifies the same immutable artifacts on every pass. A copy is
+    returned only when its bytes still hash to the digest in its key, so every
+    caller sees exactly the bytes S3 returned and keeps all of its own checks.
+    Mutable pointers, journal events and indexes never match the key pattern.
+    Day directories older than CACHE_KEEP_DAYS are removed; a hit is copied
+    forward into today's directory, so objects still in use stay cached.
+    """
+
+    def __init__(self, directory, *, today=None):
+        self.root = Path(directory)
+        self.today = today or date.today()
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        keep = {(self.today - timedelta(days=d)).isoformat() for d in range(CACHE_KEEP_DAYS)}
+        for entry in self.root.iterdir():
+            if entry.is_dir() and entry.name not in keep:
+                shutil.rmtree(entry, ignore_errors=True)
+        self._days = sorted(keep, reverse=True)
+
+    @staticmethod
+    def digest(ref):
+        match = _CONTENT_ADDRESSED.fullmatch(ref)
+        return match.group(1) if match else None
+
+    def _path(self, day, digest):
+        return self.root / day / digest[:2] / (digest + ".json")
+
+    def get(self, ref, limit):
+        digest = self.digest(ref)
+        if digest is None:
+            return None
+        for day in self._days:
+            path = self._path(day, digest)
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            if len(raw) > limit or hashlib.sha256(raw).hexdigest() != digest:
+                return None  # The ordinary S3 read enforces the limit and classifies errors.
+            if day != self._days[0]:
+                self._write(digest, raw)
+            return raw
+        return None
+
+    def put(self, ref, raw):
+        digest = self.digest(ref)
+        if (digest is not None and raw is not None and len(raw) <= CACHE_MAX_OBJECT_BYTES
+                and hashlib.sha256(raw).hexdigest() == digest):
+            self._write(digest, raw)
+
+    def _write(self, digest, raw):
+        path = self._path(self._days[0], digest)
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            temporary = path.with_name(f".{digest}.{os.getpid()}.{get_ident()}")
+            temporary.write_bytes(raw)
+            os.replace(temporary, path)
+        except OSError:
+            pass  # A cache that cannot write only costs the original S3 read.
 
 
 class ExportReads:
     """Read bounded private source objects concurrently. Keep validation in input order."""
 
-    def __init__(self, objects, executor, width, *, overlap_receipts=False, before_read=None):
+    def __init__(self, objects, executor, width, *, overlap_receipts=False, before_read=None, cache=None):
         self.objects, self.executor, self.width = objects, executor, width
         self.overlap_receipts = overlap_receipts
         self.before_read = before_read
+        self.cache = cache
         self._reader = local()
         self._documents = {}
 
@@ -35,14 +106,22 @@ class ExportReads:
     def _bounded(self, method, ref, limit):
         if self.before_read is not None:
             self.before_read()
+        if self.cache is not None:
+            cached = self.cache.get(ref, limit)
+            if cached is not None:
+                return cached
         # Large replies stay on the original serial path. Concurrent
         # large replies would multiply memory consumption during an export.
         if getattr(self._reader, "prefetch", False) and limit > PREFETCH_BYTES:
             try:
-                return method(ref, PREFETCH_BYTES)
+                raw = method(ref, PREFETCH_BYTES)
             except ValueError as exc:
                 raise _RepeatSerial from exc
-        return method(ref, limit)
+        else:
+            raw = method(ref, limit)
+        if self.cache is not None:
+            self.cache.put(ref, raw)
+        return raw
 
     def prime(self, batch, run, manifest):
         """Keep only small, content-addressed documents from this one verified manifest."""
@@ -62,7 +141,11 @@ class ExportReads:
             if self.before_read is not None:
                 self.before_read()
             try:
-                value = self.objects.get_bounded(key, PREFETCH_BYTES)
+                value = self.cache.get(key, PREFETCH_BYTES) if self.cache is not None else None
+                if value is None:
+                    value = self.objects.get_bounded(key, PREFETCH_BYTES)
+                    if self.cache is not None:
+                        self.cache.put(key, value)
             except ValueError:
                 return None  # The ordinary validator can read larger documents serially.
             except Exception as error:

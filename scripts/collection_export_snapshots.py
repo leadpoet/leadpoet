@@ -20,7 +20,7 @@ from zipfile import ZipFile
 
 from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
-from lab_arena.collection_journal import ExportReads, ordered_reads
+from lab_arena.collection_journal import ExportReads, VerifiedObjectCache, ordered_reads
 from lab_arena.collection_programs import UnknownSandboxRevision
 from lab_arena.collection_training_eligibility import CITATION_REVIEW, CITATION_RULE, citation_desk, row_training_exclusion, training_exclusion
 from lab_arena.collection_experiment import load_experiment
@@ -448,7 +448,8 @@ def _verified_groups(work, build, sources, deadline):
                         # Each verifier has its own manifest cache. Both share the
                         # object readers equally while retaining separate read windows.
                         reader = ExportReads(sources.objects, sources.executor, sources.width // 2,
-                                             overlap_receipts=sources.overlap_receipts, before_read=before_read)
+                                             overlap_receipts=sources.overlap_receipts, before_read=before_read,
+                                             cache=sources.cache)
                         futures.append(proofs.submit(build, item, reader))
                     for item, future in zip(group, futures):
                         yield item, future.result()
@@ -486,7 +487,8 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
     with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=EXPORT_READERS) as reads, ExitStack() as scans:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        objects = ExportReads(objects, reads, EXPORT_READERS, overlap_receipts=True)
+        objects = ExportReads(objects, reads, EXPORT_READERS, overlap_receipts=True,
+                              cache=VerifiedObjectCache(directory.parent / "export-object-cache"))
         current = directory / "current.json"
         old_digest = None
         old = {}

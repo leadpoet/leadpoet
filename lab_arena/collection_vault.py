@@ -78,6 +78,21 @@ def _ranked_wire_hash(case, model, history, checks=None, *, strict_schema=False)
     raise ValueError("ranked_evaluation_already_terminal")
 
 
+def _p_panel_schema(schema):
+    """Whether an evaluation request claims one of the P-panel action schemas.
+
+    The two ranked schemas never load the P-panel manifest, so a ranked request is decided as before.
+    """
+    from lab_arena import p_panel_cases, ranked_cases
+    if (not isinstance(schema, str) or not schema.startswith("sha256:")
+            or schema[7:] in (ranked_cases.ACTION_SCHEMA_SHA256, ranked_cases.STRICT_ACTION_SCHEMA_SHA256)):
+        return False
+    try:
+        return schema[7:] in p_panel_cases.action_schema_hashes()
+    except p_panel_cases.PPanelError:
+        raise ValueError("p_panel_manifest_unavailable") from None
+
+
 @lru_cache(maxsize=1)
 def client():
     if not enabled() or not os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN"):
@@ -413,6 +428,33 @@ def consume(database, document, caller):
                 )
                 if gtm_reasoning_off_batch is None:
                     raise ValueError("standing_vault_invalid_evaluation_wire")
+            matched = []
+            strict_ranked = False
+        elif _p_panel_schema(document.get("response_schema_sha256")):
+            from lab_arena import p_panel_campaign, p_panel_cases
+            initial = document.get("initial_messages_sha256")
+            unit = (p_panel_cases.by_initial_hash().get(initial[7:])
+                    if isinstance(initial, str) and initial.startswith("sha256:") else None)
+            if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
+                    or unit is None
+                    or "sha256:" + p_panel_cases.case(unit)["action_schema_sha256"] != document["response_schema_sha256"]
+                    or model not in p_panel_campaign.ROUTES
+                    or p_panel_campaign.ROUTES[model] != route
+                    or document["tokens"] != p_panel_campaign.MAX_OUTPUT_TOKENS
+                    or document["limits"] != p_panel_campaign.provider_policy(model)["max_price"]):
+                raise ValueError("standing_vault_invalid_evaluation_policy")
+            if (not isinstance(history, list) or len(history) != turn
+                    or any(not isinstance(content, str) for content in history)):
+                raise ValueError("standing_vault_invalid_evaluation_wire")
+            # The pinned engine rebuilds the only request allowed after this history. A unit that has
+            # already ended raises ValueError("p_panel_evaluation_already_terminal") and is refused.
+            try:
+                expected = p_panel_campaign.wire_hash(p_panel_cases.harness_root(), unit, model, history)
+            except (p_panel_cases.PPanelError, p_panel_campaign.PPanelCampaignError) as exc:
+                raise ValueError(str(exc)) from None
+            if expected != document["request_hash"]:
+                raise ValueError("standing_vault_invalid_evaluation_wire")
+            scenario = p_panel_cases.scenario_id(unit)
             matched = []
             strict_ranked = False
         else:

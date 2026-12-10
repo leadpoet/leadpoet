@@ -37,6 +37,12 @@ RANKED_HARNESS_PATH = (
     "experiment-inputs/ranked-prospecting/"
     "eb6e0f79399c87782ad12f0c1749a2e66efb9736/harness/campaign-fixtures"
 )
+P_PANEL_HARNESS_KEY = "LAB_ARENA_P_PANEL_HARNESS"
+P_PANEL_HARNESS_PATH = (
+    "/home/ec2-user/.local/share/leadpoet/collection/pilot/paid/"
+    "experiment-inputs/p-panel/"
+    "72ed44fa16d32900b12ee345972a1f7391830255"
+)
 DEFAULT_SSH_KEY = Path.home() / ".ssh" / "leadpoet-2026-07-28.pem"
 AUTH_ENV = "LEADPOET_LAB_ARENA_PRODUCTION_APPLY"
 KNOWN_ACCOUNTS = frozenset({"187445349696", "493765492819"})
@@ -57,6 +63,7 @@ SECRET_ROLES = frozenset({
     "intent_details_from_only", "company_judgment_from_only", "signal_judgment_from_only",
     "reasoning_capture_from_only", "contacts_generation_only", "gateway",
     "miner_credentials", "testnet_proxy", "validator", "ranked_harness_only",
+    "p_panel_harness_only",
 })
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _DIGEST_REFERENCE_RE = re.compile(
@@ -443,6 +450,19 @@ def _configure_secret_request(request, *, client, account):
             fail("ranked_harness_scope_invalid")
         if updates[RANKED_HARNESS_KEY] != RANKED_HARNESS_PATH:
             fail("ranked_harness_path_invalid")
+    if (request["role"] == "p_panel_harness_only"
+            or P_PANEL_HARNESS_KEY in updates
+            or P_PANEL_HARNESS_KEY in (request.get("aliases") or {}).values()):
+        if (
+            request["role"] != "p_panel_harness_only"
+            or secret_id != GATEWAY_SECRET
+            or set(updates) != {P_PANEL_HARNESS_KEY}
+            or request.get("aliases")
+            or request.get("service_key")
+        ):
+            fail("p_panel_harness_scope_invalid")
+        if updates[P_PANEL_HARNESS_KEY] != P_PANEL_HARNESS_PATH:
+            fail("p_panel_harness_path_invalid")
     if (request["role"] == "weekly_slot_decay_only"
             or "LAB_ARENA_WEEKLY_SLOT_DECAY_ENABLED" in updates
             or "LAB_ARENA_WEEKLY_SLOT_DECAY_ENABLED" in (request.get("aliases") or {}).values()):
@@ -796,6 +816,7 @@ def build_parser() -> argparse.ArgumentParser:
     scope.add_argument("--testnet-proxy", choices=("enabled", "disabled"), default=None, help="configure only the fixed testnet gateway route; does not start a service or change mainnet")
     scope.add_argument("--scorer-image-only", action="store_true", help="configure only the gateway scorer image")
     scope.add_argument("--ranked-harness", action="store_true", help="configure only the pinned ranked prospecting harness")
+    scope.add_argument("--p-panel-harness", action="store_true", help="configure only the staged P-panel Poet tree")
     scope.add_argument("--openrouter-max-concurrency", type=int, choices=range(1, 201), default=None, help="configure only the gateway OpenRouter shared concurrency; activate with the canonical gateway restart")
     scope.add_argument("--validator-credential-kms-guard", action="store_true", help="check or add the exact validator deny using temporary AWS operator authority")
     scope.add_argument("--benchmark-disclosure-from", default=None, metavar="TIMESTAMP", help="set or clear the future benchmark disclosure timestamp")
@@ -891,6 +912,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         or args.testnet_proxy is not None
         or args.scorer_image_only
         or args.ranked_harness
+        or getattr(args, "p_panel_harness", False)
         or args.openrouter_max_concurrency is not None
         or args.validator_credential_kms_guard
         or args.benchmark_disclosure_from is not None
@@ -959,6 +981,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
                 "apply": args.apply, "role": "ranked_harness_only", "aliases": {},
                 "updates": {RANKED_HARNESS_KEY: RANKED_HARNESS_PATH},
+            }
+            result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
+            print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))
+            return 0
+        if getattr(args, "p_panel_harness", False):
+            request = {
+                "secret_id": GATEWAY_SECRET, "allowed_accounts": args.allowed_account,
+                "apply": args.apply, "role": "p_panel_harness_only", "aliases": {},
+                "updates": {P_PANEL_HARNESS_KEY: P_PANEL_HARNESS_PATH},
             }
             result = _configure_secret(request, profile=args.aws_profile or "leadpoet-lab")
             print(json.dumps({"ok": True, "targets": [result]}, separators=(",", ":")))

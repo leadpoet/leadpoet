@@ -772,3 +772,25 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                        ranked_campaign.QWEN_SUBMIT_CHECKS_ROUTES, ranked_campaign.QWEN27B)
     assert qsc_1["slot"] == 1
     settle_eval(qsc_1, "deepinfra/fp8", "qwen-checks-arm-1", roster=qsc_batch, other_roster=rmq5_batch)
+
+    # 16. Migration 910: the P-panel price check, Sonnet 5.5 on even slots and untuned Mini on odd slots,
+    # one Poet unit per pair. Both arms claim, pass the v2 consume check and settle on a native lease.
+    from lab_arena import collection_p_panel_spec, p_panel_campaign, p_panel_cases
+    install(p, 910)
+    install(p, 910)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 82
+    _, pp_batch, pp_slots = collection_p_panel_spec.plan("price_check")
+    pp_cases = [slot[2] for slot in pp_slots]
+    pp_models = [slot[3] for slot in pp_slots]
+    pp_caps = dict(p_panel_campaign.CAPS_MICROUSD)
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (pp_batch, slot, pp_caps[pp_models[slot]]), owner=True)
+    pp_0 = claim_eval(pp_batch, p_panel_cases.HARNESS_COMMIT, pp_cases, pp_models, pp_caps, p_panel_campaign.ROUTES,
+                      ranked_campaign.SONNET)
+    assert (pp_0["slot"], pp_0["scenario_id"], pp_0["budget_microusd"]) == (0, pp_cases[0], 3_890_000)
+    settle_eval(pp_0, "google-vertex/global", "p-panel-sonnet-0")
+    pp_1 = claim_eval(pp_batch, p_panel_cases.HARNESS_COMMIT, pp_cases, pp_models, pp_caps, p_panel_campaign.ROUTES,
+                      ranked_campaign.MINI)
+    assert (pp_1["slot"], pp_1["scenario_id"], pp_1["budget_microusd"]) == (1, pp_cases[1], 150_000)
+    settle_eval(pp_1, "primeintellect/flex", "p-panel-mini-1")

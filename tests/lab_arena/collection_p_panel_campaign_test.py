@@ -1,0 +1,230 @@
+"""The P-panel loop, its replay and the gateway's next-request digest, on a stub engine and the pinned one."""
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from lab_arena import p_panel_campaign as campaign
+from lab_arena import p_panel_cases as cases
+from lab_arena.ranked_campaign import MINI, REVISIONS, SONNET, digest
+
+UNIT = "contact-P9:40000000"
+OPENING = [{"role": "system", "content": "Use the tools, then answer."}, {"role": "user", "content": "Find the owner."}]
+FORMAT = {"type": "json_schema", "json_schema": {"name": "actions", "strict": True, "schema": {"type": "object"}}}
+LOOKUP = json.dumps({"calls": [{"name": "lookup", "arguments": {"q": "owner"}}], "answer": None})
+HARNESS = os.environ.get("P_PANEL_TEST_HARNESS")
+requires_harness = pytest.mark.skipif(not HARNESS or not Path(HARNESS).is_dir(),
+                                      reason="set P_PANEL_TEST_HARNESS to a staged P-panel Poet tree")
+
+
+def answer(text):
+    return json.dumps({"calls": [], "answer": text})
+
+
+def stub_engine(monkeypatch):
+    """A small native world: each call returns a result, an empty call list ends and grades the answer."""
+    registered = {"unit": UNIT, "scenario_id": cases.scenario_id(UNIT), "task_sha256": "a" * 64,
+                  "initial_messages_sha256": digest(OPENING), "action_schema_sha256": digest(FORMAT)}
+
+    def advance(root, unit, contents, *, end=None):
+        assert root == "root" and unit == UNIT
+        messages, finish, final, used = [dict(m) for m in OPENING], None, "", 0
+        for index, content in enumerate(contents):
+            try:
+                calls = json.loads(content)["calls"]
+            except (TypeError, ValueError, KeyError):
+                finish = "invalid_actions"
+                break
+            if not calls:
+                finish, final = "answered", json.loads(content)["answer"]
+                break
+            used += len(calls)
+            if index == cases.MAX_TURNS - 1:
+                finish = "step_limit"
+                break
+            messages += [{"role": "assistant", "content": content},
+                         {"role": "user", "content": json.dumps({"tool_results": [index], "turns_remaining": 63 - index})}]
+        finish = finish or end
+        identity = {key: registered[key] for key in ("unit", "task_sha256", "initial_messages_sha256",
+                                                     "action_schema_sha256")}
+        if finish is None:
+            return {**identity, "state": "open", "messages": messages, "response_format": FORMAT,
+                    "tool_call_counts": {"lookup": used}}
+        passed = final == "Dana Reyes"
+        return {**identity, "state": "terminal", "finish": finish, "turns": len(contents),
+                "tool_call_counts": {"lookup": used}, "passed": passed, "score": 1.0 if passed else 0.25,
+                "hard_fail": False, "verdict": {"reason": "private grader text"}}
+
+    stub = SimpleNamespace(advance=advance, case=lambda unit: registered, scenario_id=cases.scenario_id,
+                           MAX_TURNS=cases.MAX_TURNS, HARNESS_COMMIT=cases.HARNESS_COMMIT,
+                           CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256)
+    monkeypatch.setattr(campaign, "cases", stub)
+    return stub
+
+
+def scripted(model, script, *, finish_reason="stop", served=None):
+    sent = []
+
+    def call(body):
+        index = len(sent)
+        reply = {"id": f"gen-{index}", "model": served or REVISIONS[model],
+                 "usage": {"prompt_tokens": 100 + index, "completion_tokens": 10,
+                           "completion_tokens_details": {"reasoning_tokens": 3}},
+                 "choices": [{"finish_reason": finish_reason if index == len(script) - 1 else "stop",
+                              "message": {"role": "assistant", "content": script[index],
+                                          "reasoning": "private provider reasoning"}}]}
+        sent.append((body, reply))
+        return reply
+
+    return call, sent
+
+
+def exchanges(sent):
+    return [{"id": f"eval-{i}", "request_sha256": digest(body), "generation_id": reply["id"],
+             "response": json.dumps(reply)} for i, (body, reply) in enumerate(sent)]
+
+
+def same(left, right):
+    return set(left) == set(right) and all(left[k] == right[k] for k in left if k != "seconds")
+
+
+@pytest.mark.parametrize("model", campaign.MODELS)
+def test_run_case_grades_and_replay_rebuilds_every_request(monkeypatch, model):
+    stub_engine(monkeypatch)
+    call, sent = scripted(model, [LOOKUP, LOOKUP, answer("Dana Reyes")])
+    grade = campaign.run_case("root", UNIT, model, call)
+    assert (grade["finish"], grade["passed"], grade["score"], grade["turns"]) == ("answered", True, 1.0, 3)
+    assert grade["counts"] == {"requests": 3, "input_tokens": 303, "output_tokens": 30, "reasoning_tokens": 9}
+    assert (grade["evaluation_only"], grade["training_export"], grade["scenario_id"]) == (True, False, "PC9-s40000000")
+    assert "private provider reasoning" not in json.dumps(grade)
+    for body, _ in sent:
+        assert body["max_tokens"] == campaign.MAX_OUTPUT_TOKENS == 8192
+        assert body["provider"] == campaign.provider_policy(model) and body["model"] == model
+        assert body["provider"]["only"] == [campaign.ROUTES[model]] and body["provider"]["zdr"] is True
+        assert "temperature" not in body and "reasoning" not in body
+    # Only the visible content re-enters the transcript.
+    assert sent[2][0]["messages"][2:] == [
+        {"role": "assistant", "content": LOOKUP},
+        {"role": "user", "content": json.dumps({"tool_results": [0], "turns_remaining": 63})},
+        {"role": "assistant", "content": LOOKUP},
+        {"role": "user", "content": json.dumps({"tool_results": [1], "turns_remaining": 62})}]
+    assert grade["wire_sha256"] == [digest(body) for body, _ in sent]
+    assert same(campaign.replay("root", UNIT, model, exchanges(sent)), grade)
+    history = [reply["choices"][0]["message"]["content"] for _, reply in sent]
+    for index in range(3):
+        assert campaign.wire_hash("root", UNIT, model, history[:index]) == grade["wire_sha256"][index]
+    with pytest.raises(ValueError, match="p_panel_evaluation_already_terminal"):
+        campaign.wire_hash("root", UNIT, model, history)
+
+
+@pytest.mark.parametrize("script,finish_reason,finish", [
+    ([LOOKUP, "not json"], "stop", "invalid_actions"),
+    ([LOOKUP, LOOKUP], "length", "output_limit"),
+    ([LOOKUP] * cases.MAX_TURNS, "stop", "step_limit"),
+    ([LOOKUP, answer("someone else")], "stop", "answered"),
+])
+def test_model_caused_ends_are_graded_and_replayed(monkeypatch, script, finish_reason, finish):
+    stub_engine(monkeypatch)
+    call, sent = scripted(SONNET, script, finish_reason=finish_reason)
+    grade = campaign.run_case("root", UNIT, SONNET, call)
+    assert (grade["finish"], grade["passed"], grade["counts"]["requests"]) == (finish, False, len(script))
+    assert same(campaign.replay("root", UNIT, SONNET, exchanges(sent)), grade)
+
+
+def test_time_limit_is_graded_and_replay_stops_where_the_original_stopped(monkeypatch):
+    stub_engine(monkeypatch)
+    ticks = iter([0, 10, 20, campaign.SECONDS_PER_UNIT, campaign.SECONDS_PER_UNIT + 1])
+    call, sent = scripted(MINI, [LOOKUP, LOOKUP, LOOKUP])
+    grade = campaign.run_case("root", UNIT, MINI, call, clock=lambda: next(ticks))
+    assert (grade["finish"], grade["counts"]["requests"]) == ("time_limit", 2)
+    assert same(campaign.replay("root", UNIT, MINI, exchanges(sent), recorded_finish="time_limit"), grade)
+    with pytest.raises(campaign.PPanelCampaignError, match="more exchanges"):
+        campaign.replay("root", UNIT, MINI, exchanges(sent))
+
+
+@pytest.mark.parametrize("change", [
+    lambda xs: xs[1].update(request_sha256="0" * 64),
+    lambda xs: xs[1].update(generation_id=xs[0]["generation_id"]),
+    lambda xs: xs[1].update(id="eval-2"),
+    lambda xs: xs.append(dict(xs[-1], id="eval-3", generation_id="gen-extra")),
+    lambda xs: xs.pop(),
+])
+def test_replay_refuses_changed_missing_or_extra_exchanges(monkeypatch, change):
+    stub_engine(monkeypatch)
+    call, sent = scripted(SONNET, [LOOKUP, LOOKUP, answer("Dana Reyes")])
+    campaign.run_case("root", UNIT, SONNET, call)
+    stored = exchanges(sent)
+    change(stored)
+    with pytest.raises(campaign.PPanelCampaignError):
+        campaign.replay("root", UNIT, SONNET, stored)
+
+
+def test_fallback_model_missing_usage_and_unknown_arm_are_operational_failures(monkeypatch):
+    stub_engine(monkeypatch)
+    with pytest.raises(campaign.PPanelCampaignError, match="fallback"):
+        campaign.run_case("root", UNIT, SONNET, scripted(SONNET, [LOOKUP], served="anthropic/claude-opus-5.5")[0])
+    with pytest.raises(campaign.PPanelCampaignError, match="usage"):
+        campaign.run_case("root", UNIT, MINI, lambda body: {"model": MINI, "choices": [{}]})
+    with pytest.raises(campaign.PPanelCampaignError, match="unsupported"):
+        campaign.run_case("root", UNIT, "openai/gpt-6.2-sol", scripted(SONNET, [LOOKUP])[0])
+
+
+def test_an_opening_that_differs_from_the_registered_unit_is_refused(monkeypatch):
+    stub = stub_engine(monkeypatch)
+    original = stub.advance
+    stub.advance = lambda *args, **kwargs: dict(original(*args, **kwargs), response_format={"type": "text"})
+    with pytest.raises(campaign.PPanelCampaignError, match="registered unit"):
+        campaign.run_case("root", UNIT, SONNET, scripted(SONNET, [LOOKUP])[0])
+
+
+def _first_tool_call(body):
+    tool = body["response_format"]["json_schema"]["schema"]["properties"]["calls"]["items"]["anyOf"][0]
+    arguments = dict.fromkeys(tool["properties"]["arguments"]["properties"])
+    return json.dumps({"calls": [{"name": tool["properties"]["name"]["enum"][0], "arguments": arguments}],
+                       "answer": None})
+
+
+@requires_harness
+@pytest.mark.parametrize("unit,model", [
+    ("heldout-P8:40000003", SONNET), ("V3-BRIEF-REVIEW-DEV:7", MINI),
+    ("contact-P9:40000011", SONNET), ("contact-P10:40000098", MINI),
+])
+def test_pinned_engine_runs_replays_and_authorizes_only_the_next_request(unit, model):
+    root = Path(HARNESS)
+    sent = []
+
+    def provider(body):
+        content = _first_tool_call(body) if len(sent) < 2 else answer("Done. Nothing further to report.")
+        reply = {"id": f"gen-{len(sent)}", "model": REVISIONS[model],
+                 "usage": {"prompt_tokens": 1000, "completion_tokens": 50},
+                 "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": content}}]}
+        sent.append((body, reply))
+        return reply
+
+    grade = campaign.run_case(root, unit, model, provider)
+    registered = cases.case(unit)
+    assert digest(sent[0][0]["messages"][:2]) == registered["initial_messages_sha256"]
+    assert digest(sent[0][0]["response_format"]) == registered["action_schema_sha256"]
+    assert (grade["finish"], grade["turns"], grade["counts"]["requests"]) == ("answered", 3, 3)
+    assert isinstance(grade["passed"], bool) and grade["provenance"]["task_sha256"] == registered["task_sha256"]
+    assert same(campaign.replay(root, unit, model, exchanges(sent)), grade)
+    history = [reply["choices"][0]["message"]["content"] for _, reply in sent]
+    for index in range(len(history)):
+        assert campaign.wire_hash(root, unit, model, history[:index]) == grade["wire_sha256"][index]
+    with pytest.raises(ValueError, match="p_panel_evaluation_already_terminal"):
+        campaign.wire_hash(root, unit, model, history)
+
+
+@requires_harness
+def test_pinned_engine_grades_an_invalid_reply_without_a_second_request():
+    sent = []
+
+    def provider(body):
+        sent.append(body)
+        return {"id": "gen-0", "model": SONNET, "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                "choices": [{"finish_reason": "stop", "message": {"content": "I will look that up."}}]}
+
+    grade = campaign.run_case(Path(HARNESS), "contact-P9:40000000", SONNET, provider)
+    assert (grade["finish"], grade["passed"], len(sent)) == ("invalid_actions", False, 1)

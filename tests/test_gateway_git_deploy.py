@@ -584,6 +584,47 @@ def test_activation_rejects_checkout_changed_after_prepare(
         gateway_git_deploy.activate_deployment(plan_file=_paths(tmp_path)[0])
 
 
+def test_pinned_activation_restores_its_exact_commit_after_an_out_of_band_checkout(
+    git_fixture: GitFixture,
+    tmp_path: Path,
+) -> None:
+    # Dec 10 01:15 UTC: while a pinned restart drained under the host lock, another
+    # session checked out a newer main in the shared checkout. Activation now re-pins
+    # the prepared commit instead of refusing after the gateway already stopped.
+    pinned = _commit(git_fixture.source, "reviewed release")
+    newer = _commit(git_fixture.source, "someone else's release")
+    _git(git_fixture.source, "push", "origin", "main")
+    prepared = _prepare(git_fixture, tmp_path, deploy_commit=pinned)
+    assert prepared["mode"] == "pinned"
+    _git(git_fixture.checkout, "fetch", "origin", "main")
+    _git(git_fixture.checkout, "checkout", "--detach", newer)
+
+    document = gateway_git_deploy.activate_deployment(plan_file=_paths(tmp_path)[0])
+    assert _git(git_fixture.checkout, "rev-parse", "HEAD") == pinned
+    assert _git(git_fixture.checkout, "rev-parse", "HEAD^{tree}") == prepared["tree_hash"]
+    assert _git(git_fixture.checkout, "status", "--porcelain=v1", "--untracked-files=all") == ""
+    assert document["status"] == "activated"
+    assert document["out_of_band_head_sha"] == newer
+
+
+def test_pinned_activation_never_discards_out_of_band_edits(
+    git_fixture: GitFixture,
+    tmp_path: Path,
+) -> None:
+    pinned = _commit(git_fixture.source, "reviewed release")
+    newer = _commit(git_fixture.source, "someone else's release")
+    _git(git_fixture.source, "push", "origin", "main")
+    _prepare(git_fixture, tmp_path, deploy_commit=pinned)
+    _git(git_fixture.checkout, "fetch", "origin", "main")
+    _git(git_fixture.checkout, "checkout", "--detach", newer)
+    (git_fixture.checkout / "payload.txt").write_text("uncommitted edit\n", encoding="utf-8")
+
+    with pytest.raises(gateway_git_deploy.GatewayGitDeployError, match="dirty"):
+        gateway_git_deploy.activate_deployment(plan_file=_paths(tmp_path)[0])
+    assert _git(git_fixture.checkout, "rev-parse", "HEAD") == newer
+    assert (git_fixture.checkout / "payload.txt").read_text(encoding="utf-8") == "uncommitted edit\n"
+
+
 def test_activation_rejects_remote_tracking_ref_changed_after_prepare(
     git_fixture: GitFixture,
     tmp_path: Path,

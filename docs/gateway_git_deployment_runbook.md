@@ -75,6 +75,18 @@ GitHub workflow status is diagnostic. It does not authorize or block a
 canonical restart. Local release identity and cryptographic checks remain
 mandatory.
 
+### The gateway checkout belongs to the restart controller
+
+Only `gw_restart.sh` moves `/home/ec2-user/leadpoet_repo`, under its host lock.
+Do not run `git checkout`, `switch`, `reset`, `pull` or `merge` there. To read
+another revision, use `git show <sha>:<path>` or `git archive <sha>`, or add a
+separate worktree outside that directory. A restart prepared with `--commit`
+re-pins its exact commit and tree if the checkout was moved while it drained,
+and warns with the moved commit. Activation runs the installed controller's
+helper, so this applies from the restart after the one that deploys it.
+It still refuses a dirty checkout, and it never discards edits. If a restart
+fails after shutdown, recover with the exact-SHA rerun of the last good commit.
+
 ## Repair an installed controller that cannot prepare its replacement
 
 Use this path only for a confirmed fault in the installed controller's

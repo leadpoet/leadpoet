@@ -1199,3 +1199,36 @@ def test_a_broken_recorder_never_breaks_a_provider_call():
         telemetry.note_denial("lease_token_invalid")
     finally:
         telemetry.install_recorder(None)
+
+
+def test_collection_write_span_names_only_allowlisted_operations():
+    exp = InMemorySpanExporter()
+    app = FastAPI()
+
+    @app.post("/arena/v1/collection/{operation}")
+    def _collection(operation: str):
+        if operation not in ("register", "receipts"):
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        return {"status": "ok"}
+
+    @app.get("/arena/v1/current")
+    def _current():
+        return {"status": "ok"}
+
+    assert configure_arena_otel(app, span_exporter=exp) is not None
+
+    with TestClient(app) as client:
+        assert client.post("/arena/v1/collection/register").status_code == 200
+        assert client.post("/arena/v1/collection/sweep?token=private").status_code == 404
+        assert client.get("/arena/v1/current").status_code == 200
+
+    register, unknown, current = exp.get_finished_spans()
+    assert register.name == "POST /arena/v1/collection/{operation}"
+    assert register.attributes["arena.collection_operation"] == "register"
+    # An operation the handler refuses is never named, and an unrelated route
+    # never carries the label at all.
+    assert "arena.collection_operation" not in unknown.attributes
+    assert "arena.collection_operation" not in current.attributes
+    assert "private" not in repr(
+        [dict(span.attributes) for span in (register, unknown, current)]
+    )

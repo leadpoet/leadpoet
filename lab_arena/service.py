@@ -457,6 +457,11 @@ HOT_ROUND_TTL_SECONDS = 2.0
 COLLECTION_STATUS_TTL = 30.0
 COLLECTION_STATUS_STALE_CEILING = 600.0
 COLLECTION_STATUS_RETRY_FLOOR = 10.0
+# The public miners page summarises settled epochs, so a slightly old reading is
+# the same answer; serving one is always better than refusing the read.
+COLLECTION_MINERS_TTL_SECONDS = 30.0
+COLLECTION_MINERS_STALE_CEILING_SECONDS = 600.0
+COLLECTION_MINERS_CACHE_PAGES = 64
 TERMINAL_STATUSES = ("published", "cancelled")
 JUDGE_CONTINUATION_EVALUATION_DATE = "2026-10-14"
 JUDGE_CONTINUATION_SHADOW_CREATED_AT = datetime(2026, 10, 13, 16, 30, tzinfo=timezone.utc)
@@ -1242,6 +1247,8 @@ class ArenaService:
         # counts reused across a store outage cannot drift past the staleness ceiling
         # however many refreshes fail in a row.
         self._collection_status_cache: Optional[Tuple[float, str, Dict[str, Any], float]] = None
+        self._collection_miners_lock = threading.Lock()
+        self._collection_miners_cache: Dict[Optional[str], Tuple[float, Dict[str, Any]]] = {}
         self._hot_round_lock = threading.Lock()
         self._hot_rounds: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._submission_request_limiter = (
@@ -2815,12 +2822,37 @@ class ArenaService:
             raise ServiceError(exc.code, exc.status) from None
 
     def public_collection_miners(self, after: Optional[str] = None) -> Dict[str, Any]:
+        """Serve the miners page from a short cache, and keep serving it if the store stalls.
+
+        Every request used to run `collection_public_miners_v1` against the store, so a slow
+        store turned a read-only page into a 503. The page is already a settled-epoch summary,
+        so a reading up to COLLECTION_MINERS_TTL_SECONDS old is the same answer.
+        """
         from lab_arena.collection_contributors import public_page
 
         if self._config.mode != "live" or self._chain_scope() != ("finney", 71) or self._pinned_round_id():
             raise ServiceError("collection_inactive", 404)
-        rows = self._store._transport.rpc("collection_public_miners_v1", {"p_after": after})
-        return public_page(rows, Path.home() / ".local/share/leadpoet/collection/watch")
+        now = time.monotonic()
+        with self._collection_miners_lock:
+            cached = self._collection_miners_cache.get(after)
+        if cached is not None and now - cached[0] < COLLECTION_MINERS_TTL_SECONDS:
+            return cached[1]
+        try:
+            rows = self._store._transport.rpc("collection_public_miners_v1", {"p_after": after})
+        except (ArenaStoreError, ArenaStoreUnavailable):
+            # The store could not answer. A recent reading beats refusing the read outright.
+            if cached is not None and now - cached[0] < COLLECTION_MINERS_STALE_CEILING_SECONDS:
+                stale = dict(cached[1])
+                stale["miners_stale"] = True
+                return stale
+            raise
+        page = public_page(rows, Path.home() / ".local/share/leadpoet/collection/watch")
+        with self._collection_miners_lock:
+            cache = self._collection_miners_cache
+            if after not in cache and len(cache) >= COLLECTION_MINERS_CACHE_PAGES:
+                cache.pop(next(iter(cache)), None)
+            cache[after] = (now, page)
+        return page
 
     def public_collection_status(self) -> Dict[str, Any]:
         """Only aggregate paid work is public. Never forward private participation records."""

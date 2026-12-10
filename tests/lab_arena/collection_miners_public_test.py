@@ -293,3 +293,82 @@ def test_one_page_reads_each_settled_epoch_once(tmp_path):
     # Three miners over two shared epochs: two resolutions, not six.
     assert _payment_receipt.cache_info().misses == 2
     assert _payment_receipt.cache_info().hits == 0
+
+
+def _miners_service(rpc, tmp_path):
+    """A bare service wired just enough to exercise public_collection_miners."""
+    import threading
+    from types import SimpleNamespace
+
+    from lab_arena.store import ArenaStoreUnavailable  # noqa: F401  (imported by the method)
+
+    service = object.__new__(ArenaService)
+    service._config = SimpleNamespace(mode="live")
+    service._chain_scope = lambda: ("finney", 71)
+    service._pinned_round_id = lambda: None
+    service._store = SimpleNamespace(_transport=SimpleNamespace(rpc=rpc))
+    service._collection_miners_lock = threading.Lock()
+    service._collection_miners_cache = {}
+    return service
+
+
+def test_miners_page_is_cached_between_reads(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import lab_arena.collection_contributors as contributors
+
+    calls = []
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(contributors, "public_page", lambda rows, watch: {"miners": list(rows)})
+    service = _miners_service(lambda name, args: calls.append(args) or [{"hotkey": HOTKEY}], tmp_path)
+
+    first = service.public_collection_miners()
+    second = service.public_collection_miners()
+
+    assert first == second == {"miners": [{"hotkey": HOTKEY}]}
+    assert len(calls) == 1, "the second read must not reach the store"
+
+
+def test_miners_page_is_served_stale_when_the_store_cannot_answer(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import lab_arena.collection_contributors as contributors
+    from lab_arena.service import COLLECTION_MINERS_TTL_SECONDS
+    from lab_arena.store import ArenaStoreUnavailable
+
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(contributors, "public_page", lambda rows, watch: {"miners": list(rows)})
+
+    state = {"fail": False}
+
+    def rpc(name, args):
+        if state["fail"]:
+            raise ArenaStoreUnavailable("collection miners unavailable")
+        return [{"hotkey": HOTKEY}]
+
+    service = _miners_service(rpc, tmp_path)
+    assert service.public_collection_miners() == {"miners": [{"hotkey": HOTKEY}]}
+
+    # Age the cached page past its freshness window, then make the store fail.
+    cached_at, page = service._collection_miners_cache[None]
+    service._collection_miners_cache[None] = (cached_at - COLLECTION_MINERS_TTL_SECONDS - 1, page)
+    state["fail"] = True
+
+    assert service.public_collection_miners() == {"miners": [{"hotkey": HOTKEY}], "miners_stale": True}
+
+
+def test_miners_page_still_refuses_when_nothing_is_cached(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import pytest
+
+    from lab_arena.store import ArenaStoreUnavailable
+
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+
+    def rpc(name, args):
+        raise ArenaStoreUnavailable("collection miners unavailable")
+
+    service = _miners_service(rpc, tmp_path)
+    with pytest.raises(ArenaStoreUnavailable):
+        service.public_collection_miners()

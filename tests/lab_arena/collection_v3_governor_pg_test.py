@@ -448,3 +448,63 @@ def test_export_page_matches_fresh_native_jobs_and_signed_grants(gov):
     for invalid in ([], [batch, batch], [None], [str(i) for i in range(9)]):
         with pytest.raises(gov.driver.errors.InvalidParameterValue):
             gov.rpc("export_rosters", invalid)
+
+
+def test_export_roster_digests_return_rows_only_after_a_change(gov):
+    root = Path(__file__).resolve().parents[2] / "scripts"
+    with gov.driver.connect(**gov.dsn) as db, db.cursor() as cur:
+        cur.execute("SET ROLE rate_test_migrator")
+        cur.execute((root / "796-page-training-export-rosters.sql").read_text())
+        cur.execute((root / "913-export-roster-digests.sql").read_text())
+    assert capacity(gov)
+    token = "sha256:" + digest("digest-export")
+    job = claim(gov, "digest-export", token=token)
+    batch = job["batch_id"]
+    empty = "pool-" + digest("no-digest-jobs")
+
+    def page(known, batches=(batch, empty)):
+        return gov.sql("SELECT public.collection_export_rosters_v2(%s::text[], %s::text[])", (list(batches), known))
+
+    def rows(key):
+        return {"jobs": gov.rpc("batch_jobs", key), "consents": gov.rpc("training_consents", key)}
+
+    def unchanged(value, known):
+        return value == {"roster_sha256": known}
+
+    first = page([None, None])
+    for key in (batch, empty):
+        assert {k: v for k, v in first[key].items() if k != "roster_sha256"} == rows(key)
+        assert len(first[key]["roster_sha256"]) == 64
+    known = [first[batch]["roster_sha256"], first[empty]["roster_sha256"]]
+    second = page(known)
+    assert unchanged(second[batch], known[0]) and unchanged(second[empty], known[1])
+
+    # A reservation, a settled receipt and a changed key cap each return fresh rows.
+    assert gov.reserve(job, token, "generate", 50) == "reserved"
+    reserved = page(known)
+    assert reserved[batch]["roster_sha256"] != known[0] and unchanged(reserved[empty], known[1])
+    assert {k: v for k, v in reserved[batch].items() if k != "roster_sha256"} == rows(batch)
+    gov.record(job, token, "generate", 27, "gen-digest")
+    settled = page([reserved[batch]["roster_sha256"], known[1]])
+    assert settled[batch]["consents"][0]["miner_cost_microusd"] == 27
+    current = settled[batch]["roster_sha256"]
+    gov.sql("UPDATE public.collection_keys SET daily_cap_microusd=daily_cap_microusd+1 WHERE key_id="
+            "(SELECT openrouter_key_id FROM public.collection_jobs WHERE job_id=%s)", (job["job_id"],), owner=True)
+    capped = page([current, known[1]])
+    assert capped[batch]["roster_sha256"] != current and capped[batch]["consents"] == rows(batch)["consents"]
+    assert unchanged(page([capped[batch]["roster_sha256"], known[1]])[batch], capped[batch]["roster_sha256"])
+
+    attrs = gov.sql("""SELECT NOT p.prosecdef AND p.provolatile='s'
+        AND has_function_privilege('lab_arena_service',p.oid,'EXECUTE')
+        AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
+        AND NOT has_function_privilege('authenticated',p.oid,'EXECUTE')
+        AND NOT has_function_privilege('service_role',p.oid,'EXECUTE')
+        FROM pg_proc p WHERE p.oid='public.collection_export_rosters_v2(text[],text[])'::regprocedure""", owner=True)
+    assert attrs is True
+    for batches, sent in (([], []), ([batch, batch], [None, None]), ([None], [None]), ([batch], []),
+                          ([batch], ["not-a-digest"]), ([batch], [known[0].upper()]),
+                          ([str(i) for i in range(33)], [None] * 33)):
+        with pytest.raises(gov.driver.errors.InvalidParameterValue):
+            page(sent, batches)
+    with pytest.raises(gov.driver.errors.InvalidParameterValue):
+        gov.sql("SELECT public.collection_export_rosters_v2(%s::text[], NULL)", ([batch],))

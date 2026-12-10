@@ -792,6 +792,7 @@ class PostgrestTransport(StoreTransport):
             "collection_batch_jobs_v1",
             "collection_training_consents_v1",
             "collection_export_rosters_v1",
+            "collection_export_rosters_v2",
             "collection_governed_claim_v1",
         }
         read_retry_used = False

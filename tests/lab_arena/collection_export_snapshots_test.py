@@ -17,6 +17,17 @@ FIRST = "dv-" + "a" * 64
 SECOND = "dv-" + "b" * 64
 
 
+def roster_page(read, batches, known):
+    """Emulate collection_export_rosters_v2: rows only when the roster digest changed."""
+    page = {}
+    for batch, digest in zip(batches, known):
+        jobs, consents = read(batch)
+        current = sha256(json.dumps([jobs, consents], sort_keys=True).encode()).hexdigest()
+        page[batch] = ({"roster_sha256": current} if current == digest
+                       else {"roster_sha256": current, "jobs": jobs, "consents": consents})
+    return page
+
+
 def private(path, doc):
     path.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
     path.write_text(json.dumps(doc))
@@ -51,10 +62,14 @@ def lab(tmp_path, monkeypatch):
         )
         original[rid] = {"job_id": rid, "unresolved": unsettled, "generator_calls": 1}
 
+    def roster(batch):
+        return list(jobs[batch]), [dict(original[r["job_id"]]) for r in jobs[batch]]
+
     def rpc(name, args):
         if name == "collection_export_rosters_v1":
-            return {b: {"jobs": list(jobs[b]), "consents": [original[r["job_id"]] for r in jobs[b]]}
-                    for b in args["p_batches"]}
+            return {b: dict(zip(("jobs", "consents"), roster(b))) for b in args["p_batches"]}
+        if name == "collection_export_rosters_v2":
+            return roster_page(roster, args["p_batches"], args["p_known"])
         if name == "collection_registered_sandbox_v1":
             return registry.get(args["p_family"])
         if name == "collection_offer_schedule_v1":
@@ -794,28 +809,49 @@ def test_prior_pool_rosters_share_fresh_pages_and_a_failed_read_preserves_the_in
     calls = []
 
     def transport(name, args):
-        if name == "collection_export_rosters_v1":
-            requested = args["p_batches"]
-            calls.append(tuple(requested))
-            return {b: {"jobs": list(lab.jobs[b]), "consents": [lab.original[r["job_id"]] for r in lab.jobs[b]]}
-                    for b in reversed(requested)}
+        if name == "collection_export_rosters_v2":
+            calls.append((tuple(args["p_batches"]), tuple(args["p_known"])))
+            page = lab.rpc(name, args)
+            return {b: page[b] for b in reversed(args["p_batches"])}
         assert args.get("p_batch") not in batches, "verified offers must not require separate job and grant round trips"
         return lab.rpc(name, args)
 
+    # Rows not yet known arrive in the original small pages.
     result = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=transport), None, original)
-    assert sorted(key for page in calls for key in page) == batches
-    assert len(calls) < len(batches) and max(map(len, calls)) <= 8
+    assert sorted(key for page, _ in calls for key in page) == batches
+    assert len(calls) < len(batches) and max(len(page) for page, _ in calls) <= snapshots.NEW_ROSTER_PAGE
+    assert all(digest is None for _, known in calls for digest in known)
     assert result["snapshot"] == original["snapshot"] and lab.index() == expected
     assert result["pending"] == len(batches)
 
+    # Afterwards every unchanged roster is one digest in a larger page.
+    calls.clear()
+    again = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=transport), None, result)
+    assert [page for page, _ in calls] == [tuple(batches)]
+    assert all(_is_digest(digest) for digest in calls[0][1])
+    assert again["snapshot"] == original["snapshot"] and lab.index() == expected
+
     def unavailable(name, args):
-        if name == "collection_export_rosters_v1":
+        if name == "collection_export_rosters_v2":
             return {}
         return transport(name, args)
 
     with pytest.raises(ValueError, match="incomplete export roster"):
-        snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=unavailable), None, result)
+        snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=unavailable), None, again)
     assert lab.index() == expected
+
+    def unchanged_but_different(name, args):
+        if name == "collection_export_rosters_v2":
+            return {b: {"roster_sha256": "f" * 64} for b in args["p_batches"]}
+        return transport(name, args)
+
+    with pytest.raises(ValueError, match="invalid export roster page"):
+        snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=unchanged_but_different), None, again)
+    assert lab.index() == expected
+
+
+def _is_digest(value):
+    return isinstance(value, str) and len(value) == 64 and set(value) <= set("0123456789abcdef")
 
 
 def test_roster_pages_are_read_ahead_in_order(lab, monkeypatch):
@@ -833,7 +869,7 @@ def test_roster_pages_are_read_ahead_in_order(lab, monkeypatch):
     flight = {"now": 0, "max": 0}
 
     def transport(name, args):
-        if name != "collection_export_rosters_v1":
+        if name != "collection_export_rosters_v2":
             return lab.rpc(name, args)
         with lock:
             flight["now"] += 1
@@ -845,9 +881,170 @@ def test_roster_pages_are_read_ahead_in_order(lab, monkeypatch):
         return lab.rpc(name, args)
 
     result = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=transport), None, original, max_groups=100)
-    assert sorted(key for page in calls for key in page) == batches
+    assert [key for page in calls for key in page] == batches
     assert 2 < flight["max"] <= snapshots.ROSTER_PAGES_AHEAD
     assert result["snapshot"] == original["snapshot"] and lab.index() == expected
+
+
+def _pool_dataset(monkeypatch, batches, rows_seen=None):
+    """A native pack writer that reads its rows through the exporter's roster."""
+    def dataset(experiment, db, objs, output, *, only_jobs, full_trajectories, publish, prompt, _prior_source_free_row=None):
+        rows = db.rpc("collection_batch_jobs_v1", {"p_batch": experiment.batch_id})
+        assert only_jobs <= {row["job_id"] for row in rows}
+        if rows_seen is not None:
+            rows_seen.append(sorted(only_jobs))
+        result = dict(rows=len(only_jobs), preference_pairs=0,
+                      dataset_sha256="sha256:" + sha256(json.dumps(sorted(only_jobs)).encode()).hexdigest())
+        cases = {row["job_id"]: row["scenario_id"] for row in rows}
+        with ZipFile(output, "x") as archive:
+            archive.writestr("metadata.json", json.dumps(result))
+            for run in only_jobs:
+                archive.writestr(f"trajectories/{run}.jsonl", json.dumps({"run_id": run, "scenario_id": cases[run], "messages": []}))
+        output.chmod(0o600)
+        return result
+
+    raws = {}
+    for batch in batches:
+        raws[batch] = {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE, "split_sha256": "sha256:" + "b" * 64}
+    specs = {batch: SimpleNamespace(raw=raw, batch_id=batch) for batch, raw in raws.items()}
+    monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt, *, for_archive: specs[doc["id"]])
+    monkeypatch.setattr(snapshots, "write_dataset", dataset)
+    from lab_arena import collection_workflow
+    monkeypatch.setattr(collection_workflow, "read_artifact", lambda *_: {"split": "registered"})
+    return raws
+
+
+def test_unchanged_rosters_reuse_members_and_changed_rosters_match_a_full_read(lab, monkeypatch, tmp_path):
+    """Skipping unchanged history gives the same index as reading every roster."""
+    import shutil
+    batches = ["pool-" + letter * 64 for letter in "cdef"]
+    for batch, raw in _pool_dataset(monkeypatch, batches).items():
+        private(lab.root / "paid/offers" / (batch + ".json"), raw)
+        lab.jobs[batch] = []
+    lab.add(batches[0], "settling", case="P9-s1", status="failed", unsettled=1)
+    lab.add(batches[0], "sibling", case="P9-s1")
+    lab.add(batches[1], "running", case="P9-s2", status="running")
+    lab.add(batches[2], "quiet-failure", case="P9-s3", status="failed")
+    lab.add(batches[3], "done", case="P9-s4")
+    pointers = {}
+
+    def get(key, limit):
+        return pointers.get(key, key.encode())
+
+    objects = SimpleNamespace(get_optional_bounded=get)
+    served = []
+
+    def transport(name, args):
+        page = lab.rpc(name, args)
+        if name == "collection_export_rosters_v2":
+            served.extend(b for b, value in page.items() if "jobs" in value)
+        return page
+
+    def tick(previous, max_groups=0):
+        return snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=transport), objects, previous, max_groups=max_groups)
+
+    state = tick(tick(None, max_groups=20))
+    served.clear()
+    # A late settlement, a finished job and a changed privacy pointer on an unchanged roster.
+    lab.original["settling"]["unresolved"] = 0
+    lab.jobs[batches[1]][0]["status"] = "accepted"
+    pointers[f"collection/{batches[2]}/quiet-failure/saved/quarantine.json"] = b"later privacy pointer"
+    shutil.copytree(lab.out, tmp_path / "before")
+
+    incremental = tick(state)
+    assert sorted(served) == batches[:2]
+    reused = lab.index()
+    member = reused[batches[2]]["P9-s3"]["members"]["quiet-failure"]
+    assert member["quarantine"] == sha256(b"later privacy pointer").hexdigest()
+    assert reused[batches[0]]["P9-s1"]["members"]["settling"]["state"] == "settled"
+    assert reused[batches[1]]["P9-s2"]["members"]["running"]["state"] == "settled"
+
+    shutil.rmtree(lab.out)
+    shutil.copytree(tmp_path / "before", lab.out)
+    (lab.out / snapshots.ROSTER_STATE).unlink()
+    served.clear()
+    full = tick(state)
+    assert sorted(served) == batches
+    assert full == incremental and lab.index() == reused
+
+
+def test_an_unchanged_roster_is_read_before_packing_and_a_late_change_waits(lab, monkeypatch):
+    batch = "pool-" + "c" * 64
+    for batch_id, raw in _pool_dataset(monkeypatch, [batch]).items():
+        private(lab.root / "paid/offers" / (batch_id + ".json"), raw)
+    lab.jobs[batch] = []
+    lab.add(batch, "done", case="P9-s1")
+    single = []
+    change = []
+
+    def transport(name, args):
+        if name == "collection_export_rosters_v2" and args["p_batches"] == [batch] and args["p_known"] == [None]:
+            single.append(args)
+            while change:
+                change.pop()()
+        return lab.rpc(name, args)
+
+    def tick(previous, max_groups=20):
+        return snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=transport), None, previous, max_groups=max_groups)
+
+    first = tick(None)
+    lab.add(batch, "second", case="P9-s1")
+    deferred = tick(first, max_groups=0)
+    assert lab.index()[batch]["P9-s1"]["queued"]
+    single.clear()
+
+    # The roster is unchanged, so only the case being packed reads its rows.
+    packed = tick(deferred)
+    assert len(single) == 1 and lab.index()[batch]["P9-s1"]["released"] == ["done", "second"]
+
+    # A job added between the roster check and packing waits for the next tick.
+    lab.add(batch, "third", case="P9-s2")
+    tick(packed, max_groups=0)
+    lab.add(batch, "fourth", case="P9-s1")
+    lab.jobs[batch].pop()
+    later = lab.index()
+    change.append(lambda: lab.add(batch, "fourth", case="P9-s1"))
+    single.clear()
+    waited = tick({**packed, "last_group": ""})
+    assert len(single) == 1
+    assert lab.index()[batch]["P9-s1"]["released"] == ["done", "second"]
+    assert lab.index()[batch]["P9-s2"] == later[batch]["P9-s2"]
+    caught_up = tick(waited)
+    assert lab.index()[batch]["P9-s1"]["released"] == ["done", "fourth", "second"]
+    assert lab.index()[batch]["P9-s2"]["released"] == ["third"]
+    assert caught_up["pending"] == 0
+
+
+def test_roster_digests_only_apply_to_the_index_they_were_saved_with(lab, monkeypatch):
+    batch = "pool-" + "c" * 64
+    for batch_id, raw in _pool_dataset(monkeypatch, [batch]).items():
+        private(lab.root / "paid/offers" / (batch_id + ".json"), raw)
+    lab.jobs[batch] = []
+    lab.add(batch, "running", case="P9-s1", status="running")
+    sent = []
+
+    def transport(name, args):
+        if name == "collection_export_rosters_v2":
+            sent.extend(args["p_known"])
+        return lab.rpc(name, args)
+
+    def tick(previous):
+        sent.clear()
+        snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=transport), None, previous)
+        return list(sent)
+
+    state = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=transport), None, None)
+    assert tick(state) == [None]
+    [known] = tick(state)
+    assert _is_digest(known)
+    # A different index (another tool, or a crash before the digests were saved) reads all rows.
+    offers = lab.index()
+    offers[batch]["P9-s1"]["queued"] = True
+    snapshots._save(lab.out, {"schema": "collection.private-export-index.v1", "offers": offers})
+    assert tick(state) == [None]
+    assert tick(state) == [known]
+    (lab.out / snapshots.ROSTER_STATE).write_text("not json")
+    assert tick(state) == [None]
 
 
 def test_only_signed_p8_corrections_refresh_their_archived_pair_policy(lab, monkeypatch):

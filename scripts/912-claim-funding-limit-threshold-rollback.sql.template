@@ -1,0 +1,55 @@
+-- Controlled rollback of migration 912: restore the governed claim's full funding read.
+-- Use only if 912 must be withdrawn. It changes no data. The claim reads
+-- collection_funding_limits_v1() again and the threshold function is dropped.
+-- Copy to a reviewed numbered script to apply it through scripts/arena_rds_migration.py.
+BEGIN;
+SET LOCAL search_path=pg_catalog;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='30s';
+SELECT pg_advisory_xact_lock(hashtextextended('lab-arena-claim-control',0));
+SELECT pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
+
+CREATE TEMP TABLE funding_threshold_rollback_acl_912 ON COMMIT DROP AS
+ SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE') AS had_create
+ FROM pg_namespace WHERE nspname='public';
+GRANT CREATE ON SCHEMA public TO lab_arena_owner;
+
+DO $rollback$
+DECLARE
+ f regprocedure:='public.collection_governed_claim_v1(uuid,text,text,text,text,jsonb,jsonb,jsonb,jsonb,text,text,bigint,jsonb)'::regprocedure;
+ body text; attrs jsonb;
+ prior constant text:='ELSIF bill_rooms IS NULL THEN SELECT all_grants,normal_grants INTO available,normal_funds FROM public.collection_funding_limits_v1();';
+ replacement constant text:=$new$ELSIF bill_rooms IS NULL THEN
+       -- Every later comparison is budget <= available or normal_funds for a model in p_models (912).
+       SELECT all_grants,normal_grants INTO available,normal_funds
+       FROM public.collection_funding_limits_at_least_v1((
+         SELECT CASE WHEN bool_and(coalesce(p_budgets->>budget.model,'') ~ '^[0-9]{1,18}$')
+                     THEN max(CASE WHEN p_budgets->>budget.model ~ '^[0-9]{1,18}$' THEN (p_budgets->>budget.model)::bigint END) END
+         FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p_models)='array' THEN p_models ELSE '[]'::jsonb END) budget(model)));$new$;
+BEGIN
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs
+ FROM pg_proc p WHERE p.oid=f AND p.proowner='lab_arena_owner'::regrole AND p.prosecdef;
+ IF strpos(body,replacement)>0 THEN
+   IF cardinality(string_to_array(body,replacement))<>2 THEN
+     RAISE EXCEPTION 'unexpected 912 funding read in the governed claim';
+   END IF;
+   EXECUTE replace(body,replacement,prior);
+ ELSIF cardinality(string_to_array(body,prior))<>2 THEN
+   RAISE EXCEPTION 'governed claim has neither the 912 nor the original funding read';
+ END IF;
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM attrs
+ THEN RAISE EXCEPTION 'governed claim authority changed'; END IF;
+ IF strpos((SELECT prosrc FROM pg_proc WHERE oid=f),'collection_funding_limits_at_least_v1')>0
+ THEN RAISE EXCEPTION 'governed claim still reads the threshold function'; END IF;
+ IF to_regprocedure('public.collection_funding_limits_at_least_v1(bigint)') IS NOT NULL THEN
+   IF NOT EXISTS (SELECT FROM pg_proc WHERE oid=to_regprocedure('public.collection_funding_limits_at_least_v1(bigint)')
+       AND proowner='lab_arena_owner'::regrole)
+   THEN RAISE EXCEPTION 'unexpected owner of the funding threshold function'; END IF;
+   DROP FUNCTION public.collection_funding_limits_at_least_v1(bigint);
+ END IF;
+ IF NOT (SELECT had_create FROM pg_temp.funding_threshold_rollback_acl_912) THEN REVOKE CREATE ON SCHEMA public FROM lab_arena_owner; END IF;
+ IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM
+    (SELECT nspacl FROM pg_temp.funding_threshold_rollback_acl_912) THEN RAISE EXCEPTION 'schema privileges changed'; END IF;
+END
+$rollback$;
+COMMIT;

@@ -60,7 +60,13 @@ CREATE OR REPLACE FUNCTION public.collection_funding_limits_at_least_v1(p_enough
  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $limits$
 DECLARE seed_priority integer;
 BEGIN
- IF p_enough IS NOT NULL AND p_enough>0 THEN
+ -- The shortcut repeats 807's seed order and room formula. If a later migration
+ -- changes collection_funding_limits_v1, only the full read below is used, as
+ -- 811's uniform-payer shortcut does. Both paths call the same candidates and
+ -- per-key ledger functions, so those need no pin here.
+ IF p_enough IS NOT NULL AND p_enough>0 AND EXISTS (
+     SELECT FROM pg_catalog.pg_proc fn WHERE fn.oid='public.collection_funding_limits_v1(integer)'::regprocedure
+       AND encode(sha256(convert_to(fn.prosrc,'UTF8')),'hex')='efa715866de2a534ca32d0207140fac049d07b11fc5ce1d7cfe4d96e90ac5b9f') THEN
    -- The first grant per priority, in 807's order, priority 1 first. OFFSET 0
    -- keeps the room filter outside the sort, so the ledger is read one seed at
    -- a time and LIMIT stops at the first that reaches the threshold. A STABLE

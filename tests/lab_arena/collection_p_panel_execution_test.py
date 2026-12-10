@@ -241,3 +241,29 @@ def test_broker_turn_binds_lease_route_budget_and_request_shape(monkeypatch, slo
     # The ranked turn never pays for a P-panel lease.
     with pytest.raises(collection_broker.CollectionCallError, match="ranked evaluation lease"):
         broker().ranked_evaluation_call(0, body, 300)
+
+
+def test_a_failed_lease_reports_the_database_bill_not_only_captured_exchanges():
+    job = lease(0)
+    objects = Objects()
+    usage = {"settled_microusd": 777, "reserved_or_uncertain_microusd": 0, "inflight_calls": 0}
+    ref = store_artifact(objects, EXPERIMENT.batch_id, job["job_id"], worker.INTERRUPTION_KIND,
+                         {"slot": 0, "grade": None, "exchanges": [], "usage": usage})
+    report = worker.report_jobs("root", [dict(job, status="failed", artifact_sha256=ref["sha256"])],
+                                objects, "price_check")
+    assert (report["rows"][0]["status"], report["rows"][0]["settled_microusd"]) == ("failed", 777)
+
+
+def test_the_printed_summary_never_shows_an_outcome():
+    rows = [{"slot": 0, "unit": "contact-P9:40000131", "scenario_id": "PC9-s40000131", "model": SONNET,
+             "status": "accepted", "finish": "answered", "passed": True, "score": 1.0, "hard_fail": False,
+             "turns": 6, "requests": 6, "input_tokens": 9000, "output_tokens": 600, "settled_microusd": 41000},
+            {"slot": 1, "unit": "contact-P9:40000131", "scenario_id": "PC9-s40000131", "model": MINI,
+             "status": "failed", "finish": None, "passed": None, "score": None, "hard_fail": None, "turns": None,
+             "requests": None, "input_tokens": None, "output_tokens": None, "settled_microusd": 900}]
+    summary = worker.blinded_summary({"batch": EXPERIMENT.batch_id, "stage": "price_check",
+                                      "use": "evaluation_only", "rows": rows})
+    text = json.dumps(summary)
+    assert not any(f'"{word}"' in text for word in ("passed", "score", "hard_fail", "verdict"))
+    assert summary["arms"][SONNET]["settled_microusd"] == 41000
+    assert summary["arms"][MINI]["status"] == {"failed": 1}

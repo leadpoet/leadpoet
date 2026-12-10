@@ -142,8 +142,8 @@ def test_migration_registers_exactly_the_price_check_plan():
     assert pattern == "^(" + "|".join(cases.SCENARIO_PREFIX.values()) + r")-s[1-9][0-9]{0,7}$"
     assert all(re.fullmatch(pattern, slot[2]) for slot in slots)
     assert "slot BETWEEN 0 AND 79" in sql and "body,p_panel_price_check,sonnet,mini);" in sql
-    assert ("budget_microusd=CASE WHEN slot%%2=0 THEN 2000000 ELSE 150000 END" in sql
-            and campaign.CAPS_MICROUSD == {SONNET: 2_000_000, MINI: 150_000})
+    assert ("budget_microusd=CASE WHEN slot%%2=0 THEN 3890000 ELSE 150000 END" in sql
+            and campaign.CAPS_MICROUSD == {SONNET: 3_890_000, MINI: 150_000})
     assert "reward_rate_bps IS NOT DISTINCT FROM 13000" in sql and manifest["reward_rate_bps"] == 13000
 
 
@@ -157,7 +157,7 @@ def test_migration_admits_the_canary_and_remainder_receipts():
         assert f",{len(rows)},{spend})" in sql and f"('{digest}',{len(rows)},{spend}::bigint)" in sql
         spends.append(spend)
     assert f"canary (2 slots, {slots[0][2]})" in sql
-    assert spends == [2_150_000, 83_850_000] and sum(spends) == 40 * sum(campaign.CAPS_MICROUSD.values())
+    assert spends == [4_040_000, 157_560_000] and sum(spends) == 40 * sum(campaign.CAPS_MICROUSD.values())
 
 
 def test_admitted_digests_are_the_operator_script_receipts():

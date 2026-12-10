@@ -64,13 +64,13 @@ DECLARE
  ranked_mini_luna constant text:='pool-88a760d9767a3c4bdfa138934bb45a0686033b40476d3d3ef08ea9c362b8843c';
  qwen_submit_checks constant text:='pool-c9a95baecf6bafb4073e73ae5e41685f9d577ccc21c8d1b34f819abfeeeee411';
 
- p_panel_price_check constant text:='pool-f8aabf85a8bd7fdf05b3994ab7500f609477a8e16767edba180509a477c1634a';
+ p_panel_price_check constant text:='pool-959c74246bae25664e7bd492daa512059339e1fed3fc6c563a5d3f70114fb721';
  poet_commit constant text:='72ed44fa16d32900b12ee345972a1f7391830255';
  terms constant text:='sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1';
  sonnet constant text:='anthropic/claude-sonnet-5.5';
  mini constant text:='thinkingmachines/inkling-2-mini';
  pp_routes constant jsonb:=jsonb_build_object(sonnet,'google-vertex/global',mini,'primeintellect/flex');
- pp_caps constant jsonb:=jsonb_build_object(sonnet,2000000,mini,150000);
+ pp_caps constant jsonb:=jsonb_build_object(sonnet,3890000,mini,150000);
  pp_prices constant jsonb:=jsonb_build_object(sonnet,0,mini,0);
  -- One scenario per unit, in slot-pair order: collection_p_panel_spec.plan("price_check").
  pp_units constant jsonb:='["PH8-s40000053","PH8-s40000010","PH8-s40000070","PH8-s40000182","PH8-s40000056",
@@ -168,23 +168,23 @@ BEGIN
   ALTER TABLE public.collection_jobs DROP CONSTRAINT collection_synthetic_key_scope;
   EXECUTE format($c$ALTER TABLE public.collection_jobs ADD CONSTRAINT collection_synthetic_key_scope CHECK ((%s)
     OR (batch_id=%L AND mode='live' AND slot BETWEEN 0 AND 79 AND scenario_id ~ '^(PH8|PBR|PC9|PC10)-s[1-9][0-9]{0,7}$'
-        AND model=CASE WHEN slot%%2=0 THEN %L ELSE %L END AND budget_microusd=CASE WHEN slot%%2=0 THEN 2000000 ELSE 150000 END
+        AND model=CASE WHEN slot%%2=0 THEN %L ELSE %L END AND budget_microusd=CASE WHEN slot%%2=0 THEN 3890000 ELSE 150000 END
         AND deepline_key_id IS NULL AND reward_rate_bps IS NOT DISTINCT FROM 13000)) NOT VALID$c$,
     body,p_panel_price_check,sonnet,mini);
  END IF;
 
  IF to_regclass('arena_ops.approved_scopes') IS NOT NULL THEN
   INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd) VALUES
-   ('dc6d68665f5ada37b861febc8466a24b3cd28a145a8a29c1b16a228d2d787cc1',
-    'SN71 P-panel component gap price check Sonnet-5.5+Inkling-2-Mini canary (2 slots, PH8-s40000053)',2,2150000),
-   ('5abd2acde202e8b2ce2738ec90b60fe8cd2278fd439befc12cdfb45feb8d1dc6',
-    'SN71 P-panel component gap price check Sonnet-5.5+Inkling-2-Mini remainder (78 slots, 39 units)',78,83850000)
+   ('e854f9cfe545f5771b33282bed8bc152f7138b97a072152727c08e06c4b22e75',
+    'SN71 P-panel component gap price check Sonnet-5.5+Inkling-2-Mini canary (2 slots, PH8-s40000053)',2,4040000),
+   ('23f8519139c4444d1b3bbe284fa406eec3d3e1e94c22716615618148fe61d802',
+    'SN71 P-panel component gap price check Sonnet-5.5+Inkling-2-Mini remainder (78 slots, 39 units)',78,157560000)
   ON CONFLICT (scope_sha256) DO NOTHING;
 
   IF (SELECT count(*) FROM arena_ops.approved_scopes
       WHERE enabled AND (scope_sha256,slot_count,max_spend_microusd) IN (
-        ('dc6d68665f5ada37b861febc8466a24b3cd28a145a8a29c1b16a228d2d787cc1',2,2150000::bigint),
-        ('5abd2acde202e8b2ce2738ec90b60fe8cd2278fd439befc12cdfb45feb8d1dc6',78,83850000::bigint)))
+        ('e854f9cfe545f5771b33282bed8bc152f7138b97a072152727c08e06c4b22e75',2,4040000::bigint),
+        ('23f8519139c4444d1b3bbe284fa406eec3d3e1e94c22716615618148fe61d802',78,157560000::bigint)))
      <> 2 THEN
    RAISE EXCEPTION 'approved 910 evaluation scopes differ';
   END IF;
@@ -242,7 +242,7 @@ RETURNS jsonb LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog 
    'pool-6cfde0685cd7619321e069ca4aaa9af1b3a925bd8c08369fba34978f616b780d',
    'pool-88a760d9767a3c4bdfa138934bb45a0686033b40476d3d3ef08ea9c362b8843c',
    'pool-c9a95baecf6bafb4073e73ae5e41685f9d577ccc21c8d1b34f819abfeeeee411',
-   'pool-f8aabf85a8bd7fdf05b3994ab7500f609477a8e16767edba180509a477c1634a')
+   'pool-959c74246bae25664e7bd492daa512059339e1fed3fc6c563a5d3f70114fb721')
    -- Reasoning-off Mini jobs take only the frozen reasoning-off request, which the gateway
    -- binds to their batch through v1; the default Mini request may not reach them here.
    AND NOT (j.batch_id='pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb' AND p_model='thinkingmachines/inkling-2-mini')

@@ -93,6 +93,14 @@ def install(inputs, checkout, units):
     return verify_tree(root)
 
 
+def _write_private(path, value):
+    """A new owner-only file: the per-slot grades must not be readable by others."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(handle, "wb") as stream:
+        stream.write((json.dumps(value, indent=1, sort_keys=True) + "\n").encode("utf-8"))
+
+
 def cli(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -108,6 +116,8 @@ def cli(argv=None):
     report = commands.add_parser("report")
     report.add_argument("--experiment-inputs", type=Path, required=True)
     report.add_argument("--stage", choices=STAGES, required=True)
+    report.add_argument("--out", type=Path, required=True,
+                        help="new private file for the per-slot JSON; only a blinded summary is printed")
     args = parser.parse_args(argv)
     if args.command == "stage":
         from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
@@ -121,12 +131,15 @@ def cli(argv=None):
         print(json.dumps({"batch": batch, "stage": manifest["stage"], "staged": True, "slots": len(slots)}))
         return 0
     if args.command == "report":
-        from lab_arena.collection_p_panel_worker import installed_root, report_jobs
+        from lab_arena.collection_p_panel_worker import blinded_summary, installed_root, report_jobs
         from scripts.run_locked_collection import evidence_stores
         root = installed_root(args.experiment_inputs)
         database, objects = evidence_stores()
         jobs = database.rpc("collection_batch_jobs_v1", {"p_batch": batch_id(args.stage)})
-        print(json.dumps(report_jobs(root, jobs, objects, args.stage), sort_keys=True))
+        report = report_jobs(root, jobs, objects, args.stage)
+        # Grades go only to a private file for Poet's report, so the operator stays blinded.
+        _write_private(args.out, report)
+        print(json.dumps(blinded_summary(report), sort_keys=True))
         return 0
     receipt, result = preview(args.stage, args.scope)
     if args.receipt:

@@ -1,10 +1,10 @@
 """Run, replay and report P-panel units on single governed miner leases. Evaluation only."""
 from functools import partial
 from hashlib import sha256
-import os
 from pathlib import Path
 
 from lab_arena import collection_p_panel_spec as p_spec
+from lab_arena import p_panel_engine as engine
 from lab_arena import p_panel_campaign as campaign
 from lab_arena import p_panel_cases as cases
 from lab_arena.collection_broker import CollectionBroker
@@ -25,23 +25,15 @@ _GRADE_FIELDS = ("finish", "passed", "score", "hard_fail", "turns", "requests", 
 
 
 def verify_tree(root):
-    """The staged Poet tree holds exactly the manifest files, each with its pinned SHA-256.
-
-    Stricter than the engine: a `__pycache__` folder is refused too, since Python reads
-    cached bytecode even when it may not write it.
-    """
+    """The engine's own check: exactly the manifest files with their pinned SHA-256, no link,
+    no `__pycache__` and no other folder."""
     root = Path(root)
-    files = cases.manifest()["files"]
     if not root.is_dir():
         raise ValueError("staged P-panel tree is missing")
-    found = set()
-    for base, _, names in os.walk(root):
-        found.update(Path(base, name).relative_to(root).as_posix() for name in names)
-    if found != set(files):
-        raise ValueError("staged P-panel tree differs from the manifest")
-    for rel, expected in files.items():
-        if sha256((root / rel).read_bytes()).hexdigest() != expected:
-            raise ValueError("staged P-panel file differs from the manifest: " + rel)
+    try:
+        engine.verify_tree(str(root), cases.manifest()["files"])
+    except engine.EngineError as exc:
+        raise ValueError("staged P-panel tree differs from the manifest: " + str(exc)) from None
     return root
 
 
@@ -72,7 +64,12 @@ def _same_grade(checked, grade):
 
 
 def _failed_bill(objects, batch, job):
-    """What the miner paid on a lease that ended without a verified result, if its exchanges were kept."""
+    """What the miner paid on a lease that ended without a verified result.
+
+    The database's settled usage, read on the lease before it closed, counts calls the exchanges
+    miss (billed transport failures and refused replies). Older artifacts fall back to the
+    captured exchanges, which can only undercount.
+    """
     if not job.get("artifact_sha256"):
         return None
     link = {"sha256": job["artifact_sha256"]}
@@ -80,10 +77,31 @@ def _failed_bill(objects, batch, job):
         artifact = read_artifact(objects, batch, job["job_id"], INTERRUPTION_KIND, link, ARTIFACT_LIMIT)
     except Exception:  # noqa: BLE001 - a lease that failed after its result was stored keeps that result instead
         artifact = read_artifact(objects, batch, job["job_id"], EVALUATION_KIND, link, ARTIFACT_LIMIT)
+    usage = artifact.get("usage")
+    if isinstance(usage, dict):
+        settled = usage.get("settled_microusd")
+        if type(settled) is not int or settled < 0:
+            raise ValueError("P-panel failed lease has an invalid recorded bill")
+        return settled
     costs = [row.get("cost_microusd") if isinstance(row, dict) else None for row in artifact.get("exchanges") or ()]
     if any(type(cost) is not int or cost < 0 for cost in costs):
         raise ValueError("P-panel failed lease has an invalid recorded bill")
     return sum(costs)
+
+
+def blinded_summary(report):
+    """Receipts and costs per arm, never a pass, score or hard fail (Poet's price-check rule)."""
+    arms = {}
+    for row in report["rows"]:
+        arm = arms.setdefault(row["model"], {"slots": 0, "status": {}, "finish": {}, "settled_microusd": 0,
+                                             "requests": 0, "input_tokens": 0, "output_tokens": 0})
+        arm["slots"] += 1
+        arm["status"][row["status"]] = arm["status"].get(row["status"], 0) + 1
+        if row["finish"] is not None:
+            arm["finish"][row["finish"]] = arm["finish"].get(row["finish"], 0) + 1
+        for key in ("settled_microusd", "requests", "input_tokens", "output_tokens"):
+            arm[key] += row[key] or 0
+    return {"batch": report["batch"], "stage": report["stage"], "use": report["use"], "arms": arms}
 
 
 def report_jobs(harness, jobs, objects, stage):
@@ -140,6 +158,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     exchanges = []
     grade = None
     ref = None
+    adapter = None
     try:
         slot = job["slot"]
         if type(slot) is not int or not 0 <= slot < len(spec.slots):
@@ -186,9 +205,16 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     except Exception:
         evidence = None
         try:
-            if exchanges:
+            usage = None
+            if adapter is not None:
+                try:  # the lease is still open, so the database can say what the miner paid
+                    usage = adapter.usage()
+                except Exception:  # noqa: BLE001 - the exchanges still record what was captured
+                    usage = None
+            if exchanges or usage:
                 evidence = store_artifact(objects, spec.batch_id, job["job_id"], INTERRUPTION_KIND,
-                                          {"slot": job.get("slot"), "grade": grade, "exchanges": exchanges})
+                                          {"slot": job.get("slot"), "grade": grade, "exchanges": exchanges,
+                                           "usage": usage})
         finally:
             finish_pool_job(intake, database, job, "failed", {}, evidence["sha256"] if evidence else None, epoch)
             if on_settled:
@@ -209,4 +235,4 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
 
 
 __all__ = ["CALL_TIMEOUT_SECONDS", "EVALUATION_KIND", "INTERRUPTION_KIND", "REPORT_SCHEMA", "execute",
-           "installed_root", "replay", "report_jobs", "stage_batches", "verify_tree"]
+           "blinded_summary", "installed_root", "replay", "report_jobs", "stage_batches", "verify_tree"]

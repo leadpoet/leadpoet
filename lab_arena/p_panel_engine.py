@@ -1,7 +1,8 @@
 """Replay one P-panel unit of Poet's sandbox harness as an evaluation-only JSON-action loop.
 
-Run as a separate, isolated process (``python -I -B p_panel_engine.py ROOT``) so the pinned
-Poet modules never share ``sys.modules`` with the gateway or worker. It reads one JSON request
+Run as a separate, isolated process (``python -I -S -B p_panel_engine.py ROOT``) so the pinned
+Poet modules never share ``sys.modules`` with the gateway or worker, and only the standard
+library and the staged tree are importable. It reads one JSON request
 on stdin and writes one JSON answer on stdout. Standard library only.
 
 ``ROOT`` is a staged Poet tree: ``harness/gtm-tasks/*.py``, ``node/data_capture.py`` and the
@@ -19,7 +20,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import sys
+import sysconfig
 
 PANELS = ("heldout-P8", "V3-BRIEF-REVIEW-DEV", "contact-P9", "contact-P10")
 MAX_TURNS = 64
@@ -50,13 +53,26 @@ def verify_tree(root: str, files: dict) -> None:
     """Every staged file must match the manifest, and nothing else may be importable.
 
     A `__pycache__` folder counts as an extra file: `python -B` stops writing bytecode but still
-    loads cached bytecode, which would run code the manifest does not pin.
+    loads cached bytecode, which would run code the manifest does not pin. Links, special files
+    and folders that cannot be listed are refused, and the folders must be exactly the parents of
+    the manifest files, so no unlisted package can shadow a pinned module.
     """
-    found = set()
-    for base, dirs, names in os.walk(root):
+    def unlisted(error):
+        raise EngineError("staged tree cannot be listed")
+
+    found, folders = set(), set()
+    for base, dirs, names in os.walk(root, onerror=unlisted):
+        where = os.path.relpath(base, root).replace(os.sep, "/")
+        if where != ".":
+            folders.add(where)
+        for name in dirs + names:
+            mode = os.lstat(os.path.join(base, name)).st_mode
+            if not (stat.S_ISDIR(mode) if name in dirs else stat.S_ISREG(mode)):
+                raise EngineError("staged tree holds a link or special file")
         for name in names:
             found.add(os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/"))
-    if found != set(files):
+    parents = {rel.rsplit("/", depth)[0] for rel in files for depth in range(1, rel.count("/") + 1)}
+    if found != set(files) or folders != parents:
         raise EngineError("staged tree differs from the manifest")
     for rel, expected in files.items():
         with open(os.path.join(root, rel), "rb") as handle:
@@ -64,11 +80,28 @@ def verify_tree(root: str, files: dict) -> None:
                 raise EngineError("staged file hash differs: " + rel)
 
 
+def _standard(path: str) -> bool:
+    """A file of the interpreter's standard library (never site-packages)."""
+    real = os.path.realpath(path)
+    parts = real.split(os.sep)
+    if "site-packages" in parts or "dist-packages" in parts:
+        return False
+    bases = {os.path.realpath(sysconfig.get_path(name)) for name in ("stdlib", "platstdlib")}
+    return any(real == base or real.startswith(base + os.sep) for base in bases)
+
+
 def _load(root: str):
-    sys.path[:0] = [os.path.join(root, "harness", "gtm-tasks")]
+    sys.path[:] = [os.path.join(root, "harness", "gtm-tasks")] + [p for p in sys.path if p and _standard(p)]
     sys.dont_write_bytecode = True
     import evaluate_v3  # noqa: E402  (pinned tree, checked above)
     import sandbox_qualification as gates  # noqa: E402
+    # Every loaded module comes from the staged tree or the standard library.
+    tree, me = os.path.realpath(root) + os.sep, os.path.realpath(__file__)
+    for name, module in list(sys.modules.items()):
+        origin = getattr(module, "__file__", None)
+        if (origin and name != "__main__" and os.path.realpath(origin) != me
+                and not os.path.realpath(origin).startswith(tree) and not _standard(origin)):
+            raise EngineError("module loaded from outside the tree: " + name)
     # A pinned module name must resolve to its pinned file, never to a same-named module elsewhere.
     for folder in ("harness/gtm-tasks", "node"):
         for entry in os.listdir(os.path.join(root, folder)):
@@ -208,6 +241,8 @@ def main() -> int:
         return 2
     root = os.path.realpath(sys.argv[1])
     try:
+        if not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode):
+            raise EngineError("run the engine as python -I -S -B")
         request = json.loads(sys.stdin.read())
         verify_tree(root, request["files"])
         evaluate_v3, gates = _load(root)

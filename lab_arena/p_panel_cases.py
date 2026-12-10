@@ -22,7 +22,7 @@ from typing import Any
 
 HARNESS_COMMIT = "72ed44fa16d32900b12ee345972a1f7391830255"
 CASES_SHA256 = "2a6e3680e2a7a341af52faf07c4f9855d79cb21d94bae71acd7a5eb20e8a1493"
-ENGINE_SHA256 = "c09d4f714b333fed426f0ba59f8a5afd285f84cc54756cae002a8dd6929925d9"
+ENGINE_SHA256 = "88eeb3c094b596549fafe6d220c9186e965f6db3728114b7328af9701408fadb"
 PANELS = ("heldout-P8", "V3-BRIEF-REVIEW-DEV", "contact-P9", "contact-P10")
 SCENARIO_PREFIX = {"heldout-P8": "PH8", "V3-BRIEF-REVIEW-DEV": "PBR", "contact-P9": "PC9", "contact-P10": "PC10"}
 MAX_TURNS = 64
@@ -120,7 +120,7 @@ def engine(root: str | os.PathLike, request: dict[str, Any]) -> dict[str, Any]:
     manifest()
     body = json.dumps({**request, "files": manifest()["files"]}, ensure_ascii=False)
     try:
-        done = subprocess.run([sys.executable, "-I", "-B", str(ENGINE), str(root)], input=body,
+        done = subprocess.run([sys.executable, "-I", "-S", "-B", str(ENGINE), str(root)], input=body,
                               capture_output=True, text=True, timeout=ENGINE_TIMEOUT_SECONDS, check=False)
     except subprocess.TimeoutExpired as exc:
         raise PPanelError("p_panel_engine_timeout") from exc

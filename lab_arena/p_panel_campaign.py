@@ -20,7 +20,9 @@ SCHEMA = "collection.p-panel-result.v1"
 MODELS = (SONNET, MINI)
 ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in MODELS}
 MAX_OUTPUT_TOKENS = 8192
-CAPS_MICROUSD = {SONNET: 2_000_000, MINI: 150_000}
+# The ranked rosters' reviewed per-run caps. At $2.00, a long Sonnet run's next reservation stopped
+# fitting near reply 50, so the cap, not the 64-reply limit, would have ended it.
+CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in MODELS}
 SECONDS_PER_UNIT = 1800
 # A run that stops for any of these is graded on the world as it stands, with no final answer.
 GRADED_ENDS = ("answered", "invalid_actions", "step_limit", "output_limit", "time_limit")

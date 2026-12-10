@@ -101,9 +101,10 @@ class PipeAPI:
 
 
 def _job_budget_refused(broker, amount):
-    """Whether the job's own budget, not its funding key, refused this charge. It reads the
-    same ledger sum as collection_reserve_call_v1 (settled cost, else the held reservation);
-    an unreadable usage or amount counts as a funding refusal, never as the run's budget."""
+    """Whether the job's own budget, not its funding key, refused this charge. Job usage is
+    collection_reserve_call_v1's ledger sum (settled cost, else the held reservation) without
+    judge calls, so judge spend can only turn a budget refusal into call_refused, never the
+    reverse. An unreadable usage or amount counts as a funding refusal, never as the run's budget."""
     try:
         usage = broker.usage()
         used = usage["settled_microusd"] + usage["reserved_or_uncertain_microusd"]

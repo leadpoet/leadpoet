@@ -11,6 +11,7 @@ import re
 import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -698,7 +699,14 @@ def activate_deployment(*, plan_file: Path) -> dict[str, Any]:
         # checkout or a fast-forward plan still refuses: never discard work and
         # never activate a commit the plan did not name.
         if document.get("mode") != "pinned":
-            raise GatewayGitDeployError("gateway checkout HEAD changed after deployment prepare")
+            raise GatewayGitDeployError(
+                f"gateway checkout HEAD changed after deployment prepare (now {current_sha})"
+            )
+        print(
+            f"WARNING: gateway checkout was moved outside the restart to {current_sha}; "
+            f"re-pinning the prepared commit {target_sha}",
+            file=sys.stderr,
+        )
         document["out_of_band_head_sha"] = current_sha
 
     if document.get("mode") == "pinned":

@@ -41,7 +41,8 @@ The [miner-funded inference guide](provider-inference.md) describes the consent 
   key, and reports a workspace that keeps prompts as invalid. Deepline: `POST /api/v2/integrations/<tool>/execute`, any tool.
   Billing, plays, monitors and key management are out of reach.
 - Evaluation chat (`evaluation_chat_v1`): one exact model id (no `:` variant
-  such as `:online`, which adds billed web search, and no auto router), one
+  such as `:online`, no auto router, and no model that bills its own web
+  searches, such as Perplexity Sonar or a search-preview model), one
   pinned route with ZDR,
   `data_collection: deny`, `require_parameters` and no fallbacks, a
   `max_price`, `usage: {"include": true}` and a strict `json_schema`

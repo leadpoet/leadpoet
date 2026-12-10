@@ -223,6 +223,7 @@ def test_evaluation_hashes_use_utf8_canonical_messages_and_schema():
         # A variant suffix or router can add billed work max_price does not bound.
         lambda body: body.update(model="future/provider-model:online"),
         lambda body: body.update(model="openrouter/auto"),
+        lambda body: body.update(model="openai/gpt-4o-search-preview"),
         lambda body: body.update(model="x" * 161),
         # A route priced at zero still has an output ceiling.
         lambda body: (body.update(max_tokens=1_048_577),

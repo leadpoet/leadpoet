@@ -237,22 +237,33 @@ CHAT_OPTIONS = {
 }
 
 
+# Models that bill each web search they run, a charge max_price does not name:
+# Perplexity Sonar, OpenAI's search-preview and deep-research models, and
+# legacy "-online" ids. Matched by name, the only signal in the wire.
+_SEARCH_BILLED_MODEL = re.compile(r"^perplexity/|search|deep-research|online", re.IGNORECASE)
+
+
 def chat_model(value: Any) -> bool:
     """One exact model id. No ':' variant suffix (':online' adds billed web
-    search), no wildcard and no auto router, which picks the model itself."""
+    search), no wildcard, no auto router (it picks the model itself) and no
+    model that bills its own searches."""
     return (isinstance(value, str) and bool(_MODEL.fullmatch(value))
-            and value.lower() not in {"*", "auto", "openrouter/auto"})
+            and value.lower() not in {"*", "auto", "openrouter/auto"}
+            and not _SEARCH_BILLED_MODEL.search(value))
+
+
+_REASONING_DETAIL_TYPES = frozenset({"reasoning.text", "reasoning.summary", "reasoning.encrypted"})
+_REASONING_DETAIL_KEYS = frozenset({"type", "text", "summary", "data", "signature", "id", "format", "index"})
 
 
 def _reasoning_details(value: Any) -> bool:
     # The reasoning blocks a model returned, passed back unchanged on its own
-    # assistant turn so a reasoning model can continue a tool call. Flat items
-    # of scalar values; their bytes count toward the prompt like any other.
+    # assistant turn so a reasoning model can continue a tool call. OpenRouter's
+    # documented flat items only; their bytes count toward the prompt.
     return (isinstance(value, list) and 1 <= len(value) <= 64
-            and all(isinstance(item, dict) and isinstance(item.get("type"), str)
-                    and item["type"].startswith("reasoning.")
-                    and all(isinstance(key, str) and (item[key] is None or type(item[key]) in (str, int))
-                            for key in item)
+            and all(isinstance(item, dict) and item.get("type") in _REASONING_DETAIL_TYPES
+                    and not set(item) - _REASONING_DETAIL_KEYS
+                    and all(item[key] is None or type(item[key]) in (str, int) for key in item)
                     for item in value))
 
 

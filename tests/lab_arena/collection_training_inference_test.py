@@ -245,12 +245,15 @@ def test_training_wire_takes_every_shared_chat_option(monkeypatch):
     turns = base["messages"] + [{"role": "assistant", "content": "ok", "reasoning_details": blocks},
                                 {"role": "user", "content": "next"}]
     inference.training_chat(envelope.canonical(dict(base, messages=turns)), "generate-1")
-    for details in ("x", [], [{"type": "web"}], [{"type": "reasoning.text", "text": {"nested": 1}}]):
+    for details in ("x", [], [{"type": "web"}], [{"type": "reasoning.text", "text": {"nested": 1}}],
+                    [{"type": "reasoning.x"}], [{"type": "reasoning.text", "cache_control": "ephemeral"}]):
         bad = base["messages"] + [{"role": "assistant", "content": "ok", "reasoning_details": details},
                                   {"role": "user", "content": "next"}]
         with pytest.raises(inference.InferenceError):
             inference.training_chat(envelope.canonical(dict(base, messages=bad)), "generate-1")
-    for model in ("future/model:online", "openrouter/auto"):
+    # Search-billed models charge per search, outside max_price.
+    for model in ("future/model:online", "openrouter/auto", "perplexity/sonar-deep-research",
+                  "perplexity/sonar", "openai/o3-deep-research", "openai/gpt-4o-mini-search-preview"):
         with pytest.raises(inference.InferenceError):
             inference.training_chat(envelope.canonical(dict(base, model=model)), "generate-1")
     # The claim reports the effort, so reasoning keeps its exact visible shape.

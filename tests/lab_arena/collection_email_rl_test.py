@@ -13,6 +13,13 @@ from lead_order_vault import envelope
 from lead_order_vault.vault import EVALUATION_NAMESPACE, EVALUATION_PURPOSE, Vault, VaultError
 
 MIGRATION = Path(__file__).resolve().parents[2] / "scripts" / "911-email-rl-evaluation-rosters.sql"
+MIGRATION_923 = MIGRATION.with_name("923-email-rl-reasoning-off-rosters.sql")
+REASONING_OFF_CELLS = ("kimi_off", "mistral_off")
+
+
+def migration_for(cell):
+    return MIGRATION_923 if cell in REASONING_OFF_CELLS else MIGRATION
+
 
 BATCHES = {
     "mini": "pool-05fada4d3bb1c354c2da553c52fbecd9934ef6dc89f8b07a0f599fb49e55b648",
@@ -21,6 +28,8 @@ BATCHES = {
     "flash": "pool-2340ce2dc85676ef5b665576145191d9221e50657a4d8feed55425fe12d9ac8a",
     "luna": "pool-50646742adb42306a426d1dbc008bfe72f036f59b9c9e9a35cd5fca8a6070721",
     "sol": "pool-3b82e91511b113d6ff9db044f4884881830ea486571969be08ba820db07d7bb9",
+    "kimi_off": "pool-3b1bbafe8b0d90bee5bf7e323625a9c3b7cb2fdeb26235108c06b7d7ae8fd00c",
+    "mistral_off": "pool-2d4a19a7d50400d7d58122ff43cdbf25b5a25b937c1ead0b469c5a5769d6e877",
 }
 
 SCOPES = {
@@ -36,11 +45,15 @@ SCOPES = {
     ("luna", False): "0f2ad605e49efa0446cd7051fa234d3c0e5448bbf897c8930d034e7dd434527b",
     ("sol", True): "29432fe170191253b97c149cde0bd87291edc95731c37a152dfdad472824dc90",
     ("sol", False): "58035b51acefe6e02707a53c6f2a46ebea1c17069bb634f86efa9002c85ec648",
+    ("kimi_off", True): "9fabc4992d38556a31fd97b364bbbb482400472ffb8dc0ccbd124d56295f4d9f",
+    ("kimi_off", False): "eb4c094ef3d0d848a42149243eb436d26949aa0d9c329b2fa7b3dda8389dcef9",
+    ("mistral_off", True): "16c988bf456710eb4d3afe7a79cf660c59eca955354d1df2c53096510641c497",
+    ("mistral_off", False): "f601dfe2213f6313d7d7282da94f7429315fc87798505caa20271504466b7a56",
 }
 
 
 @pytest.mark.parametrize("cell,canary", sorted(SCOPES))
-def test_receipts_match_migration_911(tmp_path, capsys, cell, canary):
+def test_receipts_match_their_migration(tmp_path, capsys, cell, canary):
     from scripts.prepare_collection_experiment import main
 
     path = tmp_path / "scope.json"
@@ -52,14 +65,15 @@ def test_receipts_match_migration_911(tmp_path, capsys, cell, canary):
     assert plan["selected_slots"] == (2 if canary else briefs - 2)
     assert plan["selected_cap_microusd"] == plan["selected_slots"] * email_rl.CAP_MICROUSD
     assert sha256(path.read_bytes()).hexdigest() == plan["scope_sha256"] == SCOPES[cell, canary]
-    sql = MIGRATION.read_text()
+    sql = migration_for(cell).read_text()
     assert f"('{SCOPES[cell, canary]}',{plan['selected_slots']},{plan['selected_cap_microusd']}::bigint)" in sql
 
 
-def test_migration_scenarios_and_batches_match_the_frozen_slots():
-    sql = MIGRATION.read_text()
+@pytest.mark.parametrize("path", [MIGRATION, MIGRATION_923])
+def test_migration_scenarios_and_batches_match_the_frozen_slots(path):
+    sql = path.read_text()
     rows = re.findall(r"\(email_(\w+),\w+,'([^']+)',(\d+),(\d+),(\d+)\)", sql)
-    assert {r[0] for r in rows} == set(email_rl.CELLS)
+    assert {r[0] for r in rows} == {cell for cell in email_rl.CELLS if migration_for(cell) == path}
     for cell, route, base, briefs, canary in rows:
         base, briefs, canary = int(base), int(briefs), int(canary)
         assert f"email_{cell} constant text:='{BATCHES[cell]}'" in sql
@@ -67,7 +81,25 @@ def test_migration_scenarios_and_batches_match_the_frozen_slots():
         formula = [f"ER-s{canary if s == 0 else base + s - 1 + (base + s - 1 >= canary)}" for s in range(briefs)]
         assert formula == [email_rl.scenario_for(b) for b in email_rl.slot_briefs(cell)]
         assert len(set(formula)) == briefs == len(email_rl.slot_hashes(cell))
-    assert sql.count("budget_microusd=50000") == len(email_rl.CELLS)
+        assert f"THEN {canary} ELSE {base}+slot-1+(CASE WHEN {base}+slot-1>={canary}" in sql
+    assert sql.count("budget_microusd=50000") == len(rows)
+
+
+def test_reasoning_off_cells_are_new_rosters_for_the_same_poet_cells():
+    for cell, old in (("kimi_off", "kimi"), ("mistral_off", "mistral")):
+        assert email_rl.poet_cell(cell) == email_rl.poet_cell(old)
+        assert email_rl.CELLS[cell][:3] == email_rl.CELLS[old][:3] and email_rl.CELLS[cell][3]
+        assert email_rl.max_tokens(cell) == email_rl.MAX_OUTPUT_TOKENS == 800 < email_rl.max_tokens(old)
+        assert email_rl.slot_briefs(cell) == email_rl.slot_briefs(old)
+        assert not set(email_rl.slot_hashes(cell)) & set(email_rl.slot_hashes(old))
+        assert email_rl.batch_id(cell) != email_rl.batch_id(old)
+        body = email_rl.request_for(cell, "Write to the fixture buyer.")
+        assert body["reasoning"] == {"enabled": False} and body["max_tokens"] == 800
+    index = email_rl.request_index()
+    assert len(index) == sum(len(email_rl.slot_hashes(c)) for c in email_rl.CELLS)
+    for cell in email_rl.CELLS:
+        model = email_rl.CELLS[cell][2]
+        assert {index[(model, h)][0] for h in email_rl.slot_hashes(cell)} == {cell}
 
 
 def test_closed_models_see_only_evaluation_briefs():
@@ -127,16 +159,17 @@ def _authorize(monkeypatch, cell, wire, calls, scope=None):
                                      header)
 
 
-@pytest.mark.parametrize("cell", [c for c in email_rl.ROSTERS if not email_rl.CELLS[c][3]])
+@pytest.mark.parametrize("cell", [c for c in email_rl.ROSTERS if not email_rl.CELLS[c][3] or c in REASONING_OFF_CELLS])
 def test_gateway_admits_only_the_frozen_email_rl_request(monkeypatch, cell):
     model = email_rl.CELLS[cell][2]
     body = email_rl.request_for(cell, "Write to the fixture buyer.")
     wire = ranked_campaign.wire_bytes(body)
     digest = sha256(wire).hexdigest()
-    monkeypatch.setattr(email_rl, "request_index", lambda: {(model, digest): "ER-s451"})
+    monkeypatch.setattr(email_rl, "request_index", lambda: {(model, digest): (cell, "ER-s451")})
     calls = []
     assert _authorize(monkeypatch, cell, wire, calls) is False
-    assert calls == [("collection_consume_evaluation_request_v2", None, "ER-s451", email_rl.routes(cell)[model])]
+    assert calls == [("collection_consume_evaluation_request_v1", email_rl.batch_id(cell), "ER-s451",
+                      email_rl.routes(cell)[model])]
     other = ranked_campaign.wire_bytes(email_rl.request_for(cell, "Write to a different buyer."))
     for tampered, scope in ((other, None), (wire, dict(namespace=EVALUATION_NAMESPACE, purpose=EVALUATION_PURPOSE,
                                                          job="job-1", lease="lease-1", request="eval-1"))):
@@ -149,7 +182,7 @@ def test_gateway_refuses_frozen_hash_for_another_model(monkeypatch):
     body = email_rl.request_for("kimi", "Write to the fixture buyer.")
     wire = ranked_campaign.wire_bytes(body)
     monkeypatch.setattr(email_rl, "request_index",
-                        lambda: {(ranked_campaign.LUNA, sha256(wire).hexdigest()): "ER-s451"})
+                        lambda: {(ranked_campaign.LUNA, sha256(wire).hexdigest()): ("luna", "ER-s451")})
     calls = []
     with pytest.raises(VaultError):
         _authorize(monkeypatch, "kimi", wire, calls)
@@ -211,7 +244,9 @@ def test_migration_keeps_every_910_batch_on_the_job_row_consume_path():
         return set(re.findall(r"pool-[0-9a-f]{64}", text[start:text.index("$$;", start)]))
 
     previous = v2(root / "910-p-panel-evaluation-roster.sql")
-    assert v2(MIGRATION) == previous | set(BATCHES.values())
+    assert v2(MIGRATION) == previous | {BATCHES[c] for c in BATCHES if c not in REASONING_OFF_CELLS}
+    # 923's rosters are reached only through v1, bound to the roster the exact request names.
+    assert "consume_evaluation_request_v2" not in MIGRATION_923.read_text()
 
 
 @pytest.mark.parametrize("slot,content,status,stored_draft", [

@@ -376,6 +376,7 @@ def consume(database, document, caller):
         history = document.get("assistant_history")
         submit_checks = False
         gtm_reasoning_off_batch = None
+        email_rl_batch = None
         icp_frontier = (
             document.get("response_schema_sha256") == "sha256:" + collection_icp_fit.FRONTIER_ACTION_SCHEMA_SHA256
         )
@@ -385,18 +386,20 @@ def consume(database, document, caller):
         from lab_arena import collection_email_rl
         email_rl = document.get("response_schema_sha256") == "sha256:" + collection_email_rl.RESPONSE_SCHEMA_SHA256
         if email_rl:
-            # One model per roster. The exact frozen request names its brief; the
-            # database then binds that scenario to the leased slot.
-            cell = collection_email_rl.cell_for_model(model)
-            if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
-                    or cell is None or turn != 0
-                    or collection_email_rl.routes(cell) != {model: route}
+            # The exact frozen request names its cell and brief; the database then
+            # binds the lease to that cell's roster and the scenario to the leased slot.
+            # One model may run in two cells (reasoning on in 911, off in 923), so the
+            # roster comes from the request, never from the job row.
+            cell, scenario = collection_email_rl.request_index().get((model, document["request_hash"]), (None, None))
+            if research_responses or document.get("purpose") != EVALUATION_PURPOSE or turn != 0:
+                raise ValueError("standing_vault_invalid_evaluation_policy")
+            if not isinstance(history, list) or history or cell is None:
+                raise ValueError("standing_vault_invalid_evaluation_wire")
+            if (collection_email_rl.routes(cell) != {model: route}
                     or document["tokens"] != collection_email_rl.max_tokens(cell)
                     or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
-            scenario = collection_email_rl.request_index().get((model, document["request_hash"]))
-            if not isinstance(history, list) or history or scenario is None:
-                raise ValueError("standing_vault_invalid_evaluation_wire")
+            email_rl_batch = collection_email_rl.batch_id(cell)
             matched = []
             strict_ranked = False
         elif icp_frontier:
@@ -583,6 +586,9 @@ def consume(database, document, caller):
         elif gtm_reasoning_off_batch:
             rpc = "collection_consume_evaluation_request_v1"
             grant_binding = {"p_batch": gtm_reasoning_off_batch}
+        elif email_rl_batch:
+            rpc = "collection_consume_evaluation_request_v1"
+            grant_binding = {"p_batch": email_rl_batch}
     result = database.rpc(
         rpc,
         {

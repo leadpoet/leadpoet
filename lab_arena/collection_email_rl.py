@@ -37,7 +37,10 @@ SPLIT_SIZES = (("train", 400), ("val", 50), ("test", 150))
 CAP_MICROUSD = 50_000
 # Poet's block asks for 800 output tokens. Arms at provider-default reasoning spend
 # part of max_tokens on reasoning, so they keep the reviewed GTM ceiling for their
-# route instead, as on the GTM rosters that settled on the same routes.
+# route instead, as on the GTM rosters that settled on the same routes. On the
+# 2026-12-10 canaries Kimi and Mistral spent 99% of those ceilings reasoning and
+# stopped on length, so their *_off cells (migration 923) draft with reasoning off
+# at 800 tokens, as Mini does.
 MAX_OUTPUT_TOKENS = 800
 FROZEN_PATH = Path(__file__).with_name("email_rl_requests.json")
 INPUTS_SUBDIR = "email-rl"
@@ -58,6 +61,9 @@ BLOCKS: Dict[str, Dict[str, Any]] = {
 GLM_53 = "z-ai/glm-5.3"
 # cell: (block, model Poet requested, model run, reasoning off). z-ai/glm-5.3 has no
 # strict-ZDR evaluation route, so its cell runs the nearest admitted open model.
+# A model may run in more than one cell; each cell's frozen request hashes differ,
+# and the gateway finds the cell from the exact request. Cells are never edited
+# once registered: kimi and mistral (911) keep their paid history.
 CELLS: Dict[str, Tuple[str, str, str, bool]] = {
     "mini": ("anchors", ranked_campaign.MINI, ranked_campaign.MINI, True),
     "kimi": ("anchors", ranked_campaign.KIMI_K31_PRO, ranked_campaign.KIMI_K31_PRO, False),
@@ -65,6 +71,8 @@ CELLS: Dict[str, Tuple[str, str, str, bool]] = {
     "flash": ("anchors", ranked_campaign.DEEPSEEK_V41_FLASH, ranked_campaign.DEEPSEEK_V41_FLASH, False),
     "luna": ("closed_eval", ranked_campaign.LUNA, ranked_campaign.LUNA, False),
     "sol": ("closed_eval", ranked_campaign.SOL, ranked_campaign.SOL, False),
+    "kimi_off": ("anchors", ranked_campaign.KIMI_K31_PRO, ranked_campaign.KIMI_K31_PRO, True),
+    "mistral_off": ("anchors", GLM_53, ranked_campaign.MISTRAL_LARGE_4, True),
 }
 ROSTERS = tuple(CELLS)
 
@@ -178,19 +186,16 @@ def slot_hashes(cell: str) -> Tuple[str, ...]:
 
 
 @lru_cache(maxsize=1)
-def request_index() -> Dict[Tuple[str, str], str]:
-    """(model, frozen request SHA-256) -> scenario ID. Each model runs in exactly one cell."""
-    index: Dict[Tuple[str, str], str] = {}
+def request_index() -> Dict[Tuple[str, str], Tuple[str, str]]:
+    """(model, frozen request SHA-256) -> (cell, scenario ID). Every frozen request belongs to one cell."""
+    index: Dict[Tuple[str, str], Tuple[str, str]] = {}
     for cell in CELLS:
         model = CELLS[cell][2]
         for brief, request_hash in zip(slot_briefs(cell), slot_hashes(cell)):
-            index[(model, request_hash)] = scenario_for(brief)
+            if (model, request_hash) in index:
+                raise ValueError("email RL frozen request is shared by two cells")
+            index[(model, request_hash)] = (cell, scenario_for(brief))
     return index
-
-
-def cell_for_model(model: str) -> Optional[str]:
-    matches = [cell for cell, spec in CELLS.items() if spec[2] == model]
-    return matches[0] if len(matches) == 1 else None
 
 
 def request_for(cell: str, prompt: str) -> Dict[str, Any]:

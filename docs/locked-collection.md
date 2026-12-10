@@ -86,6 +86,8 @@ The existing watcher processes up to 50 scenario groups after checking chain sta
 
 Before changing the checkout for either service, stop its timer and let the current cycle finish. Both services use systemd `Type=oneshot`. While a funded run is executing, systemd can report `activating`.
 
+For a watch-runner-only update, leave the pilot and its shards running. Wait for the case-map service and its trainer delivery to finish while the settlement and export timers still run. Recheck the case-map service after acquiring the release locks. If a new delivery started, release the locks and retry the next idle window. Stop the three watch-runner timers for the checkout switch, drain their services, then restore the timers and verify a new export and settlement read.
+
 Use `systemctl show SERVICE -p ActiveState -p SubState -p MainPID -p ControlPID -p Job`. Wait for `inactive`, `dead`, both PIDs zero and an empty job. Change the checkout, restart the timer and confirm the next cycle completes on that revision. If a service fails, inspect the failed cycle before updating.
 
 The database limits simultaneous funded jobs. On a sharded host the 66-job tier can use 72 local processes, so a worker doing preflight or final capture leaves room for another to claim an available job. Each can start up to 64 jobs per cycle, with a 30-minute limit on new work. It finishes work already leased. The paid timer checks idle funding every 30 seconds. A verified task failure earns the same rate as a pass. A confirmed interruption preserves its partial evidence and original cost holds, and another safe slot can run. A rate-limited model and route rest while other approved routes continue.

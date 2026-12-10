@@ -61,8 +61,8 @@ def test_a_changed_cached_copy_is_ignored_and_the_original_is_read(tmp_path):
     store = Store({key: data})
     cache = VerifiedObjectCache(tmp_path)
     reader(store, cache).get_bounded(key, 1024)
-    digest = sha256(data).hexdigest()
-    (tmp_path / date.today().isoformat() / digest[:2] / (digest + ".json")).write_bytes(b'{"turn":3}')
+    [copy] = (tmp_path / date.today().isoformat()).glob("*/*.json")
+    copy.write_bytes(b'{"turn":3}')
 
     assert reader(store, cache).get_bounded(key, 1024) == data
     assert store.reads == [key, key]
@@ -121,3 +121,27 @@ def test_primed_manifest_documents_use_the_cache(tmp_path):
         reads.prime("batch", "run", manifest)
         assert reads.get_bounded(key, 1024) == data
     assert store.reads == [key]
+
+
+def test_equal_bytes_under_another_run_key_are_not_served_from_the_cache(tmp_path):
+    data = b'{"same":"settings"}'
+    digest = sha256(data).hexdigest()
+    first = f"collection/batch/run-a/settings-{digest}.json"
+    missing = f"collection/batch/run-b/settings-{digest}.json"
+    store = Store({first: data})
+    cache = VerifiedObjectCache(tmp_path)
+    reader(store, cache).get_bounded(first, 1024)
+
+    assert reader(store, cache).get_optional_bounded(missing, 1024) is None
+    try:
+        reader(store, cache).get_bounded(missing, 1024)
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("another run's copy stood in for a missing object")
+
+
+def test_a_cache_that_cannot_be_created_leaves_reads_on_s3(tmp_path):
+    blocked = tmp_path / "file"
+    blocked.write_text("not a directory")
+    assert VerifiedObjectCache.open(blocked / "cache") is None

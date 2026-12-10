@@ -488,7 +488,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
     with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=EXPORT_READERS) as reads, ExitStack() as scans:
         fcntl.flock(lock, fcntl.LOCK_EX)
         objects = ExportReads(objects, reads, EXPORT_READERS, overlap_receipts=True,
-                              cache=VerifiedObjectCache(directory.parent / "export-object-cache"))
+                              cache=VerifiedObjectCache.open(directory.parent / "export-object-cache"))
         current = directory / "current.json"
         old_digest = None
         old = {}

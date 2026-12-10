@@ -31,32 +31,45 @@ class VerifiedObjectCache:
     Mutable pointers, journal events and indexes never match the key pattern.
     Day directories older than CACHE_KEEP_DAYS are removed; a hit is copied
     forward into today's directory, so objects still in use stay cached.
+    A copy can outlive its S3 object. The bucket's COMPLIANCE Object Lock
+    keeps every object for a year, longer than any copy is kept unread.
     """
 
     def __init__(self, directory, *, today=None):
         self.root = Path(directory)
         self.today = today or date.today()
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         keep = {(self.today - timedelta(days=d)).isoformat() for d in range(CACHE_KEEP_DAYS)}
+        self._days = sorted(keep, reverse=True)
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         for entry in self.root.iterdir():
             if entry.is_dir() and entry.name not in keep:
                 shutil.rmtree(entry, ignore_errors=True)
-        self._days = sorted(keep, reverse=True)
+
+    @classmethod
+    def open(cls, directory):
+        """Return a cache, or None so the export reads S3 as before."""
+        try:
+            return cls(directory)
+        except OSError:
+            return None
 
     @staticmethod
     def digest(ref):
         match = _CONTENT_ADDRESSED.fullmatch(ref)
         return match.group(1) if match else None
 
-    def _path(self, day, digest):
-        return self.root / day / digest[:2] / (digest + ".json")
+    def _path(self, day, ref):
+        # One file per exact key: equal bytes under another run's key are a
+        # different object, and a key never read from S3 is never served.
+        name = hashlib.sha256(ref.encode()).hexdigest()
+        return self.root / day / name[:2] / (name + ".json")
 
     def get(self, ref, limit):
         digest = self.digest(ref)
         if digest is None:
             return None
         for day in self._days:
-            path = self._path(day, digest)
+            path = self._path(day, ref)
             try:
                 raw = path.read_bytes()
             except OSError:
@@ -64,7 +77,7 @@ class VerifiedObjectCache:
             if len(raw) > limit or hashlib.sha256(raw).hexdigest() != digest:
                 return None  # The ordinary S3 read enforces the limit and classifies errors.
             if day != self._days[0]:
-                self._write(digest, raw)
+                self._write(ref, raw)
             return raw
         return None
 
@@ -72,13 +85,13 @@ class VerifiedObjectCache:
         digest = self.digest(ref)
         if (digest is not None and raw is not None and len(raw) <= CACHE_MAX_OBJECT_BYTES
                 and hashlib.sha256(raw).hexdigest() == digest):
-            self._write(digest, raw)
+            self._write(ref, raw)
 
-    def _write(self, digest, raw):
-        path = self._path(self._days[0], digest)
+    def _write(self, ref, raw):
+        path = self._path(self._days[0], ref)
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            temporary = path.with_name(f".{digest}.{os.getpid()}.{get_ident()}")
+            temporary = path.with_name(f".{path.stem}.{os.getpid()}.{get_ident()}")
             temporary.write_bytes(raw)
             os.replace(temporary, path)
         except OSError:

@@ -101,6 +101,7 @@ def deepline(wallet, started):
 # parsing and ZDR surcharges are never priced from approximate amounts.
 PLAIN_HTML_TARIFF = "firecrawl-basic-html-markdown-v1"
 FIRECRAWL_BASE_SUMMARY = "Base scrape is 0.02 Deepline credits per page."
+FIRECRAWL_USD_BASE_SUMMARY = "Base scrape is $0.002 per page."
 FIRECRAWL_BASE_MICROUSD = 2000
 FIRECRAWL_TERMS_PATH = "/api/v2/integrations/firecrawl_scrape/get"
 BILLING_PLAN_PATH = "/api/v2/billing/entitlements"
@@ -108,7 +109,8 @@ BILLING_PLAN_PATH = "/api/v2/billing/entitlements"
 
 def matches_plain_html_tariff(pricing):
     return (isinstance(pricing, Mapping) and pricing.get("unit") == "call"
-            and pricing.get("currency") == "USD" and pricing.get("summary") == FIRECRAWL_BASE_SUMMARY)
+            and pricing.get("currency") == "USD"
+            and pricing.get("summary") in (FIRECRAWL_BASE_SUMMARY, FIRECRAWL_USD_BASE_SUMMARY))
 
 
 def authenticated_plain_html_tariff(detail, entitlements):

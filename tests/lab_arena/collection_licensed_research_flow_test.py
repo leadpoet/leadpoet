@@ -174,6 +174,29 @@ def test_public_profile_requires_tariff_and_distinct_source_pin():
             load_research_pack(invalid, PROMPT)
 
 
+def test_public_html_requires_the_exact_managed_payg_price():
+    from lead_order_vault import standing_credit
+
+    plan = {"plan": {"sku": "payg-v1"}}
+    pricing = {"summary": "Base scrape is $0.002 per page.", "unit": "call", "currency": "USD",
+               "creditsPerUnit": None, "usdPerUnit": None}
+    tool = {"toolId": "firecrawl_scrape", "provider": "firecrawl", "callable": True,
+            "deprecated": False, "billingSource": "managed_by_deepline", "credentialSource": "managed",
+            "cost": {"pricingModel": "fixed", "billingMode": "post_deduct"}, "pricing": pricing}
+
+    def price(entry=tool, payer=plan):
+        return standing_credit.authenticated_plain_html_tariff({"data": {"tool": entry}}, payer)
+
+    expected = {standing_credit.PLAIN_HTML_TARIFF: 2000}
+    assert price() == expected
+    assert price(dict(tool, pricing=dict(pricing, summary="Base scrape is 0.02 Deepline credits per page."))) == expected
+    for summary in ("Base scrape is $0.02 per page.", "Base scrape is about $0.002 per page."):
+        assert price(dict(tool, pricing=dict(pricing, summary=summary))) is None
+    assert price(dict(tool, pricing=dict(pricing, currency="EUR"))) is None
+    assert price(dict(tool, credentialSource="byok")) is None
+    assert price(payer={"plan": {"sku": "custom"}}) is None
+
+
 def test_viewer_coverage_and_partial_runs_do_not_become_native_labels():
     base = dict.fromkeys(
         (
@@ -463,7 +486,8 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         schema = {"type":"object","properties":{"url":{"type":"string"},"onlyMainContent":{"type":"boolean"},
                   "formats":{"type":"array","items":{"type":"string"}},"parsers":{"type":"array","items":{"type":"string"}},
                   "proxy":{"type":"string"}}}
-        plain_price = {"unit":"call","currency":"USD","summary":standing_credit.FIRECRAWL_BASE_SUMMARY}
+        summary = "Base scrape is $0.002 per page." if rate == 13000 else standing_credit.FIRECRAWL_BASE_SUMMARY
+        plain_price = {"unit":"call","currency":"USD","summary":summary}
         catalog = frozen(row("firecrawl_scrape",provider="firecrawl",inputSchema=schema,pricing=plain_price))
     tool_name = tool_call["tool"]
     tool_cost = 2000 if public_html else (4 if rate == 13000 else 3)

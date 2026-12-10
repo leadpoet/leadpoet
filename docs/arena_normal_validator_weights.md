@@ -100,6 +100,14 @@ transaction version 2 and a 32-block mortality window. The signer rejects
 unknown transaction versions and any era that extends beyond the accepted
 weight state's validity.
 
+Runtime 501 (from block 9,693,957) uses transaction version 3. It adds the
+`CheckPqBinding` signed extension, which has no extrinsic or signed-payload
+bytes, so the call index (`0776`), call fields and extrinsic encoding are
+unchanged and only the signed transaction version differs. The 501 fixtures
+rebuild two finalized commits by other validators (blocks 9,694,200 and
+9,694,201) byte for byte and verify their sr25519 signatures; the same
+payload with transaction version 2 does not verify.
+
 A runtime the profile does not list inherits the nearest earlier measured
 runtime's profile, so an upgrade that keeps the transaction version still
 signs. A changed transaction version is rejected until it is measured. Runtime
@@ -107,11 +115,11 @@ signs. A changed transaction version is rejected until it is measured. Runtime
 call index, call fields, signed extensions and encoded call are identical.
 Reveal proofs still need a measured event profile for each runtime.
 
-The fixtures for runtimes 495, 497, 498 and 499 use finalized blocks
-9,578,566, 9,587,206, 9,639,045 and 9,680,442, respectively. Each fixture
-pairs the parent block's runtime metadata with SN71 reveal events in the
-finalized block: validator UIDs 0 and 155 through runtime 498, and UIDs 250,
-72 and 3 for runtime 499.
+The fixtures for runtimes 495, 497, 498, 499 and 501 use finalized blocks
+9,578,566, 9,587,206, 9,639,045, 9,680,442 and 9,694,116, respectively. Each
+fixture pairs the parent block's runtime metadata with SN71 reveal events in
+the finalized block: validator UIDs 0 and 155 through runtime 498, UIDs 250,
+72 and 3 for runtime 499, and UIDs 23 and 104 for runtime 501.
 
 Reward-basis v2 uses the [improvement reward slots](arena_reward_slots.md).
 The gateway and validator use the same canonical slot allocation code. Keep

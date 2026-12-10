@@ -814,6 +814,11 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         def claim_email():
             return claim_eval(er_batch, email_rl.SOURCE, er_cases, er_models, er_caps, er_routes, er_model)
 
+        if cell == "sol":
+            # Step 6's 429 left Sol on azure in route backoff: a held route claims nothing.
+            assert claim_email() is None
+            p.sql("UPDATE collection_route_backoff SET unavailable_until=clock_timestamp()-interval '1 hour' "
+                  "WHERE model=%s AND route=%s", (er_model, er_routes[er_model]), owner=True)
         e0 = claim_email()
         assert (e0["slot"], e0["scenario_id"], e0["budget_microusd"]) == (0, er_cases[0], 50_000)
         settle_eval(e0, er_routes[er_model], f"email-{cell}-0")
@@ -826,3 +831,5 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         assert (e2["slot"], e2["scenario_id"]) == (2, er_cases[2])
         # Single-turn: a second request on the same job is refused.
         settle_eval(e2, er_routes[er_model], f"email-{cell}-2", extra_turn_blocked=True)
+        # Close the job so the next cell is not held by the live running-job cap.
+        assert p.rpc("finish", e2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"

@@ -64,7 +64,7 @@ DECLARE
  ranked_mini_luna constant text:='pool-88a760d9767a3c4bdfa138934bb45a0686033b40476d3d3ef08ea9c362b8843c';
  qwen_submit_checks constant text:='pool-c9a95baecf6bafb4073e73ae5e41685f9d577ccc21c8d1b34f819abfeeeee411';
 
- p_panel_price_check constant text:='pool-42cbb77b0ddd1dc6fd72ba6f530d2d6067ba9661aa3e4d587bce20ce2c5c43cc';
+ p_panel_price_check constant text:='pool-f8aabf85a8bd7fdf05b3994ab7500f609477a8e16767edba180509a477c1634a';
  poet_commit constant text:='72ed44fa16d32900b12ee345972a1f7391830255';
  terms constant text:='sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1';
  sonnet constant text:='anthropic/claude-sonnet-5.5';
@@ -175,16 +175,16 @@ BEGIN
 
  IF to_regclass('arena_ops.approved_scopes') IS NOT NULL THEN
   INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd) VALUES
-   ('ee1fa5ae214a0821f6163fb029f4e1729beee5c35906211c05884087927941c3',
+   ('dc6d68665f5ada37b861febc8466a24b3cd28a145a8a29c1b16a228d2d787cc1',
     'SN71 P-panel component gap price check Sonnet-5.5+Inkling-2-Mini canary (2 slots, PH8-s40000053)',2,2150000),
-   ('accb6c85a37c7ab636fe84874d9545a3526486e97187dbd7067c1eb1333c34cb',
+   ('5abd2acde202e8b2ce2738ec90b60fe8cd2278fd439befc12cdfb45feb8d1dc6',
     'SN71 P-panel component gap price check Sonnet-5.5+Inkling-2-Mini remainder (78 slots, 39 units)',78,83850000)
   ON CONFLICT (scope_sha256) DO NOTHING;
 
   IF (SELECT count(*) FROM arena_ops.approved_scopes
       WHERE enabled AND (scope_sha256,slot_count,max_spend_microusd) IN (
-        ('ee1fa5ae214a0821f6163fb029f4e1729beee5c35906211c05884087927941c3',2,2150000::bigint),
-        ('accb6c85a37c7ab636fe84874d9545a3526486e97187dbd7067c1eb1333c34cb',78,83850000::bigint)))
+        ('dc6d68665f5ada37b861febc8466a24b3cd28a145a8a29c1b16a228d2d787cc1',2,2150000::bigint),
+        ('5abd2acde202e8b2ce2738ec90b60fe8cd2278fd439befc12cdfb45feb8d1dc6',78,83850000::bigint)))
      <> 2 THEN
    RAISE EXCEPTION 'approved 910 evaluation scopes differ';
   END IF;
@@ -242,7 +242,7 @@ RETURNS jsonb LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog 
    'pool-6cfde0685cd7619321e069ca4aaa9af1b3a925bd8c08369fba34978f616b780d',
    'pool-88a760d9767a3c4bdfa138934bb45a0686033b40476d3d3ef08ea9c362b8843c',
    'pool-c9a95baecf6bafb4073e73ae5e41685f9d577ccc21c8d1b34f819abfeeeee411',
-   'pool-42cbb77b0ddd1dc6fd72ba6f530d2d6067ba9661aa3e4d587bce20ce2c5c43cc')
+   'pool-f8aabf85a8bd7fdf05b3994ab7500f609477a8e16767edba180509a477c1634a')
    -- Reasoning-off Mini jobs take only the frozen reasoning-off request, which the gateway
    -- binds to their batch through v1; the default Mini request may not reach them here.
    AND NOT (j.batch_id='pool-d4c341533a85e6ead5bcf9f49288e5183638bdf363f1fd3d1f4043c0557371fb' AND p_model='thinkingmachines/inkling-2-mini')

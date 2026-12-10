@@ -47,10 +47,13 @@ def _digest(value) -> str:
 
 
 def verify_tree(root: str, files: dict) -> None:
-    """Every staged file must match the manifest, and nothing else may be importable."""
+    """Every staged file must match the manifest, and nothing else may be importable.
+
+    A `__pycache__` folder counts as an extra file: `python -B` stops writing bytecode but still
+    loads cached bytecode, which would run code the manifest does not pin.
+    """
     found = set()
     for base, dirs, names in os.walk(root):
-        dirs[:] = [d for d in dirs if d != "__pycache__"]
         for name in names:
             found.add(os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/"))
     if found != set(files):

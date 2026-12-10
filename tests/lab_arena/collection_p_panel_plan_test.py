@@ -16,8 +16,8 @@ from lab_arena.ranked_campaign import MINI, SONNET
 from scripts.collection_p_panel import cli, export_tree, preview
 
 BATCHES = {
-    "price_check": "pool-42cbb77b0ddd1dc6fd72ba6f530d2d6067ba9661aa3e4d587bce20ce2c5c43cc",
-    "remainder": "pool-bbcdfcc36d42aef7048ca00af4ee42043c05386815fe05706ce147aeb4cb853e",
+    "price_check": "pool-f8aabf85a8bd7fdf05b3994ab7500f609477a8e16767edba180509a477c1634a",
+    "remainder": "pool-aa5d1c2ca86738d0f84c233821829f57410765b409913e365cea8d39f45cd62e",
 }
 POET_CHECKOUT = os.environ.get("P_PANEL_TEST_POET_CHECKOUT")
 

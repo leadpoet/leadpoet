@@ -483,3 +483,46 @@ def test_store_error_without_rows_reaches_every_waiting_reader(tmp_path, monkeyp
     with pytest.raises(ArenaStoreUnavailable):
         service.public_collection_miners()
     assert len(started) == 2
+
+
+def test_refresh_that_cannot_start_a_thread_keeps_serving_and_retries(tmp_path, monkeypatch):
+    import threading
+
+    import lab_arena.service as service_module
+
+    real_thread = threading.Thread
+    calls = []
+    service = _miners_service(lambda name, args: calls.append(args) or [{"hotkey": HOTKEY}],
+                              tmp_path, monkeypatch)
+    service.public_collection_miners()
+    _age(service, None, service_module.COLLECTION_MINERS_TTL + 1)
+
+    class _NoThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(service_module.threading, "Thread", _NoThread)
+    assert service.public_collection_miners() == {"miners": [{"hotkey": HOTKEY}]}
+    # The failed flight is released, so the next stale read leads a fresh refresh.
+    assert service._collection_miners_flights == {}
+    monkeypatch.setattr(service_module.threading, "Thread", real_thread)
+    service.public_collection_miners()
+    _wait_until(lambda: len(calls) == 2 and not service._collection_miners_flights)
+
+
+def test_waiting_reader_gives_up_after_the_bounded_wait(tmp_path, monkeypatch):
+    import pytest
+
+    import lab_arena.service as service_module
+    from lab_arena.service import ArenaStoreUnavailable
+
+    service = _miners_service(lambda name, args: [], tmp_path, monkeypatch)
+    stuck = service_module._MinersFlight()
+    service._collection_miners_flights[None] = stuck
+    monkeypatch.setattr(service_module, "COLLECTION_MINERS_WAIT", 0.05)
+    with pytest.raises(ArenaStoreUnavailable):
+        service.public_collection_miners()
+    assert service._collection_miners_flights[None] is stuck

@@ -1,0 +1,269 @@
+"""The P-panel worker, its broker turn and its report, without provider calls."""
+from hashlib import sha256
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from lab_arena import collection_broker
+from lab_arena import collection_p_panel_spec as spec
+from lab_arena import collection_p_panel_worker as worker
+from lab_arena import p_panel_campaign as campaign
+from lab_arena import p_panel_cases as cases
+from lab_arena import ranked_campaign
+from lab_arena.collection_workflow import store_artifact
+from lab_arena.ranked_campaign import MINI, REVISIONS, SONNET, digest
+
+# Built before any test replaces the engine, so the frozen plans never see a stub.
+EXPERIMENT = spec.load(spec.plan("price_check")[0])
+worker.stage_batches()
+OPENING = [{"role": "system", "content": "Use the tools, then answer."}, {"role": "user", "content": "Find it."}]
+FORMAT = {"type": "json_schema", "json_schema": {"name": "actions", "strict": True, "schema": {"type": "object"}}}
+LOOKUP = json.dumps({"calls": [{"name": "lookup", "arguments": {"q": "owner"}}], "answer": None})
+FINAL = json.dumps({"calls": [], "answer": "Dana Reyes"})
+
+
+class Objects(dict):
+    def put(self, key, value):
+        self[key] = value
+
+    def get_bounded(self, key, maximum):
+        value = self[key]
+        assert len(value) <= maximum
+        return value
+
+
+def stub_engine(monkeypatch):
+    def registered(unit):
+        return {"unit": unit, "scenario_id": cases.scenario_id(unit), "task_sha256": "a" * 64,
+                "initial_messages_sha256": digest(OPENING), "action_schema_sha256": digest(FORMAT)}
+
+    def advance(root, unit, contents, *, end=None):
+        messages = [dict(m) for m in OPENING]
+        for index, content in enumerate(contents):
+            action = json.loads(content)
+            if not action["calls"]:
+                passed = action["answer"] == "Dana Reyes"
+                return {**{k: registered(unit)[k] for k in ("unit", "task_sha256", "initial_messages_sha256",
+                                                            "action_schema_sha256")},
+                        "state": "terminal", "finish": "answered", "turns": len(contents),
+                        "tool_call_counts": {"lookup": index}, "passed": passed, "score": 1.0 if passed else 0.0,
+                        "hard_fail": not passed, "verdict": {"reason": "private grader text"}}
+            messages += [{"role": "assistant", "content": content},
+                         {"role": "user", "content": json.dumps({"tool_results": [index]})}]
+        return {**{k: registered(unit)[k] for k in ("unit", "task_sha256", "initial_messages_sha256",
+                                                    "action_schema_sha256")},
+                "state": "open", "messages": messages, "response_format": FORMAT, "tool_call_counts": {}}
+
+    monkeypatch.setattr(campaign, "cases", SimpleNamespace(
+        advance=advance, case=registered, scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
+        HARNESS_COMMIT=cases.HARNESS_COMMIT, CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256))
+
+
+def lease(slot, **changes):
+    case, arm, _ = EXPERIMENT.slots[slot]
+    return {**dict(job_id=f"job-{slot}", lease_token="lease", slot=slot, mode="live", batch_id=EXPERIMENT.batch_id,
+                   model=arm["model"], scenario_id=case["scenario_id"], harness_commit=cases.HARNESS_COMMIT,
+                   price_microusd=0, budget_microusd=arm["budget_microusd"], reward_rate_bps=13000,
+                   miner_hotkey="miner", owner_coldkey="owner"), **changes}
+
+
+def reply_for(model, index, content):
+    return {"id": f"gen-{index}", "model": REVISIONS[model], "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+            "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": content}}]}
+
+
+def run_worker(monkeypatch, job, failure=None):
+    stub_engine(monkeypatch)
+    completed, timeouts = [], []
+    intake = SimpleNamespace(claim_pool=lambda *args, **kw: job, complete=lambda *args: completed.append(args))
+    objects = Objects()
+
+    def routed(broker, turn, body, timeout):
+        timeouts.append(timeout)
+        content = [LOOKUP, FINAL][turn]
+        recorded = reply_for(body["model"], turn, content)
+        if failure == "replay_mismatch" and turn == 1:
+            recorded = reply_for(body["model"], turn, json.dumps({"calls": [], "answer": "someone else"}))
+        wire, raw = ranked_campaign.wire_bytes(body), json.dumps(recorded).encode()
+        generation = "gen-0" if failure == "duplicate_generation" else recorded["id"]
+        broker.record_exchange(f"eval-{turn}", sha256(wire).hexdigest(), sha256(raw).hexdigest(),
+                               200, 25, generation, wire, raw)
+        return reply_for(body["model"], turn, content)
+
+    def usage(adapter):
+        return {"providers": {"openrouter": {"used": 2, "inflight": 0}}, "settled_microusd": 50,
+                "reserved_or_uncertain_microusd": 25 if failure == "uncertain" else 0, "inflight_calls": 0}
+
+    monkeypatch.setattr(worker.CollectionBroker, "p_panel_evaluation_call", routed)
+    monkeypatch.setattr(worker.CollectionBroker, "usage", usage)
+    args = (EXPERIMENT, "root", intake, None, objects, None, {}, lambda _: SimpleNamespace(coldkey="owner"), lambda: 1)
+    return args, completed, objects, timeouts
+
+
+@pytest.mark.parametrize("slot", [0, 1])
+def test_worker_replays_and_settles_only_a_complete_original_bill(monkeypatch, slot):
+    from lead_order_vault import provider_inference
+    job = lease(slot)
+    args, completed, objects, timeouts = run_worker(monkeypatch, job)
+    assert worker.execute(*args) == 1
+    assert len(completed) == 1 and completed[0][2] == "accepted"
+    assert completed[0][3] == {"training_status": "evaluation_only", "payment_rule": EXPERIMENT.raw["payment_rule"]}
+    assert timeouts == [worker.CALL_TIMEOUT_SECONDS] * 2
+    assert worker.CALL_TIMEOUT_SECONDS <= provider_inference.MAX_TIMEOUT_SECONDS
+    [key] = objects
+    assert key.startswith(f"collection/{EXPERIMENT.batch_id}/{job['job_id']}/p-panel-evaluation-")
+    stored = json.loads(objects[key])
+    assert (stored["slot"], stored["unit"], stored["settled_microusd"]) == (slot, EXPERIMENT.slots[slot][0]["unit"], 50)
+    assert [row["id"] for row in stored["exchanges"]] == ["eval-0", "eval-1"]
+    assert stored["grade"]["model"] == job["model"] and stored["grade"]["passed"] is True
+
+    report = worker.report_jobs("root", [dict(job, status="accepted", artifact_sha256=completed[0][4])],
+                                objects, "price_check")
+    assert (report["schema"], report["batch"], report["use"]) == (
+        worker.REPORT_SCHEMA, EXPERIMENT.batch_id, "evaluation_only")
+    assert len(report["rows"]) == 80 and [row["slot"] for row in report["rows"]] == list(range(80))
+    row = report["rows"][slot]
+    assert row == {"slot": slot, "unit": EXPERIMENT.slots[slot][0]["unit"], "scenario_id": job["scenario_id"],
+                   "model": job["model"], "status": "accepted", "finish": "answered", "passed": True, "score": 1.0,
+                   "hard_fail": False, "turns": 2, "requests": 2, "input_tokens": 200, "output_tokens": 20,
+                   "settled_microusd": 50}
+    assert all(other["status"] == "not_run" for other in report["rows"] if other["slot"] != slot)
+    assert "private grader text" not in json.dumps(report) and "Dana Reyes" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("failure,changes,evidence", [
+    ("uncertain", {}, True),
+    ("duplicate_generation", {}, True),
+    ("replay_mismatch", {}, True),
+    (None, {"reward_rate_bps": 12500}, False),
+    (None, {"model": MINI}, False),
+    (None, {"budget_microusd": 2_000_001}, False),
+    (None, {"harness_commit": "0" * 40}, False),
+    (None, {"mode": "pilot"}, False),
+    (None, {"price_microusd": 1}, False),
+    (None, {"owner_coldkey": "someone-else"}, False),
+])
+def test_worker_fails_the_lease_and_keeps_the_paid_exchanges(monkeypatch, failure, changes, evidence):
+    job = lease(0, **changes)
+    args, completed, objects, _ = run_worker(monkeypatch, job, failure)
+    with pytest.raises(Exception):
+        worker.execute(*args)
+    assert len(completed) == 1 and completed[0][2] == "failed" and completed[0][3] == {}
+    if not evidence:
+        assert completed[0][4] is None and not objects
+        return
+    [key] = objects
+    assert key.startswith(f"collection/{EXPERIMENT.batch_id}/job-0/p-panel-interruption-")
+    assert completed[0][4] == "sha256:" + sha256(objects[key]).hexdigest()
+    report = worker.report_jobs("root", [dict(job, status="failed", artifact_sha256=completed[0][4])],
+                                objects, "price_check")
+    assert {k: report["rows"][0][k] for k in ("status", "finish", "passed", "settled_microusd")} == {
+        "status": "failed", "finish": None, "passed": None, "settled_microusd": 50}
+
+
+def test_report_marks_unfinished_and_unbilled_slots_and_refuses_a_changed_roster(monkeypatch):
+    stub_engine(monkeypatch)
+    jobs = [dict(lease(2), status="failed", artifact_sha256=None), dict(lease(3), status="running")]
+    rows = worker.report_jobs("root", jobs, Objects(), "price_check")["rows"]
+    assert (rows[2]["status"], rows[2]["settled_microusd"], rows[3]["status"]) == ("failed", None, "not_run")
+    for bad in ([dict(lease(2), status="running")] * 2, [dict(lease(2), status="running", model=MINI)],
+                [dict(lease(2), status="running", slot=80)], [dict(lease(2), status="running", batch_id=spec.batch_id("remainder"))]):
+        with pytest.raises(ValueError):
+            worker.report_jobs("root", bad, Objects(), "price_check")
+
+
+def test_report_refuses_an_artifact_whose_grade_or_bill_was_edited(monkeypatch):
+    stub_engine(monkeypatch)
+    job = lease(0)
+    sent = []
+
+    def provider(body):
+        sent.append((body, reply_for(SONNET, len(sent), [LOOKUP, FINAL][len(sent)])))
+        return sent[-1][1]
+
+    grade = campaign.run_case("root", EXPERIMENT.slots[0][0]["unit"], SONNET, provider)
+    exchanges = [{"id": f"eval-{i}", "request_sha256": digest(body), "response": json.dumps(reply),
+                  "response_sha256": sha256(json.dumps(reply).encode()).hexdigest(), "cost_microusd": 25,
+                  "generation_id": reply["id"]} for i, (body, reply) in enumerate(sent)]
+    for edit in ({"grade": dict(grade, passed=False)}, {"settled_microusd": 49},
+                 {"exchanges": [dict(exchanges[0], cost_microusd=-1), exchanges[1]]},
+                 {"exchanges": [dict(exchanges[0], response_sha256="0" * 64), exchanges[1]]}):
+        objects = Objects()
+        artifact = {"job_id": job["job_id"], "slot": 0, "unit": EXPERIMENT.slots[0][0]["unit"], "grade": grade,
+                    "exchanges": exchanges, "settled_microusd": 50, **edit}
+        ref = store_artifact(objects, EXPERIMENT.batch_id, job["job_id"], worker.EVALUATION_KIND, artifact)
+        with pytest.raises(ValueError):
+            worker.report_jobs("root", [dict(job, status="accepted", artifact_sha256=ref["sha256"])], objects,
+                               "price_check")
+
+
+class _Broker(collection_broker.CollectionBroker):
+    def _call(self, request_id, provider, url, content, reserve, *, model=None, timeout=120, **kwargs):
+        self.sent = (request_id, provider, url, json.loads(content), reserve, model, timeout)
+        return {"ok": True}
+
+
+@pytest.mark.parametrize("slot", [0, 1])
+def test_broker_turn_binds_lease_route_budget_and_request_shape(monkeypatch, slot):
+    monkeypatch.setattr(collection_broker.broker, "max_openrouter_cost_microusd", lambda *a, **kw: 1234)
+    job = lease(slot)
+    model = job["model"]
+    body = {"model": model, "messages": OPENING, "response_format": FORMAT, "max_tokens": 8192,
+            "provider": campaign.provider_policy(model), "usage": {"include": True}}
+
+    def broker(**changes):
+        return _Broker(None, None, None, dict(job, **changes), {}, routes=campaign.ROUTES)
+
+    adapter = broker()
+    assert adapter.p_panel_evaluation_call(3, body, 300) == {"ok": True}
+    assert adapter.sent == ("eval-3", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
+                            body, 1234, model, 300)
+    for changes, turn, request, routes in [
+        ({"mode": "pilot"}, 0, body, None),
+        ({"batch_id": "pool-" + "0" * 64}, 0, body, None),
+        ({"budget_microusd": campaign.CAPS_MICROUSD[model] + 1}, 0, body, None),
+        ({"model": "openai/gpt-6.2-sol"}, 0, dict(body, model="openai/gpt-6.2-sol"), None),
+        ({}, cases.MAX_TURNS, body, None),
+        ({}, True, body, None),
+        ({}, -1, body, None),
+        ({}, 0, dict(body, model=MINI if model == SONNET else SONNET), None),
+        ({}, 0, dict(body, max_tokens=4096), None),
+        ({}, 0, dict(body, provider={**body["provider"], "allow_fallbacks": True}), None),
+        ({}, 0, body, {model: campaign.ROUTES[model]}),
+    ]:
+        adapter = broker(**changes)
+        if routes is not None:
+            adapter.routes = routes
+        with pytest.raises(collection_broker.CollectionCallError, match="P-panel evaluation lease"):
+            adapter.p_panel_evaluation_call(turn, request, 300)
+        assert not hasattr(adapter, "sent")
+    # The ranked turn never pays for a P-panel lease.
+    with pytest.raises(collection_broker.CollectionCallError, match="ranked evaluation lease"):
+        broker().ranked_evaluation_call(0, body, 300)
+
+
+def test_a_failed_lease_reports_the_database_bill_not_only_captured_exchanges():
+    job = lease(0)
+    objects = Objects()
+    usage = {"settled_microusd": 777, "reserved_or_uncertain_microusd": 0, "inflight_calls": 0}
+    ref = store_artifact(objects, EXPERIMENT.batch_id, job["job_id"], worker.INTERRUPTION_KIND,
+                         {"slot": 0, "grade": None, "exchanges": [], "usage": usage})
+    report = worker.report_jobs("root", [dict(job, status="failed", artifact_sha256=ref["sha256"])],
+                                objects, "price_check")
+    assert (report["rows"][0]["status"], report["rows"][0]["settled_microusd"]) == ("failed", 777)
+
+
+def test_the_printed_summary_never_shows_an_outcome():
+    rows = [{"slot": 0, "unit": "contact-P9:40000131", "scenario_id": "PC9-s40000131", "model": SONNET,
+             "status": "accepted", "finish": "answered", "passed": True, "score": 1.0, "hard_fail": False,
+             "turns": 6, "requests": 6, "input_tokens": 9000, "output_tokens": 600, "settled_microusd": 41000},
+            {"slot": 1, "unit": "contact-P9:40000131", "scenario_id": "PC9-s40000131", "model": MINI,
+             "status": "failed", "finish": None, "passed": None, "score": None, "hard_fail": None, "turns": None,
+             "requests": None, "input_tokens": None, "output_tokens": None, "settled_microusd": 900}]
+    summary = worker.blinded_summary({"batch": EXPERIMENT.batch_id, "stage": "price_check",
+                                      "use": "evaluation_only", "rows": rows})
+    text = json.dumps(summary)
+    assert not any(f'"{word}"' in text for word in ("passed", "score", "hard_fail", "verdict"))
+    assert summary["arms"][SONNET]["settled_microusd"] == 41000
+    assert summary["arms"][MINI]["status"] == {"failed": 1}

@@ -1579,3 +1579,65 @@ def test_standing_vault_apply_requires_existing_authorization(monkeypatch, capsy
     monkeypatch.setattr(MODULE, "_configure_secret", lambda *a, **k: pytest.fail("unauthorized remote call"))
     assert MODULE.main(["--standing-vault", "disabled", "--apply", "--allowed-account", "493765492819"]) == 2
     assert MODULE.AUTH_ENV in capsys.readouterr().err
+
+
+def _p_panel_harness_request(**overrides):
+    request = {
+        "secret_id": MODULE.GATEWAY_SECRET,
+        "allowed_accounts": ["493765492819"],
+        "apply": True,
+        "role": "p_panel_harness_only",
+        "aliases": {},
+        "updates": {MODULE.P_PANEL_HARNESS_KEY: MODULE.P_PANEL_HARNESS_PATH},
+    }
+    request.update(overrides)
+    return request
+
+
+def test_p_panel_harness_path_is_the_worker_install_of_the_pinned_commit():
+    from lab_arena import p_panel_cases
+    paid = "/home/ec2-user/.local/share/leadpoet/collection/pilot/paid/"
+    assert MODULE.P_PANEL_HARNESS_KEY == p_panel_cases.HARNESS_ENV
+    assert MODULE.P_PANEL_HARNESS_PATH == str(p_panel_cases.harness_root(paid + "experiment-inputs"))
+
+
+def test_operator_p_panel_harness_writes_only_its_key():
+    raw = json.dumps({"KEEP": "fixture-sensitive-value"})
+    client = _MemorySecrets(raw)
+    result = MODULE._configure_secret_request(_p_panel_harness_request(), client=client, account="493765492819")
+    assert result["changed_keys"] == [MODULE.P_PANEL_HARNESS_KEY] and result["applied"] is True
+    updated = json.loads(client.state["versions"][client.state["current"]])
+    assert updated == {"KEEP": "fixture-sensitive-value", MODULE.P_PANEL_HARNESS_KEY: MODULE.P_PANEL_HARNESS_PATH}
+
+
+@pytest.mark.parametrize("override, expected", [
+    ({"secret_id": MODULE.VALIDATOR_SECRET}, "p_panel_harness_scope_invalid"),
+    ({"updates": {MODULE.P_PANEL_HARNESS_KEY: "/tmp/not-pinned"}}, "p_panel_harness_path_invalid"),
+    ({"updates": {MODULE.P_PANEL_HARNESS_KEY: MODULE.P_PANEL_HARNESS_PATH, "KEEP": "changed"}},
+     "p_panel_harness_scope_invalid"),
+    ({"aliases": {"SOURCE": MODULE.P_PANEL_HARNESS_KEY}}, "p_panel_harness_scope_invalid"),
+    ({"service_key": "sb_secret_forbidden"}, "p_panel_harness_scope_invalid"),
+    ({"role": "gateway"}, "p_panel_harness_scope_invalid"),
+    ({"role": "ranked_harness_only"}, "ranked_harness_scope_invalid"),
+    ({"role": "ranked_harness_only", "updates": {MODULE.RANKED_HARNESS_KEY: MODULE.RANKED_HARNESS_PATH,
+                                                 MODULE.P_PANEL_HARNESS_KEY: MODULE.P_PANEL_HARNESS_PATH}},
+     "ranked_harness_scope_invalid"),
+])
+def test_operator_p_panel_harness_rejects_scope_expansion_without_write(override, expected):
+    raw = json.dumps({"KEEP": "same"})
+    client = _MemorySecrets(raw)
+    with pytest.raises(MODULE.ConfigurationError, match=expected):
+        MODULE._configure_secret_request(_p_panel_harness_request(**override), client=client, account="493765492819")
+    assert client.puts == []
+
+
+def test_p_panel_harness_cli_routes_only_pinned_gateway_key(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(MODULE, "_configure_secret",
+                        lambda request, **authority: calls.append((request, authority)) or {"ok": True})
+    assert MODULE.main(["--p-panel-harness", "--check", "--allowed-account", "493765492819",
+                        "--aws-profile", "fixture-profile"]) == 0
+    assert calls == [(_p_panel_harness_request(apply=False), {"profile": "fixture-profile"})]
+    with pytest.raises(SystemExit):
+        MODULE.build_parser().parse_args(["--p-panel-harness", "--ranked-harness",
+                                          "--allowed-account", "493765492819"])

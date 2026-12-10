@@ -286,6 +286,9 @@ def main(argv=None):
     if argv and argv[0] == "ranked-prospecting":
         from scripts.collection_ranked_prospecting import cli
         return cli(argv[1:])
+    if argv and argv[0] == "p-panel":
+        from scripts.collection_p_panel import cli
+        return cli(argv[1:])
     if argv and argv[0] == "icp-fit":
         from scripts.collection_icp_fit import cli
         return cli(argv[1:])

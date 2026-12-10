@@ -49,8 +49,9 @@ The [miner-funded inference guide](provider-inference.md) describes the consent 
   a new model needs no release. A roster may also set `reasoning`,
   `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`,
   `repetition_penalty`, `min_p`, `top_a`, `seed`, `stop` and `verbosity`,
-  each type- and range-checked. Training chat
-  takes the same list (`provider_inference.CHAT_OPTIONS`). OpenRouter bills reasoning against `max_tokens` on most
+  each type- and range-checked. Training and
+  live (standing) chat take the same list (`provider_inference.CHAT_OPTIONS`);
+  standing chat keeps its own reasoning shape. OpenRouter bills reasoning against `max_tokens` on most
   providers; a roster that turns reasoning on for a route that bills it
   separately carries that risk with its route choice. Reasoning that is on
   needs `max_tokens` above 1,024. Every other field and any repeated JSON

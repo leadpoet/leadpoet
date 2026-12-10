@@ -103,8 +103,10 @@ MIN_CALLER_TOKEN = 32
 OPENROUTER_CURRENT_KEY_URL = "https://openrouter.ai/api/v1/key"
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/keys/{key_hash}"
 # Only the previously shipped legacy student. New teachers use consent-bound
-# provider inference. Their model/provider pins belong to the training registry.
-_DIRECT_LICENSE_CHAT_ROUTES = frozenset({("thinkingmachines/inkling-2-mini", "primeintellect/fp4")})
+# provider inference. Its open-weight license (Apache-2.0) allows training on
+# its outputs from any host, so its standing chat may omit OpenRouter's
+# distillable-text filter on whichever single ZDR route the gateway pins.
+_DIRECT_LICENSE_CHAT_MODELS = frozenset({"thinkingmachines/inkling-2-mini"})
 
 # Evaluation is a generic, non-training namespace.  It deliberately contains
 # no model, campaign, or case allowlist; the gateway acknowledgement binds the
@@ -862,12 +864,18 @@ class Vault:
                             or t.get("type") != "function" or not isinstance(t.get("name"), str) for t in tools)):
                     raise ValueError
             else:
-                allowed = common_fields | {"messages", "max_tokens", "usage", "response_format"}
+                # The shared sampling options, checked as on every chat path.
+                # Reasoning keeps its existing standing shape; the gateway binds the bytes.
+                allowed = (common_fields | {"messages", "max_tokens", "usage", "response_format"}
+                           | set(provider_inference.CHAT_OPTIONS))
                 if (parsed.get("usage") != {"include": True} or not isinstance(tools, list)
                         or any(not isinstance(t,dict) or set(t) != {"type","function"} or t.get("type") != "function" for t in tools)
                         or not isinstance(parsed.get("messages"),list) or not parsed["messages"]
                         or any(not isinstance(m,dict) or not isinstance(m.get("content"),str)
                                or m.get("role") not in ("system","user","assistant","tool") for m in parsed["messages"])):
+                    raise ValueError
+                if any(not provider_inference.CHAT_OPTIONS[name](parsed[name], parsed.get("max_tokens"))
+                       for name in set(parsed) & set(provider_inference.CHAT_OPTIONS) - {"reasoning"}):
                     raise ValueError
             only = policy["only"] if isinstance(policy, dict) and "only" in policy else None
             direct_license = (
@@ -875,7 +883,7 @@ class Vault:
                 and isinstance(only, list)
                 and len(only) == 1
                 and isinstance(only[0], str)
-                and (parsed.get("model"), only[0]) in _DIRECT_LICENSE_CHAT_ROUTES
+                and parsed.get("model") in _DIRECT_LICENSE_CHAT_MODELS
             )
             if (
                 set(parsed) - allowed

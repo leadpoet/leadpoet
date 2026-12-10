@@ -281,6 +281,63 @@ def test_legacy_standing_chat_shape_remains_unchanged():
     assert "purpose" not in claims[0]
 
 
+@pytest.mark.parametrize(
+    "model, route, admitted",
+    [
+        # The open-weight student may skip the distillable filter on any one ZDR route.
+        ("thinkingmachines/inkling-2-mini", "primeintellect/fp4", True),
+        ("thinkingmachines/inkling-2-mini", "primeintellect/flex", True),
+        # Every other model keeps the filter.
+        ("future/provider-model", "provider/route", False),
+    ],
+)
+def test_standing_chat_distillable_filter_exception_is_per_model(model, route, admitted):
+    payload = wire()
+    payload.pop("response_format")
+    payload["provider"].pop("require_parameters")
+    payload.update(model=model)
+    payload["provider"]["only"] = [route]
+    vault, claims = _vault(lambda claim: {"authorized": True, "request_hash": claim["request_hash"],
+                                          "boot": claim["boot"]})
+    scope = {"job": "legacy-job", "lease": "legacy-lease", "request": "legacy-request"}
+    if admitted:
+        assert _authorize(vault, scope=scope, payload=payload) is False
+        assert claims[0]["route"] == route
+    else:
+        with pytest.raises(VaultError, match="standing_reservation_unavailable"):
+            _authorize(vault, scope=scope, payload=payload)
+        assert claims == []
+
+
+@pytest.mark.parametrize(
+    "options, admitted",
+    [
+        ({"temperature": 0.7, "top_p": 0.9, "seed": 7, "stop": ["END"], "top_k": 40, "verbosity": "low"}, True),
+        ({"min_p": 0.05, "frequency_penalty": -1, "presence_penalty": 1, "repetition_penalty": 1.1}, True),
+        ({"temperature": 3}, False),
+        ({"seed": True}, False),
+        ({"stop": []}, False),
+        ({"logprobs": True}, False),
+    ],
+)
+def test_standing_chat_takes_the_shared_sampling_options(options, admitted):
+    payload = wire()
+    payload.pop("response_format")
+    payload["provider"].pop("require_parameters")
+    payload["provider"]["enforce_distillable_text"] = True
+    payload.update(options)
+    vault, claims = _vault(lambda claim: {"authorized": True, "request_hash": claim["request_hash"],
+                                          "boot": claim["boot"]})
+    scope = {"job": "legacy-job", "lease": "legacy-lease", "request": "legacy-request"}
+    if admitted:
+        assert _authorize(vault, scope=scope, payload=payload) is False
+        assert len(claims) == 1
+    else:
+        with pytest.raises(VaultError, match="standing_reservation_unavailable"):
+            _authorize(vault, scope=scope, payload=payload)
+        assert claims == []
+
+
 @pytest.mark.parametrize("request_id", ["job-1", "eval-", "eval-64", "eval-" + "x" * 64])
 def test_evaluation_request_id_is_reserved(request_id):
     vault, claims = _vault({"authorized": True})

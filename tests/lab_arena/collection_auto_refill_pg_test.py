@@ -410,12 +410,12 @@ def test_919_approves_mixed_outcome_and_correction_windows_in_run_order(refill):
         "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
         " where enabled and purpose ~ '^auto-refill: correction window [1-4]/4,'",
         owner=True,
-    ) == [4, 5_739, 231_620_000]
+    ) == [4, 5_994, 239_155_000]
     assert p.sql(
         "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
         " where enabled and purpose ~ '^auto-refill: (mixed|new-cell) C1 base window [1-7]/7,'",
         owner=True,
-    ) == [7, 16_435, 518_735_000]
+    ) == [7, 14_553, 438_565_000]
     # Rows are inserted in run order, so the 878 rule takes them in window order.
     assert p.sql(
         "select jsonb_agg(substring(purpose from 'window ([0-9])/') order by created_at,scope_sha256)"

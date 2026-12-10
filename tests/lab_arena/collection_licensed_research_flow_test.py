@@ -994,3 +994,26 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     assert len(posts) == (12 if enforcing else 14)
     assert sorted(content_reads) == (sorted(generated) if enforcing else [])
     assert len(generated) == (8 if enforcing else 9)
+
+    if not enforcing:
+        # These signed jobs exercise a shared payer as well as independently funded model and tool keys.
+        for version in (785, 825, 851, 866, 907, 914, 918, 918):
+            apply(p, next(SCRIPTS.glob(f"{version}-*.sql")))
+        page = p.sql("select public.collection_public_miners_v1(null)", owner=True)
+        public = {row["hotkey"]: row for row in page}
+        activity = p.sql("""select jsonb_object_agg(payer, jsonb_build_object('count',n,'last',last_paid)) from (
+            select k.miner_hotkey payer,count(distinct c.job_id) n,max(c.created_at) last_paid
+            from collection_calls c join collection_call_receipts r using(job_id,request_id)
+            join collection_keys k using(key_id) join collection_jobs j using(job_id)
+            where j.mode='live' and r.cost_microusd>0 and
+              ((c.provider='openrouter' and c.key_id=j.openrouter_key_id) or
+               (c.provider='deepline' and c.key_id=j.deepline_key_id)) group by k.miner_hotkey) t""", owner=True)
+        quotes = p.rpc("reward_quotes", active_epoch+1)["quotes_microusd"]
+        for payer, paid in activity.items():
+            assert public[payer]["funded_runs"] == paid["count"]
+            assert public[payer]["last_funded_at"] == paid["last"]
+            assert public[payer]["epochs"].get(str(active_epoch+1), 0) == quotes.get(payer, 0)
+        # A tool payer can be on a different public page from the model payer.
+        for i, row in enumerate(page[:-1]):
+            tail = p.sql("select public.collection_public_miners_v1(%s)", (row["hotkey"],), owner=True)
+            assert tail == page[i+1:]

@@ -562,6 +562,9 @@ def main(argv=None):
         p.error("ICP comparison results are evaluation only; use prepare_collection_experiment icp-fit report")
     if raw.get("schema") == collection_gtm_workflows.SCHEMA:
         p.error("GTM workflow results are evaluation only; use prepare_collection_experiment gtm-workflows report")
+    from lab_arena import collection_email_rl
+    if raw.get("schema") == collection_email_rl.SCHEMA:
+        p.error("email RL drafts are evaluation only; use prepare_collection_experiment email-rl attempts")
     if raw.get("schema") == collection_research_pool.SCHEMA:
         if args.action != "export":
             p.error("licensed research supports export of independently verified completed jobs")

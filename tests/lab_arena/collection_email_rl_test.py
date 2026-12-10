@@ -1,0 +1,269 @@
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+from types import SimpleNamespace
+from unittest.mock import Mock
+from urllib.parse import urlsplit
+
+import pytest
+
+from lab_arena import broker, collection_email_rl as email_rl, collection_vault as gateway, ranked_campaign
+from lead_order_vault import envelope
+from lead_order_vault.vault import EVALUATION_NAMESPACE, EVALUATION_PURPOSE, Vault, VaultError
+
+MIGRATION = Path(__file__).resolve().parents[2] / "scripts" / "911-email-rl-evaluation-rosters.sql"
+
+BATCHES = {
+    "mini": "pool-05fada4d3bb1c354c2da553c52fbecd9934ef6dc89f8b07a0f599fb49e55b648",
+    "kimi": "pool-7c66c7cfc67336663eb7595e9ed78bc7fa06423b1b76293692bdb21c038995d8",
+    "mistral": "pool-e7594d5dae8e3b3bb106d9de79a4ee2ed9eb872ea3e9000b2168b2d781be0be8",
+    "flash": "pool-2340ce2dc85676ef5b665576145191d9221e50657a4d8feed55425fe12d9ac8a",
+    "luna": "pool-50646742adb42306a426d1dbc008bfe72f036f59b9c9e9a35cd5fca8a6070721",
+    "sol": "pool-3b82e91511b113d6ff9db044f4884881830ea486571969be08ba820db07d7bb9",
+}
+
+SCOPES = {
+    ("mini", True): "9837fec083ee95a07f12907c1a8e0f78b158bfd7b73c682a24664e65995f0678",
+    ("mini", False): "52586a45489134665a285046aab668b81846e9e3c2b9bca39e8fdf12e0ec3d5d",
+    ("kimi", True): "b531ced0dda5876ca513174f6476f238d9cd56bb96a23b0419b03934333217ed",
+    ("kimi", False): "75aafa1ef6f0aa0dc61e4e11174b94b027cc7665662ecf53c512c622d1b2f52b",
+    ("mistral", True): "10db0db10cf9c07c0c341e6438bba5710bc2553f07a955ed0f1add59da048df8",
+    ("mistral", False): "33ac461a175cbd977d68ecddf5af87f1d140f99873f1bd011eed1ed85938f887",
+    ("flash", True): "13e8c61325fc8df36b4966c1baa00cb1b08f4a59efe7aea33df3d107c6d4d47b",
+    ("flash", False): "32bac156e48c84bdabeafd4419eaf975ec820e1cefebf0abcfb331500c4b0114",
+    ("luna", True): "385f5b02c7d554c52e39fe582c4d3ea3832c4395fba9259a8d7923bfeaca8939",
+    ("luna", False): "0f2ad605e49efa0446cd7051fa234d3c0e5448bbf897c8930d034e7dd434527b",
+    ("sol", True): "29432fe170191253b97c149cde0bd87291edc95731c37a152dfdad472824dc90",
+    ("sol", False): "58035b51acefe6e02707a53c6f2a46ebea1c17069bb634f86efa9002c85ec648",
+}
+
+
+@pytest.mark.parametrize("cell,canary", sorted(SCOPES))
+def test_receipts_match_migration_911(tmp_path, capsys, cell, canary):
+    from scripts.prepare_collection_experiment import main
+
+    path = tmp_path / "scope.json"
+    argv = ["email-rl", "plan", "--roster", cell, "--receipt", str(path)] + (["--canary"] if canary else [])
+    assert main(argv) == 0
+    plan = json.loads(capsys.readouterr().out)
+    briefs = 600 if email_rl.CELLS[cell][0] == "anchors" else 200
+    assert plan["batch"] == BATCHES[cell] == email_rl.batch_id(cell)
+    assert plan["selected_slots"] == (2 if canary else briefs - 2)
+    assert plan["selected_cap_microusd"] == plan["selected_slots"] * email_rl.CAP_MICROUSD
+    assert sha256(path.read_bytes()).hexdigest() == plan["scope_sha256"] == SCOPES[cell, canary]
+    sql = MIGRATION.read_text()
+    assert f"('{SCOPES[cell, canary]}',{plan['selected_slots']},{plan['selected_cap_microusd']}::bigint)" in sql
+
+
+def test_migration_scenarios_and_batches_match_the_frozen_slots():
+    sql = MIGRATION.read_text()
+    rows = re.findall(r"\(email_(\w+),\w+,'([^']+)',(\d+),(\d+),(\d+)\)", sql)
+    assert {r[0] for r in rows} == set(email_rl.CELLS)
+    for cell, route, base, briefs, canary in rows:
+        base, briefs, canary = int(base), int(briefs), int(canary)
+        assert f"email_{cell} constant text:='{BATCHES[cell]}'" in sql
+        assert email_rl.routes(cell) == {email_rl.CELLS[cell][2]: route}
+        formula = [f"ER-s{canary if s == 0 else base + s - 1 + (base + s - 1 >= canary)}" for s in range(briefs)]
+        assert formula == [email_rl.scenario_for(b) for b in email_rl.slot_briefs(cell)]
+        assert len(set(formula)) == briefs == len(email_rl.slot_hashes(cell))
+    assert sql.count("budget_microusd=50000") == len(email_rl.CELLS)
+
+
+def test_closed_models_see_only_evaluation_briefs():
+    closed = {ranked_campaign.LUNA, ranked_campaign.SOL}
+    for cell, (block, requested, model, _) in email_rl.CELLS.items():
+        if model in closed or requested in closed:
+            assert block == "closed_eval"
+            assert all(not brief.startswith("ER-train-") for brief in email_rl.slot_briefs(cell))
+            assert email_rl.manifest(cell)["arms"][0]["model"] == model
+    assert "train" not in email_rl.BLOCKS["closed_eval"]["splits"]
+
+
+@pytest.mark.parametrize("cell", email_rl.ROSTERS)
+def test_manifest_round_trips_and_loads(cell):
+    raw = email_rl.manifest(cell)
+    assert json.loads(json.dumps(raw)) == raw
+    spec = email_rl.load(json.loads(json.dumps(raw)))
+    assert spec.batch_id == BATCHES[cell]
+    assert email_rl.roster_for_batch(spec.batch_id) == cell
+    assert [c["scenario_id"] for c, _, _ in spec.slots] == [email_rl.scenario_for(b) for b in email_rl.slot_briefs(cell)]
+    from lab_arena.collection_experiment import load_experiment
+
+    assert load_experiment(raw, "").batch_id == spec.batch_id
+
+
+@pytest.mark.parametrize("cell", email_rl.ROSTERS)
+def test_request_is_a_strict_single_route_evaluation_body(cell):
+    body = email_rl.request_for(cell, "Write to the fixture buyer.")
+    model = email_rl.CELLS[cell][2]
+    assert body["model"] == model and body["max_tokens"] == email_rl.max_tokens(cell)
+    assert body["provider"] == ranked_campaign.provider_policy(model)
+    assert body["response_format"] == email_rl.RESPONSE_SCHEMA
+    assert ("reasoning" in body) is email_rl.CELLS[cell][3]
+    with pytest.raises(ValueError):
+        email_rl.request_for(cell, " ")
+
+
+def _authorize(monkeypatch, cell, wire, calls, scope=None):
+    model = email_rl.CELLS[cell][2]
+    header = SimpleNamespace(provider="openrouter", miner_hotkey="miner")
+    scope = scope or dict(namespace=EVALUATION_NAMESPACE, purpose=EVALUATION_PURPOSE, job="job-1", lease="lease-1",
+                          request="eval-0")
+    token = "fixture-token" * 4
+    monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
+    monkeypatch.setattr(gateway, "route_prices", lambda *a, **k: dict.fromkeys(broker.PRICED_COMPONENTS, "0"))
+
+    def native(name, params):
+        calls.append((name, params.get("p_batch"), params["p_scenario"], params["p_route"]))
+        return {"authorized": True, "request_hash": params["p_hash"], "boot": params["p_boot"]}
+
+    db = SimpleNamespace(rpc=Mock(side_effect=native))
+    vault = Vault.__new__(Vault)
+    vault.boot_id = "boot-1"
+    vault._standing_decision = lambda doc: gateway.consume(db, doc, envelope.reservation_mac(token.encode(), doc))
+    return Vault._authorize_standing(vault, scope, "POST", urlsplit("/api/v1/chat/completions"), wire, "sealed",
+                                     header)
+
+
+@pytest.mark.parametrize("cell", [c for c in email_rl.ROSTERS if not email_rl.CELLS[c][3]])
+def test_gateway_admits_only_the_frozen_email_rl_request(monkeypatch, cell):
+    model = email_rl.CELLS[cell][2]
+    body = email_rl.request_for(cell, "Write to the fixture buyer.")
+    wire = ranked_campaign.wire_bytes(body)
+    digest = sha256(wire).hexdigest()
+    monkeypatch.setattr(email_rl, "request_index", lambda: {(model, digest): "ER-s451"})
+    calls = []
+    assert _authorize(monkeypatch, cell, wire, calls) is False
+    assert calls == [("collection_consume_evaluation_request_v2", None, "ER-s451", email_rl.routes(cell)[model])]
+    other = ranked_campaign.wire_bytes(email_rl.request_for(cell, "Write to a different buyer."))
+    for tampered, scope in ((other, None), (wire, dict(namespace=EVALUATION_NAMESPACE, purpose=EVALUATION_PURPOSE,
+                                                         job="job-1", lease="lease-1", request="eval-1"))):
+        with pytest.raises(VaultError):
+            _authorize(monkeypatch, cell, tampered, calls, scope)
+    assert len(calls) == 1
+
+
+def test_gateway_refuses_frozen_hash_for_another_model(monkeypatch):
+    body = email_rl.request_for("kimi", "Write to the fixture buyer.")
+    wire = ranked_campaign.wire_bytes(body)
+    monkeypatch.setattr(email_rl, "request_index",
+                        lambda: {(ranked_campaign.LUNA, sha256(wire).hexdigest()): "ER-s451"})
+    calls = []
+    with pytest.raises(VaultError):
+        _authorize(monkeypatch, "kimi", wire, calls)
+    assert calls == []
+
+
+def test_broker_sends_only_the_leased_slot_request(monkeypatch):
+    from lab_arena.collection_broker import CollectionBroker, CollectionCallError
+
+    cell = "kimi"
+    body = email_rl.request_for(cell, "Write to the fixture buyer.")
+    digest = sha256(ranked_campaign.wire_bytes(body)).hexdigest()
+    monkeypatch.setattr(email_rl, "slot_hashes", lambda c: (digest, "0" * 64))
+    client = CollectionBroker.__new__(CollectionBroker)
+    client.job = {"batch_id": BATCHES[cell], "slot": 0, "mode": "live", "budget_microusd": email_rl.CAP_MICROUSD,
+                  "model": email_rl.CELLS[cell][2]}
+    client.routes = email_rl.routes(cell)
+    client.pricing = {}
+    monkeypatch.setattr(broker, "max_openrouter_cost_microusd", lambda *a, **k: 10_000)
+    sent = []
+    client._call = lambda *args, **kwargs: sent.append(args) or {"ok": True}
+    assert client.email_rl_draft(body) == {"ok": True}
+    assert sent and sent[0][0] == "eval-0"
+    client.job = dict(client.job, slot=1)
+    with pytest.raises(CollectionCallError):
+        client.email_rl_draft(body)
+    client.job = dict(client.job, slot=0, batch_id=BATCHES["luna"])
+    with pytest.raises(CollectionCallError):
+        client.email_rl_draft(body)
+    assert len(sent) == 1
+
+
+def test_parse_draft_requires_the_frozen_fields():
+    good = email_rl.parse_draft(json.dumps({"subject": "Hi", "body": "Short note.", "sources": ["s1"]}))
+    assert good == {"subject": "Hi", "body": "Short note.", "sources": ["s1"]}
+    for bad in ("not json", json.dumps({"subject": "Hi", "body": "x"}),
+                json.dumps({"subject": "Hi", "body": "x", "sources": "s1"})):
+        with pytest.raises(ValueError):
+            email_rl.parse_draft(bad)
+
+
+def test_install_inputs_checks_the_pinned_block(tmp_path):
+    from scripts.collection_email_rl import cli
+
+    block = tmp_path / "block"
+    block.mkdir()
+    (block / "requests.jsonl").write_text(json.dumps({"id": "x", "payload": {"instruction": "y"}}) + "\n")
+    with pytest.raises(ValueError):
+        cli(["install-inputs", "--block", "anchors", "--block-dir", str(block), "--directory", str(tmp_path / "in")])
+    assert not (tmp_path / "in").exists() or not any((tmp_path / "in").rglob("requests.jsonl"))
+
+
+def test_migration_keeps_every_910_batch_on_the_job_row_consume_path():
+    root = MIGRATION.parent
+
+    def v2(path):
+        text = path.read_text()
+        start = text.index("FUNCTION public.collection_consume_evaluation_request_v2")
+        return set(re.findall(r"pool-[0-9a-f]{64}", text[start:text.index("$$;", start)]))
+
+    previous = v2(root / "910-p-panel-evaluation-roster.sql")
+    assert v2(MIGRATION) == previous | set(BATCHES.values())
+
+
+@pytest.mark.parametrize("slot,content,status,stored_draft", [
+    (0, "not json", "failed", None),
+    (2, "not json", "accepted", None),
+    (2, json.dumps({"subject": "Hi", "body": "Short note.", "sources": []}), "accepted",
+     {"subject": "Hi", "body": "Short note.", "sources": []}),
+])
+def test_run_keeps_every_paid_reply_before_settling(monkeypatch, slot, content, status, stored_draft):
+    from lab_arena import collection_broker, collection_experiment, collection_prices, collection_workflow
+
+    cell = "kimi"
+    spec = email_rl.load(email_rl.manifest(cell))
+    case, arm, _ = spec.slots[slot]
+    job = {"job_id": "job-1", "lease_token": "lease", "batch_id": spec.batch_id, "mode": "live",
+           "harness_commit": email_rl.SOURCE, "scenario_id": case["scenario_id"], "model": arm["model"],
+           "budget_microusd": email_rl.CAP_MICROUSD, "slot": slot, "reward_rate_bps": 13000, "price_microusd": 0,
+           "miner_hotkey": "hk", "owner_coldkey": "ck"}
+    body = email_rl.request_for(cell, "Write to the fixture buyer.")
+    monkeypatch.setattr(email_rl, "installed_prompt", lambda *a: "Write to the fixture buyer.")
+    monkeypatch.setattr(email_rl, "slot_hashes", lambda c: (email_rl.request_hash(body),) * 3)
+    monkeypatch.setattr(collection_prices, "claim_at_current_price", lambda *a, **k: (job, {}))
+    reply = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+    raw = json.dumps(reply).encode()
+
+    class Broker:
+        def __init__(self, *a, **k):
+            pass
+
+        def email_rl_draft(self, sent):
+            assert sent == body
+            wire = ranked_campaign.wire_bytes(sent)
+            self.record_exchange("eval-0", sha256(wire).hexdigest(), sha256(raw).hexdigest(), 200, 1234, "gen-1",
+                                 wire, raw)
+            return reply
+
+        def usage(self):
+            return {"settled_microusd": 1234, "inflight_calls": 0, "reserved_or_uncertain_microusd": 0,
+                    "providers": {"openrouter": {"used": 1, "inflight": 0}}}
+
+    stored, finished = [], []
+    monkeypatch.setattr(collection_broker, "CollectionBroker", Broker)
+    monkeypatch.setattr(collection_workflow, "store_artifact",
+                        lambda objects, batch, run, kind, value: stored.append(value) or {"sha256": "a" * 64})
+    monkeypatch.setattr(collection_experiment, "finish_pool_job",
+                        lambda intake, db, j, st, quality, artifact, epoch: finished.append((st, artifact)))
+    owner = lambda hotkey: SimpleNamespace(coldkey="ck")
+    if status == "failed":
+        with pytest.raises(ValueError):
+            email_rl.run(spec, None, SimpleNamespace(claim_pool=print), None, None, None, {}, owner, None)
+    else:
+        assert email_rl.run(spec, None, SimpleNamespace(claim_pool=print), None, None, None, {}, owner, None) == 1
+    assert finished == [(status, "a" * 64)]
+    assert len(stored) == 1 and stored[0]["response"] == raw.decode() and stored[0]["cost_microusd"] == 1234
+    assert stored[0]["draft"] == stored_draft and (stored[0]["error"] is None) == (status == "accepted")

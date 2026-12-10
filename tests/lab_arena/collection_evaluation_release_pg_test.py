@@ -794,3 +794,42 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                       ranked_campaign.MINI)
     assert (pp_1["slot"], pp_1["scenario_id"], pp_1["budget_microusd"]) == (1, pp_cases[1], 150_000)
     settle_eval(pp_1, "primeintellect/flex", "p-panel-mini-1")
+
+    # 17. Migration 911: six single-model email RL rosters (600 anchor or 200 closed-eval briefs each).
+    from lab_arena import collection_email_rl as email_rl
+    install(p, 911)
+    install(p, 911)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 94
+    for cell in email_rl.ROSTERS:
+        er_batch = email_rl.batch_id(cell)
+        er_model = email_rl.CELLS[cell][2]
+        er_routes = email_rl.routes(cell)
+        er_cases = [email_rl.scenario_for(b) for b in email_rl.slot_briefs(cell)]
+        er_models = [er_model] * len(er_cases)
+        er_caps = {er_model: email_rl.CAP_MICROUSD}
+        for slot in range(3):
+            p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+                  (er_batch, slot), owner=True)
+
+        def claim_email():
+            return claim_eval(er_batch, email_rl.SOURCE, er_cases, er_models, er_caps, er_routes, er_model)
+
+        if cell == "sol":
+            # Step 6's 429 left Sol on azure in route backoff: a held route claims nothing.
+            assert claim_email() is None
+            p.sql("UPDATE collection_route_backoff SET unavailable_until=clock_timestamp()-interval '1 hour' "
+                  "WHERE model=%s AND route=%s", (er_model, er_routes[er_model]), owner=True)
+        e0 = claim_email()
+        assert (e0["slot"], e0["scenario_id"], e0["budget_microusd"]) == (0, er_cases[0], 50_000)
+        settle_eval(e0, er_routes[er_model], f"email-{cell}-0")
+        e1 = claim_email()
+        assert (e1["slot"], e1["scenario_id"]) == (1, er_cases[1])
+        # Slot 2 stays shut until both canary slots of the cell settle.
+        assert claim_email() is None
+        settle_eval(e1, er_routes[er_model], f"email-{cell}-1")
+        e2 = claim_email()
+        assert (e2["slot"], e2["scenario_id"]) == (2, er_cases[2])
+        # Single-turn: a second request on the same job is refused.
+        settle_eval(e2, er_routes[er_model], f"email-{cell}-2", extra_turn_blocked=True)
+        # Close the job so the next cell is not held by the live running-job cap.
+        assert p.rpc("finish", e2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"

@@ -48,6 +48,7 @@ from lab_arena.store import (
     PUBLIC_CONFIGURATION_FIELDS,
     PUBLIC_RESULTS_CONFIGURATION_FIELDS,
     hash_lease_token,
+    rpc_function_missing,
     safe_store_error_metadata,
 )
 from gateway.utils.hotkey_roles import (
@@ -462,6 +463,8 @@ HOT_ROUND_TTL_SECONDS = 2.0
 # reading may be reused while the store cannot answer, and how often the page retries
 # the store during that reuse. The ceiling bounds how wrong the published run counts
 # can be; the retry floor bounds how much of the store's budget a refusing page burns.
+# Like the miners page, an older reading under the ceiling is served at once while one
+# background refresh runs; only a caller with no such reading reads inline.
 COLLECTION_STATUS_TTL = 30.0
 COLLECTION_STATUS_STALE_CEILING = 600.0
 COLLECTION_STATUS_RETRY_FLOOR = 10.0
@@ -1270,9 +1273,9 @@ class ArenaService:
         # counts reused across a store outage cannot drift past the staleness ceiling
         # however many refreshes fail in a row.
         self._collection_status_cache: Optional[Tuple[float, str, Dict[str, Any], float]] = None
-        # One caller at a time asks the store for a refresh; the rest are served the
-        # reading already in hand rather than queueing behind that caller's request
-        # budget. The lock guards this flag and the cache, never the store call.
+        # At most one background refresh runs at a time; every caller holding a usable
+        # reading is served it rather than waiting on the store. The lock guards this
+        # flag and the cache, never the store call.
         self._collection_status_refreshing = False
         # Miners page rows by cursor, least recently used first: (read_at, rows).
         # The lock only guards these maps; it is never held across the store call.
@@ -2933,13 +2936,35 @@ class ArenaService:
             reusable = cached if cached is not None and cached[1] == mode else None
             usable = (reusable is not None
                       and time.monotonic() - reusable[3] < COLLECTION_STATUS_STALE_CEILING)
-            if self._collection_status_refreshing and usable:
-                # Another caller is already inside the store's request budget. Waiting
-                # for it would cost this caller the same budget for the same answer.
-                return dict(reusable[2], run_counts_stale=True)
-            self._collection_status_refreshing = True
-        try:
+            start_refresh = usable and not self._collection_status_refreshing
+            if start_refresh:
+                self._collection_status_refreshing = True
+        if not usable:
+            # Nothing servable in hand (a restart, a mode change, or past the ceiling):
+            # this caller reads inline and refuses as before if the store cannot answer.
             return self._refresh_collection_status(mode, reusable)
+        if start_refresh:
+            try:
+                threading.Thread(target=self._refresh_collection_status_in_background,
+                                 args=(mode, reusable), name="collection-status-refresh",
+                                 daemon=True).start()
+            except Exception:  # noqa: BLE001 - the reading in hand is still servable
+                # No thread for the refresh: release the flag and keep serving the
+                # reading in hand; the next read tries again.
+                with self._collection_status_lock:
+                    self._collection_status_refreshing = False
+                logger.warning("collection status refresh could not start")
+        # The store read takes longer than a caller should wait, so serve the reading in
+        # hand and say its counts are not a fresh reading.
+        return dict(reusable[2], run_counts_stale=True)
+
+    def _refresh_collection_status_in_background(
+        self, mode: str, reusable: Tuple[float, str, Dict[str, Any], float],
+    ) -> None:
+        try:
+            self._refresh_collection_status(mode, reusable)
+        except Exception as exc:  # noqa: BLE001 - callers keep the reading in hand until the ceiling
+            logger.warning("collection status refresh failed: %s", type(exc).__name__)
         finally:
             with self._collection_status_lock:
                 self._collection_status_refreshing = False
@@ -2988,7 +3013,17 @@ class ArenaService:
 
     def _collection_work_counts(self) -> Tuple[int, int]:
         """Running and verified live run counts. Raises ArenaStoreUnavailable on bad data."""
-        snapshot = self._store._transport.rpc("collection_participation_v1", {})
+        # The full participation readback also computes enrolment, billing and
+        # review-candidate aggregates over the whole collection, which this page
+        # discards and which grow with it; ask for the counts alone.
+        try:
+            snapshot = self._store._transport.rpc("collection_participation_work_v1", {})
+        except ArenaStoreError as exc:
+            if not rpc_function_missing(exc, "collection_participation_work_v1"):
+                raise
+            # Migration 915 is applied by an operator, possibly after this deploy. Until
+            # then the full readback carries the same work aggregate.
+            snapshot = self._store._transport.rpc("collection_participation_v1", {})
         work = snapshot.get("work") if isinstance(snapshot, Mapping) else None
         if not isinstance(work, list):
             raise ArenaStoreUnavailable("collection work counts unavailable")

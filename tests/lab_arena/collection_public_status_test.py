@@ -1,3 +1,5 @@
+import threading
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -16,8 +18,16 @@ def make_service(work, mode="live", quotes=True):
     svc.collection_mode = lambda: mode
     svc.collection_terms = lambda: {"offer_id": "dv-" + "a" * 64, "fixed_quotes": [1] if quotes else []}
     svc._collection_reward_active = lambda epoch: epoch == 200
-    config.store._transport.rpc.return_value = {"work": work, "billing": "private", "enrollments": "private"}
+    config.store._transport.rpc.return_value = {"work": work}
     return svc
+
+
+def wait_for_refresh(svc, timeout=5.0):
+    """Wait for the background status refresh, if one is running, to finish."""
+    deadline = time.monotonic() + timeout
+    while svc._collection_status_refreshing:
+        assert time.monotonic() < deadline, "background refresh did not finish"
+        time.sleep(0.005)
 
 
 def test_dashboard_reads_only_live_aggregates():
@@ -40,7 +50,7 @@ def test_dashboard_reads_only_live_aggregates():
         assert data == {"paid_enrollment_open": True, "champion_rewards_off": True,
                         "running_runs": 2, "verified_runs": 6}
         client.get("/arena/v1/collection/status").raise_for_status()
-    svc.store._transport.rpc.assert_called_once_with("collection_participation_v1", {})
+    svc.store._transport.rpc.assert_called_once_with("collection_participation_work_v1", {})
 
 
 def test_empty_closed_and_malformed_data_are_distinct():
@@ -66,7 +76,13 @@ def test_status_rechecks_retirement_and_never_serves_freshness_after_expiry(monk
     assert svc.public_collection_status()["champion_rewards_off"] is False
     tick[0] = 31
     svc._collection_reward_active = lambda epoch: True
-    assert svc.public_collection_status()["champion_rewards_off"] is True
+    # An expired reading is never passed off as fresh: it is served marked while the
+    # background refresh rechecks retirement.
+    expired = svc.public_collection_status()
+    assert expired["champion_rewards_off"] is False and expired["run_counts_stale"] is True
+    wait_for_refresh(svc)
+    refreshed = svc.public_collection_status()
+    assert refreshed["champion_rewards_off"] is True and "run_counts_stale" not in refreshed
     svc.collection_mode = lambda: "off"
     with TestClient(create_app(svc)) as client:
         assert client.get("/arena/v1/collection/status").status_code == 404
@@ -87,6 +103,11 @@ def test_a_store_timeout_reuses_the_last_run_counts_instead_of_refusing():
         svc._collection_status_cache = (0.0,) + svc._collection_status_cache[1:]
         svc.store._transport.rpc.side_effect = ArenaStoreUnavailable("rpc read timeout")
 
+        reply = client.get("/arena/v1/collection/status")
+        assert reply.status_code == 200
+        assert reply.json()["run_counts_stale"] is True
+        wait_for_refresh(svc)
+        # The refresh that hit the timeout republishes the reused counts, marked.
         reply = client.get("/arena/v1/collection/status")
         assert reply.status_code == 200
         stale = reply.json()
@@ -129,6 +150,9 @@ def test_a_refusing_store_is_retried_rather_than_hit_by_every_caller():
 
         for _ in range(5):
             assert client.get("/arena/v1/collection/status").status_code == 200
+        wait_for_refresh(svc)
+        for _ in range(5):
+            assert client.get("/arena/v1/collection/status").status_code == 200
         assert svc.store._transport.rpc.call_count == 1
 
 
@@ -163,3 +187,194 @@ def test_a_slow_store_read_does_not_hold_other_callers():
         finally:
             release.set()
             slow.join(5)
+
+
+def expire(svc):
+    svc._collection_status_cache = (0.0,) + svc._collection_status_cache[1:]
+
+
+def blocking_rpc(work):
+    inside, release, calls = threading.Event(), threading.Event(), []
+
+    def rpc(function, params):
+        calls.append(function)
+        inside.set()
+        assert release.wait(5)
+        return {"work": work}
+
+    return rpc, inside, release, calls
+
+
+def test_an_expired_reading_is_served_at_once_while_one_refresh_runs():
+    """The caller that finds the reading expired must not wait on the store either."""
+    work = [{"mode": "live", "arm": "comparison", "assigned": 6, "accepted": 2,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    first = svc.public_collection_status()
+    expire(svc)
+    rpc, inside, release, calls = blocking_rpc(work + [
+        {"mode": "live", "arm": "pool", "assigned": 1, "accepted": 1,
+         "failed": 0, "rejected": 0, "ready": 0, "expired": 0}])
+    svc.store._transport.rpc.side_effect = rpc
+    try:
+        started = time.monotonic()
+        served = svc.public_collection_status()
+        assert time.monotonic() - started < 1.0
+        assert served == dict(first, run_counts_stale=True)
+        assert inside.wait(5)  # the refresh runs in the background
+        assert svc._collection_status_refreshing is True
+    finally:
+        release.set()
+    wait_for_refresh(svc)
+    fresh = svc.public_collection_status()
+    assert fresh["running_runs"] == 4 and fresh["verified_runs"] == 3
+    assert "run_counts_stale" not in fresh
+    assert calls == ["collection_participation_work_v1"]
+
+
+def test_concurrent_expired_reads_start_a_single_refresh():
+    work = [{"mode": "live", "arm": "comparison", "assigned": 2, "accepted": 1,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    svc.public_collection_status()
+    expire(svc)
+    rpc, inside, release, calls = blocking_rpc(work)
+    svc.store._transport.rpc.side_effect = rpc
+    replies, errors = [], []
+
+    def read():
+        try:
+            replies.append(svc.public_collection_status())
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    readers = [threading.Thread(target=read) for _ in range(16)]
+    try:
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join(5)
+        assert inside.wait(5)
+        assert not errors and len(replies) == 16
+        assert all(reply["run_counts_stale"] is True for reply in replies)
+        assert calls == ["collection_participation_work_v1"]
+    finally:
+        release.set()
+    wait_for_refresh(svc)
+    assert calls == ["collection_participation_work_v1"]
+
+
+def test_past_the_ceiling_the_read_is_inline_and_refuses_as_before():
+    from lab_arena import service as service_module
+    from lab_arena.store import ArenaStoreUnavailable
+
+    work = [{"mode": "live", "arm": "comparison", "assigned": 3, "accepted": 1,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    svc.public_collection_status()
+    _, mode, result, read_at = svc._collection_status_cache
+    svc._collection_status_cache = (
+        0.0, mode, result, read_at - service_module.COLLECTION_STATUS_STALE_CEILING - 1)
+    caller = threading.get_ident()
+    readers = []
+
+    def refusing(function, params):
+        readers.append(threading.get_ident())
+        raise ArenaStoreUnavailable("rpc read timeout")
+
+    svc.store._transport.rpc.side_effect = refusing
+    with TestClient(create_app(svc)) as client:
+        assert client.get("/arena/v1/collection/status").status_code == 503
+    assert svc._collection_status_refreshing is False
+    # An answering store is read inline by the caller, never served the aged reading.
+    readers.clear()
+
+    def answering(function, params):
+        readers.append(threading.get_ident())
+        return {"work": work}
+
+    svc.store._transport.rpc.side_effect = answering
+    fresh = svc.public_collection_status()
+    assert "run_counts_stale" not in fresh and readers == [caller]
+
+
+def test_a_refresh_thread_that_cannot_start_still_serves_the_reading(monkeypatch):
+    from lab_arena import service as service_module
+
+    work = [{"mode": "live", "arm": "comparison", "assigned": 4, "accepted": 1,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    first = svc.public_collection_status()
+    expire(svc)
+    svc.store._transport.rpc.reset_mock()
+
+    class NoThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(service_module.threading, "Thread", NoThread)
+    assert svc.public_collection_status() == dict(first, run_counts_stale=True)
+    assert svc._collection_status_refreshing is False
+    assert svc.store._transport.rpc.call_count == 0
+    monkeypatch.undo()
+    # The next read tries again.
+    svc.public_collection_status()
+    wait_for_refresh(svc)
+    assert svc.store._transport.rpc.call_count == 1
+
+
+def test_a_failed_background_refresh_clears_the_flag_and_keeps_the_reading():
+    work = [{"mode": "live", "arm": "comparison", "assigned": 4, "accepted": 1,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    first = svc.public_collection_status()
+    expire(svc)
+    svc._config.chain = type("Chain", (), {"current_settlement_epoch": staticmethod(
+        lambda: (_ for _ in ()).throw(TimeoutError("chain")))})()
+    assert svc.public_collection_status() == dict(first, run_counts_stale=True)
+    wait_for_refresh(svc)
+    assert svc.public_collection_status() == dict(first, run_counts_stale=True)
+
+
+def test_status_reads_counts_from_the_full_readback_until_the_migration_is_applied():
+    """915 is applied by an operator, possibly after the deploy; the page must not break."""
+    from lab_arena.store import ArenaStoreError
+
+    work = [{"mode": "live", "arm": "comparison", "assigned": 3, "accepted": 1,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    calls = []
+
+    def before_migration(function, params):
+        calls.append(function)
+        if function == "collection_participation_work_v1":
+            raise ArenaStoreError("rpc collection_participation_work_v1 failed: HTTP 404",
+                                  operation="rpc", resource=function, http_status=404,
+                                  code="PGRST202")
+        return {"work": work, "billing": "private", "enrollments": "private"}
+
+    svc.store._transport.rpc.side_effect = before_migration
+    with TestClient(create_app(svc)) as client:
+        data = client.get("/arena/v1/collection/status").json()
+    assert data["running_runs"] == 2 and data["verified_runs"] == 1
+    assert calls == ["collection_participation_work_v1", "collection_participation_v1"]
+
+
+def test_other_store_errors_from_the_new_readback_are_not_masked():
+    from lab_arena.store import ArenaStoreError
+
+    svc = make_service([])
+    calls = []
+
+    def broken(function, params):
+        calls.append(function)
+        raise ArenaStoreError("rpc failed: HTTP 500", operation="rpc", resource=function,
+                              http_status=500, code="XX000")
+
+    svc.store._transport.rpc.side_effect = broken
+    with TestClient(create_app(svc), raise_server_exceptions=False) as client:
+        assert client.get("/arena/v1/collection/status").status_code >= 500
+    assert calls == ["collection_participation_work_v1"]

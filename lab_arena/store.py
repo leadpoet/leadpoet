@@ -381,6 +381,7 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "lab_arena_advance_review_outage_v1": (("p_round_id", "text"),),
     "lab_arena_record_run_scores": (("p_round_id", "text"), ("p_stage", "smallint"), ("p_scores", "jsonb")),
     "collection_participation_v1": (),
+    "collection_participation_work_v1": (),
     "collection_reward_start_v1": (),
     "collection_logging_banned_hotkeys_v1": (),
     "collection_logging_enforcement_status_v1": (),
@@ -550,14 +551,19 @@ def safe_store_error_metadata(value: Any) -> Dict[str, Any]:
     return result
 
 
-def _banned_hotkeys_function_missing(exc: "ArenaStoreError") -> bool:
-    """True only when the ban-list function itself is absent (migration 817 not applied)."""
+def rpc_function_missing(exc: "ArenaStoreError", function: str) -> bool:
+    """True only when the requested RPC itself is absent (its migration not applied)."""
     code = (getattr(exc, "store_error", None) or {}).get("code")
     if code == "PGRST202":  # PostgREST names only the requested function as missing.
         return True
     # Postgres 42883 also covers a function missing inside the body; only the RPC itself counts.
     primary = getattr(getattr(exc.__cause__, "diag", None), "message_primary", None) or ""
-    return code == "42883" and "collection_logging_banned_hotkeys_v1(" in primary
+    return code == "42883" and function + "(" in primary
+
+
+def _banned_hotkeys_function_missing(exc: "ArenaStoreError") -> bool:
+    """True only when the ban-list function itself is absent (migration 817 not applied)."""
+    return rpc_function_missing(exc, "collection_logging_banned_hotkeys_v1")
 
 
 class ArenaStoreError(RuntimeError):

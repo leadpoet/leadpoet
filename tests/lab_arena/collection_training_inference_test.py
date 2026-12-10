@@ -225,3 +225,42 @@ def test_generic_inference_cannot_claim_training_wire_options(monkeypatch):
         with pytest.raises(inference.InferenceError):
             inference.training_chat(envelope.canonical(dict(json.loads(wire), **extra)), "generate-1")
     assert not calls
+
+
+def test_training_wire_takes_every_shared_chat_option(monkeypatch):
+    model = fixture.SMALL
+    worker, _, _, _, signed, calls = setup_worker(model, monkeypatch)
+    requests = []
+    worker._call = lambda request_id, provider, url, content, reserve, **kwargs: (
+        requests.append(content) or {"choices": [{"message": {"content": "ok"}}]})
+    worker.model_call("generate-1", turn(model))
+    base = json.loads(requests[0])
+    for extra in [{"top_k": 40, "stop": ["END"], "verbosity": "high", "min_p": 0.05},
+                  {"reasoning": {"effort": "xhigh", "exclude": False}},
+                  {"reasoning": {"effort": "none", "exclude": False}},
+                  {"max_tokens": 131_072}]:
+        inference.training_chat(envelope.canonical(dict(base, **extra)), "generate-1")
+    blocks = [{"type": "reasoning.text", "text": "t", "signature": "s", "format": "anthropic-claude-v1",
+               "index": 0}, {"type": "reasoning.encrypted", "data": "opaque", "id": None}]
+    turns = base["messages"] + [{"role": "assistant", "content": "ok", "reasoning_details": blocks},
+                                {"role": "user", "content": "next"}]
+    inference.training_chat(envelope.canonical(dict(base, messages=turns)), "generate-1")
+    for details in ("x", [], [{"type": "web"}], [{"type": "reasoning.text", "text": {"nested": 1}}],
+                    [{"type": "reasoning.x"}], [{"type": "reasoning.text", "cache_control": "ephemeral"}]):
+        bad = base["messages"] + [{"role": "assistant", "content": "ok", "reasoning_details": details},
+                                  {"role": "user", "content": "next"}]
+        with pytest.raises(inference.InferenceError):
+            inference.training_chat(envelope.canonical(dict(base, messages=bad)), "generate-1")
+    # Search-billed models charge per search, outside max_price.
+    for model in ("future/model:online", "openrouter/auto", "perplexity/sonar-deep-research",
+                  "perplexity/sonar", "openai/o3-deep-research", "openai/gpt-4o-mini-search-preview"):
+        with pytest.raises(inference.InferenceError):
+            inference.training_chat(envelope.canonical(dict(base, model=model)), "generate-1")
+    # The claim reports the effort, so reasoning keeps its exact visible shape.
+    for extra in [{"reasoning": {"effort": "low", "exclude": True}}, {"reasoning": {"enabled": False}},
+                  {"reasoning": {"effort": "ultra", "exclude": False}}, {"verbosity": "loud"},
+                  {"logprobs": True}, {"max_tokens": 131_073}, {"logit_bias": {}},
+                  {"temperature": 10**400}]:
+        with pytest.raises(inference.InferenceError):
+            inference.training_chat(envelope.canonical(dict(base, **extra)), "generate-1")
+    assert not calls

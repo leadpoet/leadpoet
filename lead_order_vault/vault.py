@@ -97,14 +97,16 @@ FORWARDED_HEADERS = frozenset({
 MAX_REQUEST_BODY = 2 * 1024 * 1024  # vault request JSON; carries a <=1 MiB provider body
 MAX_PROVIDER_BODY = 1024 * 1024
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-MAX_TIMEOUT_SECONDS = 300.0
+MAX_TIMEOUT_SECONDS = provider_inference.MAX_TIMEOUT_SECONDS
 MIN_CALLER_TOKEN = 32
 
 OPENROUTER_CURRENT_KEY_URL = "https://openrouter.ai/api/v1/key"
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/keys/{key_hash}"
 # Only the previously shipped legacy student. New teachers use consent-bound
-# provider inference. Their model/provider pins belong to the training registry.
-_DIRECT_LICENSE_CHAT_ROUTES = frozenset({("thinkingmachines/inkling-2-mini", "primeintellect/fp4")})
+# provider inference. Its open-weight license (Apache-2.0) allows training on
+# its outputs from any host, so its standing chat may omit OpenRouter's
+# distillable-text filter on whichever single ZDR route the gateway pins.
+_DIRECT_LICENSE_CHAT_MODELS = frozenset({"thinkingmachines/inkling-2-mini"})
 
 # Evaluation is a generic, non-training namespace.  It deliberately contains
 # no model, campaign, or case allowlist; the gateway acknowledgement binds the
@@ -116,18 +118,11 @@ EVALUATION_PURPOSE = "evaluation_chat_v1"
 # request price. One spend limit for every model and output length, instead of
 # a token count that a new model or a longer answer would outgrow.
 MAX_EVALUATION_CALL_MICROUSD = 25_000_000
-# An absolute ceiling on output, above any model's output limit, so a charge
-# that max_price does not name (separately priced reasoning, say) stays bounded
-# even on a route priced at zero. Longer answers need no release below it.
-MAX_EVALUATION_OUTPUT_TOKENS = 1_048_576
+MAX_EVALUATION_OUTPUT_TOKENS = provider_inference.MAX_OPENROUTER_TOKENS
 MAX_EVALUATION_MESSAGES = 128
 MAX_EVALUATION_TURNS = MAX_EVALUATION_MESSAGES // 2
 _EVALUATION_SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _EVALUATION_REQUIRED_FIELDS = frozenset({"model", "messages", "max_tokens", "usage", "provider", "response_format"})
-_INT32_LIMIT = 2**31  # a type bound on counts, not a roster limit
-_EVALUATION_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
-MAX_EVALUATION_STOP_SEQUENCES = 4
-MAX_EVALUATION_STOP_CHARS = 256
 # Anthropic raises any reasoning budget to 1,024 tokens. Reasoning that is on
 # needs a request limit above that floor, so no provider has to raise it.
 MIN_EVALUATION_REASONING_OUTPUT_TOKENS = 1025
@@ -205,28 +200,12 @@ def _evaluation_response_binding(messages, body: bytes):
         return None
 
 
-def _evaluation_number(value, low, high) -> bool:
-    return (not isinstance(value, bool) and isinstance(value, (int, float))
-            and math.isfinite(value) and low <= value <= high)
-
-
 def _evaluation_reasoning(value, max_tokens: int) -> bool:
-    """Reasoning settings that keep reasoning inside the request's own output limit."""
+    """A shared reasoning setting that, when on, leaves room above the 1,024-token floor."""
 
-    if not isinstance(value, dict) or not value or set(value) - {"enabled", "effort", "max_tokens", "exclude"}:
-        return False
-    if any(key in value and type(value[key]) is not bool for key in ("enabled", "exclude")):
-        return False
-    if "effort" in value and (not isinstance(value["effort"], str)
-                              or value["effort"] not in _EVALUATION_REASONING_EFFORTS):
-        return False
-    if "max_tokens" in value and ("effort" in value or type(value["max_tokens"]) is not int
-                                  or not 0 <= value["max_tokens"] < max_tokens):
-        return False
-    if value.get("enabled") is False:
-        # Off means off: no budget or effort rides along with it.
-        return not {"effort", "max_tokens"} & set(value)
-    return value.get("effort") == "none" or max_tokens >= MIN_EVALUATION_REASONING_OUTPUT_TOKENS
+    return provider_inference.chat_reasoning(value, max_tokens) and (
+        value.get("enabled") is False or value.get("effort") == "none"
+        or max_tokens >= MIN_EVALUATION_REASONING_OUTPUT_TOKENS)
 
 
 def _evaluation_object(pairs):
@@ -237,39 +216,9 @@ def _evaluation_object(pairs):
     return document
 
 
-def _evaluation_range(low, high):
-    return lambda value, max_tokens: _evaluation_number(value, low, high)
-
-
-def _evaluation_stop(value, max_tokens) -> bool:
-    stops = [value] if isinstance(value, str) else value
-    return (isinstance(stops, list) and 1 <= len(stops) <= MAX_EVALUATION_STOP_SEQUENCES
-            and all(isinstance(stop, str) and 1 <= len(stop) <= MAX_EVALUATION_STOP_CHARS for stop in stops))
-
-
-# Optional chat fields a roster may add without a vault release, each with its
-# check. They change how the model writes, not what a call may bill: the call
-# stays inside MAX_EVALUATION_CALL_MICROUSD, MAX_EVALUATION_OUTPUT_TOKENS and
-# the gateway's reservation for it. OpenRouter bills reasoning as output
-# inside max_tokens on most providers and derives each effort level from
-# max_tokens; a roster that turns reasoning on for a route whose provider bills
-# it separately takes that risk with its route choice. Every other field is
-# refused, including fields OpenRouter adds later: new fields have brought paid
-# work (plugins, web search, fallback models, service tiers, predicted outputs,
-# a second token limit) that max_tokens and max_price do not bound.
-_EVALUATION_OPTIONS = {
-    "temperature": _evaluation_range(0.0, 2.0),
-    "top_p": _evaluation_range(0.0, 1.0),
-    "top_k": lambda value, max_tokens: type(value) is int and 0 <= value < _INT32_LIMIT,
-    "frequency_penalty": _evaluation_range(-2.0, 2.0),
-    "presence_penalty": _evaluation_range(-2.0, 2.0),
-    "repetition_penalty": _evaluation_range(0.0, 2.0),
-    "min_p": _evaluation_range(0.0, 1.0),
-    "top_a": _evaluation_range(0.0, 1.0),
-    "seed": lambda value, max_tokens: type(value) is int and -(2**63) <= value < 2**63,
-    "stop": _evaluation_stop,
-    "reasoning": _evaluation_reasoning,
-}
+# Every shared chat option (provider_inference.CHAT_OPTIONS), with the stricter
+# reasoning check above.
+_EVALUATION_OPTIONS = {**provider_inference.CHAT_OPTIONS, "reasoning": _evaluation_reasoning}
 EVALUATION_OPTIONAL_FIELDS = frozenset(_EVALUATION_OPTIONS)
 # What check_evaluation_body raises for a body it refuses.
 EVALUATION_BODY_ERRORS = (ValueError, TypeError, KeyError, OverflowError, RecursionError)
@@ -297,8 +246,7 @@ def check_evaluation_body(parsed, wire_bytes: int) -> None:
     if (
         not isinstance(parsed, dict)
         or set(parsed) - _EVALUATION_REQUIRED_FIELDS - EVALUATION_OPTIONAL_FIELDS
-        or not isinstance(parsed.get("model"), str)
-        or not 1 <= len(parsed["model"]) <= 256
+        or not provider_inference.chat_model(parsed.get("model"))
         or not isinstance(parsed.get("messages"), list)
         or len(parsed["messages"]) < 2
         or len(parsed["messages"]) > MAX_EVALUATION_MESSAGES
@@ -915,12 +863,18 @@ class Vault:
                             or t.get("type") != "function" or not isinstance(t.get("name"), str) for t in tools)):
                     raise ValueError
             else:
-                allowed = common_fields | {"messages", "max_tokens", "usage", "response_format"}
+                # The shared sampling options, checked as on every chat path.
+                # Reasoning keeps its existing standing shape; the gateway binds the bytes.
+                allowed = (common_fields | {"messages", "max_tokens", "usage", "response_format"}
+                           | set(provider_inference.CHAT_OPTIONS))
                 if (parsed.get("usage") != {"include": True} or not isinstance(tools, list)
                         or any(not isinstance(t,dict) or set(t) != {"type","function"} or t.get("type") != "function" for t in tools)
                         or not isinstance(parsed.get("messages"),list) or not parsed["messages"]
                         or any(not isinstance(m,dict) or not isinstance(m.get("content"),str)
                                or m.get("role") not in ("system","user","assistant","tool") for m in parsed["messages"])):
+                    raise ValueError
+                if any(not provider_inference.CHAT_OPTIONS[name](parsed[name], parsed.get("max_tokens"))
+                       for name in set(parsed) & set(provider_inference.CHAT_OPTIONS) - {"reasoning"}):
                     raise ValueError
             only = policy["only"] if isinstance(policy, dict) and "only" in policy else None
             direct_license = (
@@ -928,7 +882,7 @@ class Vault:
                 and isinstance(only, list)
                 and len(only) == 1
                 and isinstance(only[0], str)
-                and (parsed.get("model"), only[0]) in _DIRECT_LICENSE_CHAT_ROUTES
+                and parsed.get("model") in _DIRECT_LICENSE_CHAT_MODELS
             )
             if (
                 set(parsed) - allowed

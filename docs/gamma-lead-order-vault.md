@@ -40,16 +40,21 @@ The [miner-funded inference guide](provider-inference.md) describes the consent 
   logging, data-sharing and trace-destination settings with the management
   key, and reports a workspace that keeps prompts as invalid. Deepline: `POST /api/v2/integrations/<tool>/execute`, any tool.
   Billing, plays, monitors and key management are out of reach.
-- Evaluation chat (`evaluation_chat_v1`): one pinned route with ZDR,
+- Evaluation chat (`evaluation_chat_v1`): one exact model id (no `:` variant
+  such as `:online`, no auto router, and no model that bills its own web
+  searches, such as Perplexity Sonar or a search-preview model), one
+  pinned route with ZDR,
   `data_collection: deny`, `require_parameters` and no fallbacks, a
   `max_price`, `usage: {"include": true}` and a strict `json_schema`
   `response_format`. One call may cost at most $25 at its ceilings: every
   wire byte at the prompt price, `max_tokens` at the completion price, plus
-  the request price, with `max_tokens` at most 1,048,576. A longer answer or
+  the request price, with `max_tokens` at most 131,072. A longer answer or
   a new model needs no release. A roster may also set `reasoning`,
   `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`,
-  `repetition_penalty`, `min_p`, `top_a`, `seed` and `stop`, each type- and
-  range-checked. OpenRouter bills reasoning against `max_tokens` on most
+  `repetition_penalty`, `min_p`, `top_a`, `seed`, `stop` and `verbosity`,
+  each type- and range-checked. Training and
+  live (standing) chat take the same list (`provider_inference.CHAT_OPTIONS`);
+  standing chat keeps its own reasoning shape. OpenRouter bills reasoning against `max_tokens` on most
   providers; a roster that turns reasoning on for a route that bills it
   separately carries that risk with its route choice. Reasoning that is on
   needs `max_tokens` above 1,024. Every other field and any repeated JSON
@@ -153,9 +158,9 @@ in gateway policy, inside the vault's key and spend checks.
 
 | Change | What needs to change |
 | --- | --- |
-| OpenRouter model on the supported chat contract | Update the gateway model and route pins, approved tariff, license and job scope. Verify consent and the training capability before leasing. No image update for a compatible model. Teachers use consent-bound provider inference. `_DIRECT_LICENSE_CHAT_ROUTES` in `vault.py` holds only the legacy Mini student; do not add routes to it. |
-| Evaluation roster or case bank | Freeze the model, route, cases and exact requests in the gateway on `evaluation_chat_v1`, as the GTM and ICP frontier rosters do. No image update. Measured review is needed only to pass a limit in `check_evaluation_body` (a call above $25 at its ceilings, `max_tokens` above 1,048,576, more than 128 messages, more than 4 stop sequences or 256 characters each), a wire above 1 MiB, a call above 300 seconds, or a different shape: free text or another `response_format`, tool calls, or non-text content. `lead_order_vault/icp_fit.py` predates this path and holds the frozen 24-pair Jev-versus-Mini study; do not add cases or models to it. |
-| Training chat setting | `provider_inference.training_chat` admits reasoning effort `low`, `medium` or `high` with `exclude: false`, plus `temperature`, `top_p`, `seed`, function tools, `tool_choice` and `parallel_tool_calls`. Any other setting needs a measured release. When one is first needed, reuse the evaluation chat option rules rather than adding a second list. The gateway allows only `low` today (`collection_vault._check_training_claim`), so `medium` or `high` is a gateway change. |
+| OpenRouter model on the supported chat contract | Update the gateway model and route pins, approved tariff, license and job scope. Verify consent and the training capability before leasing. No image update for a compatible model. Teachers use consent-bound provider inference. `_DIRECT_LICENSE_CHAT_MODELS` in `vault.py` holds only the legacy Mini student (open-weight Apache-2.0); do not add models to it. Its route is the gateway's pin. |
+| Evaluation roster or case bank | Freeze the model, route, cases and exact requests in the gateway on `evaluation_chat_v1`, as the GTM and ICP frontier rosters do. No image update. Measured review is needed only to pass a limit in `check_evaluation_body` (a call above $25 at its ceilings, `max_tokens` above 131,072, more than 128 messages, more than 4 stop sequences or 256 characters each), a wire above 1 MiB, a call above 900 seconds, or a different shape: free text or another `response_format`, tool calls, or non-text content. `lead_order_vault/icp_fit.py` predates this path and holds the frozen 24-pair Jev-versus-Mini study; do not add cases or models to it. |
+| Training chat setting | `provider_inference.training_chat` takes every shared chat option (`CHAT_OPTIONS`, the evaluation list), reasoning effort `none` through `max` with `exclude: false`, function tools, `tool_choice` and `parallel_tool_calls`, a model's own `reasoning_details` passed back on its assistant turns (needed for reasoning models that call tools), up to 131,072 output tokens. The consent grant's max charge bounds the prompt and completion charge; a separately priced reasoning rate, which `max_price` cannot name, is bounded only by that token ceiling, and the gateway's tariff check refuses such routes. A setting on that list needs no image update. The gateway allows only effort `low` today (`collection_vault._check_training_claim`), so another effort is a gateway change. |
 | Chat option on an evaluation roster | Build it into the roster's frozen requests with `lab_arena.evaluation_request_options.with_options`. No image update for the options listed under Rules in the vault. A field that can add paid work (plugins, web search, fallback models, service tiers, predicted output, a second token limit) needs measured review. |
 | OpenRouter Responses or Decisions | Use the existing authorized workflow only. The synthetic ICP Decisions path is bound to exact cases. A different decision protocol or broader workflow needs measured review. |
 | Public research page rule | `lab_arena/public_pages.py`, which only the gateway runs. No image update. The vault checks the payer's Firecrawl tariff; the gateway checks each page and payload, and the fixed payload (parsers off, basic proxy) is what bounds the per-page spend. |
@@ -202,7 +207,7 @@ authorizes an experiment or increases a miner's budget.
    `python scripts/deploy_lead_order_vault.py compose-hash --app-compose
    app-compose.json --image-digest <digest>`. Its hash must equal the one
    Phala shows. On stop, the vault refuses new connections and lets calls
-   in flight finish, up to the compose file's 330 s grace period. Check
+   in flight finish, up to the compose file's 1,000 s grace period. Check
    once, on the first update, that Phala waits for it: no receipt gap
    should appear around the restart.
 3. The Safe approves the hash. Propose one Safe transaction to the app's

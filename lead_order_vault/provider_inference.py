@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
@@ -28,9 +29,15 @@ TRAINING_CHAT = "provider_inference.training_chat.v1"
 _TRAINING_REQUEST = re.compile(r"generate-[1-9][0-9]{0,8}")
 METHOD = "POST"
 MAX_BODY_BYTES = 1024 * 1024
-MAX_TIMEOUT_SECONDS = 300.0
+# The longest one provider call may take. Slow routes and long reasoning need
+# minutes; docker-compose.yml's stop grace covers this plus the request read.
+MAX_TIMEOUT_SECONDS = 900.0
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-MAX_OPENROUTER_TOKENS = 16_384
+# An absolute ceiling on output tokens, above any model's output limit, so a
+# charge that max_price does not name (separately priced reasoning, say) stays
+# bounded even on a route priced at zero. Each call's cost is bounded apart
+# from this: by its consent grant's max charge, or by the evaluation call cap.
+MAX_OPENROUTER_TOKENS = 1_048_576
 MAX_AUTHORIZED_CALL_MICROUSD = 10_000_000_000
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 _TEXT = re.compile(r"^[^\x00\r\n]{1,160}$")
@@ -158,6 +165,75 @@ def call_liability_microusd(prices: Mapping[str, Any], prompt_bytes: int, max_to
     return (_micro_ceiling(_decimal(prices["prompt"], "provider_prompt_price") * prompt_bytes)
             + _micro_ceiling(_decimal(prices["completion"], "provider_completion_price") * max_tokens)
             + _micro_ceiling(_decimal(prices["request"], "provider_request_price") * 1_000_000))
+
+
+# Chat options any OpenRouter chat path may set, each with its check. They
+# change how the model writes, not what a call may bill: max_tokens, the
+# max_price ceilings and the call's spend limit still bound it. OpenRouter
+# bills reasoning as output inside max_tokens on most providers and derives
+# each effort level from max_tokens; a request that turns reasoning on for a
+# route whose provider bills it separately takes that risk with its route
+# choice. Every other field is refused, including fields OpenRouter adds
+# later: new fields have brought paid work (plugins, web search, fallback
+# models, service tiers, predicted outputs, a second token limit) that
+# max_tokens and max_price do not bound.
+CHAT_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
+MAX_CHAT_STOP_SEQUENCES = 4
+MAX_CHAT_STOP_CHARS = 256
+_INT32_LIMIT = 2**31  # a type bound on counts, not a limit on use
+
+
+def _chat_number(value: Any, low: float, high: float) -> bool:
+    return (not isinstance(value, bool) and isinstance(value, (int, float))
+            and math.isfinite(value) and low <= value <= high)
+
+
+def _chat_range(low: float, high: float):
+    return lambda value, max_tokens: _chat_number(value, low, high)
+
+
+def _chat_choice(*choices: str):
+    return lambda value, max_tokens: isinstance(value, str) and value in choices
+
+
+def _chat_stop(value: Any, max_tokens: int) -> bool:
+    stops = [value] if isinstance(value, str) else value
+    return (isinstance(stops, list) and 1 <= len(stops) <= MAX_CHAT_STOP_SEQUENCES
+            and all(isinstance(stop, str) and 1 <= len(stop) <= MAX_CHAT_STOP_CHARS for stop in stops))
+
+
+def chat_reasoning(value: Any, max_tokens: int) -> bool:
+    """A reasoning setting whose own budget, if any, stays below the request's max_tokens."""
+
+    if not isinstance(value, dict) or not value or set(value) - {"enabled", "effort", "max_tokens", "exclude"}:
+        return False
+    if any(key in value and type(value[key]) is not bool for key in ("enabled", "exclude")):
+        return False
+    if "effort" in value and (not isinstance(value["effort"], str) or value["effort"] not in CHAT_REASONING_EFFORTS):
+        return False
+    if "max_tokens" in value and ("effort" in value or type(value["max_tokens"]) is not int
+                                  or not 0 <= value["max_tokens"] < max_tokens):
+        return False
+    # Off means off: no budget or effort rides along with it.
+    return value.get("enabled") is not False or not {"effort", "max_tokens"} & set(value)
+
+
+CHAT_OPTIONS = {
+    "temperature": _chat_range(0.0, 2.0),
+    "top_p": _chat_range(0.0, 1.0),
+    "top_k": lambda value, max_tokens: type(value) is int and 0 <= value < _INT32_LIMIT,
+    "frequency_penalty": _chat_range(-2.0, 2.0),
+    "presence_penalty": _chat_range(-2.0, 2.0),
+    "repetition_penalty": _chat_range(0.0, 2.0),
+    "min_p": _chat_range(0.0, 1.0),
+    "top_a": _chat_range(0.0, 1.0),
+    "seed": lambda value, max_tokens: type(value) is int and -(2**63) <= value < 2**63,
+    "stop": _chat_stop,
+    "verbosity": _chat_choice("low", "medium", "high", "xhigh", "max"),
+    "logprobs": lambda value, max_tokens: type(value) is bool,
+    "top_logprobs": lambda value, max_tokens: type(value) is int and 0 <= value <= 20,
+    "reasoning": chat_reasoning,
+}
 
 
 def strict_response_format(value: Any) -> bool:
@@ -337,12 +413,14 @@ def _validate_openrouter_body(body: bytes, document: Mapping[str, Any], *, train
         "model", "messages", "max_tokens", "provider", "response_format", "temperature", "top_p", "seed", "tools"
     }
     if training:
-        # The existing worker freezes these settings in its replayable experiment.
-        # No client-supplied plugins, URLs, remote tools, or additional billing knobs.
-        allowed |= {"usage", "reasoning", "tool_choice", "parallel_tool_calls"}
+        # The worker freezes each request's settings in its replayable experiment
+        # and the gateway decides which it accepts. Any shared chat option may
+        # ride along; no plugins, URLs, remote tools or other billing knobs. The
+        # claim reports the effort, so reasoning keeps this exact, visible shape.
+        allowed |= {"usage", "tool_choice", "parallel_tool_calls"} | set(CHAT_OPTIONS)
         effort = document.get("reasoning")
         if (not isinstance(effort, dict) or set(effort) != {"effort", "exclude"}
-                or effort["effort"] not in ("low", "medium", "high") or effort["exclude"] is not False
+                or effort["effort"] not in CHAT_REASONING_EFFORTS or effort["exclude"] is not False
                 or document.get("usage") != {"include": True} or document["usage"]["include"] is not True
                 or type(document.get("parallel_tool_calls", False)) is not bool):
             raise InferenceError("training_settings_invalid")
@@ -356,19 +434,9 @@ def _validate_openrouter_body(body: bytes, document: Mapping[str, Any], *, train
     max_tokens = document["max_tokens"]
     if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= MAX_OPENROUTER_TOKENS:
         raise InferenceError("max_tokens_invalid")
-    for key, low, high in (("temperature", Decimal("0"), Decimal("2")), ("top_p", Decimal("0"), Decimal("1"))):
-        if key in document:
-            if isinstance(document[key], bool) or not isinstance(document[key], (int, float)):
-                raise InferenceError(key + "_invalid")
-            value = _decimal(document[key], key)
-            if not low <= value <= high:
-                raise InferenceError(key + "_invalid")
-    if "seed" in document and (
-        isinstance(document["seed"], bool)
-        or not isinstance(document["seed"], int)
-        or not 0 <= document["seed"] <= 2_147_483_647
-    ):
-        raise InferenceError("seed_invalid")
+    for key in sorted(set(document) & set(CHAT_OPTIONS)):
+        if not CHAT_OPTIONS[key](document[key], max_tokens):
+            raise InferenceError(key + "_invalid")
     tools = document.get("tools")
     tool_names: set[str] = set()
     if tools is not None:

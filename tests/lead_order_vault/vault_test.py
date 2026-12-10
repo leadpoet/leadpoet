@@ -1507,3 +1507,14 @@ def test_a_gateway_cannot_rebind_the_tls_key_without_the_receipts_key():
     with _tls_server(forged, (context, spki)) as (deployment, _):
         with pytest.raises(trust.TrustError, match="not signed by the vault.s receipts key"):
             trust.connect(deployment)
+
+
+def test_compose_stop_grace_covers_the_longest_call():
+    import pathlib
+    import re as _re
+
+    from lead_order_vault import vault as measured
+
+    compose = (pathlib.Path(measured.__file__).parent / "docker-compose.yml").read_text()
+    grace = int(_re.search(r"stop_grace_period: (\d+)s", compose).group(1))
+    assert grace >= measured.MAX_TIMEOUT_SECONDS + measured.REQUEST_READ_SECONDS

@@ -225,3 +225,25 @@ def test_generic_inference_cannot_claim_training_wire_options(monkeypatch):
         with pytest.raises(inference.InferenceError):
             inference.training_chat(envelope.canonical(dict(json.loads(wire), **extra)), "generate-1")
     assert not calls
+
+
+def test_training_wire_takes_every_shared_chat_option(monkeypatch):
+    model = fixture.SMALL
+    worker, _, _, _, signed, calls = setup_worker(model, monkeypatch)
+    requests = []
+    worker._call = lambda request_id, provider, url, content, reserve, **kwargs: (
+        requests.append(content) or {"choices": [{"message": {"content": "ok"}}]})
+    worker.model_call("generate-1", turn(model))
+    base = json.loads(requests[0])
+    for extra in [{"top_k": 40, "stop": ["END"], "verbosity": "high", "min_p": 0.05},
+                  {"reasoning": {"effort": "xhigh", "exclude": False}},
+                  {"reasoning": {"effort": "none", "exclude": False}},
+                  {"max_tokens": 65_536}, {"logprobs": True, "top_logprobs": 5}]:
+        inference.training_chat(envelope.canonical(dict(base, **extra)), "generate-1")
+    # The claim reports the effort, so reasoning keeps its exact visible shape.
+    for extra in [{"reasoning": {"effort": "low", "exclude": True}}, {"reasoning": {"enabled": False}},
+                  {"reasoning": {"effort": "ultra", "exclude": False}}, {"verbosity": "loud"},
+                  {"top_logprobs": 21}, {"max_tokens": 1_048_577}, {"logit_bias": {}}]:
+        with pytest.raises(inference.InferenceError):
+            inference.training_chat(envelope.canonical(dict(base, **extra)), "generate-1")
+    assert not calls

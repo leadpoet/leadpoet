@@ -334,6 +334,8 @@ def test_reasoning_off_mini_wire_passes_with_the_unchanged_gateway_claim():
         {"frequency_penalty": -2, "presence_penalty": 2, "repetition_penalty": 1.1, "min_p": 0.05, "top_a": 0},
         {"stop": "END"},
         {"stop": ["END", "STOP", "</answer>", "\n\n"]},
+        {"verbosity": "max"},
+        {"logprobs": True, "top_logprobs": 20},
     ],
 )
 def test_evaluation_chat_admits_bounded_options(options):
@@ -399,6 +401,10 @@ def test_evaluation_chat_admits_bounded_options(options):
         {"stop": ["a", "b", "c", "d", "e"]},
         {"stop": ["x" * 257]},
         {"stop": [""]},
+        {"verbosity": "loud"},
+        {"logprobs": 1},
+        {"top_logprobs": 21},
+        {"logit_bias": {"50256": -100}},
     ],
 )
 def test_evaluation_option_outside_the_bounded_set_never_reaches_the_gateway(options):

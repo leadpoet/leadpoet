@@ -204,6 +204,11 @@ def pool_fixture(tmp_path, monkeypatch, request):
                 return {b: {"jobs": self.rpc("collection_batch_jobs_v1", {"p_batch": b}),
                             "consents": self.rpc("collection_training_consents_v1", {"p_batch": b})}
                         for b in params["p_batches"]}
+            if name == "collection_export_rosters_v2":
+                from tests.lab_arena.collection_export_snapshots_test import roster_page
+                return roster_page(lambda b: (self.rpc("collection_batch_jobs_v1", {"p_batch": b}),
+                                              self.rpc("collection_training_consents_v1", {"p_batch": b})),
+                                   params["p_batches"], params["p_known"])
             if name == "collection_registered_sandbox_v1":
                 from lab_arena.collection_programs import sandbox, _hash
                 entry=sandbox(params["p_family"])

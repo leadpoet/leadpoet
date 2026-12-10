@@ -683,14 +683,28 @@ def activate_deployment(*, plan_file: Path) -> dict[str, Any]:
     _validate_checkout(repo_root, str(document["remote_url"]))
     _require_clean_checkout(repo_root)
 
-    current_sha = _run_git(repo_root, "rev-parse", "HEAD").lower()
-    if current_sha != document.get("previous_sha"):
-        raise GatewayGitDeployError("gateway checkout HEAD changed after deployment prepare")
-
     target_sha = str(document.get("target_sha") or "").lower()
     branch = str(document.get("branch") or "")
     if not _FULL_SHA_RE.fullmatch(target_sha):
         raise GatewayGitDeployError("deployment target SHA is invalid")
+
+    current_sha = _run_git(repo_root, "rev-parse", "HEAD").lower()
+    if current_sha != document.get("previous_sha"):
+        # The restart holds the host lock, so only a Git command outside the
+        # controller can move this checkout (Dec 10 01:15 UTC: another session's
+        # `git checkout` during the drain, then this refusal after shutdown and a
+        # nine-minute outage). A pinned plan names one immutable commit and tree,
+        # so the controller re-pins exactly that over a clean checkout. A dirty
+        # checkout or a fast-forward plan still refuses: never discard work and
+        # never activate a commit the plan did not name.
+        if document.get("mode") != "pinned":
+            raise GatewayGitDeployError("gateway checkout HEAD changed after deployment prepare")
+        document["out_of_band_head_sha"] = current_sha
+
+    if document.get("mode") == "pinned":
+        tree_hash = _run_git(repo_root, "rev-parse", f"{target_sha}^{{tree}}").lower()
+        if tree_hash != document.get("tree_hash"):
+            raise GatewayGitDeployError("pinned deployment target tree differs from prepare")
 
     if document.get("mode") == "pinned":
         _run_git(repo_root, "checkout", "--detach", target_sha)

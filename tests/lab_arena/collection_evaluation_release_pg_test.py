@@ -833,3 +833,24 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         settle_eval(e2, er_routes[er_model], f"email-{cell}-2", extra_turn_blocked=True)
         # Close the job so the next cell is not held by the live running-job cap.
         assert p.rpc("finish", e2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+
+    # 18. Migration 922: the P-panel remainder, 760 more units on the same arms. The 1,520-slot
+    # multi-turn roster is admitted; both canary arms claim, pass the v2 consume check and settle.
+    install(p, 922)
+    install(p, 922)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 96
+    _, pr_batch, pr_slots = collection_p_panel_spec.plan("remainder")
+    assert len(pr_slots) == 1520
+    pr_cases = [slot[2] for slot in pr_slots]
+    pr_models = [slot[3] for slot in pr_slots]
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (pr_batch, slot, pp_caps[pr_models[slot]]), owner=True)
+    pr_0 = claim_eval(pr_batch, p_panel_cases.HARNESS_COMMIT, pr_cases, pr_models, pp_caps, p_panel_campaign.ROUTES,
+                      ranked_campaign.SONNET)
+    assert (pr_0["slot"], pr_0["scenario_id"], pr_0["budget_microusd"]) == (0, pr_cases[0], 3_890_000)
+    settle_eval(pr_0, "google-vertex/global", "p-panel-remainder-sonnet-0")
+    pr_1 = claim_eval(pr_batch, p_panel_cases.HARNESS_COMMIT, pr_cases, pr_models, pp_caps, p_panel_campaign.ROUTES,
+                      ranked_campaign.MINI)
+    assert (pr_1["slot"], pr_1["scenario_id"], pr_1["budget_microusd"]) == (1, pr_cases[1], 150_000)
+    settle_eval(pr_1, "primeintellect/flex", "p-panel-remainder-mini-1")

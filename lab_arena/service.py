@@ -238,6 +238,13 @@ _DEEPLINE_BILLING_GENERAL_SLOTS = 3
 _OPENROUTER_BILLING_BATCH_LIMIT = 20  # Candidate RPC contract.
 _OPENROUTER_BILLING_WORKERS = 8
 _OPENROUTER_BILLING_RUN_PROBES = 20
+# Closed-round charges that stay unbilled are re-read with per-charge backoff
+# and, after the attempt cap, skipped until the process restarts. Nothing is
+# written off: the ledger liability stays and the next process retries it.
+_CLOSED_COST_BACKOFF_BASE_SECONDS = 60.0
+_CLOSED_COST_BACKOFF_MAX_SECONDS = 3600.0
+_CLOSED_COST_MAX_ATTEMPTS = 24
+_closed_cost_clock = time.monotonic
 
 # Provider error codes that mean "the call was declined before or instead of
 # doing upstream work" versus "the call may have happened and we cannot tell"
@@ -8114,15 +8121,60 @@ class ArenaService:
             "deepline", "openrouter",
         }:
             raise ServiceError("closed_provider_cost_candidate_invalid", 500)
-        self._closed_provider_reconciliation_after = int(candidate["uncertain_entry_id"])
-        if candidate["provider"] == "deepline":
-            # V1/V3 SQL alone decides which published score liabilities are
-            # still billable. The active batch already uses those exact lists
-            # and never replays a provider operation or rewrites publication.
-            return self._reconcile_active_deepline_cost(str(candidate["round_id"]))
-        return self._reconcile_openrouter_cost(
-            str(candidate["round_id"]), run_id=str(candidate["run_id"]),
+        entry_id = int(candidate["uncertain_entry_id"])
+        self._closed_provider_reconciliation_after = entry_id
+        # The picker returns one row. A charge still backing off only moves
+        # the cursor, so the next tick offers the next charge. No provider
+        # read, batch lookup or ledger write happens for a skipped charge.
+        retry = self._closed_cost_retry_state()
+        now = _closed_cost_clock()
+        state = retry.get(entry_id)
+        if state is not None and (
+            state["attempts"] >= _CLOSED_COST_MAX_ATTEMPTS or now < state["next_at"]
+        ):
+            return {"status": "backoff"}
+        result: Mapping[str, Any] = {"status": "unavailable"}
+        try:
+            if candidate["provider"] == "deepline":
+                # V1/V3 SQL alone decides which published score liabilities are
+                # still billable. The active batch already uses those exact lists
+                # and never replays a provider operation or rewrites publication.
+                result = self._reconcile_active_deepline_cost(str(candidate["round_id"]))
+            else:
+                result = self._reconcile_openrouter_cost(
+                    str(candidate["round_id"]), run_id=str(candidate["run_id"]),
+                )
+            return result
+        finally:
+            self._record_closed_cost_attempt(entry_id, candidate, result, now)
+
+    def _closed_cost_retry_state(self) -> Dict[int, Dict[str, Any]]:
+        # Driver-thread only. Created lazily so partially built services work.
+        state = self.__dict__.get("_closed_cost_retry")
+        if state is None:
+            state = self.__dict__["_closed_cost_retry"] = {}
+        return state
+
+    def _record_closed_cost_attempt(
+        self, entry_id: int, candidate: Mapping[str, Any],
+        result: Mapping[str, Any], now: float,
+    ) -> None:
+        retry = self._closed_cost_retry_state()
+        if result.get("status") == "settled":
+            retry.pop(entry_id, None)
+            return
+        state = retry.setdefault(entry_id, {"attempts": 0, "next_at": now})
+        state["attempts"] += 1
+        state["next_at"] = now + min(
+            _CLOSED_COST_BACKOFF_BASE_SECONDS * (2 ** (state["attempts"] - 1)),
+            _CLOSED_COST_BACKOFF_MAX_SECONDS,
         )
+        if state["attempts"] == _CLOSED_COST_MAX_ATTEMPTS:
+            logging.getLogger(__name__).warning(
+                "Arena closed %s cost entry %d unsettled after %d checks; "
+                "skipping until restart (liability kept)",
+                candidate.get("provider"), entry_id, state["attempts"],
+            )
 
     def _reconcile_active_openrouter_cost(self, round_id: str) -> Dict[str, Any]:
         """Check at most twenty exact bills in three waves of five-second GETs.

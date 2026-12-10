@@ -908,8 +908,11 @@ def _prioritize_gtm(groups, active, regression):
             primary.append(group)
     if regression:
         return checks + primary + fallback
-    # Keep a regression-only queue usable when all other routes are held.
-    return primary + fallback or checks
+    # Keep a regression-only queue usable when all other routes are held. A
+    # listed pack can still be held (an evaluation roster whose route has no
+    # zero-retention endpoint), so order checks last instead of dropping them.
+    # A lane stops at its first claim, so open ordinary work still comes first.
+    return primary + fallback + checks
 
 
 def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None, regression=None):

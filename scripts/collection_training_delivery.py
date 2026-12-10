@@ -1,10 +1,12 @@
 """Refresh the private trainer download from one export snapshot and the admitted node bundles."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager, redirect_stdout
 import fcntl
 import gzip
 from hashlib import sha256, file_digest
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import subprocess
@@ -116,14 +118,21 @@ def refresh(root, output, *, student_model=training.STUDENT):
 
 
 def refresh_models(root, directory, *, snapshot=None):
-    """Render both student comparisons from the same immutable paid export."""
+    """Render both student comparisons from the same immutable paid export.
+
+    The two downloads share inputs but no outputs, and each build is single-threaded.
+    Inkling builds in a forked child while Qwen builds here, so the hourly refresh
+    takes the longer build instead of their sum. The content of each is unchanged.
+    """
     with _publication_lock(directory):
         if snapshot is None:
             snapshot = json.loads(read_file(root / "watch" / "exports" / "current.json"))["snapshot"]
-        for model, filename in ((training.STUDENT, "qwen-training.tar.gz"),
-                                (training.INKLING_STUDENT, "inkling-training.tar.gz")):
-            output = directory / filename
-            yield output, _write_download(root, output, model, snapshot)
+        qwen = directory / "qwen-training.tar.gz"
+        inkling = directory / "inkling-training.tar.gz"
+        with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("fork")) as child:
+            pending = child.submit(_write_download, root, inkling, training.INKLING_STUDENT, snapshot)
+            yield qwen, _write_download(root, qwen, training.STUDENT, snapshot)
+            yield inkling, pending.result()
 
 
 def _write_download(root, output, student_model, snapshot):

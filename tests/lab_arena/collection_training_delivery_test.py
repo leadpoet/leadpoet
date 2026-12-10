@@ -231,8 +231,10 @@ def test_hourly_downloads_share_the_paid_snapshot_when_exports_advance(tmp_path,
     monkeypatch.setenv(key, "test-key")
     monkeypatch.setattr(sys, "argv", ["delivery", "--collection-root", str(tmp_path),
                                      "--environment-file", str(tmp_path / "unused")])
-    seen = []
-    monkeypatch.setattr(delivery, "hosted_student_released", lambda _o, _e, snap, _m: seen.append(snap) or True)
+    # The Inkling build runs in a forked child, so record the snapshot it checked on disk.
+    seen_file = tmp_path / "hosted-checks"
+    monkeypatch.setattr(delivery, "hosted_student_released",
+                        lambda _o, _e, snap, _m: seen_file.open("a").write(snap + "\n") > 0)
 
     def freeze(args):
         snapshot = args[args.index("--snapshot") + 1]
@@ -253,7 +255,7 @@ def test_hourly_downloads_share_the_paid_snapshot_when_exports_advance(tmp_path,
     for filename in ("qwen-training.tar.gz", "inkling-training.tar.gz"):
         with open_tar(outputs / filename) as archive:
             assert json.load(archive.extractfile("delivery.json"))["inputs"]["snapshot"] == first
-    assert seen == [first]
+    assert seen_file.read_text().split() == [first]
     delivery.main()
     for filename in ("qwen-training.tar.gz", "inkling-training.tar.gz"):
         with open_tar(outputs / filename) as archive:
@@ -266,3 +268,45 @@ def test_hourly_downloads_share_the_paid_snapshot_when_exports_advance(tmp_path,
         with open_tar(output) as archive:
             assert json.load(archive.extractfile("delivery.json"))["inputs"]["snapshot"] == first
     assert json.loads(current.read_text())["snapshot"] == later
+
+
+def test_models_build_concurrently_and_a_child_failure_surfaces(tmp_path, monkeypatch):
+    import time
+
+    current = tmp_path / "watch" / "exports" / "current.json"
+    current.parent.mkdir(parents=True)
+    current.write_text(json.dumps({"snapshot": "1" * 64}))
+    current.chmod(0o600)
+    for name in ("sales-agent-a.git", "poet-workflows-b.git"):
+        (tmp_path / "sources" / name).mkdir(parents=True)
+    monkeypatch.setenv("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE", "test-key")
+    monkeypatch.setattr(delivery, "hosted_student_released", lambda *_: True)
+    meet = tmp_path / "meet"
+    meet.mkdir()
+
+    def freeze(args):
+        model = args[args.index("--student-model") + 1]
+        (meet / sha256(model.encode()).hexdigest()).touch()
+        deadline = time.monotonic() + 30
+        while len(list(meet.iterdir())) < 2:
+            if time.monotonic() > deadline:
+                raise AssertionError("the two model builds did not overlap")
+            time.sleep(0.01)
+        if model == delivery.training.INKLING_STUDENT:
+            raise ValueError("inkling build failed")
+        out = Path(args[args.index("--output") + 1])
+        out.mkdir()
+        manifest = out / "manifest.json"
+        manifest.write_text(json.dumps({"snapshot": "1" * 64, "source_sha256": "s", "controls": {}, "arm_counts": {}}))
+        manifest.chmod(0o600)
+        for name in ("sources.zip", "case-map.jsonl"):
+            (out / name).write_bytes(b"")
+
+    monkeypatch.setattr(delivery.training, "main", freeze)
+    monkeypatch.setattr(delivery.training, "materialize", lambda _b, arm, p, control=False, keep_short_reasoning=False: p.write_text(arm))
+    directory = tmp_path / "out"
+    outputs = delivery.refresh_models(tmp_path, directory)
+    assert next(outputs) == (directory / "qwen-training.tar.gz", True)
+    with pytest.raises(ValueError, match="inkling build failed"):
+        next(outputs)
+    assert not (directory / "inkling-training.tar.gz").exists()

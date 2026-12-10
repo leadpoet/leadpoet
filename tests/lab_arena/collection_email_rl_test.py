@@ -202,7 +202,7 @@ def test_install_inputs_checks_the_pinned_block(tmp_path):
     assert not (tmp_path / "in").exists() or not any((tmp_path / "in").rglob("requests.jsonl"))
 
 
-def test_migration_keeps_every_909_batch_on_the_job_row_consume_path():
+def test_migration_keeps_every_910_batch_on_the_job_row_consume_path():
     root = MIGRATION.parent
 
     def v2(path):
@@ -210,7 +210,7 @@ def test_migration_keeps_every_909_batch_on_the_job_row_consume_path():
         start = text.index("FUNCTION public.collection_consume_evaluation_request_v2")
         return set(re.findall(r"pool-[0-9a-f]{64}", text[start:text.index("$$;", start)]))
 
-    previous = v2(root / "909-luna-icp-ranked-and-qwen-submit-checks.sql")
+    previous = v2(root / "910-p-panel-evaluation-roster.sql")
     assert v2(MIGRATION) == previous | set(BATCHES.values())
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import collections
 import copy
 import hashlib
 import hmac
@@ -457,6 +458,26 @@ HOT_ROUND_TTL_SECONDS = 2.0
 COLLECTION_STATUS_TTL = 30.0
 COLLECTION_STATUS_STALE_CEILING = 600.0
 COLLECTION_STATUS_RETRY_FLOOR = 10.0
+# collection_public_miners_v1 re-reads every funded job's calls and takes seconds
+# (INC-1307), so the miners page keeps the rows per cursor. A fresh reading is
+# served as is; an older one is served while one background refresh runs; a
+# reading past the ceiling is no longer served and the read fails as before.
+COLLECTION_MINERS_TTL = 60.0
+COLLECTION_MINERS_STALE_CEILING = 600.0
+COLLECTION_MINERS_CACHE_KEYS = 64
+# A reader waiting on another caller's store read gives up after this long.
+COLLECTION_MINERS_WAIT = 30.0
+
+
+class _MinersFlight:
+    """One in-progress miners read that concurrent callers for the same cursor share."""
+
+    __slots__ = ("done", "rows", "error")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.rows: Any = None
+        self.error: Optional[BaseException] = None
 TERMINAL_STATUSES = ("published", "cancelled")
 JUDGE_CONTINUATION_EVALUATION_DATE = "2026-10-14"
 JUDGE_CONTINUATION_SHADOW_CREATED_AT = datetime(2026, 10, 13, 16, 30, tzinfo=timezone.utc)
@@ -1242,6 +1263,15 @@ class ArenaService:
         # counts reused across a store outage cannot drift past the staleness ceiling
         # however many refreshes fail in a row.
         self._collection_status_cache: Optional[Tuple[float, str, Dict[str, Any], float]] = None
+        # One caller at a time asks the store for a refresh; the rest are served the
+        # reading already in hand rather than queueing behind that caller's request
+        # budget. The lock guards this flag and the cache, never the store call.
+        self._collection_status_refreshing = False
+        # Miners page rows by cursor, least recently used first: (read_at, rows).
+        # The lock only guards these maps; it is never held across the store call.
+        self._collection_miners_lock = threading.Lock()
+        self._collection_miners_cache: "collections.OrderedDict[Optional[str], Tuple[float, Any]]" = collections.OrderedDict()
+        self._collection_miners_flights: Dict[Optional[str], "_MinersFlight"] = {}
         self._hot_round_lock = threading.Lock()
         self._hot_rounds: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._submission_request_limiter = (
@@ -2819,14 +2849,73 @@ class ArenaService:
 
         if self._config.mode != "live" or self._chain_scope() != ("finney", 71) or self._pinned_round_id():
             raise ServiceError("collection_inactive", 404)
-        rows = self._store._transport.rpc("collection_public_miners_v1", {"p_after": after})
+        rows = self._collection_miners_rows(after)
+        # Settlement and review files change on their own schedule, so the page is
+        # always built from the current watch directory.
         return public_page(rows, Path.home() / ".local/share/leadpoet/collection/watch")
+
+    def _collection_miners_rows(self, after: Optional[str]) -> Any:
+        """Rows for one cursor: fresh, stale while one refresh runs, or one shared store read."""
+        now = time.monotonic()
+        with self._collection_miners_lock:
+            cached = self._collection_miners_cache.get(after)
+            if cached is not None:
+                self._collection_miners_cache.move_to_end(after)
+                if now - cached[0] < COLLECTION_MINERS_TTL:
+                    return cached[1]
+            flight = self._collection_miners_flights.get(after)
+            leader = flight is None
+            if leader:
+                flight = self._collection_miners_flights[after] = _MinersFlight()
+        if cached is not None and now - cached[0] < COLLECTION_MINERS_STALE_CEILING:
+            if leader:
+                try:
+                    threading.Thread(target=self._refresh_collection_miners, args=(after, flight),
+                                     name="collection-miners-refresh", daemon=True).start()
+                except RuntimeError:
+                    # No thread for the refresh: release the flight and keep serving the
+                    # reading in hand; the next stale read tries again.
+                    with self._collection_miners_lock:
+                        if self._collection_miners_flights.get(after) is flight:
+                            del self._collection_miners_flights[after]
+                    flight.done.set()
+                    logger.warning("collection miners refresh could not start")
+            return cached[1]
+        if leader:
+            self._refresh_collection_miners(after, flight)
+        elif not flight.done.wait(COLLECTION_MINERS_WAIT):
+            # The shared read outlived every store budget; refuse rather than hang.
+            raise ArenaStoreUnavailable("collection miners read did not finish")
+        if flight.error is not None:
+            raise flight.error
+        return flight.rows
+
+    def _refresh_collection_miners(self, after: Optional[str], flight: "_MinersFlight") -> None:
+        from lab_arena.collection_contributors import public_page
+
+        try:
+            rows = self._store._transport.rpc("collection_public_miners_v1", {"p_after": after})
+            # Keep only rows the page accepts, so a malformed answer is never served later.
+            public_page(rows, Path.home() / ".local/share/leadpoet/collection/watch")
+        except Exception as exc:  # noqa: BLE001 - handed to every caller waiting on this read
+            flight.error = exc
+            logger.warning("collection miners refresh failed: %s", type(exc).__name__)
+        else:
+            flight.rows = rows
+            with self._collection_miners_lock:
+                cache = self._collection_miners_cache
+                cache[after] = (time.monotonic(), rows)
+                cache.move_to_end(after)
+                while len(cache) > COLLECTION_MINERS_CACHE_KEYS:
+                    cache.popitem(last=False)
+        finally:
+            with self._collection_miners_lock:
+                if self._collection_miners_flights.get(after) is flight:
+                    del self._collection_miners_flights[after]
+            flight.done.set()
 
     def public_collection_status(self) -> Dict[str, Any]:
         """Only aggregate paid work is public. Never forward private participation records."""
-        from lab_arena.collection_intake import PAID_OFFER_ID, logging_policy_notice
-        from lab_arena.collection_pool import POOL_GRANT_HASHES
-
         mode = self.collection_mode()
         if mode == "off":
             raise ServiceError("collection_inactive", 404)
@@ -2835,39 +2924,60 @@ class ArenaService:
             if cached is not None and time.monotonic() < cached[0] and cached[1] == mode:
                 return cached[2]
             reusable = cached if cached is not None and cached[1] == mode else None
-            try:
-                running, verified = self._collection_work_counts()
-                counts_read_at, counts_are_fresh = time.monotonic(), True
-            except ArenaStoreUnavailable:
-                # The run counts are a slowly-moving aggregate; when the store cannot
-                # answer within its request budget a reading a few minutes old is worth
-                # far more to a caller than refusing the page. Only these two counters
-                # are reused - the enrolment and reward flags below are still derived
-                # fresh, so a stale answer can never advertise a closed enrolment.
-                if reusable is None or time.monotonic() - reusable[3] >= COLLECTION_STATUS_STALE_CEILING:
-                    raise
-                running, verified = reusable[2]["running_runs"], reusable[2]["verified_runs"]
-                counts_read_at, counts_are_fresh = reusable[3], False
-            offer = self.collection_terms() if mode == "live" else {}
-            epoch = self._config.chain.current_settlement_epoch()
-            result = {
-                "paid_enrollment_open": offer.get("terms_sha256") in POOL_GRANT_HASHES or bool(
-                    offer.get("fixed_quotes") and PAID_OFFER_ID.fullmatch(offer.get("offer_id") or "")),
-                "champion_rewards_off": self._collection_reward_active(int(epoch)),
-                "running_runs": running,
-                "verified_runs": verified,
-                "as_of": self.now().isoformat(),
-            }
-            if not counts_are_fresh:
-                # Say so rather than passing a reused count off as a fresh reading.
-                result["run_counts_stale"] = True
-            if mode == "live":
-                result["logging_policy_notice"] = logging_policy_notice()
-            # A reused count expires sooner than a fresh one, so the page retries the
-            # store rather than every caller spending its whole request budget again.
-            ttl = COLLECTION_STATUS_TTL if counts_are_fresh else COLLECTION_STATUS_RETRY_FLOOR
+            usable = (reusable is not None
+                      and time.monotonic() - reusable[3] < COLLECTION_STATUS_STALE_CEILING)
+            if self._collection_status_refreshing and usable:
+                # Another caller is already inside the store's request budget. Waiting
+                # for it would cost this caller the same budget for the same answer.
+                return dict(reusable[2], run_counts_stale=True)
+            self._collection_status_refreshing = True
+        try:
+            return self._refresh_collection_status(mode, reusable)
+        finally:
+            with self._collection_status_lock:
+                self._collection_status_refreshing = False
+
+    def _refresh_collection_status(
+        self, mode: str, reusable: Optional[Tuple[float, str, Dict[str, Any], float]],
+    ) -> Dict[str, Any]:
+        """Read the run counts and publish the page. Runs outside the status lock."""
+        from lab_arena.collection_intake import PAID_OFFER_ID, logging_policy_notice
+        from lab_arena.collection_pool import POOL_GRANT_HASHES
+
+        try:
+            running, verified = self._collection_work_counts()
+            counts_read_at, counts_are_fresh = time.monotonic(), True
+        except ArenaStoreUnavailable:
+            # The run counts are a slowly-moving aggregate; when the store cannot
+            # answer within its request budget a reading a few minutes old is worth
+            # far more to a caller than refusing the page. Only these two counters
+            # are reused - the enrolment and reward flags below are still derived
+            # fresh, so a stale answer can never advertise a closed enrolment.
+            if reusable is None or time.monotonic() - reusable[3] >= COLLECTION_STATUS_STALE_CEILING:
+                raise
+            running, verified = reusable[2]["running_runs"], reusable[2]["verified_runs"]
+            counts_read_at, counts_are_fresh = reusable[3], False
+        offer = self.collection_terms() if mode == "live" else {}
+        epoch = self._config.chain.current_settlement_epoch()
+        result = {
+            "paid_enrollment_open": offer.get("terms_sha256") in POOL_GRANT_HASHES or bool(
+                offer.get("fixed_quotes") and PAID_OFFER_ID.fullmatch(offer.get("offer_id") or "")),
+            "champion_rewards_off": self._collection_reward_active(int(epoch)),
+            "running_runs": running,
+            "verified_runs": verified,
+            "as_of": self.now().isoformat(),
+        }
+        if not counts_are_fresh:
+            # Say so rather than passing a reused count off as a fresh reading.
+            result["run_counts_stale"] = True
+        if mode == "live":
+            result["logging_policy_notice"] = logging_policy_notice()
+        # A reused count expires sooner than a fresh one, so the page retries the
+        # store rather than every caller spending its whole request budget again.
+        ttl = COLLECTION_STATUS_TTL if counts_are_fresh else COLLECTION_STATUS_RETRY_FLOOR
+        with self._collection_status_lock:
             self._collection_status_cache = (time.monotonic() + ttl, mode, result, counts_read_at)
-            return result
+        return result
 
     def _collection_work_counts(self) -> Tuple[int, int]:
         """Running and verified live run counts. Raises ArenaStoreUnavailable on bad data."""

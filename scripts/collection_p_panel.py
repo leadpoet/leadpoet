@@ -1,0 +1,154 @@
+"""Plan, stage and report the P-panel component gap read: Sonnet against untuned Mini. Evaluation only."""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from lab_arena import p_panel_cases as cases
+from lab_arena.collection_p_panel_spec import EXPERIMENT, STAGES, batch_id, plan, stage_units
+from scripts.collection_ranked_prospecting import _write_new
+
+OPENINGS_PER_ENGINE_RUN = 40
+
+
+def preview(stage, scope=None):
+    """Slots of one stage; `canary` is its first matched pair and `remainder` the rest."""
+    if scope not in (None, "canary", "remainder"):
+        raise ValueError("unknown P-panel scope")
+    _, batch, all_slots = plan(stage)
+    slots = all_slots if scope is None else all_slots[:2] if scope == "canary" else all_slots[2:]
+    receipt = {
+        "scope": f"{EXPERIMENT}-{stage}" + (f"-{scope}" if scope else ""),
+        "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
+        "slots": slots,
+    }
+    encoded = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
+    return receipt, {"batch": batch, "stage": stage, "scope": scope or "all", "selected_slots": len(slots),
+                     "maximum_inference_microusd": sum(row[-1] for row in slots),
+                     "scope_sha256": sha256(encoded).hexdigest()}
+
+
+def export_tree(checkout, target, *, commit=cases.HARNESS_COMMIT):
+    """Write exactly the manifest's files as they are at `commit` in a Poet checkout, then verify them."""
+    from lab_arena.collection_p_panel_worker import verify_tree
+    paths = sorted(cases.manifest()["files"])
+    request = "".join(f"{commit}:{path}\n" for path in paths).encode()
+    done = subprocess.run(["git", "-C", str(checkout), "cat-file", "--batch"], input=request,
+                          capture_output=True, timeout=300, check=False)
+    if done.returncode != 0:
+        raise ValueError("cannot read the pinned commit from the Poet checkout")
+    out, at = done.stdout, 0
+    for path in paths:
+        end = out.find(b"\n", at)
+        header = out[at:end].split(b" ") if end >= 0 else []
+        if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
+            raise ValueError("Poet checkout lacks a pinned file: " + path)
+        size = int(header[2])
+        body = out[end + 1:end + 1 + size]
+        if len(body) != size or out[end + 1 + size:end + 2 + size] != b"\n":
+            raise ValueError("Poet checkout returned a truncated file: " + path)
+        at = end + 2 + size
+        destination = Path(target, path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(body)
+    return verify_tree(target)
+
+
+def check_openings(root, units):
+    """Run the pinned engine on every unit's opening; each must match its registered hashes."""
+    keys = ("unit", "task_sha256", "initial_messages_sha256", "action_schema_sha256")
+    for start in range(0, len(units), OPENINGS_PER_ENGINE_RUN):
+        chunk = units[start:start + OPENINGS_PER_ENGINE_RUN]
+        openings = cases.engine(root, {"op": "openings", "units": chunk})["openings"]
+        if (len(openings) != len(chunk)
+                or any(opening.get("state") != "open" or any(opening.get(key) != cases.case(unit)[key] for key in keys)
+                       for unit, opening in zip(chunk, openings))):
+            raise ValueError("staged P-panel tree does not rebuild the registered openings")
+
+
+def install(inputs, checkout, units):
+    """Install the pinned tree once under `<inputs>/p-panel/<commit>`; a second call only re-verifies it.
+
+    A new tree is exported and checked beside the target, then moved into place whole.
+    """
+    from lab_arena.collection_p_panel_worker import verify_tree
+    root = cases.harness_root(inputs)
+    if root.exists():
+        check_openings(verify_tree(root), units)
+        return root
+    if checkout is None:
+        raise ValueError("supply --poet-checkout to install the pinned Poet tree")
+    root.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=root.parent))
+    try:
+        check_openings(export_tree(checkout, staging), units)
+        os.replace(staging, root)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return verify_tree(root)
+
+
+def _write_private(path, value):
+    """A new owner-only file: the per-slot grades must not be readable by others."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(handle, "wb") as stream:
+        stream.write((json.dumps(value, indent=1, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    preview_cmd = commands.add_parser("plan")
+    preview_cmd.add_argument("--stage", choices=STAGES, required=True)
+    preview_cmd.add_argument("--scope", choices=["canary", "remainder"])
+    preview_cmd.add_argument("--receipt", type=Path, help="save the native priority receipt to a new path")
+    stage = commands.add_parser("stage")
+    stage.add_argument("--batch", required=True)
+    stage.add_argument("--directory", type=Path, required=True,
+                       help="private worker offers directory; the tree goes to ../experiment-inputs/p-panel/<commit>")
+    stage.add_argument("--poet-checkout", type=Path, help="Poet checkout that holds the pinned commit")
+    report = commands.add_parser("report")
+    report.add_argument("--experiment-inputs", type=Path, required=True)
+    report.add_argument("--stage", choices=STAGES, required=True)
+    report.add_argument("--out", type=Path, required=True,
+                        help="new private file for the per-slot JSON; only a blinded summary is printed")
+    args = parser.parse_args(argv)
+    if args.command == "stage":
+        from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
+        stages = {batch_id(name): name for name in STAGES}
+        if args.batch not in stages:
+            parser.error("supplied batch differs from the frozen P-panel stages")
+        manifest, batch, slots = plan(stages[args.batch])
+        install(args.directory.parent / "experiment-inputs", args.poet_checkout, stage_units(manifest["stage"]))
+        with lock_pool_directory(args.directory):
+            store_private_json(args.directory / (batch + ".json"), manifest)
+        print(json.dumps({"batch": batch, "stage": manifest["stage"], "staged": True, "slots": len(slots)}))
+        return 0
+    if args.command == "report":
+        from lab_arena.collection_p_panel_worker import blinded_summary, installed_root, report_jobs
+        from scripts.run_locked_collection import evidence_stores
+        root = installed_root(args.experiment_inputs)
+        database, objects = evidence_stores()
+        jobs = database.rpc("collection_batch_jobs_v1", {"p_batch": batch_id(args.stage)})
+        report = report_jobs(root, jobs, objects, args.stage)
+        # Grades go only to a private file for Poet's report, so the operator stays blinded.
+        _write_private(args.out, report)
+        print(json.dumps(blinded_summary(report), sort_keys=True))
+        return 0
+    receipt, result = preview(args.stage, args.scope)
+    if args.receipt:
+        _write_new(args.receipt, receipt)
+        if sha256(args.receipt.read_bytes()).hexdigest() != result["scope_sha256"]:
+            raise ValueError("priority receipt bytes changed")
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())

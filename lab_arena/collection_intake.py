@@ -569,6 +569,7 @@ def register_signatures():
     store.FUNCTION_SIGNATURES.setdefault("collection_cap_increases_v1", (("p_registrations", "uuid[]"),))
     store.FUNCTION_SIGNATURES.setdefault("collection_training_consents_v1", (("p_batch", "text"),))
     store.FUNCTION_SIGNATURES.setdefault("collection_export_rosters_v1", (("p_batches", "text[]"),))
+    store.FUNCTION_SIGNATURES.setdefault("collection_export_rosters_v2", (("p_batches", "text[]"), ("p_known", "text[]")))
     store.FUNCTION_SIGNATURES.setdefault("collection_open_correction_quotes_v1", ())
     store.FUNCTION_SIGNATURES.setdefault("collection_correction_tariff_v1", (("p_batch", "text"),))
     store.FUNCTION_SIGNATURES.setdefault("collection_experiment_costs_v1", (("p_batch", "text"),))

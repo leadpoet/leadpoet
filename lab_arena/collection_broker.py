@@ -152,7 +152,15 @@ class CollectionRouteBackoff(CollectionCallError):
 
 
 class ReservationExceedsBudget(CollectionCallError):
-    """The ledger refused the maximum charge before any provider dispatch."""
+    """The ledger refused the maximum charge before any provider dispatch.
+
+    collection_reserve_call_v1 returns one status, budget_exhausted, both when the job's own budget cannot cover the
+    charge and when the funding key's room or daily cap cannot. amount is the refused charge, so a caller can tell
+    the two apart from the job's usage."""
+
+    def __init__(self, status, amount=None):
+        super().__init__(status)
+        self.amount = amount
 
 
 def digest(data: bytes) -> str:
@@ -548,8 +556,9 @@ class CollectionBroker:
         watch = self.intake.logging_watch(self.job) if hasattr(self.intake, "logging_watch") else None
         if watch is not None:
             watch.sweep()
+        amount = max(1, reserve)
         admitted, timeout = self._reserve_for_call(
-            request_id, provider, max(1, reserve), digest(content), timeout
+            request_id, provider, amount, digest(content), timeout
         )
         if admitted["status"] != "reserved":
             if provider == "judge" and admitted["status"] in (
@@ -558,7 +567,7 @@ class CollectionBroker:
             ):
                 raise JudgeUnavailable(model, request_id, admitted["status"])
             if admitted["status"] == "budget_exhausted":
-                raise ReservationExceedsBudget(admitted["status"])
+                raise ReservationExceedsBudget(admitted["status"], amount)
             if admitted["status"] == "route_backoff":
                 raise CollectionRouteBackoff(admitted["status"])
             raise CollectionCallError(admitted["status"])
@@ -993,6 +1002,27 @@ class CollectionBroker:
                 or self.job["budget_microusd"] != ranked_campaign.CAPS_MICROUSD[model]
                 or body.get("max_tokens") != ranked_campaign.ranked_max_output_tokens(model)):
             raise CollectionCallError("request differs from the ranked evaluation lease")
+        wire = ranked_campaign.wire_bytes(body)
+        reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body,
+                                                       max_output_tokens=body["max_tokens"])
+        return self._call(f"eval-{turn}", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
+                          wire, reserve, model=model, timeout=timeout)
+
+    def p_panel_evaluation_call(self, turn, body, timeout):
+        """One paid turn of a P-panel unit. The gateway still checks the full request before paying."""
+        from lab_arena import collection_p_panel_spec, p_panel_campaign, p_panel_cases, ranked_campaign
+        model = self.job["model"]
+        # The two arms share their route map with a GTM roster, so the batch names the family.
+        if (self.job.get("mode") != "live"
+                or self.job.get("batch_id") not in {collection_p_panel_spec.batch_id(stage)
+                                                    for stage in collection_p_panel_spec.STAGES}
+                or self.routes != p_panel_campaign.ROUTES or model not in p_panel_campaign.MODELS
+                or type(turn) is not int or not 0 <= turn < p_panel_cases.MAX_TURNS
+                or not isinstance(body, dict)
+                or body.get("model") != model or body.get("provider") != p_panel_campaign.provider_policy(model)
+                or body.get("max_tokens") != p_panel_campaign.MAX_OUTPUT_TOKENS
+                or self.job["budget_microusd"] != p_panel_campaign.CAPS_MICROUSD[model]):
+            raise CollectionCallError("request differs from the P-panel evaluation lease")
         wire = ranked_campaign.wire_bytes(body)
         reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body,
                                                        max_output_tokens=body["max_tokens"])

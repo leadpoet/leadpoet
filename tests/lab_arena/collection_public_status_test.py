@@ -130,3 +130,36 @@ def test_a_refusing_store_is_retried_rather_than_hit_by_every_caller():
         for _ in range(5):
             assert client.get("/arena/v1/collection/status").status_code == 200
         assert svc.store._transport.rpc.call_count == 1
+
+
+def test_a_slow_store_read_does_not_hold_other_callers():
+    """While one caller waits out the store budget the rest must be served at once."""
+    import threading
+
+    work = [{"mode": "live", "arm": "comparison", "assigned": 6, "accepted": 2,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    with TestClient(create_app(svc)) as client:
+        client.get("/arena/v1/collection/status").raise_for_status()
+        svc._collection_status_cache = (0.0,) + svc._collection_status_cache[1:]
+
+        inside, release = threading.Event(), threading.Event()
+
+        def slow_rpc(*_args, **_kwargs):
+            inside.set()
+            release.wait(5)
+            return {"work": work}
+
+        svc.store._transport.rpc.side_effect = slow_rpc
+        slow = threading.Thread(target=lambda: client.get("/arena/v1/collection/status"))
+        slow.start()
+        try:
+            assert inside.wait(5)
+            # The second caller must not wait on the first caller's store read.
+            reply = client.get("/arena/v1/collection/status")
+            assert reply.status_code == 200
+            assert reply.json()["run_counts_stale"] is True
+            assert reply.json()["running_runs"] == 4
+        finally:
+            release.set()
+            slow.join(5)

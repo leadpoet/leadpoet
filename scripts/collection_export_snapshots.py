@@ -14,7 +14,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
-from threading import Event
+from threading import Event, Lock
+import re
 import time
 from zipfile import ZipFile
 
@@ -36,6 +37,17 @@ EXPORT_READERS = 24
 # Roster pages read ahead of manifest checks. The serial two-page reads left one tick
 # about 70 seconds for proofs; see test_roster_pages_are_read_ahead_in_order.
 ROSTER_PAGES_AHEAD = 6
+# A roster page carries at most this many offers, and at most NEW_ROSTER_PAGE whose rows
+# are not yet known. Unchanged offers return only their digest; changed ones return
+# their rows, so a page never carries more rows than 32 offers.
+ROSTER_PAGE = 32
+NEW_ROSTER_PAGE = 8
+# Digests of the rosters behind the current index, bound to that index and to the
+# code that derives members from a roster (see _member_code).
+ROSTER_STATE = "roster-digests.json"
+ROSTER_STATE_SCHEMA = "collection.export-roster-digests.v1"
+MEMBER_ROSTER_FIELDS = ("state", "job_status", "evidence_sha256")
+_ROSTER_DIGEST = re.compile(r"[0-9a-f]{64}")
 # Local, already-released ZIPs only. Keep the original proof deadline and publication reserve.
 PAIR_BACKFILL_LIMIT = 256
 PAIR_BACKFILL_SECONDS = 1.0
@@ -48,14 +60,38 @@ class ExportWindowExpired(Exception):
 
 
 class OfferRows:
-    """Read one consistent job/grant roster across the pack's validation and export."""
+    """Read one consistent job/grant roster across the pack's validation and export.
+
+    A roster the database proved unchanged has no rows until a case needs them.
+    ``digest`` then identifies the rows behind the current index entry.
+    """
 
     def __init__(self, db, batch, experiment=None, roster=None):
         self.batch = batch
         self.db = db
         self.experiment = experiment
         self.approval = None if experiment else db.rpc("collection_offer_schedule_v1", {"p_offer": batch})
-        self.rows, self.funding = _read_roster(db, batch) if roster is None else roster
+        self.digest = None
+        self.changed = False
+        self._lock = Lock()
+        if roster is None:
+            self.rows, self.funding = _read_roster(db, batch)
+        else:
+            self.digest, content = roster
+            self.rows, self.funding = content if content is not None else (None, None)
+
+    def load(self):
+        """Read unchanged rows before packing. False means they changed during this tick."""
+        with self._lock:
+            if self.rows is None and not self.changed:
+                page = self.db.rpc("collection_export_rosters_v2", {"p_batches": [self.batch], "p_known": [None]})
+                digest, content = _roster_value(self.batch, page.get(self.batch) if isinstance(page, dict) else None, None)
+                if digest == self.digest:
+                    self.rows, self.funding = content
+                else:
+                    # The next tick reads the new rows with every other change.
+                    self.changed = True
+            return not self.changed
 
     def rpc(self, name, args):
         if args == {"p_offer": self.batch} and name == "collection_offer_schedule_v1":
@@ -73,27 +109,87 @@ def _read_roster(db, batch):
     return db.rpc("collection_batch_jobs_v1", args), db.rpc("collection_training_consents_v1", args)
 
 
-def _manifest_rosters(manifests, prior_offers, db, reads):
+def _roster_value(batch, value, known):
+    """Return (digest, (jobs, consents)), or (digest, None) when it equals ``known``."""
+    if not isinstance(value, dict) or not isinstance(value.get("roster_sha256"), str) \
+            or not _ROSTER_DIGEST.fullmatch(value["roster_sha256"]):
+        raise ValueError("invalid export roster page")
+    if set(value) == {"roster_sha256"}:
+        if value["roster_sha256"] != known:
+            raise ValueError("invalid export roster page")
+        return value["roster_sha256"], None
+    if (set(value) != {"roster_sha256", "jobs", "consents"}
+            or not isinstance(value["jobs"], list) or not isinstance(value["consents"], list)
+            or any(row["batch_id"] != batch for row in value["jobs"])):
+        raise ValueError("invalid export roster page")
+    return value["roster_sha256"], (value["jobs"], value["consents"])
+
+
+@lru_cache(maxsize=1)
+def _member_code():
+    """Members come from this module and the evidence digest. A change to either reads every roster again."""
+    return hashlib.sha256(Path(__file__).read_bytes() + b"\0" + Path(judge.__file__).read_bytes()).hexdigest()
+
+
+def _roster_digests(directory, snapshot):
+    """Digests saved with this exact index and member code. Anything else reads every roster again."""
+    try:
+        state = json.loads(read_file(directory / ROSTER_STATE))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(state, dict):
+        return {}
+    rosters = state.get("rosters")
+    if (snapshot is None or state.get("schema") != ROSTER_STATE_SCHEMA or state.get("snapshot") != snapshot
+            or state.get("code") != _member_code()
+            or not isinstance(rosters, dict)
+            or not all(isinstance(d, str) and _ROSTER_DIGEST.fullmatch(d) for d in rosters.values())):
+        return {}
+    return rosters
+
+
+def _save_roster_digests(directory, snapshot, rosters):
+    # Written after the index it describes. A crash in between leaves a digest set for
+    # the previous index, which the next tick ignores.
+    state = {"schema": ROSTER_STATE_SCHEMA, "snapshot": snapshot, "code": _member_code(), "rosters": rosters}
+    with tempfile.NamedTemporaryFile(dir=directory, mode="w", delete=False) as out:
+        try:
+            json.dump(state, out, sort_keys=True)
+            out.flush()
+            os.fsync(out.fileno())
+        except BaseException:
+            os.unlink(out.name)
+            raise
+    os.replace(out.name, directory / ROSTER_STATE)
+
+
+def _manifest_rosters(manifests, prior_offers, known, db, reads):
     def read_page(paths):
         batches = [p.stem for p in paths if p.stem.startswith("pool-") and p.stem in prior_offers]
-        page = db.rpc("collection_export_rosters_v1", {"p_batches": batches}) if batches else {}
+        sent = [known.get(batch) for batch in batches]
+        page = db.rpc("collection_export_rosters_v2", {"p_batches": batches, "p_known": sent}) if batches else {}
         if not isinstance(page, dict) or set(page) != set(batches):
             raise ValueError("incomplete export roster page")
-        rosters = {}
-        for batch, value in page.items():
-            if (not isinstance(value, dict) or set(value) != {"jobs", "consents"}
-                    or not isinstance(value["jobs"], list) or not isinstance(value["consents"], list)
-                    or any(row["batch_id"] != batch for row in value["jobs"])):
-                raise ValueError("invalid export roster page")
-            rosters[batch] = value["jobs"], value["consents"]
+        rosters = {batch: _roster_value(batch, page[batch], digest) for batch, digest in zip(batches, sent)}
         return [(p, rosters.get(p.stem)) for p in paths]
+
+    def pages():
+        page, fresh = [], 0
+        for path in manifests:
+            page.append(path)
+            fresh += path.stem.startswith("pool-") and path.stem in prior_offers and path.stem not in known
+            if len(page) == ROSTER_PAGE or fresh == NEW_ROSTER_PAGE:
+                yield page
+                page, fresh = [], 0
+        if page:
+            yield page
 
     # A few pages share the existing read pool and are read ahead while the caller checks
     # earlier manifests. This bounds memory and database concurrency and retains manifest
     # order. New offers still go through normal identity checks first.
     ahead = deque()
-    for i in range(0, len(manifests), 8):
-        ahead.append(reads.submit(read_page, manifests[i:i + 8]))
+    for page in pages():
+        ahead.append(reads.submit(read_page, page))
         if len(ahead) >= ROSTER_PAGES_AHEAD:
             yield from ahead.popleft().result()
     while ahead:
@@ -503,6 +599,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             os.utime(directory / "snapshots" / (old_digest + ".json"))
             old = json.loads(contents)["offers"]
         checked = scans.enter_context(_sealed_interruptions(objects, old))
+        known = _roster_digests(directory, old_digest)
         prompt = json.loads(read_file(private_root / "prompt.json"))
         paid = private_root / "paid"
         legacy = paid / "batch.json"
@@ -515,15 +612,15 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         awaiting_reader = 0
         awaiting_jobs = 0
         from lead_order_vault import icp_fit
-        from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
-        for path, roster in _manifest_rosters(manifests, old, db, reads):
+        from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec
+        for path, roster in _manifest_rosters(manifests, old, known, db, reads):
             raw = json.loads(read_file(path))
             if raw.get("schema") == collection_ranked_spec.SCHEMA:
                 if path.stem != collection_ranked_spec.load(raw).batch_id:
                     raise ValueError("ranked evaluation file differs from its batch identity")
                 continue
             if raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA, collection_gtm_workflows.SCHEMA,
-                                     collection_email_rl.SCHEMA):
+                                     collection_p_panel_spec.SCHEMA, collection_email_rl.SCHEMA):
                 verified_eval = load_experiment(raw, prompt)  # Verify the frozen identity before excluding evaluation evidence.
                 if path.stem != verified_eval.batch_id:
                     raise ValueError("evaluation file differs from its batch identity")
@@ -570,13 +667,19 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             batch, rid, name, path = item
             return batch, rid, name, _partial_pointer(objects, f"collection/{batch}/{rid}/{path}")
 
+        def failed_runs(batch, data):
+            if data.rows is not None:
+                return (row["job_id"] for row in data.rows if row["status"] == "failed")
+            return (rid for group in old[batch].values()
+                    for rid, member in group["members"].items() if member["job_status"] == "failed")
+
         sealed = checked.result()
         paths = (
-            (batch, row["job_id"], name, path)
+            (batch, rid, name, path)
             for batch, (_, data) in inputs.items() if data.experiment
-            for row in data.rows if row["status"] == "failed"
+            for rid in failed_runs(batch, data)
             for name, path in (("interruption", "interruption.json"), ("quarantine", "saved/quarantine.json"))
-            if name != "interruption" or (batch, row["job_id"]) not in sealed
+            if name != "interruption" or (batch, rid) not in sealed
         )
         # Quarantines and every new, missing or changed interruption use the original late scan.
         pointers = defaultdict(dict, {key: {"interruption": digest} for key, digest in sealed.items()})
@@ -585,11 +688,20 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
 
         for batch, (raw, data) in inputs.items():
             experiment = data.experiment
-            grants = {r["job_id"]: r for r in data.funding}
-            if len(grants) != len(data.funding):
-                raise ValueError("duplicate original funding grant")
             by_case = defaultdict(dict)
-            for j in data.rows:
+            if data.rows is None:
+                # The database proved these rows equal the ones behind the current index.
+                # Their members are the same; every mutable object pointer is still rechecked.
+                for case, group in old[batch].items():
+                    for rid, prior in group["members"].items():
+                        member = {field: prior[field] for field in MEMBER_ROSTER_FIELDS}
+                        if (batch, rid) in pointers:
+                            member.update(pointers[batch, rid])
+                        by_case[case][rid] = member
+            grants = {r["job_id"]: r for r in data.funding or ()}
+            if len(grants) != len(data.funding or ()):
+                raise ValueError("duplicate original funding grant")
+            for j in data.rows or ():
                 rid = j["job_id"]
                 auth = grants.get(rid)
                 if not auth or rid in by_case[j["scenario_id"]]:
@@ -692,11 +804,15 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         def build(item, sources):
             _, batch, case = item
             raw, data = inputs[batch]
+            if not data.load():
+                return None  # Its rows changed after this tick's check. The next tick reads them.
             return _pack(raw, prompt, data, sources, directory / batch, case,
                          offers[batch][case]["members"], old.get(batch, {}).get(case, {}))
 
         with closing(_verified_groups(work[:max_groups], build, objects, deadline)) as verified:
             for (priority, batch, case), packed in verified:
+                if packed is None:
+                    continue
                 offers[batch][case] = packed
                 cursor = batch + "/" + case
                 if priority >= 0:
@@ -743,6 +859,9 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     mistakes.add(cases[sid]["decision_sha256"])
         manifest = {"schema": "collection.private-export-index.v1", "offers": offers}
         digest = _save(directory, manifest) if offers != old or old_digest is None else old_digest
+        rosters = {batch: data.digest for batch, (_, data) in inputs.items() if data.digest}
+        if digest != old_digest or rosters != known:
+            _save_roster_digests(directory, digest, rosters)
         counts = Counter()
         for groups in offers.values():
             for group in groups.values():

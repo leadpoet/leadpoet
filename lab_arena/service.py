@@ -2963,7 +2963,13 @@ class ArenaService:
     ) -> None:
         try:
             self._refresh_collection_status(mode, reusable)
-        except Exception as exc:  # noqa: BLE001 - callers keep the reading in hand until the ceiling
+        except Exception as exc:  # noqa: BLE001 - the next caller reads inline instead
+            # Only the run counts may be reused. When the terms or the chain epoch read
+            # fails, the served flags can no longer be vouched for, so drop the reading:
+            # the next caller reads inline and gets the error as before this refresh.
+            with self._collection_status_lock:
+                if self._collection_status_cache is reusable:
+                    self._collection_status_cache = None
             logger.warning("collection status refresh failed: %s", type(exc).__name__)
         finally:
             with self._collection_status_lock:
@@ -2983,8 +2989,10 @@ class ArenaService:
             # The run counts are a slowly-moving aggregate; when the store cannot
             # answer within its request budget a reading a few minutes old is worth
             # far more to a caller than refusing the page. Only these two counters
-            # are reused - the enrolment and reward flags below are still derived
-            # fresh, so a stale answer can never advertise a closed enrolment.
+            # are reused - the enrolment and reward flags below are derived fresh on
+            # every refresh. Between refreshes the previous reading, flags included,
+            # is served marked run_counts_stale; a refresh that cannot derive the
+            # flags drops that reading, so callers then read inline and get the error.
             if reusable is None or time.monotonic() - reusable[3] >= COLLECTION_STATUS_STALE_CEILING:
                 raise
             running, verified = reusable[2]["running_runs"], reusable[2]["verified_runs"]

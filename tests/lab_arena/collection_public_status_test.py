@@ -7,7 +7,7 @@ from unittest.mock import Mock
 from fastapi.testclient import TestClient
 
 from lab_arena.api import create_app
-from lab_arena.service import ArenaService
+from lab_arena.service import COLLECTION_STATUS_STALE_CEILING, ArenaService
 
 
 def make_service(work, mode="live", quotes=True):
@@ -24,9 +24,10 @@ def make_service(work, mode="live", quotes=True):
 
 def wait_for_refresh(svc, timeout=5.0):
     """Wait for the background status refresh, if one is running, to finish."""
-    deadline = time.monotonic() + timeout
+    # perf_counter, not monotonic: some tests freeze the service's monotonic clock.
+    deadline = time.perf_counter() + timeout
     while svc._collection_status_refreshing:
-        assert time.monotonic() < deadline, "background refresh did not finish"
+        assert time.perf_counter() < deadline, "background refresh did not finish"
         time.sleep(0.005)
 
 
@@ -76,13 +77,17 @@ def test_status_rechecks_retirement_and_never_serves_freshness_after_expiry(monk
     assert svc.public_collection_status()["champion_rewards_off"] is False
     tick[0] = 31
     svc._collection_reward_active = lambda epoch: True
-    # An expired reading is never passed off as fresh: it is served marked while the
-    # background refresh rechecks retirement.
-    expired = svc.public_collection_status()
-    assert expired["champion_rewards_off"] is False and expired["run_counts_stale"] is True
+    # An expired reading is never passed off as fresh: it is served only marked, and
+    # exactly as it was, while the background refresh rechecks retirement.
+    first = svc._collection_status_cache[2]
+    assert svc.public_collection_status() == dict(first, run_counts_stale=True)
     wait_for_refresh(svc)
-    refreshed = svc.public_collection_status()
-    assert refreshed["champion_rewards_off"] is True and "run_counts_stale" not in refreshed
+    assert svc.public_collection_status()["champion_rewards_off"] is True
+    assert "run_counts_stale" not in svc.public_collection_status()
+    # With no servable reading the caller rechecks retirement itself, at once.
+    tick[0] = 31 + COLLECTION_STATUS_STALE_CEILING
+    svc._collection_reward_active = lambda epoch: False
+    assert svc.public_collection_status()["champion_rewards_off"] is False
     svc.collection_mode = lambda: "off"
     with TestClient(create_app(svc)) as client:
         assert client.get("/arena/v1/collection/status").status_code == 404
@@ -326,17 +331,31 @@ def test_a_refresh_thread_that_cannot_start_still_serves_the_reading(monkeypatch
     assert svc.store._transport.rpc.call_count == 1
 
 
-def test_a_failed_background_refresh_clears_the_flag_and_keeps_the_reading():
+def test_a_background_refresh_that_cannot_derive_the_flags_stops_serving_them():
+    """Before the background refresh such a caller got an error; it must again, rather
+    than old enrolment and reward flags for up to the ceiling."""
+    import pytest
+
     work = [{"mode": "live", "arm": "comparison", "assigned": 4, "accepted": 1,
              "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
-    svc = make_service(work)
-    first = svc.public_collection_status()
-    expire(svc)
-    svc._config.chain = type("Chain", (), {"current_settlement_epoch": staticmethod(
-        lambda: (_ for _ in ()).throw(TimeoutError("chain")))})()
-    assert svc.public_collection_status() == dict(first, run_counts_stale=True)
-    wait_for_refresh(svc)
-    assert svc.public_collection_status() == dict(first, run_counts_stale=True)
+    for broken in ("terms", "chain"):
+        svc = make_service(work)
+        first = svc.public_collection_status()
+        expire(svc)
+
+        def fail():
+            raise TimeoutError(broken)
+
+        if broken == "terms":
+            svc.collection_terms = fail
+        else:
+            svc._config.chain = SimpleNamespace(current_settlement_epoch=fail)
+        assert svc.public_collection_status() == dict(first, run_counts_stale=True)
+        wait_for_refresh(svc)
+        assert svc._collection_status_cache is None
+        with pytest.raises(TimeoutError):
+            svc.public_collection_status()
+        assert svc._collection_status_refreshing is False
 
 
 def test_status_reads_counts_from_the_full_readback_until_the_migration_is_applied():

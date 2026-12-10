@@ -195,7 +195,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                      Json(cases), Json(models), Json(dict.fromkeys(routes, 0)), Json(caps),
                      POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
 
-    def settle_eval(job, route, label, *, extra_turn_blocked=False, roster=None, other_roster=None, plain_refused=False):
+    def settle_eval(job, route, label, *, extra_turn_blocked=False, extra_turn_allowed=False, roster=None,
+                    other_roster=None, plain_refused=False):
         req_hash = digest("req-" + label)
         sealed = "lov1.ranked-evaluation-fixture"
         env_hash = digest(sealed)
@@ -227,6 +228,20 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                      job["miner_hotkey"], job["model"], route, 50, str(uuid4()))
             assert p.sql(sql, (*core2, job["scenario_id"], "sha256:" + "1" * 64, "sha256:" + "2" * 64)) is None
             return
+        if extra_turn_allowed:
+            # Multi-turn roster: the second request, chained on the first receipt, is authorized.
+            req2 = digest("req2-" + label)
+            assert p.rpc("reserve_call", job["job_id"], token, "eval-1", "openrouter", req2, 80)["status"] == "reserved"
+            boot2 = str(uuid4())
+            core2 = (job["job_id"], token, "eval-1", req2, env_hash, job["miner_hotkey"], job["model"], route, 50, boot2)
+            receipt2 = p.sql(sql, (*core2, job["scenario_id"], "sha256:" + "1" * 64, "sha256:" + "2" * 64))
+            assert receipt2 and receipt2.get("authorized")
+            gen2, resp2 = "gen2-" + label, digest("resp2-" + label)
+            doc2 = dict(doc, boot_id=boot2, standing_request="eval-1", request_sha256=req2,
+                        response_sha256=resp2, generation_id=gen2,
+                        transcript_prefix_sha256="sha256:" + "3" * 64, assistant_content_sha256="sha256:" + "4" * 64)
+            assert p.rpc("record_vault_call", job["job_id"], token, "eval-1", resp2, gen2, 40, 200,
+                         Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc2}))
         quality = {"training_status": "evaluation_only", "payment_rule": "verified_actual_cost_v1"}
         assert p.rpc("finish", job["job_id"], token, "accepted", Json(quality),
                      "sha256:" + digest("artifact-" + label), 205)["status"] == "accepted"
@@ -834,12 +849,33 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         # Close the job so the next cell is not held by the live running-job cap.
         assert p.rpc("finish", e2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
 
-    # 18. Migration 922: reasoning-off Kimi and Mistral rosters on the same anchor briefs. The
+    # 18. Migration 922: the P-panel remainder, 760 more units on the same arms. The 1,520-slot
+    # roster stays multi-turn: Sonnet's second request is authorized. Both canary arms settle.
+    install(p, 922)
+    install(p, 922)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 96
+    _, pr_batch, pr_slots = collection_p_panel_spec.plan("remainder")
+    assert len(pr_slots) == 1520
+    pr_cases = [slot[2] for slot in pr_slots]
+    pr_models = [slot[3] for slot in pr_slots]
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (pr_batch, slot, pp_caps[pr_models[slot]]), owner=True)
+    pr_0 = claim_eval(pr_batch, p_panel_cases.HARNESS_COMMIT, pr_cases, pr_models, pp_caps, p_panel_campaign.ROUTES,
+                      ranked_campaign.SONNET)
+    assert (pr_0["slot"], pr_0["scenario_id"], pr_0["budget_microusd"]) == (0, pr_cases[0], 3_890_000)
+    settle_eval(pr_0, "google-vertex/global", "p-panel-remainder-sonnet-0", extra_turn_allowed=True)
+    pr_1 = claim_eval(pr_batch, p_panel_cases.HARNESS_COMMIT, pr_cases, pr_models, pp_caps, p_panel_campaign.ROUTES,
+                      ranked_campaign.MINI)
+    assert (pr_1["slot"], pr_1["scenario_id"], pr_1["budget_microusd"]) == (1, pr_cases[1], 150_000)
+    settle_eval(pr_1, "primeintellect/flex", "p-panel-remainder-mini-1")
+
+    # 19. Migration 923: reasoning-off Kimi and Mistral rosters on the same anchor briefs. The
     # gateway binds each request to the roster it names through v1; the job-row v2 path and the
     # 911 roster of the same model both refuse these jobs.
-    install(p, 922)
-    install(p, 922)
-    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 98
+    install(p, 923)
+    install(p, 923)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 100
     for cell, old in (("kimi_off", "kimi"), ("mistral_off", "mistral")):
         er_batch = email_rl.batch_id(cell)
         er_model = email_rl.CELLS[cell][2]

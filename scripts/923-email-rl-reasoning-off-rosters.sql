@@ -9,7 +9,7 @@
 -- has its own frozen SHA-256 (lab_arena/email_rl_requests.json), and the gateway binds every
 -- email RL request to its own roster through collection_consume_evaluation_request_v1, so
 -- consume v2 does not list these batches. 50,000 micro-USD per job; slot 0 is Poet's canary
--- brief for the cell and slot 1 the next brief. Requires migration 911.
+-- brief for the cell and slot 1 the next brief. Requires migration 922 (P-panel remainder).
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='5s';
@@ -70,6 +70,7 @@ DECLARE
  email_flash constant text:='pool-2340ce2dc85676ef5b665576145191d9221e50657a4d8feed55425fe12d9ac8a';
  email_luna constant text:='pool-50646742adb42306a426d1dbc008bfe72f036f59b9c9e9a35cd5fca8a6070721';
  email_sol constant text:='pool-3b82e91511b113d6ff9db044f4884881830ea486571969be08ba820db07d7bb9';
+ p_panel_remainder constant text:='pool-04db66531b1318264cea04c6e40f14500b43436efb488b12d224803a1511397b';
  email_kimi_off constant text:='pool-3b1bbafe8b0d90bee5bf7e323625a9c3b7cb2fdeb26235108c06b7d7ae8fd00c';
  email_mistral_off constant text:='pool-2d4a19a7d50400d7d58122ff43cdbf25b5a25b937c1ead0b469c5a5769d6e877';
  email_commit constant text:='36e6e911e62a3c00d07ad411f32ea8cbd111b7d1';
@@ -82,12 +83,12 @@ DECLARE
  sol constant text:='openai/gpt-6.2-sol';
  cell record; cell_scenarios jsonb; cell_models jsonb; cell_routes jsonb; cell_caps jsonb; cell_prices jsonb;
  known text:=quote_literal(original)||','||quote_literal(public_v2)||','||quote_literal(bounded_v3)||','||quote_literal(gate0)||','||quote_literal(icp_frontier)||','||quote_literal(gtm_gate0)||','||quote_literal(gtm_sonnet_full)||','||quote_literal(gate0_v2)||','||quote_literal(gtm_gate0_v2)||','||quote_literal(gtm_sonnet_v2)||','||quote_literal(gate0_v3)||','||quote_literal(ranked_sol_sonnet)||','||quote_literal(gtm_sol_sonnet)||','||quote_literal(gtm_open27b)||','||quote_literal(submit_checks)||','||quote_literal(gate0_v4)||','||quote_literal(ranked_open27b)||','||quote_literal(gtm_kimi_mistral)||','||quote_literal(gate0_v5)||','||quote_literal(ranked_qwen_sol)||','||quote_literal(gtm_opus_sol)||','||quote_literal(ranked_mini_qwen)||','||quote_literal(gtm_nemotron_flash)||','||quote_literal(gtm_small_mini)||','||quote_literal(ranked_mini_qwen_v2)||','||quote_literal(ranked_kimi_flash)||','||quote_literal(ranked_small_nemotron)||','||quote_literal(icp_open_qk)||','||quote_literal(icp_small_flash)||','||quote_literal(ranked_mini_qwen_v3)||','||quote_literal(ranked_kimi_flash_v2)||','||quote_literal(ranked_small_nemotron_v2)||','||quote_literal(submit_checks_v2)||','||quote_literal(ranked_mini_qwen_v4)||','||quote_literal(ranked_kimi_flash_v3)||','||quote_literal(ranked_small_nemotron_v3)||','||quote_literal(gtm_mini_luna)||','||quote_literal(gtm_mini_off_luna)||','||quote_literal(submit_checks_v3)||','||quote_literal(ranked_mini_qwen_v5)||','||quote_literal(icp_mini_luna)||','||quote_literal(ranked_mini_luna)||','||quote_literal(qwen_submit_checks)||','||quote_literal(p_panel_price_check)||','||quote_literal(email_mini)||','||quote_literal(email_kimi)||','||quote_literal(email_mistral)||','||quote_literal(email_flash)||','||quote_literal(email_luna)||','||quote_literal(email_sol);
- marker text:=known||')';
- extended text:=known||','||quote_literal(email_kimi_off)||','||quote_literal(email_mistral_off)||')';
+ marker text:=known||','||quote_literal(p_panel_remainder)||')';
+ extended text:=known||','||quote_literal(p_panel_remainder)||','||quote_literal(email_kimi_off)||','||quote_literal(email_mistral_off)||')';
  f regprocedure; body text; attrs jsonb; expected integer;
 BEGIN
- IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters WHERE batch_id=email_sol)
- THEN RAISE EXCEPTION 'migration 922 requires migration 911'; END IF;
+ IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters WHERE batch_id=p_panel_remainder)
+ THEN RAISE EXCEPTION 'migration 923 requires migration 922'; END IF;
 
  FOR cell IN SELECT * FROM (VALUES
   (email_kimi_off,kimi,'deepinfra/bf16',1,600,538),
@@ -137,7 +138,7 @@ BEGIN
  SELECT pg_get_expr(conbin,conrelid) INTO STRICT body FROM pg_constraint
  WHERE conrelid='public.collection_jobs'::regclass AND conname='collection_synthetic_key_scope' AND contype='c';
  IF strpos(body,email_kimi_off)=0 THEN
-  IF strpos(body,email_sol)=0 THEN RAISE EXCEPTION 'unexpected synthetic key scope predecessor'; END IF;
+  IF strpos(body,p_panel_remainder)=0 THEN RAISE EXCEPTION 'unexpected synthetic key scope predecessor'; END IF;
   ALTER TABLE public.collection_jobs DROP CONSTRAINT collection_synthetic_key_scope;
   EXECUTE format($c$ALTER TABLE public.collection_jobs ADD CONSTRAINT collection_synthetic_key_scope CHECK ((%s)
 
@@ -171,7 +172,7 @@ BEGIN
         ('16c988bf456710eb4d3afe7a79cf660c59eca955354d1df2c53096510641c497',2,100000::bigint),
         ('f601dfe2213f6313d7d7282da94f7429315fc87798505caa20271504466b7a56',598,29900000::bigint)))
      <> 4 THEN
-   RAISE EXCEPTION 'approved 922 evaluation scopes differ';
+   RAISE EXCEPTION 'approved 923 evaluation scopes differ';
   END IF;
  END IF;
 END $register$;

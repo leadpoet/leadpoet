@@ -39,7 +39,7 @@ CAP_MICROUSD = 50_000
 # part of max_tokens on reasoning, so they keep the reviewed GTM ceiling for their
 # route instead, as on the GTM rosters that settled on the same routes. On the
 # 2026-12-10 canaries Kimi and Mistral spent 99% of those ceilings reasoning and
-# stopped on length, so their *_off cells (migration 922) draft with reasoning off
+# stopped on length, so their *_off cells (migration 923) draft with reasoning off
 # at 800 tokens, as Mini does.
 MAX_OUTPUT_TOKENS = 800
 FROZEN_PATH = Path(__file__).with_name("email_rl_requests.json")

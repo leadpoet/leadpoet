@@ -388,7 +388,7 @@ def consume(database, document, caller):
         if email_rl:
             # The exact frozen request names its cell and brief; the database then
             # binds the lease to that cell's roster and the scenario to the leased slot.
-            # One model may run in two cells (reasoning on in 911, off in 922), so the
+            # One model may run in two cells (reasoning on in 911, off in 923), so the
             # roster comes from the request, never from the job row.
             cell, scenario = collection_email_rl.request_index().get((model, document["request_hash"]), (None, None))
             if research_responses or document.get("purpose") != EVALUATION_PURPOSE or turn != 0:

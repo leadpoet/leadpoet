@@ -1,4 +1,4 @@
-# Email RL draft rosters (Migrations 911 and 922)
+# Email RL draft rosters (Migrations 911 and 923)
 
 Eight `evaluation_chat_v1` rosters run the Poet-26B email RL briefs
 (`node/email_rl_briefs.py`, commit `36e6e911`) through the attested vault. Each
@@ -20,8 +20,8 @@ hash names its cell, and the gateway binds the lease to that cell's roster
 | `flash` | anchors | `deepseek/deepseek-v4.1-flash-1017` (`particle-ai/us/flex`) | 600 | `pool-2340ce2d…ac8a` |
 | `luna` | closed_eval | `openai/gpt-6-luna` (`azure`) | 200 | `pool-50646742…0721` |
 | `sol` | closed_eval | `openai/gpt-6.2-sol` (`azure`) | 200 | `pool-3b82e915…7bb9` |
-| `kimi_off` (922) | anchors | `moonshotai/kimi-k3.1-pro`, reasoning off (`deepinfra/bf16`) | 600 | `pool-3b1bbafe…d00c` |
-| `mistral_off` (922) | anchors | `mistralai/mistral-large-4-0`, reasoning off (`mistral/zdr`), for `z-ai/glm-5.3` | 600 | `pool-2d4a19a7…e877` |
+| `kimi_off` (923) | anchors | `moonshotai/kimi-k3.1-pro`, reasoning off (`deepinfra/bf16`) | 600 | `pool-3b1bbafe…d00c` |
+| `mistral_off` (923) | anchors | `mistralai/mistral-large-4-0`, reasoning off (`mistral/zdr`), for `z-ai/glm-5.3` | 600 | `pool-2d4a19a7…e877` |
 
 - **Briefs:** anchors cover all 600 briefs (`ER-s1..600`). `closed_eval` covers
   only the 200 validation and test briefs (`ER-s401..600`), so the closed models
@@ -32,7 +32,7 @@ hash names its cell, and the gateway binds the lease to that cell's roster
 - **Output tokens:** 800, as the briefs specify, for Mini with reasoning off.
   Reasoning-default arms keep their GTM ceilings (Kimi 2,048; Mistral, Flash and
   Luna 4,096), because a length-stopped canary cannot be retried.
-- **Kimi and Mistral (922):** on the 2026-12-10 canaries both 911 arms spent 99%
+- **Kimi and Mistral (923):** on the 2026-12-10 canaries both 911 arms spent 99%
   of their ceiling on reasoning and stopped on length, so neither 911 roster can
   release its remainder. `kimi_off` and `mistral_off` run the same Poet cells
   with reasoning off at 800 tokens. The 911 rosters keep their paid history.
@@ -64,5 +64,5 @@ python -m scripts.queue_priority --receipt "$PRIVATE/email-rl-kimi-canary.json" 
 python -m scripts.prepare_collection_experiment email-rl attempts --roster kimi --out "$PRIVATE/email-rl-kimi-attempts.jsonl"
 ```
 
-Migration 911 pins twelve receipt digests and 922 pins four (one canary and one
+Migration 911 pins twelve receipt digests and 923 pins four (one canary and one
 remainder per cell). `tests/lab_arena/collection_email_rl_test.py` checks those digests.

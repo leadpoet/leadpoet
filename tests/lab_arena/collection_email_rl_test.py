@@ -13,12 +13,12 @@ from lead_order_vault import envelope
 from lead_order_vault.vault import EVALUATION_NAMESPACE, EVALUATION_PURPOSE, Vault, VaultError
 
 MIGRATION = Path(__file__).resolve().parents[2] / "scripts" / "911-email-rl-evaluation-rosters.sql"
-MIGRATION_922 = MIGRATION.with_name("922-email-rl-reasoning-off-rosters.sql")
+MIGRATION_923 = MIGRATION.with_name("923-email-rl-reasoning-off-rosters.sql")
 REASONING_OFF_CELLS = ("kimi_off", "mistral_off")
 
 
 def migration_for(cell):
-    return MIGRATION_922 if cell in REASONING_OFF_CELLS else MIGRATION
+    return MIGRATION_923 if cell in REASONING_OFF_CELLS else MIGRATION
 
 
 BATCHES = {
@@ -69,7 +69,7 @@ def test_receipts_match_their_migration(tmp_path, capsys, cell, canary):
     assert f"('{SCOPES[cell, canary]}',{plan['selected_slots']},{plan['selected_cap_microusd']}::bigint)" in sql
 
 
-@pytest.mark.parametrize("path", [MIGRATION, MIGRATION_922])
+@pytest.mark.parametrize("path", [MIGRATION, MIGRATION_923])
 def test_migration_scenarios_and_batches_match_the_frozen_slots(path):
     sql = path.read_text()
     rows = re.findall(r"\(email_(\w+),\w+,'([^']+)',(\d+),(\d+),(\d+)\)", sql)
@@ -245,8 +245,8 @@ def test_migration_keeps_every_910_batch_on_the_job_row_consume_path():
 
     previous = v2(root / "910-p-panel-evaluation-roster.sql")
     assert v2(MIGRATION) == previous | {BATCHES[c] for c in BATCHES if c not in REASONING_OFF_CELLS}
-    # 922's rosters are reached only through v1, bound to the roster the exact request names.
-    assert "consume_evaluation_request_v2" not in MIGRATION_922.read_text()
+    # 923's rosters are reached only through v1, bound to the roster the exact request names.
+    assert "consume_evaluation_request_v2" not in MIGRATION_923.read_text()
 
 
 @pytest.mark.parametrize("slot,content,status,stored_draft", [

@@ -271,7 +271,7 @@ def test_wire_rejects_bad_frames_and_image_identity(tmp_path):
 def test_public_worker_rejects_unbound_sources_before_opening_sandbox():
     from scripts import collection_research_worker as worker
     from lab_arena.collection_workflow import PUBLIC_COMPANY_AGENT_REV
-    from lead_order_vault.standing_credit import plain_html_payload
+    from lab_arena.public_pages import plain_html_payload
 
     url = "https://example.com/quarterly-report.htm"
     request = {"tool": "firecrawl_scrape", "payload": plain_html_payload(url)}

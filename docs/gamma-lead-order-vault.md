@@ -13,7 +13,8 @@ vault checks request shapes, not names, and almost never changes.
 
 | Change | Vault update? |
 | --- | --- |
-| New OpenRouter model, new Deepline tool, new prices | No |
+| New OpenRouter model or price, new Deepline tool, new evaluation roster | No |
+| A different Firecrawl or Deepline credit tariff | Yes: the vault checks the payer's tariff itself |
 | New provider, or a provider moves its API | Yes |
 | Security fix in the vault | Yes |
 
@@ -41,11 +42,16 @@ The [miner-funded inference guide](provider-inference.md) describes the consent 
   Billing, plays, monitors and key management are out of reach.
 - Evaluation chat (`evaluation_chat_v1`): one pinned route with ZDR,
   `data_collection: deny`, `require_parameters` and no fallbacks, a
-  `max_price`, and at most 8,192 output tokens. A roster may also set
-  `reasoning`, `temperature`, `top_p`, `top_k`, `frequency_penalty`,
-  `presence_penalty`, `repetition_penalty`, `min_p`, `top_a`, `seed` and
-  `stop`, each type- and range-checked. Reasoning stays inside the request's
-  `max_tokens`, which OpenRouter bills it against, and reasoning that is on
+  `max_price`, `usage: {"include": true}` and a strict `json_schema`
+  `response_format`. One call may cost at most $25 at its ceilings: every
+  wire byte at the prompt price, `max_tokens` at the completion price, plus
+  the request price, with `max_tokens` at most 1,048,576. A longer answer or
+  a new model needs no release. A roster may also set `reasoning`,
+  `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`,
+  `repetition_penalty`, `min_p`, `top_a`, `seed` and `stop`, each type- and
+  range-checked. OpenRouter bills reasoning against `max_tokens` on most
+  providers; a roster that turns reasoning on for a route that bills it
+  separately carries that risk with its route choice. Reasoning that is on
   needs `max_tokens` above 1,024. Every other field and any repeated JSON
   member is refused. The gateway authorizes only the exact bytes of a frozen
   roster request.
@@ -142,16 +148,17 @@ Classify the change before scheduling a Phala release. These are capabilities
 of the candidate source. Verify the running boot before assigning traffic.
 Adding or removing a miner key never needs a release: keys are sealed
 envelopes, enrolled and revoked through the gateway. A release is for a change
-to the code that handles keys. Keep models, routes, cases and request settings
+to the code that handles keys or checks their spend. Keep models, routes, cases and request settings
 in gateway policy, inside the vault's key and spend checks.
 
 | Change | What needs to change |
 | --- | --- |
 | OpenRouter model on the supported chat contract | Update the gateway model and route pins, approved tariff, license and job scope. Verify consent and the training capability before leasing. No image update for a compatible model. Teachers use consent-bound provider inference. `_DIRECT_LICENSE_CHAT_ROUTES` in `vault.py` holds only the legacy Mini student; do not add routes to it. |
-| Evaluation roster or case bank | Freeze the model, route, cases and exact requests in the gateway on `evaluation_chat_v1`, as the GTM and ICP frontier rosters do. No image update. A roster above 8,192 output tokens or 128 messages needs measured review. `lead_order_vault/icp_fit.py` predates this path and holds the frozen 24-pair Jev-versus-Mini study; do not add cases or models to it. |
-| Training chat setting | `provider_inference.training_chat` admits reasoning effort `low`, `medium` or `high` with `exclude: false`, plus `temperature`, `top_p`, `seed`, function tools, `tool_choice` and `parallel_tool_calls`. Any other setting needs a measured release. When one is first needed, reuse the evaluation chat option rules rather than adding a second list. |
+| Evaluation roster or case bank | Freeze the model, route, cases and exact requests in the gateway on `evaluation_chat_v1`, as the GTM and ICP frontier rosters do. No image update. Measured review is needed only to pass a limit in `check_evaluation_body` (a call above $25 at its ceilings, `max_tokens` above 1,048,576, more than 128 messages, more than 4 stop sequences or 256 characters each), a wire above 1 MiB, a call above 300 seconds, or a different shape: free text or another `response_format`, tool calls, or non-text content. `lead_order_vault/icp_fit.py` predates this path and holds the frozen 24-pair Jev-versus-Mini study; do not add cases or models to it. |
+| Training chat setting | `provider_inference.training_chat` admits reasoning effort `low`, `medium` or `high` with `exclude: false`, plus `temperature`, `top_p`, `seed`, function tools, `tool_choice` and `parallel_tool_calls`. Any other setting needs a measured release. When one is first needed, reuse the evaluation chat option rules rather than adding a second list. The gateway allows only `low` today (`collection_vault._check_training_claim`), so `medium` or `high` is a gateway change. |
 | Chat option on an evaluation roster | Build it into the roster's frozen requests with `lab_arena.evaluation_request_options.with_options`. No image update for the options listed under Rules in the vault. A field that can add paid work (plugins, web search, fallback models, service tiers, predicted output, a second token limit) needs measured review. |
 | OpenRouter Responses or Decisions | Use the existing authorized workflow only. The synthetic ICP Decisions path is bound to exact cases. A different decision protocol or broader workflow needs measured review. |
+| Public research page rule | `lab_arena/public_pages.py`, which only the gateway runs. No image update. The vault checks the payer's Firecrawl tariff; the gateway checks each page and payload, and the fixed payload (parsers off, basic proxy) is what bounds the per-page spend. |
 | Deepline operation on the existing integration execute contract | Register the operation, payload, cost and reconciliation in the gateway. A new operation name alone needs no image update. |
 | Direct DecisionModels SystemOne | Paid forwarding remains disabled until the vault can enforce a provider spend ceiling. A gateway estimate or operator signature cannot substitute for that proof. |
 | Compatible data-tool endpoint | Follow the [two-owner registry procedure](endpoint-registry-signing.md). Reuse a scoped envelope only within its provider, host, auth and signer binding. |

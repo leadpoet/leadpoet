@@ -19,6 +19,8 @@ from lead_order_vault import envelope, icp_fit
 from lead_order_vault.vault import (
     EVALUATION_NAMESPACE,
     EVALUATION_PURPOSE,
+    MAX_EVALUATION_MESSAGES,
+    MAX_PROVIDER_BODY,
     Vault,
     VaultError,
     check_evaluation_body,
@@ -91,11 +93,12 @@ def test_every_existing_frozen_evaluation_request_still_passes_the_vault_body_ch
     for cid in gtm.cases():
         for model in models:
             request = gtm.request_for(model, cid)
-            check_evaluation_body(request)
+            check_evaluation_body(request, len(ranked_campaign.wire_bytes(request)))
             assert ranked_campaign.digest(with_options(request)) == gtm.request_hashes()[model, cid]
     for cid in icp_fit.cases():
         for model in icp_frontier.all_frontier_routes():
-            check_evaluation_body(icp_frontier.frontier_request(model, cid))
+            request = icp_frontier.frontier_request(model, cid)
+            check_evaluation_body(request, len(ranked_campaign.wire_bytes(request)))
 
 
 def test_reasoning_off_option_passes_the_vault_body_check():
@@ -103,7 +106,7 @@ def test_reasoning_off_option_passes_the_vault_body_check():
     combined = with_options(request, REASONING_OFF)
     assert combined == {**request, "reasoning": {"enabled": False}}
     assert "reasoning" not in request
-    check_evaluation_body(combined)
+    check_evaluation_body(combined, len(ranked_campaign.wire_bytes(combined)))
     # The constant is never shared into a frozen request.
     combined["reasoning"]["enabled"] = True
     assert REASONING_OFF == {"reasoning": {"enabled": False}}
@@ -169,3 +172,24 @@ def test_gateway_and_vault_authorize_reasoning_off_once_a_roster_freezes_it(monk
     result, db = _authorize_through_gateway(monkeypatch, ranked_campaign.wire_bytes(request), rpc=native)
     assert result is False
     assert db.rpc.call_count == 1
+
+
+@pytest.mark.parametrize("model", sorted(ranked_campaign.PRICE_LIMITS))
+def test_every_priced_evaluation_model_fits_the_call_cap_at_the_body_limit(model):
+    """A full ranked conversation at the 1 MiB wire limit stays under the per-call cap."""
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+    filler = "x" * 8_000
+    while len(messages) < MAX_EVALUATION_MESSAGES:
+        messages += [{"role": "assistant", "content": filler}, {"role": "user", "content": filler}]
+    request = {
+        "model": model,
+        "messages": messages,
+        "response_format": {"type": "json_schema", "json_schema": {
+            "name": "action", "strict": True, "schema": {"type": "object"}}},
+        "max_tokens": max(ranked_campaign.ranked_max_output_tokens(model), 32_768),
+        "provider": ranked_campaign.provider_policy(model),
+        "usage": {"include": True},
+    }
+    size = len(ranked_campaign.wire_bytes(request))
+    assert 1_000_000 < size <= MAX_PROVIDER_BODY
+    check_evaluation_body(request, size)

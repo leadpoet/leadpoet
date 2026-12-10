@@ -17,7 +17,8 @@ requests, request hashes, batch ids and protocol hashes.
 from copy import deepcopy
 from typing import Any, Dict, Mapping, Optional
 
-from lead_order_vault.vault import EVALUATION_OPTIONAL_FIELDS, check_evaluation_body
+from lab_arena.ranked_campaign import wire_bytes
+from lead_order_vault.vault import EVALUATION_BODY_ERRORS, EVALUATION_OPTIONAL_FIELDS, check_evaluation_body
 
 REASONING_OFF: Mapping[str, Any] = {"reasoning": {"enabled": False}}
 
@@ -26,7 +27,9 @@ def with_options(request: Mapping[str, Any], options: Optional[Mapping[str, Any]
     """Return ``request`` with the roster's options added, checked as the vault checks it."""
 
     if not options:
-        return dict(request)
+        return deepcopy(dict(request))
+    # Options never supply or replace a required field such as max_tokens or
+    # provider, and never replace a field the roster already set.
     if (
         not isinstance(options, Mapping)
         or set(options) - EVALUATION_OPTIONAL_FIELDS
@@ -38,8 +41,10 @@ def with_options(request: Mapping[str, Any], options: Optional[Mapping[str, Any]
         # Capture keeps full reasoning traces, so a roster may not hide them.
         raise ValueError("evaluation_request_options_hide_reasoning")
     combined = {**deepcopy(dict(request)), **deepcopy(dict(options))}
+    # The frozen wire is wire_bytes(request): its hash is what the gateway
+    # authorizes, so this length is the one the vault will see.
     try:
-        check_evaluation_body(combined)
-    except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+        check_evaluation_body(combined, len(wire_bytes(combined)))
+    except EVALUATION_BODY_ERRORS as exc:
         raise ValueError("evaluation_request_options_invalid") from exc
     return combined

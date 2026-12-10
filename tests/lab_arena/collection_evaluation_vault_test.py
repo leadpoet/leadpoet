@@ -215,7 +215,16 @@ def test_evaluation_hashes_use_utf8_canonical_messages_and_schema():
         lambda body: body["provider"].pop("max_price"),
         lambda body: body.update(tools=[]),
         lambda body: body["response_format"]["json_schema"].update(strict=False),
-        lambda body: body.update(max_tokens=8193),
+        # One call may not be authorized to cost more than the per-call cap.
+        lambda body: (body.update(max_tokens=30_000), body["provider"]["max_price"].update(completion=1000)),
+        lambda body: body["provider"]["max_price"].update(request=25.01),
+        lambda body: body["provider"]["max_price"].update(prompt=10**9),
+        lambda body: body.update(max_tokens=2**31),
+        # A route priced at zero still has an output ceiling.
+        lambda body: (body.update(max_tokens=1_048_577),
+                      body["provider"].update(max_price={"prompt": 0, "completion": 0, "request": 0})),
+        lambda body: body.update(max_tokens=0),
+        lambda body: body.update(max_tokens=1.0),
     ],
 )
 def test_evaluation_chat_rejects_unsafe_usage(change):
@@ -316,6 +325,9 @@ def test_reasoning_off_mini_wire_passes_with_the_unchanged_gateway_claim():
         {"max_tokens": 1025, "reasoning": {"effort": "minimal"}},
         {"max_tokens": 4096, "reasoning": {"effort": "high"}},
         {"max_tokens": 8192, "reasoning": {"enabled": True, "effort": "max"}},
+        # Output length is bounded by the per-call cost, not a token count.
+        {"max_tokens": 131_072},
+        {"max_tokens": 65_536, "reasoning": {"effort": "xhigh"}},
         {"max_tokens": 4096, "reasoning": {"max_tokens": 0}},
         {"max_tokens": 4096, "reasoning": {"max_tokens": 4095}},
         {"temperature": 0, "top_p": 1, "top_k": 40, "seed": 7},

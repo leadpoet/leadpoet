@@ -148,7 +148,19 @@ def _micro_ceiling(value: Decimal) -> int:
     return int(value.to_integral_value(rounding=ROUND_CEILING))
 
 
-def _strict_response_format(value: Any) -> bool:
+def call_liability_microusd(prices: Mapping[str, Any], prompt_bytes: int, max_tokens: int) -> int:
+    """Worst-case micro-USD for one OpenRouter call at its ``max_price`` ceilings.
+
+    Prices are USD per million tokens and USD per request. Every UTF-8 byte of
+    the wire counts as one prompt token: an overestimate that needs no
+    tokenizer and no provider-side fallback price.
+    """
+    return (_micro_ceiling(_decimal(prices["prompt"], "provider_prompt_price") * prompt_bytes)
+            + _micro_ceiling(_decimal(prices["completion"], "provider_completion_price") * max_tokens)
+            + _micro_ceiling(_decimal(prices["request"], "provider_request_price") * 1_000_000))
+
+
+def strict_response_format(value: Any) -> bool:
     if value is None:
         return True
     if not isinstance(value, dict) or set(value) != {"type", "json_schema"} or value["type"] != "json_schema":
@@ -375,18 +387,13 @@ def _validate_openrouter_body(body: bytes, document: Mapping[str, Any], *, train
     ):
         raise InferenceError("tool_choice_invalid")
     _validate_openrouter_messages(document["messages"], tool_names, training=training)
-    if not _strict_response_format(document.get("response_format")):
+    if not strict_response_format(document.get("response_format")):
         raise InferenceError("response_format_invalid")
     policy = document["provider"]
     if not isinstance(policy, dict):
         raise InferenceError("provider_policy_invalid")
-    prices = policy["max_price"]
-    prompt = _decimal(prices["prompt"], "provider_prompt_price")
-    completion = _decimal(prices["completion"], "provider_completion_price")
-    # Every UTF-8 byte is conservatively counted as one prompt token.  This is
-    # intentionally an overestimate; it gives an enforceable liability bound
-    # without a tokenizer or a provider-side fallback price.
-    liability = max(1, _micro_ceiling(prompt * len(body)) + _micro_ceiling(completion * max_tokens))
+    # The request price is zero here (_parse_json), so this is prompt plus completion.
+    liability = max(1, call_liability_microusd(policy["max_price"], len(body), max_tokens))
     return {
         "liability_microusd": liability,
         "provider_route": policy["only"][0],

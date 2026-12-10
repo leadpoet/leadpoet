@@ -1170,9 +1170,10 @@ class CollectionBroker:
         entry = deepline_catalog.tool_entry(self.catalog, parameters["tool"])
         price = provider_costs.deepline_reservation_cost(parameters, catalog_entry=entry)
         if self.job.get("required_research_tariff") == "firecrawl-basic-html-markdown-v1":
+            from lab_arena.public_pages import plain_html_request
             from lead_order_vault import standing_credit as tariff
 
-            if (parameters["tool"] != "firecrawl_scrape" or not tariff.plain_html_request(parameters["payload"])
+            if (parameters["tool"] != "firecrawl_scrape" or not plain_html_request(parameters["payload"])
                     or not tariff.matches_plain_html_tariff(entry.get("pricing"))
                     or price is not None and price.microusd != tariff.FIRECRAWL_BASE_MICROUSD):
                 raise CollectionCallError("public scrape differs from the frozen tariff")

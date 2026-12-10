@@ -17,6 +17,7 @@ from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV
 from lead_order_vault import standing_credit
 from scripts import collection_research_worker as worker
 from tests.lab_arena.test_deepline_catalog import frozen, row
+from lab_arena import public_pages
 
 PAGE = "https://www.example.com/filings/quarterly-report.htm"
 SCHEMA = {
@@ -33,7 +34,7 @@ CATALOG = frozen(row(
     "firecrawl_scrape", provider="firecrawl", inputSchema=SCHEMA,
     pricing={"unit": "call", "currency": "USD", "summary": standing_credit.FIRECRAWL_BASE_SUMMARY},
 ))
-APPROVED = {"tool": "firecrawl_scrape", "payload": standing_credit.plain_html_payload(PAGE)}
+APPROVED = {"tool": "firecrawl_scrape", "payload": public_pages.plain_html_payload(PAGE)}
 # The agent sent its keys in another order; only the content must match.
 AGENT_ORDER = {"tool": "firecrawl_scrape", "payload": {
     "formats": ["markdown"], "onlyMainContent": True, "parsers": [], "proxy": "basic", "url": PAGE}}
@@ -68,7 +69,7 @@ def _frame(server, request):
 
 
 def _scrape(url, **changes):
-    return {"tool": "firecrawl_scrape", "payload": dict(standing_credit.plain_html_payload(url), **changes)}
+    return {"tool": "firecrawl_scrape", "payload": dict(public_pages.plain_html_payload(url), **changes)}
 
 
 def test_public_company_lease_relays_the_approved_scrape(tmp_path):

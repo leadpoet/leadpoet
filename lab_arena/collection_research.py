@@ -25,7 +25,7 @@ from lab_arena import (
 from lab_arena.collection_broker import ReservationExceedsBudget
 from lab_arena.collection_generation import visible_reply
 from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV, store_artifact
-from lead_order_vault.standing_credit import plain_html_payload
+from lab_arena.public_pages import plain_html_payload
 
 MAX_FRAME = 20 * 1024 * 1024
 MAX_CALLS = 1000

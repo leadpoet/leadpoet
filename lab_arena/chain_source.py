@@ -657,6 +657,7 @@ class ValidatorChainSourceV2:
             netuid=int(netuid),
         )
         probed = {}
+        block_readers = {}
 
         def probe_index(
             block_number: int,
@@ -668,11 +669,22 @@ class ValidatorChainSourceV2:
             cached = probed.get(normalized_block)
             if cached is not None:
                 return cached
-            block_hash = known_hash or normalize_raw_hash(
-                boundary_call('chain_getBlockHash', [normalized_block]),
-                "subnet epoch search block hash",
-            )
             index_call = live_call if live else boundary_call
+            block_hash = known_hash
+            if block_hash is None:
+                archived_hash = boundary_call('chain_getBlockHash', [normalized_block])
+                if archived_hash is None and normalized_block <= current_block:
+                    # The archive can trail the live finalized head (Finney
+                    # runtime 501 left it hundreds of blocks behind). A
+                    # finalized block it does not know yet is read from the
+                    # live node, which retains recent state; the boundary
+                    # checks below are unchanged.
+                    index_call = live_call
+                    archived_hash = live_call('chain_getBlockHash', [normalized_block])
+                block_hash = normalize_raw_hash(
+                    archived_hash,
+                    "subnet epoch search block hash",
+                )
             observed_index = decode_subnet_epoch_storage(
             index_call(
                 "state_getStorage",
@@ -681,6 +693,7 @@ class ValidatorChainSourceV2:
                 storage_name="SubnetEpochIndex",
             )
             probed[normalized_block] = (block_hash, observed_index)
+            block_readers[normalized_block] = index_call
             return probed[normalized_block]
 
         _current_hash, current_index_for_search = probe_index(
@@ -706,6 +719,16 @@ class ValidatorChainSourceV2:
             high = current_block
             step = 1
             low = None
+            # The official scheduler records the boundary as LastEpochBlock.
+            # Probe it first so the search touches two blocks instead of a
+            # wide range; the transition checks below still decide.
+            if cutover_block < last_epoch_block <= current_block:
+                _hint_hash, hint_index = probe_index(last_epoch_block)
+                if hint_index == subnet_epoch_index:
+                    _before_hash, before_index = probe_index(last_epoch_block - 1)
+                    if before_index + 1 == subnet_epoch_index:
+                        high = last_epoch_block
+                        low = last_epoch_block - 1
             while low is None:
                 candidate = max(cutover_block, current_block - step)
                 _candidate_hash, candidate_index = probe_index(candidate)
@@ -743,8 +766,9 @@ class ValidatorChainSourceV2:
                 raise ValidatorChainSourceV2Error(
                     "subnet epoch boundary transition is invalid"
                 )
+        boundary_reader = block_readers.get(boundary_block, boundary_call)
         boundary_header = parse_finalized_header(
-            boundary_call('chain_getHeader', ['0x' + boundary_hash])
+            boundary_reader('chain_getHeader', ['0x' + boundary_hash])
         )
         if int(boundary_header["block"]) != boundary_block:
             raise ValidatorChainSourceV2Error(
@@ -759,12 +783,12 @@ class ValidatorChainSourceV2:
             "BlocksSinceLastStep",
         ):
             boundary_decoded[storage_name] = decode_subnet_epoch_storage(
-                boundary_call('state_getStorage', [subnet_epoch_storage_key(storage_name=storage_name, netuid=int(netuid)), '0x' + boundary_hash]),
+                boundary_reader('state_getStorage', [subnet_epoch_storage_key(storage_name=storage_name, netuid=int(netuid)), '0x' + boundary_hash]),
                 storage_name=storage_name,
             )
         boundary_observed_at = _chain_timestamp(
             decode_timestamp_now_storage(
-                boundary_call('state_getStorage', [timestamp_now_storage_key(), '0x' + boundary_hash])
+                boundary_reader('state_getStorage', [timestamp_now_storage_key(), '0x' + boundary_hash])
             )
         )
         boundary_tempo = int(boundary_decoded["Tempo"])

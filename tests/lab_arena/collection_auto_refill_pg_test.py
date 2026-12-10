@@ -427,3 +427,14 @@ def test_919_approves_mixed_outcome_and_correction_windows_in_run_order(refill):
     rescue = reserve(p, "second-draws", range(2), purpose="auto-refill: correction second-draw test window")
     assert visit(p)["scope_sha256"] == rescue
     assert visit(p)["scope_sha256"] == c1
+
+
+def test_921_approves_the_uncovered_correction_window(refill):
+    p = refill
+    install(p, 921)
+    install(p, 921)
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose like 'auto-refill: correction window, %%unrecovered C4 decisions%%'",
+        owner=True,
+    ) == [1, 857, 55985000]

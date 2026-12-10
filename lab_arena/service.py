@@ -1242,6 +1242,10 @@ class ArenaService:
         # counts reused across a store outage cannot drift past the staleness ceiling
         # however many refreshes fail in a row.
         self._collection_status_cache: Optional[Tuple[float, str, Dict[str, Any], float]] = None
+        # One caller at a time asks the store for a refresh; the rest are served the
+        # reading already in hand rather than queueing behind that caller's request
+        # budget. The lock guards this flag and the cache, never the store call.
+        self._collection_status_refreshing = False
         self._hot_round_lock = threading.Lock()
         self._hot_rounds: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._submission_request_limiter = (
@@ -2824,9 +2828,6 @@ class ArenaService:
 
     def public_collection_status(self) -> Dict[str, Any]:
         """Only aggregate paid work is public. Never forward private participation records."""
-        from lab_arena.collection_intake import PAID_OFFER_ID, logging_policy_notice
-        from lab_arena.collection_pool import POOL_GRANT_HASHES
-
         mode = self.collection_mode()
         if mode == "off":
             raise ServiceError("collection_inactive", 404)
@@ -2835,39 +2836,60 @@ class ArenaService:
             if cached is not None and time.monotonic() < cached[0] and cached[1] == mode:
                 return cached[2]
             reusable = cached if cached is not None and cached[1] == mode else None
-            try:
-                running, verified = self._collection_work_counts()
-                counts_read_at, counts_are_fresh = time.monotonic(), True
-            except ArenaStoreUnavailable:
-                # The run counts are a slowly-moving aggregate; when the store cannot
-                # answer within its request budget a reading a few minutes old is worth
-                # far more to a caller than refusing the page. Only these two counters
-                # are reused - the enrolment and reward flags below are still derived
-                # fresh, so a stale answer can never advertise a closed enrolment.
-                if reusable is None or time.monotonic() - reusable[3] >= COLLECTION_STATUS_STALE_CEILING:
-                    raise
-                running, verified = reusable[2]["running_runs"], reusable[2]["verified_runs"]
-                counts_read_at, counts_are_fresh = reusable[3], False
-            offer = self.collection_terms() if mode == "live" else {}
-            epoch = self._config.chain.current_settlement_epoch()
-            result = {
-                "paid_enrollment_open": offer.get("terms_sha256") in POOL_GRANT_HASHES or bool(
-                    offer.get("fixed_quotes") and PAID_OFFER_ID.fullmatch(offer.get("offer_id") or "")),
-                "champion_rewards_off": self._collection_reward_active(int(epoch)),
-                "running_runs": running,
-                "verified_runs": verified,
-                "as_of": self.now().isoformat(),
-            }
-            if not counts_are_fresh:
-                # Say so rather than passing a reused count off as a fresh reading.
-                result["run_counts_stale"] = True
-            if mode == "live":
-                result["logging_policy_notice"] = logging_policy_notice()
-            # A reused count expires sooner than a fresh one, so the page retries the
-            # store rather than every caller spending its whole request budget again.
-            ttl = COLLECTION_STATUS_TTL if counts_are_fresh else COLLECTION_STATUS_RETRY_FLOOR
+            usable = (reusable is not None
+                      and time.monotonic() - reusable[3] < COLLECTION_STATUS_STALE_CEILING)
+            if self._collection_status_refreshing and usable:
+                # Another caller is already inside the store's request budget. Waiting
+                # for it would cost this caller the same budget for the same answer.
+                return dict(reusable[2], run_counts_stale=True)
+            self._collection_status_refreshing = True
+        try:
+            return self._refresh_collection_status(mode, reusable)
+        finally:
+            with self._collection_status_lock:
+                self._collection_status_refreshing = False
+
+    def _refresh_collection_status(
+        self, mode: str, reusable: Optional[Tuple[float, str, Dict[str, Any], float]],
+    ) -> Dict[str, Any]:
+        """Read the run counts and publish the page. Runs outside the status lock."""
+        from lab_arena.collection_intake import PAID_OFFER_ID, logging_policy_notice
+        from lab_arena.collection_pool import POOL_GRANT_HASHES
+
+        try:
+            running, verified = self._collection_work_counts()
+            counts_read_at, counts_are_fresh = time.monotonic(), True
+        except ArenaStoreUnavailable:
+            # The run counts are a slowly-moving aggregate; when the store cannot
+            # answer within its request budget a reading a few minutes old is worth
+            # far more to a caller than refusing the page. Only these two counters
+            # are reused - the enrolment and reward flags below are still derived
+            # fresh, so a stale answer can never advertise a closed enrolment.
+            if reusable is None or time.monotonic() - reusable[3] >= COLLECTION_STATUS_STALE_CEILING:
+                raise
+            running, verified = reusable[2]["running_runs"], reusable[2]["verified_runs"]
+            counts_read_at, counts_are_fresh = reusable[3], False
+        offer = self.collection_terms() if mode == "live" else {}
+        epoch = self._config.chain.current_settlement_epoch()
+        result = {
+            "paid_enrollment_open": offer.get("terms_sha256") in POOL_GRANT_HASHES or bool(
+                offer.get("fixed_quotes") and PAID_OFFER_ID.fullmatch(offer.get("offer_id") or "")),
+            "champion_rewards_off": self._collection_reward_active(int(epoch)),
+            "running_runs": running,
+            "verified_runs": verified,
+            "as_of": self.now().isoformat(),
+        }
+        if not counts_are_fresh:
+            # Say so rather than passing a reused count off as a fresh reading.
+            result["run_counts_stale"] = True
+        if mode == "live":
+            result["logging_policy_notice"] = logging_policy_notice()
+        # A reused count expires sooner than a fresh one, so the page retries the
+        # store rather than every caller spending its whole request budget again.
+        ttl = COLLECTION_STATUS_TTL if counts_are_fresh else COLLECTION_STATUS_RETRY_FLOOR
+        with self._collection_status_lock:
             self._collection_status_cache = (time.monotonic() + ttl, mode, result, counts_read_at)
-            return result
+        return result
 
     def _collection_work_counts(self) -> Tuple[int, int]:
         """Running and verified live run counts. Raises ArenaStoreUnavailable on bad data."""

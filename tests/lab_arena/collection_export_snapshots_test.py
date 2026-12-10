@@ -1045,6 +1045,11 @@ def test_roster_digests_only_apply_to_the_index_they_were_saved_with(lab, monkey
     assert tick(state) == [known]
     (lab.out / snapshots.ROSTER_STATE).write_text("not json")
     assert tick(state) == [None]
+    [known] = tick(state)
+    # A release that changes how members are derived reads every roster once.
+    monkeypatch.setattr(snapshots, "_member_code", lambda: "f" * 64)
+    assert tick(state) == [None]
+    assert tick(state) == [known]
 
 
 def test_only_signed_p8_corrections_refresh_their_archived_pair_policy(lab, monkeypatch):

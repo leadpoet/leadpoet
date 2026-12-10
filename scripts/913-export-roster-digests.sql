@@ -21,14 +21,19 @@ BEGIN
   RAISE EXCEPTION 'invalid collection export batch page' USING ERRCODE='22023';
  END IF;
  -- jsonb text output is a faithful rendering of the value, so equal digests mean equal rosters.
+ -- OFFSET 0 keeps the planner from inlining the subqueries, so each projection runs
+ -- once per offer: the same database work as a v1 page.
  RETURN (SELECT jsonb_object_agg(r.batch, CASE WHEN r.digest = r.known
             THEN jsonb_build_object('roster_sha256', r.digest)
             ELSE jsonb_build_object('roster_sha256', r.digest, 'jobs', r.jobs, 'consents', r.consents) END)
-   FROM (SELECT ids.batch, ids.known, x.jobs, x.consents,
+   FROM (SELECT x.batch, x.known, x.jobs, x.consents,
                 encode(sha256(convert_to(jsonb_build_array(x.jobs, x.consents)::text, 'UTF8')), 'hex') AS digest
-         FROM unnest(p_batches, p_known) AS ids(batch, known)
-         CROSS JOIN LATERAL (SELECT public.collection_batch_jobs_v1(ids.batch) AS jobs,
-                                    public.collection_training_consents_v1(ids.batch) AS consents) x) r);
+         FROM (SELECT ids.batch, ids.known,
+                      public.collection_batch_jobs_v1(ids.batch) AS jobs,
+                      public.collection_training_consents_v1(ids.batch) AS consents
+               FROM unnest(p_batches, p_known) AS ids(batch, known)
+               OFFSET 0) x
+         OFFSET 0) r);
 END
 $rosters$;
 ALTER FUNCTION public.collection_export_rosters_v2(text[], text[]) OWNER TO lab_arena_owner;

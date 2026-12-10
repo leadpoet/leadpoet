@@ -38,11 +38,12 @@ EXPORT_READERS = 24
 # about 70 seconds for proofs; see test_roster_pages_are_read_ahead_in_order.
 ROSTER_PAGES_AHEAD = 6
 # A roster page carries at most this many offers, and at most NEW_ROSTER_PAGE whose rows
-# are not yet known. Unchanged offers return only their digest.
+# are not yet known. Unchanged offers return only their digest; changed ones return
+# their rows, so a page never carries more rows than 32 offers.
 ROSTER_PAGE = 32
 NEW_ROSTER_PAGE = 8
-# Digests of the rosters behind the current index. Bump the schema whenever the
-# members derived from a roster change, so the next tick reads every roster again.
+# Digests of the rosters behind the current index, bound to that index and to the
+# code that derives members from a roster (see _member_code).
 ROSTER_STATE = "roster-digests.json"
 ROSTER_STATE_SCHEMA = "collection.export-roster-digests.v1"
 MEMBER_ROSTER_FIELDS = ("state", "job_status", "evidence_sha256")
@@ -124,8 +125,14 @@ def _roster_value(batch, value, known):
     return value["roster_sha256"], (value["jobs"], value["consents"])
 
 
+@lru_cache(maxsize=1)
+def _member_code():
+    """Members come from this module and the evidence digest. A change to either reads every roster again."""
+    return hashlib.sha256(Path(__file__).read_bytes() + b"\0" + Path(judge.__file__).read_bytes()).hexdigest()
+
+
 def _roster_digests(directory, snapshot):
-    """Digests saved with this exact index. Anything else reads every roster again."""
+    """Digests saved with this exact index and member code. Anything else reads every roster again."""
     try:
         state = json.loads(read_file(directory / ROSTER_STATE))
     except (OSError, ValueError):
@@ -134,6 +141,7 @@ def _roster_digests(directory, snapshot):
         return {}
     rosters = state.get("rosters")
     if (snapshot is None or state.get("schema") != ROSTER_STATE_SCHEMA or state.get("snapshot") != snapshot
+            or state.get("code") != _member_code()
             or not isinstance(rosters, dict)
             or not all(isinstance(d, str) and _ROSTER_DIGEST.fullmatch(d) for d in rosters.values())):
         return {}
@@ -143,10 +151,15 @@ def _roster_digests(directory, snapshot):
 def _save_roster_digests(directory, snapshot, rosters):
     # Written after the index it describes. A crash in between leaves a digest set for
     # the previous index, which the next tick ignores.
+    state = {"schema": ROSTER_STATE_SCHEMA, "snapshot": snapshot, "code": _member_code(), "rosters": rosters}
     with tempfile.NamedTemporaryFile(dir=directory, mode="w", delete=False) as out:
-        json.dump({"schema": ROSTER_STATE_SCHEMA, "snapshot": snapshot, "rosters": rosters}, out, sort_keys=True)
-        out.flush()
-        os.fsync(out.fileno())
+        try:
+            json.dump(state, out, sort_keys=True)
+            out.flush()
+            os.fsync(out.fileno())
+        except BaseException:
+            os.unlink(out.name)
+            raise
     os.replace(out.name, directory / ROSTER_STATE)
 
 

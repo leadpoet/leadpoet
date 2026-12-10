@@ -173,7 +173,14 @@ def test_56_new_judge_bills_each_tick_still_reduces_old_backlog():
         assert len(store.items) == before - 40
 
 
-def test_closed_deepline_selector_batches_published_scores_only():
+def test_closed_deepline_selector_batches_published_scores_only(monkeypatch):
+    # The driver backs a whole-round batch off after a pass settles nothing,
+    # so the second pass here is a later tick, not an immediate retry.
+    import lab_arena.service as service_module
+
+    clock = {'now': 1000.0}
+    monkeypatch.setattr(service_module, '_closed_cost_clock', lambda: clock['now'])
+
     class ClosedStore(QueueStore):
         def __init__(self):
             super().__init__()
@@ -212,6 +219,7 @@ def test_closed_deepline_selector_batches_published_scores_only():
     first = set(broker.seen)
     store.items = [item for item in store.items
                    if item['uncertain_entry_id'] not in first]
+    clock['now'] += service_module._CLOSED_COST_BACKOFF_BASE_SECONDS
     assert service.reconcile_closed_provider_costs()['checked'] == 54
     assert not first.intersection(broker.seen[96:])
     assert store.selected[1]['after_entry_id'] == 1

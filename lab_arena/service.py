@@ -245,6 +245,10 @@ _OPENROUTER_BILLING_RUN_PROBES = 20
 _CLOSED_COST_BACKOFF_BASE_SECONDS = 60.0
 _CLOSED_COST_BACKOFF_MAX_SECONDS = 3600.0
 _CLOSED_COST_MAX_ATTEMPTS = 24
+# Outcomes that mean the check never ran: the round yielded the store to live
+# traffic, or another thread already held it. No provider was asked, so these
+# are waits, not failed attempts.
+_CLOSED_COST_NON_ATTEMPT_STATUSES = frozenset({"yielded", "none", "in_progress"})
 _closed_cost_clock = time.monotonic
 
 # Provider error codes that mean "the call was declined before or instead of
@@ -8228,6 +8232,20 @@ class ArenaService:
             return True
         return result.get("settled") == checked
 
+    @staticmethod
+    def _closed_cost_pass_is_a_failed_attempt(result: Mapping[str, Any]) -> bool:
+        """Only a pass that tried and settled nothing counts toward the cap.
+
+        The cap exists to stop re-reading a charge the provider will never
+        confirm. A pass that settled part of its batch is clearing liability,
+        just slowly, and a pass that stood aside for live traffic or for
+        another thread never asked the provider anything. Counting either of
+        those would skip a healthy round until the next restart.
+        """
+        if result.get("settled"):
+            return False
+        return result.get("status") not in _CLOSED_COST_NON_ATTEMPT_STATUSES
+
     def _closed_cost_retry_state(self) -> Dict[Tuple[str, Any], Dict[str, Any]]:
         # Driver-thread only. Created lazily so partially built services work.
         state = self.__dict__.get("_closed_cost_retry")
@@ -8243,19 +8261,20 @@ class ArenaService:
         if self._closed_cost_pass_left_nothing(result):
             retry.pop(retry_key, None)
             return
-        state = retry.setdefault(retry_key, {"attempts": 0, "next_at": now})
-        if result.get("settled"):
-            # The pass settled part of its batch and left the rest. That is
-            # progress, so it must not count toward the give-up cap - but the
-            # remainder still waits out a backoff, or a busy round reruns all
-            # of its checks on every tick, which is the contention this key
-            # change exists to stop.
-            state["attempts"] = 0
-        state["attempts"] += 1
+        state = retry.setdefault(
+            retry_key, {"attempts": 0, "waits": 0, "next_at": now})
+        # Every pass that left work behind lengthens the wait, whatever the
+        # reason. Resetting it to the base would be no throttle at all: the
+        # base equals the driver tick, so the round would simply run again on
+        # the next one.
+        state["waits"] += 1
         state["next_at"] = now + min(
-            _CLOSED_COST_BACKOFF_BASE_SECONDS * (2 ** (state["attempts"] - 1)),
+            _CLOSED_COST_BACKOFF_BASE_SECONDS * (2 ** (state["waits"] - 1)),
             _CLOSED_COST_BACKOFF_MAX_SECONDS,
         )
+        if not self._closed_cost_pass_is_a_failed_attempt(result):
+            return
+        state["attempts"] += 1
         if state["attempts"] == _CLOSED_COST_MAX_ATTEMPTS:
             logging.getLogger(__name__).warning(
                 "Arena closed %s cost check %s unsettled after %d checks; "

@@ -234,12 +234,16 @@ def _deepline_backoff_service(monkeypatch, entries, outcomes):
                     "checked": checked, "settled": settled}
         return {"status": outcome}
 
+    def state(service):
+        return service._closed_cost_retry[("deepline-round", "arena-closed")]
+
     service = ArenaService.__new__(ArenaService)
     service._config = SimpleNamespace(mode="live", network_name="finney", netuid=71)
     service._store = SimpleNamespace(next_closed_provider_reconciliation=candidate)
     service._closed_provider_reconciliation_after = 0
     service._reconcile_active_deepline_cost = reconcile_round
     service._reconcile_openrouter_cost = lambda *a, **k: pytest.fail("no openrouter read")
+    service.backoff_state = lambda: state(service)
     return service, clock, batches
 
 
@@ -278,7 +282,6 @@ def test_one_settled_charge_does_not_release_the_rest_of_the_batch(monkeypatch):
         monkeypatch, [7, 8, 9], [(96, 1), (95, 1)],
     )
     assert service.reconcile_closed_provider_costs()["status"] == "settled"
-    assert service._closed_cost_retry[("deepline-round", "arena-closed")]["attempts"] == 1
     clock["now"] += 59
     assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
     clock["now"] += 1
@@ -286,21 +289,49 @@ def test_one_settled_charge_does_not_release_the_rest_of_the_batch(monkeypatch):
     assert batches == ["arena-closed"] * 2
 
 
+def test_a_partly_settled_batch_keeps_doubling_its_wait(monkeypatch):
+    # The 60s base equals the driver tick, so a wait reset to the base is no
+    # wait at all: the round would run all ninety-six checks again next tick.
+    service, clock, _ = _deepline_backoff_service(
+        monkeypatch, list(range(1, 6)), [(96, 1)] * 5,
+    )
+    for expected_wait in (60.0, 120.0, 240.0):
+        started = clock["now"]
+        assert service.reconcile_closed_provider_costs()["status"] == "settled"
+        assert service.backoff_state()["next_at"] == started + expected_wait
+        clock["now"] = started + expected_wait
+
+
 def test_partial_progress_does_not_count_toward_the_give_up_cap(monkeypatch):
     # Settling one charge a pass is slow, not stuck: a round that is still
     # clearing liability must never be skipped until restart.
     import lab_arena.service as service_module
 
-    outcomes = [(96 - n, 1) for n in range(service_module._CLOSED_COST_MAX_ATTEMPTS + 2)]
+    passes = service_module._CLOSED_COST_MAX_ATTEMPTS + 2
     service, clock, batches = _deepline_backoff_service(
-        monkeypatch, list(range(1, len(outcomes) + 1)), outcomes,
+        monkeypatch, list(range(1, passes + 1)), [(96 - n, 1) for n in range(passes)],
     )
-    for _ in range(service_module._CLOSED_COST_MAX_ATTEMPTS + 2):
+    for _ in range(passes):
         assert service.reconcile_closed_provider_costs()["status"] == "settled"
-        assert service._closed_cost_retry[
-            ("deepline-round", "arena-closed")]["attempts"] == 1
-        clock["now"] += 60
-    assert len(batches) == service_module._CLOSED_COST_MAX_ATTEMPTS + 2
+        assert service.backoff_state()["attempts"] == 0
+        clock["now"] = service.backoff_state()["next_at"]
+    assert len(batches) == passes
+
+
+def test_a_yielded_batch_is_a_wait_not_a_failed_attempt(monkeypatch):
+    # #1820 stands a slow batch down to give live traffic the store. Nothing
+    # was asked of the provider, so it must not burn the give-up cap.
+    import lab_arena.service as service_module
+
+    passes = service_module._CLOSED_COST_MAX_ATTEMPTS + 2
+    service, clock, batches = _deepline_backoff_service(
+        monkeypatch, list(range(1, passes + 1)), ["yielded"] * passes,
+    )
+    for _ in range(passes):
+        assert service.reconcile_closed_provider_costs() == {"status": "yielded"}
+        assert service.backoff_state()["attempts"] == 0
+        clock["now"] = service.backoff_state()["next_at"]
+    assert len(batches) == passes
 
 
 def test_deepline_and_openrouter_backoffs_do_not_share_a_key(monkeypatch):

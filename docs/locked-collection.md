@@ -82,6 +82,8 @@ For unattended registration, read `leadpoet collection-terms` and pass the displ
 
 The existing watcher processes up to 50 scenario groups after checking chain state. It stops taking new export work before the settlement and billing deadline. Billing reconciliation resumes from its saved cursor and checks up to 200 original provider requests per cycle within its time budget. An unknown charge remains reserved.
 
+The public miners page counts a run once for each hotkey with a positive provider charge on that run. Its last-funded time comes from that hotkey’s own requests. When different miners fund the model and the tools, each sees its own earned share. A miner who funds both sees one run.
+
 ## Updating the collection worker or exporter
 
 Before changing the checkout for either service, stop its timer and let the current cycle finish. Both services use systemd `Type=oneshot`. While a funded run is executing, systemd can report `activating`.

@@ -8209,6 +8209,25 @@ class ArenaService:
             return ("deepline-round", str(candidate.get("round_id") or ""))
         return ("openrouter-entry", entry_id)
 
+    @staticmethod
+    def _closed_cost_pass_left_nothing(result: Mapping[str, Any]) -> bool:
+        """True only when a check settled everything it looked at.
+
+        A Deepline check reads a whole-round batch of up to
+        _DEEPLINE_BILLING_BATCH_LIMIT charges and reports "settled" when any
+        one of them settled, so the status on its own would clear the round's
+        backoff while the other ninety-five still need rechecking. The batch
+        reports how many it checked, so require all of them. An OpenRouter
+        check reads the single charge the cursor names and reports no counts,
+        so there its status is already the whole answer.
+        """
+        if result.get("status") != "settled":
+            return False
+        checked = result.get("checked")
+        if checked is None:
+            return True
+        return result.get("settled") == checked
+
     def _closed_cost_retry_state(self) -> Dict[Tuple[str, Any], Dict[str, Any]]:
         # Driver-thread only. Created lazily so partially built services work.
         state = self.__dict__.get("_closed_cost_retry")
@@ -8221,10 +8240,17 @@ class ArenaService:
         result: Mapping[str, Any], now: float,
     ) -> None:
         retry = self._closed_cost_retry_state()
-        if result.get("status") == "settled":
+        if self._closed_cost_pass_left_nothing(result):
             retry.pop(retry_key, None)
             return
         state = retry.setdefault(retry_key, {"attempts": 0, "next_at": now})
+        if result.get("settled"):
+            # The pass settled part of its batch and left the rest. That is
+            # progress, so it must not count toward the give-up cap - but the
+            # remainder still waits out a backoff, or a busy round reruns all
+            # of its checks on every tick, which is the contention this key
+            # change exists to stop.
+            state["attempts"] = 0
         state["attempts"] += 1
         state["next_at"] = now + min(
             _CLOSED_COST_BACKOFF_BASE_SECONDS * (2 ** (state["attempts"] - 1)),

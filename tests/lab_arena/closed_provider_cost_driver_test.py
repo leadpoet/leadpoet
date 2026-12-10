@@ -226,7 +226,13 @@ def _deepline_backoff_service(monkeypatch, entries, outcomes):
 
     def reconcile_round(round_id):
         batches.append(round_id)
-        return {"status": outcomes.pop(0) if outcomes else "unavailable"}
+        outcome = outcomes.pop(0) if outcomes else "unavailable"
+        # The real batch reports how much of itself it settled.
+        if isinstance(outcome, tuple):
+            checked, settled = outcome
+            return {"status": "settled" if settled else "unavailable",
+                    "checked": checked, "settled": settled}
+        return {"status": outcome}
 
     service = ArenaService.__new__(ArenaService)
     service._config = SimpleNamespace(mode="live", network_name="finney", netuid=71)
@@ -252,16 +258,49 @@ def test_deepline_batch_backs_off_even_though_the_cursor_advances(monkeypatch):
     assert batches == ["arena-closed"] * 2
 
 
-def test_deepline_batch_that_settles_clears_its_backoff(monkeypatch):
+def test_deepline_batch_that_settles_every_charge_clears_its_backoff(monkeypatch):
     service, clock, batches = _deepline_backoff_service(
-        monkeypatch, [7, 8, 9], ["unavailable", "settled"],
+        monkeypatch, [7, 8, 9], ["unavailable", (96, 96)],
     )
     assert service.reconcile_closed_provider_costs() == {"status": "unavailable"}
     clock["now"] += 60
-    assert service.reconcile_closed_provider_costs() == {"status": "settled"}
+    assert service.reconcile_closed_provider_costs()["status"] == "settled"
     assert service._closed_cost_retry == {}
     assert service.reconcile_closed_provider_costs() == {"status": "unavailable"}
     assert batches == ["arena-closed"] * 3
+
+
+def test_one_settled_charge_does_not_release_the_rest_of_the_batch(monkeypatch):
+    # A busy round always settles something, so a bare "settled" status would
+    # clear the backoff on every tick and the round would run all ninety-six
+    # of its checks again immediately.
+    service, clock, batches = _deepline_backoff_service(
+        monkeypatch, [7, 8, 9], [(96, 1), (95, 1)],
+    )
+    assert service.reconcile_closed_provider_costs()["status"] == "settled"
+    assert service._closed_cost_retry[("deepline-round", "arena-closed")]["attempts"] == 1
+    clock["now"] += 59
+    assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
+    clock["now"] += 1
+    assert service.reconcile_closed_provider_costs()["status"] == "settled"
+    assert batches == ["arena-closed"] * 2
+
+
+def test_partial_progress_does_not_count_toward_the_give_up_cap(monkeypatch):
+    # Settling one charge a pass is slow, not stuck: a round that is still
+    # clearing liability must never be skipped until restart.
+    import lab_arena.service as service_module
+
+    outcomes = [(96 - n, 1) for n in range(service_module._CLOSED_COST_MAX_ATTEMPTS + 2)]
+    service, clock, batches = _deepline_backoff_service(
+        monkeypatch, list(range(1, len(outcomes) + 1)), outcomes,
+    )
+    for _ in range(service_module._CLOSED_COST_MAX_ATTEMPTS + 2):
+        assert service.reconcile_closed_provider_costs()["status"] == "settled"
+        assert service._closed_cost_retry[
+            ("deepline-round", "arena-closed")]["attempts"] == 1
+        clock["now"] += 60
+    assert len(batches) == service_module._CLOSED_COST_MAX_ATTEMPTS + 2
 
 
 def test_deepline_and_openrouter_backoffs_do_not_share_a_key(monkeypatch):

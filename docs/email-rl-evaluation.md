@@ -38,8 +38,8 @@ hash names its cell, and the gateway binds the lease to that cell's roster
   with reasoning off at 800 tokens. The 911 rosters keep their paid history.
 - **GLM-5.3:** it has no strict-ZDR evaluation route, so Mistral-Large-4 runs in
   its place.
-- **Mini blocker:** Mini's reasoning-off request needs vault build `e92cac25`
-  (#1772) to be live. Do not queue the Mini canary before that.
+- **Reasoning off:** the Mini, `kimi_off` and `mistral_off` requests need vault
+  build `e92cac25` (#1772), live since the 2026-12-10 Mini canary.
 - **Canaries:** slot 0 is the cell's Poet canary brief and slot 1 is the next
   brief. The remaining slots stay shut until both canaries settle `accepted`
   with verified bills.

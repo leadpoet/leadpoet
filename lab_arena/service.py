@@ -246,6 +246,15 @@ _CLOSED_COST_BACKOFF_BASE_SECONDS = 60.0
 _CLOSED_COST_BACKOFF_MAX_SECONDS = 3600.0
 _CLOSED_COST_MAX_ATTEMPTS = 24
 _closed_cost_clock = time.monotonic
+# A delayed billing batch that takes longer than a public read is allowed to
+# take is evidence that the store is the scarce resource, not the batch. The
+# next batch for that round then waits, doubling while the slowness persists,
+# so live traffic gets the capacity first. A batch that comes back inside the
+# budget clears the wait. Nothing is written off: every candidate, its order
+# and its liability are untouched, and the following batch sees them all.
+_ACTIVE_DEEPLINE_SLOW_BATCH_SECONDS = 8.0
+_ACTIVE_DEEPLINE_YIELD_BASE_SECONDS = 60.0
+_ACTIVE_DEEPLINE_YIELD_MAX_SECONDS = 600.0
 
 # Provider error codes that mean "the call was declined before or instead of
 # doing upstream work" versus "the call may have happened and we cannot tell"
@@ -8394,9 +8403,13 @@ class ArenaService:
         Abandoned, successful execute, score, and general lanes rotate
         independently. Selection does not authorize expiry or provider replay.
         """
+        started = _closed_cost_clock()
         with self._lock:
             if round_id in self._active_deepline_reconciliations:
                 return {"status": "none"}
+            yielding = self._active_deepline_yield_state().get(round_id)
+            if yielding is not None and started < yielding["until"]:
+                return {"status": "yielded"}
             self._active_deepline_reconciliations.add(round_id)
             after_run = self._abandoned_billing_run_after.get(round_id, "")
         try:
@@ -8494,6 +8507,34 @@ class ArenaService:
         finally:
             with self._lock:
                 self._active_deepline_reconciliations.discard(round_id)
+                self._record_active_deepline_batch(
+                    round_id, _closed_cost_clock() - started)
+
+    def _active_deepline_yield_state(self) -> Dict[str, Dict[str, Any]]:
+        # Every call site holds the service lock. Created lazily so a
+        # partially built service still reconciles.
+        state = self.__dict__.get("_active_deepline_yield")
+        if state is None:
+            state = self.__dict__["_active_deepline_yield"] = {}
+        return state
+
+    def _record_active_deepline_batch(self, round_id: str, elapsed: float) -> None:
+        """Hold the next batch back while this one outran a public read."""
+        yielding = self._active_deepline_yield_state()
+        if elapsed < _ACTIVE_DEEPLINE_SLOW_BATCH_SECONDS:
+            yielding.pop(round_id, None)
+            return
+        state = yielding.setdefault(round_id, {"slow_batches": 0, "until": 0.0})
+        state["slow_batches"] += 1
+        state["until"] = _closed_cost_clock() + min(
+            _ACTIVE_DEEPLINE_YIELD_BASE_SECONDS * (2 ** (state["slow_batches"] - 1)),
+            _ACTIVE_DEEPLINE_YIELD_MAX_SECONDS,
+        )
+        logging.getLogger(__name__).warning(
+            "Arena delayed Deepline billing batch for %s took %.1fs; "
+            "holding the next batch for %.0fs (liabilities kept)",
+            round_id, elapsed, state["until"] - _closed_cost_clock(),
+        )
 
     def handle_provider(
         self,

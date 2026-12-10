@@ -200,3 +200,70 @@ def test_install_inputs_checks_the_pinned_block(tmp_path):
     with pytest.raises(ValueError):
         cli(["install-inputs", "--block", "anchors", "--block-dir", str(block), "--directory", str(tmp_path / "in")])
     assert not (tmp_path / "in").exists() or not any((tmp_path / "in").rglob("requests.jsonl"))
+
+
+def test_migration_keeps_every_909_batch_on_the_job_row_consume_path():
+    root = MIGRATION.parent
+
+    def v2(path):
+        text = path.read_text()
+        start = text.index("FUNCTION public.collection_consume_evaluation_request_v2")
+        return set(re.findall(r"pool-[0-9a-f]{64}", text[start:text.index("$$;", start)]))
+
+    previous = v2(root / "909-luna-icp-ranked-and-qwen-submit-checks.sql")
+    assert v2(MIGRATION) == previous | set(BATCHES.values())
+
+
+@pytest.mark.parametrize("slot,content,status,stored_draft", [
+    (0, "not json", "failed", None),
+    (2, "not json", "accepted", None),
+    (2, json.dumps({"subject": "Hi", "body": "Short note.", "sources": []}), "accepted",
+     {"subject": "Hi", "body": "Short note.", "sources": []}),
+])
+def test_run_keeps_every_paid_reply_before_settling(monkeypatch, slot, content, status, stored_draft):
+    from lab_arena import collection_broker, collection_experiment, collection_prices, collection_workflow
+
+    cell = "kimi"
+    spec = email_rl.load(email_rl.manifest(cell))
+    case, arm, _ = spec.slots[slot]
+    job = {"job_id": "job-1", "lease_token": "lease", "batch_id": spec.batch_id, "mode": "live",
+           "harness_commit": email_rl.SOURCE, "scenario_id": case["scenario_id"], "model": arm["model"],
+           "budget_microusd": email_rl.CAP_MICROUSD, "slot": slot, "reward_rate_bps": 13000, "price_microusd": 0,
+           "miner_hotkey": "hk", "owner_coldkey": "ck"}
+    body = email_rl.request_for(cell, "Write to the fixture buyer.")
+    monkeypatch.setattr(email_rl, "installed_prompt", lambda *a: "Write to the fixture buyer.")
+    monkeypatch.setattr(email_rl, "slot_hashes", lambda c: (email_rl.request_hash(body),) * 3)
+    monkeypatch.setattr(collection_prices, "claim_at_current_price", lambda *a, **k: (job, {}))
+    reply = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+    raw = json.dumps(reply).encode()
+
+    class Broker:
+        def __init__(self, *a, **k):
+            pass
+
+        def email_rl_draft(self, sent):
+            assert sent == body
+            wire = ranked_campaign.wire_bytes(sent)
+            self.record_exchange("eval-0", sha256(wire).hexdigest(), sha256(raw).hexdigest(), 200, 1234, "gen-1",
+                                 wire, raw)
+            return reply
+
+        def usage(self):
+            return {"settled_microusd": 1234, "inflight_calls": 0, "reserved_or_uncertain_microusd": 0,
+                    "providers": {"openrouter": {"used": 1, "inflight": 0}}}
+
+    stored, finished = [], []
+    monkeypatch.setattr(collection_broker, "CollectionBroker", Broker)
+    monkeypatch.setattr(collection_workflow, "store_artifact",
+                        lambda objects, batch, run, kind, value: stored.append(value) or {"sha256": "a" * 64})
+    monkeypatch.setattr(collection_experiment, "finish_pool_job",
+                        lambda intake, db, j, st, quality, artifact, epoch: finished.append((st, artifact)))
+    owner = lambda hotkey: SimpleNamespace(coldkey="ck")
+    if status == "failed":
+        with pytest.raises(ValueError):
+            email_rl.run(spec, None, SimpleNamespace(claim_pool=print), None, None, None, {}, owner, None)
+    else:
+        assert email_rl.run(spec, None, SimpleNamespace(claim_pool=print), None, None, None, {}, owner, None) == 1
+    assert finished == [(status, "a" * 64)]
+    assert len(stored) == 1 and stored[0]["response"] == raw.decode() and stored[0]["cost_microusd"] == 1234
+    assert stored[0]["draft"] == stored_draft and (stored[0]["error"] is None) == (status == "accepted")

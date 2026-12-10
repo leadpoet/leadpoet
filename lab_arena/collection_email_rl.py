@@ -398,6 +398,37 @@ def run(
     job, prices = claim_at_current_price(partial(intake.claim_pool, spec, SOURCE), pricing, before_claim=before_claim)
     if not job:
         return 0
+    saved: Dict[str, Any] = {}
+    record_ref: Optional[Mapping[str, Any]] = None
+
+    def keep(draft: Any, elapsed_ms: Optional[int], error: Optional[str]) -> Mapping[str, Any]:
+        cell = spec.raw["roster"]
+        brief = brief_for(job["scenario_id"])
+        block, requested, model, _ = CELLS[cell]
+        return store_artifact(
+            objects,
+            spec.batch_id,
+            job["job_id"],
+            ARTIFACT_KIND,
+            dict(
+                saved,
+                job_id=job["job_id"],
+                batch_id=spec.batch_id,
+                slot=job["slot"],
+                cell=cell,
+                block=block,
+                poet_cell=poet_cell(cell),
+                request_id=request_id(cell, brief),
+                brief_id=brief,
+                requested_model=requested,
+                model=model,
+                draft=draft,
+                parsed=draft is not None,
+                elapsed_ms=elapsed_ms,
+                error=error,
+            ),
+        )
+
     try:
         assigned(spec, job)
         if job_reward_rate(job) != 13000:
@@ -411,7 +442,6 @@ def run(
         if request_hash(body) != expected:
             raise ValueError("email RL request differs from its frozen hash")
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
-        saved: Dict[str, Any] = {}
 
         def record(request_id_, req_hash, resp_hash, status, charge, generation_id, wire, response):
             if (
@@ -454,31 +484,15 @@ def run(
             or usage["providers"] != {"openrouter": {"used": 1, "inflight": 0}}
         ):
             raise ValueError("email RL exchange differs from original settled calls")
-        block, requested, model, _ = CELLS[cell]
-        record_ref = store_artifact(
-            objects,
-            spec.batch_id,
-            job["job_id"],
-            ARTIFACT_KIND,
-            dict(
-                saved,
-                job_id=job["job_id"],
-                batch_id=spec.batch_id,
-                slot=job["slot"],
-                cell=cell,
-                block=block,
-                poet_cell=poet_cell(cell),
-                request_id=request_id(cell, brief),
-                brief_id=brief,
-                requested_model=requested,
-                model=model,
-                draft=draft,
-                parsed=draft is not None,
-                elapsed_ms=elapsed_ms,
-            ),
-        )
-    except Exception:
-        finish_pool_job(intake, database, job, "failed", {}, None, epoch)
+        record_ref = keep(draft, elapsed_ms, None)
+    except Exception as exc:
+        # Keep every paid reply, including a canary that failed to parse or settle, before failing the job.
+        if saved and record_ref is None:
+            try:
+                record_ref = keep(None, None, f"{type(exc).__name__}: {exc}"[:500])
+            except Exception:
+                record_ref = None
+        finish_pool_job(intake, database, job, "failed", {}, record_ref["sha256"] if record_ref else None, epoch)
         if on_settled:
             on_settled("failed")
         raise
@@ -521,7 +535,7 @@ def attempts(jobs: List[Mapping[str, Any]], objects: Any, cell: str) -> List[Dic
             "finished_at": job.get("finished_at"),
             "training_ok": False,
         }
-        if job["status"] == "accepted" and job.get("artifact_sha256"):
+        if job.get("artifact_sha256"):
             artifact = read_artifact(
                 objects, spec.batch_id, job["job_id"], ARTIFACT_KIND, {"sha256": job["artifact_sha256"]}, 2_000_000
             )
@@ -541,9 +555,12 @@ def attempts(jobs: List[Mapping[str, Any]], objects: Any, cell: str) -> List[Dic
                 response=artifact["response"],
                 draft=artifact["draft"],
                 elapsed_ms=artifact["elapsed_ms"],
+                error=artifact.get("error"),
                 artifact_sha256=job["artifact_sha256"],
             )
-        elif job["status"] not in ("running", "ready"):
-            row.update(status="failed", billing_complete=False)
+        if job["status"] not in ("accepted", "running", "ready"):
+            # Poet reads "failed"; the collection status stays alongside it.
+            row.update(status="failed", collection_status=job["status"])
+            row.setdefault("billing_complete", False)
         rows.append(row)
     return rows

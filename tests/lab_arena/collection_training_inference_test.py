@@ -240,6 +240,19 @@ def test_training_wire_takes_every_shared_chat_option(monkeypatch):
                   {"reasoning": {"effort": "none", "exclude": False}},
                   {"max_tokens": 131_072}]:
         inference.training_chat(envelope.canonical(dict(base, **extra)), "generate-1")
+    blocks = [{"type": "reasoning.text", "text": "t", "signature": "s", "format": "anthropic-claude-v1",
+               "index": 0}, {"type": "reasoning.encrypted", "data": "opaque", "id": None}]
+    turns = base["messages"] + [{"role": "assistant", "content": "ok", "reasoning_details": blocks},
+                                {"role": "user", "content": "next"}]
+    inference.training_chat(envelope.canonical(dict(base, messages=turns)), "generate-1")
+    for details in ("x", [], [{"type": "web"}], [{"type": "reasoning.text", "text": {"nested": 1}}]):
+        bad = base["messages"] + [{"role": "assistant", "content": "ok", "reasoning_details": details},
+                                  {"role": "user", "content": "next"}]
+        with pytest.raises(inference.InferenceError):
+            inference.training_chat(envelope.canonical(dict(base, messages=bad)), "generate-1")
+    for model in ("future/model:online", "openrouter/auto"):
+        with pytest.raises(inference.InferenceError):
+            inference.training_chat(envelope.canonical(dict(base, model=model)), "generate-1")
     # The claim reports the effort, so reasoning keeps its exact visible shape.
     for extra in [{"reasoning": {"effort": "low", "exclude": True}}, {"reasoning": {"enabled": False}},
                   {"reasoning": {"effort": "ultra", "exclude": False}}, {"verbosity": "loud"},

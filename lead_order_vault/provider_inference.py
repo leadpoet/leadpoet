@@ -237,6 +237,25 @@ CHAT_OPTIONS = {
 }
 
 
+def chat_model(value: Any) -> bool:
+    """One exact model id. No ':' variant suffix (':online' adds billed web
+    search), no wildcard and no auto router, which picks the model itself."""
+    return (isinstance(value, str) and bool(_MODEL.fullmatch(value))
+            and value.lower() not in {"*", "auto", "openrouter/auto"})
+
+
+def _reasoning_details(value: Any) -> bool:
+    # The reasoning blocks a model returned, passed back unchanged on its own
+    # assistant turn so a reasoning model can continue a tool call. Flat items
+    # of scalar values; their bytes count toward the prompt like any other.
+    return (isinstance(value, list) and 1 <= len(value) <= 64
+            and all(isinstance(item, dict) and isinstance(item.get("type"), str)
+                    and item["type"].startswith("reasoning.")
+                    and all(isinstance(key, str) and (item[key] is None or type(item[key]) in (str, int))
+                            for key in item)
+                    for item in value))
+
+
 def strict_response_format(value: Any) -> bool:
     if value is None:
         return True
@@ -354,7 +373,10 @@ def _validate_openrouter_messages(messages: Any, tool_names: set[str], *, traini
                 raise InferenceError("messages_invalid")
             continue
         if role == "assistant":
-            if set(message) - {"role", "content", "tool_calls"} or "content" not in message:
+            fields = {"role", "content", "tool_calls"} | ({"reasoning_details"} if training else set())
+            if set(message) - fields or "content" not in message:
+                raise InferenceError("messages_invalid")
+            if "reasoning_details" in message and not _reasoning_details(message["reasoning_details"]):
                 raise InferenceError("messages_invalid")
             content = message["content"]
             calls = message.get("tool_calls")
@@ -429,8 +451,7 @@ def _validate_openrouter_body(body: bytes, document: Mapping[str, Any], *, train
         raise InferenceError("provider_policy_invalid")
     if set(document) - allowed or not {"model", "messages", "max_tokens", "provider"} <= set(document):
         raise InferenceError("openrouter_wire_invalid")
-    model = document["model"]
-    if not _MODEL.fullmatch(model) or model.lower() in {"*", "auto", "openrouter/auto"}:
+    if not chat_model(document["model"]):
         raise InferenceError("openrouter_model_invalid")
     max_tokens = document["max_tokens"]
     if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= MAX_OPENROUTER_TOKENS:

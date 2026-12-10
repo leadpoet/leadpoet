@@ -246,8 +246,7 @@ def check_evaluation_body(parsed, wire_bytes: int) -> None:
     if (
         not isinstance(parsed, dict)
         or set(parsed) - _EVALUATION_REQUIRED_FIELDS - EVALUATION_OPTIONAL_FIELDS
-        or not isinstance(parsed.get("model"), str)
-        or not 1 <= len(parsed["model"]) <= 256
+        or not provider_inference.chat_model(parsed.get("model"))
         or not isinstance(parsed.get("messages"), list)
         or len(parsed["messages"]) < 2
         or len(parsed["messages"]) > MAX_EVALUATION_MESSAGES

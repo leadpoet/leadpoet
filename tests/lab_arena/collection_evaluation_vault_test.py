@@ -220,6 +220,10 @@ def test_evaluation_hashes_use_utf8_canonical_messages_and_schema():
         lambda body: body["provider"]["max_price"].update(request=25.01),
         lambda body: body["provider"]["max_price"].update(prompt=10**9),
         lambda body: body.update(max_tokens=2**31),
+        # A variant suffix or router can add billed work max_price does not bound.
+        lambda body: body.update(model="future/provider-model:online"),
+        lambda body: body.update(model="openrouter/auto"),
+        lambda body: body.update(model="x" * 161),
         # A route priced at zero still has an output ceiling.
         lambda body: (body.update(max_tokens=1_048_577),
                       body["provider"].update(max_price={"prompt": 0, "completion": 0, "request": 0})),

@@ -328,12 +328,15 @@ def test_budget_refusal_before_dispatch_reaches_the_agent_instead_of_ending_the_
         "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Research the company."}]}],
         "max_output_tokens": 32000,
     }
-    failure = ReservationExceedsBudget("budget_exhausted")
+    # Round L: 159,981 of 200,000 used, and the next turn's hold (about 48,000) does not fit the job's budget.
+    job = dict(job, budget_microusd=200000)
+    failure = ReservationExceedsBudget("budget_exhausted", 48000)
 
     def model_call(request_id, params, *, api, with_cost=False):
         raise failure
 
-    broker = SimpleNamespace(job=job, catalog=None, model_call=model_call)
+    usage = {"settled_microusd": 159981, "reserved_or_uncertain_microusd": 0}
+    broker = SimpleNamespace(job=job, catalog=None, model_call=model_call, usage=lambda: usage)
     trace = {}
     frame = {"action_sequence": 0, "operation_id": "openrouter.responses", "parameters": request, "timeout_ms": 5000}
     reply = research._public_call(frame, broker, trace, journal=journal)
@@ -352,6 +355,46 @@ def test_budget_refusal_before_dispatch_reaches_the_agent_instead_of_ending_the_
     failure = CollectionCallError("provider returned an uncertain charge")
     with pytest.raises(CollectionCallError):
         research._public_call(dict(frame, action_sequence=1), broker, trace, journal=journal)
+
+
+@pytest.mark.parametrize("amount, usage", [
+    (1000, {"settled_microusd": 159981, "reserved_or_uncertain_microusd": 0}),  # the job's budget had room
+    (48000, None),  # the job's usage cannot be read
+    (None, {"settled_microusd": 159981, "reserved_or_uncertain_microusd": 0}),  # the refused charge is unknown
+])
+def test_a_funding_refusal_is_not_the_runs_budget(tmp_path, amount, usage):
+    # collection_reserve_call_v1 also returns budget_exhausted when the funding key's room or
+    # daily cap cannot cover the charge. That is a funding refusal: the agent gets call_refused,
+    # which stops its session without closing research for delivery.
+    from types import SimpleNamespace
+    from lab_arena import collection_research as research
+    from lab_arena.collection_broker import ReservationExceedsBudget
+
+    grant, job, case, objects = licensed(tmp_path)
+    journal = grant.bind(job, case, objects)
+    job = dict(job, budget_microusd=200000)
+
+    def model_call(request_id, params, *, api, with_cost=False):
+        raise ReservationExceedsBudget("budget_exhausted", amount)
+
+    def read_usage():
+        if usage is None:
+            raise RuntimeError("usage unavailable")
+        return usage
+
+    broker = SimpleNamespace(job=job, catalog=None, model_call=model_call, usage=read_usage)
+    request = {
+        "model": job["model"], "instructions": "You are a research agent.",
+        "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Research the company."}]}],
+        "max_output_tokens": 32000,
+    }
+    frame = {"action_sequence": 0, "operation_id": "openrouter.responses", "parameters": request, "timeout_ms": 5000}
+    reply = research._public_call(frame, broker, {}, journal=journal)
+    assert reply["status"] == 402
+    assert json.loads(base64.b64decode(reply["body_b64"])) == {"error": {"code": "call_refused"}}
+    assert reply["call"]["error_code"] == "call_refused"
+    frames = [json.loads(f.read_text()) for f in sorted(tmp_path.rglob("research-events/*.json"))]
+    assert frames[-1]["authority"] == "gateway_refusal" and frames[-1]["data"]["error"] == "call_refused"
 
 
 def test_codex_mcp_namespace_reaches_the_vault_as_plain_functions_and_returns_namespaced(tmp_path):

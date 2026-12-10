@@ -1290,3 +1290,49 @@ def test_watched_wide_shard_prepares_the_next_draw_within_its_original_budget(ti
     assert total == sum(calls.values()) == 32 * limit
     assert set(calls) == (native | {512 + shard} if limit > 1 else native)
     assert all(0 < value <= limit for value in calls.values())
+
+
+@pytest.mark.parametrize('replace_first', [False, True])
+def test_large_independent_c4_selection_verifies_only_probed_offers(tmp_path, monkeypatch, replace_first):
+    from lab_arena import collection_experiment
+    from tests.lab_arena.collection_small_teacher_test import pack
+
+    selected = {}
+    for i in range(40):
+        raw = pack()
+        raw['id'] = f'bounded-correction-{i}'
+        batch = load_experiment(raw, PROMPT).batch_id
+        store_private_json(tmp_path / (batch + '.json'), raw)
+        selected[batch] = raw
+    order = sorted(selected)
+    if replace_first:
+        # A valid manifest inside another batch's file must never reach a native preview.
+        (tmp_path / (order[0] + '.json')).write_text(json.dumps(selected[order[-1]]))
+    verified = []
+    queried = []
+    dispatched = []
+
+    def validate(raw, prompt):
+        spec = load_experiment(raw, prompt)
+        verified.append(spec.batch_id)
+        return spec
+
+    def rpc(name, args):
+        assert name == 'collection_pool_pack_state_v1'
+        assert verified[-1] == args['p_batch']
+        queried.append(args['p_batch'])
+        return 'open'
+
+    def run(raw, *, before_claim):
+        dispatched.append(raw['id'])
+        return int(replace_first)
+
+    monkeypatch.setattr(collection_experiment, 'load_experiment', validate)
+    assert worker.poll_pool_experiments(PROMPT, tmp_path, SimpleNamespace(rpc=rpc), run,
+                                        lane=0, selected=set(selected), regression=False) == int(replace_first)
+    if replace_first:
+        assert queried == [order[1]]
+        assert verified == [order[-1], order[1]]
+    else:
+        assert verified == queried == order[:8]
+    assert dispatched == [selected[batch]['id'] for batch in queried]

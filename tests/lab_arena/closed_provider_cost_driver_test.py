@@ -103,3 +103,108 @@ def test_failed_closed_candidate_keeps_cursor_and_next_driver_tick_recovers(fail
     assert "reconciled closed provider cost" in drive_once(service)
     assert service._closed_provider_reconciliation_after == 321
     assert [request["after_entry_id"] for request in requests] == [123, 123]
+
+
+def _closed_backoff_service(monkeypatch, entries, outcomes):
+    import lab_arena.service as service_module
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(service_module, "_closed_cost_clock", lambda: clock["now"])
+    picks = iter(entries)
+    reads = []
+    writes = []
+
+    def candidate(**kwargs):
+        entry_id = next(picks)
+        return {"status": "ok", "provider": "openrouter", "uncertain_entry_id": entry_id,
+                "round_id": "arena-closed", "run_id": "run-%d" % entry_id}
+
+    def reconcile(round_id, **kwargs):
+        reads.append(kwargs["run_id"])
+        status = outcomes.pop(0) if outcomes else "pending"
+        if status == "settled":
+            writes.append(kwargs["run_id"])
+        return {"status": status}
+
+    service = ArenaService.__new__(ArenaService)
+    service._config = SimpleNamespace(mode="live", network_name="finney", netuid=71)
+    service._store = SimpleNamespace(next_closed_provider_reconciliation=candidate)
+    service._closed_provider_reconciliation_after = 0
+    service._reconcile_openrouter_cost = reconcile
+    service._reconcile_active_deepline_cost = lambda _round_id: pytest.fail("no deepline read")
+    return service, clock, reads, writes
+
+
+def test_closed_charge_backs_off_exponentially_without_reads_or_writes(monkeypatch):
+    service, clock, reads, writes = _closed_backoff_service(monkeypatch, [7] * 10, [])
+    assert service.reconcile_closed_provider_costs() == {"status": "pending"}
+    # Skipped ticks still move the cursor but never read or write the charge.
+    clock["now"] += 59
+    assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
+    assert service._closed_provider_reconciliation_after == 7
+    clock["now"] += 1
+    assert service.reconcile_closed_provider_costs() == {"status": "pending"}
+    clock["now"] += 119
+    assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
+    clock["now"] += 1
+    assert service.reconcile_closed_provider_costs() == {"status": "pending"}
+    assert reads == ["run-7"] * 3
+    assert writes == []
+
+
+def test_closed_charge_backoff_caps_at_one_hour(monkeypatch):
+    service, clock, reads, _ = _closed_backoff_service(monkeypatch, [7] * 8, [])
+    delays = []
+    for _ in range(8):
+        assert service.reconcile_closed_provider_costs() == {"status": "pending"}
+        delays.append(service._closed_cost_retry[7]["next_at"] - clock["now"])
+        clock["now"] = service._closed_cost_retry[7]["next_at"]
+    assert delays == [60, 120, 240, 480, 960, 1920, 3600, 3600]
+    assert len(reads) == 8
+
+
+def test_closed_charge_skipped_after_attempt_cap_and_warned_once(monkeypatch, caplog):
+    import lab_arena.service as service_module
+
+    cap = service_module._CLOSED_COST_MAX_ATTEMPTS
+    service, clock, reads, writes = _closed_backoff_service(monkeypatch, [7] * (cap + 5), [])
+    with caplog.at_level("WARNING", logger="lab_arena.service"):
+        for _ in range(cap):
+            assert service.reconcile_closed_provider_costs()["status"] == "pending"
+            clock["now"] += service_module._CLOSED_COST_BACKOFF_MAX_SECONDS
+        for _ in range(5):
+            clock["now"] += 10 * service_module._CLOSED_COST_BACKOFF_MAX_SECONDS
+            assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
+    assert len(reads) == cap
+    assert writes == []
+    warnings = [r for r in caplog.records if "skipping until restart" in r.getMessage()]
+    assert len(warnings) == 1
+
+
+def test_backing_off_charge_yields_to_next_and_success_clears_state(monkeypatch):
+    service, clock, reads, writes = _closed_backoff_service(
+        monkeypatch, [7, 7, 9, 7], ["pending", "settled", "settled"],
+    )
+    assert service.reconcile_closed_provider_costs() == {"status": "pending"}
+    assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
+    assert service.reconcile_closed_provider_costs() == {"status": "settled"}
+    assert 9 not in service._closed_cost_retry
+    clock["now"] += 60
+    assert service.reconcile_closed_provider_costs() == {"status": "settled"}
+    assert service._closed_cost_retry == {}
+    assert reads == ["run-7", "run-9", "run-7"]
+    assert writes == ["run-9", "run-7"]
+
+
+def test_closed_charge_read_failure_counts_as_attempt(monkeypatch):
+    service, clock, reads, _ = _closed_backoff_service(monkeypatch, [7, 7], [])
+
+    def boom(_round_id, **_kwargs):
+        reads.append("boom")
+        raise TimeoutError("provider")
+
+    service._reconcile_openrouter_cost = boom
+    with pytest.raises(TimeoutError):
+        service.reconcile_closed_provider_costs()
+    assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
+    assert reads == ["boom"]

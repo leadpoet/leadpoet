@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   check-in:
@@ -25,6 +26,7 @@ jobs:
       - name: Report trusted main run to Sentry Cron
         env:
           LEADPOET_SENTRY_CRON_URL: ${{ secrets.LEADPOET_SENTRY_DEPLOY_CHECKS_CRON_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
         shell: python
         run: |
           import json
@@ -44,8 +46,40 @@ jobs:
           action = event['action']
           if action not in ('in_progress', 'completed'):
               sys.exit('Unsupported workflow event')
-          status = 'in_progress' if action == 'in_progress' else (
-              'ok' if run['conclusion'] == 'success' else 'error')
+
+          def superseded():
+              # Deploy Checks cancels a running main run when a newer one joins its
+              # concurrency group. The newer run reports its own result, so the
+              # cancelled one is not a failure. Any other cancel, or a failed
+              # lookup, still reports an error.
+              try:
+                  query = urllib.parse.urlencode({'branch': 'main', 'per_page': '20'})
+                  request = urllib.request.Request(
+                      '%s/repos/%s/actions/workflows/%s/runs?%s' % (
+                          os.environ.get('GITHUB_API_URL', 'https://api.github.com'),
+                          os.environ['GITHUB_REPOSITORY'], int(run['workflow_id']), query),
+                      headers={'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'],
+                               'Accept': 'application/vnd.github+json'})
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      runs = json.loads(response.read())['workflow_runs']
+                  nightly = run['event'] == 'schedule'
+                  return any(
+                      other['id'] != run['id'] and other['created_at'] > run['created_at']
+                      and other['event'] in ('push', 'schedule', 'workflow_dispatch')
+                      and (other['event'] == 'schedule') == nightly
+                      and other['head_repository']['full_name'] == os.environ['GITHUB_REPOSITORY']
+                      for other in runs)
+              except Exception:
+                  return False
+
+          if action == 'in_progress':
+              status = 'in_progress'
+          elif run['conclusion'] == 'success':
+              status = 'ok'
+          elif run['conclusion'] == 'cancelled' and superseded():
+              status = 'ok'
+          else:
+              status = 'error'
           identity = '%s/%s/%s' % (
               os.environ['GITHUB_REPOSITORY'], run['id'], run['run_attempt'])
           check_in_id = uuid.uuid5(uuid.NAMESPACE_URL, identity).hex

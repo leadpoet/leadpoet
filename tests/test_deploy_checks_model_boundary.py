@@ -77,7 +77,7 @@ def test_sentry_receives_only_trusted_main_workflow_events_without_checkout():
     event = workflow['on']['workflow_run']
     assert event == {'workflows': ['Deploy Checks'],
                      'types': ['in_progress', 'completed'], 'branches': ['main']}
-    assert workflow['permissions'] == {'contents': 'read'}
+    assert workflow['permissions'] == {'contents': 'read', 'actions': 'read'}
     job = workflow['jobs']['check-in']
     assert "head_repository.full_name == github.repository" in job['if']
     assert "head_branch == 'main'" in job['if']
@@ -130,6 +130,73 @@ def test_sentry_check_in_correlates_start_and_completion_without_logging_key(
     if action == 'completed':
         assert observed[0]['duration'] == ['2520.0']
     assert 'test-only-key' not in capsys.readouterr().out
+
+
+NEWER_PUSH = {'id': 124, 'event': 'push', 'created_at': '2026-10-29T01:30:00Z',
+              'head_repository': {'full_name': 'leadpoet/leadpoet'}}
+
+
+@pytest.mark.parametrize('cancelled_event,runs,expected', [
+    # A newer main run took the concurrency slot: superseded, not failed.
+    ('push', [NEWER_PUSH], 'ok'),
+    ('push', [dict(NEWER_PUSH, event='workflow_dispatch')], 'ok'),
+    # Nothing newer: a manual cancel or a timeout still alerts.
+    ('push', [], 'error'),
+    ('push', [dict(NEWER_PUSH, created_at='2026-10-29T00:30:00Z')], 'error'),
+    ('push', [dict(NEWER_PUSH, event='pull_request')], 'error'),
+    ('push', [dict(NEWER_PUSH, head_repository={'full_name': 'fork/leadpoet'})], 'error'),
+    # The nightly run has its own concurrency group; a push cannot supersede it.
+    ('schedule', [NEWER_PUSH], 'error'),
+    ('schedule', [dict(NEWER_PUSH, event='schedule')], 'ok'),
+    # The lookup failing reports the cancel as an error, as before.
+    ('push', None, 'error'),
+])
+def test_sentry_check_in_reports_superseded_cancel_as_ok(
+        tmp_path, monkeypatch, capsys, cancelled_event, runs, expected):
+    import json
+    import urllib.parse
+    import urllib.request
+    import yaml
+    path = tmp_path / 'event.json'
+    path.write_text(json.dumps({'action': 'completed', 'workflow_run': {
+        'id': 123, 'run_attempt': 1, 'conclusion': 'cancelled', 'workflow_id': 77,
+        'event': cancelled_event, 'created_at': '2026-10-29T01:00:00Z',
+        'run_started_at': '2026-10-29T01:00:00Z', 'updated_at': '2026-10-29T01:42:00Z',
+    }}))
+    monkeypatch.setenv('GITHUB_EVENT_PATH', str(path))
+    monkeypatch.setenv('GITHUB_REPOSITORY', 'leadpoet/leadpoet')
+    monkeypatch.setenv('GITHUB_API_URL', 'https://api.github.com')
+    monkeypatch.setenv('GITHUB_TOKEN', 'test-only-github-token')
+    monkeypatch.setenv('LEADPOET_SENTRY_CRON_URL', 'https://sentry.io/api/123/cron/deploy-checks/test-only-key/')
+    sentry, github = [], []
+    class Response:
+        status = 200
+        def __init__(self, body=b''): self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def read(self): return self.body
+    def receive(request, timeout):
+        assert timeout == 30
+        url = urllib.parse.urlsplit(request.full_url)
+        if url.netloc == 'api.github.com':
+            github.append((url.path, urllib.parse.parse_qs(url.query), request.get_header('Authorization')))
+            if runs is None:
+                raise OSError('github unavailable')
+            return Response(json.dumps({'workflow_runs': runs}).encode())
+        sentry.append(urllib.parse.parse_qs(url.query))
+        return Response()
+    monkeypatch.setattr(urllib.request, 'urlopen', receive)
+    workflow = yaml.load((WORKFLOW.parent / 'deploy-checks-sentry.yml').read_text(),
+                         Loader=yaml.BaseLoader)
+    script = workflow['jobs']['check-in']['steps'][0]['run']
+    exec(compile(script, 'sentry-check-in', 'exec'), {})
+    assert github == [('/repos/leadpoet/leadpoet/actions/workflows/77/runs',
+                       {'branch': ['main'], 'per_page': ['20']}, 'Bearer test-only-github-token')]
+    assert len(sentry) == 1
+    assert sentry[0]['status'] == [expected]
+    assert sentry[0]['duration'] == ['2520.0']
+    out = capsys.readouterr().out
+    assert 'test-only-key' not in out and 'test-only-github-token' not in out
 
 
 @pytest.mark.parametrize('response_status', [None, 199, 300, 400, 429, 500])

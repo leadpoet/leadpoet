@@ -415,6 +415,8 @@ An unfinished generator can leave an unresolved provider charge. That charge con
 
 When a provider rate limit or the collection worker's route cooldown interrupts a standing Sales Sandbox job, verified usage on the miner's key earns the rate signed at assignment. At the current 1.30× rate, $1.00 in eligible provider charges adds $1.30 to the miner's reward target. Historical assignments keep their original rate. The job remains failed in experiment results. Reimbursement goes into an open reward epoch and follows the usual emission allocation.
 
+Jobs that finished after migration 907's cutover (2026-12-09 22:37:04Z) need no operator. When a standing job fails or is rejected, each settled call on the miner's own key is credited at the job's signed rate. A late bill is credited in the next open epoch. The gateway watcher retries deferred credits on every run. The owner visits below apply only to jobs that finished before the cutover. On 2026-12-10 the authorized window from 2026-12-04T16:59:08Z was fully credited, except for bills that were still unpriced.
+
 Apply migrations 866 and 867 in order before recording any credits. The first adds receipt-backed reward adjustments. The second exposes them in miner statements and the public contribution totals. An operator with the existing database-owner role can preview the December 4 Kimi assignment window:
 
 ```shell

@@ -1371,6 +1371,35 @@ def test_sealed_interruptions_overlap_rosters_but_new_quarantines_stay_in_the_la
             assert member["quarantine"] == sha256(b"new privacy pointer").hexdigest()
 
 
+def test_only_small_correction_groups_share_four_proofs_with_one_reader_pool():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from lab_arena.collection_journal import ExportReads
+
+    work = list(range(10))
+    small = {1, 2, 3, 4, 5, 7, 8, 9}
+    budgets = {}
+    barriers = {}
+    for group in ((1, 2, 3, 4), (5, 6), (7, 8, 9)):
+        gate = Barrier(len(group), timeout=5)
+        for item in group:
+            barriers[item] = gate
+
+    def build(item, reader):
+        budgets[item] = reader.width
+        assert reader.executor is pool
+        if item in barriers:
+            barriers[item].wait()
+        return item
+
+    with ThreadPoolExecutor(max_workers=24) as pool:
+        reader = ExportReads(None, pool, 24)
+        proof = snapshots._verified_groups(work, build, reader, time.monotonic() + 30,
+                                           small_corrections=small)
+        assert list(proof) == [(item, item) for item in work]
+    assert [budgets[i] for i in work] == [24, 6, 6, 6, 6, 12, 12, 8, 8, 8]
+
+
 def test_two_independent_case_proofs_share_original_read_budget_and_publish_once(lab, monkeypatch):
     from threading import Barrier
 
@@ -1430,7 +1459,8 @@ def test_interrupted_pair_only_moves_cursor_past_consecutive_verified_results(la
     assert resumed["released"] == 3 and resumed["last_group"].endswith("/P7-s3")
 
 
-def test_proof_timeout_cancels_remaining_source_reads_before_return():
+@pytest.mark.parametrize("width", [2, 4])
+def test_proof_timeout_cancels_remaining_source_reads_before_return(width):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
@@ -1459,7 +1489,11 @@ def test_proof_timeout_cancels_remaining_source_reads_before_return():
     source = SimpleNamespace(get_bounded=lambda *args: calls.append(args))
     with ThreadPoolExecutor(10) as pool:
         reader = ExportReads(source, pool, 10, overlap_receipts=True)
-        assert list(snapshots._verified_groups([0, 1, 2], build, reader, time.monotonic() + 30)) == [(0, "first")]
+        work = list(range(width + 1))
+        small = set(work) if width == 4 else set()
+        proof = snapshots._verified_groups(work, build, reader, time.monotonic() + 30,
+                                           small_corrections=small)
+        assert list(proof) == [(0, "first")]
     assert stopped.is_set() and not calls
 
 

@@ -359,7 +359,7 @@ def test_a_background_refresh_that_cannot_derive_the_flags_stops_serving_them():
 
 
 def test_status_reads_counts_from_the_full_readback_until_the_migration_is_applied():
-    """915 is applied by an operator, possibly after the deploy; the page must not break."""
+    """916 is applied by an operator, possibly after the deploy; the page must not break."""
     from lab_arena.store import ArenaStoreError
 
     work = [{"mode": "live", "arm": "comparison", "assigned": 3, "accepted": 1,

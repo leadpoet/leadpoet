@@ -3029,7 +3029,7 @@ class ArenaService:
         except ArenaStoreError as exc:
             if not rpc_function_missing(exc, "collection_participation_work_v1"):
                 raise
-            # Migration 915 is applied by an operator, possibly after this deploy. Until
+            # Migration 916 is applied by an operator, possibly after this deploy. Until
             # then the full readback carries the same work aggregate.
             snapshot = self._store._transport.rpc("collection_participation_v1", {})
         work = snapshot.get("work") if isinstance(snapshot, Mapping) else None

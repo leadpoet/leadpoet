@@ -1,0 +1,212 @@
+"""Run, replay and report P-panel units on single governed miner leases. Evaluation only."""
+from functools import partial
+from hashlib import sha256
+import os
+from pathlib import Path
+
+from lab_arena import collection_p_panel_spec as p_spec
+from lab_arena import p_panel_campaign as campaign
+from lab_arena import p_panel_cases as cases
+from lab_arena.collection_broker import CollectionBroker
+from lab_arena.collection_experiment import finish_pool_job
+from lab_arena.collection_pool import POOL_PAYMENT_RULE, job_reward_rate
+from lab_arena.collection_prices import claim_at_current_price
+from lab_arena.collection_workflow import read_artifact, store_artifact
+
+REPORT_SCHEMA = "collection.p-panel-report.v1"
+EVALUATION_KIND = "p-panel-evaluation"
+INTERRUPTION_KIND = "p-panel-interruption"
+ARTIFACT_LIMIT = 128 << 20
+# How long one provider call may wait. The unit's own clock (SECONDS_PER_UNIT) is read by
+# run_case before each request, so the callback never ends a run early on that clock.
+CALL_TIMEOUT_SECONDS = 300
+_GRADE_FIELDS = ("finish", "passed", "score", "hard_fail", "turns", "requests", "input_tokens",
+                 "output_tokens", "settled_microusd")
+
+
+def verify_tree(root):
+    """The staged Poet tree holds exactly the manifest files, each with its pinned SHA-256.
+
+    Stricter than the engine: a `__pycache__` folder is refused too, since Python reads
+    cached bytecode even when it may not write it.
+    """
+    root = Path(root)
+    files = cases.manifest()["files"]
+    if not root.is_dir():
+        raise ValueError("staged P-panel tree is missing")
+    found = set()
+    for base, _, names in os.walk(root):
+        found.update(Path(base, name).relative_to(root).as_posix() for name in names)
+    if found != set(files):
+        raise ValueError("staged P-panel tree differs from the manifest")
+    for rel, expected in files.items():
+        if sha256((root / rel).read_bytes()).hexdigest() != expected:
+            raise ValueError("staged P-panel file differs from the manifest: " + rel)
+    return root
+
+
+def installed_root(inputs):
+    if inputs is None:
+        raise ValueError("P-panel evaluation requires the staged Poet tree under experiment-inputs")
+    return verify_tree(cases.harness_root(inputs))
+
+
+def stage_batches():
+    return {p_spec.batch_id(stage): stage for stage in p_spec.STAGES}
+
+
+def replay(root, unit, model, exchanges, recorded_finish=None):
+    """Re-run one unit from its stored exchanges; each stored response must match its digest and bill."""
+    if not isinstance(exchanges, list):
+        raise ValueError("P-panel replay needs the stored exchanges")
+    for record in exchanges:
+        if (not isinstance(record, dict) or not isinstance(record.get("response"), str)
+                or record.get("response_sha256") != sha256(record["response"].encode()).hexdigest()
+                or type(record.get("cost_microusd")) is not int or record["cost_microusd"] < 0):
+            raise ValueError("P-panel replay differs from the original provider exchange")
+    return campaign.replay(root, unit, model, exchanges, recorded_finish=recorded_finish)
+
+
+def _same_grade(checked, grade):
+    return set(checked) == set(grade) and all(checked[key] == grade[key] for key in grade if key != "seconds")
+
+
+def _failed_bill(objects, batch, job):
+    """What the miner paid on a lease that ended without a verified result, if its exchanges were kept."""
+    if not job.get("artifact_sha256"):
+        return None
+    link = {"sha256": job["artifact_sha256"]}
+    try:
+        artifact = read_artifact(objects, batch, job["job_id"], INTERRUPTION_KIND, link, ARTIFACT_LIMIT)
+    except Exception:  # noqa: BLE001 - a lease that failed after its result was stored keeps that result instead
+        artifact = read_artifact(objects, batch, job["job_id"], EVALUATION_KIND, link, ARTIFACT_LIMIT)
+    costs = [row.get("cost_microusd") if isinstance(row, dict) else None for row in artifact.get("exchanges") or ()]
+    if any(type(cost) is not int or cost < 0 for cost in costs):
+        raise ValueError("P-panel failed lease has an invalid recorded bill")
+    return sum(costs)
+
+
+def report_jobs(harness, jobs, objects, stage):
+    """One row per slot of the stage, in slot order. Poet computes pass rates and gaps from it.
+
+    `accepted` rows come only from a replay-verified artifact. `failed` is a lease that ended
+    without one; `not_run` is a slot with no finished lease. No verdict text or model content.
+    """
+    _, batch, slots = p_spec.plan(stage)
+    units = p_spec.stage_units(stage)
+    by_slot = {}
+    for job in jobs:
+        slot = job.get("slot")
+        if type(slot) is not int or not 0 <= slot < len(slots) or slot in by_slot:
+            raise ValueError("invalid or duplicated P-panel job slot")
+        if (job["batch_id"], job["model"], job["scenario_id"]) != (batch, slots[slot][3], slots[slot][2]):
+            raise ValueError("P-panel report job differs from the frozen roster")
+        by_slot[slot] = job
+    rows = []
+    for slot, (_, _, scenario, model, _, _) in enumerate(slots):
+        unit = units[slot // len(campaign.MODELS)]
+        row = {"slot": slot, "unit": unit, "scenario_id": scenario, "model": model, "status": "not_run",
+               **dict.fromkeys(_GRADE_FIELDS)}
+        job = by_slot.get(slot)
+        status = job["status"] if job else "running"
+        if status == "accepted":
+            artifact = read_artifact(objects, batch, job["job_id"], EVALUATION_KIND,
+                                     {"sha256": job["artifact_sha256"]}, ARTIFACT_LIMIT)
+            stored = artifact.get("grade")
+            if (not isinstance(stored, dict)
+                    or (artifact.get("slot"), artifact.get("job_id"), artifact.get("unit")) != (slot, job["job_id"], unit)):
+                raise ValueError("P-panel artifact differs from its lease")
+            grade = replay(harness, unit, model, artifact.get("exchanges"), stored.get("finish"))
+            settled = sum(row["cost_microusd"] for row in artifact["exchanges"])
+            if not _same_grade(grade, stored) or settled != artifact.get("settled_microusd"):
+                raise ValueError("P-panel report differs from original exchanges or costs")
+            row.update(status="accepted", finish=grade["finish"], passed=grade["passed"], score=grade["score"],
+                       hard_fail=grade["hard_fail"], turns=grade["turns"], requests=grade["counts"]["requests"],
+                       input_tokens=grade["counts"]["input_tokens"], output_tokens=grade["counts"]["output_tokens"],
+                       settled_microusd=settled)
+        elif status != "running":
+            row.update(status="failed", settled_microusd=_failed_bill(objects, batch, job))
+        rows.append(row)
+    return {"schema": REPORT_SCHEMA, "batch": batch, "stage": stage, "use": "evaluation_only",
+            "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.CASES_SHA256, "rows": rows}
+
+
+def execute(spec, harness, intake, database, objects, transport, pricing, owner_lookup, epoch,
+            before_claim=None, on_settled=None):
+    job, prices = claim_at_current_price(partial(intake.claim_pool, spec, cases.HARNESS_COMMIT),
+                                         pricing, before_claim=before_claim)
+    if not job:
+        return 0
+    exchanges = []
+    grade = None
+    ref = None
+    try:
+        slot = job["slot"]
+        if type(slot) is not int or not 0 <= slot < len(spec.slots):
+            raise ValueError("invalid P-panel evaluation slot")
+        case, arm, _ = spec.slots[slot]
+        model = arm["model"]
+        if job_reward_rate(job) != spec.raw["reward_rate_bps"]:
+            raise ValueError("P-panel evaluation requires the signed 1.30x reward rate")
+        if (spec.batch_id not in stage_batches() or model not in campaign.MODELS
+                or (job["batch_id"], job["model"], job["scenario_id"], job["mode"], job["harness_commit"],
+                    job["budget_microusd"], job["price_microusd"]) !=
+                (spec.batch_id, model, case["scenario_id"], "live", cases.HARNESS_COMMIT,
+                 campaign.CAPS_MICROUSD[model], 0)
+                or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
+            raise ValueError("P-panel job differs from its original lease")
+        adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
+
+        def capture(req, req_hash, resp_hash, status, cost, generation, wire, response):
+            if (req != f"eval-{len(exchanges)}" or status != 200 or type(cost) is not int or cost < 0
+                    or not generation or sha256(wire).hexdigest() != req_hash
+                    or sha256(response).hexdigest() != resp_hash):
+                raise ValueError("invalid original P-panel exchange")
+            exchanges.append({"id": req, "request_sha256": req_hash, "response_sha256": resp_hash,
+                              "cost_microusd": cost, "generation_id": generation, "response": response.decode()})
+
+        adapter.record_exchange = capture
+
+        def generate(body):
+            return adapter.p_panel_evaluation_call(len(exchanges), body, CALL_TIMEOUT_SECONDS)
+
+        grade = campaign.run_case(harness, case["unit"], model, generate)
+        checked = replay(harness, case["unit"], model, exchanges, grade["finish"])
+        if not _same_grade(checked, grade):
+            raise ValueError("P-panel grade differs from replay")
+        total = sum(row["cost_microusd"] for row in exchanges)
+        usage = adapter.usage()
+        if (not 0 < total <= job["budget_microusd"] or usage["settled_microusd"] != total
+                or usage["reserved_or_uncertain_microusd"] or usage["inflight_calls"]
+                or usage["providers"] != {"openrouter": {"used": len(exchanges), "inflight": 0}}):
+            raise ValueError("P-panel evaluation has an incomplete miner bill")
+        ref = store_artifact(objects, spec.batch_id, job["job_id"], EVALUATION_KIND,
+                             {"job_id": job["job_id"], "slot": slot, "unit": case["unit"], "grade": grade,
+                              "exchanges": exchanges, "settled_microusd": total})
+    except Exception:
+        evidence = None
+        try:
+            if exchanges:
+                evidence = store_artifact(objects, spec.batch_id, job["job_id"], INTERRUPTION_KIND,
+                                          {"slot": job.get("slot"), "grade": grade, "exchanges": exchanges})
+        finally:
+            finish_pool_job(intake, database, job, "failed", {}, evidence["sha256"] if evidence else None, epoch)
+            if on_settled:
+                on_settled("failed")
+        raise
+    from lab_arena import collection_logging
+    quality = {"training_status": "evaluation_only", "payment_rule": POOL_PAYMENT_RULE}
+    try:
+        finish_pool_job(intake, database, job, "accepted", quality, ref["sha256"], epoch)
+    except (collection_logging.PromptStored, collection_logging.PromptCheckUnavailable):
+        finish_pool_job(intake, database, job, "failed", {}, ref["sha256"], epoch)
+        if on_settled:
+            on_settled("failed")
+        raise
+    if on_settled:
+        on_settled("accepted")
+    return 1
+
+
+__all__ = ["CALL_TIMEOUT_SECONDS", "EVALUATION_KIND", "INTERRUPTION_KIND", "REPORT_SCHEMA", "execute",
+           "installed_root", "replay", "report_jobs", "stage_batches", "verify_tree"]

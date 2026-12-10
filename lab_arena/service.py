@@ -450,6 +450,13 @@ def _warn_observation_segment_failure(
 
 MODES = ("off", "shadow", "live")
 HOT_ROUND_TTL_SECONDS = 2.0
+# Public collection status: how long a fresh reading is published for, how long a
+# reading may be reused while the store cannot answer, and how often the page retries
+# the store during that reuse. The ceiling bounds how wrong the published run counts
+# can be; the retry floor bounds how much of the store's budget a refusing page burns.
+COLLECTION_STATUS_TTL = 30.0
+COLLECTION_STATUS_STALE_CEILING = 600.0
+COLLECTION_STATUS_RETRY_FLOOR = 10.0
 TERMINAL_STATUSES = ("published", "cancelled")
 JUDGE_CONTINUATION_EVALUATION_DATE = "2026-10-14"
 JUDGE_CONTINUATION_SHADOW_CREATED_AT = datetime(2026, 10, 13, 16, 30, tzinfo=timezone.utc)
@@ -1231,7 +1238,10 @@ class ArenaService:
         self._clock = config.clock
         self._lock = threading.RLock()
         self._collection_status_lock = threading.Lock()
-        self._collection_status_cache: Optional[Tuple[float, str, Dict[str, Any]]] = None
+        # (expires_at, mode, result, counts_read_at) - counts_read_at is kept so run
+        # counts reused across a store outage cannot drift past the staleness ceiling
+        # however many refreshes fail in a row.
+        self._collection_status_cache: Optional[Tuple[float, str, Dict[str, Any], float]] = None
         self._hot_round_lock = threading.Lock()
         self._hot_rounds: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._submission_request_limiter = (
@@ -2824,24 +2834,20 @@ class ArenaService:
             cached = self._collection_status_cache
             if cached is not None and time.monotonic() < cached[0] and cached[1] == mode:
                 return cached[2]
-            snapshot = self._store._transport.rpc("collection_participation_v1", {})
-            work = snapshot.get("work") if isinstance(snapshot, Mapping) else None
-            if not isinstance(work, list):
-                raise ArenaStoreUnavailable("collection work counts unavailable")
-            running = verified = 0
-            for row in work:
-                if not isinstance(row, Mapping) or row.get("mode") not in ("pilot", "live"):
-                    raise ArenaStoreUnavailable("invalid collection work counts")
-                if row["mode"] != "live":
-                    continue
-                counters = ("assigned", "accepted", "ready", "failed", "rejected", "expired")
-                if any(type(row.get(key)) is not int or row[key] < 0 for key in counters):
-                    raise ArenaStoreUnavailable("invalid collection work counts")
-                active = row["assigned"] - sum(row[key] for key in counters[1:])
-                if active < 0:
-                    raise ArenaStoreUnavailable("inconsistent collection work counts")
-                running += active
-                verified += row["accepted"]
+            reusable = cached if cached is not None and cached[1] == mode else None
+            try:
+                running, verified = self._collection_work_counts()
+                counts_read_at, counts_are_fresh = time.monotonic(), True
+            except ArenaStoreUnavailable:
+                # The run counts are a slowly-moving aggregate; when the store cannot
+                # answer within its request budget a reading a few minutes old is worth
+                # far more to a caller than refusing the page. Only these two counters
+                # are reused - the enrolment and reward flags below are still derived
+                # fresh, so a stale answer can never advertise a closed enrolment.
+                if reusable is None or time.monotonic() - reusable[3] >= COLLECTION_STATUS_STALE_CEILING:
+                    raise
+                running, verified = reusable[2]["running_runs"], reusable[2]["verified_runs"]
+                counts_read_at, counts_are_fresh = reusable[3], False
             offer = self.collection_terms() if mode == "live" else {}
             epoch = self._config.chain.current_settlement_epoch()
             result = {
@@ -2852,10 +2858,38 @@ class ArenaService:
                 "verified_runs": verified,
                 "as_of": self.now().isoformat(),
             }
+            if not counts_are_fresh:
+                # Say so rather than passing a reused count off as a fresh reading.
+                result["run_counts_stale"] = True
             if mode == "live":
                 result["logging_policy_notice"] = logging_policy_notice()
-            self._collection_status_cache = (time.monotonic() + 30, mode, result)
+            # A reused count expires sooner than a fresh one, so the page retries the
+            # store rather than every caller spending its whole request budget again.
+            ttl = COLLECTION_STATUS_TTL if counts_are_fresh else COLLECTION_STATUS_RETRY_FLOOR
+            self._collection_status_cache = (time.monotonic() + ttl, mode, result, counts_read_at)
             return result
+
+    def _collection_work_counts(self) -> Tuple[int, int]:
+        """Running and verified live run counts. Raises ArenaStoreUnavailable on bad data."""
+        snapshot = self._store._transport.rpc("collection_participation_v1", {})
+        work = snapshot.get("work") if isinstance(snapshot, Mapping) else None
+        if not isinstance(work, list):
+            raise ArenaStoreUnavailable("collection work counts unavailable")
+        running = verified = 0
+        for row in work:
+            if not isinstance(row, Mapping) or row.get("mode") not in ("pilot", "live"):
+                raise ArenaStoreUnavailable("invalid collection work counts")
+            if row["mode"] != "live":
+                continue
+            counters = ("assigned", "accepted", "ready", "failed", "rejected", "expired")
+            if any(type(row.get(key)) is not int or row[key] < 0 for key in counters):
+                raise ArenaStoreUnavailable("invalid collection work counts")
+            active = row["assigned"] - sum(row[key] for key in counters[1:])
+            if active < 0:
+                raise ArenaStoreUnavailable("inconsistent collection work counts")
+            running += active
+            verified += row["accepted"]
+        return running, verified
 
     def collection_terms(self, task_scope: Optional[str] = None, offer_id: Optional[str] = None, funded_provider: Optional[str] = None, source_profile: Optional[str] = None) -> Dict[str, Any]:
         from lab_arena import collection_intake

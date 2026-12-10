@@ -70,3 +70,63 @@ def test_status_rechecks_retirement_and_never_serves_freshness_after_expiry(monk
     svc.collection_mode = lambda: "off"
     with TestClient(create_app(svc)) as client:
         assert client.get("/arena/v1/collection/status").status_code == 404
+
+
+def test_a_store_timeout_reuses_the_last_run_counts_instead_of_refusing():
+    """An 8s store timeout must not take the public page down while a recent reading exists."""
+    from lab_arena import service as service_module
+    from lab_arena.store import ArenaStoreUnavailable
+
+    work = [{"mode": "live", "arm": "comparison", "assigned": 9, "accepted": 4,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    with TestClient(create_app(svc)) as client:
+        first = client.get("/arena/v1/collection/status").json()
+        assert first["running_runs"] == 5 and "run_counts_stale" not in first
+
+        svc._collection_status_cache = (0.0,) + svc._collection_status_cache[1:]
+        svc.store._transport.rpc.side_effect = ArenaStoreUnavailable("rpc read timeout")
+
+        reply = client.get("/arena/v1/collection/status")
+        assert reply.status_code == 200
+        stale = reply.json()
+        assert stale["running_runs"] == 5 and stale["verified_runs"] == 4
+        assert stale["run_counts_stale"] is True
+        # The enrolment and reward flags are still derived fresh, so a reused reading
+        # can never advertise an enrolment that has since closed.
+        assert stale["paid_enrollment_open"] is True
+
+
+def test_run_counts_are_never_reused_past_the_staleness_ceiling():
+    from lab_arena import service as service_module
+    from lab_arena.store import ArenaStoreUnavailable
+
+    work = [{"mode": "live", "arm": "comparison", "assigned": 3, "accepted": 1,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    with TestClient(create_app(svc)) as client:
+        client.get("/arena/v1/collection/status").raise_for_status()
+        expires, mode, result, read_at = svc._collection_status_cache
+        aged = read_at - service_module.COLLECTION_STATUS_STALE_CEILING - 1
+        svc._collection_status_cache = (0.0, mode, result, aged)
+        svc.store._transport.rpc.side_effect = ArenaStoreUnavailable("rpc read timeout")
+
+        assert client.get("/arena/v1/collection/status").status_code == 503
+
+
+def test_a_refusing_store_is_retried_rather_than_hit_by_every_caller():
+    """While reusing a reading the page must not spend the store budget on every request."""
+    from lab_arena.store import ArenaStoreUnavailable
+
+    work = [{"mode": "live", "arm": "comparison", "assigned": 2, "accepted": 2,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    with TestClient(create_app(svc)) as client:
+        client.get("/arena/v1/collection/status").raise_for_status()
+        svc._collection_status_cache = (0.0,) + svc._collection_status_cache[1:]
+        svc.store._transport.rpc.side_effect = ArenaStoreUnavailable("rpc read timeout")
+        svc.store._transport.rpc.reset_mock()
+
+        for _ in range(5):
+            assert client.get("/arena/v1/collection/status").status_code == 200
+        assert svc.store._transport.rpc.call_count == 1

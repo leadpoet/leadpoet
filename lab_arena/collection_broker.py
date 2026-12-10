@@ -152,7 +152,15 @@ class CollectionRouteBackoff(CollectionCallError):
 
 
 class ReservationExceedsBudget(CollectionCallError):
-    """The ledger refused the maximum charge before any provider dispatch."""
+    """The ledger refused the maximum charge before any provider dispatch.
+
+    collection_reserve_call_v1 returns one status, budget_exhausted, both when the job's own budget cannot cover the
+    charge and when the funding key's room or daily cap cannot. amount is the refused charge, so a caller can tell
+    the two apart from the job's usage."""
+
+    def __init__(self, status, amount=None):
+        super().__init__(status)
+        self.amount = amount
 
 
 def digest(data: bytes) -> str:
@@ -548,8 +556,9 @@ class CollectionBroker:
         watch = self.intake.logging_watch(self.job) if hasattr(self.intake, "logging_watch") else None
         if watch is not None:
             watch.sweep()
+        amount = max(1, reserve)
         admitted, timeout = self._reserve_for_call(
-            request_id, provider, max(1, reserve), digest(content), timeout
+            request_id, provider, amount, digest(content), timeout
         )
         if admitted["status"] != "reserved":
             if provider == "judge" and admitted["status"] in (
@@ -558,7 +567,7 @@ class CollectionBroker:
             ):
                 raise JudgeUnavailable(model, request_id, admitted["status"])
             if admitted["status"] == "budget_exhausted":
-                raise ReservationExceedsBudget(admitted["status"])
+                raise ReservationExceedsBudget(admitted["status"], amount)
             if admitted["status"] == "route_backoff":
                 raise CollectionRouteBackoff(admitted["status"])
             raise CollectionCallError(admitted["status"])

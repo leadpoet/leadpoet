@@ -100,6 +100,19 @@ class PipeAPI:
         }
 
 
+def _job_budget_refused(broker, amount):
+    """Whether the job's own budget, not its funding key, refused this charge. Job usage is
+    collection_reserve_call_v1's ledger sum (settled cost, else the held reservation) without
+    judge calls, so judge spend can only turn a budget refusal into call_refused, never the
+    reverse. An unreadable usage or amount counts as a funding refusal, never as the run's budget."""
+    try:
+        usage = broker.usage()
+        used = usage["settled_microusd"] + usage["reserved_or_uncertain_microusd"]
+        return type(amount) is int and used + amount > broker.job["budget_microusd"]
+    except Exception:
+        return False
+
+
 def _usage(broker):
     j = broker.job
     usage = broker.usage()
@@ -232,20 +245,23 @@ def _public_call(frame, broker, trace, *, journal=None):
             if params.get("model") != j["model"]:
                 raise ValueError("unassigned generator")
             body, actual = broker.model_call(request_id, params, api=op.split(".")[1], with_cost=True)
-    except ReservationExceedsBudget:
+    except ReservationExceedsBudget as exc:
         # The ledger refused the call's maximum charge before any provider dispatch, so
-        # nothing was charged. Give the agent the runner's budget refusal so it can finish
-        # from saved evidence, as in standing collection, instead of ending the job.
+        # nothing was charged. Only when the job's own budget cannot cover it does the agent
+        # get the runner's budget refusal, so it can finish from saved evidence, as in
+        # standing collection. A funding-key refusal (room or daily cap) is not the run's
+        # budget: it gets call_refused, which stops the session without closing research.
+        code = "budget_exhausted" if _job_budget_refused(broker, exc.amount) else "call_refused"
         if journal is not None:
             journal.append(
                 "gateway_refusal",
                 sequence,
-                {"operation": op, "request_id": request_id, "error": "budget_exhausted"},
+                {"operation": op, "request_id": request_id, "error": code},
             )
-        # Same body as the runner's own HTTP budget refusal (runner._http_error_body).
+        # Same body as the runner's own HTTP refusals (runner._http_error_body).
         return _worker_reply(
-            j["job_id"], sequence, op, {"error": {"code": "budget_exhausted"}},
-            code=402, error_code="budget_exhausted",
+            j["job_id"], sequence, op, {"error": {"code": code}},
+            code=402, error_code=code,
         )
     # Preserve every exact provider-visible turn privately. Never send model
     # identifiers, prices, evaluator prompts or credentials to the judge.

@@ -133,3 +133,23 @@ When a comparison grants it, `registered_later_turn_retries` lists the maximum
 tokens and number of assigned sources with each allowance. Actual use requires
 the recorded generation receipt. An ordinary repeat compares two slots of one frozen arm.
 This retrospective reader does not dispatch jobs or change funding or training eligibility.
+
+## Count collection failure tags
+
+`scripts/report_arena_failure_tags.py` counts the collection judge's controlled
+failure tags in one or more private review bundles (`collection.review.v1`, from
+`python -m scripts.collection_batch bundle`). It reads only the primary judge's
+tags for the headline counts, with a fixed severity tier per tag, splits by
+scenario family, generator and batch, and seeded example run IDs. Second-judge
+agreement uses only random-overlap runs (every eligible run in a pilot). Every
+stored run lands in one coverage bucket; failed pilot attempts are listed beside
+them. `--compare-bundle` adds a per-tag share change against a baseline and lists
+critical tags whose share rose.
+
+    python -m scripts.report_arena_failure_tags --bundle PRIVATE/batch.json \
+      --output PRIVATE/failure-tags.json
+
+The output is a new mode-0600 file; stdout carries counts and the report hash only.
+Judge notes, claim text, abstention reasons and packet content never enter it. Tags
+direct collection, curation and evaluation. They are not training labels, and this
+reader changes no label, split, eligibility or review.

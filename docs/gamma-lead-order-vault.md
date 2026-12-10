@@ -213,8 +213,9 @@ authorizes an experiment or increases a miner's budget.
 3. The Safe approves the hash. Propose one Safe transaction to the app's
    contract on Base: `addComposeHash(<compose hash>)`, batched after
    `addDevice(<device id>)` when Phala reports the node's device as not
-   registered. Pranav signs, then Gavin signs and executes. Gavin needs only
-   the commit from `release.json`, the compose hash, the Safe queue link
+   registered. Gavin proposes and signs first; the second owner then signs
+   and executes. Bring this step to Gavin with the commit from
+   `release.json`, the compose hash, the Safe queue link
    (`https://app.safe.global/transactions/queue?safe=base:0x1CdeB07437b4ABE4c5D7714641f6d3b319F37aA1`)
    and the Safe transaction hash to compare before signing. This is the one
    step that grants a build the keys, so it stays a signed, manual step.

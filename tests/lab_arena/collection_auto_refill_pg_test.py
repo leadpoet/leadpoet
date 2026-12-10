@@ -382,3 +382,20 @@ def test_915_withdraws_unissued_c1_base_draws_and_approves_correction_windows(re
     # The private correction receipts are not registered here; the unapplied C1 window
     # is still a reserve and nothing else changes.
     assert visit(p)["scope_sha256"] == later
+
+
+def test_917_approves_capped_c1_windows_after_corrections(refill):
+    p = refill
+    install(p, 878)
+    install(p, 917)
+    install(p, 917)
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose like 'auto-refill: capped C1 base window %%/6,%%'",
+        owner=True,
+    ) == [6, 13_829, 1_996_390_000]
+    # Correction windows still run first; the capped C1 windows wait behind them.
+    c1 = reserve(p, "capped-c1", range(2), purpose="auto-refill: capped C1 base window test")
+    rescue = reserve(p, "late-rescues", range(2), purpose="auto-refill: correction late test window")
+    assert visit(p)["scope_sha256"] == rescue
+    assert visit(p)["scope_sha256"] == c1

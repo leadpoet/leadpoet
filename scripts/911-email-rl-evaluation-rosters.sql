@@ -82,7 +82,7 @@ DECLARE
  flash constant text:='deepseek/deepseek-v4.1-flash-1017';
  luna constant text:='openai/gpt-6-luna';
  sol constant text:='openai/gpt-6.2-sol';
- cell record; scenarios jsonb; models jsonb; cell_routes jsonb; cell_caps jsonb; cell_prices jsonb;
+ cell record; cell_scenarios jsonb; cell_models jsonb; cell_routes jsonb; cell_caps jsonb; cell_prices jsonb;
  known text:=quote_literal(original)||','||quote_literal(public_v2)||','||quote_literal(bounded_v3)||','||quote_literal(gate0)||','||quote_literal(icp_frontier)||','||quote_literal(gtm_gate0)||','||quote_literal(gtm_sonnet_full)||','||quote_literal(gate0_v2)||','||quote_literal(gtm_gate0_v2)||','||quote_literal(gtm_sonnet_v2)||','||quote_literal(gate0_v3)||','||quote_literal(ranked_sol_sonnet)||','||quote_literal(gtm_sol_sonnet)||','||quote_literal(gtm_open27b)||','||quote_literal(submit_checks)||','||quote_literal(gate0_v4)||','||quote_literal(ranked_open27b)||','||quote_literal(gtm_kimi_mistral)||','||quote_literal(gate0_v5)||','||quote_literal(ranked_qwen_sol)||','||quote_literal(gtm_opus_sol)||','||quote_literal(ranked_mini_qwen)||','||quote_literal(gtm_nemotron_flash)||','||quote_literal(gtm_small_mini)||','||quote_literal(ranked_mini_qwen_v2)||','||quote_literal(ranked_kimi_flash)||','||quote_literal(ranked_small_nemotron)||','||quote_literal(icp_open_qk)||','||quote_literal(icp_small_flash)||','||quote_literal(ranked_mini_qwen_v3)||','||quote_literal(ranked_kimi_flash_v2)||','||quote_literal(ranked_small_nemotron_v2)||','||quote_literal(submit_checks_v2)||','||quote_literal(ranked_mini_qwen_v4)||','||quote_literal(ranked_kimi_flash_v3)||','||quote_literal(ranked_small_nemotron_v3)||','||quote_literal(gtm_mini_luna)||','||quote_literal(gtm_mini_off_luna)||','||quote_literal(submit_checks_v3)||','||quote_literal(ranked_mini_qwen_v5)||','||quote_literal(icp_mini_luna)||','||quote_literal(ranked_mini_luna)||','||quote_literal(qwen_submit_checks);
  marker text:=known||')';
  extended text:=known||','||quote_literal(email_mini)||','||quote_literal(email_kimi)||','||quote_literal(email_mistral)||','||quote_literal(email_flash)||','||quote_literal(email_luna)||','||quote_literal(email_sol)||')';
@@ -106,7 +106,7 @@ BEGIN
  ) AS cells(batch,model,route,base,briefs,canary) LOOP
   SELECT jsonb_agg('ER-s'||(CASE WHEN slot=0 THEN cell.canary ELSE cell.base+slot-1+(CASE WHEN cell.base+slot-1>=cell.canary THEN 1 ELSE 0 END) END)::text ORDER BY slot),
          jsonb_agg(cell.model ORDER BY slot)
-  INTO scenarios,models FROM generate_series(0,cell.briefs-1) slots(slot);
+  INTO cell_scenarios,cell_models FROM generate_series(0,cell.briefs-1) slots(slot);
   cell_routes:=jsonb_build_object(cell.model,cell.route);
   cell_caps:=jsonb_build_object(cell.model,50000);
   cell_prices:=jsonb_build_object(cell.model,0);
@@ -119,10 +119,10 @@ BEGIN
   THEN RAISE EXCEPTION 'email rl evaluation roster conflict for %',cell.batch; END IF;
 
   INSERT INTO public.collection_batches(batch_id,mode,harness_commit,scenario_ids,models,prices,budgets,experiment_terms_hash)
-  VALUES(cell.batch,'live',email_commit,scenarios,models,cell_prices,cell_caps,terms) ON CONFLICT (batch_id) DO NOTHING;
+  VALUES(cell.batch,'live',email_commit,cell_scenarios,cell_models,cell_prices,cell_caps,terms) ON CONFLICT (batch_id) DO NOTHING;
   IF NOT EXISTS (SELECT FROM public.collection_batches r WHERE r.batch_id=cell.batch
      AND (r.mode,r.harness_commit,r.scenario_ids,r.models,r.prices,r.budgets,r.experiment_terms_hash)=
-         ('live',email_commit,scenarios,models,cell_prices,cell_caps,terms))
+         ('live',email_commit,cell_scenarios,cell_models,cell_prices,cell_caps,terms))
   THEN RAISE EXCEPTION 'email rl batch conflict for %',cell.batch; END IF;
  END LOOP;
 

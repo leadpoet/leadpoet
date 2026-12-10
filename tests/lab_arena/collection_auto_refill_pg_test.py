@@ -337,3 +337,48 @@ def test_native_stall_interval_preserves_the_reserved_window_and_30_minute_targe
         c.execute("update collection_jobs set created_at=now()-interval '9 minutes' where job_id=%s", (job["job_id"],))
     assert visit(p) == dict(status="covered", ready=24, target=5)
     assert not selected(p, "must-not-activate") and not audits(p)
+
+
+def test_915_withdraws_unissued_c1_base_draws_and_approves_correction_windows(refill):
+    p = refill
+    p.sql("update collection_worker_limit set lanes=16 where singleton", owner=True)
+    base = "auto-refill: fresh C1 base window, test "
+    reserve(p, "c1-issued", range(4), purpose=base + "issued")
+    reserve(p, "c1-ranked", range(4), purpose=base + "ranked")
+    reserve(p, "other-first", range(2))
+    assert [visit(p)["status"] for _ in range(3)] == ["refilled"] * 3
+    job = claim(p, "c1-issued", models=(A,) * 4, expected=A)
+    assert job and job["slot"] in range(4)
+    p.sql(
+        "update collection_selected_slots set work_rank=1 where batch_id=%s and slot=3",
+        ("pool-" + digest("c1-ranked"),),
+        owner=True,
+    )
+    later = reserve(p, "c1-unapplied", range(2), purpose=base + "unapplied")
+    before = audits(p)
+    # Production's evaluation hold (absent from this fixture) holds one first-priority C1 draw.
+    with closing(p.driver.connect(**p.dsn)) as conn, conn, conn.cursor() as c:
+        c.execute(
+            "create or replace function public.collection_held_evaluation_draws_v1() returns jsonb"
+            " language sql stable set search_path=pg_catalog as"
+            " $$ select jsonb_build_object('pool-" + digest("c1-ranked") + "',jsonb_build_array('2')) $$"
+        )
+
+    install(p, 915)
+    install(p, 915)  # A second apply removes nothing and approves nothing new.
+    # Only the issued draw, the held draw, the lower-rank draw and non-C1 work stay selected.
+    assert selected(p, "c1-issued") == [[job["slot"], 0, 100]]
+    assert selected(p, "c1-ranked") == [[2, 0, 100], [3, 1, 100]]
+    assert selected(p, "other-first") == [[0, 0, 100], [1, 0, 100]]
+    assert p.sql(
+        "select count(*) from collection_jobs where batch_id=%s", ("pool-" + digest("c1-issued"),), owner=True
+    ) == 1
+    assert audits(p) == before
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose like 'auto-refill: correction window %%/10,%%'",
+        owner=True,
+    ) == [10, 25_556, 1_354_550_000]
+    # The private correction receipts are not registered here; the unapplied C1 window
+    # is still a reserve and nothing else changes.
+    assert visit(p)["scope_sha256"] == later

@@ -511,8 +511,8 @@ def _retry_possible(objects, batch, rid, member, hold, *, native):
     return True
 
 
-def _verified_groups(work, build, sources, deadline):
-    """Verify independent cases in pairs. The caller alone advances the index in order."""
+def _verified_groups(work, build, sources, deadline, *, small_corrections=()):
+    """Share the existing reader pool. The caller advances the index in proof order."""
     paired = deadline is not None and len(work) > 2
     stopped = Event()
 
@@ -523,6 +523,8 @@ def _verified_groups(work, build, sources, deadline):
     completed = False
     previous_seconds = None
     width = 2 if paired else 1
+    if paired and len(small_corrections) >= 3 and sources.width >= 4:
+        width = 4
     with ThreadPoolExecutor(max_workers=width) as proofs:
         try:
             offset = 0
@@ -533,6 +535,8 @@ def _verified_groups(work, build, sources, deadline):
                 # Time the first real case before admitting any second proof.
                 count = width if completed else 1
                 group = work[offset:offset + count]
+                if count == 4 and any(item not in small_corrections for item in group):
+                    group = group[:2]
                 offset += len(group)
                 if len(group) == 1:
                     # Retain the existing single-case signal and full read budget.
@@ -541,9 +545,8 @@ def _verified_groups(work, build, sources, deadline):
                 else:
                     futures = []
                     for item in group:
-                        # Each verifier has its own manifest cache. Both share the
-                        # object readers equally while retaining separate read windows.
-                        reader = ExportReads(sources.objects, sources.executor, sources.width // 2,
+                        # Each verifier gets its own manifest cache and a share of the same object readers.
+                        reader = ExportReads(sources.objects, sources.executor, sources.width // len(group),
                                              overlap_receipts=sources.overlap_receipts, before_read=before_read,
                                              cache=sources.cache)
                         futures.append(proofs.submit(build, item, reader))
@@ -809,7 +812,14 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             return _pack(raw, prompt, data, sources, directory / batch, case,
                          offers[batch][case]["members"], old.get(batch, {}).get(case, {}))
 
-        with closing(_verified_groups(work[:max_groups], build, objects, deadline)) as verified:
+        window = work[:max_groups]
+        small_corrections = {
+            (priority, batch, case) for priority, batch, case in window
+            if (inputs[batch][0].get("program") or {}).get("collection") == "C4"
+            and len(offers[batch][case]["members"]) <= 2
+        }
+        with closing(_verified_groups(window, build, objects, deadline,
+                                      small_corrections=small_corrections)) as verified:
             for (priority, batch, case), packed in verified:
                 if packed is None:
                     continue

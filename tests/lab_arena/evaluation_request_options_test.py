@@ -53,6 +53,8 @@ ICP_FRONTIER_ROSTERS = {
                        "b9b60e4a5701b6b10defb15f19e98f3b9d85045d7910d72b0ff4360d29c05790"),
     "small_flash": ("pool-68678c396849f25169ca4c925a519a75735da0d71d31634e6d4ab16a1112fb08",
                     "ce694cbf27431bacf489699ef9e058f572ed4e236f193866771b950c4bc22b5d"),
+    "mini_luna": ("pool-6cfde0685cd7619321e069ca4aaa9af1b3a925bd8c08369fba34978f616b780d",
+                  "f146132f4ee12d956d025b288591a46eb747caff81fa5d473f7c41acd43b2eb0"),
 }
 RANKED_BATCHES = {
     "default": "pool-cdee88411edaf34cfb9253409c5296d564935aeaf0d4bd493682514521a6c8aa",
@@ -65,7 +67,9 @@ RANKED_BATCHES = {
     "mini_qwen": "pool-9adfd9ff37eb61ce071251137d1c0459d8759b12589e1c047158c447c35f9e13",
     "kimi_flash": "pool-ade865f1c0c30f5375f96c41224b114085a360d08485cd562f6f0258de3dcc04",
     "small_nemotron": "pool-7d5a00261af76a0f2d5fc9d7e9ba6770a9c0d10e5d8ec8d3fc0e144504e98c26",
+    "mini_luna": "pool-88a760d9767a3c4bdfa138934bb45a0686033b40476d3d3ef08ea9c362b8843c",
     "submit_checks": "pool-0a56f3dab21db42cf5e9e5cee26980dd7d75daad8ab895d3dc8565201cb84ca3",
+    "qwen_submit_checks": "pool-c9a95baecf6bafb4073e73ae5e41685f9d577ccc21c8d1b34f819abfeeeee411",
 }
 ICP_FIT_BATCH = "pool-e1230b4a3b15ef6dbf9646881e33235e67ed1b9161f7d46541c4609034b3183d"
 CASE = "GTM-s41"

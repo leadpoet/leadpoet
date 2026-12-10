@@ -722,3 +722,53 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                       ranked_campaign.RANKED_MINI_QWEN_ROUTES, ranked_campaign.QWEN27B)
     assert q5_1["slot"] == 1
     settle_eval(q5_1, "deepinfra/fp8", "rmq5-1")
+
+    # 15. Migration 909: ICP Mini+Luna, Ranked Mini+Luna (900s), and Qwen3.8-27B submit checks (2400s).
+    install(p, 909)
+    install(p, 909)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 80
+
+    iml_batch = icp_measure.frontier_batch_id("mini_luna")
+    _, iml_pair, iml_map, iml_cap = icp_measure.frontier_roster_config("mini_luna")
+    iml_all_models = [m for _ in range(48) for m in iml_pair]
+    iml_all_cases = [f"ICP-s{i}" for i in range(1, 49) for _ in iml_pair]
+    iml_caps = dict.fromkeys(iml_pair, iml_cap)
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (iml_batch, slot, iml_cap), owner=True)
+    iml_0 = claim_eval(iml_batch, icp_measure.SOURCE, iml_all_cases, iml_all_models, iml_caps, iml_map, ranked_campaign.MINI)
+    assert iml_0["slot"] == 0
+    settle_eval(iml_0, "primeintellect/flex", "icp-mini-luna-0")
+    iml_1 = claim_eval(iml_batch, icp_measure.SOURCE, iml_all_cases, iml_all_models, iml_caps, iml_map, ranked_campaign.LUNA)
+    assert iml_1["slot"] == 1
+    settle_eval(iml_1, "azure", "icp-mini-luna-1")
+
+    rml_batch = batch_id(mini_luna=True)
+    rml_models = [m for _ in range(36) for m in ranked_campaign.RANKED_MINI_LUNA_MODELS]
+    rml_caps = {m: ranked_campaign.CAPS_MICROUSD[m] for m in ranked_campaign.RANKED_MINI_LUNA_MODELS}
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (rml_batch, slot, rml_caps[rml_models[slot]]), owner=True)
+    rml_0 = claim_eval(rml_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rml_models, rml_caps,
+                       ranked_campaign.RANKED_MINI_LUNA_ROUTES, ranked_campaign.MINI)
+    assert rml_0["slot"] == 0
+    settle_eval(rml_0, "primeintellect/flex", "ranked-mini-luna-0")
+    rml_1 = claim_eval(rml_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, rml_models, rml_caps,
+                       ranked_campaign.RANKED_MINI_LUNA_ROUTES, ranked_campaign.LUNA)
+    assert rml_1["slot"] == 1
+    settle_eval(rml_1, "azure", "ranked-mini-luna-1")
+
+    qsc_batch = batch_id(qwen_submit_checks=True)
+    qsc_models = [ranked_campaign.QWEN27B] * 72
+    qsc_caps = {ranked_campaign.QWEN27B: ranked_campaign.CAPS_MICROUSD[ranked_campaign.QWEN27B]}
+    for slot in range(2):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,1000000)",
+              (qsc_batch, slot), owner=True)
+    qsc_0 = claim_eval(qsc_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", sc_cases, qsc_models, qsc_caps,
+                       ranked_campaign.QWEN_SUBMIT_CHECKS_ROUTES, ranked_campaign.QWEN27B)
+    assert qsc_0["slot"] == 0
+    settle_eval(qsc_0, "deepinfra/fp8", "qwen-checks-control-0")
+    qsc_1 = claim_eval(qsc_batch, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", sc_cases, qsc_models, qsc_caps,
+                       ranked_campaign.QWEN_SUBMIT_CHECKS_ROUTES, ranked_campaign.QWEN27B)
+    assert qsc_1["slot"] == 1
+    settle_eval(qsc_1, "deepinfra/fp8", "qwen-checks-arm-1", roster=qsc_batch, other_roster=rmq5_batch)

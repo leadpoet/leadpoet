@@ -60,7 +60,8 @@ def replay(fixture, model, exchanges, *, public_actions=False, checks=None, seco
 
 
 def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
-                open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, mini_canary=None):
+                open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False,
+                mini_luna=False, mini_canary=None):
     from lab_arena.collection_ranked_spec import plan
     manifest, batch, _ = plan(
         public_actions=public_actions,
@@ -72,10 +73,13 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
         mini_qwen=mini_qwen,
         kimi_flash=kimi_flash,
         small_nemotron=small_nemotron,
+        mini_luna=mini_luna,
     )
     episode_seconds = manifest["settings"]["seconds_per_campaign"]
-    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron
-    strict_schema = gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron
+    bounded = (bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen
+               or kimi_flash or small_nemotron or mini_luna)
+    strict_schema = (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen
+                     or kimi_flash or small_nemotron or mini_luna)
     cases = ranked_cases.cases(bounded)
     models = (
         ranked_campaign.GATE0_MODELS
@@ -98,7 +102,11 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
                             else (
                                 ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS
                                 if small_nemotron
-                                else ranked_campaign.MODELS
+                                else (
+                                    ranked_campaign.RANKED_MINI_LUNA_MODELS
+                                    if mini_luna
+                                    else ranked_campaign.MODELS
+                                )
                             )
                         )
                     )
@@ -149,7 +157,7 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
     paired_slots = [slot for slot in range(0, 72, 2) if slot in accepted_by_slot and slot+1 in accepted_by_slot]
     paired = {model: sum(accepted_by_slot[slot+i] for slot in paired_slots)
               for i, model in enumerate(models)}
-    if gate0 or mini_qwen:
+    if gate0 or mini_qwen or mini_luna:
         mini = paired[ranked_campaign.MINI] if paired_slots else None
     else:
         mini = None if bounded_actions else sum(ranked_cases.MINI_RANKED_ACCEPTED[slot // 2] for slot in paired_slots)
@@ -175,11 +183,12 @@ def _handed_in(grade):
     return grade["finish"] == "submitted" or bool(grade.get("checks", {}).get("closed"))
 
 
-def report_submit_checks(harness, jobs, objects):
+def report_submit_checks(harness, jobs, objects, *, qwen=False):
     """Read the submit-checks roster as pairs: slot 2n is the original loop, slot 2n+1 ran behind the checks."""
     from lab_arena import ranked_checks
     from lab_arena.collection_ranked_spec import plan
-    manifest, batch, _ = plan(submit_checks=True)
+    manifest, batch, _ = plan(qwen_submit_checks=True) if qwen else plan(submit_checks=True)
+    target_model = ranked_campaign.QWEN27B if qwen else ranked_campaign.MINI
     episode_seconds = manifest["settings"]["seconds_per_campaign"]
     cases = ranked_cases.cases(True)
     arms = ("control", "checks")
@@ -198,7 +207,7 @@ def report_submit_checks(harness, jobs, objects):
         if job["status"] != "running":
             ended.add(slot)
         case, checked = cases[slot // 2], bool(slot % 2)
-        if (job["batch_id"], job["model"], job["scenario_id"]) != (batch, ranked_campaign.MINI, f"RP-s{case.ordinal}"):
+        if (job["batch_id"], job["model"], job["scenario_id"]) != (batch, target_model, f"RP-s{case.ordinal}"):
             raise ValueError("ranked report job differs from native roster")
         row = results[arms[slot % 2]]
         row["assigned"] += 1
@@ -208,7 +217,7 @@ def report_submit_checks(harness, jobs, objects):
         artifact = read_artifact(objects, batch, job["job_id"], "ranked-evaluation",
                                  {"sha256": job["artifact_sha256"]}, 128 << 20)
         fixture = native.load_case(harness, case.market, case.seed, bounded_actions=True, strict_schema=True)
-        grade = replay(fixture, ranked_campaign.MINI, artifact["exchanges"], public_actions=True,
+        grade = replay(fixture, target_model, artifact["exchanges"], public_actions=True,
                        checks="block" if checked else None, seconds_per_episode=episode_seconds)
         if ((artifact["slot"], artifact["job_id"]) != (slot, job["job_id"])
                 or any(grade[k] != artifact["grade"][k] for k in grade if k != "seconds")
@@ -217,7 +226,7 @@ def report_submit_checks(harness, jobs, objects):
         # The original loop is replayed once more with the checks only counting, so both arms report what
         # their first list broke. That replay sends the same requests and changes nothing.
         counted = grade["checks"] if checked else replay(
-            fixture, ranked_campaign.MINI, artifact["exchanges"], public_actions=True, checks="shadow",
+            fixture, target_model, artifact["exchanges"], public_actions=True, checks="shadow",
             seconds_per_episode=episode_seconds)["checks"]
         returned = min(grade["submitted"], 20)
         outcome = {"accepted_leads": grade["accepted"], "wrong_leads": returned - grade["accepted"],
@@ -303,7 +312,9 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             batch_id(mini_qwen=True),
             batch_id(kimi_flash=True),
             batch_id(small_nemotron=True),
+            batch_id(mini_luna=True),
             batch_id(submit_checks=True),
+            batch_id(qwen_submit_checks=True),
         ) or spec.raw.get("settings", {}).get("prompt_policy") == "bounded_actions_v3"
         checks = None
         if "checks" in arm:
@@ -368,8 +379,9 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             "mini_qwen_v1", "mini_qwen_v2", "mini_qwen_v3", "mini_qwen_v4", "mini_qwen_v5",
             "kimi_flash_v1", "kimi_flash_v2", "kimi_flash_v3",
             "small_nemotron_v1", "small_nemotron_v2", "small_nemotron_v3",
-            # The control arm is the untuned Mini that Gate 0 v5 exempted after its RP-s1 canaries.
-            "mini_submit_checks_v2", "mini_submit_checks_v3",
+            "mini_luna_v1",
+            # The control arm is the untuned Mini/Qwen that Gate 0 v5 / Mini+Qwen exempted after RP-s1 canaries.
+            "mini_submit_checks_v2", "mini_submit_checks_v3", "qwen_submit_checks_v1",
         )
         if slot < 2 and require_canary_submit and not _handed_in(grade):
             raise ValueError("ranked canary did not produce a terminal submission")

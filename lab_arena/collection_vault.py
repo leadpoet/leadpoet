@@ -448,7 +448,7 @@ def consume(database, document, caller):
                 # Once the reviewed checks send a list back, that arm's campaign is still open and its next
                 # request differs from the original loop's. Accept only that exact request, and bind it to
                 # the checks roster below.
-                submit_checks = (strict_ranked and model == ranked_campaign.MINI
+                submit_checks = (strict_ranked and model in (ranked_campaign.MINI, ranked_campaign.QWEN27B)
                                  and matched[0] in ranked_cases.cases(True)
                                  and _ranked_wire_hash(matched[0], model, history, "block", **wire_kwargs)
                                  == document["request_hash"])
@@ -514,7 +514,13 @@ def consume(database, document, caller):
         elif submit_checks:
             from lab_arena.collection_ranked_spec import batch_id
             rpc = "collection_consume_evaluation_request_v1"
-            grant_binding = {"p_batch": batch_id(submit_checks=True)}
+            grant_binding = {
+                "p_batch": (
+                    batch_id(qwen_submit_checks=True)
+                    if model == ranked_campaign.QWEN27B
+                    else batch_id(submit_checks=True)
+                )
+            }
         elif gtm_reasoning_off_batch:
             rpc = "collection_consume_evaluation_request_v1"
             grant_binding = {"p_batch": gtm_reasoning_off_batch}

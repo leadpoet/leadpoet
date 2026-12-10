@@ -322,6 +322,7 @@ def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str,
         *getattr(contract, "RANKED_MINI_QWEN_MODELS", ()),
         *getattr(contract, "RANKED_KIMI_FLASH_MODELS", ()),
         *getattr(contract, "RANKED_SMALL_NEMOTRON_MODELS", ()),
+        *getattr(contract, "RANKED_MINI_LUNA_MODELS", ()),
     )
     if model not in allowed_models or not callable(provider_call):
         raise RankedCampaignError("unsupported frontier model or provider callback")

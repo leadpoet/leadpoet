@@ -22,11 +22,16 @@ def cli(argv):
         rosters.add_argument("--frontier", action="store_true", help="select the Sol + Sonnet ZDR frontier ICP roster")
         rosters.add_argument("--open-qwen-kimi", action="store_true", help="select the Qwen3.8-27B + Kimi-k3.1-Pro ICP roster")
         rosters.add_argument("--small-flash", action="store_true", help="select the Inkling-2-Small + DeepSeek-v4.1-Flash ICP roster")
+        rosters.add_argument("--mini-luna", action="store_true", help="select the Inkling-2-Mini + GPT-6 Luna ICP roster")
     args = parser.parse_args(argv)
     roster = (
         "frontier"
         if args.frontier
-        else ("open_qwen_kimi" if args.open_qwen_kimi else ("small_flash" if args.small_flash else None))
+        else (
+            "open_qwen_kimi"
+            if args.open_qwen_kimi
+            else ("small_flash" if args.small_flash else ("mini_luna" if args.mini_luna else None))
+        )
     )
     is_frontier_schema = roster is not None
     raw = measure.frontier_manifest(roster) if is_frontier_schema else icp.manifest()

@@ -114,6 +114,9 @@ def load_experiment(raw, prompt, *, for_archive=False):
         return collection_icp_fit.load(raw)
     if raw.get("schema") == collection_gtm_workflows.SCHEMA:
         return collection_gtm_workflows.load(raw)
+    from lab_arena import collection_email_rl
+    if raw.get("schema") == collection_email_rl.SCHEMA:
+        return collection_email_rl.load(raw)
     from lab_arena.collection_claims import protocol_of
 
     protocol_of(raw)

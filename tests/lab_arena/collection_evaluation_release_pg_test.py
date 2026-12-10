@@ -772,3 +772,35 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                        ranked_campaign.QWEN_SUBMIT_CHECKS_ROUTES, ranked_campaign.QWEN27B)
     assert qsc_1["slot"] == 1
     settle_eval(qsc_1, "deepinfra/fp8", "qwen-checks-arm-1", roster=qsc_batch, other_roster=rmq5_batch)
+
+    # 16. Migration 911: six single-model email RL rosters (600 anchor or 200 closed-eval briefs each).
+    from lab_arena import collection_email_rl as email_rl
+    install(p, 911)
+    install(p, 911)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 92
+    for cell in email_rl.ROSTERS:
+        er_batch = email_rl.batch_id(cell)
+        er_model = email_rl.CELLS[cell][2]
+        er_routes = email_rl.routes(cell)
+        er_cases = [email_rl.scenario_for(b) for b in email_rl.slot_briefs(cell)]
+        er_models = [er_model] * len(er_cases)
+        er_caps = {er_model: email_rl.CAP_MICROUSD}
+        for slot in range(3):
+            p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+                  (er_batch, slot), owner=True)
+
+        def claim_email():
+            return claim_eval(er_batch, email_rl.SOURCE, er_cases, er_models, er_caps, er_routes, er_model)
+
+        e0 = claim_email()
+        assert (e0["slot"], e0["scenario_id"], e0["budget_microusd"]) == (0, er_cases[0], 50_000)
+        settle_eval(e0, er_routes[er_model], f"email-{cell}-0")
+        e1 = claim_email()
+        assert (e1["slot"], e1["scenario_id"]) == (1, er_cases[1])
+        # Slot 2 stays shut until both canary slots of the cell settle.
+        assert claim_email() is None
+        settle_eval(e1, er_routes[er_model], f"email-{cell}-1")
+        e2 = claim_email()
+        assert (e2["slot"], e2["scenario_id"]) == (2, er_cases[2])
+        # Single-turn: a second request on the same job is refused.
+        settle_eval(e2, er_routes[er_model], f"email-{cell}-2", extra_turn_blocked=True)

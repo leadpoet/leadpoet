@@ -367,7 +367,24 @@ def consume(database, document, caller):
         gtm_workflow = (
             document.get("response_schema_sha256") == "sha256:" + collection_gtm_workflows.RESPONSE_SCHEMA_SHA256
         )
-        if icp_frontier:
+        from lab_arena import collection_email_rl
+        email_rl = document.get("response_schema_sha256") == "sha256:" + collection_email_rl.RESPONSE_SCHEMA_SHA256
+        if email_rl:
+            # One model per roster. The exact frozen request names its brief; the
+            # database then binds that scenario to the leased slot.
+            cell = collection_email_rl.cell_for_model(model)
+            if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
+                    or cell is None or turn != 0
+                    or collection_email_rl.routes(cell) != {model: route}
+                    or document["tokens"] != collection_email_rl.max_tokens(cell)
+                    or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
+                raise ValueError("standing_vault_invalid_evaluation_policy")
+            scenario = collection_email_rl.request_index().get((model, document["request_hash"]))
+            if not isinstance(history, list) or history or scenario is None:
+                raise ValueError("standing_vault_invalid_evaluation_wire")
+            matched = []
+            strict_ranked = False
+        elif icp_frontier:
             initial_digest = str(document.get("initial_messages_sha256", "")).removeprefix("sha256:")
             scenario = collection_icp_fit.frontier_initial_hashes().get(initial_digest)
             allowed_icp = collection_icp_fit.all_frontier_routes()

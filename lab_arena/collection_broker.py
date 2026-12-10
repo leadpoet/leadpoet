@@ -894,6 +894,28 @@ class CollectionBroker:
         return self._call("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
                           wire, reserve, model=model)
 
+    def email_rl_draft(self, body):
+        from lab_arena import collection_email_rl, ranked_campaign
+        job = self.job
+        try:
+            cell = collection_email_rl.roster_for_batch(str(job.get("batch_id") or ""))
+        except ValueError as exc:
+            raise CollectionCallError("wrong email RL assignment") from exc
+        slot = job.get("slot")
+        if (job.get("mode") != "live" or self.routes != collection_email_rl.routes(cell)
+                or job.get("budget_microusd") != collection_email_rl.CAP_MICROUSD
+                or type(slot) is not int or not 0 <= slot < len(collection_email_rl.slot_hashes(cell))):
+            raise CollectionCallError("wrong email RL assignment")
+        wire = ranked_campaign.wire_bytes(body)
+        if hashlib.sha256(wire).hexdigest() != collection_email_rl.slot_hashes(cell)[slot]:
+            raise CollectionCallError("request differs from the email RL lease")
+        model = job["model"]
+        reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body, max_output_tokens=body["max_tokens"])
+        if reserve > collection_email_rl.CAP_MICROUSD:
+            raise CollectionCallError("email RL reservation exceeds the frozen job cap")
+        return self._call("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
+                          wire, reserve, model=model)
+
     def ranked_evaluation_call(self, turn, body, timeout):
         from lab_arena import ranked_campaign, collection_ranked_spec
         model = self.job["model"]

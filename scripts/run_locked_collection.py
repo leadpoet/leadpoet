@@ -907,7 +907,7 @@ def _prioritize_gtm(groups, active, regression):
 
 def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None, regression=None):
     """Try a disjoint healthy program after a pre-lease refusal, never after an ambiguous claim."""
-    from lab_arena import collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
+    from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
     from lab_arena.collection_experiment import load_experiment, pool_program_id
     from lead_order_vault import icp_fit
     from scripts.collection_review import read_file
@@ -920,6 +920,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         icp_fit.SCHEMA,
         collection_icp_fit.FRONTIER_SCHEMA,
         collection_gtm_workflows.SCHEMA,
+        collection_email_rl.SCHEMA,
     )
 
     def unavailable(name, exc):
@@ -1940,10 +1941,11 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     from lab_arena import collection_research_pool
     from lab_arena import collection_evidence_lookup as evidence
     from lead_order_vault import icp_fit
-    from lab_arena import collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
+    from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_ranked_spec
     ranked = raw.get("schema") == collection_ranked_spec.SCHEMA
     gtm_eval = raw.get("schema") == collection_gtm_workflows.SCHEMA
-    measurement = ranked or gtm_eval or raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA)
+    email_rl = raw.get("schema") == collection_email_rl.SCHEMA
+    measurement = ranked or gtm_eval or email_rl or raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA)
     research_spec = None
     evidence_spec = None
     experiment = None
@@ -2052,6 +2054,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         harness = collection_ranked_worker.installed_harness(args.experiment_inputs)
     elif gtm_eval:
         agent = builder = collection_gtm_workflows.SOURCE
+    elif email_rl:
+        agent = builder = collection_email_rl.SOURCE
     elif measurement:
         from lab_arena import collection_icp_fit
         agent = builder = collection_icp_fit.SOURCE
@@ -2231,6 +2235,10 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                         return collection_gtm_workflows.run(experiment, intake, db, objects, transport, price,
                                                             resolve_owner, current_epoch, before_claim,
                                                             on_pool_settled)
+                    if email_rl:
+                        return collection_email_rl.run(experiment, args.experiment_inputs, intake, db, objects,
+                                                       transport, price, resolve_owner, current_epoch, before_claim,
+                                                       on_pool_settled)
                     return collection_icp_fit.run(experiment, intake, db, objects, transport, price,
                                                   resolve_owner, current_epoch, before_claim, on_pool_settled)
                 completed = experiments.run_experiment(

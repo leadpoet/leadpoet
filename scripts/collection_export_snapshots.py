@@ -615,7 +615,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
         awaiting_reader = 0
         awaiting_jobs = 0
         from lead_order_vault import icp_fit
-        from lab_arena import collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec
+        from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec
         for path, roster in _manifest_rosters(manifests, old, known, db, reads):
             raw = json.loads(read_file(path))
             if raw.get("schema") == collection_ranked_spec.SCHEMA:
@@ -623,7 +623,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     raise ValueError("ranked evaluation file differs from its batch identity")
                 continue
             if raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA, collection_gtm_workflows.SCHEMA,
-                                     collection_p_panel_spec.SCHEMA):
+                                     collection_p_panel_spec.SCHEMA, collection_email_rl.SCHEMA):
                 verified_eval = load_experiment(raw, prompt)  # Verify the frozen identity before excluding evaluation evidence.
                 if path.stem != verified_eval.batch_id:
                     raise ValueError("evaluation file differs from its batch identity")

@@ -399,3 +399,31 @@ def test_917_approves_capped_c1_windows_after_corrections(refill):
     rescue = reserve(p, "late-rescues", range(2), purpose="auto-refill: correction late test window")
     assert visit(p)["scope_sha256"] == rescue
     assert visit(p)["scope_sha256"] == c1
+
+
+def test_919_approves_mixed_outcome_and_correction_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    install(p, 919)
+    install(p, 919)
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose ~ '^auto-refill: correction window [1-4]/4,'",
+        owner=True,
+    ) == [4, 5_994, 239_155_000]
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose ~ '^auto-refill: (mixed|new-cell) C1 base window [1-7]/7,'",
+        owner=True,
+    ) == [7, 14_553, 438_565_000]
+    # Rows are inserted in run order, so the 878 rule takes them in window order.
+    assert p.sql(
+        "select jsonb_agg(substring(purpose from 'window ([0-9])/') order by created_at,scope_sha256)"
+        " from arena_ops.approved_scopes where purpose ~ '^auto-refill: (mixed|new-cell) C1 base window'",
+        owner=True,
+    ) == [str(i) for i in range(1, 8)]
+    # Correction windows still run before every other window.
+    c1 = reserve(p, "mixed-c1", range(2), purpose="auto-refill: mixed C1 base window test")
+    rescue = reserve(p, "second-draws", range(2), purpose="auto-refill: correction second-draw test window")
+    assert visit(p)["scope_sha256"] == rescue
+    assert visit(p)["scope_sha256"] == c1

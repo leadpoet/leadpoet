@@ -1,0 +1,159 @@
+"""Run one P-panel unit against an injected provider callback, and rebuild its next request.
+
+`run_case` is the worker's loop and `replay` re-runs it from the stored provider exchanges;
+`wire_hash` is the gateway's check of the next request before a miner key pays for it. All three
+drive the same pinned engine (`p_panel_cases.advance`), so they cannot drift apart.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+import json
+import time
+from typing import Any
+
+from lab_arena import p_panel_cases as cases
+from lab_arena import ranked_campaign
+from lab_arena.ranked_campaign import MINI, SONNET, digest
+
+SCHEMA = "collection.p-panel-result.v1"
+MODELS = (SONNET, MINI)
+ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in MODELS}
+MAX_OUTPUT_TOKENS = 8192
+CAPS_MICROUSD = {SONNET: 2_000_000, MINI: 150_000}
+SECONDS_PER_UNIT = 1800
+# A run that stops for any of these is graded on the world as it stands, with no final answer.
+GRADED_ENDS = ("answered", "invalid_actions", "step_limit", "output_limit", "time_limit")
+
+
+class PPanelCampaignError(RuntimeError):
+    pass
+
+
+def provider_policy(model: str) -> dict[str, Any]:
+    if model not in MODELS:
+        raise PPanelCampaignError("model outside the P-panel roster")
+    return ranked_campaign.provider_policy(model)
+
+
+def build_request(unit: str, model: str, opening: Mapping[str, Any]) -> dict[str, Any]:
+    registered = cases.case(unit)
+    messages, response_format = opening.get("messages"), opening.get("response_format")
+    if (model not in MODELS or opening.get("state") != "open" or not isinstance(messages, list)
+            or len(messages) % 2 or not 2 <= len(messages) <= 2 * cases.MAX_TURNS
+            or digest(messages[:2]) != registered["initial_messages_sha256"]
+            or digest(response_format) != registered["action_schema_sha256"]):
+        raise PPanelCampaignError("P-panel request differs from the registered unit")
+    for index, message in enumerate(messages):
+        expected = ("system", "user")[index] if index < 2 else ("assistant" if index % 2 == 0 else "user")
+        if set(message) != {"role", "content"} or message["role"] != expected or not isinstance(message["content"], str):
+            raise PPanelCampaignError("invalid P-panel turn")
+    return {"model": model, "messages": messages, "response_format": response_format,
+            "max_tokens": MAX_OUTPUT_TOKENS, "provider": provider_policy(model), "usage": {"include": True}}
+
+
+def wire_hash(root, unit: str, model: str, history: list[str]) -> str:
+    """The digest of the only request that may follow `history`; refuses once the unit has ended."""
+    opening = cases.advance(root, unit, history)
+    if opening["state"] != "open":
+        raise ValueError("p_panel_evaluation_already_terminal")
+    return digest(build_request(unit, model, opening))
+
+
+def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+             *, seconds: float = SECONDS_PER_UNIT, clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
+    """The worker loop. Operational failures raise; every model-caused end is graded."""
+    if model not in MODELS or not callable(provider_call):
+        raise PPanelCampaignError("unsupported model or provider callback")
+    started = clock()
+    contents: list[str] = []
+    counts = {"requests": 0, "input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0}
+    wire_sha256: list[str] = []
+    end = None
+    while True:
+        opening = cases.advance(root, unit, contents)
+        if opening["state"] != "open":
+            break
+        if clock() - started >= seconds:
+            end = "time_limit"
+            break
+        request = build_request(unit, model, opening)
+        wire_sha256.append(digest(request))
+        reply = provider_call(json.loads(json.dumps(request)))
+        if not isinstance(reply, Mapping) or reply.get("model") not in (model, ranked_campaign.REVISIONS[model]):
+            raise PPanelCampaignError("provider returned a different model or fallback")
+        choices = reply.get("choices")
+        usage = reply.get("usage")
+        if (not isinstance(choices, list) or len(choices) != 1 or not isinstance(usage, Mapping)
+                or type(usage.get("prompt_tokens")) is not int or type(usage.get("completion_tokens")) is not int):
+            raise PPanelCampaignError("provider reply without one choice and token usage")
+        counts["requests"] += 1
+        counts["input_tokens"] += usage["prompt_tokens"]
+        counts["output_tokens"] += usage["completion_tokens"]
+        details = usage.get("completion_tokens_details")
+        if isinstance(details, Mapping) and type(details.get("reasoning_tokens")) is int:
+            counts["reasoning_tokens"] += details["reasoning_tokens"]
+        message = choices[0].get("message") if isinstance(choices[0], Mapping) else None
+        if choices[0].get("finish_reason") != "stop" or not isinstance(message, Mapping) \
+                or not isinstance(message.get("content"), str):
+            end = "output_limit"
+            break
+        # Only the visible content is executed and sent back; reasoning never re-enters the transcript.
+        contents.append(message["content"])
+    if end is not None:
+        opening = cases.advance(root, unit, contents, end=end)
+    if opening["finish"] not in GRADED_ENDS:
+        raise PPanelCampaignError("P-panel unit ended outside the graded finishes")
+    registered = cases.case(unit)
+    return {"schema": SCHEMA, "unit": unit, "scenario_id": cases.scenario_id(unit), "model": model,
+            "model_revision": ranked_campaign.REVISIONS[model], "finish": opening["finish"],
+            "turns": opening["turns"], "passed": opening["passed"], "score": opening["score"],
+            "hard_fail": opening["hard_fail"], "verdict": opening["verdict"],
+            "tool_call_counts": opening["tool_call_counts"], "counts": counts, "wire_sha256": wire_sha256,
+            "seconds": round(clock() - started, 6), "evaluation_only": True, "training_export": False,
+            "provider": provider_policy(model),
+            "settings": {"max_turns": cases.MAX_TURNS, "max_output_tokens": MAX_OUTPUT_TOKENS,
+                         "seconds_per_unit": seconds, "temperature": "provider default",
+                         "reasoning": "provider default"},
+            "provenance": {"harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.CASES_SHA256,
+                           "engine_sha256": cases.ENGINE_SHA256, "task_sha256": registered["task_sha256"],
+                           "initial_messages_sha256": registered["initial_messages_sha256"],
+                           "action_schema_sha256": registered["action_schema_sha256"]}}
+
+
+def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, seconds: float = SECONDS_PER_UNIT,
+           recorded_finish: str | None = None) -> dict[str, Any]:
+    """Re-run the unit from its stored exchanges; the stored grade is never trusted.
+
+    `recorded_finish` carries a time limit, the one end that depends on the clock rather than the
+    transcript: the replay stops where the original stopped.
+    """
+    remaining = iter(exchanges)
+    seen: set[str] = set()
+    index = 0
+
+    def original(body):
+        nonlocal index
+        record = next(remaining, None)
+        if record is None:
+            raise PPanelCampaignError("replay needs more exchanges than were stored")
+        if (record.get("id") != f"eval-{index}" or record.get("request_sha256") != digest(body)
+                or not record.get("generation_id") or record["generation_id"] in seen):
+            raise PPanelCampaignError("replay differs from the original provider exchange")
+        seen.add(record["generation_id"])
+        index += 1
+        return json.loads(record["response"])
+
+    if recorded_finish == "time_limit":
+        ticks = iter([0.0] * (len(exchanges) + 1) + [float("inf")] * 2)
+        clock = lambda: next(ticks)  # noqa: E731
+    else:
+        clock = lambda: 0.0  # noqa: E731
+    grade = run_case(root, unit, model, original, seconds=seconds, clock=clock)
+    if next(remaining, None) is not None or grade["counts"]["requests"] != len(exchanges):
+        raise PPanelCampaignError("replay did not consume every stored exchange")
+    return grade
+
+
+__all__ = ["CAPS_MICROUSD", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "PPanelCampaignError", "ROUTES",
+           "SCHEMA", "SECONDS_PER_UNIT", "build_request", "provider_policy", "replay", "run_case", "wire_hash"]

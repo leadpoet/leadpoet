@@ -33,11 +33,12 @@ MAX_BODY_BYTES = 1024 * 1024
 # minutes; docker-compose.yml's stop grace covers this plus the request read.
 MAX_TIMEOUT_SECONDS = 900.0
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-# An absolute ceiling on output tokens, above any model's output limit, so a
-# charge that max_price does not name (separately priced reasoning, say) stays
-# bounded even on a route priced at zero. Each call's cost is bounded apart
-# from this: by its consent grant's max charge, or by the evaluation call cap.
-MAX_OPENROUTER_TOKENS = 1_048_576
+# The most output tokens any chat call may ask for: above nearly every model's
+# own output limit, so a longer answer needs no release. The consent grant's
+# max charge (training) or the evaluation call cap bounds what max_price
+# names. A separately priced reasoning rate, which max_price cannot name, is
+# bounded only by this ceiling; the gateway's tariff checks refuse such routes.
+MAX_OPENROUTER_TOKENS = 131_072
 MAX_AUTHORIZED_CALL_MICROUSD = 10_000_000_000
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 _TEXT = re.compile(r"^[^\x00\r\n]{1,160}$")
@@ -184,8 +185,10 @@ _INT32_LIMIT = 2**31  # a type bound on counts, not a limit on use
 
 
 def _chat_number(value: Any, low: float, high: float) -> bool:
-    return (not isinstance(value, bool) and isinstance(value, (int, float))
-            and math.isfinite(value) and low <= value <= high)
+    # Compare ints exactly: math.isfinite overflows on a huge int.
+    return (not isinstance(value, bool)
+            and (isinstance(value, int) or isinstance(value, float) and math.isfinite(value))
+            and low <= value <= high)
 
 
 def _chat_range(low: float, high: float):
@@ -230,8 +233,6 @@ CHAT_OPTIONS = {
     "seed": lambda value, max_tokens: type(value) is int and -(2**63) <= value < 2**63,
     "stop": _chat_stop,
     "verbosity": _chat_choice("low", "medium", "high", "xhigh", "max"),
-    "logprobs": lambda value, max_tokens: type(value) is bool,
-    "top_logprobs": lambda value, max_tokens: type(value) is int and 0 <= value <= 20,
     "reasoning": chat_reasoning,
 }
 

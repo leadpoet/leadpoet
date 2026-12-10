@@ -1513,8 +1513,11 @@ def test_compose_stop_grace_covers_the_longest_call():
     import pathlib
     import re as _re
 
-    from lead_order_vault import vault as measured
+    from lead_order_vault import envelope, vault as measured
 
     compose = (pathlib.Path(measured.__file__).parent / "docker-compose.yml").read_text()
     grace = int(_re.search(r"stop_grace_period: (\d+)s", compose).group(1))
-    assert grace >= measured.MAX_TIMEOUT_SECONDS + measured.REQUEST_READ_SECONDS
+    # Request read, the gateway consume round trip, two credit probes, then the call.
+    longest = (measured.REQUEST_READ_SECONDS + envelope.STANDING_CONSUME_TIMEOUT_SECONDS
+               + 2 * 15 + measured.MAX_TIMEOUT_SECONDS)
+    assert grace >= longest

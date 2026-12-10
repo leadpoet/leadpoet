@@ -335,7 +335,6 @@ def test_reasoning_off_mini_wire_passes_with_the_unchanged_gateway_claim():
         {"stop": "END"},
         {"stop": ["END", "STOP", "</answer>", "\n\n"]},
         {"verbosity": "max"},
-        {"logprobs": True, "top_logprobs": 20},
     ],
 )
 def test_evaluation_chat_admits_bounded_options(options):
@@ -402,8 +401,9 @@ def test_evaluation_chat_admits_bounded_options(options):
         {"stop": ["x" * 257]},
         {"stop": [""]},
         {"verbosity": "loud"},
-        {"logprobs": 1},
-        {"top_logprobs": 21},
+        # Logprobs can outgrow the response limit after the call is billed.
+        {"logprobs": True},
+        {"top_logprobs": 5},
         {"logit_bias": {"50256": -100}},
     ],
 )

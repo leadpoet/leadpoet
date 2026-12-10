@@ -238,12 +238,13 @@ def test_training_wire_takes_every_shared_chat_option(monkeypatch):
     for extra in [{"top_k": 40, "stop": ["END"], "verbosity": "high", "min_p": 0.05},
                   {"reasoning": {"effort": "xhigh", "exclude": False}},
                   {"reasoning": {"effort": "none", "exclude": False}},
-                  {"max_tokens": 65_536}, {"logprobs": True, "top_logprobs": 5}]:
+                  {"max_tokens": 131_072}]:
         inference.training_chat(envelope.canonical(dict(base, **extra)), "generate-1")
     # The claim reports the effort, so reasoning keeps its exact visible shape.
     for extra in [{"reasoning": {"effort": "low", "exclude": True}}, {"reasoning": {"enabled": False}},
                   {"reasoning": {"effort": "ultra", "exclude": False}}, {"verbosity": "loud"},
-                  {"top_logprobs": 21}, {"max_tokens": 1_048_577}, {"logit_bias": {}}]:
+                  {"logprobs": True}, {"max_tokens": 131_073}, {"logit_bias": {}},
+                  {"temperature": 10**400}]:
         with pytest.raises(inference.InferenceError):
             inference.training_chat(envelope.canonical(dict(base, **extra)), "generate-1")
     assert not calls

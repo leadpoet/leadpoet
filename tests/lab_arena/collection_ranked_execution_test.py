@@ -301,7 +301,9 @@ def test_gate0_mini_sol_gateway_and_paired_report(monkeypatch):
         ({"mini_qwen": True}, 1, ranked_campaign.QWEN27B, 300, ranked_campaign.LONG_SECONDS_PER_EPISODE),
         ({"kimi_flash": True}, 0, ranked_campaign.KIMI_K31_PRO, 240, ranked_campaign.EXTENDED_SECONDS_PER_EPISODE),
         ({"small_nemotron": True}, 1, ranked_campaign.NEMOTRON_SUPER, 240, ranked_campaign.EXTENDED_SECONDS_PER_EPISODE),
+        ({"mini_luna": True}, 1, ranked_campaign.LUNA, 240, ranked_campaign.EXTENDED_SECONDS_PER_EPISODE),
         ({"submit_checks": True}, 1, ranked_campaign.MINI, 240, ranked_campaign.EXTENDED_SECONDS_PER_EPISODE),
+        ({"qwen_submit_checks": True}, 1, ranked_campaign.QWEN27B, 300, ranked_campaign.LONG_SECONDS_PER_EPISODE),
     ],
 )
 def test_extended_ranked_episode_uses_reasoning_per_call_timeout_within_vault_ceiling(

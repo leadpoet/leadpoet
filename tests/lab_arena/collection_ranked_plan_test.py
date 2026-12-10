@@ -120,6 +120,8 @@ def test_stage_verifies_all_cases_and_schedules_pack_through_the_existing_select
     ({"small_nemotron": True, "cohort": "small_nemotron_v1"}, "pool-d236d347d9037313586578a6f3d121e2665befb4ab740775bbf8d56def1bb20a"),
     ({"small_nemotron": True, "cohort": "small_nemotron_v2"}, "pool-8756a21a912daebcff87061d1a5bf66b85c225e7157a990d9be9f6c76959246e"),
     ({"small_nemotron": True}, "pool-7d5a00261af76a0f2d5fc9d7e9ba6770a9c0d10e5d8ec8d3fc0e144504e98c26"),
+    ({"mini_luna": True}, "pool-88a760d9767a3c4bdfa138934bb45a0686033b40476d3d3ef08ea9c362b8843c"),
+    ({"qwen_submit_checks": True}, "pool-c9a95baecf6bafb4073e73ae5e41685f9d577ccc21c8d1b34f819abfeeeee411"),
 ])
 def test_every_production_ranked_offer_still_loads_under_its_frozen_id(kwargs, batch):
     # The exporter and follow-up staging load every offer on the gateway. One offer that

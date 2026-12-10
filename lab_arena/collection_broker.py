@@ -915,6 +915,8 @@ class CollectionBroker:
         small_nemotron_batch = collection_ranked_spec.batch_id(small_nemotron=True)
         small_nemotron_v1_batch = collection_ranked_spec.plan(small_nemotron=True, cohort="small_nemotron_v1")[1]
         small_nemotron_v2_batch = collection_ranked_spec.plan(small_nemotron=True, cohort="small_nemotron_v2")[1]
+        mini_luna_batch = collection_ranked_spec.batch_id(mini_luna=True)
+        qwen_checks_batch = collection_ranked_spec.batch_id(qwen_submit_checks=True)
         batch = self.job.get("batch_id")
         expected_routes = (
             ranked_campaign.GATE0_ROUTES
@@ -926,21 +928,29 @@ class CollectionBroker:
                     ranked_campaign.SUBMIT_CHECKS_ROUTES
                     if batch in (checks_batch, checks_v1_batch, checks_v2_batch)
                     else (
-                        ranked_campaign.RANKED_OPEN27B_ROUTES
-                        if batch == open27b_batch
+                        ranked_campaign.QWEN_SUBMIT_CHECKS_ROUTES
+                        if batch == qwen_checks_batch
                         else (
-                            ranked_campaign.RANKED_QWEN_SOL_ROUTES
-                            if batch == qwen_sol_batch
+                            ranked_campaign.RANKED_OPEN27B_ROUTES
+                            if batch == open27b_batch
                             else (
-                                ranked_campaign.RANKED_MINI_QWEN_ROUTES
-                                if batch in (mini_qwen_batch, mini_qwen_v1_batch, mini_qwen_v2_batch, mini_qwen_v3_batch, mini_qwen_v4_batch)
+                                ranked_campaign.RANKED_QWEN_SOL_ROUTES
+                                if batch == qwen_sol_batch
                                 else (
-                                    ranked_campaign.RANKED_KIMI_FLASH_ROUTES
-                                    if batch in (kimi_flash_batch, kimi_flash_v1_batch, kimi_flash_v2_batch)
+                                    ranked_campaign.RANKED_MINI_QWEN_ROUTES
+                                    if batch in (mini_qwen_batch, mini_qwen_v1_batch, mini_qwen_v2_batch, mini_qwen_v3_batch, mini_qwen_v4_batch)
                                     else (
-                                        ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES
-                                        if batch in (small_nemotron_batch, small_nemotron_v1_batch, small_nemotron_v2_batch)
-                                        else ranked_campaign.ROUTES
+                                        ranked_campaign.RANKED_KIMI_FLASH_ROUTES
+                                        if batch in (kimi_flash_batch, kimi_flash_v1_batch, kimi_flash_v2_batch)
+                                        else (
+                                            ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES
+                                            if batch in (small_nemotron_batch, small_nemotron_v1_batch, small_nemotron_v2_batch)
+                                            else (
+                                                ranked_campaign.RANKED_MINI_LUNA_ROUTES
+                                                if batch == mini_luna_batch
+                                                else ranked_campaign.ROUTES
+                                            )
+                                        )
                                     )
                                 )
                             )
@@ -952,10 +962,10 @@ class CollectionBroker:
         if (self.job.get("mode") != "live" or batch not in (
                 collection_ranked_spec.batch_id(), collection_ranked_spec.batch_id(True),
                 collection_ranked_spec.batch_id(bounded_actions=True), gate0_batch, sol_sonnet_batch,
-                checks_batch, checks_v1_batch, checks_v2_batch, open27b_batch, qwen_sol_batch, mini_qwen_batch, mini_qwen_v1_batch,
-                mini_qwen_v2_batch, mini_qwen_v3_batch, mini_qwen_v4_batch, kimi_flash_batch, kimi_flash_v1_batch,
-                kimi_flash_v2_batch, small_nemotron_batch, small_nemotron_v1_batch,
-                small_nemotron_v2_batch)
+                checks_batch, checks_v1_batch, checks_v2_batch, qwen_checks_batch, open27b_batch, qwen_sol_batch,
+                mini_qwen_batch, mini_qwen_v1_batch, mini_qwen_v2_batch, mini_qwen_v3_batch, mini_qwen_v4_batch,
+                kimi_flash_batch, kimi_flash_v1_batch, kimi_flash_v2_batch, small_nemotron_batch,
+                small_nemotron_v1_batch, small_nemotron_v2_batch, mini_luna_batch)
                 or self.routes != expected_routes or type(turn) is not int or not 0 <= turn < ranked_campaign.MAX_TURNS
                 or body.get("model") != model or body.get("provider") != ranked_campaign.provider_policy(model)
                 or self.job["budget_microusd"] != ranked_campaign.CAPS_MICROUSD[model]

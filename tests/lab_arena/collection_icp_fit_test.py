@@ -238,6 +238,7 @@ def test_every_frontier_icp_roster_loads_and_prices_cleanly(roster):
     assert len(spec.slots) == 96
     assert correction_pair(routes) is None
 
+    from decimal import Decimal
     rows = {}
     for model, tag in routes.items():
         limits = ranked_campaign.provider_policy(model)["max_price"]
@@ -245,7 +246,10 @@ def test_every_frontier_icp_roster_loads_and_prices_cleanly(roster):
             model_id=model, tag=tag, name="Provider | " + ranked_campaign.REVISIONS[model], status=0,
             safety_retention=False, quantization="fp8", provider_name="Provider " + tag,
             supported_parameters=sorted(ranked_campaign.REQUIRED_PARAMETERS),
-            pricing={"prompt": str(limits["prompt"] / 1e6), "completion": str(limits["completion"] / 1e6)},
+            pricing={
+                "prompt": str(Decimal(str(limits["prompt"])) / 1_000_000),
+                "completion": str(Decimal(str(limits["completion"])) / 1_000_000),
+            },
         )
 
     def catalog(request, timeout):

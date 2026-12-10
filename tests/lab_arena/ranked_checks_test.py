@@ -699,3 +699,26 @@ def test_worker_runs_both_arms_and_the_report_replays_each_under_its_own_rule(mo
     assert report["ended_without_a_verified_result"] == {"control": ["RP-s1"], "checks": []}
     assert (report["checks_minus_control_counting_an_unverified_arm_as_no_leads"]["accepted_leads"]
             == report["arms"]["checks"]["accepted_leads"])
+
+
+def test_qwen_submit_checks_roster_is_untuned_qwen_twice_per_campaign_on_2400s_budget():
+    manifest, batch, slots = spec.plan(qwen_submit_checks=True)
+    assert manifest["settings"]["cohort"] == "qwen_submit_checks_v1"
+    assert manifest["settings"]["seconds_per_campaign"] == 2400
+    assert manifest["settings"]["max_output_tokens"] == 8192
+    assert [(arm["model"], arm["arm"], arm.get("checks")) for arm in manifest["arms"]] == [
+        (ranked_campaign.QWEN27B, "control", None),
+        (ranked_campaign.QWEN27B, "checks", "submit_checks_v1"),
+    ]
+    loaded = spec.load(manifest)
+    assert loaded.batch_id == batch and loaded.routes == {ranked_campaign.QWEN27B: "deepinfra/fp8"}
+    canary, first = preview("canary", qwen_submit_checks=True)
+    remainder, later = preview("remainder", qwen_submit_checks=True)
+    assert canary["slots"] + remainder["slots"] == slots
+    assert canary["scope"] == "ranked-prospecting-qwen-submit-checks-v1-canary"
+    assert (first["selected_slots"], first["maximum_inference_microusd"]) == (2, 2_000_000)
+    assert (later["selected_slots"], later["maximum_inference_microusd"]) == (70, 70_000_000)
+    registration = Path(__file__).resolve().parents[2].joinpath(
+        "scripts", "909-luna-icp-ranked-and-qwen-submit-checks.sql").read_text(encoding="utf-8")
+    assert registration.count(batch) == 2
+    assert registration.count(first["scope_sha256"]) == registration.count(later["scope_sha256"]) == 2

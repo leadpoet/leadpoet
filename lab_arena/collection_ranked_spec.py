@@ -23,8 +23,10 @@ KIMI_FLASH_COHORT = "kimi_flash_v3"
 LEGACY_KIMI_FLASH_COHORTS = ("kimi_flash_v1", "kimi_flash_v2")
 SMALL_NEMOTRON_COHORT = "small_nemotron_v3"
 LEGACY_SMALL_NEMOTRON_COHORTS = ("small_nemotron_v1", "small_nemotron_v2")
+MINI_LUNA_COHORT = "mini_luna_v1"
 SUBMIT_CHECKS_COHORT = "mini_submit_checks_v3"
 LEGACY_SUBMIT_CHECKS_COHORTS = ("mini_submit_checks_v1", "mini_submit_checks_v2")
+QWEN_SUBMIT_CHECKS_COHORT = "qwen_submit_checks_v1"
 STRICT_SCHEMA_COHORTS = (
     GATE0_COHORT,
     "gate0_mini_sol_v3",
@@ -38,8 +40,10 @@ STRICT_SCHEMA_COHORTS = (
     *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
     *LEGACY_SMALL_NEMOTRON_COHORTS,
+    MINI_LUNA_COHORT,
     SUBMIT_CHECKS_COHORT,
     *LEGACY_SUBMIT_CHECKS_COHORTS,
+    QWEN_SUBMIT_CHECKS_COHORT,
 )
 EXTENDED_OUTPUT_COHORTS = (
     GATE0_COHORT,
@@ -52,10 +56,13 @@ EXTENDED_OUTPUT_COHORTS = (
     *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
     *LEGACY_SMALL_NEMOTRON_COHORTS,
+    MINI_LUNA_COHORT,
     SUBMIT_CHECKS_COHORT,
+    QWEN_SUBMIT_CHECKS_COHORT,
 )
 LONG_EPISODE_COHORTS = (
     MINI_QWEN_COHORT,
+    QWEN_SUBMIT_CHECKS_COHORT,
 )
 EXTENDED_EPISODE_COHORTS = (
     "mini_qwen_v2",
@@ -65,13 +72,15 @@ EXTENDED_EPISODE_COHORTS = (
     *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
     *LEGACY_SMALL_NEMOTRON_COHORTS,
+    MINI_LUNA_COHORT,
     SUBMIT_CHECKS_COHORT,
 )
 
 
 def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, open27b=False,
-         qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, cohort=None, submit_checks=False):
-    if sum(map(bool, (public_actions, bounded_actions, gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, small_nemotron, submit_checks))) > 1:
+         qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, mini_luna=False,
+         cohort=None, submit_checks=False, qwen_submit_checks=False):
+    if sum(map(bool, (public_actions, bounded_actions, gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, small_nemotron, mini_luna, submit_checks, qwen_submit_checks))) > 1:
         raise ValueError("ranked campaign modes are mutually exclusive")
     if cohort is not None:
         if gate0 and cohort not in (GATE0_COHORT, *LEGACY_GATE0_COHORTS):
@@ -88,11 +97,15 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
             raise ValueError("unknown kimi_flash ranked cohort")
         if small_nemotron and cohort not in (SMALL_NEMOTRON_COHORT, *LEGACY_SMALL_NEMOTRON_COHORTS):
             raise ValueError("unknown small_nemotron ranked cohort")
+        if mini_luna and cohort != MINI_LUNA_COHORT:
+            raise ValueError("unknown mini_luna ranked cohort")
         if submit_checks and cohort not in (SUBMIT_CHECKS_COHORT, *LEGACY_SUBMIT_CHECKS_COHORTS):
             raise ValueError("unknown submit_checks ranked cohort")
-        if not (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or submit_checks):
+        if qwen_submit_checks and cohort != QWEN_SUBMIT_CHECKS_COHORT:
+            raise ValueError("unknown qwen_submit_checks ranked cohort")
+        if not (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or mini_luna or submit_checks or qwen_submit_checks):
             raise ValueError(
-                "cohort requires gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, small_nemotron, or submit_checks"
+                "cohort requires gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, small_nemotron, mini_luna, submit_checks, or qwen_submit_checks"
             )
     effective_cohort = (
         (GATE0_COHORT if cohort is None else cohort)
@@ -115,7 +128,15 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
                             else (
                                 (SMALL_NEMOTRON_COHORT if cohort is None else cohort)
                                 if small_nemotron
-                                else ((SUBMIT_CHECKS_COHORT if cohort is None else cohort) if submit_checks else None)
+                                else (
+                                    MINI_LUNA_COHORT
+                                    if mini_luna
+                                    else (
+                                        (SUBMIT_CHECKS_COHORT if cohort is None else cohort)
+                                        if submit_checks
+                                        else (QWEN_SUBMIT_CHECKS_COHORT if qwen_submit_checks else None)
+                                    )
+                                )
                             )
                         )
                     )
@@ -145,7 +166,15 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
                             else (
                                 route.RANKED_SMALL_NEMOTRON_MODELS
                                 if small_nemotron
-                                else (route.SUBMIT_CHECKS_MODELS if submit_checks else (route.SONNET, route.OPUS))
+                                else (
+                                    route.RANKED_MINI_LUNA_MODELS
+                                    if mini_luna
+                                    else (
+                                        route.SUBMIT_CHECKS_MODELS
+                                        if submit_checks
+                                        else (route.QWEN_SUBMIT_CHECKS_MODELS if qwen_submit_checks else (route.SONNET, route.OPUS))
+                                    )
+                                )
                             )
                         )
                     )
@@ -153,7 +182,7 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
             )
         )
     )
-    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or submit_checks
+    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or mini_luna or submit_checks or qwen_submit_checks
     cases = bank.cases(bounded)
     schema_sha = bank.STRICT_ACTION_SCHEMA_SHA256 if strict_schema else bank.ACTION_SCHEMA_SHA256
     max_output_tokens = (
@@ -190,8 +219,8 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
         manifest["settings"]["response_policy"] = PUBLIC_ACTION_POLICY
     if effective_cohort is not None:
         manifest["settings"]["cohort"] = effective_cohort
-    if submit_checks:
-        # Untuned Mini twice on each campaign: slot 2n is the original loop, slot 2n+1 runs behind the checks.
+    if submit_checks or qwen_submit_checks:
+        # Untuned model twice on each campaign: slot 2n is the original loop, slot 2n+1 runs behind the checks.
         manifest["arms"][0]["arm"], manifest["arms"][1]["arm"] = "control", "checks"
         manifest["arms"][1]["checks"] = ranked_checks.POLICY
         manifest["settings"]["checks_sha256"] = ranked_checks.source_sha256()
@@ -209,7 +238,8 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
 
 @lru_cache(maxsize=32)
 def batch_id(public_actions=False, *, bounded_actions=False, gate0=False, sol_sonnet=False, open27b=False,
-             qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, submit_checks=False):
+             qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, mini_luna=False,
+             submit_checks=False, qwen_submit_checks=False):
     return plan(
         public_actions=public_actions,
         bounded_actions=bounded_actions,
@@ -220,7 +250,9 @@ def batch_id(public_actions=False, *, bounded_actions=False, gate0=False, sol_so
         mini_qwen=mini_qwen,
         kimi_flash=kimi_flash,
         small_nemotron=small_nemotron,
+        mini_luna=mini_luna,
         submit_checks=submit_checks,
+        qwen_submit_checks=qwen_submit_checks,
     )[1]
 
 
@@ -236,8 +268,11 @@ def load(raw):
     mini_qwen = cohort in (MINI_QWEN_COHORT, *LEGACY_MINI_QWEN_COHORTS)
     kimi_flash = cohort in (KIMI_FLASH_COHORT, *LEGACY_KIMI_FLASH_COHORTS)
     small_nemotron = cohort in (SMALL_NEMOTRON_COHORT, *LEGACY_SMALL_NEMOTRON_COHORTS)
+    mini_luna = cohort == MINI_LUNA_COHORT
     submit_checks = cohort in (SUBMIT_CHECKS_COHORT, *LEGACY_SUBMIT_CHECKS_COHORTS)
-    fixed = gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or submit_checks
+    qwen_submit_checks = cohort == QWEN_SUBMIT_CHECKS_COHORT
+    fixed = (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash
+             or small_nemotron or mini_luna or submit_checks or qwen_submit_checks)
     bounded = not fixed and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
     # plan(bounded_actions=True) also writes the public response policy, so a bounded
     # offer (the December 5 canary) carries both fields. It is one mode, not two.
@@ -253,8 +288,10 @@ def load(raw):
         mini_qwen=mini_qwen,
         kimi_flash=kimi_flash,
         small_nemotron=small_nemotron,
+        mini_luna=mini_luna,
         cohort=cohort if fixed else None,
         submit_checks=submit_checks,
+        qwen_submit_checks=qwen_submit_checks,
     )
     if raw != manifest:
         raise ValueError("ranked offer differs from the frozen experiment")
@@ -281,7 +318,15 @@ def load(raw):
                             else (
                                 route.RANKED_SMALL_NEMOTRON_ROUTES
                                 if small_nemotron
-                                else (route.SUBMIT_CHECKS_ROUTES if submit_checks else route.ROUTES)
+                                else (
+                                    route.RANKED_MINI_LUNA_ROUTES
+                                    if mini_luna
+                                    else (
+                                        route.SUBMIT_CHECKS_ROUTES
+                                        if submit_checks
+                                        else (route.QWEN_SUBMIT_CHECKS_ROUTES if qwen_submit_checks else route.ROUTES)
+                                    )
+                                )
                             )
                         )
                     )

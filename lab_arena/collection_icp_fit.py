@@ -48,6 +48,12 @@ FRONTIER_ROSTERS = {
         ranked_campaign.ICP_SMALL_FLASH_ROUTES,
         ranked_campaign.ICP_OPEN_CAP_MICROUSD,
     ),
+    "mini_luna": (
+        "paired-icp-actions-mini-luna-v1",
+        ranked_campaign.ICP_MINI_LUNA_MODELS,
+        ranked_campaign.ICP_MINI_LUNA_ROUTES,
+        ranked_campaign.ICP_OPEN_CAP_MICROUSD,
+    ),
 }
 
 

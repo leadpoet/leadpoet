@@ -8166,12 +8166,21 @@ class ArenaService:
             raise ServiceError("closed_provider_cost_candidate_invalid", 500)
         entry_id = int(candidate["uncertain_entry_id"])
         self._closed_provider_reconciliation_after = entry_id
-        # The picker returns one row. A charge still backing off only moves
-        # the cursor, so the next tick offers the next charge. No provider
-        # read, batch lookup or ledger write happens for a skipped charge.
+        # Back off the unit of work the branch below actually does, not the
+        # row the picker happened to return. An OpenRouter check reads the one
+        # charge the cursor names, so its key is that entry. A Deepline check
+        # reads a whole-round batch of up to _DEEPLINE_BILLING_BATCH_LIMIT
+        # charges chosen by the candidate RPC, unrelated to this entry; keying
+        # that on the entry made the backoff unreachable, because the cursor
+        # advances to a different entry on every tick and so never revisits one
+        # inside its own backoff window.
+        retry_key = self._closed_cost_retry_key(candidate, entry_id)
+        # A charge still backing off only moves the cursor, so the next tick
+        # offers the next charge. No provider read, batch lookup or ledger
+        # write happens for a skipped charge.
         retry = self._closed_cost_retry_state()
         now = _closed_cost_clock()
-        state = retry.get(entry_id)
+        state = retry.get(retry_key)
         if state is not None and (
             state["attempts"] >= _CLOSED_COST_MAX_ATTEMPTS or now < state["next_at"]
         ):
@@ -8189,9 +8198,18 @@ class ArenaService:
                 )
             return result
         finally:
-            self._record_closed_cost_attempt(entry_id, candidate, result, now)
+            self._record_closed_cost_attempt(retry_key, candidate, result, now)
 
-    def _closed_cost_retry_state(self) -> Dict[int, Dict[str, Any]]:
+    @staticmethod
+    def _closed_cost_retry_key(
+        candidate: Mapping[str, Any], entry_id: int,
+    ) -> Tuple[str, Any]:
+        """Name what one check reads, so the backoff throttles that."""
+        if candidate.get("provider") == "deepline":
+            return ("deepline-round", str(candidate.get("round_id") or ""))
+        return ("openrouter-entry", entry_id)
+
+    def _closed_cost_retry_state(self) -> Dict[Tuple[str, Any], Dict[str, Any]]:
         # Driver-thread only. Created lazily so partially built services work.
         state = self.__dict__.get("_closed_cost_retry")
         if state is None:
@@ -8199,14 +8217,14 @@ class ArenaService:
         return state
 
     def _record_closed_cost_attempt(
-        self, entry_id: int, candidate: Mapping[str, Any],
+        self, retry_key: Tuple[str, Any], candidate: Mapping[str, Any],
         result: Mapping[str, Any], now: float,
     ) -> None:
         retry = self._closed_cost_retry_state()
         if result.get("status") == "settled":
-            retry.pop(entry_id, None)
+            retry.pop(retry_key, None)
             return
-        state = retry.setdefault(entry_id, {"attempts": 0, "next_at": now})
+        state = retry.setdefault(retry_key, {"attempts": 0, "next_at": now})
         state["attempts"] += 1
         state["next_at"] = now + min(
             _CLOSED_COST_BACKOFF_BASE_SECONDS * (2 ** (state["attempts"] - 1)),
@@ -8214,9 +8232,9 @@ class ArenaService:
         )
         if state["attempts"] == _CLOSED_COST_MAX_ATTEMPTS:
             logging.getLogger(__name__).warning(
-                "Arena closed %s cost entry %d unsettled after %d checks; "
+                "Arena closed %s cost check %s unsettled after %d checks; "
                 "skipping until restart (liability kept)",
-                candidate.get("provider"), entry_id, state["attempts"],
+                candidate.get("provider"), retry_key[1], state["attempts"],
             )
 
     def _reconcile_active_openrouter_cost(self, round_id: str) -> Dict[str, Any]:

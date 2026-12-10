@@ -157,8 +157,8 @@ def test_closed_charge_backoff_caps_at_one_hour(monkeypatch):
     delays = []
     for _ in range(8):
         assert service.reconcile_closed_provider_costs() == {"status": "pending"}
-        delays.append(service._closed_cost_retry[7]["next_at"] - clock["now"])
-        clock["now"] = service._closed_cost_retry[7]["next_at"]
+        delays.append(service._closed_cost_retry[("openrouter-entry", 7)]["next_at"] - clock["now"])
+        clock["now"] = service._closed_cost_retry[("openrouter-entry", 7)]["next_at"]
     assert delays == [60, 120, 240, 480, 960, 1920, 3600, 3600]
     assert len(reads) == 8
 
@@ -188,7 +188,7 @@ def test_backing_off_charge_yields_to_next_and_success_clears_state(monkeypatch)
     assert service.reconcile_closed_provider_costs() == {"status": "pending"}
     assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
     assert service.reconcile_closed_provider_costs() == {"status": "settled"}
-    assert 9 not in service._closed_cost_retry
+    assert ("openrouter-entry", 9) not in service._closed_cost_retry
     clock["now"] += 60
     assert service.reconcile_closed_provider_costs() == {"status": "settled"}
     assert service._closed_cost_retry == {}
@@ -208,3 +208,84 @@ def test_closed_charge_read_failure_counts_as_attempt(monkeypatch):
         service.reconcile_closed_provider_costs()
     assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
     assert reads == ["boom"]
+
+
+def _deepline_backoff_service(monkeypatch, entries, outcomes):
+    """The Deepline branch reads a whole-round batch, not the picked entry."""
+    import lab_arena.service as service_module
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(service_module, "_closed_cost_clock", lambda: clock["now"])
+    picks = iter(entries)
+    batches = []
+
+    def candidate(**kwargs):
+        entry_id = next(picks)
+        return {"status": "ok", "provider": "deepline", "uncertain_entry_id": entry_id,
+                "round_id": "arena-closed", "run_id": ""}
+
+    def reconcile_round(round_id):
+        batches.append(round_id)
+        return {"status": outcomes.pop(0) if outcomes else "unavailable"}
+
+    service = ArenaService.__new__(ArenaService)
+    service._config = SimpleNamespace(mode="live", network_name="finney", netuid=71)
+    service._store = SimpleNamespace(next_closed_provider_reconciliation=candidate)
+    service._closed_provider_reconciliation_after = 0
+    service._reconcile_active_deepline_cost = reconcile_round
+    service._reconcile_openrouter_cost = lambda *a, **k: pytest.fail("no openrouter read")
+    return service, clock, batches
+
+
+def test_deepline_batch_backs_off_even_though_the_cursor_advances(monkeypatch):
+    # Every tick names a different charge; the work is the same round batch,
+    # so the backoff has to hold it. Keyed on the entry it never engaged.
+    service, clock, batches = _deepline_backoff_service(monkeypatch, [7, 8, 9, 10], [])
+    assert service.reconcile_closed_provider_costs() == {"status": "unavailable"}
+    clock["now"] += 59
+    assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
+    assert service._closed_provider_reconciliation_after == 8
+    clock["now"] += 1
+    assert service.reconcile_closed_provider_costs() == {"status": "unavailable"}
+    clock["now"] += 59
+    assert service.reconcile_closed_provider_costs() == {"status": "backoff"}
+    assert batches == ["arena-closed"] * 2
+
+
+def test_deepline_batch_that_settles_clears_its_backoff(monkeypatch):
+    service, clock, batches = _deepline_backoff_service(
+        monkeypatch, [7, 8, 9], ["unavailable", "settled"],
+    )
+    assert service.reconcile_closed_provider_costs() == {"status": "unavailable"}
+    clock["now"] += 60
+    assert service.reconcile_closed_provider_costs() == {"status": "settled"}
+    assert service._closed_cost_retry == {}
+    assert service.reconcile_closed_provider_costs() == {"status": "unavailable"}
+    assert batches == ["arena-closed"] * 3
+
+
+def test_deepline_and_openrouter_backoffs_do_not_share_a_key(monkeypatch):
+    import lab_arena.service as service_module
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(service_module, "_closed_cost_clock", lambda: clock["now"])
+    picks = iter([("deepline", 7), ("openrouter", 7)])
+    seen = []
+
+    def candidate(**kwargs):
+        provider, entry_id = next(picks)
+        return {"status": "ok", "provider": provider, "uncertain_entry_id": entry_id,
+                "round_id": "arena-closed", "run_id": "run-%d" % entry_id}
+
+    service = ArenaService.__new__(ArenaService)
+    service._config = SimpleNamespace(mode="live", network_name="finney", netuid=71)
+    service._store = SimpleNamespace(next_closed_provider_reconciliation=candidate)
+    service._closed_provider_reconciliation_after = 0
+    service._reconcile_active_deepline_cost = lambda r: seen.append("deepline") or {"status": "pending"}
+    service._reconcile_openrouter_cost = lambda r, **k: seen.append("openrouter") or {"status": "pending"}
+
+    assert service.reconcile_closed_provider_costs() == {"status": "pending"}
+    # Same entry id, different provider: the OpenRouter charge is not held by
+    # the Deepline round's backoff.
+    assert service.reconcile_closed_provider_costs() == {"status": "pending"}
+    assert seen == ["deepline", "openrouter"]

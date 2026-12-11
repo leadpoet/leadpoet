@@ -2,6 +2,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
+import psycopg2
+import pytest
 from psycopg2.extras import Json
 
 from lab_arena.collection_icp_fit import SOURCE
@@ -923,17 +925,39 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                     other_roster=email_rl.batch_id(old), plain_refused=True)
         assert claim_off() is None
         assert state(p, er_batch, er_model)["reason"] == "required_canary"
-        held[cell] = (claim_off, er_batch, er_cases)
+        held[cell] = (claim_off, er_batch, er_cases, e0["job_id"])
 
     # 20. Migration 926: one canary slot may be an unbilled OpenRouter 403/429 refusal when the
     # other passed in full. Kimi's remainder opens; Mistral's HTTP 400 still holds its roster.
     install(p, 926)
     install(p, 926)
     canary_sql = "select public.collection_evaluation_canary_complete_v1(%s)"
-    claim_kimi, kimi_batch, kimi_cases = held["kimi_off"]
-    claim_mistral, mistral_batch, _ = held["mistral_off"]
+    claim_kimi, kimi_batch, kimi_cases, kimi_refused = held["kimi_off"]
+    claim_mistral, mistral_batch, _, _ = held["mistral_off"]
     assert p.sql(canary_sql, (kimi_batch,), owner=True) is True
     assert p.sql(canary_sql, (mistral_batch,), owner=True) is False
+
+    def complete_if(change):
+        """Canary completeness after a change that is rolled back."""
+        with pytest.raises(psycopg2.Error, match=r"926 probe: (t|f)") as probe:
+            p.sql("DO $$ BEGIN " + change + "; RAISE EXCEPTION '926 probe: %', "
+                  "public.collection_evaluation_canary_complete_v1('" + kimi_batch + "'); END $$", owner=True)
+        return "926 probe: t" in str(probe.value)
+
+    refused_receipt = "UPDATE collection_call_receipts SET cost_microusd=%s WHERE job_id='" + kimi_refused + "'"
+    # Whatever the refusal settles at after a day must be zero to count; a charge never counts.
+    assert complete_if(refused_receipt % 0)
+    assert not complete_if(refused_receipt % 1)
+    assert not complete_if("UPDATE collection_call_receipts SET http_status=400 WHERE job_id='" + kimi_refused + "'")
+    assert not complete_if("UPDATE collection_call_receipts SET http_status=200 WHERE job_id='" + kimi_refused + "'")
+    # Two refused canary slots, or a refusal whose model never passed a canary, never count.
+    passed_slot = "(SELECT job_id FROM collection_jobs WHERE batch_id='" + kimi_batch + "' AND slot=1)"
+    assert not complete_if("UPDATE collection_jobs SET status='failed',artifact_sha256=NULL,price_microusd=0 "
+                           "WHERE job_id=" + passed_slot + "; UPDATE collection_call_receipts SET http_status=429,"
+                           "cost_microusd=NULL WHERE job_id=" + passed_slot)
+    assert not complete_if("UPDATE collection_batches SET models=jsonb_set(models,'{1}','\"other/model\"') "
+                           "WHERE batch_id='" + kimi_batch + "'; UPDATE collection_jobs SET model='other/model' "
+                           "WHERE job_id=" + passed_slot)
     assert claim_mistral() is None
     e2 = claim_kimi()
     assert (e2["slot"], e2["scenario_id"]) == (2, kimi_cases[2])

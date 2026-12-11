@@ -7,10 +7,11 @@
 -- (923) lost slot 0 to an OpenRouter 429 while slot 1 was accepted with a verified bill.
 --
 -- A canary slot now also counts when its job failed with no artifact and no payment, it made
--- at least one call, and every call got an OpenRouter 403 or 429 receipt with no cost. That
--- is the same pre-generation refusal collection_evaluation_release_v1 already treats as
--- settled. The other canary slot must still pass in full, so a roster needs at least one
--- accepted canary with a verified bill. Any other failure (an HTTP 400, an unsettled charge,
+-- at least one call, and every call got an OpenRouter 403 or 429 receipt with no cost, or the
+-- zero cost 877 settles such a refusal at after a day. That is the same pre-generation refusal
+-- collection_evaluation_release_v1 already treats as settled. The other canary slot must pass
+-- in full on the same model, so every model a roster opens has an accepted canary with a
+-- verified bill. Any other failure (an HTTP 400, an unsettled charge,
 -- a parse failure, a paid reply) still blocks. A read-only dry run of this rule over all 53
 -- production rosters on 2026-12-11 changed only kimi_off.
 BEGIN;
@@ -38,12 +39,8 @@ DECLARE
  LEFT JOIN public.collection_jobs j
    ON j.batch_id=p_batch AND j.slot=s.slot;$old$;
  new_check constant text:=$new$ -- 926: one canary slot may be an unbilled OpenRouter 403/429 refusal.
- SELECT coalesce(count(*) FILTER (WHERE canary.passed)>=1
-                 AND count(*) FILTER (WHERE canary.refused)<=1
-                 AND bool_and(canary.passed OR canary.refused),false)
- INTO complete
- FROM (
-  SELECT
+ WITH canary AS (
+  SELECT j.model,
    (j.job_id IS NOT NULL
     AND j.status='accepted'
     AND j.finished_at IS NOT NULL
@@ -66,11 +63,16 @@ DECLARE
       LEFT JOIN public.collection_call_receipts r USING(job_id,request_id)
       WHERE c.job_id=j.job_id
         AND NOT coalesce(c.provider='openrouter' AND r.http_status IN (403,429)
-                         AND r.cost_microusd IS NULL,false))) AS refused
+                         AND coalesce(r.cost_microusd,0)=0,false))) AS refused
   FROM (VALUES (0::bigint),(1::bigint)) AS s(slot)
   LEFT JOIN public.collection_jobs j
     ON j.batch_id=p_batch AND j.slot=s.slot
- ) canary;$new$;
+ )
+ SELECT coalesce(count(*) FILTER (WHERE x.refused)<=1
+                 AND bool_and(x.passed OR (x.refused AND EXISTS (
+                   SELECT FROM canary y WHERE y.passed AND y.model=x.model))),false)
+ INTO complete
+ FROM canary x;$new$;
  body text; attrs jsonb;
 BEGIN
  SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs

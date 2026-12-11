@@ -458,6 +458,23 @@ def test_925_approves_mini_student_windows_in_run_order(refill):
     ) == [str(i) for i in range(1, 8)]
 
 
+def test_926_approves_mini_brief_review_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    install(p, 926)
+    install(p, 926)
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose ~ '^auto-refill: Inkling Mini brief and review window [0-9]+/14,'",
+        owner=True,
+    ) == [14, 33_536, 503_040_000]
+    assert p.sql(
+        "select jsonb_agg(substring(purpose from 'window ([0-9]+)/') order by created_at,scope_sha256)"
+        " from arena_ops.approved_scopes where purpose ~ '^auto-refill: Inkling Mini brief and review window [0-9]+/14,'",
+        owner=True,
+    ) == [str(i) for i in range(1, 15)]
+
+
 def test_921_approves_the_uncovered_correction_window(refill):
     p = refill
     install(p, 921)

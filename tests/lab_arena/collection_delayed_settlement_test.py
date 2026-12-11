@@ -283,6 +283,7 @@ def test_optional_archive_failure_keeps_existing_billing_post_step_enabled(
         },
         "collection_auto_refill_runway_v1": {"windows": 1, "draws": 2, "ready": 3, "starts_30m": 4},
         "collection_credit_settled_usage_sweep_v1": {"jobs": 0, "credited_calls": 0},
+        "collection_research_export_jobs_v1": [],
     }
     monkeypatch.setattr(
         store, "PostgrestTransport",
@@ -303,6 +304,7 @@ def test_optional_archive_failure_keeps_existing_billing_post_step_enabled(
     monkeypatch.setattr(watch, "save", lambda folder, data: observed.update(data))
     assert not watch.main()
     assert observed["read_errors"] == {}
+    assert observed["research_exports"]["listed"] == 0  # Nothing to export opens no object store.
     assert observed["settlement"] == {}
     (tmp_path / "status.json").write_text('{"last_read":{"distribution":{"epoch":12}}}')
     assert not watch.main()

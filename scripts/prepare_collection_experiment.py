@@ -177,6 +177,51 @@ def lock_pool_admission(directory, *, shard=None, lanes=0):
     return lock_pool_directory(directory / name)
 
 
+def standing_admission_queues(directory):
+    """The claim-admission queues of a standing offer directory, each checked to open."""
+    queues = sorted(
+        path for path in Path(directory).iterdir()
+        if path.is_dir() and (path.name == ".claim-admission" or path.name.startswith(".claim-admission-"))
+    )
+    if not queues:
+        raise FileNotFoundError("no standing claim-admission queues")
+    for queue in queues:
+        os.close(os.open(queue, os.O_RDONLY | os.O_DIRECTORY))
+    return queues
+
+
+@contextmanager
+def hold_standing_admission(directory, *, timeout=30):
+    """Hold every claim-admission queue of a standing offer directory, or raise TimeoutError.
+
+    Standing lanes claim only inside one of these queues (lock_pool_admission). While all are
+    held no standing job starts; running ones finish and free epoch room. The queues are taken
+    together or not at all: a busy one releases the others at once and the whole set is tried
+    again, until `timeout` seconds have passed."""
+    import fcntl
+
+    deadline = time.monotonic() + timeout
+    with ExitStack() as opened:
+        fds = []
+        for queue in standing_admission_queues(directory):
+            fds.append(os.open(queue, os.O_RDONLY | os.O_DIRECTORY))
+            opened.callback(os.close, fds[-1])
+        while True:
+            taken = 0
+            try:
+                for fd in fds:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    taken += 1
+                break
+            except BlockingIOError:
+                for fd in fds[:taken]:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("standing claim-admission queue stayed busy")
+            time.sleep(0.05)
+        yield len(fds)  # Closing each descriptor releases its queue.
+
+
 def matches_continuation(
     raw, inputs, case_id, source_batch, experts, *, source_job=None
 ):

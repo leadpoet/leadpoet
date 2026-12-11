@@ -309,6 +309,7 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
     apply(p, next(SCRIPTS.glob("840-*.sql")))  # The projection is safe to install twice.
     apply(p, next(SCRIPTS.glob("896-*.sql")))
     apply(p, next(SCRIPTS.glob("896-*.sql")))  # The re-planned key room is safe to install twice.
+    apply(p, next(SCRIPTS.glob("932-*.sql")))
     p.activate()
     active_epoch = 205 if rate==13000 else 201
     if rate == 15000:
@@ -403,6 +404,16 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
 
     database = store.PsycopgTransport(connect, role="lab_arena_service")
     intake.register_signatures()
+    # A waiting research claim reads the claim's own room expression, only for the current epoch.
+    from lab_arena.collection_research_pool import research_room
+    with closing(p.driver.connect(**p.dsn)) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT trunc(greatest(0, target_limit_microusd - public.collection_epoch_liability_v1(%s))"
+            "::numeric * 10000 / 13000)::bigint FROM public.collection_epoch_capacity WHERE epoch = %s",
+            (active_epoch, active_epoch))
+        expected, = cursor.fetchone()
+    assert expected > 0 and research_room(database, active_epoch) == expected
+    assert research_room(database, active_epoch - 1) is None
     monkeypatch.setattr(chain, "verify_hotkey_signature", chain.wallet_signature_verifier)
     miner = Keypair.create_from_uri("//LicensedResearchFixture")
     keys = {
@@ -906,6 +917,29 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                         for r in rows
                     )
                     assert rows[0]["messages"][-1]["reasoning_content"] == "Compare the original source."
+                # An agent upgrade never strands the job: it exports from its own frozen record,
+                # by hand from its pack or automatically into the labelled research dataset.
+                from lab_arena import collection_research_pool as research_pool
+                from scripts.collection_research_exports import sweep
+                with monkeypatch.context() as upgraded:
+                    upgraded.setattr(research_pool, "PUBLIC_COMPANY_AGENT_REV", "f" * 40)
+                    if "agent_revision" in raw:
+                        with pytest.raises(ValueError, match="unapproved research agent"):
+                            load_research_pack(raw, PROMPT)
+                    historical = load_research_pack(raw, PROMPT, historical=True)
+                    assert historical.batch_id == spec.batch_id
+                    again = export_research_pack(historical, database, objects, tmp_path / f"again-{count}.zip")
+                    swept = sweep(tmp_path / f"collection-{count}", database, objects, limit=20)
+                assert again == meta and meta["agent_revision"] == jobs[0]["harness_commit"]
+                assert jobs[0]["job_id"] in swept["exported"]
+                dataset = "positive" if expected == "accepted" else "negative"
+                research = tmp_path / f"collection-{count}" / "poet-training" / "research"
+                record = json.loads((research / "index.json").read_text())["jobs"][jobs[0]["job_id"]]
+                assert (record["dataset"], record["training_status"], record["file"]) == (
+                    dataset, expected, f"{dataset}/{jobs[0]['job_id']}.zip")
+                with ZipFile(out) as direct, ZipFile(research / record["file"]) as automatic:
+                    assert {n: direct.read(n) for n in direct.namelist()} == {
+                        n: automatic.read(n) for n in automatic.namelist()}
             else:
                 assert jobs[0]["status"] == "failed" and jobs[0]["price_microusd"] == 0
                 with pytest.raises(ValueError, match="incomplete"):

@@ -630,10 +630,21 @@ def main():
             if detail:
                 data["export_store_error"] = detail
                 print(json.dumps({"collection_export_read_error": detail}), flush=True)
+    try:
+        # Export a finished, labelled research job to the research training datasets, last and
+        # within the time this three-minute unit has left, so it never delays the steps above.
+        if db is None:
+            data["read_errors"]["research_exports"] = "StoreUnavailable"
+        else:
+            from scripts.collection_research_exports import tick as research_exports
+            data["research_exports"] = research_exports(
+                args.state_directory.parent, db, env, budget=min(60, 150 - int(time.monotonic() - started)))
+    except Exception as exc:
+        data["read_errors"]["research_exports"] = type(exc).__name__
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
     return bool(data["read_errors"].keys() - {"settlement", "exports", "logging_enforcement", "utilization", "reserve",
-                                              "retention", "settled_usage_sweep"})
+                                              "retention", "settled_usage_sweep", "research_exports"})
 
 
 if __name__ == "__main__":

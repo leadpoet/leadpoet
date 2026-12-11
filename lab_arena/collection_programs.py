@@ -201,9 +201,9 @@ def validate_catalog_entry(entry):
         or not re.fullmatch(r"[0-9a-f]{40}", str(entry["builder"]))
         or not SHA.fullmatch(str(entry["partition"]))
         or entry["route_policy"] != ROUTE_POLICY
-        or entry["grader"] not in {"posting", "qualification", "outreach", "native", "chain"}
+        or entry["grader"] not in {"posting", "qualification", "outreach", "native", "chain", "frontier_v5"}
         or type(entry["patterns"]) is not int
-        or not 24 <= entry["patterns"] <= 10000
+        or not (64 if entry["grader"] == "frontier_v5" else 24) <= entry["patterns"] <= 10000
         or not isinstance(entry["allowed_variants"], list)
         or len(set(entry["allowed_variants"])) != len(entry["allowed_variants"])
         or not set(entry["allowed_variants"])
@@ -265,24 +265,65 @@ def verify_admission(record, key):
     student_model = (
         student.get("model").lower() if isinstance(student.get("model"), str) else ""
     )
+    is_v5 = entry["grader"] == "frontier_v5"
+    expected_failures = (
+        [
+            "exhaust_sequential",
+            "trust_majority_echo",
+            "surface_name_match",
+            "stated_brief_only",
+            "drop_backup_proofs",
+            "trust_vendor_self_report",
+            "abstain_or_cite_nothing",
+        ]
+        if is_v5
+        else ["suppress_all", "release_all", "copy_first", "cite_nothing"]
+    )
+    if is_v5:
+        teacher_ok = (
+            all(
+                exact_count(teacher.get(k))
+                for k in (
+                    "frontier_tested",
+                    "frontier_passed",
+                    "search_tested",
+                    "search_passed",
+                    "misses_reviewed",
+                )
+            )
+            and teacher["frontier_tested"] >= 200
+            and teacher["search_tested"] == teacher["frontier_tested"]
+            and 0.30 <= teacher["frontier_passed"] / teacher["frontier_tested"] <= 0.75
+            and 0.80 <= teacher["search_passed"] / teacher["search_tested"] <= 1.0
+            # Both arms have the same sample size. Compare the 10-point lift in counts.
+            and 10 * (teacher["search_passed"] - teacher["frontier_passed"]) >= teacher["frontier_tested"]
+            and teacher["misses_reviewed"] == teacher["search_tested"] - teacher["search_passed"]
+        )
+    else:
+        teacher_ok = (
+            all(exact_count(teacher.get(k)) for k in ("tested", "passed", "misses_reviewed"))
+            and teacher["tested"] > 0
+            and 0.90 <= teacher["passed"] / teacher["tested"] <= 1
+            and teacher["misses_reviewed"] == teacher["tested"] - teacher["passed"]
+        )
+    prefix_ok = (
+        "prefix_forked" not in student
+        or (exact_count(student.get("prefix_forked")) and student["prefix_forked"] <= student.get("tested", 0))
+    )
     if (
         not all(
             exact_count(x)
             for x in (
                 solver.get("tested"),
                 solver.get("matched"),
-                teacher.get("tested"),
-                teacher.get("passed"),
-                teacher.get("misses_reviewed"),
                 student.get("tested"),
                 student.get("passed"),
             )
         )
         or solver["tested"] < 200
         or solver["matched"] != solver["tested"]
-        or teacher["tested"] <= 0
-        or not 0.90 <= teacher["passed"] / teacher["tested"] <= 1
-        or teacher["misses_reviewed"] != teacher["tested"] - teacher["passed"]
+        or not teacher_ok
+        or not prefix_ok
         or student["tested"] <= 0
         or not 0.15 <= student["passed"] / student["tested"] <= 0.75
         or student_model not in APPROVED_STUDENTS
@@ -290,8 +331,7 @@ def verify_admission(record, key):
             "model_revision" in student
             and student.get("model_revision") != APPROVED_STUDENTS[student_model]
         )
-        or gates["lazy_policies"].get("failures")
-        != ["suppress_all", "release_all", "copy_first", "cite_nothing"]
+        or gates["lazy_policies"].get("failures") != expected_failures
         or gates["patterns"].get("distinct") != entry["patterns"]
         or gates["partition"].get("split_sha256") != entry["partition"]
     ):
@@ -592,6 +632,9 @@ def producer_partition(builders, family, seed):
     if family in ("P12", "P13", "P14", "P15"):
         from lab_arena.collection_v4 import enable_chains
         enable_chains(builders, family)
+    elif family in ("P16", "P17", "P18", "P19"):
+        from lab_arena.collection_v5 import enable_frontier_v5
+        enable_frontier_v5(builders, family)
     return (
         builders.training_partition(family, seed=seed)
         if seed >= BAND

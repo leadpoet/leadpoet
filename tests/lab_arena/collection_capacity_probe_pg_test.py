@@ -86,3 +86,33 @@ def test_reader_sees_committed_epoch_and_stale_hint_cannot_pay(gov):
             r.execute(READ, args(201))
     assert claim(p, "old-read-before-promotion", epoch=201) is None
     assert claim(p, "new-authorized-epoch", epoch=202) is not None
+
+
+def test_repricing_reads_only_original_chain_values_for_the_exact_finalized_anchor(gov):
+    p = gov
+    migrate(p)
+    sql = (MIGRATION.parent / "930-read-finalized-funding-boundary-values.sql").read_text()
+    name = "public.collection_epoch_chain_values_v1(bigint,bigint,text)"
+    with p.driver.connect(**p.dsn) as con, con.cursor() as c:
+        c.execute("set role rate_test_migrator")
+        c.execute(sql)
+        c.execute(sql)
+        c.execute("""select has_function_privilege('lab_arena_service',%s,'EXECUTE'),
+                         has_function_privilege('anon',%s,'EXECUTE'),
+                         has_function_privilege('authenticated',%s,'EXECUTE'),
+                         has_function_privilege('service_role',%s,'EXECUTE')""", (name,) * 4)
+        assert c.fetchone() == (True, False, False, False)
+    epoch, block, anchor, _ = args(201)
+    assert p.rpc("epoch_chain_values", epoch, block, anchor) is None
+    assert capacity(p, epoch=epoch)
+    original = p.sql("select to_jsonb(c) from public.collection_epoch_capacity c where epoch=201", owner=True)
+    assert p.rpc("epoch_chain_values", epoch, block, anchor) == {
+        "miner_alpha_rao": 10**9, "tao_rao_per_alpha": 10**9}
+    for stale in ((epoch+1, block, anchor), (epoch, block+1, anchor), (epoch, block, '0x'+'0'*64)):
+        assert p.rpc("epoch_chain_values", *stale) is None
+    assert p.sql("select to_jsonb(c) from public.collection_epoch_capacity c where epoch=201", owner=True) == original
+    # Repricing does not raise the standing limit. A lower fresh price still lowers it.
+    assert capacity(p, epoch=epoch, amount=200_000_000)
+    assert p.sql("select target_limit_microusd from public.collection_epoch_capacity where epoch=201", owner=True) == 90_000_000
+    assert capacity(p, epoch=epoch, amount=50_000_000)
+    assert p.sql("select target_limit_microusd from public.collection_epoch_capacity where epoch=201", owner=True) == 45_000_000

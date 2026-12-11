@@ -441,6 +441,23 @@ def test_924_approves_student_then_c1_windows_in_run_order(refill):
     ) == [[612, 9_180_000], [842, 26_410_000], [144, 3_600_000]]  # student first, then C1, then Flash
 
 
+def test_925_approves_mini_student_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    install(p, 925)
+    install(p, 925)
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose ~ '^auto-refill: Inkling Mini student window [1-7]/7,'",
+        owner=True,
+    ) == [7, 16_880, 253_200_000]
+    assert p.sql(
+        "select jsonb_agg(substring(purpose from 'window ([0-9])/') order by created_at,scope_sha256)"
+        " from arena_ops.approved_scopes where purpose ~ '^auto-refill: Inkling Mini student window [1-7]/7,'",
+        owner=True,
+    ) == [str(i) for i in range(1, 8)]
+
+
 def test_921_approves_the_uncovered_correction_window(refill):
     p = refill
     install(p, 921)

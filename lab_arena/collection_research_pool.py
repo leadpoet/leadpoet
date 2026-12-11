@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 import json
@@ -33,6 +34,7 @@ from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV
 SCHEMA = "collection.licensed-research-pool.v1"
 # Read-only roster of finished, labelled live research jobs (migration 932).
 store.FUNCTION_SIGNATURES.setdefault("collection_research_export_jobs_v1", (("p_terms", "text[]"),))
+store.FUNCTION_SIGNATURES.setdefault("collection_research_room_v1", (("p_epoch", "bigint"),))
 LEGACY_GRADER = "native_frozen_company_labels_v1"
 
 
@@ -124,37 +126,79 @@ def training_status(checks):
 
 CLAIM_RETRY_SECONDS = 4
 PRICE_MAX_AGE_SECONDS = 600
+# With standing claims slowed on Dec 11 (18:14-18:20Z), finishing standing jobs freed about 5,400
+# microusd of epoch room a second, so one hold frees a $0.20 job's room in under a minute.
+HOLD_SECONDS = 120
+HOLD_GAP_SECONDS = 60  # Standing lanes claim freely between holds.
+MAX_HOLDS = 2  # A second hold covers an epoch change. After that, holding only pauses standing work.
 
 
-def claim_research_job(intake, spec, prices, *, wait_seconds=0, refresh=None,
+def research_room(database, epoch):
+    """The epoch room the research claim compares its budget with, or None if not current."""
+    return database.rpc("collection_research_room_v1", {"p_epoch": epoch})
+
+
+def claim_research_job(intake, spec, prices, *, wait_seconds=0, refresh=None, hold=None, room=None,
                        clock=time.monotonic, sleep=time.sleep):
     """Claim the pack's one slot, retrying for up to wait_seconds while epoch room is short.
 
-    A research job needs one gap of budget × rate in the epoch room. Small standing claims
-    fill freed room within seconds, so one attempt rarely finds it (Round R, Dec 11: ten relay
-    attempts), and a catalog price request between the preview and the claim used to give
-    that room away. Each attempt here previews and claims back to back at a price already
-    read, so the room it sees free is the room it takes. A refused attempt creates nothing and takes no
-    room from standing collection; nothing is reserved and no limit changes."""
+    A research job needs one gap of its budget in the epoch room (after the 1.30 rate). Standing
+    lanes keep that room near zero while they have work (Dec 11, 18:05-18:14Z: every reading
+    under 128,000 microusd, median about 20,000), so retrying alone rarely finds it. When `room()`
+    reports less than the budget, `hold` (every standing claim-admission queue) pauses new standing
+    claims for at most HOLD_SECONDS while running jobs finish, at most MAX_HOLDS times per job,
+    HOLD_GAP_SECONDS apart, and is released as soon as the claim lands. A refusal for any other
+    reason, an unknown room, or a hold that cannot be taken just waits unheld. Each attempt
+    previews and claims back to back at a price already read, so the room it sees free is the
+    room it takes. Running jobs, prices, payers, signed limits and the epoch limit are unchanged;
+    standing claims only start later."""
     model = spec.raw["model"]
+    need = spec.raw["budget_microusd"]
     claim = partial(intake.claim_research_pool, spec, research_agent_revision(spec.raw))
     deadline = clock() + wait_seconds
     table = priced = None
-    while True:
+
+    def attempt():
+        nonlocal table, priced
         if table is None or clock() - priced >= PRICE_MAX_AGE_SECONDS:
             table, priced = prices(model), clock()
         # The usual preview, then the claim, with the price already read: no provider
         # catalog request sits between seeing the room and taking it.
-        job, pricing = claim_at_current_price(claim, lambda m, t=table: t if m == model else prices(m))
-        if job is not None or clock() + CLAIM_RETRY_SECONDS > deadline:
-            return job, pricing
-        sleep(CLAIM_RETRY_SECONDS)
-        if refresh is not None:
-            refresh()
+        return claim_at_current_price(claim, lambda m, t=table: t if m == model else prices(m))
+
+    def room_is_short():
+        if room is None:
+            return True
+        try:
+            free = room()
+        except Exception:
+            return False
+        return type(free) is int and free < need
+
+    job, pricing = attempt()
+    holds, held_until, next_hold = 0, None, clock()
+    with ExitStack() as held:
+        while job is None and clock() + CLAIM_RETRY_SECONDS <= deadline:
+            if (hold is not None and held_until is None and holds < MAX_HOLDS and clock() >= next_hold
+                    and room_is_short()):
+                holds += 1
+                try:
+                    held.enter_context(hold())
+                    held_until = clock() + HOLD_SECONDS
+                except OSError:  # Busy (TimeoutError), missing or unreadable: wait unheld.
+                    next_hold = clock() + HOLD_GAP_SECONDS
+            sleep(CLAIM_RETRY_SECONDS)
+            if refresh is not None:
+                refresh()
+            job, pricing = attempt()
+            if held_until is not None and (job is not None or clock() + CLAIM_RETRY_SECONDS > held_until):
+                held.close()
+                held_until, next_hold = None, clock() + HOLD_GAP_SECONDS
+    return job, pricing
 
 
 def run_research_pack(spec, research, intake, database, objects, transport, prices, owner_lookup, epoch,
-                      *, wait_seconds=0, refresh=None):
+                      *, wait_seconds=0, refresh=None, hold=None, room=None):
     license_doc = research.grant.document
     research.grant.active()
     for field, expected in (
@@ -174,7 +218,8 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
     independent = "payer_selection" in spec.raw
     if not independent and owner_lookup(license_doc["miner_hotkey"]).coldkey != license_doc["owner_coldkey"]:
         raise ValueError("research funding owner changed")
-    job, pricing = claim_research_job(intake, spec, prices, wait_seconds=wait_seconds, refresh=refresh)
+    job, pricing = claim_research_job(intake, spec, prices, wait_seconds=wait_seconds, refresh=refresh,
+                                      hold=hold, room=room)
     if job is None:
         return 0
     rid, batch = job["job_id"], job["batch_id"]

@@ -1,4 +1,8 @@
+import fcntl
 import json
+import os
+import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 from zipfile import ZipFile
 
@@ -36,7 +40,7 @@ class Intake:
 
 def research_spec():
     return SimpleNamespace(raw={
-        "model": "qwen/model", "agent_revision": pool.PUBLIC_COMPANY_AGENT_REV,
+        "model": "qwen/model", "budget_microusd": 200_000, "agent_revision": pool.PUBLIC_COMPANY_AGENT_REV,
         "payer_selection": pool.INDEPENDENT_PAYERS, "required_research_tariff": pool.PLAIN_HTML_TARIFF,
     })
 
@@ -72,6 +76,161 @@ def test_research_claim_rereads_a_price_older_than_ten_minutes():
     job, _ = pool.claim_research_job(intake, research_spec(), lambda m: reads.append(m) or {m: len(reads)},
                                      wait_seconds=1800, clock=clock, sleep=clock.sleep)
     assert job is not None and len(reads) == 2  # Read at 0 s and again at 600 s, not per attempt.
+
+
+class Hold:
+    """The standing admission queues: records each held span, or refuses while a lane is inside."""
+
+    def __init__(self, clock, busy=False):
+        self.clock, self.busy, self.tries, self.spans, self.active = clock, busy, 0, [], False
+
+    @contextmanager
+    def __call__(self):
+        self.tries += 1
+        if self.busy:
+            raise self.busy("standing claim-admission queue")
+        self.active, started = True, self.clock()
+        try:
+            yield
+        finally:
+            self.active = False
+            self.spans.append((started, self.clock()))
+
+
+class HeldRoomIntake(Intake):
+    """Standing lanes refill freed room at once; it stays free only while they are held."""
+
+    def __init__(self, hold, free_after):
+        super().__init__(free_on=None)
+        self.hold, self.free_after, self.held = hold, free_after, 0
+
+    def claim_research_pool(self, spec, revision, *, expected_model="*"):
+        if expected_model is None:
+            self.previews += 1
+            self.held += self.hold.active
+            return {"model": spec.raw["model"]} if self.hold.active and self.held >= self.free_after else None
+        assert self.hold.active  # The claim runs inside the hold, right after its preview.
+        return super().claim_research_pool(spec, revision, expected_model=expected_model)
+
+
+def test_research_claim_holds_standing_admission_only_until_it_claims():
+    clock = Clock()
+    hold = Hold(clock)
+    intake = HeldRoomIntake(hold, free_after=2)
+    job, _ = pool.claim_research_job(intake, research_spec(), lambda m: {m: 1}, wait_seconds=1800,
+                                     hold=hold, clock=clock, sleep=clock.sleep)
+    # One unheld attempt, then one hold: released as soon as the claim lands, 8 s later.
+    assert job == {"job_id": "job", "model": "qwen/model"} and intake.claims == ["qwen/model"]
+    assert hold.spans == [(1000, 1008)] and not hold.active and intake.previews == 3
+
+
+def test_research_claim_holds_at_most_twice_with_a_gap_and_waits_unheld_after():
+    clock = Clock()
+    hold = Hold(clock)
+    intake = HeldRoomIntake(hold, free_after=10**9)
+    assert pool.claim_research_job(intake, research_spec(), lambda m: {m: 1}, wait_seconds=1800,
+                                   hold=hold, clock=clock, sleep=clock.sleep) == (None, None)
+    assert hold.spans == [(1000, 1120), (1180, 1300)] and intake.claims == []
+    assert intake.previews == 1 + 1800 // pool.CLAIM_RETRY_SECONDS and clock() == 2800
+    # A lane inside a queue, or a missing or unreadable directory: the claim keeps waiting unheld.
+    for error in (TimeoutError, FileNotFoundError, PermissionError):
+        clock, busy = Clock(), Hold(Clock(), busy=error)
+        unheld = Intake(free_on=30)
+        job, _ = pool.claim_research_job(unheld, research_spec(), lambda m: {m: 1}, wait_seconds=1800,
+                                         hold=busy, clock=clock, sleep=clock.sleep)
+        assert job is not None and busy.tries == 2 and busy.spans == []
+
+
+def test_research_claim_holds_only_while_the_epoch_room_is_below_its_budget():
+    def run(readings):
+        clock = Clock()
+        hold = Hold(clock)
+        intake = HeldRoomIntake(hold, free_after=10**9)
+        reads = iter(readings)
+
+        def room():
+            value = next(reads, readings[-1])
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        pool.claim_research_job(intake, research_spec(), lambda m: {m: 1}, wait_seconds=600,
+                                hold=hold, room=room, clock=clock, sleep=clock.sleep)
+        return hold.spans
+
+    # Enough room, an epoch that is not current (None), or an unreadable room: refused for
+    # another reason, so standing claims are never paused.
+    assert run([200_000]) == [] and run([None]) == [] and run([ConnectionError()]) == []
+    # Short room: held. Once room is plentiful, the second hold is not taken.
+    assert run([199_999, 10**6]) == [(1000, 1120)]
+    assert run([0]) == [(1000, 1120), (1180, 1300)]
+
+
+def test_an_error_during_a_held_attempt_releases_the_hold():
+    clock = Clock()
+    hold = Hold(clock)
+
+    class Failing(HeldRoomIntake):
+        def claim_research_pool(self, spec, revision, *, expected_model="*"):
+            if self.hold.active:
+                raise ConnectionError("gateway database unavailable")
+            return super().claim_research_pool(spec, revision, expected_model=expected_model)
+
+    with pytest.raises(ConnectionError):
+        pool.claim_research_job(Failing(hold, free_after=1), research_spec(), lambda m: {m: 1},
+                                wait_seconds=600, hold=hold, clock=clock, sleep=clock.sleep)
+    assert not hold.active and hold.spans == [(1000, 1004)]
+
+
+def test_hold_takes_every_standing_admission_queue_or_none(tmp_path):
+    from scripts.prepare_collection_experiment import (
+        hold_standing_admission, lock_pool_admission, standing_admission_queues)
+
+    for shard in range(4):
+        with lock_pool_admission(tmp_path, shard=shard, lanes=128):
+            pass
+    (tmp_path / ".claim-preview").mkdir()
+    queues = [".claim-admission", ".claim-admission-1", ".claim-admission-2", ".claim-admission-3"]
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".claim-admission")) == queues
+
+    def free(name):
+        fd = os.open(tmp_path / name, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+
+    with hold_standing_admission(tmp_path) as held:
+        assert held == 4 and not any(free(q) for q in queues) and free(".claim-preview")
+    assert all(free(q) for q in queues)
+    # A lane inside one queue: the hold gives up after its timeout and keeps none of the others.
+    with lock_pool_admission(tmp_path, shard=2, lanes=128):
+        with pytest.raises(TimeoutError):
+            with hold_standing_admission(tmp_path, timeout=0.3):
+                pass
+        assert free(".claim-admission") and free(".claim-admission-1") and free(".claim-admission-3")
+    # Once that lane's claim is done, the whole set is taken.
+    lane = lock_pool_admission(tmp_path, shard=2, lanes=128)
+    lane.__enter__()
+    threading.Timer(0.3, lane.__exit__, (None, None, None)).start()
+    with hold_standing_admission(tmp_path, timeout=5) as held:
+        assert held == 4 and not any(free(q) for q in queues)
+    assert all(free(q) for q in queues)
+    with pytest.raises(FileNotFoundError):
+        with hold_standing_admission(tmp_path / ".claim-preview"):
+            pass
+    with pytest.raises(FileNotFoundError):
+        standing_admission_queues(tmp_path / "missing")
+    (tmp_path / ".claim-admission-3").chmod(0)
+    try:
+        if os.geteuid() != 0:
+            with pytest.raises(PermissionError):
+                standing_admission_queues(tmp_path)
+    finally:
+        (tmp_path / ".claim-admission-3").chmod(0o700)
 
 
 def test_new_runs_need_todays_agent_but_export_keeps_the_frozen_one(monkeypatch):

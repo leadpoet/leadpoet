@@ -404,6 +404,16 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
 
     database = store.PsycopgTransport(connect, role="lab_arena_service")
     intake.register_signatures()
+    # A waiting research claim reads the claim's own room expression, only for the current epoch.
+    from lab_arena.collection_research_pool import research_room
+    with closing(p.driver.connect(**p.dsn)) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT trunc(greatest(0, target_limit_microusd - public.collection_epoch_liability_v1(%s))"
+            "::numeric * 10000 / 13000)::bigint FROM public.collection_epoch_capacity WHERE epoch = %s",
+            (active_epoch, active_epoch))
+        expected, = cursor.fetchone()
+    assert expected > 0 and research_room(database, active_epoch) == expected
+    assert research_room(database, active_epoch - 1) is None
     monkeypatch.setattr(chain, "verify_hotkey_signature", chain.wallet_signature_verifier)
     miner = Keypair.create_from_uri("//LicensedResearchFixture")
     keys = {

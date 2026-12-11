@@ -1765,6 +1765,9 @@ def main(argv=None):
     p.add_argument("--research-case-index", type=Path)
     p.add_argument("--research-claim-wait-seconds", type=int, default=1800,
                    help="How long a licensed research run keeps retrying its one claim while epoch room is short")
+    p.add_argument("--research-priority-offers", type=Path,
+                   help="Standing offer directory whose claim-admission queues a waiting research claim may "
+                        "briefly hold, so finishing standing jobs free its epoch room")
     p.add_argument(
         "--research-stdio",
         action="store_true",
@@ -2241,10 +2244,38 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                             print(json.dumps({"event": "research_capacity_refresh_failed",
                                               "error": type(exc).__name__}), file=sys.stderr, flush=True)
 
+                hold = room = None
+                if args.research_priority_offers is not None:
+                    from scripts.prepare_collection_experiment import hold_standing_admission, standing_admission_queues
+                    standing_offers = args.research_priority_offers.resolve()
+                    if standing_offers == (args.offer_directory or args.batch.parent).resolve():
+                        p.error("--research-priority-offers must be the standing offer directory, "
+                                "not this research run's own")
+                    try:
+                        standing_admission_queues(standing_offers)
+                    except OSError as exc:
+                        p.error(f"--research-priority-offers has no usable standing claim queues ({type(exc).__name__})")
+                    room = lambda: collection_research_pool.research_room(db, intake.epoch)
+
+                    @contextmanager
+                    def hold():
+                        # Pause new standing claims only while this one claim waits for room.
+                        started = time.monotonic()
+                        with hold_standing_admission(standing_offers) as queues:
+                            print(json.dumps({"event": "research_claim_hold", "queues": queues}),
+                                  file=sys.stderr, flush=True)
+                            try:
+                                yield
+                            finally:
+                                print(json.dumps({"event": "research_claim_hold_released",
+                                                  "seconds": round(time.monotonic() - started, 1)}),
+                                      file=sys.stderr, flush=True)
+
                 completed = collection_research_pool.run_research_pack(
                     research_spec, research, intake, db, objects, transport, intake.prices,
                     lambda hk: resolve_finalized_owner(client, hk), epoch,
-                    wait_seconds=max(0, min(args.research_claim_wait_seconds, 3600)), refresh=refresh_capacity)
+                    wait_seconds=max(0, min(args.research_claim_wait_seconds, 3600)), refresh=refresh_capacity,
+                    hold=hold, room=room)
             elif experiment:
                 if not standing and not judge_key:
                     raise ValueError("private claim-reader credential unavailable")

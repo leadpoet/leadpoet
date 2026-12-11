@@ -136,9 +136,12 @@ BEGIN
    (claim_fn,
     'spending:=(p_budgets->>generator)::bigint;',
     'spending:=coalesce('||cap_fn||'(p_batch,n),(p_budgets->>generator)::bigint);',1),
+   -- The released-slot check, plus 872's correction-pair check where 872 is installed (production
+   -- never applied it, so its claim has only the first).
    (claim_fn,
     'draw_cap=(p_budgets->>generator)::bigint',
-    'draw_cap=coalesce('||cap_fn||'(p_batch,n),(p_budgets->>generator)::bigint)',2),
+    'draw_cap=coalesce('||cap_fn||'(p_batch,n),(p_budgets->>generator)::bigint)',
+    CASE WHEN strpos(body,'IF training_pair.teacher IS NOT NULL AND NOT EXISTS (')>0 THEN 2 ELSE 1 END),
    ('public.collection_approved_job_price_v1()'::regprocedure,
     '(b.budgets->>NEW.model)::bigint=NEW.budget_microusd',
     'coalesce('||cap_fn||'(NEW.batch_id,NEW.slot),(b.budgets->>NEW.model)::bigint)=NEW.budget_microusd',2),

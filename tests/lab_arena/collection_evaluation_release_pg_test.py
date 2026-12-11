@@ -940,7 +940,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     def complete_if(change):
         """Canary completeness after a change that is rolled back."""
         with pytest.raises(psycopg2.Error, match=r"926 probe: (t|f)") as probe:
-            p.sql("DO $$ BEGIN " + change + "; RAISE EXCEPTION '926 probe: %', "
+            p.sql("DO $$ BEGIN " + change + "; RAISE EXCEPTION '926 probe: %%', "
                   "public.collection_evaluation_canary_complete_v1('" + kimi_batch + "'); END $$", owner=True)
         return "926 probe: t" in str(probe.value)
 

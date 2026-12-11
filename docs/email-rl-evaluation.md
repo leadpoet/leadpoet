@@ -42,7 +42,10 @@ hash names its cell, and the gateway binds the lease to that cell's roster
   build `e92cac25` (#1772), live since the 2026-12-10 Mini canary.
 - **Canaries:** slot 0 is the cell's Poet canary brief and slot 1 is the next
   brief. The remaining slots stay shut until both canaries settle `accepted`
-  with verified bills.
+  with verified bills. Since migration 926, one canary may instead be an
+  unbilled OpenRouter 403 or 429 refusal, if the other passed on the same model.
+  A live slot runs only once, so without this a rate limit would hold the roster
+  for good.
 
 ## Operator commands
 

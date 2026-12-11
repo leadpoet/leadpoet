@@ -17,8 +17,9 @@ import time
 
 DEFAULT_UID = 0
 DEFAULT_HOTKEY = "5FNVgRnrxMibhcBGEAaajGrYjsaCn441a5HuGUBUNnxEBLo9"
-# Three epochs at tempo 360.
-DEFAULT_MAX_AGE_BLOCKS = 1080
+# 1.25 epochs at tempo 360: catches one missed weight set. Over Dec 7-10 normal
+# gaps were 342-382 blocks and late sets reached ~451, real misses 898 and 1241.
+DEFAULT_MAX_AGE_BLOCKS = 450
 REFRESH_SECONDS = 60.0
 
 MAX_AGE_ENV = "LEADPOET_COLLECTION_WEIGHT_PAUSE_BLOCKS"

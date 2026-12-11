@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import re
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import secrets
 import sys
 import threading
@@ -248,7 +248,8 @@ _CLOSED_COST_MAX_ATTEMPTS = 24
 # Outcomes that mean the check never ran: the round yielded the store to live
 # traffic, or another thread already held it. No provider was asked, so these
 # are waits, not failed attempts.
-_CLOSED_COST_NON_ATTEMPT_STATUSES = frozenset({"yielded", "none", "in_progress"})
+_CLOSED_COST_NON_ATTEMPT_STATUSES = frozenset(
+    {"yielded", "deferred", "none", "in_progress"})
 _closed_cost_clock = time.monotonic
 # A delayed billing batch that takes longer than a public read is allowed to
 # take is evidence that the store is the scarce resource, not the batch. The
@@ -256,6 +257,14 @@ _closed_cost_clock = time.monotonic
 # so live traffic gets the capacity first. A batch that comes back inside the
 # budget clears the wait. Nothing is written off: every candidate, its order
 # and its liability are untouched, and the following batch sees them all.
+# A delayed billing batch must never occupy the store for longer than a public
+# read is allowed to wait for it. Once the batch has been running this long it
+# stops handing out new charge checks; the ones already in flight finish, and
+# every charge it did not reach is simply left for the next batch. Nothing is
+# written off and no liability changes. The next batch starts where this one
+# stopped, so a long candidate list is covered in slices instead of always
+# re-reading its head.
+_ACTIVE_DEEPLINE_BATCH_DEADLINE_SECONDS = 6.0
 _ACTIVE_DEEPLINE_SLOW_BATCH_SECONDS = 8.0
 _ACTIVE_DEEPLINE_YIELD_BASE_SECONDS = 60.0
 _ACTIVE_DEEPLINE_YIELD_MAX_SECONDS = 600.0
@@ -8557,13 +8566,43 @@ class ArenaService:
                     )
                     return {"status": "unavailable"}
 
+            batch = list(unique.values())
+            with self._lock:
+                offset = self._active_deepline_offsets().get(round_id, 0) % len(batch)
+            batch = batch[offset:] + batch[:offset]
+            deadline = started + _ACTIVE_DEEPLINE_BATCH_DEADLINE_SECONDS
+            results: List[Dict[str, Any]] = []
             with telemetry.stage("reconcile_active_deepline_costs") as observed:
                 with ThreadPoolExecutor(max_workers=_DEEPLINE_BILLING_WORKERS,
                                         thread_name_prefix="arena-billing") as pool:
-                    results = list(pool.map(reconcile, unique.values()))
+                    remaining = iter(batch)
+                    running: set = set()
+                    handing_out = True
+                    while True:
+                        while handing_out and len(running) < _DEEPLINE_BILLING_WORKERS:
+                            if _closed_cost_clock() >= deadline:
+                                handing_out = False
+                                break
+                            try:
+                                candidate = next(remaining)
+                            except StopIteration:
+                                handing_out = False
+                                break
+                            running.add(pool.submit(reconcile, candidate))
+                        if not running:
+                            break
+                        finished, running = wait(
+                            running, return_when=FIRST_COMPLETED)
+                        results.extend(future.result() for future in finished)
                 settled = sum(result.get("status") == "settled" for result in results)
                 observed.count = settled
                 observed.idle = settled == 0
+            with self._lock:
+                self._active_deepline_offsets()[round_id] = offset + len(results)
+            if not results:
+                # The store was already over budget before this batch handed
+                # out its first check. Every candidate waits for the next one.
+                return {"status": "deferred", "checked": 0, "settled": 0}
             status = "settled" if settled else str(results[0].get("status") or "unavailable")
             return {"status": status,
                     "checked": len(results), "settled": settled}
@@ -8572,6 +8611,13 @@ class ArenaService:
                 self._active_deepline_reconciliations.discard(round_id)
                 self._record_active_deepline_batch(
                     round_id, _closed_cost_clock() - started)
+
+    def _active_deepline_offsets(self) -> Dict[str, int]:
+        """Where the next batch picks up, so a cut batch does not starve a tail."""
+        offsets = self.__dict__.get("_active_deepline_offset")
+        if offsets is None:
+            offsets = self.__dict__["_active_deepline_offset"] = {}
+        return offsets
 
     def _active_deepline_yield_state(self) -> Dict[str, Dict[str, Any]]:
         # Every call site holds the service lock. Created lazily so a

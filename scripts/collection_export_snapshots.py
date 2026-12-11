@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing
 from functools import lru_cache
-from itertools import chain, islice
 import fcntl
 import hashlib
 import json
@@ -462,42 +461,6 @@ def _partial_pointer(objects, key):
     return hashlib.sha256(pointer).hexdigest() if pointer is not None else None
 
 
-@contextmanager
-def _sealed_interruptions(objects, previous):
-    """Recheck known nonempty interruption pointers while reading this tick's ledgers."""
-    stopped = Event()
-
-    def known():
-        for batch, cases in previous.items():
-            for group in cases.values():
-                for rid, member in group["members"].items():
-                    if stopped.is_set():
-                        return
-                    digest = member.get("interruption")
-                    if (member.get("job_status") == "failed" and isinstance(digest, str)
-                            and intake.SHA.fullmatch("sha256:" + digest)):
-                        yield batch, rid, digest
-
-    def recheck(item):
-        batch, rid, old = item
-        current = _partial_pointer(objects, f"collection/{batch}/{rid}/interruption.json")
-        return (batch, rid), old if current == old else None
-
-    def collect():
-        items = known()
-        first = list(islice(items, objects.width))
-        if len(first) < objects.width:
-            return {}  # Sparse failures can check both pointers together in the late scan.
-        return {key: digest for key, digest in ordered_reads(objects, recheck, chain(first, items)) if digest}
-
-    with ThreadPoolExecutor(max_workers=1) as coordinator:
-        result = coordinator.submit(collect)
-        try:
-            yield result
-        finally:
-            stopped.set()
-
-
 def _retry_possible(objects, batch, rid, member, hold, *, native):
     unsealed = member["job_status"] == "failed" and not member.get("interruption")
     if not unsealed and (not hold or (hold == "quarantine" and member.get("quarantine"))):
@@ -583,7 +546,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
-    with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=EXPORT_READERS) as reads, ExitStack() as scans:
+    with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=EXPORT_READERS) as reads:
         fcntl.flock(lock, fcntl.LOCK_EX)
         objects = ExportReads(objects, reads, EXPORT_READERS, overlap_receipts=True,
                               cache=VerifiedObjectCache.open(directory.parent / "export-object-cache"))
@@ -600,7 +563,6 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             # Snapshot retention reads an index's time as when it was last current.
             os.utime(directory / "snapshots" / (old_digest + ".json"))
             old = json.loads(contents)["offers"]
-        checked = scans.enter_context(_sealed_interruptions(objects, old))
         known = _roster_digests(directory, old_digest)
         prompt = json.loads(read_file(private_root / "prompt.json"))
         paid = private_root / "paid"
@@ -664,7 +626,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             inputs[batch] = (raw, data)
 
         # Interrupted jobs are spread across many sparse batches. Feed all of
-        # their mutable pointers through the same readers once per tick.
+        # their absent pointers through the same readers once per tick.
         def failed_pointer(item):
             batch, rid, name, path = item
             return batch, rid, name, _partial_pointer(objects, f"collection/{batch}/{rid}/{path}")
@@ -675,16 +637,28 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             return (rid for group in old[batch].values()
                     for rid, member in group["members"].items() if member["job_status"] == "failed")
 
-        sealed = checked.result()
-        paths = (
-            (batch, rid, name, path)
-            for batch, (_, data) in inputs.items() if data.experiment
-            for rid in failed_runs(batch, data)
-            for name, path in (("interruption", "interruption.json"), ("quarantine", "saved/quarantine.json"))
-            if name != "interruption" or (batch, rid) not in sealed
-        )
-        # Quarantines and every new, missing or changed interruption use the original late scan.
-        pointers = defaultdict(dict, {key: {"interruption": digest} for key, digest in sealed.items()})
+        # These pointers are write-once. Every writer creates them with an S3
+        # If-None-Match condition, the bucket is versioned under Object Lock, and
+        # the collection role cannot delete. A pointer this verified index already
+        # holds is therefore final. Only an absent pointer can still appear, for
+        # example a provider callback that quarantines a run after it failed, so
+        # every absent or unreadable pointer is read again on each tick.
+        pointers = defaultdict(dict)
+        paths = []
+        for batch, (_, data) in inputs.items():
+            failed = list(failed_runs(batch, data)) if data.experiment else ()
+            if not failed:
+                continue
+            prior = {rid: member for group in old.get(batch, {}).values()
+                     for rid, member in group["members"].items()}
+            for rid in failed:
+                member = prior.get(rid, {})
+                for name, path in (("interruption", "interruption.json"), ("quarantine", "saved/quarantine.json")):
+                    digest = member.get(name) if member.get("job_status") == "failed" else None
+                    if isinstance(digest, str) and intake.SHA.fullmatch("sha256:" + digest):
+                        pointers[batch, rid][name] = digest
+                    else:
+                        paths.append((batch, rid, name, path))
         for batch, rid, name, digest in ordered_reads(objects, failed_pointer, paths):
             pointers[batch, rid][name] = digest
 
@@ -693,7 +667,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             by_case = defaultdict(dict)
             if data.rows is None:
                 # The database proved these rows equal the ones behind the current index.
-                # Their members are the same; every mutable object pointer is still rechecked.
+                # Their members are the same; every pointer that could still appear is rechecked.
                 for case, group in old[batch].items():
                     for rid, prior in group["members"].items():
                         member = {field: prior[field] for field in MEMBER_ROSTER_FIELDS}

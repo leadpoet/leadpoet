@@ -31,6 +31,20 @@ TEACHER_STAGES = tuple(f"{pair}_{stage}" for stage in STAGES for pair in campaig
 ALL_STAGES = STAGES + TEACHER_STAGES
 ACTION_PROTOCOL = "p_panel_json_actions_v1"
 _SLOTS = {"price_check": 80, "remainder": 1520}
+# RESEARCH LAB, 2026-12-11, within the 60 USD Gavin approved for the read: every slot of an
+# open-teacher price check after its canary pair (slots 2 to 79) may spend at most 0.15 USD of
+# provider charges, about 5x the largest settled canary. The batch keeps its manifest, batch ID and
+# per-model caps, so the canary pair keeps its ranked caps and digests. The database enforces the
+# same per-slot cap (`arena_ops.slot_cap_override_v1`, migration 931).
+CAPPED_STAGES = tuple(f"{pair}_price_check" for pair in campaign.TEACHER_PAIRS)
+CAPPED_SLOT_MICROUSD = 150_000
+
+
+def slot_cap(stage: str, slot: int, model: str) -> int:
+    """A slot's spend cap: the model's ranked cap, or the capped price-check remainder's 0.15 USD."""
+    if stage in CAPPED_STAGES and type(slot) is int and 2 <= slot < _SLOTS["price_check"]:
+        return CAPPED_SLOT_MICROUSD
+    return campaign.ROSTER_CAPS_MICROUSD[model]
 
 
 def stage_arms(stage: str):
@@ -86,7 +100,8 @@ def _plan(stage: str):
     blob = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                       allow_nan=False).encode()
     batch = "pool-" + sha256(blob).hexdigest()
-    slots = [[batch, index * len(models) + arm, bank.scenario_id(unit), model, 1, caps[model]]
+    slots = [[batch, index * len(models) + arm, bank.scenario_id(unit), model, 1,
+              slot_cap(stage, index * len(models) + arm, model)]
              for index, unit in enumerate(units) for arm, model in enumerate(models)]
     pair = sum(caps[model] for model in models)
     if (len(models) != 2 or len(slots) != _SLOTS[units_of] or sum(slot[-1] for slot in slots[:2]) > pair
@@ -121,4 +136,5 @@ def load(raw):
 
 
 __all__ = ["ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "SCHEMA", "STAGES", "TEACHER_EXPERIMENT",
-           "TEACHER_STAGES", "batch_id", "load", "plan", "stage_arms", "stage_models", "stage_units"]
+           "TEACHER_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "load", "plan", "slot_cap",
+           "stage_arms", "stage_models", "stage_units"]

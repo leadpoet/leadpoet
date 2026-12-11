@@ -65,7 +65,8 @@ def lease(slot, experiment=EXPERIMENT, **changes):
     case, arm, _ = experiment.slots[slot]
     return {**dict(job_id=f"job-{slot}", lease_token="lease", slot=slot, mode="live", batch_id=experiment.batch_id,
                    model=arm["model"], scenario_id=case["scenario_id"], harness_commit=cases.HARNESS_COMMIT,
-                   price_microusd=0, budget_microusd=arm["budget_microusd"], reward_rate_bps=13000,
+                   price_microusd=0, budget_microusd=spec.slot_cap(experiment.raw["stage"], slot, arm["model"]),
+                   reward_rate_bps=13000,
                    miner_hotkey="miner", owner_coldkey="owner"), **changes}
 
 
@@ -245,12 +246,14 @@ def test_broker_turn_binds_lease_route_budget_and_request_shape(monkeypatch, slo
 
 
 @pytest.mark.parametrize("stage", sorted(TEACHER))
-@pytest.mark.parametrize("slot", [0, 1])
+@pytest.mark.parametrize("slot", [0, 1, 2, 3])
 def test_worker_settles_a_teacher_lease_as_evaluation_only_and_reports_its_stage(monkeypatch, stage, slot):
     experiment = TEACHER[stage]
     models = spec.stage_models(stage)
     job = lease(slot, experiment)
-    assert (job["model"], job["budget_microusd"]) == (models[slot], ranked_campaign.CAPS_MICROUSD[models[slot]])
+    # The canary pair keeps the model's ranked cap; every later price-check slot is capped at 0.15 USD.
+    cap = ranked_campaign.CAPS_MICROUSD[models[slot % 2]] if slot < 2 else 150_000
+    assert (job["model"], job["budget_microusd"]) == (models[slot % 2], cap)
     args, completed, objects, timeouts = run_worker(monkeypatch, job, experiment=experiment)
     assert worker.execute(*args) == 1 and len(timeouts) == 2
     assert completed[0][2] == "accepted"
@@ -265,10 +268,12 @@ def test_worker_settles_a_teacher_lease_as_evaluation_only_and_reports_its_stage
     assert set(worker.blinded_summary(report)["arms"]) == set(models)
     # The stage's own arm, cap and batch, or nothing: no provider call is made for another lease.
     lease_differs, rate = "P-panel job differs from its original lease", "signed 1.30x reward rate"
-    for changes, refusal in (({"model": SONNET}, lease_differs), ({"model": models[1 - slot]}, lease_differs),
+    for changes, refusal in (({"model": SONNET}, lease_differs), ({"model": models[1 - slot % 2]}, lease_differs),
                              ({"budget_microusd": job["budget_microusd"] + 1}, lease_differs),
+                             ({"budget_microusd": ranked_campaign.CAPS_MICROUSD[models[slot % 2]] + (slot < 2)},
+                              lease_differs),
                              ({"batch_id": EXPERIMENT.batch_id}, lease_differs),
-                             ({"scenario_id": EXPERIMENT.slots[2][0]["scenario_id"]}, lease_differs),
+                             ({"scenario_id": EXPERIMENT.slots[2 if slot < 2 else 0][0]["scenario_id"]}, lease_differs),
                              ({"reward_rate_bps": 12500}, rate)):
         args, completed, objects, timeouts = run_worker(monkeypatch, lease(slot, experiment, **changes),
                                                         experiment=experiment)
@@ -278,7 +283,7 @@ def test_worker_settles_a_teacher_lease_as_evaluation_only_and_reports_its_stage
 
 
 @pytest.mark.parametrize("stage", sorted(TEACHER))
-@pytest.mark.parametrize("slot", [0, 1])
+@pytest.mark.parametrize("slot", [0, 1, 2, 3])
 def test_broker_turn_binds_a_teacher_lease_to_its_own_pair_routes_and_caps(monkeypatch, stage, slot):
     monkeypatch.setattr(collection_broker.broker, "max_openrouter_cost_microusd", lambda *a, **kw: 1234)
     experiment = TEACHER[stage]
@@ -310,6 +315,7 @@ def test_broker_turn_binds_a_teacher_lease_to_its_own_pair_routes_and_caps(monke
         (broker(batch_id=others[0].batch_id), body),
         (broker(batch_id=others[1].batch_id, routes=others[1].routes), body),
         (broker(budget_microusd=job["budget_microusd"] + 1), body),
+        (broker(budget_microusd=ranked_campaign.CAPS_MICROUSD[model] + (slot < 2)), body),
         (broker(mode="pilot"), body),
         (broker(model=SONNET), sonnet_body),
         (broker(model=SONNET, budget_microusd=campaign.CAPS_MICROUSD[SONNET], routes=campaign.ROUTES), sonnet_body),

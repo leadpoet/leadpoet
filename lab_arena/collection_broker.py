@@ -1022,7 +1022,7 @@ class CollectionBroker:
                 or not isinstance(body, dict)
                 or body.get("model") != model or body.get("provider") != p_panel_campaign.provider_policy(model)
                 or body.get("max_tokens") != p_panel_campaign.MAX_OUTPUT_TOKENS
-                or self.job["budget_microusd"] != p_panel_campaign.ROSTER_CAPS_MICROUSD[model]):
+                or self.job["budget_microusd"] != collection_p_panel_spec.slot_cap(stage, self.job.get("slot"), model)):
             raise CollectionCallError("request differs from the P-panel evaluation lease")
         wire = ranked_campaign.wire_bytes(body)
         reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body,

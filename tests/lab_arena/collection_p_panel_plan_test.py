@@ -85,9 +85,14 @@ def test_each_teacher_pair_runs_the_gap_read_units_once_per_model(units_of, coun
     assert {arm["model"]: arm["route"] for arm in manifest["arms"]} in ranked_campaign.EVALUATION_ROUTE_SETS
     even, odd = (arm[0] for arm in TEACHERS[pair])
     assert [row[1] for row in slots] == list(range(count)) and {row[0] for row in slots} == {batch}
+    # The price check's slots after its canary pair are capped at 0.15 USD each (owner approval of
+    # 2026-12-11); every other slot keeps its model's ranked cap.
+    capped = units_of == "price_check"
     assert all(row[3] == (even, odd)[row[1] % 2] and row[4] == 1
-               and row[5] == campaign.ROSTER_CAPS_MICROUSD[row[3]] for row in slots)
-    assert sum(row[-1] for row in slots) == cap * per_unit and sum(row[-1] for row in slots[:2]) == cap
+               and row[5] == (150_000 if capped and row[1] >= 2 else campaign.ROSTER_CAPS_MICROUSD[row[3]])
+               for row in slots)
+    total = cap + (count - 2) * 150_000 if capped else cap * per_unit
+    assert sum(row[-1] for row in slots) == total and sum(row[-1] for row in slots[:2]) == cap
 
 
 def test_the_six_teachers_cover_every_unit_once_and_leave_the_gap_read_alone():
@@ -98,8 +103,8 @@ def test_the_six_teachers_cover_every_unit_once_and_leave_the_gap_read_alone():
     assert spec.TEACHER_STAGES == tuple(f"{pair}_{stage}" for stage in spec.STAGES for pair in TEACHERS)
     caps = {stage: sum(row[-1] for row in spec.plan(stage)[2]) for stage in spec.TEACHER_STAGES}
     price_check = [stage for stage in spec.TEACHER_STAGES if stage.endswith("_price_check")]
-    assert sum(caps[stage] for stage in price_check) == 320_000_000 == 40 * 8_000_000
-    assert sum(caps.values()) == 6_400_000_000 == 800 * 8_000_000
+    assert sum(caps[stage] for stage in price_check) == 43_100_000 == 8_000_000 + 234 * 150_000
+    assert sum(caps.values()) == 43_100_000 + 6_080_000_000 == 43_100_000 + 760 * 8_000_000
     assert sum(len(spec.plan(stage)[2]) for stage in price_check) == 240
     assert sum(len(spec.plan(stage)[2]) for stage in spec.TEACHER_STAGES) == 4800 == 800 * 6
     # The gap read keeps its arms, caps and totals.
@@ -178,8 +183,8 @@ def test_operator_preview_writes_native_receipt_once(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("pair,canary_cap,rest_cap", [
-    ("qwen_deepseek", 3_000_000, 117_000_000), ("kimi_mistral", 4_000_000, 156_000_000),
-    ("nemotron_flash", 1_000_000, 39_000_000)])
+    ("qwen_deepseek", 3_000_000, 11_700_000), ("kimi_mistral", 4_000_000, 11_700_000),
+    ("nemotron_flash", 1_000_000, 11_700_000)])
 def test_operator_preview_names_each_teacher_receipt_after_its_own_experiment(pair, canary_cap, rest_cap):
     stage = f"{pair}_price_check"
     canary, first = preview(stage, "canary")

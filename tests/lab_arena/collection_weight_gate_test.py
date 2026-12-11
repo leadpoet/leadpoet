@@ -69,9 +69,9 @@ def test_zero_threshold_disables():
 
 
 def test_settings_from_environment():
-    assert gate.settings({}) == (1080, 0, HOTKEY)
+    assert gate.settings({}) == (450, 0, HOTKEY)
     assert gate.settings({gate.MAX_AGE_ENV: "720", gate.UID_ENV: "3", gate.HOTKEY_ENV: "x"}) == (720, 3, "x")
-    assert gate.settings({gate.MAX_AGE_ENV: "nope"}) == (1080, 0, HOTKEY)
+    assert gate.settings({gate.MAX_AGE_ENV: "nope"}) == (450, 0, HOTKEY)
 
 
 def test_governed_claim_is_held_while_paused_and_admitted_when_open():

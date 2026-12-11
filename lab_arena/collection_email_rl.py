@@ -40,8 +40,12 @@ CAP_MICROUSD = 50_000
 # route instead, as on the GTM rosters that settled on the same routes. On the
 # 2026-12-10 canaries Kimi and Mistral spent 99% of those ceilings reasoning and
 # stopped on length, so their *_off cells (migration 923) draft with reasoning off
-# at 800 tokens, as Mini does.
+# at 800 tokens, as Mini does. Mistral-Large-4 rejects reasoning off (Mistral error
+# 3051: effort must be low, medium or high), so its mistral_low cell (migration 928)
+# reasons at low effort. The vault admits reasoning that is on only above a
+# 1,024-token ceiling; on Dec 11 probes low effort spent 258-923 reasoning tokens.
 MAX_OUTPUT_TOKENS = 800
+LOW_REASONING_MAX_TOKENS = 2048
 FROZEN_PATH = Path(__file__).with_name("email_rl_requests.json")
 INPUTS_SUBDIR = "email-rl"
 
@@ -59,20 +63,22 @@ BLOCKS: Dict[str, Dict[str, Any]] = {
 }
 
 GLM_53 = "z-ai/glm-5.3"
-# cell: (block, model Poet requested, model run, reasoning off). z-ai/glm-5.3 has no
+# cell: (block, model Poet requested, model run, reasoning): reasoning is None for the
+# provider default, "off" or "low". z-ai/glm-5.3 has no
 # strict-ZDR evaluation route, so its cell runs the nearest admitted open model.
 # A model may run in more than one cell; each cell's frozen request hashes differ,
 # and the gateway finds the cell from the exact request. Cells are never edited
 # once registered: kimi and mistral (911) keep their paid history.
-CELLS: Dict[str, Tuple[str, str, str, bool]] = {
-    "mini": ("anchors", ranked_campaign.MINI, ranked_campaign.MINI, True),
-    "kimi": ("anchors", ranked_campaign.KIMI_K31_PRO, ranked_campaign.KIMI_K31_PRO, False),
-    "mistral": ("anchors", GLM_53, ranked_campaign.MISTRAL_LARGE_4, False),
-    "flash": ("anchors", ranked_campaign.DEEPSEEK_V41_FLASH, ranked_campaign.DEEPSEEK_V41_FLASH, False),
-    "luna": ("closed_eval", ranked_campaign.LUNA, ranked_campaign.LUNA, False),
-    "sol": ("closed_eval", ranked_campaign.SOL, ranked_campaign.SOL, False),
-    "kimi_off": ("anchors", ranked_campaign.KIMI_K31_PRO, ranked_campaign.KIMI_K31_PRO, True),
-    "mistral_off": ("anchors", GLM_53, ranked_campaign.MISTRAL_LARGE_4, True),
+CELLS: Dict[str, Tuple[str, str, str, Optional[str]]] = {
+    "mini": ("anchors", ranked_campaign.MINI, ranked_campaign.MINI, "off"),
+    "kimi": ("anchors", ranked_campaign.KIMI_K31_PRO, ranked_campaign.KIMI_K31_PRO, None),
+    "mistral": ("anchors", GLM_53, ranked_campaign.MISTRAL_LARGE_4, None),
+    "flash": ("anchors", ranked_campaign.DEEPSEEK_V41_FLASH, ranked_campaign.DEEPSEEK_V41_FLASH, None),
+    "luna": ("closed_eval", ranked_campaign.LUNA, ranked_campaign.LUNA, None),
+    "sol": ("closed_eval", ranked_campaign.SOL, ranked_campaign.SOL, None),
+    "kimi_off": ("anchors", ranked_campaign.KIMI_K31_PRO, ranked_campaign.KIMI_K31_PRO, "off"),
+    "mistral_off": ("anchors", GLM_53, ranked_campaign.MISTRAL_LARGE_4, "off"),
+    "mistral_low": ("anchors", GLM_53, ranked_campaign.MISTRAL_LARGE_4, "low"),
 }
 ROSTERS = tuple(CELLS)
 
@@ -102,9 +108,11 @@ SYSTEM_INSTRUCTION = (
 
 
 def max_tokens(cell: str) -> int:
-    _, _, model, reasoning_off = CELLS[cell]
-    if reasoning_off:
+    _, _, model, reasoning = CELLS[cell]
+    if reasoning == "off":
         return MAX_OUTPUT_TOKENS
+    if reasoning == "low":
+        return LOW_REASONING_MAX_TOKENS
     return max(MAX_OUTPUT_TOKENS, ranked_campaign.gtm_workflow_max_tokens(model))
 
 
@@ -203,7 +211,7 @@ def request_for(cell: str, prompt: str) -> Dict[str, Any]:
     from lab_arena.evaluation_request_options import REASONING_OFF, with_options
     from lead_order_vault.vault import check_evaluation_body
 
-    _, _, model, reasoning_off = CELLS[cell]
+    _, _, model, reasoning = CELLS[cell]
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("email RL prompt is empty")
     request = {
@@ -217,8 +225,8 @@ def request_for(cell: str, prompt: str) -> Dict[str, Any]:
         "provider": ranked_campaign.provider_policy(model),
         "usage": {"include": True},
     }
-    if reasoning_off:
-        return with_options(request, REASONING_OFF)
+    if reasoning:
+        return with_options(request, {"off": REASONING_OFF, "low": {"reasoning": {"effort": "low"}}}[reasoning])
     check_evaluation_body(request, len(ranked_campaign.wire_bytes(request)))
     return request
 
@@ -285,7 +293,7 @@ def freeze(blocks: Mapping[str, Path], canaries: Mapping[str, str]) -> Dict[str,
 
 
 def manifest(cell: str) -> Dict[str, Any]:
-    block, requested, model, reasoning_off = CELLS[cell]
+    block, requested, model, reasoning = CELLS[cell]
     briefs = slot_briefs(cell)
     return {
         "schema": SCHEMA,
@@ -303,7 +311,7 @@ def manifest(cell: str) -> Dict[str, Any]:
             "model": model,
             "role": "evaluation",
             "repeats": 1,
-            "reasoning_effort": "off" if reasoning_off else "default",
+            "reasoning_effort": reasoning or "default",
             "max_tokens": max_tokens(cell),
             "budget_microusd": CAP_MICROUSD,
         }],

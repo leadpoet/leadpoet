@@ -1,6 +1,6 @@
 # Email RL draft rosters
 
-Rosters, routes and receipt digests are owned by [`lab_arena/email_rl_requests.json`](../lab_arena/email_rl_requests.json), `scripts/911-email-rl-evaluation-rosters.sql`, `scripts/923-email-rl-reasoning-off-rosters.sql` and `scripts/926-canary-provider-refusal.sql`, and checked by `tests/lab_arena/collection_email_rl_test.py`. Why the arms look the way they do:
+Rosters, routes and receipt digests are owned by [`lab_arena/email_rl_requests.json`](../lab_arena/email_rl_requests.json), `scripts/911-email-rl-evaluation-rosters.sql`, `scripts/923-email-rl-reasoning-off-rosters.sql`, `scripts/926-canary-provider-refusal.sql` and `scripts/928-email-rl-mistral-low-roster.sql`, and checked by `tests/lab_arena/collection_email_rl_test.py`. Why the arms look the way they do:
 
 - **Output tokens:** 800, as the briefs specify, for Mini with reasoning off.
   Reasoning-default arms keep their GTM ceilings (Kimi 2,048; Mistral, Flash and
@@ -9,6 +9,11 @@ Rosters, routes and receipt digests are owned by [`lab_arena/email_rl_requests.j
   of their ceiling on reasoning and stopped on length, so neither 911 roster can
   release its remainder. `kimi_off` and `mistral_off` run the same Poet cells
   with reasoning off at 800 tokens. The 911 rosters keep their paid history.
+- **Mistral low (928):** Mistral rejects reasoning off for Mistral-Large-4
+  (error 3051: effort must be low, medium or high), so the `mistral_off` canary
+  failed with HTTP 400 and that roster stays held. `mistral_low` reasons at low
+  effort with a 2,048-token ceiling. The vault admits reasoning that is on only
+  above 1,024 tokens. Its scores reflect light reasoning, not reasoning off.
 - **GLM-5.3:** it has no strict-ZDR evaluation route, so Mistral-Large-4 runs in
   its place.
 - **Canaries:** slot 0 is the cell's Poet canary brief and slot 1 is the next

@@ -14,10 +14,15 @@ from lead_order_vault.vault import EVALUATION_NAMESPACE, EVALUATION_PURPOSE, Vau
 
 MIGRATION = Path(__file__).resolve().parents[2] / "scripts" / "911-email-rl-evaluation-rosters.sql"
 MIGRATION_923 = MIGRATION.with_name("923-email-rl-reasoning-off-rosters.sql")
+MIGRATION_928 = MIGRATION.with_name("928-email-rl-mistral-low-roster.sql")
 REASONING_OFF_CELLS = ("kimi_off", "mistral_off")
+# Cells registered after 911: the gateway reaches them only through consume v1.
+LATER_CELLS = REASONING_OFF_CELLS + ("mistral_low",)
 
 
 def migration_for(cell):
+    if cell == "mistral_low":
+        return MIGRATION_928
     return MIGRATION_923 if cell in REASONING_OFF_CELLS else MIGRATION
 
 
@@ -30,6 +35,7 @@ BATCHES = {
     "sol": "pool-3b82e91511b113d6ff9db044f4884881830ea486571969be08ba820db07d7bb9",
     "kimi_off": "pool-3b1bbafe8b0d90bee5bf7e323625a9c3b7cb2fdeb26235108c06b7d7ae8fd00c",
     "mistral_off": "pool-2d4a19a7d50400d7d58122ff43cdbf25b5a25b937c1ead0b469c5a5769d6e877",
+    "mistral_low": "pool-34538f54832d65a04277d974a200ad5bbc4997d93f58053e504ae93fd0a0d031",
 }
 
 SCOPES = {
@@ -49,6 +55,8 @@ SCOPES = {
     ("kimi_off", False): "eb4c094ef3d0d848a42149243eb436d26949aa0d9c329b2fa7b3dda8389dcef9",
     ("mistral_off", True): "16c988bf456710eb4d3afe7a79cf660c59eca955354d1df2c53096510641c497",
     ("mistral_off", False): "f601dfe2213f6313d7d7282da94f7429315fc87798505caa20271504466b7a56",
+    ("mistral_low", True): "da0a6b0e80322209a3cae0fd45f354b7f145214fe33137b10d67233f6155d5c4",
+    ("mistral_low", False): "55e23913bd17532af1986d912c8d0cec15e3b8da2b879f5c651e0ebaa147e1c8",
 }
 
 
@@ -69,7 +77,7 @@ def test_receipts_match_their_migration(tmp_path, capsys, cell, canary):
     assert f"('{SCOPES[cell, canary]}',{plan['selected_slots']},{plan['selected_cap_microusd']}::bigint)" in sql
 
 
-@pytest.mark.parametrize("path", [MIGRATION, MIGRATION_923])
+@pytest.mark.parametrize("path", [MIGRATION, MIGRATION_923, MIGRATION_928])
 def test_migration_scenarios_and_batches_match_the_frozen_slots(path):
     sql = path.read_text()
     rows = re.findall(r"\(email_(\w+),\w+,'([^']+)',(\d+),(\d+),(\d+)\)", sql)
@@ -102,6 +110,25 @@ def test_reasoning_off_cells_are_new_rosters_for_the_same_poet_cells():
         assert {index[(model, h)][0] for h in email_rl.slot_hashes(cell)} == {cell}
 
 
+def test_mistral_low_is_a_new_low_effort_roster_for_the_glm_cell():
+    # Mistral rejects reasoning off for this model (error 3051), so the cell reasons at low effort.
+    cell = "mistral_low"
+    assert email_rl.CELLS[cell] == ("anchors", email_rl.GLM_53, ranked_campaign.MISTRAL_LARGE_4, "low")
+    assert email_rl.poet_cell(cell) == email_rl.poet_cell("mistral") == email_rl.poet_cell("mistral_off")
+    assert email_rl.slot_briefs(cell) == email_rl.slot_briefs("mistral")
+    for old in ("mistral", "mistral_off"):
+        assert not set(email_rl.slot_hashes(cell)) & set(email_rl.slot_hashes(old))
+        assert email_rl.batch_id(cell) != email_rl.batch_id(old)
+    body = email_rl.request_for(cell, "Write to the fixture buyer.")
+    assert body["reasoning"] == {"effort": "low"}
+    # The vault admits reasoning that is on only above a 1,024-token ceiling.
+    assert body["max_tokens"] == email_rl.LOW_REASONING_MAX_TOKENS == 2048 > 1024
+    assert email_rl.manifest(cell)["arms"][0]["reasoning_effort"] == "low"
+    # The cells registered before 928 keep their exact settings, so their frozen hashes stand.
+    assert [email_rl.manifest(c)["arms"][0]["reasoning_effort"] for c in ("mini", "kimi", "kimi_off")] == [
+        "off", "default", "off"]
+
+
 def test_closed_models_see_only_evaluation_briefs():
     closed = {ranked_campaign.LUNA, ranked_campaign.SOL}
     for cell, (block, requested, model, _) in email_rl.CELLS.items():
@@ -132,7 +159,7 @@ def test_request_is_a_strict_single_route_evaluation_body(cell):
     assert body["model"] == model and body["max_tokens"] == email_rl.max_tokens(cell)
     assert body["provider"] == ranked_campaign.provider_policy(model)
     assert body["response_format"] == email_rl.RESPONSE_SCHEMA
-    assert ("reasoning" in body) is email_rl.CELLS[cell][3]
+    assert ("reasoning" in body) is (email_rl.CELLS[cell][3] is not None)
     with pytest.raises(ValueError):
         email_rl.request_for(cell, " ")
 
@@ -159,7 +186,7 @@ def _authorize(monkeypatch, cell, wire, calls, scope=None):
                                      header)
 
 
-@pytest.mark.parametrize("cell", [c for c in email_rl.ROSTERS if not email_rl.CELLS[c][3] or c in REASONING_OFF_CELLS])
+@pytest.mark.parametrize("cell", [c for c in email_rl.ROSTERS if not email_rl.CELLS[c][3] or c in LATER_CELLS])
 def test_gateway_admits_only_the_frozen_email_rl_request(monkeypatch, cell):
     model = email_rl.CELLS[cell][2]
     body = email_rl.request_for(cell, "Write to the fixture buyer.")
@@ -244,9 +271,10 @@ def test_migration_keeps_every_910_batch_on_the_job_row_consume_path():
         return set(re.findall(r"pool-[0-9a-f]{64}", text[start:text.index("$$;", start)]))
 
     previous = v2(root / "910-p-panel-evaluation-roster.sql")
-    assert v2(MIGRATION) == previous | {BATCHES[c] for c in BATCHES if c not in REASONING_OFF_CELLS}
-    # 923's rosters are reached only through v1, bound to the roster the exact request names.
+    assert v2(MIGRATION) == previous | {BATCHES[c] for c in BATCHES if c not in LATER_CELLS}
+    # 923's and 928's rosters are reached only through v1, bound to the roster the exact request names.
     assert "consume_evaluation_request_v2" not in MIGRATION_923.read_text()
+    assert "consume_evaluation_request_v2" not in MIGRATION_928.read_text()
 
 
 @pytest.mark.parametrize("slot,content,status,stored_draft", [

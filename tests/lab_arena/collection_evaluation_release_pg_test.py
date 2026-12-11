@@ -972,3 +972,34 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     for cell in ("mini", "kimi", "mistral", "flash", "luna", "sol"):
         assert p.sql(canary_sql, (email_rl.batch_id(cell),), owner=True) is True
     assert p.sql(canary_sql, (pr_batch,), owner=True) is True
+
+    # 21. Migration 928: a low-reasoning Mistral roster for the same GLM-5.3 Poet cell. Its
+    # requests bind to it through v1; the job-row v2 path and the held 923 roster refuse them.
+    install(p, 928)
+    install(p, 928)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 102
+    ml_batch = email_rl.batch_id("mistral_low")
+    ml_model = email_rl.CELLS["mistral_low"][2]
+    ml_routes = email_rl.routes("mistral_low")
+    ml_cases = [email_rl.scenario_for(b) for b in email_rl.slot_briefs("mistral_low")]
+    for slot in range(3):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
+              (ml_batch, slot), owner=True)
+
+    def claim_low():
+        return claim_eval(ml_batch, email_rl.SOURCE, ml_cases, [ml_model] * len(ml_cases),
+                          {ml_model: email_rl.CAP_MICROUSD}, ml_routes, ml_model)
+
+    m0 = claim_low()
+    assert (m0["slot"], m0["scenario_id"], m0["budget_microusd"]) == (0, ml_cases[0], 50_000)
+    settle_eval(m0, ml_routes[ml_model], "email-mistral_low-0", roster=ml_batch, other_roster=mistral_batch,
+                plain_refused=True)
+    m1 = claim_low()
+    assert (m1["slot"], m1["scenario_id"]) == (1, ml_cases[1])
+    assert claim_low() is None
+    settle_eval(m1, ml_routes[ml_model], "email-mistral_low-1", roster=ml_batch, other_roster=mistral_batch,
+                plain_refused=True)
+    m2 = claim_low()
+    assert (m2["slot"], m2["scenario_id"]) == (2, ml_cases[2])
+    assert p.rpc("finish", m2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+    assert claim_mistral() is None

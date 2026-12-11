@@ -1,5 +1,6 @@
 """Drive the finite release policy through native governed claims on a disposable ledger."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from uuid import uuid4
 
 from psycopg2.extras import Json
@@ -876,7 +877,29 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     install(p, 923)
     install(p, 923)
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 100
-    for cell, old in (("kimi_off", "kimi"), ("mistral_off", "mistral")):
+
+    def refuse_eval(job, route, label, roster, http_status, cost):
+        """The named roster authorizes the call; OpenRouter answers with an error and no reply."""
+        req_hash, resp_hash, boot = digest("req-" + label), digest("resp-" + label), str(uuid4())
+        assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", req_hash, 80)["status"] == "reserved"
+        named = "select public.collection_consume_evaluation_request_v1(" + ",".join(["%s"] * 14) + ")"
+        assert p.sql(named, (job["job_id"], token, "eval-0", req_hash, digest("lov1.ranked-evaluation-fixture"),
+                             job["miner_hotkey"], job["model"], route, 50, boot, roster, job["scenario_id"],
+                             None, None))["authorized"]
+        doc = {"boot_id": boot, "standing_job": job["job_id"], "standing_request": "eval-0",
+               "provider": "openrouter", "outcome": "response", "request_sha256": req_hash,
+               "response_sha256": resp_hash, "response_status": http_status, "generation_id": "gen-" + label}
+        assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", resp_hash, "gen-" + label, cost, http_status,
+                     Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc}))
+        assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+        p.sql("UPDATE collection_route_backoff SET unavailable_until=clock_timestamp()-interval '1 hour' "
+              "WHERE model=%s AND route=%s", (job["model"], route), owner=True)
+
+    # Slot 0 of each reasoning-off roster fails as it did in production on 2026-12-11: Kimi's
+    # with an unbilled OpenRouter 429, Mistral's with a settled HTTP 400. Slot 1 passes in
+    # full. A live slot never runs twice, so before 926 both remainders stay shut.
+    held = {}
+    for cell, old, refusal in (("kimi_off", "kimi", (429, None)), ("mistral_off", "mistral", (400, 0))):
         er_batch = email_rl.batch_id(cell)
         er_model = email_rl.CELLS[cell][2]
         er_routes = email_rl.routes(cell)
@@ -887,18 +910,65 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
             p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
                   (er_batch, slot), owner=True)
 
-        def claim_off():
+        def claim_off(er_batch=er_batch, er_cases=er_cases, er_models=er_models, er_caps=er_caps,
+                      er_routes=er_routes, er_model=er_model):
             return claim_eval(er_batch, email_rl.SOURCE, er_cases, er_models, er_caps, er_routes, er_model)
 
         e0 = claim_off()
         assert (e0["slot"], e0["scenario_id"], e0["budget_microusd"]) == (0, er_cases[0], 50_000)
-        settle_eval(e0, er_routes[er_model], f"email-{cell}-0", roster=er_batch,
-                    other_roster=email_rl.batch_id(old), plain_refused=True)
+        refuse_eval(e0, er_routes[er_model], f"email-{cell}-0", er_batch, *refusal)
         e1 = claim_off()
         assert (e1["slot"], e1["scenario_id"]) == (1, er_cases[1])
         assert claim_off() is None
         settle_eval(e1, er_routes[er_model], f"email-{cell}-1", roster=er_batch,
                     other_roster=email_rl.batch_id(old), plain_refused=True)
-        e2 = claim_off()
-        assert (e2["slot"], e2["scenario_id"]) == (2, er_cases[2])
-        assert p.rpc("finish", e2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+        assert claim_off() is None
+        assert state(p, er_batch, er_model)["reason"] == "required_canary"
+        held[cell] = (claim_off, er_batch, er_cases, e0["job_id"])
+
+    # 20. Migration 926: one canary slot may be an unbilled OpenRouter 403/429 refusal when the
+    # other passed in full. Kimi's remainder opens; Mistral's HTTP 400 still holds its roster.
+    install(p, 926)
+    install(p, 926)
+    canary_sql = "select public.collection_evaluation_canary_complete_v1(%s)"
+    claim_kimi, kimi_batch, kimi_cases, kimi_refused = held["kimi_off"]
+    claim_mistral, mistral_batch, _, _ = held["mistral_off"]
+    assert p.sql(canary_sql, (kimi_batch,), owner=True) is True
+    assert p.sql(canary_sql, (mistral_batch,), owner=True) is False
+
+    def complete_if(change):
+        """Kimi's canary completeness after a fixture change that is rolled back. Ledger
+        triggers are off only while the change is written, so the probe reads raw rows."""
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL session_replication_role=replica")
+            cur.execute(change)
+            cur.execute("SET LOCAL session_replication_role=origin")
+            cur.execute(canary_sql, (kimi_batch,))
+            result = cur.fetchone()[0]
+            conn.rollback()
+        return result
+
+    refused_receipt = "UPDATE collection_call_receipts SET cost_microusd=%s WHERE job_id='" + kimi_refused + "'"
+    # Whatever the refusal settles at after a day must be zero to count; a charge never counts.
+    assert complete_if(refused_receipt % 0)
+    assert not complete_if(refused_receipt % 1)
+    assert not complete_if("UPDATE collection_call_receipts SET http_status=400 WHERE job_id='" + kimi_refused + "'")
+    assert not complete_if("UPDATE collection_call_receipts SET http_status=200 WHERE job_id='" + kimi_refused + "'")
+    # Two refused canary slots, or a refusal whose model never passed a canary, never count.
+    passed_slot = "(SELECT job_id FROM collection_jobs WHERE batch_id='" + kimi_batch + "' AND slot=1)"
+    assert not complete_if("UPDATE collection_jobs SET status='failed',artifact_sha256=NULL,price_microusd=0,"
+                           "accepted_epoch=NULL,quality='{}' "
+                           "WHERE job_id=" + passed_slot + "; UPDATE collection_call_receipts SET http_status=429,"
+                           "cost_microusd=NULL WHERE job_id=" + passed_slot)
+    assert not complete_if("ALTER TABLE collection_jobs DROP CONSTRAINT collection_synthetic_key_scope; "
+                           "UPDATE collection_batches SET models=jsonb_set(models,'{1}','\"other/model\"') "
+                           "WHERE batch_id='" + kimi_batch + "'; UPDATE collection_jobs SET model='other/model' "
+                           "WHERE job_id=" + passed_slot)
+    assert claim_mistral() is None
+    e2 = claim_kimi()
+    assert (e2["slot"], e2["scenario_id"]) == (2, kimi_cases[2])
+    assert p.rpc("finish", e2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+    # Every roster whose two canary slots passed in full is still complete.
+    for cell in ("mini", "kimi", "mistral", "flash", "luna", "sol"):
+        assert p.sql(canary_sql, (email_rl.batch_id(cell),), owner=True) is True
+    assert p.sql(canary_sql, (pr_batch,), owner=True) is True

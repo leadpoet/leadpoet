@@ -1,6 +1,6 @@
-# Email RL draft rosters (Migrations 911 and 923)
+# Email RL draft rosters (Migrations 911, 923 and 928)
 
-Eight `evaluation_chat_v1` rosters run the Poet-26B email RL briefs
+Nine `evaluation_chat_v1` rosters run the Poet-26B email RL briefs
 (`node/email_rl_briefs.py`, commit `36e6e911`) through the attested vault. Each
 roster holds one model. Each request is a single-turn chat that returns strict
 JSON `{subject, body, sources}`.
@@ -22,6 +22,7 @@ hash names its cell, and the gateway binds the lease to that cell's roster
 | `sol` | closed_eval | `openai/gpt-6.2-sol` (`azure`) | 200 | `pool-3b82e915…7bb9` |
 | `kimi_off` (923) | anchors | `moonshotai/kimi-k3.1-pro`, reasoning off (`deepinfra/bf16`) | 600 | `pool-3b1bbafe…d00c` |
 | `mistral_off` (923) | anchors | `mistralai/mistral-large-4-0`, reasoning off (`mistral/zdr`), for `z-ai/glm-5.3` | 600 | `pool-2d4a19a7…e877` |
+| `mistral_low` (928) | anchors | `mistralai/mistral-large-4-0`, low reasoning, 2,048 tokens (`mistral/zdr`), for `z-ai/glm-5.3` | 600 | `pool-34538f54…d031` |
 
 - **Briefs:** anchors cover all 600 briefs (`ER-s1..600`). `closed_eval` covers
   only the 200 validation and test briefs (`ER-s401..600`), so the closed models
@@ -36,6 +37,11 @@ hash names its cell, and the gateway binds the lease to that cell's roster
   of their ceiling on reasoning and stopped on length, so neither 911 roster can
   release its remainder. `kimi_off` and `mistral_off` run the same Poet cells
   with reasoning off at 800 tokens. The 911 rosters keep their paid history.
+- **Mistral low (928):** Mistral rejects reasoning off for Mistral-Large-4
+  (error 3051: effort must be low, medium or high), so the `mistral_off` canary
+  failed with HTTP 400 and that roster stays held. `mistral_low` reasons at low
+  effort with a 2,048-token ceiling. The vault admits reasoning that is on only
+  above 1,024 tokens. Its scores reflect light reasoning, not reasoning off.
 - **GLM-5.3:** it has no strict-ZDR evaluation route, so Mistral-Large-4 runs in
   its place.
 - **Reasoning off:** the Mini, `kimi_off` and `mistral_off` requests need vault
@@ -67,5 +73,5 @@ python -m scripts.queue_priority --receipt "$PRIVATE/email-rl-kimi-canary.json" 
 python -m scripts.prepare_collection_experiment email-rl attempts --roster kimi --out "$PRIVATE/email-rl-kimi-attempts.jsonl"
 ```
 
-Migration 911 pins twelve receipt digests and 923 pins four (one canary and one
+Migration 911 pins twelve receipt digests, 923 pins four and 928 pins two (one canary and one
 remainder per cell). `tests/lab_arena/collection_email_rl_test.py` checks those digests.

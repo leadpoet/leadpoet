@@ -125,6 +125,8 @@ def sweep(collection_root, database, objects, *, limit=1, clock=time.time):
             index["errors"][job] = {"at": int(clock()), "error": "Interrupted", "detail": "export did not finish"}
             _write_index(index_path, index)
             try:
+                if callable(objects):  # The watch opens its object store only for a job to export.
+                    objects = objects()
                 record = _export(root, entry, database, objects)
             except Exception as exc:  # Recorded per job; one bad job never blocks the others.
                 index["errors"][job] = {"at": int(clock()), "error": type(exc).__name__, "detail": str(exc)[:200]}
@@ -169,7 +171,7 @@ def tick(collection_root, database, env, *, budget, every=300, clock=time.time):
     prior = signal.signal(signal.SIGALRM, expired)
     try:
         signal.setitimer(signal.ITIMER_REAL, budget)
-        objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
+        objects = lambda: S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
         return sweep(collection_root, database, objects, limit=1, clock=clock)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)

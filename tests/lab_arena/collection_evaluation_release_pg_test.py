@@ -1137,8 +1137,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         assert unregistered()
 
     # 23. Migration 931 approves each teacher roster's remainder receipt (slots 2 to 79), sized from
-    # the canaries' settled costs. The operator's function now selects those 78 slots, and each
-    # arm's next claim is the unit after the canary. The 760-unit stages stay closed.
+    # the settled canaries. The operator's function now selects those 78 slots, and each arm's next
+    # claim is the unit after the canary. The whole-stage receipt and the 760-unit stages stay closed.
     install(p, 931)
     install(p, 931)
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 108
@@ -1162,9 +1162,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
             assert (job["slot"], job["scenario_id"], job["model"], job["budget_microusd"]) == (
                 slot, ot_cases[slot], model, ot_caps[model])
             settle_eval(job, ot_routes[model], f"open-teacher-{pair}-{slot}", extra_turn_allowed=True)
-        assert ot_cases[2] == pp_cases[2] != pp_cases[0]
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, None, True)
         for scope in ("canary", "remainder", None):
             with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
                 prioritize(f"{pair}_remainder", scope, True)
-        rest_batch = collection_p_panel_spec.batch_id(f"{pair}_remainder")
-        assert p.sql("SELECT count(*) FROM collection_batches WHERE batch_id=%s", (rest_batch,), owner=True) == 0
+        assert unregistered(collection_p_panel_spec.batch_id(f"{pair}_remainder"))

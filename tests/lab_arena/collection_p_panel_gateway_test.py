@@ -283,7 +283,6 @@ def test_929_admits_only_the_canary_receipts_and_nothing_of_the_remainder():
     assert sql.count("slot BETWEEN") == 3 == sql.count("slot BETWEEN 0 AND 79")
 
 
-
 def test_931_approves_only_the_three_price_check_remainder_receipts():
     preview = pytest.importorskip("scripts.collection_p_panel").preview
     sql, canaries = _sql(TEACHER_REST_MIGRATION), _sql(TEACHER_MIGRATION)
@@ -293,6 +292,7 @@ def test_931_approves_only_the_three_price_check_remainder_receipts():
     for pair, (_, _, plan_slots) in _teacher_plans().items():
         stage = f"{pair}_price_check"
         canary = preview(stage, "canary")[1]["scope_sha256"]
+        canary_cost = sum(row[-1] for row in plan_slots[:2])
         receipt, result = preview(stage, "remainder")
         digest, rows = result["scope_sha256"], plan_slots[2:]
         cost = sum(row[-1] for row in rows)
@@ -300,7 +300,7 @@ def test_931_approves_only_the_three_price_check_remainder_receipts():
         assert digest == sha256((json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
         # 931 refuses to run unless 929's canary scope is approved, then approves the remainder
         # receipt at its own 78 slots and the sum of their ranked caps.
-        assert f"('{canary}',2," in sql and f"('{canary}',2," in canaries
+        assert f"('{canary}',2,{canary_cost}::bigint)" in sql and f"('{canary}',2,{canary_cost}::bigint)" in canaries
         assert sql.count(f"'{digest}'") == 2 and f"remainder (78 slots, 39 units)',78,{cost})" in sql
         assert f"('{digest}',78,{cost}::bigint)" in sql
         required.append(canary)
@@ -308,13 +308,15 @@ def test_931_approves_only_the_three_price_check_remainder_receipts():
         slots, spend = slots + len(rows), spend + cost
     assert (slots, spend) == (234, 312_000_000)
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(required + approved)
-    assert "<> 3 THEN" in sql and sql.count("RAISE EXCEPTION") == 2
+    assert "<> 3 THEN" in sql and sql.count("RAISE EXCEPTION") == 3
+    assert "approved_scopes') IS NULL THEN\n  RAISE EXCEPTION" in sql
     # The 760-unit stages stay unopened: no batch and no receipt of theirs.
     for pair in campaign.TEACHER_PAIRS:
         assert spec.batch_id(f"{pair}_remainder") not in sql
         assert spec.batch_id(f"{pair}_price_check") not in sql
         for scope in ("canary", "remainder", None):
             assert preview(f"{pair}_remainder", scope)[1]["scope_sha256"] not in sql
+
 
 def test_929_chains_onto_the_928_predicates_and_the_922_job_row_list():
     before, after = _sql(TEACHER_PREDECESSOR), _sql(TEACHER_MIGRATION)

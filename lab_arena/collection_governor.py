@@ -13,7 +13,7 @@ from lab_arena import chain
 from lab_arena.collection_intake import CollectionIntake, correction_pair
 from lab_arena.collection_pool import LIVE_RESEARCH_GRANT_HASHES
 from lab_arena.collection_prices import CatalogError, endpoint_prices
-from lab_arena.collection_rewards import emission_valuation, price_epoch_emission
+from lab_arena.collection_rewards import emission_valuation, tao_usd
 
 
 def verified_funding_boundary(graph, cutover):
@@ -37,6 +37,18 @@ def prepare_epoch(graph, cutover, database, directory_lock, *, value=emission_va
     return register_epoch(database, directory_lock, epoch, block, anchor, lambda n: value(graph, n))
 
 
+def _reprice_boundary(block, anchor, values):
+    # collection_epoch_capacity_v1 checks the exact integer product and the oracle age.
+    alpha, price = values["miner_alpha_rao"], values["tao_rao_per_alpha"]
+    if type(alpha) is not int or alpha <= 0 or type(price) is not int or price <= 0:
+        raise ValueError("invalid stored epoch chain values")
+    observed = int(time.time())
+    usd, updated = tao_usd(observed)
+    return dict(block=block, block_hash=anchor, miner_alpha_rao=alpha, tao_rao_per_alpha=price,
+                tao_price_microusd=usd, price_updated_at=updated, observed_at=observed,
+                emission_microusd=alpha * price * usd // 10**18)
+
+
 def register_epoch(database, directory_lock, epoch, block, anchor, valuation_at):
     params = {"p_epoch": epoch, "p_boundary": block, "p_hash": anchor}
 
@@ -56,7 +68,7 @@ def register_epoch(database, directory_lock, epoch, block, anchor, valuation_at)
             if values is None:
                 valuation = valuation_at(block)
             else:
-                valuation = price_epoch_emission(block, anchor, values["miner_alpha_rao"], values["tao_rao_per_alpha"])
+                valuation = _reprice_boundary(block, anchor, values)
             if refresh(valuation) is not True:
                 raise ValueError("standing epoch has no measured funding capacity")
     return epoch

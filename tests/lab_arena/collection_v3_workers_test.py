@@ -1342,8 +1342,6 @@ def test_large_independent_c4_selection_verifies_only_probed_offers(tmp_path, mo
 
 def test_expired_funding_capacity_reprices_the_verified_boundary_without_archive(monkeypatch):
     """A live finalized header survives pruning, while the archive can still be behind it."""
-    from lab_arena import collection_rewards
-
     block = 9698436
     anchor = "0x" + "a" * 64
     cached = {"miner_alpha_rao": 147600823680, "tao_rao_per_alpha": 1955499}
@@ -1363,7 +1361,7 @@ def test_expired_funding_capacity_reprices_the_verified_boundary_without_archive
     def pruned(_):
         raise gov.chain.ArenaChainError("archive has not finalized the requested block")
 
-    monkeypatch.setattr(collection_rewards, "tao_usd", lambda _: (150_000_000, observed))
+    monkeypatch.setattr(gov, "tao_usd", lambda _: (150_000_000, observed))
     database = SimpleNamespace(rpc=rpc)
     assert gov.register_epoch(database, nullcontext, 26928, block, anchor, pruned) == 26928
     assert len(writes) == 1
@@ -1375,7 +1373,7 @@ def test_expired_funding_capacity_reprices_the_verified_boundary_without_archive
     def stale(_):
         raise ValueError("stale TAO/USD price")
 
-    monkeypatch.setattr(collection_rewards, "tao_usd", stale)
+    monkeypatch.setattr(gov, "tao_usd", stale)
     with pytest.raises(ValueError, match="stale TAO/USD"):
         gov.register_epoch(database, nullcontext, 26928, block, anchor, pruned)
     assert len(writes) == 1

@@ -92,15 +92,8 @@ def emission_valuation(
             alpha, price = _epoch_alpha_values(archive, block_hash)
         finally:
             archive.close()
-    return price_epoch_emission(start_block, block_hash, alpha, price, now=now, price_source=price_source)
-
-
-def price_epoch_emission(start_block, block_hash, alpha, price, *, now=time.time, price_source=None):
-    """Mark immutable finalized emission and exchange-rate inputs at a fresh TAO/USD price."""
-    if type(alpha) is not int or alpha < 0 or type(price) is not int or price <= 0:
-        raise ValueError("invalid finalized epoch valuation inputs")
     observed = int(now())
-    usd, updated = (price_source or tao_usd)(observed)
+    usd, updated = price_source(observed)
     return {
         "block": start_block,
         "block_hash": block_hash,

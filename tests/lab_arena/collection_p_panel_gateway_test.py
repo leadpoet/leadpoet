@@ -29,6 +29,7 @@ PREDECESSOR = SCRIPTS / "909-luna-icp-ranked-and-qwen-submit-checks.sql"
 REMAINDER_MIGRATION = SCRIPTS / "922-p-panel-remainder-evaluation-roster.sql"
 TEACHER_MIGRATION = SCRIPTS / "929-p-panel-open-teacher-price-check-rosters.sql"
 TEACHER_PREDECESSOR = SCRIPTS / "928-email-rl-mistral-low-roster.sql"
+TEACHER_REST_MIGRATION = SCRIPTS / "931-approve-p-panel-open-teacher-price-check-remainder.sql"
 TEACHERS = campaign.ROSTER_MODELS[2:]
 TOKEN = "unit-test-only-gateway-authentication"
 UNIT = cases.price_check_units()[0]
@@ -265,7 +266,7 @@ def test_929_admits_only_the_canary_receipts_and_nothing_of_the_remainder():
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(admitted) and len(set(admitted)) == 3
     assert "remainder (78 slots" not in sql
     # Nothing of the price check's other 234 slots or of the 760-unit stages: no batch, no receipt,
-    # in this or any other migration.
+    # in this or any other migration, except that 931 later approves the three held receipts.
     absent = list(held)
     for pair in campaign.TEACHER_PAIRS:
         absent.append(spec.batch_id(f"{pair}_remainder"))
@@ -274,12 +275,46 @@ def test_929_admits_only_the_canary_receipts_and_nothing_of_the_remainder():
     assert len(set(absent)) == 18
     for path in SCRIPTS.glob("[0-9]*-*.sql"):
         text = _sql(path)
-        assert not any(value in text for value in absent), path.name
+        banned = absent[len(held):] if path == TEACHER_REST_MIGRATION else absent
+        assert not any(value in text for value in banned), path.name
     pools = {value for value in _constants(sql).values() if value.startswith("pool-")}
     assert pools - set(_constants(_sql(TEACHER_PREDECESSOR)).values()) == {
         spec.batch_id(f"{pair}_price_check") for pair in campaign.TEACHER_PAIRS}
     assert sql.count("slot BETWEEN") == 3 == sql.count("slot BETWEEN 0 AND 79")
 
+
+
+def test_931_approves_only_the_three_price_check_remainder_receipts():
+    preview = pytest.importorskip("scripts.collection_p_panel").preview
+    sql, canaries = _sql(TEACHER_REST_MIGRATION), _sql(TEACHER_MIGRATION)
+    numbers = sorted(int(path.name.split("-", 1)[0]) for path in SCRIPTS.glob("[0-9]*-*.sql"))
+    assert numbers.count(931) == 1 and 929 in numbers
+    required, approved, slots, spend = [], [], 0, 0
+    for pair, (_, _, plan_slots) in _teacher_plans().items():
+        stage = f"{pair}_price_check"
+        canary = preview(stage, "canary")[1]["scope_sha256"]
+        receipt, result = preview(stage, "remainder")
+        digest, rows = result["scope_sha256"], plan_slots[2:]
+        cost = sum(row[-1] for row in rows)
+        assert receipt["slots"] == rows and len(rows) == 78
+        assert digest == sha256((json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
+        # 931 refuses to run unless 929's canary scope is approved, then approves the remainder
+        # receipt at its own 78 slots and the sum of their ranked caps.
+        assert f"('{canary}',2," in sql and f"('{canary}',2," in canaries
+        assert sql.count(f"'{digest}'") == 2 and f"remainder (78 slots, 39 units)',78,{cost})" in sql
+        assert f"('{digest}',78,{cost}::bigint)" in sql
+        required.append(canary)
+        approved.append(digest)
+        slots, spend = slots + len(rows), spend + cost
+    assert (slots, spend) == (234, 312_000_000)
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(required + approved)
+    assert "<> 3 THEN" in sql and sql.count("RAISE EXCEPTION") == 2
+    # The 760-unit stages stay unopened: no batch and no receipt of theirs.
+    for pair in campaign.TEACHER_PAIRS:
+        assert spec.batch_id(f"{pair}_remainder") not in sql
+        assert spec.batch_id(f"{pair}_price_check") not in sql
+        for scope in ("canary", "remainder", None):
+            assert preview(f"{pair}_remainder", scope)[1]["scope_sha256"] not in sql
 
 def test_929_chains_onto_the_928_predicates_and_the_922_job_row_list():
     before, after = _sql(TEACHER_PREDECESSOR), _sql(TEACHER_MIGRATION)

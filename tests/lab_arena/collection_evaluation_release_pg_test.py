@@ -1135,3 +1135,34 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                 cur.execute("UPDATE collection_jobs SET batch_id=%s WHERE job_id=%s", (rest_batch, teacher_canaries[pair]))
             conn.rollback()
         assert unregistered()
+
+    # 23. Migration 931 approves each teacher roster's remainder receipt (slots 2 to 79), sized from
+    # the canaries' settled costs. The operator's function now selects those 78 slots, and each
+    # arm's next claim is the unit after the canary. The 760-unit stages stay closed.
+    install(p, 931)
+    install(p, 931)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 108
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s", ("SN71 P-panel open-teacher ceiling price check %",),
+                 owner=True) == [6, 240, 320_000_000]
+    for pair, (even, odd) in p_panel_campaign.TEACHER_PAIRS.items():
+        stage = f"{pair}_price_check"
+        _, ot_batch, ot_slots = collection_p_panel_spec.plan(stage)
+        ot_cases = [slot[2] for slot in ot_slots]
+        ot_models = [slot[3] for slot in ot_slots]
+        ot_routes = {model: ranked_campaign.ALL_ROUTES[model] for model in (even, odd)}
+        ot_caps = {model: ranked_campaign.CAPS_MICROUSD[model] for model in (even, odd)}
+        rest = prioritize(stage, "remainder", True)
+        assert (rest["applied"], rest["slot_count"], rest["action_counts"]) == (True, 78, {"add": 78})
+        assert p.sql("SELECT jsonb_build_array(count(*),sum(draw_cap)) FROM collection_selected_slots WHERE batch_id=%s",
+                     (ot_batch,), owner=True) == [80, 40 * sum(ot_caps.values())]
+        for slot, model in ((2, even), (3, odd)):
+            job = claim_eval(ot_batch, p_panel_cases.HARNESS_COMMIT, ot_cases, ot_models, ot_caps, ot_routes, model)
+            assert (job["slot"], job["scenario_id"], job["model"], job["budget_microusd"]) == (
+                slot, ot_cases[slot], model, ot_caps[model])
+        assert ot_cases[2] == pp_cases[2] != pp_cases[0]
+        for scope in ("canary", "remainder", None):
+            with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                prioritize(f"{pair}_remainder", scope, True)
+        rest_batch = collection_p_panel_spec.batch_id(f"{pair}_remainder")
+        assert p.sql("SELECT count(*) FROM collection_batches WHERE batch_id=%s", (rest_batch,), owner=True) == 0

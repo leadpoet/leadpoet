@@ -1,22 +1,28 @@
 -- Inkling Mini student windows on fresh C3 brief and review packs, approved by Gavin on Dec 11 UTC.
 --
 -- Approve 14 owner opt-in auto-refill windows with 33,536 draws (503.04 USD of original
--- caps at 0.015 USD per draw). Mini jobs have settled at about 0.0021 USD on P10 brief,
--- 0.0009 on P9 review and 0.0015 on P10 review, so about 48 USD is expected before corrections.
--- The operator staged 174 hosted C3 packs with `prepare-v3 C3 --student-model
+-- provider caps at 0.015 USD per draw; 653.95 USD of reward targets at 1.30x). Mini jobs have
+-- settled at about 0.0021 USD on P10 brief, 0.0009 on P9 review and 0.0015 on P10 review, so
+-- about 48 USD of provider cost (about 63 USD of rewards) is expected before corrections.
+-- The operator staged 174 hosted C3 packs in three runs of `prepare-v3 C3 --student-model
 -- thinkingmachines/inkling-2-mini --recommended-caps --followups --all-variants
--- --ordinal-parity all`, using --start-pack to publish only the brief and review packs:
--- P10 brief and P10 review ordinals 1157-2399 (1,243 cases each) and P9 review ordinals
--- 694-2399 (1,706 cases), eight draws each. None of these cases had a Mini slot; the staging
--- tool refuses an equivalent funded slot.
--- Across all graded Mini runs to Dec 11, Mini failed 64% on P10 brief, 63% on P9 review and
--- 52% on P10 review, against 11-12% on the base packs of 925, so about 20,000 failed runs
--- are expected. The --followups watcher turns failed cases into C4 correction packs.
+-- --ordinal-parity all`, each with --start-pack set so that no base pack was published:
+-- P10 brief and P10 review ordinals 1157-1199 and 1200-2399 (1,243 cases each), and P9
+-- review only, ordinals 694-2399 (1,706 cases); eight draws each. The staging tool refuses
+-- a slot with the same registry revision, case, model and repeat among the gateway's
+-- offers, and it refused none.
+-- Across all graded Mini runs to Dec 11, Mini failed 64% of 3,371 P10 brief runs, 63% of
+-- 3,591 P9 review runs and 52% of 3,369 P10 review runs, against 11-12% on the base packs
+-- of 925, so about 20,000 failed runs are expected. The --followups watcher stages C4
+-- correction packs for failed cases, at most three per case.
 -- A read-only arena_ops.classify_registered_draws dry run at about 04:58Z Dec 11 reported
 -- every draw 'awaiting_native_registration': the packs register natively on their first
 -- claim, which register_auto_refill_reserve_v1 (875) accepts.
+-- The private receipts carry the scope label 926-mini-brief-review-window-N-of-14: they
+-- were hashed before 926 was taken by another migration, and the label is inside the hash.
 -- Windows run P10 brief, then P9 review, then P10 review. The 878 rule runs non-correction
--- windows oldest first, so these follow 925.
+-- windows oldest first, so these follow 925. No window holds a P8 draw, so a
+-- qualification-only refill pass (883, 884) skips all 14.
 -- Signed caps, the epoch governor, 1.30x rewards, grading and payment are unchanged.
 BEGIN;
 SET LOCAL search_path = pg_catalog;
@@ -101,7 +107,7 @@ BEGIN
          ('3f00d547adc74076ac9129109e79a4f440bd721cb763ef52f73c38576b76ef0f',2400,36000000::bigint),
          ('1caf37db9808be5e49efe90a80f7709e6f1bca0e495dac848718a2007d7d3170',2392,35880000::bigint)))
      <> 14 THEN
-    RAISE EXCEPTION 'approved 926 windows differ';
+    RAISE EXCEPTION 'approved 927 windows differ';
   END IF;
 END
 $reserve_check$;

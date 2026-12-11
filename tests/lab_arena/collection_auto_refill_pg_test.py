@@ -458,11 +458,11 @@ def test_925_approves_mini_student_windows_in_run_order(refill):
     ) == [str(i) for i in range(1, 8)]
 
 
-def test_926_approves_mini_brief_review_windows_in_run_order(refill):
+def test_927_approves_mini_brief_review_windows_in_run_order(refill):
     p = refill
     install(p, 878)
-    install(p, 926)
-    install(p, 926)
+    install(p, 927)
+    install(p, 927)
     assert p.sql(
         "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
         " where enabled and purpose ~ '^auto-refill: Inkling Mini brief and review window [0-9]+/14,'",

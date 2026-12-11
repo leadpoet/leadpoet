@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import re
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import secrets
 import sys
 import threading
@@ -248,7 +248,8 @@ _CLOSED_COST_MAX_ATTEMPTS = 24
 # Outcomes that mean the check never ran: the round yielded the store to live
 # traffic, or another thread already held it. No provider was asked, so these
 # are waits, not failed attempts.
-_CLOSED_COST_NON_ATTEMPT_STATUSES = frozenset({"yielded", "none", "in_progress"})
+_CLOSED_COST_NON_ATTEMPT_STATUSES = frozenset(
+    {"yielded", "deferred", "none", "in_progress"})
 _closed_cost_clock = time.monotonic
 # A delayed billing batch that takes longer than a public read is allowed to
 # take is evidence that the store is the scarce resource, not the batch. The
@@ -256,6 +257,14 @@ _closed_cost_clock = time.monotonic
 # so live traffic gets the capacity first. A batch that comes back inside the
 # budget clears the wait. Nothing is written off: every candidate, its order
 # and its liability are untouched, and the following batch sees them all.
+# A delayed billing batch must never occupy the store for longer than a public
+# read is allowed to wait for it. Once the batch has been running this long it
+# stops handing out new charge checks; the ones already in flight finish, and
+# every charge it did not reach is simply left for the next batch. Nothing is
+# written off and no liability changes. The next batch starts where this one
+# stopped, so a long candidate list is covered in slices instead of always
+# re-reading its head.
+_ACTIVE_DEEPLINE_BATCH_DEADLINE_SECONDS = 6.0
 _ACTIVE_DEEPLINE_SLOW_BATCH_SECONDS = 8.0
 _ACTIVE_DEEPLINE_YIELD_BASE_SECONDS = 60.0
 _ACTIVE_DEEPLINE_YIELD_MAX_SECONDS = 600.0
@@ -8425,6 +8434,7 @@ class ArenaService:
         successful_execute_only: bool = False, score_only: bool = False,
         limit: int = 1,
         lookup_context: Optional[Dict[str, Any]] = None,
+        reservations: Optional[List[Tuple[Any, ...]]] = None,
     ) -> List[Dict[str, Any]]:
         """Reserve a bounded cursor page before its billing reads begin."""
         cursor_key = (round_id, run_id)
@@ -8458,6 +8468,14 @@ class ArenaService:
         ))
         with self._lock:
             cursors[cursor_key] = int(items[-1].get("uncertain_entry_id") or 0)
+        if reservations is not None:
+            # A caller that may not read this whole page keeps what it needs
+            # to put the cursor back on the first charge it did not reach.
+            reservations.append((cursors, cursor_key, after_entry_id, [
+                (str(item.get("call_identity") or ""),
+                 int(item.get("uncertain_entry_id") or 0))
+                for item in items
+            ]))
         return items
 
     def _reconcile_active_deepline_cost(self, round_id: str) -> Dict[str, Any]:
@@ -8476,6 +8494,9 @@ class ArenaService:
             self._active_deepline_reconciliations.add(round_id)
             after_run = self._abandoned_billing_run_after.get(round_id, "")
         try:
+            # Every cursor page this batch reserves, so a batch stopped at the
+            # read budget can hand the charges it never reached back.
+            reservations: List[Tuple[Any, ...]] = []
             unique: Dict[str, Dict[str, Any]] = {}
             logger = logging.getLogger(__name__)
             try:
@@ -8509,6 +8530,7 @@ class ArenaService:
                             items = self._deepline_cost_candidates(
                                 round_id, limit=page_limit,
                                 lookup_context=lookup_context,
+                                reservations=reservations,
                                 **options,
                             )
                             observed.count = len(items)
@@ -8543,6 +8565,13 @@ class ArenaService:
             if not unique:
                 return {"status": "none"}
             broker = self._broker_for(round_id)
+            if _closed_cost_clock() >= started + _ACTIVE_DEEPLINE_BATCH_DEADLINE_SECONDS:
+                # Choosing the charges already cost more than a public read is
+                # allowed. Hand every one of them back rather than start.
+                self._defer_unchecked_deepline_charges(
+                    round_id, reservations, list(unique.values()), 0,
+                    _closed_cost_clock() - started)
+                return {"status": "deferred", "checked": 0, "settled": 0}
 
             def reconcile(candidate: Mapping[str, Any]) -> Dict[str, Any]:
                 try:
@@ -8557,13 +8586,40 @@ class ArenaService:
                     )
                     return {"status": "unavailable"}
 
+            batch = list(unique.values())
+            deadline = started + _ACTIVE_DEEPLINE_BATCH_DEADLINE_SECONDS
+            results: List[Dict[str, Any]] = []
             with telemetry.stage("reconcile_active_deepline_costs") as observed:
                 with ThreadPoolExecutor(max_workers=_DEEPLINE_BILLING_WORKERS,
                                         thread_name_prefix="arena-billing") as pool:
-                    results = list(pool.map(reconcile, unique.values()))
+                    remaining = iter(batch)
+                    running: set = set()
+                    handing_out = True
+                    while True:
+                        while handing_out and len(running) < _DEEPLINE_BILLING_WORKERS:
+                            if _closed_cost_clock() >= deadline:
+                                handing_out = False
+                                break
+                            try:
+                                candidate = next(remaining)
+                            except StopIteration:
+                                handing_out = False
+                                break
+                            running.add(pool.submit(reconcile, candidate))
+                        if not running:
+                            break
+                        finished, running = wait(
+                            running, return_when=FIRST_COMPLETED)
+                        results.extend(future.result() for future in finished)
                 settled = sum(result.get("status") == "settled" for result in results)
                 observed.count = settled
                 observed.idle = settled == 0
+            if len(results) < len(batch):
+                self._defer_unchecked_deepline_charges(
+                    round_id, reservations, batch, len(results),
+                    _closed_cost_clock() - started)
+            if not results:
+                return {"status": "deferred", "checked": 0, "settled": 0}
             status = "settled" if settled else str(results[0].get("status") or "unavailable")
             return {"status": status,
                     "checked": len(results), "settled": settled}
@@ -8572,6 +8628,49 @@ class ArenaService:
                 self._active_deepline_reconciliations.discard(round_id)
                 self._record_active_deepline_batch(
                     round_id, _closed_cost_clock() - started)
+
+    def _defer_unchecked_deepline_charges(
+        self,
+        round_id: str,
+        reservations: Sequence[Tuple[Any, ...]],
+        batch: Sequence[Mapping[str, Any]],
+        checked: int,
+        elapsed: float,
+    ) -> None:
+        """Hand back every charge the budget stopped this batch from reading.
+
+        Charges are handed out in batch order, so the first `checked` of them
+        are the ones that ran. Each lane cursor goes back to the last charge
+        of its own page that was actually read, which is where the next batch
+        starts. A lane whose page was never reached returns to where it was.
+        """
+        seen = {str(candidate["call_identity"]) for candidate in batch[:checked]}
+        stopped: set = set()
+        with self._lock:
+            for cursors, cursor_key, before, page in reservations:
+                lane = (id(cursors), cursor_key)
+                if lane in stopped:
+                    # An earlier page of this lane already held a charge this
+                    # batch never read, so the lane resumes there, not here.
+                    continue
+                resume = before
+                for call_identity, entry_id in page:
+                    if call_identity not in seen:
+                        stopped.add(lane)
+                        break
+                    resume = entry_id
+                cursors[cursor_key] = resume
+        deferred = len(batch) - checked
+        telemetry.record(
+            "reconcile_active_deepline_deferred", "ok",
+            count=deferred, duration_ms=elapsed * 1000.0,
+        )
+        logger.warning(
+            "Arena delayed Deepline billing batch for %s stopped at the read "
+            "budget after %.1fs: %d of %d charges read, %d handed to the next "
+            "batch (liabilities kept)",
+            round_id, elapsed, checked, len(batch), deferred,
+        )
 
     def _active_deepline_yield_state(self) -> Dict[str, Dict[str, Any]]:
         # Every call site holds the service lock. Created lazily so a

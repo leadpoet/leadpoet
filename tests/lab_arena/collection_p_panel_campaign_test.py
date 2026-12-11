@@ -8,6 +8,7 @@ import pytest
 
 from lab_arena import p_panel_campaign as campaign
 from lab_arena import p_panel_cases as cases
+from lab_arena import ranked_campaign
 from lab_arena.ranked_campaign import MINI, REVISIONS, SONNET, digest
 
 UNIT = "contact-P9:40000000"
@@ -90,7 +91,27 @@ def same(left, right):
     return set(left) == set(right) and all(left[k] == right[k] for k in left if k != "seconds")
 
 
-@pytest.mark.parametrize("model", campaign.MODELS)
+def test_every_roster_model_keeps_the_reviewed_ranked_policy_and_no_other_model_runs(monkeypatch):
+    stub_engine(monkeypatch)
+    assert campaign.ROSTER_MODELS == (
+        SONNET, MINI, ranked_campaign.QWEN27B, ranked_campaign.DEEPSEEK_V4_PRO, ranked_campaign.KIMI_K31_PRO,
+        ranked_campaign.MISTRAL_LARGE_4, ranked_campaign.NEMOTRON_SUPER, ranked_campaign.DEEPSEEK_V41_FLASH)
+    for model in campaign.ROSTER_MODELS:
+        policy = campaign.provider_policy(model)
+        assert policy == ranked_campaign.provider_policy(model)
+        assert policy["only"] == [campaign.ROSTER_ROUTES[model]] == [ranked_campaign.ALL_ROUTES[model]]
+        assert campaign.ROSTER_CAPS_MICROUSD[model] == ranked_campaign.CAPS_MICROUSD[model]
+    assert {model: campaign.ROSTER_ROUTES[model] for model in campaign.MODELS} == campaign.ROUTES
+    assert {model: campaign.ROSTER_CAPS_MICROUSD[model] for model in campaign.MODELS} == campaign.CAPS_MICROUSD
+    for outside in (ranked_campaign.SOL, ranked_campaign.OPUS, ranked_campaign.LUNA):
+        assert outside not in campaign.ROSTER_MODELS
+        with pytest.raises(campaign.PPanelCampaignError, match="outside the P-panel roster"):
+            campaign.provider_policy(outside)
+        with pytest.raises(campaign.PPanelCampaignError):
+            campaign.run_case("root", UNIT, outside, lambda body: pytest.fail("no call for a model outside the roster"))
+
+
+@pytest.mark.parametrize("model", campaign.ROSTER_MODELS)
 def test_run_case_grades_and_replay_rebuilds_every_request(monkeypatch, model):
     stub_engine(monkeypatch)
     call, sent = scripted(model, [LOOKUP, LOOKUP, answer("Dana Reyes")])
@@ -102,7 +123,7 @@ def test_run_case_grades_and_replay_rebuilds_every_request(monkeypatch, model):
     for body, _ in sent:
         assert body["max_tokens"] == campaign.MAX_OUTPUT_TOKENS == 8192
         assert body["provider"] == campaign.provider_policy(model) and body["model"] == model
-        assert body["provider"]["only"] == [campaign.ROUTES[model]] and body["provider"]["zdr"] is True
+        assert body["provider"]["only"] == [campaign.ROSTER_ROUTES[model]] and body["provider"]["zdr"] is True
         assert "temperature" not in body and "reasoning" not in body
     # Only the visible content re-enters the transcript.
     assert sent[2][0]["messages"][2:] == [

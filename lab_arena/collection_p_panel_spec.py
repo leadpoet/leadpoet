@@ -3,6 +3,12 @@
 Two stages, as Poet-26B `docs/component-gap-read.md` froze them: the 40-unit price check (ten
 units per panel) and the 760 remaining units. Each unit runs once on each arm; slot 2n is Sonnet
 and slot 2n+1 is Mini on the same unit, so canary slots 0 and 1 are one matched pair.
+
+The open-teacher ceiling read (owner approval of 2026-12-11) runs the six open teachers once on
+each of the same units, with the same settings, to measure their ceiling on the panels. It is
+three more two-arm rosters per gap-read stage (`TEACHER_STAGES`), each with its own batch, so the
+gap read's manifests and batch IDs are untouched. A stage here is only a frozen plan: the database
+runs a batch only after a migration registers its roster and approves its receipts.
 """
 
 from __future__ import annotations
@@ -19,31 +25,50 @@ from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 SCHEMA = "collection.p-panel-evaluation.v1"
 EXPERIMENT = "prospecting-component-gap-v1"
 STAGES = ("price_check", "remainder")
+TEACHER_EXPERIMENT = "prospecting-open-teacher-ceiling-v1"
+# `<pair>_price_check` runs the gap read's 40 price-check units and `<pair>_remainder` its other 760.
+TEACHER_STAGES = tuple(f"{pair}_{stage}" for stage in STAGES for pair in campaign.TEACHER_PAIRS)
+ALL_STAGES = STAGES + TEACHER_STAGES
 ACTION_PROTOCOL = "p_panel_json_actions_v1"
 _SLOTS = {"price_check": 80, "remainder": 1520}
 
 
+def stage_arms(stage: str):
+    """A stage's experiment, split, the gap-read stage whose units it runs, and its two models."""
+    if stage in STAGES:
+        return EXPERIMENT, "component_gap_read", stage, campaign.MODELS
+    for pair, models in campaign.TEACHER_PAIRS.items():
+        for units_of in STAGES:
+            if stage == f"{pair}_{units_of}":
+                return TEACHER_EXPERIMENT, "open_teacher_ceiling_read", units_of, models
+    raise ValueError("unknown P-panel stage")
+
+
+def stage_models(stage: str) -> tuple[str, str]:
+    return stage_arms(stage)[3]
+
+
 def stage_units(stage: str) -> list[str]:
-    if stage not in STAGES:
-        raise ValueError("unknown P-panel stage")
+    units_of = stage_arms(stage)[2]
     checked = bank.price_check_units()
-    if stage == "price_check":
+    if units_of == "price_check":
         return checked
     chosen = set(checked)
     return [unit for unit in bank.units() if unit not in chosen]
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=len(ALL_STAGES))
 def _plan(stage: str):
+    experiment, split, units_of, models = stage_arms(stage)
     units = stage_units(stage)
-    models = campaign.MODELS
+    routes, caps = campaign.ROSTER_ROUTES, campaign.ROSTER_CAPS_MICROUSD
     manifest = {
         "schema": SCHEMA,
-        "experiment": EXPERIMENT,
+        "experiment": experiment,
         "stage": stage,
         "mode": "live",
         "use": "evaluation_only",
-        "split": "component_gap_read",
+        "split": split,
         "terms_sha256": POOL_TERMS_HASH,
         "payment_rule": POOL_PAYMENT_RULE,
         "reward_rate_bps": 13000,
@@ -54,17 +79,17 @@ def _plan(stage: str):
                      "max_output_tokens": campaign.MAX_OUTPUT_TOKENS,
                      "seconds_per_unit": campaign.SECONDS_PER_UNIT,
                      "provider_temperature": "provider_default", "provider_reasoning": "provider_default"},
-        "arms": [{"model": model, "revision": route.REVISIONS[model], "route": campaign.ROUTES[model],
-                  "repeats": 1, "budget_microusd": campaign.CAPS_MICROUSD[model]} for model in models],
+        "arms": [{"model": model, "revision": route.REVISIONS[model], "route": routes[model],
+                  "repeats": 1, "budget_microusd": caps[model]} for model in models],
         "cases": [dict(bank.case(unit)) for unit in units],
     }
     blob = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                       allow_nan=False).encode()
     batch = "pool-" + sha256(blob).hexdigest()
-    slots = [[batch, index * len(models) + arm, bank.scenario_id(unit), model, 1, campaign.CAPS_MICROUSD[model]]
+    slots = [[batch, index * len(models) + arm, bank.scenario_id(unit), model, 1, caps[model]]
              for index, unit in enumerate(units) for arm, model in enumerate(models)]
-    pair = sum(campaign.CAPS_MICROUSD.values())
-    if (len(slots) != _SLOTS[stage] or sum(slot[-1] for slot in slots[:2]) > pair
+    pair = sum(caps[model] for model in models)
+    if (len(models) != 2 or len(slots) != _SLOTS[units_of] or sum(slot[-1] for slot in slots[:2]) > pair
             or sum(slot[-1] for slot in slots) > pair * len(units)):
         raise ValueError("P-panel plan exceeds the authorized scope")
     return manifest, batch, slots
@@ -83,15 +108,17 @@ def load(raw):
     from lab_arena.collection_experiment import Experiment
     from lab_arena.collection_judge import BatchPolicy
     stage = raw.get("stage") if isinstance(raw, dict) else None
-    if stage not in STAGES:
+    if stage not in ALL_STAGES:
         raise ValueError("P-panel offer names no known stage")
     manifest, batch, _ = plan(stage)
     if raw != manifest:
         raise ValueError("P-panel offer differs from the frozen experiment")
     identity = batch.removeprefix("pool-")
     slots = tuple((case, arm, 1) for case in raw["cases"] for arm in raw["arms"])
-    return Experiment(raw, "sha256:" + identity, batch, dict(campaign.ROUTES), slots,
+    return Experiment(raw, "sha256:" + identity, batch,
+                      {model: campaign.ROSTER_ROUTES[model] for model in stage_models(stage)}, slots,
                       BatchPolicy(batch, identity, bank.CASES_SHA256))
 
 
-__all__ = ["ACTION_PROTOCOL", "EXPERIMENT", "SCHEMA", "STAGES", "batch_id", "load", "plan", "stage_units"]
+__all__ = ["ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "SCHEMA", "STAGES", "TEACHER_EXPERIMENT",
+           "TEACHER_STAGES", "batch_id", "load", "plan", "stage_arms", "stage_models", "stage_units"]

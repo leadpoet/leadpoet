@@ -26,6 +26,10 @@ SONNET, MINI = campaign.MODELS
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 MIGRATION = SCRIPTS / "910-p-panel-evaluation-roster.sql"
 PREDECESSOR = SCRIPTS / "909-luna-icp-ranked-and-qwen-submit-checks.sql"
+REMAINDER_MIGRATION = SCRIPTS / "922-p-panel-remainder-evaluation-roster.sql"
+TEACHER_MIGRATION = SCRIPTS / "929-p-panel-open-teacher-price-check-rosters.sql"
+TEACHER_PREDECESSOR = SCRIPTS / "928-email-rl-mistral-low-roster.sql"
+TEACHERS = campaign.ROSTER_MODELS[2:]
 TOKEN = "unit-test-only-gateway-authentication"
 UNIT = cases.price_check_units()[0]
 TERMINAL = json.dumps({"calls": [], "answer": "done"})
@@ -187,6 +191,121 @@ def test_migration_chains_onto_the_909_function_bodies():
     assert _constants(after)["qwen_submit_checks"] == _constants(before)["qwen_submit_checks"]
 
 
+# ---------------------------------------------------------------- migration 929
+
+
+def _teacher_plans():
+    return {pair: spec.plan(f"{pair}_price_check") for pair in campaign.TEACHER_PAIRS}
+
+
+def test_929_registers_exactly_the_three_teacher_price_check_plans():
+    sql = _sql(TEACHER_MIGRATION)
+    names = _constants(sql)
+    units = json.loads(re.search(r"pp_units constant jsonb:='(\[.*?\])'::jsonb;", sql, re.S)[1])
+    gap_units = json.loads(re.search(r"pp_units constant jsonb:='(\[.*?\])'::jsonb;", _sql(), re.S)[1])
+    # The units are the gap-read price check's, and the database must hold that same list.
+    assert units == gap_units == [slot[2] for slot in spec.plan("price_check")[2][::2]] and len(set(units)) == 40
+    assert "WHERE b.batch_id=p_panel_price_check AND b.scenario_ids=pp_scenarios)" in sql
+    assert names["p_panel_price_check"] == spec.batch_id("price_check")
+    assert names["poet_commit"] == cases.HARNESS_COMMIT and names["terms"] == POOL_TERMS_HASH
+    rows = re.findall(r"^  \((pp_open_[a-z_]+),([a-z0-9_]+),'([^']+)',([0-9]+),([a-z0-9_]+),'([^']+)',([0-9]+)\),?$",
+                      sql, re.M)
+    assert [row[0] for row in rows] == [f"pp_open_{pair}" for pair in campaign.TEACHER_PAIRS] and len(rows) == 3
+    for (const, even, even_route, even_cap, odd, odd_route, odd_cap), (pair, plan) in zip(rows, _teacher_plans().items()):
+        manifest, batch, slots = plan
+        models = campaign.TEACHER_PAIRS[pair]
+        assert names[const] == batch == spec.batch_id(f"{pair}_price_check")
+        assert (names[even], names[odd]) == models == tuple(arm["model"] for arm in manifest["arms"])
+        routes = {names[even]: even_route, names[odd]: odd_route}
+        caps = {names[even]: int(even_cap), names[odd]: int(odd_cap)}
+        assert routes == {arm["model"]: arm["route"] for arm in manifest["arms"]}
+        assert routes == {model: ranked_campaign.ALL_ROUTES[model] for model in models}
+        assert routes in ranked_campaign.EVALUATION_ROUTE_SETS
+        assert caps == {arm["model"]: arm["budget_microusd"] for arm in manifest["arms"]}
+        assert caps == {model: ranked_campaign.CAPS_MICROUSD[model] for model in models}
+        assert [slot[2] for slot in slots[::2]] == units == [slot[2] for slot in slots[1::2]]
+        assert [slot[1] for slot in slots] == list(range(80))
+        assert all(slot[3] == models[slot[1] % 2] and slot[4] == 1 and slot[5] == caps[slot[3]] for slot in slots)
+        assert f"budget_microusd=CASE WHEN slot%%2=0 THEN {even_cap} ELSE {odd_cap} END" in sql
+        assert manifest["reward_rate_bps"] == 13000 and manifest["settings"]["max_turns"] == cases.MAX_TURNS == 64
+    # The SQL puts each pair's first model on even slots, and admits those 240 jobs and no other.
+    assert "jsonb_agg(CASE WHEN slot%2=0 THEN pair.even_model ELSE pair.odd_model END ORDER BY slot)" in sql
+    assert sql.count("generate_series(0,79)") == 2 and sql.count("slot BETWEEN 0 AND 79") == 3
+    assert "VALUES(pair.batch,'evaluation','evaluation_chat_v1',pp_routes,pp_caps,ARRAY[0,1],64)" in sql
+    assert ("body,pp_open_qwen_deepseek,qwen27b,deepseek_pro,pp_open_kimi_mistral,kimi,mistral,"
+            "pp_open_nemotron_flash,nemotron,flash);") in sql
+    pattern = "^(" + "|".join(cases.SCENARIO_PREFIX.values()) + r")-s[1-9][0-9]{0,7}$"
+    assert re.findall(r"scenario_id ~ '([^']+)'", sql) == [pattern] * 3
+    assert sql.count("deepline_key_id IS NULL AND reward_rate_bps IS NOT DISTINCT FROM 13000") == 3
+
+
+def test_929_admits_the_price_check_receipts_and_nothing_of_the_remainder():
+    preview = pytest.importorskip("scripts.collection_p_panel").preview
+    sql = _sql(TEACHER_MIGRATION)
+    admitted, slots, spend = [], 0, 0
+    for pair, (_, _, plan_slots) in _teacher_plans().items():
+        stage = f"{pair}_price_check"
+        for scope, rows in (("canary", plan_slots[:2]), ("remainder", plan_slots[2:])):
+            receipt, result = preview(stage, scope)
+            digest = result["scope_sha256"]
+            assert receipt["slots"] == rows and receipt["scope"] == f"{spec.TEACHER_EXPERIMENT}-{stage}-{scope}"
+            assert digest == sha256((json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
+            cost = sum(row[-1] for row in rows)
+            assert sql.count(f"'{digest}'") == 2
+            assert f",{len(rows)},{cost})" in sql and f"('{digest}',{len(rows)},{cost}::bigint)" in sql
+            admitted.append(digest)
+            slots, spend = slots + len(rows), spend + cost
+        assert f"canary (2 slots, {plan_slots[0][2]})" in sql
+    # The approved scopes bound the price check at the sum of its slots' caps.
+    assert (slots, spend) == (240, 320_000_000) and "<> 6 THEN" in sql
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(admitted) and len(set(admitted)) == 6
+    # Nothing of the 760-unit stages: no batch, no receipt, in this or any other migration.
+    absent = []
+    for pair in campaign.TEACHER_PAIRS:
+        absent.append(spec.batch_id(f"{pair}_remainder"))
+        absent += [preview(f"{pair}_remainder", scope)[1]["scope_sha256"] for scope in ("canary", "remainder", None)]
+        absent.append(preview(f"{pair}_price_check")[1]["scope_sha256"])
+    assert len(set(absent)) == 15
+    for path in SCRIPTS.glob("[0-9]*-*.sql"):
+        text = _sql(path)
+        assert not any(value in text for value in absent), path.name
+    pools = {value for value in _constants(sql).values() if value.startswith("pool-")}
+    assert pools - set(_constants(_sql(TEACHER_PREDECESSOR)).values()) == {
+        spec.batch_id(f"{pair}_price_check") for pair in campaign.TEACHER_PAIRS}
+    assert sql.count("slot BETWEEN") == 3 == sql.count("slot BETWEEN 0 AND 79")
+
+
+def test_929_chains_onto_the_928_predicates_and_the_922_job_row_list():
+    before, after = _sql(TEACHER_PREDECESSOR), _sql(TEACHER_MIGRATION)
+    batches = [spec.batch_id(f"{pair}_price_check") for pair in campaign.TEACHER_PAIRS]
+    added = "".join(",'" + batch + "'" for batch in batches)
+    numbers = sorted(int(path.name.split("-", 1)[0]) for path in SCRIPTS.glob("[0-9]*-*.sql"))
+    assert numbers.count(929) == 1 and 928 in numbers
+    marker_928, extended_928 = _predicates(before)
+    marker, extended = _predicates(after)
+    assert marker == extended_928 and marker != marker_928
+    assert extended == marker[:-1] + added + ")"
+    names_928, names = _constants(before), _constants(after)
+    assert all(names[name] == value for name, value in names_928.items() if value.startswith("pool-"))
+    assert "IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters WHERE batch_id=email_mistral_low)" in after
+    assert "RAISE EXCEPTION 'migration 929 requires migration 928'" in after
+    # 928 added email_mistral_low last to the synthetic key scope; 929 builds on exactly that.
+    assert "body,email_mistral_low,mistral);" in before and "IF strpos(body,email_mistral_low)=0" in after
+    # 922 wrote the job-row list last, ending with the gap-read remainder; no later migration touched it.
+    listed_922, _ = _v2_batches(_sql(REMAINDER_MIGRATION))
+    assert listed_922[-1] == spec.batch_id("remainder") == names["p_panel_remainder"]
+    for path in SCRIPTS.glob("[0-9]*-*.sql"):
+        if 922 < int(path.name.split("-", 1)[0]) < 929:
+            assert "collection_consume_evaluation_request_v2" not in _sql(path), path.name
+    v2_marker = _concat(re.search(r"^\s*v2_marker text:=(.*);$", after, re.M)[1], names)
+    v2_extended = _concat(re.search(r"^\s*v2_extended text:=(.*);$", after, re.M)[1], names)
+    assert v2_marker == "'" + listed_922[-1] + "')" and _sql(REMAINDER_MIGRATION).count(v2_marker) == 1
+    assert v2_extended == v2_marker[:-1] + added + ")"
+    assert "CREATE OR REPLACE FUNCTION" not in after and "EXECUTE replace(body,v2_marker,v2_extended);" in after
+    # 80-slot multi-turn rosters and their models need no other guard: no size or dispatch change.
+    assert "total NOT IN" not in after and "dispatch" not in after and "primeintellect" not in after
+
+
 # ---------------------------------------------------------------- gateway
 
 
@@ -219,7 +338,7 @@ def _doc(model=SONNET, turn=0, history=None, request_hash=None, unit=UNIT, **cha
     doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request=f"eval-{turn}", job="job",
                lease="lease", boot="boot", envelope_hash="b" * 64, hotkey="miner",
                request_hash=request_hash or _fake_hash(unit, model, history), model=model,
-               route=campaign.ROUTES[model], limits=campaign.provider_policy(model)["max_price"],
+               route=campaign.ROSTER_ROUTES[model], limits=campaign.provider_policy(model)["max_price"],
                tokens=campaign.MAX_OUTPUT_TOKENS, wire_bytes=4096,
                initial_messages_sha256="sha256:" + registered["initial_messages_sha256"],
                response_schema_sha256="sha256:" + registered["action_schema_sha256"],
@@ -239,7 +358,7 @@ def _consume(doc, calls):
     return gateway.consume(SimpleNamespace(rpc=rpc), doc, envelope.reservation_mac(TOKEN.encode(), doc))
 
 
-@pytest.mark.parametrize("model", campaign.MODELS)
+@pytest.mark.parametrize("model", campaign.ROSTER_MODELS)
 @pytest.mark.parametrize("turn", [0, 3])
 def test_gateway_admits_the_rebuilt_request_and_binds_the_registered_scenario(gate, model, turn):
     calls = []
@@ -247,7 +366,8 @@ def test_gateway_admits_the_rebuilt_request_and_binds_the_registered_scenario(ga
     accepted = _consume(doc, calls)
     [(name, args)] = calls
     assert name == "collection_consume_evaluation_request_v2" and "p_batch" not in args
-    assert (args["p_scenario"], args["p_model"], args["p_route"]) == ("PH8-s40000053", model, campaign.ROUTES[model])
+    assert (args["p_scenario"], args["p_model"], args["p_route"]) == (
+        "PH8-s40000053", model, ranked_campaign.ALL_ROUTES[model])
     assert args["p_hash"] == doc["request_hash"] and args["p_minimum"] > 0
     assert args["p_previous_transcript_prefix_sha256"] == doc.get("previous_transcript_prefix_sha256")
     assert args["p_previous_assistant_content_sha256"] == doc.get("previous_assistant_content_sha256")
@@ -279,6 +399,15 @@ REFUSALS = {
                                       "route": ranked_campaign.ALL_ROUTES[ranked_campaign.SOL],
                                       "limits": ranked_campaign.provider_policy(ranked_campaign.SOL)["max_price"]},
                              "policy"),
+    "teacher_on_another_teacher_route": (lambda: _doc(TEACHERS[0], route=campaign.ROSTER_ROUTES[TEACHERS[2]]),
+                                         "policy"),
+    "teacher_on_the_sonnet_route": (lambda: _doc(TEACHERS[3], route=campaign.ROUTES[SONNET]), "policy"),
+    "sonnet_on_a_teacher_route": (lambda: _doc(SONNET, route=campaign.ROSTER_ROUTES[TEACHERS[5]]), "policy"),
+    "teacher_with_sonnet_limits": (lambda: _doc(TEACHERS[4], limits=campaign.provider_policy(SONNET)["max_price"]),
+                                   "policy"),
+    "teacher_ranked_token_limit": (lambda: _doc(TEACHERS[1], tokens=ranked_campaign.MAX_OUTPUT_TOKENS), "policy"),
+    "other_teachers_request": (lambda: _doc(TEACHERS[5], 1, request_hash=_fake_hash(UNIT, TEACHERS[4],
+                                                                                     ["visible reply 0"])), "wire"),
     "ranked_token_limit": (lambda: _doc(SONNET, tokens=ranked_campaign.MAX_OUTPUT_TOKENS), "policy"),
     "other_model_limits": (lambda: _doc(SONNET, limits=campaign.provider_policy(MINI)["max_price"]), "policy"),
     "raised_limits": (lambda: _doc(MINI, limits={"prompt": 1, "completion": 1, "request": 0}), "policy"),
@@ -372,6 +501,27 @@ def test_both_roster_routes_are_priced_on_the_evaluation_catalog(monkeypatch):
     # Mini reaches the ICP evaluation catalog first, as every Mini evaluation roster does; Sonnet the ranked one.
     assert seen == [(dict(ranked_campaign.ALL_ROUTES), [SONNET], {}), (dict(icp_fit.ROUTES), [MINI], {})]
     assert icp_fit.ROUTES[MINI] == campaign.ROUTES[MINI] and ranked_campaign.ALL_ROUTES[SONNET] == campaign.ROUTES[SONNET]
+
+
+def test_every_teacher_route_is_priced_on_the_ranked_evaluation_catalog(monkeypatch):
+    from lab_arena.collection_intake import CORRECTION_TEACHERS
+    from lead_order_vault import icp_fit
+
+    seen = []
+
+    def prices(routes, *, models=None, **kwargs):
+        seen.append((dict(routes), list(models or ()), kwargs))
+        return {"models": {model: {"prompt": "0", "completion": "0"} for model in models}}
+
+    gateway.route_prices.cache_clear()
+    monkeypatch.setattr(gateway, "endpoint_prices", prices)
+    try:
+        for model in TEACHERS:
+            assert model not in CORRECTION_TEACHERS and model not in icp_fit.ROUTES
+            gateway.route_prices(model, campaign.ROSTER_ROUTES[model], 1)
+    finally:
+        gateway.route_prices.cache_clear()
+    assert seen == [(dict(ranked_campaign.ALL_ROUTES), [model], {}) for model in TEACHERS] and len(seen) == 6
 
 
 @pytest.mark.skipif(not HARNESS or not Path(HARNESS).is_dir(),

@@ -13,6 +13,7 @@ from lab_arena.local_weight_signer import (
     HttpsJsonRpcTransport,
 )
 from lab_arena.store import ArenaStore
+from lab_arena.collection_contributors import MAX_INSPECTED_WEIGHT_LAG
 from leadpoet_canonical.arena_weights import compare_weights_hash, derive_arena_weights
 from leadpoet_canonical.chain_source_v2 import (
     decode_timelocked_weight_commits,
@@ -23,8 +24,6 @@ from leadpoet_canonical.chain_source_v2 import (
 
 RESOLUTION_SCHEMA = "leadpoet.collection.settlement_resolution.v1"
 RESOLUTION_DIRECTORY = "settlement-resolutions"
-# A validator that missed its timelocked reveals keeps the last vector it revealed.
-LAGGING_STATES = 2
 
 
 def measured_amounts(quotes, target, actual, total, valuation):
@@ -333,7 +332,7 @@ def resolve_inspection(rpc, store, signer, genesis, receipt, digest, validators)
     quotes = receipt["quotes_microusd"]
     emissions = receipt["miner_emissions_rao"]
     states = {}
-    for number in range(epoch - LAGGING_STATES, epoch + 1):
+    for number in range(epoch - MAX_INSPECTED_WEIGHT_LAG, epoch + 1):
         row = store.get_weight_state("finney", 71, number)
         try:
             if row:
@@ -394,6 +393,10 @@ def _resolve_next(env, db, directory, progress, validators, signing_key):
     """Close inspected epochs from finalized vectors. One archive read per tick; receipts stay unchanged."""
     from scripts.collection_review import read_file
 
+    if (progress.get("unmatched_inspection_epochs")
+            and progress.get("unmatched_weight_lookback", 2) < MAX_INSPECTED_WEIGHT_LAG):
+        # A negative result from the shorter search is no longer conclusive.
+        progress.pop("unmatched_inspection_epochs")
     closed = set(progress.get("resolved_inspection_epochs", [])) | set(progress.get("unmatched_inspection_epochs", []))
     pending = [e for e in progress.get("inspection_epochs", []) if e not in closed]
     failed = (progress.get("resolution_error") or {}).get("epoch")
@@ -420,6 +423,8 @@ def _resolve_next(env, db, directory, progress, validators, signing_key):
             return
         if failed == epoch:
             progress.pop("resolution_error", None)
+        if not resolution:
+            progress["unmatched_weight_lookback"] = MAX_INSPECTED_WEIGHT_LAG
         key = "resolved_inspection_epochs" if resolution else "unmatched_inspection_epochs"
         progress[key] = sorted(set(progress.get(key, [])) | {epoch})
         if attributable and not published:

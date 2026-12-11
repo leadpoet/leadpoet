@@ -33,7 +33,7 @@ def chain(tmp_path, monkeypatch):
             slot_eligibility=None)
         return {"state_hash": state["state_hash"], "state_doc": state}
 
-    rows = {61: signed(61, {OLD: 100}), 62: signed(62, {OLD: 300}), 63: signed(63, {OLD: 200, NEW: 150})}
+    rows = {60: signed(60, {OLD: 450}), 61: signed(61, {OLD: 100}), 62: signed(62, {OLD: 300}), 63: signed(63, {OLD: 200, NEW: 150})}
     vector = {e: list(zip(*(derive_arena_weights(r["state_doc"], KEYS)[k] for k in ("sparse_uids", "sparse_weights_u16"))))
               for e, r in rows.items()}
     held = {name: 62 for name in VALIDATORS}  # Every validator still holds the earlier signed vector.
@@ -219,3 +219,27 @@ def test_a_tick_that_runs_a_repair_proof_defers_resolution(chain, monkeypatch):
     assert state["repair_error"]["epoch"] == 60 and "resolved_inspection_epochs" not in state and not chain.calls
     (distributions / "60.json").unlink()  # A missing source fails locally and leaves room for resolution.
     assert chain.tick(state)["resolved_inspection_epochs"] == [EPOCH]
+
+
+def test_three_epoch_stale_row_recovers_a_previously_unmatched_public_payment(chain):
+    from hashlib import sha256
+
+    original = chain.write()
+    last = {"quote_epoch": EPOCH, "distribution_epoch": EPOCH + 1, "result": "inspect",
+            "receipt_sha256": sha256(original).hexdigest()}
+    prior = {**chain.progress, "unmatched_inspection_epochs": [EPOCH], "last_paid": last}
+    chain.held.update(primary=EPOCH, rizzo=EPOCH, yuma=EPOCH - 3)
+    chain.status(prior)
+    assert public_page([], chain.watch)["latest_payout"]["status"] == "unavailable"
+    state = chain.tick(prior)
+    chain.status(state)
+    assert payment(chain, OLD, 200)["applied_weight_epochs"] == [EPOCH - 3, EPOCH]
+    assert (chain.watch / "settlements" / f"{EPOCH}.json").read_bytes() == original
+    assert public_page([], chain.watch)["latest_payout"] == {
+        "status": "confirmed", "epoch": EPOCH + 1, "closed_at": "2026-12-03T06:59:12Z",
+        "shares": {OLD: 30.0, NEW: 0.0},
+    }
+    chain.status({**state, "last_paid": {**last, "receipt_sha256": "0" * 64}})
+    assert public_page([], chain.watch)["latest_payout"]["status"] == "unavailable"
+    reads = len(chain.calls)
+    assert chain.tick(state) == state and len(chain.calls) == reads

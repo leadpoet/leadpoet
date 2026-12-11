@@ -12,6 +12,8 @@ from lab_arena.store import ArenaStoreUnavailable
 from scripts.collection_review import read_file
 
 PAGE_SIZE = 25
+# The writer and reader must recognize the same bounded set of signed predecessor epochs.
+MAX_INSPECTED_WEIGHT_LAG = 3
 READ_ERRORS = (OSError, ValueError, TypeError, KeyError)
 
 
@@ -93,7 +95,7 @@ def _resolution(path: Path, epoch: int) -> tuple[str, tuple[int, ...]]:
             or resolution["result"] != "signed_collection_weights_observed"
             or resolution["quote_epoch"] != epoch or resolution["distribution_epoch"] != epoch + 1
             or not isinstance(applied, dict) or not applied
-            or not all(key.isdigit() and epoch - 2 <= int(key) <= epoch for key in applied)):
+            or not all(key.isdigit() and epoch - MAX_INSPECTED_WEIGHT_LAG <= int(key) <= epoch for key in applied)):
         raise ValueError("invalid settlement resolution")
     return resolution["settlement_sha256"], tuple(sorted(map(int, applied)))
 
@@ -177,12 +179,18 @@ def _latest_payout(progress, directory):
         epoch = last["quote_epoch"]
         if (type(epoch) is not int or not 0 <= epoch <= through
                 or last["distribution_epoch"] != epoch + 1
-                or last["result"] != "collection_recipients_observed"):
+                or last["result"] not in ("collection_recipients_observed", "inspect")):
             raise ValueError("unconfirmed payout")
         payment = _payment_receipt(directory / "settlements" / f"{epoch}.json", epoch)
-        if (payment.under_review or payment.digest != last["receipt_sha256"] or payment.pool_rao is None
+        if (payment.digest != last["receipt_sha256"] or payment.pool_rao is None
+                or payment.under_review != (last["result"] == "inspect")
                 or datetime.fromisoformat(payment.closed_at).utcoffset() is None):
             raise ValueError("invalid payout receipt")
+        if payment.under_review:
+            digest, _ = _resolution(directory / "settlement-resolutions" / f"{epoch}.json", epoch)
+            if (digest != payment.digest or not payment.attributable_gross
+                    or payment.attributable_gross.keys() != payment.quotes.keys()):
+                raise ValueError("unresolved payout receipt")
         return {
             "status": "confirmed", "epoch": epoch + 1, "closed_at": payment.closed_at,
             "shares": {key: paid * 100 / payment.pool_rao for key, (_, paid) in payment.amounts.items()},

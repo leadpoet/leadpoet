@@ -116,12 +116,17 @@ call index, call fields, signed extensions and encoded call are identical.
 Reveal proofs still need a measured event profile for each runtime.
 
 The finalized snapshot finds the current SN71 epoch boundary by probing
-`LastEpochBlock` first, then falls back to the index search. Boundary reads
-use the archive endpoint. When the archive does not yet know a finalized block
-(`chain_getBlockHash` returns null), that block's hash and state are read from
-the live node instead. After runtime 501 the official archive trailed the live
-finalized head by about 260 blocks, and readiness failed with `subnet epoch
-search block hash is not a 32-byte hash`.
+`LastEpochBlock` first, then falls back to the index search.
+
+Historical reads (epoch boundaries, the just-finished epoch's snapshot,
+inclusion state and reveal proofs) use the archive endpoint. It is
+load-balanced across nodes at different heights; after runtime 501 some
+trailed the live finalized head by 300 to 1,150 blocks. When the archive
+answers a block read with null, or any read with a JSON-RPC error such as an
+unknown block, the same call is repeated on the live node, which keeps about
+256 blocks of state. Transport failures are not retried there. Every caller
+still checks the hashes, headers and state it receives, and a block neither
+node has fails the cycle, which retries on the next poll.
 
 The fixtures for runtimes 495, 497, 498, 499 and 501 use finalized blocks
 9,578,566, 9,587,206, 9,639,045, 9,680,442 and 9,694,116, respectively. Each

@@ -51,6 +51,29 @@ from lab_arena.weight_read_diagnostics import chain_read, note_rpc_failure
 FINALIZATION_RPC_PACING_SECONDS = 1.05
 
 
+# Methods for which an archive node that has not imported a block answers
+# null instead of an error.
+_ARCHIVE_UNKNOWN_BLOCK_METHODS = frozenset(
+    {"chain_getBlockHash", "chain_getHeader", "chain_getBlock"}
+)
+
+
+_JSON_RPC_ERROR_MESSAGE = "chain RPC returned an authenticated error"
+
+
+def _is_json_rpc_error(exc: BaseException) -> bool:
+    """True when the node answered with a JSON-RPC error object."""
+
+    seen = 0
+    current: Optional[BaseException] = exc
+    while current is not None and seen < 8:
+        if isinstance(current, ChainSourceV2Error) and str(current) == _JSON_RPC_ERROR_MESSAGE:
+            return True
+        current = current.__cause__
+        seen += 1
+    return False
+
+
 class ValidatorChainSourceV2Error(RuntimeError):
     """The validator could not authenticate a complete chain snapshot."""
 
@@ -657,7 +680,6 @@ class ValidatorChainSourceV2:
             netuid=int(netuid),
         )
         probed = {}
-        block_readers = {}
 
         def probe_index(
             block_number: int,
@@ -670,21 +692,10 @@ class ValidatorChainSourceV2:
             if cached is not None:
                 return cached
             index_call = live_call if live else boundary_call
-            block_hash = known_hash
-            if block_hash is None:
-                archived_hash = boundary_call('chain_getBlockHash', [normalized_block])
-                if archived_hash is None and normalized_block <= current_block:
-                    # The archive can trail the live finalized head (Finney
-                    # runtime 501 left it hundreds of blocks behind). A
-                    # finalized block it does not know yet is read from the
-                    # live node, which retains recent state; the boundary
-                    # checks below are unchanged.
-                    index_call = live_call
-                    archived_hash = live_call('chain_getBlockHash', [normalized_block])
-                block_hash = normalize_raw_hash(
-                    archived_hash,
-                    "subnet epoch search block hash",
-                )
+            block_hash = known_hash or normalize_raw_hash(
+                boundary_call('chain_getBlockHash', [normalized_block]),
+                "subnet epoch search block hash",
+            )
             observed_index = decode_subnet_epoch_storage(
             index_call(
                 "state_getStorage",
@@ -693,7 +704,6 @@ class ValidatorChainSourceV2:
                 storage_name="SubnetEpochIndex",
             )
             probed[normalized_block] = (block_hash, observed_index)
-            block_readers[normalized_block] = index_call
             return probed[normalized_block]
 
         _current_hash, current_index_for_search = probe_index(
@@ -766,9 +776,8 @@ class ValidatorChainSourceV2:
                 raise ValidatorChainSourceV2Error(
                     "subnet epoch boundary transition is invalid"
                 )
-        boundary_reader = block_readers.get(boundary_block, boundary_call)
         boundary_header = parse_finalized_header(
-            boundary_reader('chain_getHeader', ['0x' + boundary_hash])
+            boundary_call('chain_getHeader', ['0x' + boundary_hash])
         )
         if int(boundary_header["block"]) != boundary_block:
             raise ValidatorChainSourceV2Error(
@@ -783,12 +792,12 @@ class ValidatorChainSourceV2:
             "BlocksSinceLastStep",
         ):
             boundary_decoded[storage_name] = decode_subnet_epoch_storage(
-                boundary_reader('state_getStorage', [subnet_epoch_storage_key(storage_name=storage_name, netuid=int(netuid)), '0x' + boundary_hash]),
+                boundary_call('state_getStorage', [subnet_epoch_storage_key(storage_name=storage_name, netuid=int(netuid)), '0x' + boundary_hash]),
                 storage_name=storage_name,
             )
         boundary_observed_at = _chain_timestamp(
             decode_timestamp_now_storage(
-                boundary_reader('state_getStorage', [timestamp_now_storage_key(), '0x' + boundary_hash])
+                boundary_call('state_getStorage', [timestamp_now_storage_key(), '0x' + boundary_hash])
             )
         )
         boundary_tempo = int(boundary_decoded["Tempo"])
@@ -1187,10 +1196,33 @@ class ValidatorChainSourceV2:
                 "archive RPC adapter is required for historical epoch state"
             )
         try:
-            return self._archive_rpc_call(**kwargs)
+            result = self._archive_rpc_call(**kwargs)
         except Exception as exc:
             try:
                 note_rpc_failure(exc, "archive", kwargs.get("method"))
             except Exception:
                 pass
+            if not _is_json_rpc_error(exc):
+                raise
+            archive_error: Optional[Exception] = exc
+        else:
+            if (
+                result is not None
+                or kwargs.get("method") not in _ARCHIVE_UNKNOWN_BLOCK_METHODS
+            ):
+                return result
+            archive_error = None
+        # The official archive is load-balanced across nodes at different
+        # heights, and after Finney runtime 501 some trailed the live
+        # finalized head by hundreds of blocks. A block such a node has not
+        # imported reads as null or as a JSON-RPC (unknown block) error;
+        # transport failures still fail here. Read the same
+        # exact call from the live node, which keeps recent state. Every
+        # caller still checks the hashes, headers and state it receives; if
+        # the live node also lacks the block, the read fails as before.
+        try:
+            return self._call(**kwargs)
+        except Exception as live_error:
+            if archive_error is not None:
+                raise live_error from archive_error
             raise

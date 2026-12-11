@@ -22,6 +22,7 @@ from lab_arena import chain
 from lab_arena.collection_chain_access import ChainHandshakeThrottled, close_lane_chain, lane_chain
 from lab_arena.collection_governor import register_epoch, verified_funding_boundary
 from lab_arena.collection_rewards import emission_valuation
+from lab_arena.collection_weight_gate import CachedRead, chain_reader
 from lab_arena.contracts import require_hotkey
 from lab_arena.owner_admission import OwnerAdmission, OwnerAdmissionError, resolve_finalized_owner
 
@@ -37,7 +38,7 @@ def _validate(op, arg):
     elif op == "valuation":
         if type(arg) is not int or not 0 <= arg < 2**63:
             raise ValueError("invalid epoch boundary")
-    elif op != "boundary" or arg is not None:
+    elif op not in ("boundary", "weight_age") or arg is not None:
         raise ValueError("unknown shard read")
 
 
@@ -68,6 +69,9 @@ class LaneReader:
     def epoch(self, *, batch_storage=False):
         return self._call("epoch", batch_storage)
 
+    def weight_age(self):
+        return self._call("weight_age", None)
+
     def owner(self, hotkey):
         return OwnerAdmission(**self._call("owner", hotkey))
 
@@ -82,9 +86,17 @@ def _native_reads(directory):
     cutover = chain.load_arena_cutover()
 
     previous_graph = previous_head = previous_boundary = None
+    # One LastUpdate read per minute serves every lane in the shard.
+    weight_age = CachedRead(lambda: _weight_age_now())
+
+    def _weight_age_now():
+        with lane_chain(config, directory) as graph:
+            return chain_reader(graph)()
 
     def read(op, arg):
         nonlocal previous_graph, previous_head, previous_boundary
+        if op == "weight_age":
+            return weight_age()
         # Retain the existing endpoint-wide handshake lock and Retry-After.
         with lane_chain(config, directory) as graph:
             if op in ("epoch", "boundary"):

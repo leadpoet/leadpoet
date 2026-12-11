@@ -748,6 +748,32 @@ class ArenaChain:
         ready = last_update == 0 or head.number - last_update >= rate_limit
         return head, snapshot, ready
 
+    def validator_weight_age(self, uid: int, hotkey: str) -> Dict[str, int]:
+        """Blocks since ``uid`` last set weights, read at the finalized head.
+
+        Reads only ``Keys`` (to prove the uid still belongs to ``hotkey``) and
+        ``LastUpdate``. No metagraph, no extrinsic.
+        """
+
+        hotkey = require_hotkey(hotkey, "validator_hotkey")
+        if isinstance(uid, bool) or not isinstance(uid, int) or uid < 0:
+            raise ArenaChainError("validator uid is invalid")
+        head = self.finalized_head()
+        owner = _unwrap(self._call(
+            "query", "SubtensorModule", "Keys", [self._config.netuid, uid], block_hash=head.hash,
+        ))
+        if owner != hotkey:
+            raise ArenaChainError("validator uid no longer belongs to the configured hotkey")
+        updates = _unwrap(self._call(
+            "query", "SubtensorModule", "LastUpdate", [self._config.netuid], block_hash=head.hash,
+        ))
+        if not isinstance(updates, (list, tuple)) or uid >= len(updates):
+            raise ArenaChainError("finalized LastUpdate is invalid")
+        last_update = _chain_int(updates[uid], "validator last update")
+        if last_update < 0 or last_update > head.number:
+            raise ArenaChainError("finalized validator last update is invalid")
+        return {"head": head.number, "last_update": last_update, "age": head.number - last_update}
+
 
 # ---------------------------------------------------------------------------
 # Settlement epoch ordinals (section 13.2)

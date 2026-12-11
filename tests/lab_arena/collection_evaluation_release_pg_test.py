@@ -909,7 +909,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
             p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,50000)",
                   (er_batch, slot), owner=True)
 
-        def claim_off():
+        def claim_off(er_batch=er_batch, er_cases=er_cases, er_models=er_models, er_caps=er_caps,
+                      er_routes=er_routes, er_model=er_model):
             return claim_eval(er_batch, email_rl.SOURCE, er_cases, er_models, er_caps, er_routes, er_model)
 
         e0 = claim_off()

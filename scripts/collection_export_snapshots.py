@@ -511,7 +511,7 @@ def _retry_possible(objects, batch, rid, member, hold, *, native):
     return True
 
 
-def _verified_groups(work, build, sources, deadline, *, small_corrections=()):
+def _verified_groups(work, build, sources, deadline):
     """Share the existing reader pool. The caller advances the index in proof order."""
     paired = deadline is not None and len(work) > 2
     stopped = Event()
@@ -522,9 +522,10 @@ def _verified_groups(work, build, sources, deadline, *, small_corrections=()):
 
     completed = False
     previous_seconds = None
-    width = 2 if paired else 1
-    if paired and len(small_corrections) >= 3 and sources.width >= 4:
-        width = 4
+    # Proofs mostly wait on S3. Two kept the exporter's one core about half busy
+    # (Dec 11 benchmark: 4.2-5.5 runs/s); four share the same readers at about
+    # 85% CPU (6.8 runs/s) and publish byte-identical archives.
+    width = 1 if not paired else 4 if sources.width >= 4 else 2
     with ThreadPoolExecutor(max_workers=width) as proofs:
         try:
             offset = 0
@@ -535,8 +536,6 @@ def _verified_groups(work, build, sources, deadline, *, small_corrections=()):
                 # Time the first real case before admitting any second proof.
                 count = width if completed else 1
                 group = work[offset:offset + count]
-                if count == 4 and any(item not in small_corrections for item in group):
-                    group = group[:2]
                 offset += len(group)
                 if len(group) == 1:
                     # Retain the existing single-case signal and full read budget.
@@ -812,14 +811,7 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             return _pack(raw, prompt, data, sources, directory / batch, case,
                          offers[batch][case]["members"], old.get(batch, {}).get(case, {}))
 
-        window = work[:max_groups]
-        small_corrections = {
-            (priority, batch, case) for priority, batch, case in window
-            if (inputs[batch][0].get("program") or {}).get("collection") == "C4"
-            and len(offers[batch][case]["members"]) <= 2
-        }
-        with closing(_verified_groups(window, build, objects, deadline,
-                                      small_corrections=small_corrections)) as verified:
+        with closing(_verified_groups(work[:max_groups], build, objects, deadline)) as verified:
             for (priority, batch, case), packed in verified:
                 if packed is None:
                     continue

@@ -159,7 +159,7 @@ def test_request_is_a_strict_single_route_evaluation_body(cell):
     assert body["model"] == model and body["max_tokens"] == email_rl.max_tokens(cell)
     assert body["provider"] == ranked_campaign.provider_policy(model)
     assert body["response_format"] == email_rl.RESPONSE_SCHEMA
-    assert ("reasoning" in body) is email_rl.CELLS[cell][3]
+    assert ("reasoning" in body) is (email_rl.CELLS[cell][3] is not None)
     with pytest.raises(ValueError):
         email_rl.request_for(cell, " ")
 

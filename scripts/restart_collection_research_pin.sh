@@ -85,7 +85,10 @@ pin_restart() {
     done
 
     # A release can complete while the retention service drains.
-    [[ "$(git -C "$repo" rev-parse HEAD)" == "$candidate" && "$(public_commit)" == "$candidate" ]]
+    if [[ "$(git -C "$repo" rev-parse HEAD)" != "$candidate" || "$(public_commit)" != "$candidate" ]]; then
+        echo 'Serving revision moved during the pin-only activation.' >&2
+        return 9
+    fi
     check_claim_guard "$candidate"
     export_ready || return 75
     trap 'control_export start' EXIT
@@ -95,6 +98,12 @@ pin_restart() {
         if (( SECONDS >= deadline )); then return 75; fi
         sleep 2
     done
+    # An independent release may have finished while an export was still active.
+    if [[ "$(git -C "$repo" rev-parse HEAD)" != "$candidate" || "$(public_commit)" != "$candidate" ]]; then
+        echo 'Serving revision moved during the pin-only activation.' >&2
+        return 9
+    fi
+    check_controller "$controller_digest"
     echo "Native export reader completed; starting the canonical gateway controller"
     canonical_restart "$candidate" &
     controller=$!

@@ -10,7 +10,7 @@ OTHER = "b" * 40
 CONTROLLER = "c" * 64
 
 
-def run_guard(tmp_path, *, serving=SHA, checkout=SHA, states=("inactive",), release_exit=0):
+def run_guard(tmp_path, *, serving=SHA, checkout=SHA, states=("inactive",), release_exit=0, moved=False):
     events = tmp_path / "events"
     sequence = tmp_path / "retention"
     sequence.write_text("\n".join(states) + "\n")
@@ -18,7 +18,13 @@ def run_guard(tmp_path, *, serving=SHA, checkout=SHA, states=("inactive",), rele
 source "$1"
 check_host() { :; }
 check_controller() { :; }
-public_commit() { echo "$served"; }
+public_commit() {
+    if [[ "$moved" == 1 && -f "$events" ]] && grep -qx export-stop "$events"; then
+        echo "$other"
+    else
+        echo "$served"
+    fi
+}
 git() {
     case "$*" in
         *"rev-parse HEAD") echo "$checked_out" ;;
@@ -45,7 +51,7 @@ controller_owns_lock() { return 1; }
 pin_restart "$candidate" "$controller" "$instance"
 """
     env = dict(served=serving, checked_out=checkout, candidate=SHA, controller=CONTROLLER,
-               instance="i-" + "0" * 17, release_exit=str(release_exit), events=str(events), sequence=str(sequence),
+               instance="i-" + "0" * 17, moved=str(int(moved)), other=OTHER, release_exit=str(release_exit), events=str(events), sequence=str(sequence),
                PATH="/usr/bin:/bin", HOME=str(tmp_path))
     result = subprocess.run(["bash", "-c", script, "test", str(SCRIPT)], env=env,
                             capture_output=True, text=True, timeout=10)
@@ -83,3 +89,10 @@ def test_failed_controller_restores_export_timer(tmp_path):
     result, events = run_guard(tmp_path, release_exit=19)
     assert result == 19
     assert events[-1] == "export-start"
+
+
+def test_revision_change_during_export_drain_restores_timer_without_restart(tmp_path):
+    result, events = run_guard(tmp_path, moved=True)
+    assert result != 0
+    assert "export-start" in events
+    assert "controller-" + SHA not in events

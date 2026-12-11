@@ -9,6 +9,8 @@ Once the new vault build is approved, a new model, campaign, prompt or output sc
 
 The request flow is owned by `lead_order_vault/provider_inference.py` and `VaultClient.provider_inference` in `lab_arena/lead_orders/vault_client.py`.
 
+Use a dedicated funding key with paid account-default plugins disabled, since OpenRouter can apply those settings to every request. [OpenRouter plugin defaults](https://openrouter.ai/docs/guides/features/plugins/overview)
+
 ## Registered correction teachers
 
 **Release this capability once.** The earlier Small-specific vault candidate

@@ -27,6 +27,14 @@ activation requirements. It is an explicit provisioning action.
    or replace a live source tree by hand. Respect a rejected epoch gate and
    retry when the canonical controller permits it.
 
+   Arena continuity uses a stable Caddy listener on direct port `8000` and the
+   public domain. It routes Arena requests to one API-only release slot while
+   the controller replaces the single gateway backend and enclave. The Arena
+   driver and reviewer run in one separate process; do not start a combined
+   Arena service on `8792` or bind `8000` by hand. The first migration can have
+   a short direct-port handoff gap. Later canonical restarts keep Arena intake
+   and reads on the serving slot while they prepare and check the next slot.
+
    The fixed loopback port allocation is owned by
    `scripts/arena_ingress_config.py` and `tests/test_arena_ingress_config.py`.
 

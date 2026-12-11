@@ -167,6 +167,10 @@ approved purpose with `auto-refill:`. Register its native offers first. Keep a s
 of distinct, approved scenarios ready. A scope already applied, disabled, partially issued,
 held or already selected cannot serve as a fresh window. Never relabel old approvals.
 
+### Ranked prospecting spend
+
+The $420 authorization applies to Claude inference and is cumulative: the earlier $0.029448 and the first public-action canaries' $1.011080 both count toward it. Review both verified Claude submissions and their miner bills before any proposal for the 70 remaining jobs (originally $408.10). The original full roster ceiling plus the amounts already spent exceeds $420, so those jobs need a new reviewed proposal that fits the remaining dollars.
+
 ## Related
 
 Study notes that still hold traps: [email RL evaluation](email-rl-evaluation.md), [sales sandbox training](sales-sandbox-training.md), [prospecting campaign](prospecting-campaign.md), [company evidence lookup](company-evidence-lookup.md).

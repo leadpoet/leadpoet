@@ -66,6 +66,8 @@ with driver autocommit enabled. Explicit `BEGIN`/`COMMIT` remains authoritative;
 standalone `CREATE INDEX CONCURRENTLY` is not wrapped in an extra transaction.
 An error can leave partial effects for nontransactional SQL. Inspect its live
 state before retrying. Do not split or rewrite reviewed SQL during apply.
+Drain callers before replacing a function that guards paid work: table locks
+taken by the migration do not fence an old function body that is still running.
 
 ## Authority and exclusions
 

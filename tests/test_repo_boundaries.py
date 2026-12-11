@@ -68,3 +68,15 @@ def test_only_the_signed_state_path_builds_weight_extrinsics():
             continue
         offenders += [f"{path}:{line}" for line in _weight_references(tree)]
     assert not offenders, f"manual weight calls outside {sorted(WEIGHT_PATH)}: {offenders}"
+
+
+def test_lead_order_lane_weights_are_not_wired_into_weight_submission():
+    # docs/gamma-lead-orders.md "Boundaries": wiring the lane into the signer is a separate reviewed change.
+    offenders = []
+    for path in _tracked("*.py"):
+        if path.startswith(("tests/", "lab_arena/lead_orders/")):
+            continue
+        text = (ROOT / path).read_text(encoding="utf-8", errors="replace")
+        if "merge_lane_weights" in text or "lead_orders.weights" in text or "lead_orders import weights" in text:
+            offenders.append(path)
+    assert not offenders, f"lead-order lane weights reached weight submission: {offenders}"

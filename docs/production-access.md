@@ -1,5 +1,10 @@
 # Production access through SSM
 
+Target network state for the three production hosts (one security group per
+interface): public TCP 22 is removed from all three groups; public TCP 3000 is
+removed from `subnet71-security`. Ports 80, 443, gateway 8000, and all egress
+rules are unchanged. Recheck live inventory before later changes.
+
 Use `leadpoet-lab` for routine operations in account `493765492819`, region
 `us-east-1`. Its SSO role is `LabOperator`, which cannot change IAM. For an
 explicitly authorized administrative change, use the existing `leadpoet-admin`

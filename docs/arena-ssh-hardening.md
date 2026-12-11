@@ -30,7 +30,29 @@ Keep the prior private inventory and native command results for review. Inspect
 any reload or rollback failure before another application; do not clear public
 SSH restrictions as a routine recovery step.
 
-## OS security maintenance
+## Sudo security maintenance
 
-Do not run a broad OS upgrade during a round. Kernel, container runtime and other
-resident-service updates need separate drained maintenance and runtime verification.
+The November 11 audit found `sudo-1.9.15-1.p5.amzn2023.0.2` on the three
+managed hosts. AWS advisory ALAS2023-2026-3156 fixes a time-based sudoers
+authorization-window error in `sudo-1.9.15-1.p5.amzn2023.0.4`. This is not a
+general password bypass. Keep the root maintenance session open while applying
+the signed vendor update. Review the exact transaction first and require that
+only the `sudo` package changes; do not run a broad OS upgrade during a round.
+
+```bash
+sudo dnf --releasever=2023.12.20261012 --disablerepo='*' \
+  --enablerepo=amazonlinux --setopt=install_weak_deps=False \
+  --setopt=gpgcheck=True upgrade --assumeno \
+  sudo-1.9.15-1.p5.amzn2023.0.4.x86_64
+```
+
+Use `-y` instead of `--assumeno` only after the single-package plan is verified.
+Canary the dashboard first. Require unchanged sudo configuration hashes,
+`visudo -c`, clean `rpm -V sudo`, an otherwise unchanged RPM inventory, and a
+fresh ec2-user SSM connection that passes `sudo -n id -u`. Preserve application
+processes; this package update needs no service or host restart. Upgrade to a
+later reviewed vendor fix when required; do not downgrade a newer installation.
+
+This targeted patch does not establish that the OS is fully patched. Kernel,
+container runtime and other resident-service updates need separate drained
+maintenance and runtime verification.

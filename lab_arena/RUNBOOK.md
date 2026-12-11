@@ -54,7 +54,11 @@ deploy the renderer's exact POST allowlist with it, and read back the
 definition and permissions. Preserve PUBLIC privileges; verify the opaque key
 denies all routes except the canonical POSTs. To roll back a reader, remove
 only its allowlist route and revoke its EXECUTE from `leadpoet_capture_reader`;
-the other readers and the key remain unchanged.
+the other readers and the key remain unchanged. To retire the key, remove
+`capture_reader_key` from the renderer input and restart the pair; to also
+close the database path, run
+`REVOKE leadpoet_capture_reader FROM <reviewed_authenticator>`. Neither step
+touches Arena data.
 
 Reader key traps:
 
@@ -292,7 +296,8 @@ Judge model routes are owned by `lab_arena/reasoning_models.json` and
 `lab_arena/scoring.py`. Judge-only activation does not enable
 miner full-thinking, alter its baseline or relax its evidence requirements.
 
-Start the service:
+Start the service (local or shadow only; production uses `gw_restart.sh`,
+which runs `--no-driver` API replicas plus one `--driver-only` process):
 
 ```bash
 python3 scripts/run_lab_arena_service.py --host 127.0.0.1 --port 8792

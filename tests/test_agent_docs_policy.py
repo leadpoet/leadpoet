@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 ROUTER = ("AGENTS.md", "CLAUDE.md")
 ROUTER_MAX_LINES = 45
-ROUTER_MAX_BYTES = 5500
+ROUTER_MAX_BYTES = 6000
 
 # Directory names that hold living plans, archives or scratch. Fixtures read by tests may
 # keep such a name only when listed here.

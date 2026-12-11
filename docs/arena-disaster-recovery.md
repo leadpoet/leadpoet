@@ -3,8 +3,15 @@
 This runbook covers recovery verification on **new, isolated targets**. It does
 not authorize a production restore, endpoint switch, service restart, wallet
 activation or chain write. The database named `leadpoet-subnet-arena` is
-production (AWS RDS, account `493765492819`, `us-east-1`). Supabase project
-`qplwoislplkcegvdmbim` is decommissioned; leave other Supabase projects untouched.
+production (AWS RDS, account `493765492819`, `us-east-1`). Decommission of
+Supabase project `qplwoislplkcegvdmbim` was authorized on October 29, 2026 only
+after its necessary historical data is preserved in AWS; confirm its deletion and
+stopped billing before treating it as gone. Leave other Supabase projects untouched.
+Keep the pre-migration backup snapshot `snap-0ab1ae007cff3f842` (external backup
+receipt SHA-256
+`4b70cf70c07a26ce52444f239a710cc23449b4ec46aa56cbfc1bceea7cf9f681`) and the
+rollback evidence; deleting either needs owner approval. Do not delete Supabase
+source data, the verified backup or rollback evidence.
 The backup plans are owned by [the deployed template](../deploy/aws/arena-recovery-backups.yml)
 and `tests/test_arena_recovery_backups.py`.
 

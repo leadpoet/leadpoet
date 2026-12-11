@@ -33,6 +33,44 @@ row count, purpose and combined original cap before the command can use them.
 
 Provisioning is owned by the [Secrets Manager template](../deploy/aws/arena-queue-priority-access.yml) (`us-east-1`, account `493765492819`), the [reviewed queue migration](../scripts/844-scoped-queue-priority-operator.sql) and the [access check](../scripts/check_queue_executor_access.sql). The machine secret is `leadpoet/arena/queue-priority`; its read is granted only to the `gavin` and `pranav` sessions of the existing LabOperator role.
 
+## Binding or rotating the machine credential
+
+Bind the machine credential once in the approved DBA provisioning process.
+The provisioning principal needs an existing Secrets Manager read grant
+for this new secret. The policy's explicit deny applies to other
+LabOperator sessions. Use the provisioning process's authenticated AWS SDK
+client and existing, verified-TLS DBA connection to the Arena writer.
+From the reviewed repository root, run the following operation inside that
+process. The SCRAM verifier is derived inside that process. The access check
+verifies the locked machine role, its exact membership, the approved
+routine and effective privileges on non-system objects, and runs while the
+role is still locked; only then is LOGIN set. If it fails, investigate the
+grants while the role remains locked. For a rotation, disable the machine
+login first: the operation refuses a role that can log in. Keep the secret
+and verifier out of command arguments, SQL tracing, exception output, files
+and Git.
+
+```python
+from pathlib import Path
+from psycopg2.extensions import encrypt_password
+
+machine = secrets_client.get_secret_value(
+    SecretId="leadpoet/arena/queue-priority", VersionStage="AWSCURRENT",
+)
+verifier = encrypt_password(
+    machine["SecretString"], "arena_queue_executor", dba_conn, "scram-sha-256",
+)
+with dba_conn, dba_conn.cursor() as cursor:
+    cursor.execute("SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname='arena_queue_executor'")
+    if cursor.fetchone() != (False,):
+        raise RuntimeError("Expected the locked queue machine role")
+    cursor.execute(Path("scripts/check_queue_executor_access.sql").read_text(encoding="utf-8"))
+    cursor.execute("ALTER ROLE arena_queue_executor LOGIN PASSWORD %s", (verifier,))
+```
+
+Each operator's local `leadpoet-lab` profile can point to their usual AWS
+SSO session and the account's LabOperator role.
+
 Rerun the access check immediately after committing and after future
 grant changes. Disable the machine login if the check fails. Preview
 the original receipt from the two intended SSO identities, then

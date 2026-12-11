@@ -2,6 +2,10 @@
 
 The verdict wire contract, review, controls and claim reuse are owned by `lab_arena/collection_judge.py` (`validate_verdict`), `lab_arena/collection_judge_review.py`, `lab_arena/collection_controls.py`, `scripts/collection_review.py` and `scripts/collection_claims.py`. The human-agreement policy those enforce:
 
+## Disclosure boundaries
+
+Routes used with a miner's credentials must protect reference materials from disclosure to the account holder. All judge text stays outside generator rows. Private claim-reader data is excluded from model prompts and exported training rows.
+
 ## Preparing private controls
 
 For every scenario family, preserve a real, versioned known-good example already checked against the world state, and a plausible known-bad example with an independently established error (e.g. a contradicted price) that still passes the structural graders. A trusted reviewer records the expected accept/reject label and their rationale *before* the batch is run. `collection_controls.planted_case()` takes the original packet, reviewed label, rationale, reviewer, and source digest. An unmodified failed code check never suffices as a judge control.

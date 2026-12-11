@@ -47,6 +47,8 @@ Reward-basis v2 uses the [improvement reward slots](arena_reward_slots.md).
 The gateway and validator use the same canonical slot allocation code. Keep
 validators updated before a v2 basis becomes effective; historical v1 signed
 states and pending transaction recovery retain their original arithmetic.
+A missing, invalid, conflicting, or expired accepted state stops that
+submission. It never becomes an invented burn-only state.
 
 Historical reads (epoch boundaries, the just-finished epoch's snapshot,
 inclusion state and reveal proofs) use the archive endpoint. It is

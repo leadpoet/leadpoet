@@ -8,6 +8,56 @@ buyer's hotkey spent to the market's Gamma service on netuid 71
 
 Behaviour is owned by `lab_arena/tool_market/` and `gateway/api/tool_market.py`, with tests in `tests/tool_market/`.
 
+## For miners
+
+- **List a key.** Seal a vendor key to the vault on your own machine
+  (`python -m lead_order_vault.cli seal`) and send the envelope to
+  `POST /tool-market/keys`, signed with your hotkey. Leadpoet stores only the
+  envelope; only the vault can open it. Only a hotkey registered on the
+  subnet lists, prices or checks keys (`403 miner_not_registered`). A miner's
+  own tab never buys from their own keys.
+- **30-day rule.** A hotkey registers at most one key per tool every 30 days,
+  revoked keys included (`429 key_registration_too_soon` with `next_at`). A
+  key revoked before it took a call does not count, but a hotkey still
+  registers at most 2 keys per tool in any 30 days.
+- **Cap and ask.** A miner picks the daily cap, at most $20 a day per key at
+  launch. `POST /tool-market/asks` sets what the miner earns per unit
+  (`ask_microusd: null` withdraws it). Every operation's largest call must
+  owe something at the ask (`400 ask_too_low`), and the key's daily cap must
+  hold 4 of them (`400 ask_too_high_for_cap`).
+- **Risk.** When usage is unknown (a 5xx, a timeout, or a 2xx with no cost in
+  it), the buyer pays nothing and the miner is owed nothing. The miner bears
+  that risk, at most the key's daily cap a day valued at the ask: a key asked
+  below the vendor's price can lose more in vendor spend.
+
+## For buyers
+
+A buyer spends Gamma at the service hotkey (`btcli gamma spend`), then sends
+`POST /tool-market/call` `{tool, operation, params}` signed with that hotkey
+(btauth/1), or with a tab's `Authorization: Bearer <token>`.
+`lab_arena/tool_market/client.py` is the whole buyer client. All amounts are
+integer micro-USD: `owed = floor(units × ask / unit_scale)` and the buyer
+pays `charge = ceil(owed × 1.10)`.
+
+For a native paid call, generate a UUID for `request_id` before sending and
+persist it with the purchase; reuse it for that logical purchase. A call
+refused before any key was reserved leaves the ID free. Once it is claimed, a
+duplicate that reaches a key receives HTTP 409, and any error of the claiming
+call carries `request_id_used: true`; both list the candidate call IDs. A
+fresh ID starts a separate purchase.
+
+Routes, all under `/tool-market`:
+
+- **Public:** `GET /services.json`, `/openapi.json`, `/catalog`,
+  `/books/{tool}`, `/gamma/balance?hotkey=<ss58>`.
+- **btauth/1:** `POST /call` and every signed route below except
+  `POST /terms` and `POST /keys`.
+- **Tab token:** `POST /call`, `GET /tab`, `POST /tab/close`, and
+  `POST /api/v2/integrations/{operation}/execute` for the Lead Search client.
+- **Signed by the hotkey:** `POST /terms`, `POST /tabs`, `GET /usage`, and
+  for miners `POST /keys`, `POST /keys/{id}/check`, `POST /keys/{id}/revoke`,
+  `POST /asks` and `GET /statement`.
+
 ## Publishing the service
 
 To publish it (ops, once per service hotkey):
@@ -67,6 +117,10 @@ The 10% markup on the ask is about 9.09% of buyer spend before operating costs. 
   vault's keys against the KMS on each connect, and only an approved build
   gets those keys. Removing an approval on Base does not stop a vault
   already running; its owner stops it.
+- **Vendor terms may forbid resale.** Miners must truthfully attest that
+  their accounts permit this use. ZeroBounce's standard terms restrict
+  third-party access; Harvest requires key confidentiality and respect for
+  account quotas. Check the terms of the particular account before signing.
 - **Exa's cost is an estimate**, in Exa's own word for `costDollars`.
 - **Many buyers can still hold a key's cap or the call threads.** Four
   buyers causing unknown usage can keep a key out of its book for a day,

@@ -569,7 +569,7 @@ def main(argv=None):
         if args.action != "export":
             p.error("licensed research supports export of independently verified completed jobs")
         result = collection_research_pool.export_research_pack(
-            collection_research_pool.load_research_pack(raw, prompt), db, objects, args.output)
+            collection_research_pool.load_research_pack(raw, prompt, historical=True), db, objects, args.output)
         print(json.dumps({"batch": result["batch_id"], "rows": result["rows"]}))
         return 0
     experiment = raw.get("schema") == SCHEMA

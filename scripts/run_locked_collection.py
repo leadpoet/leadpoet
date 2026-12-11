@@ -1763,6 +1763,8 @@ def main(argv=None):
     p.add_argument("--successor-first-model", nargs=2, metavar=("PROGRAM", "MODEL"),
                    help="Lead only future renewable packs of this program with an existing assigned model")
     p.add_argument("--research-case-index", type=Path)
+    p.add_argument("--research-claim-wait-seconds", type=int, default=1800,
+                   help="How long a licensed research run keeps retrying its one claim while epoch room is short")
     p.add_argument(
         "--research-stdio",
         action="store_true",
@@ -2226,9 +2228,23 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                                         independent_research="payer_selection" in raw,
                                         required_research_tariff=raw.get("required_research_tariff"),
                                         weight_gate=weight_gate)
+                refreshed = [time.monotonic()]
+
+                def refresh_capacity():
+                    # The claim needs a capacity row validated within 5 minutes and the current epoch.
+                    # A failed refresh leaves the old epoch, which the claim refuses; the wait goes on.
+                    if time.monotonic() - refreshed[0] >= 60:
+                        refreshed[0] = time.monotonic()
+                        try:
+                            intake.epoch = prepare_epoch(client, cutover, db, lock)
+                        except Exception as exc:
+                            print(json.dumps({"event": "research_capacity_refresh_failed",
+                                              "error": type(exc).__name__}), file=sys.stderr, flush=True)
+
                 completed = collection_research_pool.run_research_pack(
                     research_spec, research, intake, db, objects, transport, intake.prices,
-                    lambda hk: resolve_finalized_owner(client, hk), epoch)
+                    lambda hk: resolve_finalized_owner(client, hk), epoch,
+                    wait_seconds=max(0, min(args.research_claim_wait_seconds, 3600)), refresh=refresh_capacity)
             elif experiment:
                 if not standing and not judge_key:
                     raise ValueError("private claim-reader credential unavailable")

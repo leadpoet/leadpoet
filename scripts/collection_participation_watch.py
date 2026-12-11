@@ -82,8 +82,9 @@ def pending_reveals(rpc, store, signing_key, cutover, snapshot, current, hotkeys
 
 def shared_finalized_snapshot(reader, rpc):
     """Bind both sources to the same finalized block before reading its validator weights."""
+    from contextlib import closing
     from lab_arena import chain
-    from Leadpoet.utils.subnet_epoch import read_subnet_epoch_snapshot
+    from Leadpoet.utils.subnet_epoch import OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT, read_subnet_epoch_snapshot
 
     live = chain.finalized_epoch_snapshot(reader)
     archive_hash = chain.normalize_block_hash(rpc.call(method="chain_getFinalizedHead", params=[], request_id=5))
@@ -94,7 +95,10 @@ def shared_finalized_snapshot(reader, rpc):
     if archive_height < live.current_block:
         if reader.finalized_block_hash(archive_height) != archive_hash:
             raise ValueError("sources disagree on finalized hash")
-        snap = read_subnet_epoch_snapshot(reader.epoch_subtensor(), netuid=71, block_hash=archive_hash)
+        # The live node can prove the header after it has pruned that block's state.
+        config = chain.ArenaChainConfig(OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT, 71, "finney", 15)
+        with closing(chain.ArenaChain(config, chain.connect_substrate(config))) as archive:
+            snap = read_subnet_epoch_snapshot(archive.epoch_subtensor(), netuid=71, block_hash=archive_hash)
         if snap.current_block != archive_height or snap.block_hash != archive_hash:
             raise ValueError("scheduler returned a different finalized block")
         return snap, live, archive_height

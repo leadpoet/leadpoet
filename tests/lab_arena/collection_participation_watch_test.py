@@ -369,8 +369,18 @@ def test_monitor_uses_an_exact_block_finalized_by_both_sources(monkeypatch):
     earlier = SimpleNamespace(current_block=99, block_hash=older_hash)
     reader = SimpleNamespace(epoch_subtensor=lambda: "live", finalized_block_hash=lambda n: older_hash if n == 99 else live_hash)
     monkeypatch.setattr(chain, "finalized_epoch_snapshot", lambda r: live)
+    # The live node can attest this old header even after it prunes the scheduler state.
+    archive_reader = SimpleNamespace(epoch_subtensor=lambda: "archive", close=lambda: None)
+    archive_connections = []
+    def connect(config):
+        assert config.endpoint == subnet_epoch.OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT
+        archive_connections.append(config.endpoint)
+        return object()
+    monkeypatch.setattr(chain, "connect_substrate", connect)
+    monkeypatch.setattr(chain, "ArenaChain", lambda config, substrate: archive_reader)
+
     def exact(reader, *, netuid, block_hash):
-        assert reader == "live" and netuid == 71 and block_hash == older_hash
+        assert reader == "archive" and netuid == 71 and block_hash == older_hash
         return earlier
     monkeypatch.setattr(subnet_epoch, "read_subnet_epoch_snapshot", exact)
 
@@ -390,6 +400,10 @@ def test_monitor_uses_an_exact_block_finalized_by_both_sources(monkeypatch):
     for archive in (rpc(99, other_hash), rpc(120, other_hash), rpc(121, other_hash, other_hash)):
         with pytest.raises(ValueError, match="finalized hash"):
             watch.shared_finalized_snapshot(reader, archive)
+    assert len(archive_connections) == 1
+    earlier.block_hash = other_hash
+    with pytest.raises(ValueError, match="different finalized block"):
+        watch.shared_finalized_snapshot(reader, rpc(99, older_hash))
 
 
 def test_export_and_case_map_read_the_same_signed_registry_as_workers(tmp_path, monkeypatch):

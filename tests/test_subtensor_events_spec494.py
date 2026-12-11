@@ -14,7 +14,7 @@ from leadpoet_canonical.subtensor_events_v2 import (
 from scripts.measure_subtensor_events_profile import profile_from_fixture
 
 
-@pytest.mark.parametrize(("spec", "block"), [(494, 9573884), (494, 9573886), (495, 9578566), (497, 9587206), (498, 9639045), (499, 9680442), (501, 9694116)])
+@pytest.mark.parametrize(("spec", "block"), [(494, 9573884), (494, 9573886), (495, 9578566), (497, 9587206), (498, 9639045), (499, 9680442), (501, 9694116), (502, 9695556)])
 def test_measured_runtime_reveal(spec, block):
     fixture = json.loads((Path(__file__).parent / "fixtures" /
                           f"subtensor_events_spec{spec}_block{block}.json").read_bytes())

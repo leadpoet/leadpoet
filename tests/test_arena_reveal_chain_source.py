@@ -478,6 +478,7 @@ def test_historical_reveal_succeeds_after_latest_head_passed_deadline(monkeypatc
         (Path(__file__).resolve().parent / "fixtures" / "subtensor_events_spec498_block9639045.json", 498),
         (Path(__file__).resolve().parent / "fixtures" / "subtensor_events_spec499_block9680442.json", 499),
         (Path(__file__).resolve().parent / "fixtures" / "subtensor_events_spec501_block9694116.json", 501),
+        (Path(__file__).resolve().parent / "fixtures" / "subtensor_events_spec502_block9695556.json", 502),
     ],
 )
 def test_exact_parent_runtime_and_transition_events_prove_reveal(

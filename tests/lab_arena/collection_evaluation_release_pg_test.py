@@ -1,9 +1,8 @@
 """Drive the finite release policy through native governed claims on a disposable ledger."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from uuid import uuid4
 
-import psycopg2
-import pytest
 from psycopg2.extras import Json
 
 from lab_arena.collection_icp_fit import SOURCE
@@ -938,11 +937,16 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.sql(canary_sql, (mistral_batch,), owner=True) is False
 
     def complete_if(change):
-        """Canary completeness after a change that is rolled back."""
-        with pytest.raises(psycopg2.Error, match=r"926 probe: (t|f)") as probe:
-            p.sql("DO $$ BEGIN " + change + "; RAISE EXCEPTION '926 probe: %%', "
-                  "public.collection_evaluation_canary_complete_v1('" + kimi_batch + "'); END $$", owner=True)
-        return "926 probe: t" in str(probe.value)
+        """Kimi's canary completeness after a fixture change that is rolled back. Ledger
+        triggers are off only while the change is written, so the probe reads raw rows."""
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL session_replication_role=replica")
+            cur.execute(change)
+            cur.execute("SET LOCAL session_replication_role=origin")
+            cur.execute(canary_sql, (kimi_batch,))
+            result = cur.fetchone()[0]
+            conn.rollback()
+        return result
 
     refused_receipt = "UPDATE collection_call_receipts SET cost_microusd=%s WHERE job_id='" + kimi_refused + "'"
     # Whatever the refusal settles at after a day must be zero to count; a charge never counts.

@@ -21,19 +21,8 @@ sudo python3 scripts/configure_arena_sshd.py --check
 sudo python3 scripts/configure_arena_sshd.py --apply
 ```
 
-Default operation is check-only. It requires the existing global
-`Include /etc/ssh/sshd_config.d/*.conf`, root-owned regular configuration files
-and protected directories. It simulates the actual lexical include position,
-uses native `sshd -t` and `sshd -T`, and refuses first-value conflicts or any
-unrelated effective setting change. Existing unknown target bytes are refused.
-
-Application installs only `/etc/ssh/sshd_config.d/00-arena-hardening.conf`
-with an atomic no-clobber link, revalidates, and reloads sshd. It does not restart
-the host or terminate existing SSH sessions. Failure removes only its own
-unchanged candidate, validates the restored file set and attempts a reload.
-A concurrent target change prevents rollback deletion and requires inspection.
-No other configuration file is restored or overwritten. Repeated application
-of an already-effective exact drop-in makes no change and does not reload.
+Helper checks and rollback behaviour are owned by `scripts/configure_arena_sshd.py`
+and `tests/test_configure_arena_sshd.py`.
 
 Afterward, prove new SSM SSH connections and repeat sudo, binary stdin/SCP and
 the existing TCP database tunnel. An existing open SSH session is not proof.

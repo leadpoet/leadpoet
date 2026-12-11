@@ -90,7 +90,16 @@ jobs:
             gateway \
             leadpoet_canonical \
             leadpoet_verifier \
-            qualification
+            qualification \
+            lab_arena \
+            lead_order_vault \
+            leadpoet_observability \
+            neurons \
+            scripts
+
+      - name: Reject whitespace errors in the pull request diff
+        if: github.event_name == 'pull_request'
+        run: git diff --check "${{ github.event.pull_request.base.sha }}" HEAD
 
       - name: Verify native Codex protocol and broker boundaries
         run: |

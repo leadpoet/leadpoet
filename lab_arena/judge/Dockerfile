@@ -1,4 +1,5 @@
-# Lab Arena judge image (lab_arena/RUNBOOK.md section 6).
+# Lab Arena judge image (lab_arena/RUNBOOK.md, "Verify a scorer release
+# separately from a host release").
 #
 # Validators run this image, pinned by digest in every round configuration,
 # for scoring assignments. Build and publish it from the repository root:
@@ -48,7 +49,7 @@ RUN python3 /tmp/install_arena_codex.py \
     && test "$(codex --version)" = "codex-cli 0.154.0" \
     && rm /tmp/install_arena_codex.py
 
-# The evaluator's packages at their repository paths (RUNBOOK section 6): the
+# The evaluator's packages at their repository paths (RUNBOOK, scorer release): the
 # import closure of lab_arena, qualification, gateway, and leadpoet_verifier,
 # which reaches the support packages below as well.
 COPY lab_arena/ /model/lab_arena/

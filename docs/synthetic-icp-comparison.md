@@ -1,6 +1,6 @@
 # Miner-funded ICP decision comparison
 
-The [matched frontier prospecting evaluation](ranked-prospecting-evaluation.md) covers the separate 20-lead multi-turn workflow.
+The matched frontier prospecting evaluation (`lab_arena/collection_ranked_spec.py`) covers the separate 20-lead multi-turn workflow.
 
 This SN71 study tests whether Inkling 2 Mini and TypeSafe Jev respond correctly to one change in a buyer rule or a lead record. The 24 synthetic pairs cover a changed rule, a decisive fact, missing evidence with and without a research source, a change in source availability, and an irrelevant fact. Both arms receive identical evidence and four possible actions. No tools contact prospects. The qualification target comes from the synthetic case definition.
 

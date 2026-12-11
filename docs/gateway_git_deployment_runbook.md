@@ -1,24 +1,10 @@
 # Gateway deployment
 
-The gateway serves the public API and forwards competition requests to the
-Arena service. The normal validator runs scoring jobs and submits weights
-with its local hotkey.
-
 ## Release
 
-The gateway dependency preflight requires stable pip 26.2.2 or newer with a
-vendored certifi 2026.10.19 or newer bundle inside the pip package. Otherwise it
-bootstraps pip from the PSF's SHA256-pinned 26.2.2 wheel before it downloads host
-dependencies, including on a host without pip. It uses the selected gateway
-interpreter and its existing virtualenv or user install scope. A failed
-download, TLS check, checksum, or offline install
-stops the preflight before production shutdown. Host dependency downloads use
-pip's patched certificate bundle with `--use-deprecated=legacy-certs`; the old
-host CA store is not added. Explicit `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and
-`PIP_CERT` overrides remain supported. Keep custom CA bundles current.
-This follows the [PSF emSign incident guidance](https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576)
-and [pip's certificate-store documentation](https://pip.pypa.io/en/stable/topics/https-certificates/).
-It does not update the operating system trust store.
+The gateway dependency preflight (pip and certifi bootstrap) is owned by
+`gw_restart.sh` and `tests/test_gateway_pip_bootstrap.py`. It does not update
+the operating system trust store.
 The separate [AL2023 host CA distrust procedure](../deploy/ca-trust/README.md)
 records the reviewed OS configuration, purpose limits, rollback, and context
 activation requirements. It is an explicit provisioning action.
@@ -49,18 +35,8 @@ activation requirements. It is an explicit provisioning action.
    a short direct-port handoff gap. Later canonical restarts keep Arena intake
    and reads on the serving slot while they prepare and check the next slot.
 
-   The fixed loopback port allocation is:
-
-   | Component | Slot 0 | Slot 1 |
-   | --- | --- | --- |
-   | Mainnet Arena API | `8792` | `8794` |
-   | Arena continuity edge | `8890` | `8891` |
-   | Hosted testnet Arena API | `8793` | — |
-
-   Ports `8890` and `8891` are reserved for the continuity edges. Ports
-   `8800` and `8801` are outside this allocation and can belong to other
-   services. The controller rejects an occupied candidate API or edge port;
-   it does not select another port or stop an unrelated listener.
+   The fixed loopback port allocation is owned by
+   `scripts/arena_ingress_config.py` and `tests/test_arena_ingress_config.py`.
 
    If a restart fails after Arena ingress moves, rerun the canonical command
    for the **same full commit SHA**. It verifies the retained release, serving
@@ -228,11 +204,8 @@ bill reduction.
 
 ### Gateway parent capacity
 
-The full coordinator release supports `m7i.4xlarge` (64 GiB) and
-`r7i.4xlarge` (128 GiB). Both require 16 configured vCPUs. Preflight,
-allocator setup, and enclave launch obtain the instance type through IMDSv2
-and check Linux `MemTotal` against the profile in `gateway/tee/topology.json`.
-The coordinator on both parents uses CID 16, two vCPUs, and 8 GiB.
+Supported parent instance types are owned by `gateway/tee/topology.json` and
+`tests/test_gateway_enclave_allocator.py`.
 
 For a resize, first deploy the dual-parent release and verify its measured
 coordinator on the R7i. Keep that verified release and the normal recovery
@@ -242,3 +215,5 @@ old R7i-only release and archive stay valid on their original R7i host and
 source revision. Restore the pre-change snapshot if the old release and its
 archive index must both be reinstated. The M7i requires a measured release
 whose topology explicitly includes it.
+
+Host metrics export: [HOST_METRICS.md](../gateway/observability/HOST_METRICS.md).

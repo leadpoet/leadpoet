@@ -1,4 +1,4 @@
-"""Frozen identity, slots, caps and staging of the P-panel component gap read."""
+"""Frozen identity, slots, caps and staging of the P-panel gap read and the open-teacher ceiling read."""
 from hashlib import sha256
 import json
 import os
@@ -11,26 +11,102 @@ from lab_arena import collection_p_panel_spec as spec
 from lab_arena import collection_p_panel_worker as worker
 from lab_arena import p_panel_campaign as campaign
 from lab_arena import p_panel_cases as cases
+from lab_arena import ranked_campaign
 from lab_arena.ranked_campaign import MINI, SONNET
 from scripts.collection_p_panel import cli, export_tree, preview
 
 BATCHES = {
     "price_check": "pool-959c74246bae25664e7bd492daa512059339e1fed3fc6c563a5d3f70114fb721",
     "remainder": "pool-04db66531b1318264cea04c6e40f14500b43436efb488b12d224803a1511397b",
+    "qwen_deepseek_price_check": "pool-229354a5556900de9046e521a90c3abf390e71faca4569189de6fdcb36a64e99",
+    "kimi_mistral_price_check": "pool-907e0816645f1e0ce19ddcfad15ef4034c786d4041cf2f941d1147fa550b3578",
+    "nemotron_flash_price_check": "pool-5f542f2c86f65184b0488c2f3c0981e71babfffa8c11f86530e7345f51b2eca6",
+    "qwen_deepseek_remainder": "pool-44ff423cf2ed8e2feb4f38f38ace51007f41b363c2c283102e373caeda977036",
+    "kimi_mistral_remainder": "pool-2aef08f42928b224ad1afdc0a8dac887a4245ffc3a2e77d06875c51e08770197",
+    "nemotron_flash_remainder": "pool-d5279b853c3a8b202fbb17ea702630fa918f69c09e41904d373606be1703fad8",
+}
+# The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
+TEACHERS = {
+    "qwen_deepseek": (("qwen/qwen3.8-27b", "deepinfra/fp8", "qwen/qwen3.8-27b-20260814", 1_000_000),
+                      ("deepseek/deepseek-v4-pro-0813", "deepinfra/fp8", "deepseek/deepseek-v4-pro-20260813",
+                       2_000_000)),
+    "kimi_mistral": (("moonshotai/kimi-k3.1-pro", "deepinfra/bf16", "moonshotai/kimi-k3.1-pro-20261023", 2_500_000),
+                     ("mistralai/mistral-large-4-0", "mistral/zdr", "mistralai/mistral-large-4-0-20261006",
+                      1_500_000)),
+    "nemotron_flash": (("nvidia/nemotron-3.5-super-vl", "deepinfra/fp4", "nvidia/nemotron-3.5-super-vl-20261015",
+                        500_000),
+                       ("deepseek/deepseek-v4.1-flash-1017", "particle-ai/us/flex",
+                        ranked_campaign.REVISIONS[ranked_campaign.DEEPSEEK_V41_FLASH], 500_000)),
 }
 POET_CHECKOUT = os.environ.get("P_PANEL_TEST_POET_CHECKOUT")
 
 
-@pytest.mark.parametrize("stage", spec.STAGES)
+@pytest.mark.parametrize("stage", spec.ALL_STAGES)
 def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     from lab_arena.collection_experiment import load_experiment
     manifest, batch, _ = spec.plan(stage)
     assert batch == spec.batch_id(stage) == BATCHES[stage]
+    routes = {model: campaign.ROSTER_ROUTES[model] for model in spec.stage_models(stage)}
+    assert routes == {arm["model"]: arm["route"] for arm in manifest["arms"]}
+    assert (routes == campaign.ROUTES) == (stage in spec.STAGES)
     for raw in (manifest, json.loads(json.dumps(manifest))):
         loaded = load_experiment(raw, None)
-        assert (loaded.batch_id, loaded.routes) == (batch, campaign.ROUTES)
+        assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * 2
-    assert worker.stage_batches() == {BATCHES[name]: name for name in spec.STAGES}
+    assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 8
+    assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
+
+
+@pytest.mark.parametrize("units_of,count,per_unit", [("price_check", 80, 40), ("remainder", 1520, 760)])
+@pytest.mark.parametrize("pair,cap", [("qwen_deepseek", 3_000_000), ("kimi_mistral", 4_000_000),
+                                      ("nemotron_flash", 1_000_000)])
+def test_each_teacher_pair_runs_the_gap_read_units_once_per_model(units_of, count, per_unit, pair, cap):
+    stage = f"{pair}_{units_of}"
+    manifest, batch, slots = spec.plan(stage)
+    gap, _, gap_slots = spec.plan(units_of)
+    assert stage in spec.TEACHER_STAGES and batch == BATCHES[stage]
+    # Same units in the same order, and the same settings, as the gap-read stage.
+    assert spec.stage_units(stage) == spec.stage_units(units_of) and manifest["cases"] == gap["cases"]
+    assert [row[2] for row in slots] == [row[2] for row in gap_slots] and len(slots) == count
+    same = ("schema", "mode", "use", "terms_sha256", "payment_rule", "reward_rate_bps", "harness_commit",
+            "cases_sha256", "engine_sha256", "settings")
+    assert {key: manifest[key] for key in same} == {key: gap[key] for key in same}
+    assert set(manifest) == set(gap) and manifest["use"] == "evaluation_only" and manifest["reward_rate_bps"] == 13000
+    assert (manifest["experiment"], manifest["split"], manifest["stage"]) == (
+        spec.TEACHER_EXPERIMENT, "open_teacher_ceiling_read", stage)
+    assert spec.TEACHER_EXPERIMENT != spec.EXPERIMENT and gap["experiment"] == spec.EXPERIMENT
+    # The reviewed ranked_campaign route, revision and cap of each model; nothing new.
+    assert manifest["arms"] == [{"model": model, "revision": revision, "route": route, "repeats": 1,
+                                 "budget_microusd": budget} for model, route, revision, budget in TEACHERS[pair]]
+    for model, route, revision, budget in TEACHERS[pair]:
+        assert (ranked_campaign.ALL_ROUTES[model], ranked_campaign.REVISIONS[model],
+                ranked_campaign.CAPS_MICROUSD[model]) == (route, revision, budget)
+    assert {arm["model"]: arm["route"] for arm in manifest["arms"]} in ranked_campaign.EVALUATION_ROUTE_SETS
+    even, odd = (arm[0] for arm in TEACHERS[pair])
+    assert [row[1] for row in slots] == list(range(count)) and {row[0] for row in slots} == {batch}
+    assert all(row[3] == (even, odd)[row[1] % 2] and row[4] == 1
+               and row[5] == campaign.ROSTER_CAPS_MICROUSD[row[3]] for row in slots)
+    assert sum(row[-1] for row in slots) == cap * per_unit and sum(row[-1] for row in slots[:2]) == cap
+
+
+def test_the_six_teachers_cover_every_unit_once_and_leave_the_gap_read_alone():
+    models = [arm[0] for pair in TEACHERS.values() for arm in pair]
+    assert tuple(models) == campaign.ROSTER_MODELS[2:] and len(set(models)) == 6
+    assert campaign.ROSTER_MODELS[:2] == campaign.MODELS == (SONNET, MINI)
+    assert list(campaign.TEACHER_PAIRS) == list(TEACHERS)
+    assert spec.TEACHER_STAGES == tuple(f"{pair}_{stage}" for stage in spec.STAGES for pair in TEACHERS)
+    caps = {stage: sum(row[-1] for row in spec.plan(stage)[2]) for stage in spec.TEACHER_STAGES}
+    price_check = [stage for stage in spec.TEACHER_STAGES if stage.endswith("_price_check")]
+    assert sum(caps[stage] for stage in price_check) == 320_000_000 == 40 * 8_000_000
+    assert sum(caps.values()) == 6_400_000_000 == 800 * 8_000_000
+    assert sum(len(spec.plan(stage)[2]) for stage in price_check) == 240
+    assert sum(len(spec.plan(stage)[2]) for stage in spec.TEACHER_STAGES) == 4800 == 800 * 6
+    # The gap read keeps its arms, caps and totals.
+    assert campaign.CAPS_MICROUSD == {SONNET: 3_890_000, MINI: 150_000}
+    assert [sum(row[-1] for row in spec.plan(stage)[2]) for stage in spec.STAGES] == [161_600_000, 3_070_400_000]
+    with pytest.raises(ValueError, match="unknown P-panel stage"):
+        spec.plan("sonnet_mini_price_check")
 
 
 @pytest.mark.parametrize("stage,count,cap", [("price_check", 80, 161_600_000), ("remainder", 1520, 3_070_400_000)])
@@ -101,13 +177,36 @@ def test_operator_preview_writes_native_receipt_once(tmp_path, capsys):
     assert receipt_path.read_bytes() == raw
 
 
+@pytest.mark.parametrize("pair,canary_cap,rest_cap", [
+    ("qwen_deepseek", 3_000_000, 117_000_000), ("kimi_mistral", 4_000_000, 156_000_000),
+    ("nemotron_flash", 1_000_000, 39_000_000)])
+def test_operator_preview_names_each_teacher_receipt_after_its_own_experiment(pair, canary_cap, rest_cap):
+    stage = f"{pair}_price_check"
+    canary, first = preview(stage, "canary")
+    remaining, later = preview(stage, "remainder")
+    assert canary["slots"] + remaining["slots"] == spec.plan(stage)[2]
+    assert (canary["scope"], remaining["scope"]) == (
+        f"prospecting-open-teacher-ceiling-v1-{stage}-canary", f"prospecting-open-teacher-ceiling-v1-{stage}-remainder")
+    assert (first["selected_slots"], later["selected_slots"]) == (2, 78)
+    assert (first["maximum_inference_microusd"], later["maximum_inference_microusd"]) == (canary_cap, rest_cap)
+    assert first["batch"] == later["batch"] == BATCHES[stage]
+    # The gap-read receipts keep their names, so the digests migrations 910 and 922 admitted still match.
+    assert preview("price_check", "canary")[0]["scope"] == "prospecting-component-gap-v1-price_check-canary"
+    assert preview("price_check", "canary")[1]["scope_sha256"] == (
+        "e854f9cfe545f5771b33282bed8bc152f7138b97a072152727c08e06c4b22e75")
+    assert preview("remainder", "remainder")[1]["scope_sha256"] == (
+        "ffd5386d91b1d7b7211584d34144f1fb3732d4a6c4a50fdf63fd35a7eb0d0497")
+
+
 def test_operator_entry_point_routes_p_panel(capsys):
     from scripts.prepare_collection_experiment import main
     assert main(["p-panel", "plan", "--stage", "remainder"]) == 0
     assert json.loads(capsys.readouterr().out)["batch"] == BATCHES["remainder"]
+    assert main(["p-panel", "plan", "--stage", "kimi_mistral_price_check", "--scope", "canary"]) == 0
+    assert json.loads(capsys.readouterr().out)["batch"] == BATCHES["kimi_mistral_price_check"]
 
 
-@pytest.mark.parametrize("stage", spec.STAGES)
+@pytest.mark.parametrize("stage", spec.ALL_STAGES)
 def test_dataset_writer_refuses_p_panel_results_before_any_reads(tmp_path, stage):
     from lab_arena.collection_experiment_export import write_dataset
     with pytest.raises(ValueError, match="evaluation-only"):

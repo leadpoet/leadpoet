@@ -23,6 +23,18 @@ MAX_OUTPUT_TOKENS = 8192
 # The ranked rosters' reviewed per-run caps. At $2.00, a long Sonnet run's next reservation stopped
 # fitting near reply 50, so the cap, not the 64-reply limit, would have ended it.
 CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in MODELS}
+# The open-teacher ceiling read runs the six open teachers in the three pairs the GTM workflow
+# evaluation already pins, so each keeps its reviewed route map and revision. Caps are the ranked
+# per-run caps, as for the two gap-read arms.
+TEACHER_PAIRS = {
+    "qwen_deepseek": ranked_campaign.GTM_OPEN27B_MODELS,
+    "kimi_mistral": ranked_campaign.GTM_KIMI_MISTRAL_MODELS,
+    "nemotron_flash": ranked_campaign.GTM_NEMOTRON_FLASH_MODELS,
+}
+# Every model a P-panel roster may run. One request shape and one loop serve them all.
+ROSTER_MODELS = MODELS + tuple(model for pair in TEACHER_PAIRS.values() for model in pair)
+ROSTER_ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in ROSTER_MODELS}
+ROSTER_CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in ROSTER_MODELS}
 SECONDS_PER_UNIT = 1800
 # A run that stops for any of these is graded on the world as it stands, with no final answer.
 GRADED_ENDS = ("answered", "invalid_actions", "step_limit", "output_limit", "time_limit")
@@ -33,7 +45,7 @@ class PPanelCampaignError(RuntimeError):
 
 
 def provider_policy(model: str) -> dict[str, Any]:
-    if model not in MODELS:
+    if model not in ROSTER_MODELS:
         raise PPanelCampaignError("model outside the P-panel roster")
     return ranked_campaign.provider_policy(model)
 
@@ -41,7 +53,7 @@ def provider_policy(model: str) -> dict[str, Any]:
 def build_request(unit: str, model: str, opening: Mapping[str, Any]) -> dict[str, Any]:
     registered = cases.case(unit)
     messages, response_format = opening.get("messages"), opening.get("response_format")
-    if (model not in MODELS or opening.get("state") != "open" or not isinstance(messages, list)
+    if (model not in ROSTER_MODELS or opening.get("state") != "open" or not isinstance(messages, list)
             or len(messages) % 2 or not 2 <= len(messages) <= 2 * cases.MAX_TURNS
             or digest(messages[:2]) != registered["initial_messages_sha256"]
             or digest(response_format) != registered["action_schema_sha256"]):
@@ -65,7 +77,7 @@ def wire_hash(root, unit: str, model: str, history: list[str]) -> str:
 def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
              *, seconds: float = SECONDS_PER_UNIT, clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
     """The worker loop. Operational failures raise; every model-caused end is graded."""
-    if model not in MODELS or not callable(provider_call):
+    if model not in ROSTER_MODELS or not callable(provider_call):
         raise PPanelCampaignError("unsupported model or provider callback")
     started = clock()
     contents: list[str] = []
@@ -157,5 +169,6 @@ def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, s
     return grade
 
 
-__all__ = ["CAPS_MICROUSD", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "PPanelCampaignError", "ROUTES",
-           "SCHEMA", "SECONDS_PER_UNIT", "build_request", "provider_policy", "replay", "run_case", "wire_hash"]
+__all__ = ["CAPS_MICROUSD", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "PPanelCampaignError",
+           "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS", "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT",
+           "TEACHER_PAIRS", "build_request", "provider_policy", "replay", "run_case", "wire_hash"]

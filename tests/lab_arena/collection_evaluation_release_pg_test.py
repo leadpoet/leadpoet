@@ -1,9 +1,12 @@
 """Drive the finite release policy through native governed claims on a disposable ledger."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import json
 from uuid import uuid4
 
+from psycopg2 import errors as pg_errors
 from psycopg2.extras import Json
+import pytest
 
 from lab_arena.collection_icp_fit import SOURCE
 from lead_order_vault import icp_fit
@@ -197,7 +200,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                      POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
 
     def settle_eval(job, route, label, *, extra_turn_blocked=False, extra_turn_allowed=False, roster=None,
-                    other_roster=None, plain_refused=False):
+                    other_roster=None, plain_refused=False, refused=()):
         req_hash = digest("req-" + label)
         sealed = "lov1.ranked-evaluation-fixture"
         env_hash = digest(sealed)
@@ -205,6 +208,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", req_hash, 80)["status"] == "reserved"
         core = (job["job_id"], token, "eval-0", req_hash, env_hash, job["miner_hotkey"], job["model"], route, 50, boot)
         sql = "select public.collection_consume_evaluation_request_v2(" + ",".join(["%s"] * 13) + ")"
+        for model, other_route, scenario in refused:  # another model, route or unit never passes on this job
+            assert p.sql(sql, (*core[:6], model, other_route, *core[8:], scenario, None, None)) is None
         if roster:  # the gateway names the roster itself for a request only the checked loop can make
             named = "select public.collection_consume_evaluation_request_v1(" + ",".join(["%s"] * 14) + ")"
             if plain_refused:  # the job-row path refuses this roster's jobs
@@ -1003,3 +1008,130 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert (m2["slot"], m2["scenario_id"]) == (2, ml_cases[2])
     assert p.rpc("finish", m2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
     assert claim_mistral() is None
+
+    # 22. Migration 929: the open-teacher ceiling read price check. Three two-arm rosters run the six
+    # open teachers on the units of step 16. Only the canary receipts (slots 0 and 1) are approved:
+    # every arm claims, passes the job-row consume check on its own route and settles. A roster's
+    # other 78 slots stay unapproved, so they cannot be selected even after both canaries pass;
+    # opening them takes a later migration sized from the canaries' settled costs.
+    from scripts.collection_p_panel import preview
+    install(p, 929)
+    install(p, 929)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 105
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s", ("SN71 P-panel open-teacher ceiling price check %",),
+                 owner=True) == [3, 6, 8_000_000]
+
+    def prioritize(stage, scope, apply):
+        """The receipt bytes `scripts/collection_p_panel.py plan --receipt` writes, through the operator's function."""
+        receipt = json.dumps(preview(stage, scope)[0], indent=2, sort_keys=True) + "\n"
+        return p.sql("SELECT arena_ops.prioritize_registered_draws(%s,%s)", (receipt, apply), owner=True)
+
+    teacher_canaries = {}
+    for pair, (even, odd) in p_panel_campaign.TEACHER_PAIRS.items():
+        stage = f"{pair}_price_check"
+        _, ot_batch, ot_slots = collection_p_panel_spec.plan(stage)
+        ot_cases = [slot[2] for slot in ot_slots]
+        ot_models = [slot[3] for slot in ot_slots]
+        ot_routes = {model: ranked_campaign.ALL_ROUTES[model] for model in (even, odd)}
+        ot_caps = {model: ranked_campaign.CAPS_MICROUSD[model] for model in (even, odd)}
+        assert ot_cases == pp_cases and ot_models == [even, odd] * 40 and ot_batch != pp_batch
+        assert ot_routes in ranked_campaign.EVALUATION_ROUTE_SETS
+
+        def claim_teacher(model, ot_batch=ot_batch, ot_cases=ot_cases, ot_models=ot_models, ot_caps=ot_caps,
+                          ot_routes=ot_routes):
+            return claim_eval(ot_batch, p_panel_cases.HARNESS_COMMIT, ot_cases, ot_models, ot_caps, ot_routes, model)
+
+        # Nothing is selected until an approved receipt is applied, so nothing can be claimed.
+        assert claim_teacher(even) is None and claim_teacher(odd) is None
+        if pair == "nemotron_flash":
+            # While Flash on flex is parked, its canary slot is held and only Nemotron's would be added.
+            p.sql("UPDATE collection_worker_limit SET park_flash_flex=true", owner=True)
+            assert prioritize(stage, "canary", False)["action_counts"] == {"add": 1, "provider_hold": 1}
+            p.sql("UPDATE collection_worker_limit SET park_flash_flex=false", owner=True)
+        # The remainder receipt (slots 2 to 79) is not approved, so it selects nothing.
+        rest_digest = preview(stage, "remainder")[1]["scope_sha256"]
+        assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE scope_sha256=%s",
+                     (rest_digest,), owner=True) == 0
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "remainder", True)
+        canary = prioritize(stage, "canary", True)
+        assert (canary["applied"], canary["slot_count"], canary["action_counts"]) == (True, 2, {"add": 2})
+        assert p.sql("SELECT jsonb_build_array(count(*),sum(draw_cap)) FROM collection_selected_slots WHERE batch_id=%s",
+                     (ot_batch,), owner=True) == [2, sum(ot_caps.values())]
+        t0 = claim_teacher(even)
+        assert (t0["slot"], t0["scenario_id"], t0["model"], t0["budget_microusd"]) == (0, pp_cases[0], even, ot_caps[even])
+        # Multi-turn like the gap read: the second request, chained on the first receipt, is authorized.
+        settle_eval(t0, ot_routes[even], f"open-teacher-{pair}-0", extra_turn_allowed=True)
+        # Slot 2 is not selected, and the even arm's next claim waits for the odd canary.
+        assert claim_teacher(even) is None
+        assert p.sql(canary_sql, (ot_batch,), owner=True) is False
+        t1 = claim_teacher(odd)
+        assert (t1["slot"], t1["scenario_id"], t1["model"], t1["budget_microusd"]) == (1, pp_cases[1], odd, ot_caps[odd])
+        # The job row binds its own arm, route and unit: the pair's other arm, a gap-read arm, a route
+        # outside the roster and another unit are each refused before the leased request is authorized.
+        sonnet_route = p_panel_campaign.ROUTES[ranked_campaign.SONNET]
+        assert sonnet_route not in ot_routes.values() and pp_cases[2] != t1["scenario_id"]
+        settle_eval(t1, ot_routes[odd], f"open-teacher-{pair}-1", refused=[
+            (even, ot_routes[even], t1["scenario_id"]), (ranked_campaign.SONNET, sonnet_route, t1["scenario_id"]),
+            (odd, sonnet_route, t1["scenario_id"]), (odd, ot_routes[odd], pp_cases[2])])
+        assert p.sql(canary_sql, (ot_batch,), owner=True) is True
+        # Both canaries settled accepted, yet slot 2 still cannot be selected or claimed: its
+        # receipt stays unapproved until a later migration approves it.
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "remainder", True)
+        assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s AND slot>=2",
+                     (ot_batch,), owner=True) == 0
+        assert claim_teacher(even) is None and claim_teacher(odd) is None
+        teacher_canaries[pair] = t0["job_id"]
+    # The gap-read rosters keep their own canary state and batches.
+    assert p.sql(canary_sql, (pp_batch,), owner=True) is True and p.sql(canary_sql, (pr_batch,), owner=True) is True
+
+    # No remainder slot of the open-teacher read can be claimed or paid. Migration 929 registers none
+    # of the three 1,520-slot rosters: opening one takes a later migration that adds its roster, batch,
+    # job scope and approved receipts. Until then every layer refuses it on its own.
+    for pair, (even, odd) in p_panel_campaign.TEACHER_PAIRS.items():
+        stage = f"{pair}_remainder"
+        _, rest_batch, rest_slots = collection_p_panel_spec.plan(stage)
+        rest_cases = [slot[2] for slot in rest_slots]
+        rest_models = [slot[3] for slot in rest_slots]
+        rest_routes = {model: ranked_campaign.ALL_ROUTES[model] for model in (even, odd)}
+        rest_caps = {model: ranked_campaign.CAPS_MICROUSD[model] for model in (even, odd)}
+        assert len(rest_slots) == 1520 and rest_cases == pr_cases and not set(rest_cases) & set(pp_cases)
+
+        def unregistered(rest_batch=rest_batch):
+            return p.sql(
+                "SELECT (SELECT count(*) FROM collection_evaluation_rosters WHERE batch_id=%(b)s)"
+                " + (SELECT count(*) FROM collection_batches WHERE batch_id=%(b)s)"
+                " + (SELECT count(*) FROM collection_jobs WHERE batch_id=%(b)s)"
+                " + (SELECT count(*) FROM pg_proc WHERE strpos(prosrc,%(b)s)>0)"
+                " + (SELECT count(*) FROM pg_constraint WHERE strpos(pg_get_constraintdef(oid),%(b)s)>0)",
+                {"b": rest_batch}, owner=True) == 0
+
+        assert unregistered()
+        # 1. No receipt for it is approved, so the operator's function selects none of its slots.
+        for scope in ("canary", "remainder", None):
+            assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE scope_sha256=%s",
+                         (preview(stage, scope)[1]["scope_sha256"],), owner=True) == 0
+            with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                prioritize(stage, scope, True)
+        assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (rest_batch,), owner=True) == 0
+        # 2. Even with its slots selected by hand, a claim opens no job and registers no batch.
+        for slot in range(2):
+            p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+                  (rest_batch, slot, rest_caps[rest_models[slot]]), owner=True)
+        for model in (even, odd, None):
+            assert claim_eval(rest_batch, p_panel_cases.HARNESS_COMMIT, rest_cases, rest_models, rest_caps,
+                              rest_routes, model) == {"error": "collection_synthetic_scope_required"}
+        p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (rest_batch,), owner=True)
+        assert unregistered()
+        # 3. With every trigger off, the job table itself still refuses a row of that batch, and
+        # without a job row no request can be reserved, authorized, billed or rewarded.
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL session_replication_role=replica")
+            cur.execute("UPDATE collection_jobs SET slot=slot WHERE job_id=%s", (teacher_canaries[pair],))
+            assert cur.rowcount == 1
+            with pytest.raises(pg_errors.CheckViolation, match="collection_synthetic_key_scope"):
+                cur.execute("UPDATE collection_jobs SET batch_id=%s WHERE job_id=%s", (rest_batch, teacher_canaries[pair]))
+            conn.rollback()
+        assert unregistered()

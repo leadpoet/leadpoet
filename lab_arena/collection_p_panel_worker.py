@@ -44,7 +44,7 @@ def installed_root(inputs):
 
 
 def stage_batches():
-    return {p_spec.batch_id(stage): stage for stage in p_spec.STAGES}
+    return {p_spec.batch_id(stage): stage for stage in p_spec.ALL_STAGES}
 
 
 def replay(root, unit, model, exchanges, recorded_finish=None):
@@ -122,7 +122,7 @@ def report_jobs(harness, jobs, objects, stage):
         by_slot[slot] = job
     rows = []
     for slot, (_, _, scenario, model, _, _) in enumerate(slots):
-        unit = units[slot // len(campaign.MODELS)]
+        unit = units[slot // len(p_spec.stage_models(stage))]
         row = {"slot": slot, "unit": unit, "scenario_id": scenario, "model": model, "status": "not_run",
                **dict.fromkeys(_GRADE_FIELDS)}
         job = by_slot.get(slot)
@@ -167,11 +167,11 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         model = arm["model"]
         if job_reward_rate(job) != spec.raw["reward_rate_bps"]:
             raise ValueError("P-panel evaluation requires the signed 1.30x reward rate")
-        if (spec.batch_id not in stage_batches() or model not in campaign.MODELS
+        if (spec.batch_id not in stage_batches() or model not in campaign.ROSTER_MODELS
                 or (job["batch_id"], job["model"], job["scenario_id"], job["mode"], job["harness_commit"],
                     job["budget_microusd"], job["price_microusd"]) !=
                 (spec.batch_id, model, case["scenario_id"], "live", cases.HARNESS_COMMIT,
-                 campaign.CAPS_MICROUSD[model], 0)
+                 campaign.ROSTER_CAPS_MICROUSD[model], 0)
                 or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
             raise ValueError("P-panel job differs from its original lease")
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)

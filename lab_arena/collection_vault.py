@@ -458,8 +458,8 @@ def consume(database, document, caller):
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or unit is None
                     or "sha256:" + p_panel_cases.case(unit)["action_schema_sha256"] != document["response_schema_sha256"]
-                    or model not in p_panel_campaign.ROUTES
-                    or p_panel_campaign.ROUTES[model] != route
+                    or model not in p_panel_campaign.ROSTER_ROUTES
+                    or p_panel_campaign.ROSTER_ROUTES[model] != route
                     or document["tokens"] != p_panel_campaign.MAX_OUTPUT_TOKENS
                     or document["limits"] != p_panel_campaign.provider_policy(model)["max_price"]):
                 raise ValueError("standing_vault_invalid_evaluation_policy")

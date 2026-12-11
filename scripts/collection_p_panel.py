@@ -1,4 +1,9 @@
-"""Plan, stage and report the P-panel component gap read: Sonnet against untuned Mini. Evaluation only."""
+"""Plan, stage and report the P-panel rosters. Evaluation only.
+
+The component gap read is Sonnet against untuned Mini (`price_check`, `remainder`). The open-teacher
+ceiling read is the six open teachers in three pairs on the same units (`<pair>_price_check`,
+`<pair>_remainder`).
+"""
 import argparse
 from hashlib import sha256
 import json
@@ -9,7 +14,7 @@ import subprocess
 import tempfile
 
 from lab_arena import p_panel_cases as cases
-from lab_arena.collection_p_panel_spec import EXPERIMENT, STAGES, batch_id, plan, stage_units
+from lab_arena.collection_p_panel_spec import ALL_STAGES, batch_id, plan, stage_arms, stage_units
 from scripts.collection_ranked_prospecting import _write_new
 
 OPENINGS_PER_ENGINE_RUN = 40
@@ -22,7 +27,7 @@ def preview(stage, scope=None):
     _, batch, all_slots = plan(stage)
     slots = all_slots if scope is None else all_slots[:2] if scope == "canary" else all_slots[2:]
     receipt = {
-        "scope": f"{EXPERIMENT}-{stage}" + (f"-{scope}" if scope else ""),
+        "scope": f"{stage_arms(stage)[0]}-{stage}" + (f"-{scope}" if scope else ""),
         "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
         "slots": slots,
     }
@@ -105,7 +110,7 @@ def cli(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     preview_cmd = commands.add_parser("plan")
-    preview_cmd.add_argument("--stage", choices=STAGES, required=True)
+    preview_cmd.add_argument("--stage", choices=ALL_STAGES, required=True)
     preview_cmd.add_argument("--scope", choices=["canary", "remainder"])
     preview_cmd.add_argument("--receipt", type=Path, help="save the native priority receipt to a new path")
     stage = commands.add_parser("stage")
@@ -115,13 +120,13 @@ def cli(argv=None):
     stage.add_argument("--poet-checkout", type=Path, help="Poet checkout that holds the pinned commit")
     report = commands.add_parser("report")
     report.add_argument("--experiment-inputs", type=Path, required=True)
-    report.add_argument("--stage", choices=STAGES, required=True)
+    report.add_argument("--stage", choices=ALL_STAGES, required=True)
     report.add_argument("--out", type=Path, required=True,
                         help="new private file for the per-slot JSON; only a blinded summary is printed")
     args = parser.parse_args(argv)
     if args.command == "stage":
         from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
-        stages = {batch_id(name): name for name in STAGES}
+        stages = {batch_id(name): name for name in ALL_STAGES}
         if args.batch not in stages:
             parser.error("supplied batch differs from the frozen P-panel stages")
         manifest, batch, slots = plan(stages[args.batch])

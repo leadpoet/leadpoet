@@ -16,6 +16,7 @@ from lab_arena.ranked_campaign import MINI, REVISIONS, SONNET, digest
 
 # Built before any test replaces the engine, so the frozen plans never see a stub.
 EXPERIMENT = spec.load(spec.plan("price_check")[0])
+TEACHER = {stage: spec.load(spec.plan(stage)[0]) for stage in spec.TEACHER_STAGES if stage.endswith("_price_check")}
 worker.stage_batches()
 OPENING = [{"role": "system", "content": "Use the tools, then answer."}, {"role": "user", "content": "Find it."}]
 FORMAT = {"type": "json_schema", "json_schema": {"name": "actions", "strict": True, "schema": {"type": "object"}}}
@@ -60,9 +61,9 @@ def stub_engine(monkeypatch):
         HARNESS_COMMIT=cases.HARNESS_COMMIT, CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256))
 
 
-def lease(slot, **changes):
-    case, arm, _ = EXPERIMENT.slots[slot]
-    return {**dict(job_id=f"job-{slot}", lease_token="lease", slot=slot, mode="live", batch_id=EXPERIMENT.batch_id,
+def lease(slot, experiment=EXPERIMENT, **changes):
+    case, arm, _ = experiment.slots[slot]
+    return {**dict(job_id=f"job-{slot}", lease_token="lease", slot=slot, mode="live", batch_id=experiment.batch_id,
                    model=arm["model"], scenario_id=case["scenario_id"], harness_commit=cases.HARNESS_COMMIT,
                    price_microusd=0, budget_microusd=arm["budget_microusd"], reward_rate_bps=13000,
                    miner_hotkey="miner", owner_coldkey="owner"), **changes}
@@ -73,7 +74,7 @@ def reply_for(model, index, content):
             "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": content}}]}
 
 
-def run_worker(monkeypatch, job, failure=None):
+def run_worker(monkeypatch, job, failure=None, experiment=EXPERIMENT):
     stub_engine(monkeypatch)
     completed, timeouts = [], []
     intake = SimpleNamespace(claim_pool=lambda *args, **kw: job, complete=lambda *args: completed.append(args))
@@ -97,7 +98,7 @@ def run_worker(monkeypatch, job, failure=None):
 
     monkeypatch.setattr(worker.CollectionBroker, "p_panel_evaluation_call", routed)
     monkeypatch.setattr(worker.CollectionBroker, "usage", usage)
-    args = (EXPERIMENT, "root", intake, None, objects, None, {}, lambda _: SimpleNamespace(coldkey="owner"), lambda: 1)
+    args = (experiment, "root", intake, None, objects, None, {}, lambda _: SimpleNamespace(coldkey="owner"), lambda: 1)
     return args, completed, objects, timeouts
 
 
@@ -241,6 +242,94 @@ def test_broker_turn_binds_lease_route_budget_and_request_shape(monkeypatch, slo
     # The ranked turn never pays for a P-panel lease.
     with pytest.raises(collection_broker.CollectionCallError, match="ranked evaluation lease"):
         broker().ranked_evaluation_call(0, body, 300)
+
+
+@pytest.mark.parametrize("stage", sorted(TEACHER))
+@pytest.mark.parametrize("slot", [0, 1])
+def test_worker_settles_a_teacher_lease_as_evaluation_only_and_reports_its_stage(monkeypatch, stage, slot):
+    experiment = TEACHER[stage]
+    models = spec.stage_models(stage)
+    job = lease(slot, experiment)
+    assert (job["model"], job["budget_microusd"]) == (models[slot], ranked_campaign.CAPS_MICROUSD[models[slot]])
+    args, completed, objects, timeouts = run_worker(monkeypatch, job, experiment=experiment)
+    assert worker.execute(*args) == 1 and len(timeouts) == 2
+    assert completed[0][2] == "accepted"
+    assert completed[0][3] == {"training_status": "evaluation_only", "payment_rule": EXPERIMENT.raw["payment_rule"]}
+    report = worker.report_jobs("root", [dict(job, status="accepted", artifact_sha256=completed[0][4])],
+                                objects, stage)
+    assert (report["batch"], report["stage"], report["use"]) == (experiment.batch_id, stage, "evaluation_only")
+    assert [(row["unit"], row["scenario_id"]) for row in report["rows"]] == [
+        (row["unit"], row["scenario_id"]) for row in worker.report_jobs("root", [], Objects(), "price_check")["rows"]]
+    assert [row["model"] for row in report["rows"]] == list(models) * 40
+    assert (report["rows"][slot]["status"], report["rows"][slot]["settled_microusd"]) == ("accepted", 50)
+    assert set(worker.blinded_summary(report)["arms"]) == set(models)
+    # The stage's own arm, cap and batch, or nothing: no provider call is made for another lease.
+    lease_differs, rate = "P-panel job differs from its original lease", "signed 1.30x reward rate"
+    for changes, refusal in (({"model": SONNET}, lease_differs), ({"model": models[1 - slot]}, lease_differs),
+                             ({"budget_microusd": job["budget_microusd"] + 1}, lease_differs),
+                             ({"batch_id": EXPERIMENT.batch_id}, lease_differs),
+                             ({"scenario_id": EXPERIMENT.slots[2][0]["scenario_id"]}, lease_differs),
+                             ({"reward_rate_bps": 12500}, rate)):
+        args, completed, objects, timeouts = run_worker(monkeypatch, lease(slot, experiment, **changes),
+                                                        experiment=experiment)
+        with pytest.raises(ValueError, match=refusal):
+            worker.execute(*args)
+        assert timeouts == [] and not objects and completed[0][2:5] == ("failed", {}, None)
+
+
+@pytest.mark.parametrize("stage", sorted(TEACHER))
+@pytest.mark.parametrize("slot", [0, 1])
+def test_broker_turn_binds_a_teacher_lease_to_its_own_pair_routes_and_caps(monkeypatch, stage, slot):
+    monkeypatch.setattr(collection_broker.broker, "max_openrouter_cost_microusd", lambda *a, **kw: 1234)
+    experiment = TEACHER[stage]
+    job = lease(slot, experiment)
+    model = job["model"]
+    assert experiment.routes == {arm: ranked_campaign.ALL_ROUTES[arm] for arm in spec.stage_models(stage)}
+    body = {"model": model, "messages": OPENING, "response_format": FORMAT, "max_tokens": 8192,
+            "provider": ranked_campaign.provider_policy(model), "usage": {"include": True}}
+
+    def broker(routes=experiment.routes, **changes):
+        return _Broker(None, None, None, dict(job, **changes), {}, routes=routes)
+
+    adapter = broker()
+    assert adapter.p_panel_evaluation_call(0, body, 300) == {"ok": True}
+    assert adapter.sent == ("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
+                            body, 1234, model, 300)
+    others = [other for name, other in TEACHER.items() if name != stage]
+    sonnet_body = dict(body, model=SONNET, provider=campaign.provider_policy(SONNET))
+    # The broker itself takes only a reviewed route set, so never all eight models at once.
+    with pytest.raises(ValueError, match="incomplete collection route set"):
+        broker(dict(campaign.ROSTER_ROUTES))
+    # One arm alone is a reviewed single-model roster for some teachers; the lease still needs its pair.
+    alone = {model: experiment.routes[model]}
+    for adapter, request in [
+        *([(broker(alone), body)] if alone in ranked_campaign.EVALUATION_ROUTE_SETS else []),
+        (broker(campaign.ROUTES), body),
+        (broker(others[0].routes), body),
+        (broker(batch_id=EXPERIMENT.batch_id), body),
+        (broker(batch_id=others[0].batch_id), body),
+        (broker(batch_id=others[1].batch_id, routes=others[1].routes), body),
+        (broker(budget_microusd=job["budget_microusd"] + 1), body),
+        (broker(mode="pilot"), body),
+        (broker(model=SONNET), sonnet_body),
+        (broker(model=SONNET, budget_microusd=campaign.CAPS_MICROUSD[SONNET], routes=campaign.ROUTES), sonnet_body),
+        (broker(), dict(body, max_tokens=4096)),
+        (broker(), dict(body, provider={**body["provider"], "allow_fallbacks": True})),
+    ]:
+        with pytest.raises(collection_broker.CollectionCallError, match="P-panel evaluation lease"):
+            adapter.p_panel_evaluation_call(0, request, 300)
+        assert not hasattr(adapter, "sent")
+    # A gap-read lease never runs a teacher model or a teacher route map.
+    gap = lease(slot)
+    for adapter, request in [
+        (_Broker(None, None, None, gap, {}, routes=experiment.routes),
+         dict(body, model=gap["model"], provider=campaign.provider_policy(gap["model"]))),
+        (_Broker(None, None, None, dict(gap, model=model, budget_microusd=job["budget_microusd"]), {},
+                 routes=campaign.ROUTES), body),
+    ]:
+        with pytest.raises(collection_broker.CollectionCallError, match="P-panel evaluation lease"):
+            adapter.p_panel_evaluation_call(0, request, 300)
+        assert not hasattr(adapter, "sent")
 
 
 def test_a_failed_lease_reports_the_database_bill_not_only_captured_exchanges():

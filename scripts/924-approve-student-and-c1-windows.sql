@@ -4,7 +4,7 @@
 -- (39.19 USD of original caps). A read-only arena_ops.classify_registered_draws
 -- dry run at about 00:18Z Dec 11 classified every draw 'add'.
 -- 1. 612 unissued Inkling Mini (reasoning-off) student draws on P8 base, brief and review
---    cases (9.18 USD). Mini fails these cells 12-24% of the time, about 100 expected
+--    cases (9.18 USD). Mini fails these case families 12-24% of the time, about 100 expected
 --    mistakes, which the gateway turns into C4 correction packs. P9 base (3% failure) is left out.
 -- 2. 842 C1 base draws (26.41 USD) under 919's rules: repeats 5-8 of teacher cells
 --    with both passes and failures in at least four graded draws, then two draws per
@@ -37,7 +37,7 @@ INSERT INTO arena_ops.approved_scopes
   (scope_sha256,purpose,slot_count,max_spend_microusd)
 VALUES
   ('15be633d8720eeac05d70600bfc494a4310af1f264310ac591116ab1bca1fb87',
-   'auto-refill: Inkling Mini student window, 612 unissued reasoning-off student draws on P8 base, brief and review cases (12-24% failure), to restart correction supply',
+   'auto-refill: Inkling Mini student window, 612 unissued reasoning-off student draws on P8 base, brief and review cases (12-24% family failure), to restart correction supply',
    612,9180000),
   ('0c2e89c56eb7366b602d901ad8dd421a3875e09023ebd06ac1697fec66628432',
    'auto-refill: C1 base window, 842 draws: repeats 5-8 of mixed-outcome teacher cells, then two per never-attempted Mistral, Pro, Qwen or Nemotron cell (P7-P10, current revisions)',

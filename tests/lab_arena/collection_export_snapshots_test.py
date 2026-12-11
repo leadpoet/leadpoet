@@ -28,6 +28,10 @@ def roster_page(read, batches, known):
     return page
 
 
+# A released training row: an open model's output with zero reported reasoning tokens.
+OFF = {"model": "qwen/qwen3.8-27b", "tokens": {"reasoning_tokens": 0}}
+
+
 def private(path, doc):
     path.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
     path.write_text(json.dumps(doc))
@@ -98,6 +102,7 @@ def lab(tmp_path, monkeypatch):
         with ZipFile(path, "x") as archive:
             for i in sorted(only_jobs):
                 row = dict(
+                    OFF,
                     run_id=i,
                     scenario_id=rows[i]["scenario_id"],
                     messages=[] if i in held else [{"role": "assistant"}],
@@ -499,7 +504,7 @@ def test_watcher_exports_standing_experiments_without_legacy_offer_approval(lab,
             archive.writestr("metadata.json", json.dumps(result))
             for run in only_jobs:
                 archive.writestr(f"trajectories/{run}.jsonl",
-                                 json.dumps({"run_id":run, "scenario_id":"P9-s1","messages":[]}))
+                                 json.dumps({**OFF, "run_id":run, "scenario_id":"P9-s1","messages":[]}))
         output.chmod(0o600)
         return result
     monkeypatch.setattr(snapshots, "write_dataset", dataset)
@@ -763,7 +768,7 @@ def test_second_build_review_checks_individual_outcomes_from_the_original_zip(tm
     case = "P10-s10000003"
     data = {
         rid: {
-            "run_id": rid, "scenario_id": case, "verified_complete": verdict is not None,
+            **OFF, "run_id": rid, "scenario_id": case, "verified_complete": verdict is not None,
             "verified_task_pass": verdict, "payment_eligible": verdict is not None,
             "experiment": {"role": role, "program": {"sandbox": "P10", "registry_sha256": CITATION_DESKS["P10"]}},
         }
@@ -899,7 +904,7 @@ def _pool_dataset(monkeypatch, batches, rows_seen=None):
         with ZipFile(output, "x") as archive:
             archive.writestr("metadata.json", json.dumps(result))
             for run in only_jobs:
-                archive.writestr(f"trajectories/{run}.jsonl", json.dumps({"run_id": run, "scenario_id": cases[run], "messages": []}))
+                archive.writestr(f"trajectories/{run}.jsonl", json.dumps({**OFF, "run_id": run, "scenario_id": cases[run], "messages": []}))
         output.chmod(0o600)
         return result
 
@@ -1564,7 +1569,7 @@ def test_a_withdrawn_offer_without_jobs_leaves_the_index_and_paid_history_still_
         with ZipFile(output, "x") as archive:
             archive.writestr("metadata.json", json.dumps(result))
             for run in only_jobs:
-                archive.writestr(f"trajectories/{run}.jsonl", json.dumps({"run_id": run, "scenario_id": "P9-s1", "messages": []}))
+                archive.writestr(f"trajectories/{run}.jsonl", json.dumps({**OFF, "run_id": run, "scenario_id": "P9-s1", "messages": []}))
         output.chmod(0o600)
         return result
 

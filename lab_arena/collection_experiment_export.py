@@ -18,7 +18,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from lab_arena.collection_training_eligibility import (
-    CITATION_RULE, citation_desk, row_training_exclusion, training_exclusion,
+    CITATION_RULE, citation_desk, reasoning_extraction_exclusion, training_exclusion,
+    training_export_exclusion,
 )
 from lab_arena import collection_judge as judge
 from lab_arena import collection_judge_review as review
@@ -478,7 +479,7 @@ def write_dataset(
                         projected["manifest_sha256"] = job.get("artifact_sha256")
                     if "sampled_privacy" in coverage:
                         projected["sampled_privacy"] = coverage["sampled_privacy"]
-                    reason = exclusion or row_training_exclusion(projected)
+                    reason = exclusion or training_export_exclusion(projected)
                     if reason:
                         projected["training_exclusion"] = reason
                     if reason or meta.get("program", {}).get("use") == "pass_rate_only" or (pooled and projected["partial"]):
@@ -844,7 +845,9 @@ def write_dataset(
                         ),
                         pair,
                     )
-                elif pair is not None and not exclusion:
+                elif pair is not None and not exclusion and not reasoning_extraction_exclusion(
+                    {"model": job["model"], "tokens": trajectories._tokens(calls, job["generator_calls"])}
+                ):
                     data = (judge._json(pair) + "\n").encode()
                     z.writestr(f"pairs/{rid}.jsonl", data)
                     training_rows.update(data)

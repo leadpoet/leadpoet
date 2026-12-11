@@ -17,6 +17,7 @@ from lab_arena import collection_judge as judge
 from lab_arena.collection_intake import (
     CORRECTION_PAIRS, CORRECTION_TEACHERS, GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES, INKLING_SMALL,
 )
+from lab_arena.collection_generation import REASONING_OFF_EFFORT
 
 SCHEMA = "collection.sales-program.v3"
 REGISTRY_SCHEMA = "collection.sales-sandbox.v3"
@@ -44,6 +45,19 @@ FRONTIER_EFFORT = "frontier_effort"
 EFFORT_MEASUREMENTS = frozenset({"C5", FRONTIER_EFFORT})
 FRONTIER_EFFORT_MODELS = (FAR, MISTRAL_LARGE)
 REMAINING_TEACHERS = tuple(m for m in TEACHERS if m not in {CLOSE, FAR})
+# Training-lane generation runs with reasoning off (lab decision, Dec 11): an
+# open model's reasoning-off output is not thinking-mode output. Effort "none"
+# sends OpenRouter's off switch. Only routes whose model can turn reasoning off
+# are listed. Mistral Large 4 on mistral/zdr refuses every off form (Mistral
+# error 3051, PR #1847), and Inkling 2 Small reasons by force, so both keep
+# effort "low"; so does the registered Small/Flash pair, whose attested training
+# path pins the {"effort", "exclude"} shape. Pass-rate measurements and
+# evaluation arms keep their reasoning-on efforts.
+REASONING_OFF_TEACHERS = frozenset({
+    "moonshotai/kimi-k3.1-pro", FAR, "deepseek/deepseek-v4.1-flash-1017", CLOSE,
+    "nvidia/nemotron-3.5-super-vl",
+})
+REASONING_OFF_STUDENTS = frozenset({INKLING_STUDENT})
 VARIANTS = {1: "base", 2: "brief", 3: "review"}
 BAND = 10_000_000
 A15_RESERVED_ORDINALS = range(200, 400)
@@ -62,6 +76,22 @@ def correction_followups(pair):
 
 def paired_followup(raw):
     return next((pair for pair in CORRECTION_PAIRS if raw.get("followups") == correction_followups(pair)), None)
+
+
+def arm_efforts(collection, model, models):
+    """Reasoning efforts a registered arm may freeze, the default first.
+
+    A C4 correction teacher that can turn reasoning off defaults to "none"; "low"
+    stays valid so earlier frozen manifests still load. A hosted C3 Mini student
+    keeps "low" unless a window selects "none" for its training draws.
+    """
+    if collection in EFFORT_MEASUREMENTS:
+        return ("high",)
+    if collection == "C4" and tuple(models) not in CORRECTION_PAIRS and model in REASONING_OFF_TEACHERS:
+        return (REASONING_OFF_EFFORT, "low")
+    if collection == "C3" and model in REASONING_OFF_STUDENTS:
+        return ("low", REASONING_OFF_EFFORT)
+    return ("low",)
 
 
 def allows_later_turn_budget_retry(program, arm):
@@ -523,14 +553,13 @@ def validate_program(raw, *, for_archive=False):
         "C5": (4, 8),
         FRONTIER_EFFORT: (8,),
     }[collection]
-    effort = "high" if collection in EFFORT_MEASUREMENTS else "low"
     observed_repeats = {a["repeats"] for a in arms}
     if (
         len(observed_repeats) != 1
         or any(
             a["role"] != role
             or a["repeats"] not in allowed_repeats
-            or a["reasoning_effort"] != effort
+            or a["reasoning_effort"] not in arm_efforts(collection, a["model"], models)
             for a in arms
         )
     ):

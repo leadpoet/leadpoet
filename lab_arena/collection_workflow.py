@@ -20,6 +20,7 @@ from lab_arena.collection_generation import (
     GenerationCapture,
     OutputLimitReached,
     QuarantinedWorkflow,
+    arm_reasoning,
 )
 from lab_arena.collection_checkpoint import (
     correction_checks,
@@ -452,10 +453,9 @@ def play_workflow(
                 raise OutputLimitReached("comparison generation cap reached")
             body = dict(body, max_tokens=min(body["max_tokens"], remaining))
         if experiment and "reasoning_effort" in experiment:
-            body["reasoning"] = {
-                "effort": experiment["reasoning_effort"],
-                "exclude": not experiment["capture_reasoning"],
-            }
+            body["reasoning"] = arm_reasoning(
+                experiment["reasoning_effort"], experiment["capture_reasoning"]
+            )
         if not extended and record is not None:
             if sequence == 1:
                 observe(

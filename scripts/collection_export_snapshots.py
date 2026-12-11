@@ -22,7 +22,7 @@ from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
 from lab_arena.collection_journal import ExportReads, VerifiedObjectCache, ordered_reads
 from lab_arena.collection_programs import UnknownSandboxRevision
-from lab_arena.collection_training_eligibility import CITATION_REVIEW, CITATION_RULE, citation_desk, row_training_exclusion, training_exclusion
+from lab_arena.collection_training_eligibility import CITATION_REVIEW, CITATION_RULE, citation_desk, training_exclusion, training_export_exclusion
 from lab_arena.collection_experiment import load_experiment
 from lab_arena.collection_experiment_export import write_dataset
 from lab_arena.collection_workflow import store_artifact
@@ -333,7 +333,7 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
                     if row["messages"]:
                         raise ValueError("held transcript in private archive")
                     held[rid] = row["capture_hold"]
-                elif reason := row_training_exclusion(row):
+                elif reason := training_export_exclusion(row):
                     diagnostic[rid] = reason
             if (raw.get("program") or {}).get("collection") == "C4":
                 case = next(item for item in raw["cases"] if item["scenario_id"] == scenario)
@@ -414,7 +414,7 @@ def _review_citation_pack(directory, case, group):
                 row = json.loads(archive.read(f"trajectories/{rid}.jsonl"))
                 if row["run_id"] != rid or row["scenario_id"] != case:
                     raise ValueError("archived citation review run differs from the registered case")
-                if reason := row_training_exclusion(row):
+                if reason := training_export_exclusion(row):
                     diagnostic[rid] = reason
     updated = dict(group, label_review=CITATION_REVIEW)
     if diagnostic:

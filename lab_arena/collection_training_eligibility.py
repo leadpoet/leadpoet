@@ -81,3 +81,32 @@ def row_training_exclusion(row):
             if not programs.is_eligible_training_ordinal(ordinal):
                 return "reserved_dev_ordinal"
     return reason
+
+
+# Dec 10 reasoning_extraction line, cleared for reasoning-off open-model output on
+# Dec 11: a training export keeps only output written with no reasoning tokens by
+# a non-Anthropic model. Raw capture and the private archive keep every row; this
+# only marks a row as excluded from training.
+REASONING_ON_OUTPUT = "reasoning_on_output"
+ANTHROPIC_OUTPUT = "anthropic_model_output"
+
+
+def reasoning_extraction_exclusion(row):
+    """Return a reason unless every call reported zero reasoning tokens on an open model.
+
+    ``row["tokens"]["reasoning_tokens"]`` is the provider-reported total and is None
+    while any call's reasoning usage is unknown, so unknown never passes as zero.
+    """
+    model = row.get("model")
+    if not isinstance(model, str) or model.strip().lower().lstrip("~").startswith("anthropic/"):
+        return ANTHROPIC_OUTPUT
+    tokens = row.get("tokens")
+    reasoning = tokens.get("reasoning_tokens") if isinstance(tokens, dict) else None
+    if type(reasoning) is not int or reasoning != 0:
+        return REASONING_ON_OUTPUT
+    return None
+
+
+def training_export_exclusion(row):
+    """Every check a row must pass before it may leave as a training example."""
+    return row_training_exclusion(row) or reasoning_extraction_exclusion(row)

@@ -38,20 +38,8 @@ Optional:
   HTTP surface does not remove them. Leaving the key out renders the same bytes
   as before it existed.
 
-The API uses only the dedicated AWS RDS PostgREST connection. Target is the
-default backend; explicit `--rest-backend target` produces the same private
-configuration. Hosted-source selection is rejected. The source rollback window
-closed on October 29, 2026; do not route clients or this pair back to Supabase.
-
-The coordinator can retire the five audited legacy outbound callback RPCs with
-the exact reviewed `scripts/retire_legacy_subnet_outbound_callbacks.sql` through
-the protected target SQL workflow. This is a one-time function retirement, not
-a data migration. It accepts the exact five inventoried definitions and security
-metadata, or an already-empty set; a partial set, changed definition, overload,
-or dependent object aborts the transaction. It preserves tables, publication
-membership and other functions, then notifies PostgREST to reload its schema.
-It needs no app restart. Keep the private exact beforeimage outside Git for
-reviewed rollback; never invoke these callbacks to test them.
+The API uses only the dedicated AWS RDS PostgREST connection. Do not route
+clients or this pair back to Supabase.
 
 Keep existing opaque client keys and the fixed gateway origin. Upgrade or retire
 old validators and auditors that still call the hosted source before retiring
@@ -84,42 +72,8 @@ logs are disabled. Use status, exit codes and bounded authenticated capability
 checks for diagnosis. Inspect a failed private configuration only through the
 same redacted operator workflow.
 
-Where a Compose plugin is already available, the owner can review interpolation
-without secrets because it contains only private file paths:
-
-```sh
-SUBNET_API_CONFIG_DIR=/etc/leadpoet-subnet-api/target \
-  SUBNET_API_CA_FILE=/etc/leadpoet-subnet-api/target/db-ca.pem \
-  docker compose -f deploy/aws/subnet-api/compose.yaml config --quiet
-```
-
 The gateway has Docker CLI without a Compose plugin. Do not install a plugin
-for this migration. `compose.yaml` remains the reviewed container contract;
-local checks compare the native Docker argument lists with every service field.
-The owner can start its equivalent pair with the reviewed commands below after
-host preparation and RDS identity checks. These commands select the AWS target
-configuration. All credential values remain in the private files.
-
-```sh
-SUBNET_API_CONFIG_DIR=/etc/leadpoet-subnet-api/target
-SUBNET_API_CA_FILE="$SUBNET_API_CONFIG_DIR/db-ca.pem"
-docker run --detach --name leadpoet-subnet-api-postgrest-1 \
-  --user 1000:1000 --network host --read-only --cap-drop ALL \
-  --security-opt no-new-privileges:true --log-driver none \
-  --restart unless-stopped --stop-timeout 620 \
-  --volume "$SUBNET_API_CONFIG_DIR/postgrest.conf:/run/subnet-api/postgrest.conf:ro" \
-  --volume "$SUBNET_API_CA_FILE:/run/subnet-api/rds-ca.pem:ro" \
-  postgrest/postgrest:v14.5@sha256:b574528fe109c8343c1247155734d03df8c34b462f342dca0ccc20244fc36ef9 \
-  postgrest /run/subnet-api/postgrest.conf
-docker run --detach --name leadpoet-subnet-api-nginx-1 \
-  --user 1000:1000 --network host --read-only --cap-drop ALL \
-  --security-opt no-new-privileges:true --log-driver none \
-  --restart unless-stopped --stop-timeout 620 \
-  --volume "$SUBNET_API_CONFIG_DIR/nginx.conf:/run/subnet-api/nginx.conf:ro" \
-  --tmpfs /tmp:uid=1000,gid=1000,mode=0700 --entrypoint nginx \
-  nginx:1.28.3-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236 \
-  -c /run/subnet-api/nginx.conf -g 'daemon off;'
-```
+for this migration. `compose.yaml` remains the reviewed container contract.
 
 Keep the fixed container names. The owner must drain and stop the existing pair
 before replacing its private configuration. Prove the running image digests,
@@ -151,38 +105,14 @@ do not restore a stale source snapshot or select the retired hosted backend.
 
 nginx matches opaque keys with anchored, case-sensitive regular expressions.
 Literal nginx map keys are case-insensitive and must not replace these regexes.
-An absent bearer is allowed only with a valid apikey. Any nonblank bearer must
-carry that same apikey. Unknown, changed-case, duplicate and mismatched
-credentials fail closed. Incoming role/JWT headers cannot select a role.
+Retained PUBLIC-granted RPCs and tables must be unreachable with the capture
+reader key, even if SQL `has_function_privilege` or `has_table_privilege`
+returns true. PostgREST does not independently validate the issuer string; the
+dedicated signer and private nginx-to-PostgREST hop provide that issuer
+boundary.
 
-When the optional capture key is configured, its role is allowed only the exact
-`POST /rest/v1/rpc/lab_arena_capture_summary_v1`,
-`POST /rest/v1/rpc/lab_arena_capture_summary_v2`,
-`POST /rest/v1/rpc/lab_arena_capture_summary_v3` or
-`POST /rest/v1/rpc/collection_capture_summary_v1` request target, with no query
-string. nginx checks both `$uri` and `$request_uri`; encoded paths, dot segments,
-repeated/trailing slashes and case variants do not provide alternate routes.
-The only accepted explicit schema profile is `public`. Method and path override
-headers are rejected. Other keys keep their existing routing and HTTP behavior.
-Retained PUBLIC-granted RPCs and tables must be unreachable with the reader key,
-even if SQL `has_function_privilege` or `has_table_privilege` returns true.
-
-nginx replaces Authorization with an internally signed role JWT and removes
-apikey before proxying. These internal tokens have no expiry,
-are scoped to the dedicated signing key/audience/issuer and never leave the private
-nginx-to-PostgREST hop. PostgREST verifies signature/audience and switches only
-through the authenticator's reviewed SET memberships. PostgREST does not
-independently validate the issuer string; the dedicated signer and private
-hop provide that issuer boundary. It has no anonymous fallback. It exposes
-only public schema REST/RPC; Auth, Storage and Realtime servers are not added.
-
-nginx removes `/rest/v1/` exactly once. `/rest/v1` without its trailing slash has
-nginx's local 301 redirect to `/rest/v1/`; other routes return 404. Requests keep
-HTTP1, JSON, query filters, Prefer and SQLSTATE/status behavior. nginx does not
-retry upstream requests, follow redirects or intercept SQL errors.
-The 610s upstream wait preserves existing 605s publication and 65s bulk client
-deadlines. There is no new nginx body cap: existing application/SQL contracts
-own payload limits. Request and response buffering are disabled.
+HTTP routing and key handling are owned by `scripts/aws_subnet_api.py` and
+`tests/test_aws_subnet_api.py`.
 
 ## Read-only database review before service start
 
@@ -256,22 +186,6 @@ loopback binds and private JWT/config handling. Direct SQL or an exposed backend
 would bypass this HTTP boundary. Keep the key disabled if these checks fail.
 
 ## Local verification
-
-The existing integration fixtures run a disposable PostgreSQL 17.9 database,
-current full-thinking SQL plus 575–579/581/583/584, PostgREST 14.5 and the actual
-nginx adapter. Date-bound 580/582 production data repairs are excluded from
-fresh fixtures. Positive requests use unchanged production clients with
-opaque keys and `/rest/v1`; no Python JWT/path substitution is used.
-
-```sh
-python3 -m pytest -q tests/test_aws_subnet_api.py \
-  tests/lab_arena/test_lab_arena_postgrest_route.py \
-  tests/lab_arena/test_lab_arena_postgrest_round.py
-```
-
-Configuration regressions reject hosted-source selection before reading private
-input or replacing files. Fixed hashes from the pre-retirement main release
-prove that default and explicit target configuration bytes remain unchanged.
 
 Local tests do not prove RDS TLS, retained data/ACL parity, public TLS routing,
 deployed releases or real production workflow completion. Those remain owner

@@ -9,20 +9,6 @@ An operator explicitly authorized to use Admin may pass `--aws-profile leadpoet-
 This uses the existing verified, non-refreshable Admin cache to read the same migration
 secret. Database, TLS, role and protected-commit checks are identical.
 
-The runner also accepts a gp3 writer in `storage-optimization` when RDS reports an empty
-`PendingModifiedValues` object and PostgreSQL confirms a writable primary session.
-AWS keeps the database online during this background operation. [RDS instance status](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/accessing-monitoring.html)
-
-## Deployed access
-
-On November 13, 2026, PR #1215 applied migration 692 and provisioned the dedicated
-login/secret for normal Pranav. The production helper passed with `leadpoet-lab`;
-reading the old RDS master secret with that identity was denied. The same role
-passed two exact historical migrations on a real isolated RDS restore, including
-negative controls for role administration, unrelated schemas and legacy owner
-functions. Existing published results, saved weights and Arena function bodies
-were unchanged. Do not repeat the one-time setup on an existing login.
-
 Routine Arena migrations use this channel. Changes to shared platform owners or
 AWS IAM remain separate privileged operations; this does not grant AWS Admin.
 
@@ -69,21 +55,8 @@ authentication. A dedicated IAM login can be evaluated separately if needed.
 
 ## Verify and apply
 
-Start from a clean checkout that includes current main. Supply a full merged
-commit SHA, the exact numbered `scripts/*.sql` path and its reviewed SHA-256.
-The helper fetches main from the fixed repository URL, checks commit ancestry,
-and checks local bytes. Verification needs Git/network access but no database
-credential:
-
-```bash
-python3 scripts/arena_rds_migration.py --verify-only scripts/NNN-name.sql \
-  --commit FULL_SHA --expected-sha256 REVIEWED_HASH
-python3 scripts/arena_rds_migration.py --check-access \
-  --local-port LOCAL_TUNNEL_PORT --ca-file /path/to/rds-us-east-1-bundle.pem
-python3 scripts/arena_rds_migration.py --apply scripts/NNN-name.sql \
-  --commit FULL_SHA --expected-sha256 REVIEWED_HASH \
-  --local-port LOCAL_TUNNEL_PORT --ca-file /path/to/rds-us-east-1-bundle.pem
-```
+Helper behaviour and its commands are owned by `scripts/arena_rds_migration.py`
+(`--help`) and `tests/test_arena_rds_migration.py`.
 
 Before apply, test the exact SQL in disposable PostgreSQL, verify the live schema
 gap, and complete the normal review and release checks. After apply, verify the
@@ -122,10 +95,9 @@ range 575–688, examples that need this separate authority include:
   table/index and publication function. Do not grant the broad `postgres` owner
   role to make it work.
 
+
 PostgreSQL privileges enforce this boundary for every migration; there is no
-migration-number allowlist or denylist. The helper reports insufficient SQL
-privilege without printing SQL, passwords or provider errors. It never retries
-or replays SQL automatically. A transaction already committed by a script is not
-rolled back by a later failure or connection close. Historical migrations outside
-that range have not been classified. Use the existing separately authorized
-channel for an exception.
+migration-number allowlist or denylist. A transaction already committed by a
+script is not rolled back by a later failure or connection close. Historical
+migrations outside that range have not been classified. Use the existing
+separately authorized channel for an exception.

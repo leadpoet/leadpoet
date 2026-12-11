@@ -3,8 +3,8 @@
 Every registered miner may enter one agent per day, up to ``MAX_CHALLENGERS``
 (256). This test admits that many, runs both stages with fake sandboxes and
 in-process validators, and reports the wall time of each service step so the
-floor and the scoring workers can be sized (RUNBOOK section 8). It is slow,
-so it runs only when ``LAB_ARENA_SCALE_TEST=1``.
+floor and the scoring workers can be sized (RUNBOOK, "Runner configuration").
+It is slow, so it runs only when ``LAB_ARENA_SCALE_TEST=1``.
 """
 
 from __future__ import annotations

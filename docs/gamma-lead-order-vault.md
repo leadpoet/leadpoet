@@ -35,47 +35,7 @@ The [miner-funded inference guide](provider-inference.md) describes the consent 
 
 ## Rules in the vault
 
-- OpenRouter: chat completions, Decisions, and the free generation cost
-  and stored-content read-backs. A key check also reads the workspace's
-  logging, data-sharing and trace-destination settings with the management
-  key, and reports a workspace that keeps prompts as invalid. Deepline: `POST /api/v2/integrations/<tool>/execute`, any tool.
-  Billing, plays, monitors and key management are out of reach.
-- Evaluation chat (`evaluation_chat_v1`): one exact model id (no `:` variant
-  such as `:online`, no auto router, and no model that bills its own web
-  searches, such as Perplexity Sonar or a search-preview model), one
-  pinned route with ZDR,
-  `data_collection: deny`, `require_parameters` and no fallbacks, a
-  `max_price`, `usage: {"include": true}` and a strict `json_schema`
-  `response_format`. One call may cost at most $25 at its ceilings: every
-  wire byte at the prompt price, `max_tokens` at the completion price, plus
-  the request price, with `max_tokens` at most 131,072. A longer answer or
-  a new model needs no release. A roster may also set `reasoning`,
-  `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`,
-  `repetition_penalty`, `min_p`, `top_a`, `seed`, `stop` and `verbosity`,
-  each type- and range-checked. Training and
-  live (standing) chat take the same list (`provider_inference.CHAT_OPTIONS`);
-  standing chat keeps its own reasoning shape. OpenRouter bills reasoning against `max_tokens` on most
-  providers; a roster that turns reasoning on for a route that bills it
-  separately carries that risk with its route choice. Reasoning that is on
-  needs `max_tokens` above 1,024. Every other field and any repeated JSON
-  member is refused. The gateway authorizes only the exact bytes of a frozen
-  roster request.
-- HTTPS on 443, no redirects, and a key works only on its own provider.
-- The key goes only into `authorization: Bearer`. A response that contains
-  the whole key, plain, URL-encoded or JSON-escaped, is withheld.
-- An OpenRouter management key is used once, at `/v1/check`, to prove the
-  miner owns the runtime key. It never makes a call. `check` makes only free,
-  read-only requests and issues no receipt. A key whose check answers
-  `402` is reported out of credit (`<key>_no_credit`), not unavailable.
-- Only Leadpoet's broker, with the caller token, may use `check` and `call`.
-- No database, no files, no request logs.
-- Each connection carries one request, which must arrive within 10 seconds.
-  A provider call ends within its timeout in total.
-- TLS ends inside the vault, with a key made at each boot and held only in
-  memory. The identity carries that key, signed by the receipts key. Phala's
-  gateway runs in TLS passthrough (a `-8080s` URL in `deployment.json`), so
-  it sees only ciphertext. `cli` and the gateway refuse any session the vault
-  does not end itself.
+The allowed operations are owned by `lead_order_vault/vault.py` and `lead_order_vault/provider_inference.py`.
 
 ## Receipts
 
@@ -100,19 +60,7 @@ signer loses their key, no new build can be approved.
 
 ## Standing collection ownership preflight
 
-The experiment lab still uses its existing credential and budget paths. A miner with an existing signed standing enrollment can prepare a separate, read-only ownership check after the vault has a verified deployment. On the miner machine run `python -m scripts.check_standing_vault seal --registration signed.json` and save stdout to a private file. On the gateway the authorized operator can run `python -m scripts.check_standing_vault check --registration signed.json --sealed sealed.json`. The check verifies the original registration signature and immutable terms at signing time. It only reads the matching provider account and ownership record. It does not enroll a miner or establish that an old registration is still active.
-
-Both encrypted envelopes bind the exact signed consent, miner hotkey and credential roles. The generic paid forwarding route rejects these envelopes. The ordinary Gamma envelopes also fail this preflight. The client checks the KMS chain, pinned TLS certificate and Base compose approval before sending an envelope on each new connection.
-
-### Optional metered standing dispatch
-
-Use the existing `collection-register --spend-limit-usd ... --attested-vault` entry point for a new standing grant. It verifies the deployment before prompting for credentials and submits only sealed envelopes. The separate operator preflight accepts `--paid-standing` to inspect this explicit paid purpose. Preflight-only envelopes remain ineligible for paid calls. A new miner signs the normal standing registration and sends its sealed credentials with that authorization. The gateway checks the two ownership reads and the original credential digest inside the approved vault before storing the paid runtime envelope. The plaintext key and management key do not reach the worker. Existing KMS registrations continue on their original route. The optional path requires a deployed, Base-approved vault, migration 782 and `LAB_ARENA_STANDING_VAULT=1` at the serving gateway and workers. Configure the existing vault caller credential there. Keep this opt-in off before the required production readbacks.
-
-For each paid call the existing broker still constructs the allowed synthetic experiment request and reserves its maximum charge. The enclave can forward only OpenRouter text chat with local function tools, strict zero retention, an exact provider route and no fallback. Before forwarding, it submits the exact request hash, byte count, token and price ceilings, funding hotkey, envelope hash, job and lease binding to the fixed official gateway over HTTPS. The callback includes a per-request MAC; it contains no prompts, tool contents, API keys or reusable vault caller token. The trusted gateway checks route pricing and the native job's frozen model and route. PostgreSQL marks the existing reservation consumed once under the active funding grant. No second billing ledger exists. The enclave signs job, request, envelope, actual wire and provider response hashes on its receipt. The cost and stored-content lookups can only read the generation named in the original signed response receipt. The broker records the signed receipt next to its existing accounting entries and uses the normal cost, eligibility and reward calculations.
-
-The funding miner reads the signed receipt of each of these calls with `leadpoet collection-receipts` (see `docs/locked-collection.md`). Only the signing hotkey's own receipts are returned. Receipt numbers are not checked for gaps on this path: each free cost look-up also takes a number, and its receipt is not stored. The miner's own provider activity log is the count to compare against.
-
-After an interrupted send, a consumed reservation cannot authorize a second call, including on a restarted or second CVM. Unknown provider cost keeps its reservation. Only a confirmed never-consumed reservation can settle at zero without a provider bill. This design trusts the existing harness for the authorized experiment's content, plus the canonical gateway and durable ledger for spending policy. A malicious database or rollback of the trusted ledger is outside that guarantee.
+Owned by `scripts/check_standing_vault.py` and `lab_arena/collection_vault.py`.
 
 ## Miner steps
 
@@ -281,31 +229,7 @@ every approved hash should be one you can rebuild.
 ## Diagnosing standing vault calls
 
 On one worker shard, set `LAB_ARENA_VAULT_DIAGNOSTICS=1` in its environment
-for the next normal worker start. The shard journals successful sealed
-OpenRouter calls and privacy reads alongside failures. Other shards report
-failures only. Group `collection_vault_attempt` by `operation`, `stage` and
-`reason`. Use `job_tag` for distinct jobs and `call_tag` to match a privacy
-read to its original paid call. A repeat privacy read is another attempt.
-Compare the canary with its own traffic before comparing it to other shards.
-
-`gate_ms` covers local admission and `elapsed_ms` the whole exchange. A vault
-build with phase timing also reports `authorization_ms` and `provider_ms`
-when those phases complete and the worker receives the result. Missing
-timing is unknown. Worker timeouts can leave an exchange without a reply.
-Compare privacy-read errors, pre-dispatch paid failures and accepted jobs
-per hour before changing deadlines. Remove the shard override after sampling.
-
-Workers share 112 vault permits. The first 80 are for paid requests.
-Privacy reads use the last 32, wait at most one second for admission and
-keep their permit for the full exchange. Paid requests can borrow those
-32 when no reader is waiting. A timed-out local wait does not spend a
-provider attempt. If a sweep spends its entire budget waiting for local
-permits, skipped reads get the next turn. Otherwise the worker keeps the
-original retry order. Each read still waits until it is due. A paid request the
-vault never received (`forwarded` false, no `vault_http_status`) is sent
-again up to twice within its original deadline, while at least half of it
-remains. Each attempt journals its own event, so count paid failures that
-end a call from the `not_forwarded` outcomes of `collection_openrouter_post`.
+for the next normal worker start. Remove the shard override after sampling.
 
 ## Known limits
 

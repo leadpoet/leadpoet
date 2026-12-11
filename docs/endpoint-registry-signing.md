@@ -6,12 +6,7 @@ gateway or allowing arbitrary destinations. OpenRouter, Deepline and
 DecisionModels stay on their measured, provider-specific policies. The
 registry accepts other data-tool providers only.
 
-Every policy contains a provider, exact host, key placement, two sorted
-Base Safe owner addresses, a version, issue and expiry times, and up to 64 exact
-`GET` or `POST` paths. An empty route list is a signed revoke. Policies expire
-after at most 365 days. A GET route may include an optional sorted allowlist of
-query field names. Query strings, fragments, wildcards and redirects are not
-represented by a route.
+The policy format and its bounds are owned by `scripts/endpoint_registry.py` and `tests/lead_order_vault/endpoint_registry_cli_test.py`.
 
 The existing wallets approve one Safe message. No key generation or export
 is needed. The vault checks the Safe v1.5 EIP-712 domain on Base (8453), the

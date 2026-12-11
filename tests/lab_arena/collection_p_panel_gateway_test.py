@@ -324,6 +324,10 @@ def test_931_approves_only_the_three_capped_price_check_remainder_receipts():
                 "8f6787466560fbb79ac9f28be03c5d5f0d11e41d48666b63ffcf02d0c3a505c9"]
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(required + approved + full_cap)
     assert "'a full-cap open-teacher remainder receipt is approved'" in sql
+    # Production never applied 872, so its claim has one generator draw-cap check, not 872's second.
+    assert "'draw_cap=(p_budgets->>generator)::bigint'," in sql and (
+        "CASE WHEN strpos(body,'IF training_pair.teacher IS NOT NULL AND NOT EXISTS (')>0 THEN 2 ELSE 1 END)" in sql)
+    assert "IF training_pair.teacher IS NOT NULL AND NOT EXISTS (" in _sql(SCRIPTS / "872-consented-training-inference.sql")
     assert "approved_scopes') IS NULL\n" in sql and "<> 3 THEN" in sql
     # The 760-unit stages stay unopened: no batch and no receipt of theirs.
     for pair in campaign.TEACHER_PAIRS:

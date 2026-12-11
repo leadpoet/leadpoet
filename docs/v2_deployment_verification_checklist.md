@@ -7,9 +7,6 @@ Research Lab allocation rehearsals are not release requirements.
 
 ## Before push
 
-Fetch the intended base and preserve concurrent work. Test the edited checkout.
-Run syntax checks and `git diff --check`. Use Python 3.11 for validator tests.
-
 The blocking local gate has a 120-second budget. It must execute the relevant
 checks successfully; a timeout or an all-skipped run is not a pass. Keep local
 provider and chain boundaries controlled. Do not wait through real epochs or
@@ -45,61 +42,17 @@ python3.11 -m pytest -q \
   tests/lab_arena/test_lab_arena_normal_weight_flow.py
 ```
 
-The gate must prove:
-
-- Miner models use their own brokered provider credentials, without secret
-  values entering stored artifacts, results, or logs.
-- An uncached private scorer image downloads under an active validator lease
-  without validator AWS credentials. Exact image/blob hashes and size limits
-  remain enforced, and temporary download URLs do not enter logs or disk.
-- Standard scoring and promotion produce the governing Arena reward basis.
-- Accepted state is immutable, signed, current, and bound to the intended
-  network, genesis, subnet, and epoch. Conflicts and missing state stop signing.
-- Independent validators derive the same Arena winner and burn weights using
-  finalized UID ownership. Retired incentive tables and allocations are absent.
-- The local signer constrains the exact transaction, nonce, runtime,
-  validity window, and rewarded UID ownership.
-- Persisted bytes are reused after restart and unknown submission results.
-  A new attempt requires proof that the prior attempt expired without inclusion.
-- Chain readback proves the revealed vector and its exact transition. A
-  commitment or a missing pending commitment alone does not prove success.
-- Delayed outcome reports and older epoch recovery do not change rewards or
-  prevent the current epoch from progressing.
-- Scoring setup/cycle failures and claim denials do not stop the weight loop.
-  Weight access must not depend on recent accepted work at any stake level,
-  including empty queues and unavailable participation records. Signed recovery
-  and pending reveals remain available. New
-  mainnet execute/score claims use the shared gateway scoring rule: registration, a
-  validator permit, and effective stake >=75,000, regardless of activity or
-  runner lists. Testnet retains its active-or-permitted policy without the
-  mainnet minimum. Existing leases do not gain a stake minimum at completion.
-  Capacity counts eligible planned runners with the same shared rule.
-- Weight-state and signed reward-basis retrieval require fresh, scope-bound
-  local-hotkey authentication plus finalized subnet registration and a validator
-  permit on every network. Access uses that same finalized snapshot and remains
-  permit-based below, at, and above 75,000. Missing chain or accepted-state data
-  fails closed; participation data is not a weight dependency.
-  Unauthenticated, forged, wrong-scope, stale, unregistered, and non-permitted
-  requests are denied before state lookup/publication. Public round responses
-  must not expose the signed reward basis as an alternate route. Mainnet roles
-  remain validator for permitted hotkeys below the scoring minimum.
-  The retired unsigned reward-basis route and its client are absent.
+The properties this gate must prove are owned by the listed tests.
 
 For database changes, apply the exact migration to disposable PostgreSQL.
 Exercise upgrades with representative old objects and dependency constraints,
 repeat the migration, and verify that Arena and generic qualification data
 survive. Do not apply production SQL during the local gate.
 
-For changed generic gateway services, run their focused regression tests as
-well. Keep the protected workflow manifest reproducible from the committed
+Keep the protected workflow manifest reproducible from the committed
 source. A manifest generated from an uncommitted working tree is not sufficient.
 
 ## Deployment evidence
-
-Arena scoring capacity follows the configured validator proxy profiles and
-local memory checks. Keep its normal sandbox and transport readiness checks.
-After deployment, verify that parallel work completes through the current
-Arena runner and that no retired worker is needed.
 
 Code push and deployment are separate actions. Follow the authorized deployment
 scope. Before replacing a working process, run the normal validator's
@@ -110,10 +63,8 @@ Keep scoring checks separate from the mandatory service startup check: a
 scoring failure must not stop weights. A successful host check or probe does
 not prove that a real Arena completion was accepted.
 
-The normal validator requires no enclave image or KMS recipient policy. Apply
-migration 208 before deploying the new scoring authorization. Keep the existing
-hotkey identity and state directory; do not export enclave key material. After
-an authorized deployment, record actual
-finalized chain readback for each configured normal validator. Report local
+The normal validator requires no enclave image or KMS recipient policy. Keep the
+existing hotkey identity and state directory; do not export enclave key material.
+After an authorized deployment, record actual finalized chain readback for each configured normal validator. Report local
 tests, provisioning, and live chain results separately. Never claim live weight
 submission from readiness or an HTTP acknowledgement alone.

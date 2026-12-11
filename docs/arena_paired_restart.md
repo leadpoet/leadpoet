@@ -18,31 +18,10 @@ same deployment lock. This installs only through successful canonical startup;
 it does not pre-install or shorten the controller. An application-only subsequent
 release can use the pair if its controller bytes are unchanged.
 
-The opt-in gateway path acquires the existing `all` guard, drains once, and
-retains that guard after gateway readiness. The coordinator renews that same
-owner and generation. It sends only the existing private, nonce-bound permit
-over SSH stdin to the canonical normal-validator restart. The validator
-checks and consumes the permit after ordinary preflight and before stopping.
-Standalone gateway and validator restarts keep their current default paths.
-
-After the validator returns, the coordinator reads its actual PID, creation
-time, cwd and exact source. Within the existing 300-second readiness budget it
-requires the existing central startup, weights-ready and scoring-setup-ready
-events for that new process and one source/session, with positive slots. The
-query has a process-start lower bound, capture-time upper bound and row cap.
-It then rereads the same process/source before marking validator ready and
-releasing the guard. This proves loop setup, not successful sandbox execution
-or a finalized weight transaction. Those remain separate production checks.
-
-Validator event delivery keeps lifecycle evidence separate from ordinary
-diagnostics. Startup, ready, stopping, and error/recovery events for the four
-readiness phases retain their own 60/minute and 1000/day allowance per hotkey.
-The normal diagnostic allowance is unchanged. The existing bounded sender
-preserves lifecycle events during a diagnostic flood and sends the two classes
-in separate, ordered batches. Authentication, privacy, correlation, and all
-paired readiness checks are unchanged. Apply migration 706 before deploying
-the updated sender. Delivery remains bounded and best-effort; missing required
-readiness evidence still retains the guard for exact-owner investigation.
+Guard, permit and readiness behaviour are owned by `scripts/restart_arena_pair.py`
+and `tests/test_arena_paired_restart.py`. Validator readiness proves loop setup,
+not successful sandbox execution or a finalized weight transaction. Those remain
+separate production checks.
 
 A failure before gateway destruction keeps the canonical owner's abort
 behavior. After gateway activation, any validator preflight, restart,

@@ -1,13 +1,9 @@
 # Production access through SSM
 
-The October 27 cutover is verified for the three hosts below. AWS inventory
-confirmed one attached instance and one security group per interface. Public
-TCP 22 is removed from all three groups; public TCP 3000 is removed from
-`subnet71-security`. Ports 80, 443, gateway 8000, and all egress rules are unchanged.
-Fresh SSH over SSM, sudo, exact binary stdin, SCP, session termination/reconnect,
-and restricted emergency SSH were tested. The canonical paired restart and
-exact-owner recovery completed through SSM. Dashboard HTTPS and Arena published
-and open-round state remained intact. Recheck live inventory before later changes.
+Target network state for the three production hosts (one security group per
+interface): public TCP 22 is removed from all three groups; public TCP 3000 is
+removed from `subnet71-security`. Ports 80, 443, gateway 8000, and all egress
+rules are unchanged. Recheck live inventory before later changes.
 
 Use `leadpoet-lab` for routine operations in account `493765492819`, region
 `us-east-1`. Its SSO role is `LabOperator`, which cannot change IAM. For an
@@ -15,6 +11,11 @@ explicitly authorized administrative change, use the existing `leadpoet-admin`
 profile with the Identity Center `pranav-admin` authority. Reuse valid cached
 temporary credentials. Start a new session only when no valid cached credentials
 remain. Never use root recovery. Check STS identity before each write.
+
+An expired normal SSO session is not evidence that Admin is needed. Checks and
+subagents never renew credentials; one coordinator may renew once. The
+cofounder owns credential rotation. Never buy provider credits without separate
+payment approval.
 
 The validator credential KMS guard no longer reads AWS credentials from
 `gateway.env`. Run it from the checkout with temporary SSO authority:
@@ -30,47 +31,29 @@ and `LEADPOET_LAB_ARENA_PRODUCTION_APPLY=1`. Reuse its valid cached credentials.
 An already-correct policy causes no IAM write. Root authentication and AWS CLI
 credential export are not supported by this helper.
 
-For a host with an appropriately permitted EC2 instance role, select
-`--aws-instance-role`. It accepts only the instance metadata credential provider.
-Instance-role mode applies only to this guard. The helper rejects inherited AWS authority
-overrides, long-lived credentials, IAM user callers and other accounts. STS and
-IAM clients ignore configured endpoint URLs. Root callers and the retired root
-profile are rejected. No role permissions change.
-Gateway, Arena and canonical restart authentication continue to use their
-existing instance roles. Keep obsolete static keys out of both the cache and its
-authoritative Secrets Manager document.
-
 Arena environment configuration now runs locally with the named temporary
 `leadpoet-lab` operator profile. `--aws-profile` can select another approved
 temporary operator profile. Select `leadpoet-admin` only for an explicitly
-authorized administrative change.
-The two fixed environment documents and scoped service key stay in process
-memory. They do not pass through SSH, command arguments or temporary files.
-EC2 and container credential providers are rejected for secret configuration.
-Only `--prepare-runner` still uses SSH and needs the private key and host STS
-check; the validator IAM guard keeps its separate authority rules above.
+authorized administrative change. Gateway, Arena and canonical restart
+authentication continue to use their existing instance roles. Keep obsolete
+static keys out of both the credential cache and its authoritative Secrets
+Manager document.
 
-For example, inspect a scoped configuration without changing it:
+Credential-provider rules for these helpers are owned by
+`scripts/configure_lab_arena_production.py`,
+`tests/test_configure_lab_arena_production.py` and
+`tests/test_configure_lab_arena_validator_kms_guard.py`.
 
-```bash
-python3 -m scripts.configure_lab_arena_production --openrouter-max-concurrency 4 --check --allowed-account 493765492819 --aws-profile leadpoet-lab
-```
+Full gateway and validator configuration checks both documents before its first
+write, rechecks the version and document immediately before each write, and
+verifies readback. A partial-apply error reports how many targets completed;
+inspect version stages before retrying. Secrets Manager has no atomic
+compare-and-swap operation, so these checks do not make concurrent operator
+writes transactional.
 
-`--apply` still requires `LEADPOET_LAB_ARENA_PRODUCTION_APPLY=1`. Full gateway and
-validator configuration checks both documents before its first write, rechecks
-the version and document immediately before each write, and verifies readback.
-A partial-apply error reports how many targets completed; inspect version stages
-before retrying. Secrets Manager has no atomic compare-and-swap operation, so
-these checks do not make concurrent operator writes transactional.
-
-The live `leadpoet-lab-operator` policy's own-session condition was corrected
-from the literal `${!aws:userid}` to `${aws:userid}`. All other permissions stayed
-unchanged. AWS simulation covered both attached principals, including the IAM
-user's permissions boundary: own-session termination/resume are allowed;
-other-owner and other-account cases are denied. Live termination and fresh
-connections passed on all three hosts. The AWS SSH session document has no
-maximum duration, no account session-preferences document exists, and the
-tested SSO role credentials last 12 hours. Recheck expiry before a long release.
+The AWS SSH session document has no maximum duration, no account
+session-preferences document exists, and the tested SSO role credentials last
+12 hours. Recheck expiry before a long release.
 
 | SSH alias and pinned host-key label | SSM target | AWS scope |
 | --- | --- | --- |
@@ -220,3 +203,14 @@ and preserved application behavior, then remove only the temporary rule by its
 recorded ID. Compare the final rules with the exact backup and intended cutover.
 Do not change unknown attachments or assume security groups act independently:
 the effective ingress is the union of every group attached to an interface.
+
+## Production database stack
+
+CloudFormation stack `leadpoet-subnet-database-foundation` in account
+`493765492819`, `us-east-1`, owns the production database `leadpoet-subnet-arena`.
+Resize or change it only through a reviewed, named change set on that stack:
+the stack's recorded instance class can differ from the live instance, so a
+stack update could shrink it. Retain policies and deletion protection are
+intentional; teardown needs a reviewed procedure.
+
+Stack history: [aws-migration-step1.md](aws-migration-step1.md)

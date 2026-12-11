@@ -3,42 +3,17 @@
 This runbook covers recovery verification on **new, isolated targets**. It does
 not authorize a production restore, endpoint switch, service restart, wallet
 activation or chain write. The database named `leadpoet-subnet-arena` is
-production. The [old migration restore plan](aws-migration-restore-plan.md) and
-its fixed-target utilities are historical records, not a rehearsal procedure.
-
-## Deployment and recovery evidence
-
-PR #1215 was merged and its infrastructure/access changes were deployed on
-November 13, 2026, in account `493765492819`, region `us-east-1`. No gateway or
-validator restart was needed. Recheck live state before recovery. Private
-receipts are in
-`/Users/pranav/Downloads/Arena_Backup_Access_Audit_20261112/`; do not commit their
-contents or source object bodies.
-Metadata-only restore receipts are also saved under
-`private/arena-recovery-audits/2026-11-13/` in the existing primary corpus bucket.
-Their exact versions were read back by hash and have COMPLIANCE retention.
-These receipts contain checksums and outcomes, not credentials or model bodies.
-
-| Area | Verified result | Limit |
-|---|---|---|
-| Production RDS | Native 14-day PITR is active. The database is private, encrypted and deletion-protected. An isolated PITR restore matched two published rounds, 1,266 saved weight states, schema/ACL inventories and three retained provider responses. The disposable database was removed. | This was a bounded restore proof, not an application failover or full-corpus reconciliation. Deletion protection does not prevent bad SQL. |
-| Primary corpus bucket, `leadpoet-attested-v2-artifacts-493765492819` | Versioning, default AES256 encryption, all four public access blocks and default 365-day COMPLIANCE Object Lock are enabled. Sampled request, internal-capture and Arena objects have individual COMPLIANCE retention. | Samples do not prove every historical object is locked. No replication configuration or lifecycle configuration was found. |
-| Isolated S3 recovery test | Three actual production object versions were copied to a private, encrypted, versioned test bucket and matched by hash. Overwrite/delete-marker recovery passed. Locked-version deletion and shortened retention were denied. Test resources were cleaned. | Zero production writes. This was a bounded version-recovery proof, not a complete corpus or application restore. |
-| Host storage | The daily plan now selects the exact gateway, validator and dashboard root volumes. First protected backup jobs were started. | Check completed jobs and the separate `ebs-proof-<source-volume>.private.json` receipts before claiming a particular disk restore passed. A configured plan alone is not recovery proof. |
-| Supplemental AWS Backup | The [deployed template](../deploy/aws/arena-recovery-backups.yml) creates daily periodic RDS snapshots at 11:00 UTC retained 35 days and the three exact EBS volumes at 12:00 UTC retained 14 days. The first encrypted RDS recovery point completed with the expected retention and restore metadata. | Native RDS PITR remains separate. Verify each job and recovery point. The backup selections do not automatically follow replacement volume IDs. |
-
-Deployment receipts: `backup-deployment.private.json`,
-`protected-rds-backup-proof.private.json`, `isolated-rds-proof.private.json`,
-`restored-migration-authority-proof.private.json` and
-`migration-access-retire-master-receipt.private.json`. The RDS proof matched
-54 relations, 491 function definitions/ACLs, 1,093 columns, 160 indexes,
-719 constraints and 19 RLS policies against the retained reference.
-
-Original inventory receipts: `inventory-lab.private.json`,
-`recovery-inventory.private.json`, `buckets-lab.private.json`,
-`object-retention-samples.private.json`, `host-storage.private.json` and
-`s3-recovery-proof.private.json`. The last receipt records successful cleanup
-at `2026-11-13T07:59:01Z`.
+production (AWS RDS, account `493765492819`, `us-east-1`). Decommission of
+Supabase project `qplwoislplkcegvdmbim` was authorized on October 29, 2026 only
+after its necessary historical data is preserved in AWS; confirm its deletion and
+stopped billing before treating it as gone. Leave other Supabase projects untouched.
+Keep the pre-migration backup snapshot `snap-0ab1ae007cff3f842` (external backup
+receipt SHA-256
+`4b70cf70c07a26ce52444f239a710cc23449b4ec46aa56cbfc1bceea7cf9f681`) and the
+rollback evidence; deleting either needs owner approval. Do not delete Supabase
+source data, the verified backup or rollback evidence.
+The backup plans are owned by [the deployed template](../deploy/aws/arena-recovery-backups.yml)
+and `tests/test_arena_recovery_backups.py`.
 
 ## Before a recovery test
 
@@ -48,12 +23,7 @@ The deployed `deploy/aws/arena-routine-operator-corpus-deny.json` is an additive
 deny overlay for the existing LabOperator Identity Center inline policy. It
 blocks object/version deletion and bucket retention/versioning changes on the
 two exact corpus buckets. It grants no permissions and preserves capture writes,
-version reads, retention extensions and isolated test-bucket cleanup. It was
-merged by Sid with the existing KMS deny in the Identity Center permission set,
-then provisioned and read back. Live synthetic-key deletion attempts were denied
-on both buckets; version reads passed. Nineteen live IAM policy checks preserved
-read/capture permissions and denied corpus deletion, retention changes, role
-administration and normal Pranav access to the old master credential.
+version reads, retention extensions and isolated test-bucket cleanup.
 
 For later updates, preserve other inline statements and provision the permission
 set; do not edit only its generated SSO role. Repeat the relevant live checks.
@@ -122,6 +92,16 @@ the currently unlocked private-model bucket from a compromised administrator.
    disposable targets under the approved cleanup scope. Verify cleanup. Preserve
    production resources, source recovery points and their keys.
 
+## PostgreSQL restore traps
+
+- `pg_stat_ssl` measures only the pooler-to-backend hop.
+- Never use `--clean`: dropping or recreating `public` loses its default PUBLIC
+  USAGE grant.
+- Extension-member ACLs are archived separately from `CREATE EXTENSION`.
+- A restore closes gaps in dropped-column `attnum`; compare visible column
+  ordinals, not raw `attnum`.
+- Never use `--no-acl`, `DROP OWNED` or `CASCADE` to make a restore pass.
+
 ## Limits and completion criteria
 
 Current protection and the deployed template are in the same account and region.
@@ -133,11 +113,8 @@ unencrypted. Do not claim that vault encryption changes this. EBS snapshots are
 crash-consistent; they do not prove application-consistent recovery.
 
 The deployed vault has COMPLIANCE lock configured with minimum seven-day and
-maximum 90-day retention. Its seven-day grace period ends on November 20, 2026
-at 09:39:36 UTC. After that, the lock becomes irreversible. Before that deadline,
-an administrator can still remove the lock configuration. Check `LockDate` in
-AWS rather than assuming the grace period has ended. Its planned finite
-14/35-day expiration is not
+maximum 90-day retention. Check `LockDate` in AWS before assuming the lock is
+irreversible. Its planned finite 14/35-day expiration is not
 permission to delete production data, existing snapshots or corpus objects.
 
 A recovery test is complete only when the selected recovery point restores,
@@ -152,31 +129,3 @@ RDS is Single-AZ. Snapshot creation can briefly suspend I/O, even though no
 service is stopped. Keep the supplemental window separate from the native
 09:00–09:30 UTC window and inspect query latency and round progress after changes.
 A Multi-AZ conversion is a separate availability/cost decision.
-
-## Cost basis
-
-The November 13 inventory found 366 GiB provisioned across the three root
-volumes and about 120 GiB in PostgreSQL. These are not measured snapshot sizes.
-At the published US East standard EBS snapshot rate of $0.05/GB-month, a first
-snapshot set has an upper planning estimate of about $18.30/month, plus retained
-changed blocks. RDS backup storage above the regional free allocation is
-$0.095/GB-month. For example, 100 GB of additional retained RDS blocks costs
-$9.50/month. Each extra 100 GB of EBS changed blocks costs $5/month.
-
-Use $20–40/month only as an initial planning range for the supplemental backups;
-database and journal churn can exceed it. Daily incremental backups are not
-35 or 14 full copies. Check actual billed storage after the first backup cycles.
-The dedicated Secrets Manager secret adds about $0.40/month plus API requests.
-Existing S3 Object Lock/versioning costs are not newly introduced by this plan.
-Restore rehearsals also incur temporary database/volume/runner costs. The
-isolated database used `db.t4g.medium` ($0.065/hour for compute); the inspector
-uses `t4g.small` ($0.0168/hour for compute), plus storage and applicable public
-IPv4 charges. Remove only the exact disposable resources after verification.
-The recurring backup plans are deployed; no model-provider calls are needed
-for these recovery checks.
-
-References: [EBS snapshot pricing](https://aws.amazon.com/ebs/pricing/),
-[RDS backup allowance](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_WorkingWithAutomatedBackups.html),
-[current US East RDS price list](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonRDS/current/us-east-1/index.json),
-[AWS Backup pricing](https://aws.amazon.com/backup/pricing/),
-[Secrets Manager pricing](https://aws.amazon.com/secrets-manager/pricing/).

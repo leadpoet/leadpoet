@@ -23,7 +23,6 @@ using the OIDs above in that order, and `-trustout`. No private key is involved.
 The October 22 private-namespace test passed with installed p11-kit 0.24.1 and
 OpenSSL 3.2.2, including its `codesign` purpose. The exact test script SHA256 was
 `da8454f896392530438193d8b81b3802400e4f8bc938ea1a85a53d45295950f1`.
-It measured all ten purposes plus default before/after, with no new acceptance.
 G3 was explicitly rejected (error 28) for `sslserver`, `sslclient`,
 `nssslserver`, `smimesign`, `smimeencrypt`, `timestampsign`, `codesign`, `any`,
 and default. Its `crlsign` and `ocsphelper` compatibility acceptance stayed

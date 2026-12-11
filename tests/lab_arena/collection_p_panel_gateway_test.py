@@ -239,10 +239,10 @@ def test_929_registers_exactly_the_three_teacher_price_check_plans():
     assert sql.count("deepline_key_id IS NULL AND reward_rate_bps IS NOT DISTINCT FROM 13000") == 3
 
 
-def test_929_admits_the_price_check_receipts_and_nothing_of_the_remainder():
+def test_929_admits_only_the_canary_receipts_and_nothing_of_the_remainder():
     preview = pytest.importorskip("scripts.collection_p_panel").preview
     sql = _sql(TEACHER_MIGRATION)
-    admitted, slots, spend = [], 0, 0
+    admitted, held, slots, spend = [], [], 0, 0
     for pair, (_, _, plan_slots) in _teacher_plans().items():
         stage = f"{pair}_price_check"
         for scope, rows in (("canary", plan_slots[:2]), ("remainder", plan_slots[2:])):
@@ -250,22 +250,28 @@ def test_929_admits_the_price_check_receipts_and_nothing_of_the_remainder():
             digest = result["scope_sha256"]
             assert receipt["slots"] == rows and receipt["scope"] == f"{spec.TEACHER_EXPERIMENT}-{stage}-{scope}"
             assert digest == sha256((json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
+            if scope == "remainder":
+                # Slots 2 to 79 wait for a later migration sized from the canaries' settled costs.
+                held.append(digest)
+                continue
             cost = sum(row[-1] for row in rows)
             assert sql.count(f"'{digest}'") == 2
             assert f",{len(rows)},{cost})" in sql and f"('{digest}',{len(rows)},{cost}::bigint)" in sql
             admitted.append(digest)
             slots, spend = slots + len(rows), spend + cost
         assert f"canary (2 slots, {plan_slots[0][2]})" in sql
-    # The approved scopes bound the price check at the sum of its slots' caps.
-    assert (slots, spend) == (240, 320_000_000) and "<> 6 THEN" in sql
-    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(admitted) and len(set(admitted)) == 6
-    # Nothing of the 760-unit stages: no batch, no receipt, in this or any other migration.
-    absent = []
+    # The approved scopes bound the price check at the sum of the six canary slots' caps.
+    assert (slots, spend) == (6, 8_000_000) and "<> 3 THEN" in sql
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(admitted) and len(set(admitted)) == 3
+    assert "remainder (78 slots" not in sql
+    # Nothing of the price check's other 234 slots or of the 760-unit stages: no batch, no receipt,
+    # in this or any other migration.
+    absent = list(held)
     for pair in campaign.TEACHER_PAIRS:
         absent.append(spec.batch_id(f"{pair}_remainder"))
         absent += [preview(f"{pair}_remainder", scope)[1]["scope_sha256"] for scope in ("canary", "remainder", None)]
         absent.append(preview(f"{pair}_price_check")[1]["scope_sha256"])
-    assert len(set(absent)) == 15
+    assert len(set(absent)) == 18
     for path in SCRIPTS.glob("[0-9]*-*.sql"):
         text = _sql(path)
         assert not any(value in text for value in absent), path.name

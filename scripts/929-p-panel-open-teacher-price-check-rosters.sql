@@ -6,11 +6,13 @@
 --   * qwen_deepseek: Qwen3.8-27B (deepinfra/fp8, 1,000,000) and DeepSeek-V4-Pro (deepinfra/fp8, 2,000,000);
 --   * kimi_mistral: Kimi-K3.1-Pro (deepinfra/bf16, 2,500,000) and Mistral-Large-4 (mistral/zdr, 1,500,000);
 --   * nemotron_flash: Nemotron-3.5-Super-VL (deepinfra/fp4, 500,000) and DeepSeek-V4.1-Flash (particle-ai/us/flex, 500,000).
--- Outputs are evaluation only, with up to 64 requests per job. Admits each roster's canary and
--- remainder queue-priority scope digests: 240 slots and 320,000,000 micro-USD of original caps
--- in all. The other 760 units (4,560 slots, 6,080,000,000 micro-USD of caps) are not
--- registered here: they have no roster, batch, job scope or approved receipt until a later
--- migration adds them. Requires migration 928.
+-- Outputs are evaluation only, with up to 64 requests per job. Admits only each roster's canary
+-- queue-priority scope digest (slots 0 and 1): 6 slots and 8,000,000 micro-USD of original caps
+-- in all. Each roster's other 78 slots stay unapproved: their remainder receipt is admitted by no
+-- migration, so they cannot be selected until a later migration, sized from the canaries'
+-- settled costs, approves them. The other 760 units (4,560 slots, 6,080,000,000 micro-USD of
+-- caps) are not registered here: they have no roster, batch, job scope or approved receipt until
+-- a later migration adds them. Requires migration 928.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='5s';
@@ -199,27 +201,18 @@ BEGIN
   INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd) VALUES
    ('48446c2b774591463a611f8f6c0fc855cf39e0747d1458057cd17a37973f8095',
     'SN71 P-panel open-teacher ceiling price check Qwen3.8-27B+DeepSeek-V4-Pro canary (2 slots, PH8-s40000053)',2,3000000),
-   ('0dbf60d4bfe053be3aa10c6f89db6cd9762bcf9053d612f2e9d36f8c8d57d044',
-    'SN71 P-panel open-teacher ceiling price check Qwen3.8-27B+DeepSeek-V4-Pro remainder (78 slots, 39 units)',78,117000000),
    ('3228f4c8552bf59e8bd4205ba7d2cc4df9e41ed0d413ffba39b0738ba7a56360',
     'SN71 P-panel open-teacher ceiling price check Kimi-K3.1-Pro+Mistral-Large-4 canary (2 slots, PH8-s40000053)',2,4000000),
-   ('999036ee4022f0cad6f950406e8efdbb18d7ddbc2b5f800665485e43ce071949',
-    'SN71 P-panel open-teacher ceiling price check Kimi-K3.1-Pro+Mistral-Large-4 remainder (78 slots, 39 units)',78,156000000),
    ('6d99c14bb0a0a88687d2e4cc6c3a0dacb7f44a99b892dff8f1f8a6bd5a6db6a3',
-    'SN71 P-panel open-teacher ceiling price check Nemotron-3.5-Super-VL+DeepSeek-V4.1-Flash canary (2 slots, PH8-s40000053)',2,1000000),
-   ('8f6787466560fbb79ac9f28be03c5d5f0d11e41d48666b63ffcf02d0c3a505c9',
-    'SN71 P-panel open-teacher ceiling price check Nemotron-3.5-Super-VL+DeepSeek-V4.1-Flash remainder (78 slots, 39 units)',78,39000000)
+    'SN71 P-panel open-teacher ceiling price check Nemotron-3.5-Super-VL+DeepSeek-V4.1-Flash canary (2 slots, PH8-s40000053)',2,1000000)
   ON CONFLICT (scope_sha256) DO NOTHING;
 
   IF (SELECT count(*) FROM arena_ops.approved_scopes
       WHERE enabled AND (scope_sha256,slot_count,max_spend_microusd) IN (
         ('48446c2b774591463a611f8f6c0fc855cf39e0747d1458057cd17a37973f8095',2,3000000::bigint),
-        ('0dbf60d4bfe053be3aa10c6f89db6cd9762bcf9053d612f2e9d36f8c8d57d044',78,117000000::bigint),
         ('3228f4c8552bf59e8bd4205ba7d2cc4df9e41ed0d413ffba39b0738ba7a56360',2,4000000::bigint),
-        ('999036ee4022f0cad6f950406e8efdbb18d7ddbc2b5f800665485e43ce071949',78,156000000::bigint),
-        ('6d99c14bb0a0a88687d2e4cc6c3a0dacb7f44a99b892dff8f1f8a6bd5a6db6a3',2,1000000::bigint),
-        ('8f6787466560fbb79ac9f28be03c5d5f0d11e41d48666b63ffcf02d0c3a505c9',78,39000000::bigint)))
-     <> 6 THEN
+        ('6d99c14bb0a0a88687d2e4cc6c3a0dacb7f44a99b892dff8f1f8a6bd5a6db6a3',2,1000000::bigint)))
+     <> 3 THEN
    RAISE EXCEPTION 'approved 929 evaluation scopes differ';
   END IF;
  END IF;

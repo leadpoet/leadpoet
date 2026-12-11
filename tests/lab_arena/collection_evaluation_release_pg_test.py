@@ -1010,16 +1010,17 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert claim_mistral() is None
 
     # 22. Migration 929: the open-teacher ceiling read price check. Three two-arm rosters run the six
-    # open teachers on the units of step 16. The operator's receipts select the slots; every arm
-    # claims, passes the job-row consume check on its own route and settles; a roster's other 78
-    # slots wait for its own canary pair.
+    # open teachers on the units of step 16. Only the canary receipts (slots 0 and 1) are approved:
+    # every arm claims, passes the job-row consume check on its own route and settles. A roster's
+    # other 78 slots stay unapproved, so they cannot be selected even after both canaries pass;
+    # opening them takes a later migration sized from the canaries' settled costs.
     from scripts.collection_p_panel import preview
     install(p, 929)
     install(p, 929)
-    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 108
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 105
     assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
                  "WHERE enabled AND purpose LIKE %s", ("SN71 P-panel open-teacher ceiling price check %",),
-                 owner=True) == [6, 240, 320_000_000]
+                 owner=True) == [3, 6, 8_000_000]
 
     def prioritize(stage, scope, apply):
         """The receipt bytes `scripts/collection_p_panel.py plan --receipt` writes, through the operator's function."""
@@ -1048,16 +1049,21 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
             p.sql("UPDATE collection_worker_limit SET park_flash_flex=true", owner=True)
             assert prioritize(stage, "canary", False)["action_counts"] == {"add": 1, "provider_hold": 1}
             p.sql("UPDATE collection_worker_limit SET park_flash_flex=false", owner=True)
-        canary, rest = prioritize(stage, "canary", True), prioritize(stage, "remainder", True)
+        # The remainder receipt (slots 2 to 79) is not approved, so it selects nothing.
+        rest_digest = preview(stage, "remainder")[1]["scope_sha256"]
+        assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE scope_sha256=%s",
+                     (rest_digest,), owner=True) == 0
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "remainder", True)
+        canary = prioritize(stage, "canary", True)
         assert (canary["applied"], canary["slot_count"], canary["action_counts"]) == (True, 2, {"add": 2})
-        assert (rest["applied"], rest["slot_count"], rest["action_counts"]) == (True, 78, {"add": 78})
         assert p.sql("SELECT jsonb_build_array(count(*),sum(draw_cap)) FROM collection_selected_slots WHERE batch_id=%s",
-                     (ot_batch,), owner=True) == [80, 40 * sum(ot_caps.values())]
+                     (ot_batch,), owner=True) == [2, sum(ot_caps.values())]
         t0 = claim_teacher(even)
         assert (t0["slot"], t0["scenario_id"], t0["model"], t0["budget_microusd"]) == (0, pp_cases[0], even, ot_caps[even])
         # Multi-turn like the gap read: the second request, chained on the first receipt, is authorized.
         settle_eval(t0, ot_routes[even], f"open-teacher-{pair}-0", extra_turn_allowed=True)
-        # The other 78 slots are selected, yet slot 2 stays shut until both canary slots settle.
+        # Slot 2 is not selected, and the even arm's next claim waits for the odd canary.
         assert claim_teacher(even) is None
         assert p.sql(canary_sql, (ot_batch,), owner=True) is False
         t1 = claim_teacher(odd)
@@ -1070,9 +1076,13 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
             (even, ot_routes[even], t1["scenario_id"]), (ranked_campaign.SONNET, sonnet_route, t1["scenario_id"]),
             (odd, sonnet_route, t1["scenario_id"]), (odd, ot_routes[odd], pp_cases[2])])
         assert p.sql(canary_sql, (ot_batch,), owner=True) is True
-        t2 = claim_teacher(even)
-        assert (t2["slot"], t2["scenario_id"], t2["budget_microusd"]) == (2, pp_cases[2], ot_caps[even])
-        assert p.rpc("finish", t2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+        # Both canaries settled accepted, yet slot 2 still cannot be selected or claimed: its
+        # receipt stays unapproved until a later migration approves it.
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "remainder", True)
+        assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s AND slot>=2",
+                     (ot_batch,), owner=True) == 0
+        assert claim_teacher(even) is None and claim_teacher(odd) is None
         teacher_canaries[pair] = t0["job_id"]
     # The gap-read rosters keep their own canary state and batches.
     assert p.sql(canary_sql, (pp_batch,), owner=True) is True and p.sql(canary_sql, (pr_batch,), owner=True) is True

@@ -2165,6 +2165,9 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
             cutover = chain.load_arena_cutover()
             current_epoch = shared.epoch if shared else partial(chain.current_settlement_epoch, client, cutover)
             resolve_owner = shared.owner if shared else partial(resolve_finalized_owner, client)
+            from lab_arena import collection_weight_gate
+            weight_gate = collection_weight_gate.from_environment(
+                shared.weight_age if shared else collection_weight_gate.chain_reader(client))
             research = None
             protocol_out = sys.stdout.buffer
             if research_index is not None and evidence_spec:
@@ -2205,7 +2208,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                 epoch_id = prepare_epoch(client, cutover, db, lock)
                 intake = GovernedIntake(db, cm, epoch_id, evidence_spec.routes, epoch, admission_lock=lock,
                                         vault_gate=_vault_gate(args), research_registration=None,
-                                        independent_research=True)
+                                        independent_research=True, weight_gate=weight_gate)
                 completed = evidence.run_evidence_pack(
                     evidence_spec, research, intake, db, objects, transport, intake.prices,
                     lambda hk: resolve_finalized_owner(client, hk), epoch)
@@ -2221,7 +2224,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                 intake = GovernedIntake(db, cm, epoch_id, research_spec.routes, epoch, admission_lock=lock, vault_gate=_vault_gate(args),
                                         research_registration=raw["registration_id"],
                                         independent_research="payer_selection" in raw,
-                                        required_research_tariff=raw.get("required_research_tariff"))
+                                        required_research_tariff=raw.get("required_research_tariff"),
+                                        weight_gate=weight_gate)
                 completed = collection_research_pool.run_research_pack(
                     research_spec, research, intake, db, objects, transport, intake.prices,
                     lambda hk: resolve_finalized_owner(client, hk), epoch)
@@ -2249,7 +2253,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                     intake = GovernedIntake(db,cm,epoch_id,experiment.routes,
                         partial(current_epoch, batch_storage=True),
                         admission_lock=lease_lock, preview_lock=preview, vault_gate=_vault_gate(args),
-                        before_claim=before_claim)
+                        before_claim=before_claim, weight_gate=weight_gate)
                     before_claim = None  # Rechecked inside admission after any wait.
                     from lab_arena.collection_sampling import synthetic_policy
                     intake.synthetic_audit = synthetic_policy(offers, experiment)

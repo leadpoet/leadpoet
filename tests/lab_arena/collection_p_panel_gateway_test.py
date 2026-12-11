@@ -29,6 +29,7 @@ PREDECESSOR = SCRIPTS / "909-luna-icp-ranked-and-qwen-submit-checks.sql"
 REMAINDER_MIGRATION = SCRIPTS / "922-p-panel-remainder-evaluation-roster.sql"
 TEACHER_MIGRATION = SCRIPTS / "929-p-panel-open-teacher-price-check-rosters.sql"
 TEACHER_PREDECESSOR = SCRIPTS / "928-email-rl-mistral-low-roster.sql"
+TEACHER_REST_MIGRATION = SCRIPTS / "931-approve-p-panel-open-teacher-price-check-remainder.sql"
 TEACHERS = campaign.ROSTER_MODELS[2:]
 TOKEN = "unit-test-only-gateway-authentication"
 UNIT = cases.price_check_units()[0]
@@ -225,7 +226,9 @@ def test_929_registers_exactly_the_three_teacher_price_check_plans():
         assert caps == {model: ranked_campaign.CAPS_MICROUSD[model] for model in models}
         assert [slot[2] for slot in slots[::2]] == units == [slot[2] for slot in slots[1::2]]
         assert [slot[1] for slot in slots] == list(range(80))
-        assert all(slot[3] == models[slot[1] % 2] and slot[4] == 1 and slot[5] == caps[slot[3]] for slot in slots)
+        # 929 registers the model caps; 931 later caps slots 2 to 79 at 150,000 each.
+        assert all(slot[3] == models[slot[1] % 2] and slot[4] == 1
+                   and slot[5] == (caps[slot[3]] if slot[1] < 2 else 150_000) for slot in slots)
         assert f"budget_microusd=CASE WHEN slot%%2=0 THEN {even_cap} ELSE {odd_cap} END" in sql
         assert manifest["reward_rate_bps"] == 13000 and manifest["settings"]["max_turns"] == cases.MAX_TURNS == 64
     # The SQL puts each pair's first model on even slots, and admits those 240 jobs and no other.
@@ -265,7 +268,7 @@ def test_929_admits_only_the_canary_receipts_and_nothing_of_the_remainder():
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(admitted) and len(set(admitted)) == 3
     assert "remainder (78 slots" not in sql
     # Nothing of the price check's other 234 slots or of the 760-unit stages: no batch, no receipt,
-    # in this or any other migration.
+    # in this or any other migration, except that 931 later approves the three held receipts.
     absent = list(held)
     for pair in campaign.TEACHER_PAIRS:
         absent.append(spec.batch_id(f"{pair}_remainder"))
@@ -274,11 +277,65 @@ def test_929_admits_only_the_canary_receipts_and_nothing_of_the_remainder():
     assert len(set(absent)) == 18
     for path in SCRIPTS.glob("[0-9]*-*.sql"):
         text = _sql(path)
-        assert not any(value in text for value in absent), path.name
+        banned = absent[len(held):] if path == TEACHER_REST_MIGRATION else absent
+        assert not any(value in text for value in banned), path.name
     pools = {value for value in _constants(sql).values() if value.startswith("pool-")}
     assert pools - set(_constants(_sql(TEACHER_PREDECESSOR)).values()) == {
         spec.batch_id(f"{pair}_price_check") for pair in campaign.TEACHER_PAIRS}
     assert sql.count("slot BETWEEN") == 3 == sql.count("slot BETWEEN 0 AND 79")
+
+
+def test_931_approves_only_the_three_capped_price_check_remainder_receipts():
+    preview = pytest.importorskip("scripts.collection_p_panel").preview
+    sql, canaries = _sql(TEACHER_REST_MIGRATION), _sql(TEACHER_MIGRATION)
+    numbers = sorted(int(path.name.split("-", 1)[0]) for path in SCRIPTS.glob("[0-9]*-*.sql"))
+    assert numbers.count(931) == 1 and 929 in numbers
+    required, approved, slots, spend = [], [], 0, 0
+    for pair, (manifest, batch, plan_slots) in _teacher_plans().items():
+        stage = f"{pair}_price_check"
+        caps = {arm["model"]: arm["budget_microusd"] for arm in manifest["arms"]}
+        # The canary pair keeps the model caps and the receipt 929 approved; every later slot is capped.
+        assert [row[-1] for row in plan_slots[:2]] == [caps[row[3]] for row in plan_slots[:2]]
+        assert {row[-1] for row in plan_slots[2:]} == {spec.CAPPED_SLOT_MICROUSD} == {150_000}
+        assert all(spec.slot_cap(stage, row[1], row[3]) == row[-1] for row in plan_slots)
+        canary = preview(stage, "canary")[1]["scope_sha256"]
+        canary_cost = sum(row[-1] for row in plan_slots[:2])
+        receipt, result = preview(stage, "remainder")
+        digest, rows = result["scope_sha256"], plan_slots[2:]
+        cost = sum(row[-1] for row in rows)
+        assert receipt["slots"] == rows and len(rows) == 78 and cost == 78 * 150_000
+        assert digest == sha256((json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
+        # 931 refuses to run unless 929's canary scope is approved, then approves the capped remainder
+        # receipt at its own 78 slots and the sum of their 0.15 USD caps.
+        assert f"('{canary}',2,{canary_cost}::bigint)" in sql and f"('{canary}',2,{canary_cost}::bigint)" in canaries
+        assert sql.count(f"'{digest}'") == 2 and f"remainder (78 slots, 39 units, 0.15 USD each)',78,{cost})" in sql
+        assert f"('{digest}',78,{cost}::bigint)" in sql
+        # The per-slot cap names this batch, and the job scope rewrite names its model caps.
+        assert f"'{batch}'" in sql
+        required.append(canary)
+        approved.append(digest)
+        slots, spend = slots + len(rows), spend + cost
+    # 35.10 USD of caps, 45.63 USD of SN71 subnet emissions at 1.30x; 56.03 USD with the canaries' 8.00 USD.
+    assert (slots, spend) == (234, 35_100_000) and spend * 13_000 // 10_000 == 45_630_000
+    assert (spend + 8_000_000) * 13_000 // 10_000 == 56_030_000 <= 60_000_000
+    # The full-cap remainder receipts are named only to refuse them.
+    full_cap = ["0dbf60d4bfe053be3aa10c6f89db6cd9762bcf9053d612f2e9d36f8c8d57d044",
+                "999036ee4022f0cad6f950406e8efdbb18d7ddbc2b5f800665485e43ce071949",
+                "8f6787466560fbb79ac9f28be03c5d5f0d11e41d48666b63ffcf02d0c3a505c9"]
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(required + approved + full_cap)
+    assert "'a full-cap open-teacher remainder receipt is approved'" in sql
+    assert "approved_scopes') IS NULL\n" in sql and "<> 3 THEN" in sql
+    # The 760-unit stages stay unopened: no batch and no receipt of theirs.
+    for pair in campaign.TEACHER_PAIRS:
+        assert spec.batch_id(f"{pair}_remainder") not in sql
+        for scope in ("canary", "remainder", None):
+            assert preview(f"{pair}_remainder", scope)[1]["scope_sha256"] not in sql
+    # Only the three price-check batches have a slot cap, and only slots 2 to 79.
+    assert spec.slot_cap("price_check", 2, campaign.MINI) == campaign.CAPS_MICROUSD[campaign.MINI]
+    for pair, models in campaign.TEACHER_PAIRS.items():
+        for slot in (0, 1, 80, None):
+            assert spec.slot_cap(f"{pair}_price_check", slot, models[0]) == campaign.ROSTER_CAPS_MICROUSD[models[0]]
+        assert spec.slot_cap(f"{pair}_remainder", 2, models[0]) == campaign.ROSTER_CAPS_MICROUSD[models[0]]
 
 
 def test_929_chains_onto_the_928_predicates_and_the_922_job_row_list():

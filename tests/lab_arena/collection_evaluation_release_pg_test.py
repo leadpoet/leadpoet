@@ -1135,3 +1135,70 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                 cur.execute("UPDATE collection_jobs SET batch_id=%s WHERE job_id=%s", (rest_batch, teacher_canaries[pair]))
             conn.rollback()
         assert unregistered()
+
+    # 23. Migration 931 approves each teacher roster's remainder receipt (slots 2 to 79) with every slot
+    # capped at 150,000 micro-USD. The operator's function now selects those 78 slots at that cap, and
+    # each arm's next claim is the unit after the canary, written, reserved and billed within 0.15 USD.
+    # The whole-stage receipt, a full-cap remainder and the 760-unit stages stay closed.
+    install(p, 931)
+    install(p, 931)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 108
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s", ("SN71 P-panel open-teacher ceiling price check %",),
+                 owner=True) == [6, 240, 8_000_000 + 35_100_000]
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s", ("SN71 P-panel open-teacher ceiling price check % remainder %",),
+                 owner=True) == [3, 234, 35_100_000]
+    # Rank floors read the slot cap too, and the claim and lower-rank hint still pin their current source.
+    assert p.sql("SELECT jsonb_build_array(strpos(g.prosrc,'arena_ops.slot_cap_override_v1')>0,"
+                 " strpos(c.prosrc,d.digest)>0, strpos(h.prosrc,d.digest)>0) FROM pg_proc g"
+                 " CROSS JOIN LATERAL (SELECT encode(sha256(convert_to(g.prosrc,'UTF8')),'hex') digest) d"
+                 " JOIN pg_proc c ON c.oid='public.collection_governed_claim_v1(uuid,text,text,text,text,jsonb,jsonb,"
+                 "jsonb,jsonb,text,text,bigint,jsonb)'::regprocedure"
+                 " JOIN pg_proc h ON h.oid='public.collection_hint_lower_ranks_closed_v1()'::regprocedure"
+                 " WHERE g.oid='public.collection_phase_grant_map_v1(text)'::regprocedure", owner=True) == [True, True, True]
+    for pair, (even, odd) in p_panel_campaign.TEACHER_PAIRS.items():
+        stage = f"{pair}_price_check"
+        _, ot_batch, ot_slots = collection_p_panel_spec.plan(stage)
+        ot_cases = [slot[2] for slot in ot_slots]
+        ot_models = [slot[3] for slot in ot_slots]
+        ot_routes = {model: ranked_campaign.ALL_ROUTES[model] for model in (even, odd)}
+        ot_caps = {model: ranked_campaign.CAPS_MICROUSD[model] for model in (even, odd)}
+        # The full-cap remainder receipt no longer matches the registered slots: every slot mismatches.
+        full_cap = dict(preview(stage, "remainder")[0])
+        full_cap["slots"] = [row[:5] + [ot_caps[row[3]]] for row in full_cap["slots"]]
+        assert p.sql("SELECT jsonb_object_agg(action,n) FROM (SELECT action,count(*) n FROM "
+                     "arena_ops.classify_registered_draws(%s) GROUP BY action) c", (Json(full_cap),),
+                     owner=True) == {"identity_mismatch": 78}
+        rest = prioritize(stage, "remainder", True)
+        assert (rest["applied"], rest["slot_count"], rest["action_counts"]) == (True, 78, {"add": 78})
+        assert p.sql("SELECT jsonb_build_array(count(*),sum(draw_cap),count(*) FILTER (WHERE slot>=2 AND draw_cap=150000)) "
+                     "FROM collection_selected_slots WHERE batch_id=%s",
+                     (ot_batch,), owner=True) == [80, sum(ot_caps.values()) + 78 * 150_000, 78]
+        for slot, model in ((2, even), (3, odd)):
+            job = claim_eval(ot_batch, p_panel_cases.HARNESS_COMMIT, ot_cases, ot_models, ot_caps, ot_routes, model)
+            assert job is not None, (pair, slot, model)
+            assert (job["slot"], job["scenario_id"], job["model"], job["budget_microusd"]) == (
+                slot, ot_cases[slot], model, 150_000)
+            # No reservation past the slot's 0.15 USD is accepted though the key has room for it, and the
+            # job row cannot be raised to the model cap even with every trigger off.
+            assert p.sql("SELECT public.collection_clipped_signed_room_v1(%s,%s,%s)",
+                         (job["openrouter_key_id"], 150_001, job["job_id"]), owner=True) >= 150_001
+            assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", digest(f"cap-{pair}-{slot}"),
+                         150_001)["status"] == "budget_exhausted"
+            with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+                cur.execute("SET LOCAL session_replication_role=replica")
+                with pytest.raises(pg_errors.CheckViolation, match="collection_synthetic_key_scope"):
+                    cur.execute("UPDATE collection_jobs SET budget_microusd=%s WHERE job_id=%s",
+                                (ot_caps[model], job["job_id"]))
+                conn.rollback()
+            settle_eval(job, ot_routes[model], f"open-teacher-{pair}-{slot}", extra_turn_allowed=True)
+        # The canary pair keeps its model caps.
+        assert p.sql("SELECT jsonb_agg(budget_microusd ORDER BY slot) FROM collection_jobs WHERE batch_id=%s AND slot<2",
+                     (ot_batch,), owner=True) == [ot_caps[even], ot_caps[odd]]
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, None, True)
+        for scope in ("canary", "remainder", None):
+            with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                prioritize(f"{pair}_remainder", scope, True)
+        assert unregistered(collection_p_panel_spec.batch_id(f"{pair}_remainder"))

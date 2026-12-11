@@ -171,7 +171,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                 or (job["batch_id"], job["model"], job["scenario_id"], job["mode"], job["harness_commit"],
                     job["budget_microusd"], job["price_microusd"]) !=
                 (spec.batch_id, model, case["scenario_id"], "live", cases.HARNESS_COMMIT,
-                 campaign.ROSTER_CAPS_MICROUSD[model], 0)
+                 p_spec.slot_cap(spec.raw["stage"], slot, model), 0)
                 or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
             raise ValueError("P-panel job differs from its original lease")
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)

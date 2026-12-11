@@ -17,7 +17,11 @@ Deploy `deploy/aws/subnet-database-foundation.yml` as
   the automatic allow-all egress. No application or operator can connect yet.
 - `leadpoet-subnet-arena`: RDS PostgreSQL 17.9, `db.m7g.large` (2 vCPU, 8 GiB),
   150 GiB gp3, storage autoscaling maximum 500 GiB. This is an initial restore
-  rehearsal size, not a production capacity commitment.
+  rehearsal size, not a production capacity commitment. The template now
+  sets `db.m8g.2xlarge` (8 vCPU, 32 GiB): on `db.m8g.xlarge`, CPU averaged
+  55-72% and peaked at 100% daily from December 1 to 10, 2026.
+  Performance Insights is on with 7-day retention. Resize only through a
+  reviewed change set on this stack, so the stack and the instance agree.
 - Single-AZ for the rehearsal. Review production availability and measured load
   before cutover. The template supports enabling Multi-AZ later.
 - Encryption at rest, forced TLS, no public address, 14-day automated backups,

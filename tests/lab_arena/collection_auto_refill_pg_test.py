@@ -429,6 +429,18 @@ def test_919_approves_mixed_outcome_and_correction_windows_in_run_order(refill):
     assert visit(p)["scope_sha256"] == c1
 
 
+def test_924_approves_student_then_c1_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    install(p, 924)
+    install(p, 924)
+    assert p.sql(
+        "select jsonb_agg(jsonb_build_array(slot_count,max_spend_microusd) order by created_at,scope_sha256)"
+        " from arena_ops.approved_scopes where enabled and purpose ~ '^auto-refill: (Inkling Mini student|C1 base) window,'",
+        owner=True,
+    ) == [[612, 9_180_000], [842, 26_410_000], [144, 3_600_000]]  # student first, then C1, then Flash
+
+
 def test_921_approves_the_uncovered_correction_window(refill):
     p = refill
     install(p, 921)

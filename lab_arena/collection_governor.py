@@ -13,7 +13,7 @@ from lab_arena import chain
 from lab_arena.collection_intake import CollectionIntake, correction_pair
 from lab_arena.collection_pool import LIVE_RESEARCH_GRANT_HASHES
 from lab_arena.collection_prices import CatalogError, endpoint_prices
-from lab_arena.collection_rewards import emission_valuation
+from lab_arena.collection_rewards import emission_valuation, price_epoch_emission
 
 
 def verified_funding_boundary(graph, cutover):
@@ -48,7 +48,16 @@ def register_epoch(database, directory_lock, epoch, block, anchor, valuation_at)
     if refresh(None) is not True:
         # Parallel lanes on this host use a single fresh oracle observation.
         with directory_lock():
-            if refresh(None) is not True and refresh(valuation_at(block)) is not True:
+            if refresh(None) is True:
+                return epoch
+            # The live chain has just verified this exact boundary. Its original chain
+            # values stay valid after pruning. The USD observation must always be fresh.
+            values = database.rpc("collection_epoch_chain_values_v1", params)
+            if values is None:
+                valuation = valuation_at(block)
+            else:
+                valuation = price_epoch_emission(block, anchor, values["miner_alpha_rao"], values["tao_rao_per_alpha"])
+            if refresh(valuation) is not True:
                 raise ValueError("standing epoch has no measured funding capacity")
     return epoch
 

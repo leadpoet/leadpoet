@@ -319,6 +319,8 @@ def test_epoch_source_is_native_or_cached_and_refuses_missing_measurement(monkey
     values = []
 
     def rpc(op, params):
+        if op == "collection_epoch_chain_values_v1":
+            return None
         assert op == "collection_epoch_capacity_v1"
         assert params["p_epoch"] == 199 and params["p_boundary"] == 900
         assert params["p_hash"] == boundary_hash
@@ -342,7 +344,7 @@ def test_epoch_source_is_native_or_cached_and_refuses_missing_measurement(monkey
     assert values == [{"block": 900}]
     with pytest.raises(ValueError, match="no measured"):
         gov.prepare_epoch(
-            graph, None, SimpleNamespace(rpc=lambda *a: False), nullcontext, value=cost
+            graph, None, SimpleNamespace(rpc=lambda op, _: None if op == "collection_epoch_chain_values_v1" else False), nullcontext, value=cost
         )
 
 
@@ -1336,3 +1338,44 @@ def test_large_independent_c4_selection_verifies_only_probed_offers(tmp_path, mo
     else:
         assert verified == queried == order[:8]
     assert dispatched == [selected[batch]['id'] for batch in queried]
+
+
+def test_expired_funding_capacity_reprices_the_verified_boundary_without_archive(monkeypatch):
+    """A live finalized header survives pruning, while the archive can still be behind it."""
+    from lab_arena import collection_rewards
+
+    block = 9698436
+    anchor = "0x" + "a" * 64
+    cached = {"miner_alpha_rao": 147600823680, "tao_rao_per_alpha": 1955499}
+    writes = []
+    observed = int(time.time())
+
+    def rpc(name, params):
+        assert (params["p_epoch"], params["p_boundary"], params["p_hash"]) == (26928, block, anchor)
+        if name == "collection_epoch_chain_values_v1":
+            return cached
+        assert name == "collection_epoch_capacity_v1"
+        if params["p_valuation"] is None:
+            return False
+        writes.append(params["p_valuation"])
+        return True
+
+    def pruned(_):
+        raise gov.chain.ArenaChainError("archive has not finalized the requested block")
+
+    monkeypatch.setattr(collection_rewards, "tao_usd", lambda _: (150_000_000, observed))
+    database = SimpleNamespace(rpc=rpc)
+    assert gov.register_epoch(database, nullcontext, 26928, block, anchor, pruned) == 26928
+    assert len(writes) == 1
+    quote = writes[0]
+    assert (quote["block"], quote["block_hash"]) == (block, anchor)
+    assert quote["price_updated_at"] == observed and quote["tao_price_microusd"] == 150_000_000
+    assert quote["emission_microusd"] == cached["miner_alpha_rao"] * cached["tao_rao_per_alpha"] * 150_000_000 // 10**18
+
+    def stale(_):
+        raise ValueError("stale TAO/USD price")
+
+    monkeypatch.setattr(collection_rewards, "tao_usd", stale)
+    with pytest.raises(ValueError, match="stale TAO/USD"):
+        gov.register_epoch(database, nullcontext, 26928, block, anchor, pruned)
+    assert len(writes) == 1

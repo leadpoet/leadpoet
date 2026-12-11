@@ -400,6 +400,7 @@ FUNCTION_SIGNATURES: Dict[str, Sequence[tuple]] = {
     "collection_auto_refill_v1": (),
     "collection_auto_refill_runway_v1": (),
     "collection_pool_fundable_v1": (("p_priority", "integer"),),
+    "collection_epoch_chain_values_v1": (("p_epoch","bigint"),("p_boundary","bigint"),("p_hash","text")),
     "collection_epoch_capacity_v1": (("p_epoch","bigint"),("p_boundary","bigint"),("p_hash","text"),("p_valuation","jsonb")),
     "collection_route_backoff_v1": (("p_model","text"),("p_route","text"),("p_wait","integer")),
     "collection_pool_pack_state_v1": (("p_batch","text"),("p_slots","integer")),

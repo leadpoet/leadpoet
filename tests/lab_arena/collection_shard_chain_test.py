@@ -93,6 +93,8 @@ def test_epoch_funding_writes_stay_with_the_worker_and_require_an_observed_bound
         return {"price": 47}
 
     def rpc(name, params):
+        if name == "collection_epoch_chain_values_v1":
+            return None
         assert name=="collection_epoch_capacity_v1"
         assert (params["p_epoch"],params["p_boundary"],params["p_hash"])==(123,99123,anchor)
         ledger.append(params["p_valuation"])

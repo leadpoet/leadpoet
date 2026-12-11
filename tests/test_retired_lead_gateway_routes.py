@@ -128,3 +128,53 @@ def test_gateway_does_not_start_retired_relational_audit_jobs():
     }
     assert "daily_anchor_task" not in called_names
     assert "checkpoint_task" not in called_names
+
+
+def test_current_epoch_is_unavailable_not_broken_and_names_nothing_internal(monkeypatch):
+    """An unreadable chain/cutover authority is a 503 that leaks no internals.
+
+    Observed 2026-12-11: GET /epoch/current answered 500 after ~32s when the
+    durable cutover authority RPC did not come back, and echoed the raw
+    exception text to an unauthenticated caller. Its two siblings in this file
+    already get both halves right -- /epoch/state answers 503 for the same
+    condition, /epoch/{id}/info deliberately suppresses the internal text.
+    """
+    from Leadpoet.utils.subnet_epoch import SubnetEpochError
+
+    chain = ModuleType("gateway.utils.epoch")
+
+    async def context():
+        raise SubnetEpochError(
+            "durable epoch namespace state database is unavailable"
+        )
+
+    chain.get_current_epoch_context_async = context
+    chain.get_current_epoch_info_from_snapshot = lambda value: {}
+    monkeypatch.setitem(sys.modules, "gateway.utils.epoch", chain)
+    app = FastAPI()
+    app.include_router(epoch.router)
+    with TestClient(app) as client:
+        response = client.get("/epoch/current")
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail == "Authoritative subnet epoch state unavailable."
+    assert "database" not in detail
+
+
+def test_an_unexpected_current_epoch_failure_still_says_nothing_internal(monkeypatch):
+    chain = ModuleType("gateway.utils.epoch")
+
+    async def context():
+        raise RuntimeError("postgrest://user:hunter2@internal-host timed out")
+
+    chain.get_current_epoch_context_async = context
+    chain.get_current_epoch_info_from_snapshot = lambda value: {}
+    monkeypatch.setitem(sys.modules, "gateway.utils.epoch", chain)
+    app = FastAPI()
+    app.include_router(epoch.router)
+    with TestClient(app) as client:
+        response = client.get("/epoch/current")
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Failed to get current epoch."

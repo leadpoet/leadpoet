@@ -80,22 +80,34 @@ async def get_current_epoch():
     Example:
         GET /epoch/current
     """
-    try:
-        from gateway.utils.epoch import (
-            get_current_epoch_context_async,
-            get_current_epoch_info_from_snapshot,
-        )
+    from Leadpoet.utils.subnet_epoch import SubnetEpochError
+    from gateway.utils.epoch import (
+        get_current_epoch_context_async,
+        get_current_epoch_info_from_snapshot,
+    )
 
+    try:
         epoch_snapshot, current_epoch = await get_current_epoch_context_async()
         info = get_current_epoch_info_from_snapshot(epoch_snapshot)
-        
+
         return {
             "current_epoch_id": current_epoch,
             "epoch_info": info
         }
-    
-    except Exception as e:
+
+    except SubnetEpochError:
+        # The chain snapshot or the durable cutover authority could not be
+        # read. Nothing here is broken in the gateway, and the caller should
+        # retry -- same contract as GET /epoch/state above.
+        raise HTTPException(
+            status_code=503,
+            detail="Authoritative subnet epoch state unavailable.",
+        )
+
+    except Exception:
+        # Do not echo the internal failure text on a public, unauthenticated
+        # endpoint -- same rule as GET /epoch/{epoch_id}/info above.
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to get current epoch: {str(e)}"
+            detail="Failed to get current epoch.",
         )

@@ -16,6 +16,13 @@ Rosters, routes and receipt digests are owned by [`lab_arena/email_rl_requests.j
   above 1,024 tokens. Its scores reflect light reasoning, not reasoning off.
 - **GLM-5.3:** it has no strict-ZDR evaluation route, so Mistral-Large-4 runs in
   its place.
+- **Mistral arm dropped (2026-12-11):** both `mistral_low` canaries spent 2,047
+  of 2,048 tokens on reasoning and stopped on length. On the same two briefs at
+  8,192 tokens, one stopped after 5,276 reasoning tokens and the other still
+  hit the ceiling. Mistral-Large-4 can neither turn reasoning off nor bound it
+  under the $0.05 job cap, so the GLM-5.3 cell has no evaluation arm. The 911,
+  923 and 928 Mistral rosters stay held with their paid history; none can
+  release a remainder.
 - **Canaries:** slot 0 is the cell's Poet canary brief and slot 1 is the next
   brief. The remaining slots stay shut until both canaries settle `accepted`
   with verified bills. Since migration 926, one canary may instead be an

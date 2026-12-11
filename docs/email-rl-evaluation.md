@@ -23,6 +23,15 @@ Rosters, routes and receipt digests are owned by [`lab_arena/email_rl_requests.j
   under the $0.05 job cap, so the GLM-5.3 cell has no evaluation arm. The 911,
   923 and 928 Mistral rosters stay held with their paid history; none can
   release a remainder.
+- **Kimi-off stopped at 239 jobs (2026-12-11):** one call lost its reply
+  (HTTP status 0, no generation ID), so its bill is unknown. Migration 877
+  keeps that reservation until an exact charge is proved, and the release gate
+  holds the roster meanwhile. The money gate stays unchanged: the 227 accepted
+  drafts are the Kimi-off arm. If the provider's billing later proves that
+  call's charge, settle it at that amount and the remaining 361 slots resume.
+- **Sol held (2026-12-11):** OpenRouter lists every GPT-6.2 Sol endpoint with
+  safety retention on, so no strict-ZDR route exists and the canary is never
+  leased. It stays held until a strict route appears.
 - **Canaries:** slot 0 is the cell's Poet canary brief and slot 1 is the next
   brief. The remaining slots stay shut until both canaries settle `accepted`
   with verified bills. Since migration 926, one canary may instead be an

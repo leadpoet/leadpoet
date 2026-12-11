@@ -1140,6 +1140,22 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     # capped at 150,000 micro-USD. The operator's function now selects those 78 slots at that cap, and
     # each arm's next claim is the unit after the canary, written, reserved and billed within 0.15 USD.
     # The whole-stage receipt, a full-cap remainder and the 760-unit stages stay closed.
+    # Production never applied 872. Give the claim production's shape first: drop 872's correction-pair
+    # draw-cap check, so 931 patches the claim's single generator draw-cap check, as it must there.
+    pair_check = ("\n IF training_pair.teacher IS NOT NULL AND NOT EXISTS (\n"
+                  "   SELECT FROM public.collection_selected_slots s WHERE s.batch_id=p_batch AND s.slot=n\n"
+                  "     AND s.draw_cap=(p_budgets->>generator)::bigint\n"
+                  " ) THEN RETURN NULL; END IF;")
+    claim_sig = ("public.collection_governed_claim_v1(uuid,text,text,text,text,jsonb,jsonb,jsonb,jsonb,"
+                 "text,text,bigint,jsonb)")
+    claim_body = p.sql("SELECT pg_get_functiondef(%s::regprocedure)", (claim_sig,), owner=True)
+    assert claim_body.count(pair_check) == 1 and claim_body.count("draw_cap=(p_budgets->>generator)::bigint") == 2
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        cur.execute("SET ROLE rate_test_migrator")
+        cur.execute(claim_body.replace(pair_check, ""))
+        conn.commit()
+    assert p.sql("SELECT pg_get_functiondef(%s::regprocedure)", (claim_sig,), owner=True).count(
+        "draw_cap=(p_budgets->>generator)::bigint") == 1
     install(p, 931)
     install(p, 931)
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 108

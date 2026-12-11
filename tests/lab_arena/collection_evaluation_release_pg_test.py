@@ -1158,8 +1158,10 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                      (ot_batch,), owner=True) == [80, 40 * sum(ot_caps.values())]
         for slot, model in ((2, even), (3, odd)):
             job = claim_eval(ot_batch, p_panel_cases.HARNESS_COMMIT, ot_cases, ot_models, ot_caps, ot_routes, model)
+            assert job is not None, (pair, slot, model)
             assert (job["slot"], job["scenario_id"], job["model"], job["budget_microusd"]) == (
                 slot, ot_cases[slot], model, ot_caps[model])
+            settle_eval(job, ot_routes[model], f"open-teacher-{pair}-{slot}", extra_turn_allowed=True)
         assert ot_cases[2] == pp_cases[2] != pp_cases[0]
         for scope in ("canary", "remainder", None):
             with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):

@@ -960,7 +960,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                            "accepted_epoch=NULL,quality='{}' "
                            "WHERE job_id=" + passed_slot + "; UPDATE collection_call_receipts SET http_status=429,"
                            "cost_microusd=NULL WHERE job_id=" + passed_slot)
-    assert not complete_if("UPDATE collection_batches SET models=jsonb_set(models,'{1}','\"other/model\"') "
+    assert not complete_if("ALTER TABLE collection_jobs DROP CONSTRAINT collection_synthetic_key_scope; "
+                           "UPDATE collection_batches SET models=jsonb_set(models,'{1}','\"other/model\"') "
                            "WHERE batch_id='" + kimi_batch + "'; UPDATE collection_jobs SET model='other/model' "
                            "WHERE job_id=" + passed_slot)
     assert claim_mistral() is None

@@ -956,7 +956,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert not complete_if("UPDATE collection_call_receipts SET http_status=200 WHERE job_id='" + kimi_refused + "'")
     # Two refused canary slots, or a refusal whose model never passed a canary, never count.
     passed_slot = "(SELECT job_id FROM collection_jobs WHERE batch_id='" + kimi_batch + "' AND slot=1)"
-    assert not complete_if("UPDATE collection_jobs SET status='failed',artifact_sha256=NULL,price_microusd=0 "
+    assert not complete_if("UPDATE collection_jobs SET status='failed',artifact_sha256=NULL,price_microusd=0,"
+                           "accepted_epoch=NULL,quality='{}' "
                            "WHERE job_id=" + passed_slot + "; UPDATE collection_call_receipts SET http_status=429,"
                            "cost_microusd=NULL WHERE job_id=" + passed_slot)
     assert not complete_if("UPDATE collection_batches SET models=jsonb_set(models,'{1}','\"other/model\"') "

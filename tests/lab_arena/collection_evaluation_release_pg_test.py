@@ -240,7 +240,10 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
             assert p.rpc("reserve_call", job["job_id"], token, "eval-1", "openrouter", req2, 80)["status"] == "reserved"
             boot2 = str(uuid4())
             core2 = (job["job_id"], token, "eval-1", req2, env_hash, job["miner_hotkey"], job["model"], route, 50, boot2)
-            receipt2 = p.sql(sql, (*core2, job["scenario_id"], "sha256:" + "1" * 64, "sha256:" + "2" * 64))
+            if roster:  # a roster the gateway names keeps naming it on every later request
+                receipt2 = p.sql(named, (*core2, roster, job["scenario_id"], "sha256:" + "1" * 64, "sha256:" + "2" * 64))
+            else:
+                receipt2 = p.sql(sql, (*core2, job["scenario_id"], "sha256:" + "1" * 64, "sha256:" + "2" * 64))
             assert receipt2 and receipt2.get("authorized")
             gen2, resp2 = "gen2-" + label, digest("resp2-" + label)
             doc2 = dict(doc, boot_id=boot2, standing_request="eval-1", request_sha256=req2,
@@ -1218,3 +1221,69 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
             with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
                 prioritize(f"{pair}_remainder", scope, True)
         assert unregistered(collection_p_panel_spec.batch_id(f"{pair}_remainder"))
+
+    # 24. Migration 939 withdraws the remainder's unissued Sonnet V3-BRIEF-REVIEW-DEV draws (even slots
+    # 380 to 758), which a protocol v2 rerun replaces. A draw that already has a job, every Mini draw and
+    # the Sonnet draws of the other panels stay selected, at any work rank; no job changes.
+    assert {pr_cases[slot].split("-s")[0] for slot in range(380, 760)} == {"PBR"}
+    assert pr_cases[380].startswith("PBR-") and not pr_cases[379].startswith("PBR-")
+    assert not pr_cases[760].startswith("PBR-")
+    p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,380,0,%s)",
+          (pr_batch, pp_caps[ranked_campaign.SONNET]), owner=True)
+    issued = claim_eval(pr_batch, p_panel_cases.HARNESS_COMMIT, pr_cases, pr_models, pp_caps, p_panel_campaign.ROUTES,
+                        ranked_campaign.SONNET)
+    assert (issued["slot"], issued["scenario_id"]) == (380, pr_cases[380])
+    for slot, rank in ((100, 0), (381, 0), (382, 0), (384, 1), (758, 0), (760, 0)):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,%s,%s)",
+              (pr_batch, slot, rank, pp_caps[pr_models[slot]]), owner=True)
+    # While slot 100's wave is the open one, the BRIEF draws read as held: 939 withdraws them anyway,
+    # as it must in production, where the frozen batch holds every unissued draw.
+    held = p.sql("SELECT public.collection_held_evaluation_draws_v1()->%s", (pr_batch,), owner=True)
+    assert {"382", "384", "758"} <= set(held)
+    # 940 refuses to register the rerun while those draws are still selected.
+    with pytest.raises(p.driver.Error, match="migration 940 requires migration 939"):
+        install(p, 940)
+    jobs_sql = "SELECT jsonb_agg(jsonb_build_array(job_id,slot,status) ORDER BY slot) FROM collection_jobs WHERE batch_id=%s"
+    jobs = p.sql(jobs_sql, (pr_batch,), owner=True)
+    install(p, 939)
+    install(p, 939)  # a second apply removes nothing and still finds none left
+    assert p.sql("SELECT jsonb_agg(slot ORDER BY slot) FROM collection_selected_slots WHERE batch_id=%s AND slot>=2",
+                 (pr_batch,), owner=True) == [100, 380, 381, 760]
+    assert p.sql(jobs_sql, (pr_batch,), owner=True) == jobs
+    settle_eval(issued, "google-vertex/global", "p-panel-remainder-sonnet-380")
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s AND slot IN (100,381,760)", (pr_batch,), owner=True)
+
+    # 25. Migration 940: the gap-read rerun under action protocol v2, all of heldout-P8 and
+    # V3-BRIEF-REVIEW-DEV (400 units, 800 slots) on the same two arms and caps. Its canary receipt
+    # selects slots 0 and 1; both arms claim and settle multi-turn through the named-batch check. The
+    # job-row path, which v1 requests use, refuses this batch, and its jobs refuse the remainder's name.
+    install(p, 940)
+    install(p, 940)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 110
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s", ("SN71 P-panel component gap rerun %",),
+                 owner=True) == [2, 800, 1_616_000_000]
+    _, rr_batch, rr_slots = collection_p_panel_spec.plan("rerun")
+    rr_cases = [slot[2] for slot in rr_slots]
+    rr_models = [slot[3] for slot in rr_slots]
+    assert len(rr_slots) == 800 and rr_batch not in (pp_batch, pr_batch)
+    assert set(rr_cases) == {case for case in pp_cases + pr_cases if case.startswith(("PH8-", "PBR-"))}
+    assert claim_eval(rr_batch, p_panel_cases.HARNESS_COMMIT, rr_cases, rr_models, pp_caps, p_panel_campaign.ROUTES,
+                      ranked_campaign.SONNET) is None
+    with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+        prioritize("rerun", None, True)
+    canary = prioritize("rerun", "canary", True)
+    assert (canary["applied"], canary["slot_count"], canary["action_counts"]) == (True, 2, {"add": 2})
+    r0 = claim_eval(rr_batch, p_panel_cases.HARNESS_COMMIT, rr_cases, rr_models, pp_caps, p_panel_campaign.ROUTES,
+                    ranked_campaign.SONNET)
+    assert (r0["slot"], r0["scenario_id"], r0["budget_microusd"]) == (0, "PH8-s40000000", 3_890_000)
+    settle_eval(r0, "google-vertex/global", "p-panel-rerun-sonnet-0", extra_turn_allowed=True,
+                roster=rr_batch, other_roster=pr_batch, plain_refused=True)
+    r1 = claim_eval(rr_batch, p_panel_cases.HARNESS_COMMIT, rr_cases, rr_models, pp_caps, p_panel_campaign.ROUTES,
+                    ranked_campaign.MINI)
+    assert (r1["slot"], r1["scenario_id"], r1["budget_microusd"]) == (1, "PH8-s40000000", 150_000)
+    settle_eval(r1, "primeintellect/flex", "p-panel-rerun-mini-1", extra_turn_allowed=True,
+                roster=rr_batch, other_roster=pr_batch, plain_refused=True)
+    assert p.sql(canary_sql, (rr_batch,), owner=True) is True
+    rest = prioritize("rerun", "remainder", True)
+    assert (rest["applied"], rest["slot_count"], rest["action_counts"]) == (True, 798, {"add": 798})

@@ -35,11 +35,12 @@ class Objects(dict):
 
 
 def stub_engine(monkeypatch):
-    def registered(unit):
+    def registered(unit, protocol="v1"):
         return {"unit": unit, "scenario_id": cases.scenario_id(unit), "task_sha256": "a" * 64,
                 "initial_messages_sha256": digest(OPENING), "action_schema_sha256": digest(FORMAT)}
 
-    def advance(root, unit, contents, *, end=None):
+    def advance(root, unit, contents, *, end=None, protocol="v1"):
+        assert protocol == "v1"
         messages = [dict(m) for m in OPENING]
         for index, content in enumerate(contents):
             action = json.loads(content)
@@ -57,7 +58,7 @@ def stub_engine(monkeypatch):
                 "state": "open", "messages": messages, "response_format": FORMAT, "tool_call_counts": {}}
 
     monkeypatch.setattr(campaign, "cases", SimpleNamespace(
-        advance=advance, case=registered, scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
+        advance=advance, case=registered, pins=cases.pins, scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
         HARNESS_COMMIT=cases.HARNESS_COMMIT, CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256))
 
 

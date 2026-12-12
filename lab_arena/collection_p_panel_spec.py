@@ -9,6 +9,13 @@ each of the same units, with the same settings, to measure their ceiling on the 
 three more two-arm rosters per gap-read stage (`TEACHER_STAGES`), each with its own batch, so the
 gap read's manifests and batch IDs are untouched. A stage here is only a frozen plan: the database
 runs a batch only after a migration registers its roster and approves its receipts.
+
+`rerun` runs the gap read's two arms again on heldout-P8 and V3-BRIEF-REVIEW-DEV (all 200 units of
+each) under action protocol v2 (`p_panel_engine_v2.py`). Under v1 a call was {"name", "arguments"},
+which reaches the provider with "arguments" first, so a strictly decoding Sonnet chose the tool by
+its first argument key and never wrote a file on heldout-P8. v2 keys each call by the tool's name.
+contact-P9 and contact-P10 have one tool each, so their v1 results stand. Every other stage, and
+every v1 manifest and batch ID, is unchanged.
 """
 
 from __future__ import annotations
@@ -28,9 +35,12 @@ STAGES = ("price_check", "remainder")
 TEACHER_EXPERIMENT = "prospecting-open-teacher-ceiling-v1"
 # `<pair>_price_check` runs the gap read's 40 price-check units and `<pair>_remainder` its other 760.
 TEACHER_STAGES = tuple(f"{pair}_{stage}" for stage in STAGES for pair in campaign.TEACHER_PAIRS)
-ALL_STAGES = STAGES + TEACHER_STAGES
-ACTION_PROTOCOL = "p_panel_json_actions_v1"
-_SLOTS = {"price_check": 80, "remainder": 1520}
+# Action protocol v2 stages. None is a teacher stage, so TEACHER_STAGES and its rosters are unchanged.
+V2_STAGES = ("rerun",)
+RERUN_PANELS = ("heldout-P8", "V3-BRIEF-REVIEW-DEV")
+ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES
+ACTION_PROTOCOL = bank.ACTION_PROTOCOLS["v1"]
+_SLOTS = {"price_check": 80, "remainder": 1520, "rerun": 800}
 # RESEARCH LAB, 2026-12-11, within the 60 USD Gavin approved for the read: every slot of an
 # open-teacher price check after its canary pair (slots 2 to 79) may spend at most 0.15 USD of
 # provider charges, about 5x the largest settled canary. The batch keeps its manifest, batch ID and
@@ -49,7 +59,7 @@ def slot_cap(stage: str, slot: int, model: str) -> int:
 
 def stage_arms(stage: str):
     """A stage's experiment, split, the gap-read stage whose units it runs, and its two models."""
-    if stage in STAGES:
+    if stage in STAGES or stage in V2_STAGES:
         return EXPERIMENT, "component_gap_read", stage, campaign.MODELS
     for pair, models in campaign.TEACHER_PAIRS.items():
         for units_of in STAGES:
@@ -62,8 +72,26 @@ def stage_models(stage: str) -> tuple[str, str]:
     return stage_arms(stage)[3]
 
 
+def stage_protocol(stage: str) -> str:
+    """The action protocol a stage's engine, manifest, requests and replays use."""
+    stage_arms(stage)
+    return "v2" if stage in V2_STAGES else "v1"
+
+
+def protocol_stage(protocol: str) -> str | None:
+    """The one stage a request of this protocol may run on; None for v1, whose job row names its batch."""
+    if protocol == "v1":
+        return None
+    stages = [stage for stage in ALL_STAGES if stage_protocol(stage) == protocol]
+    if len(stages) != 1:
+        raise ValueError("P-panel protocol names no single stage")
+    return stages[0]
+
+
 def stage_units(stage: str) -> list[str]:
     units_of = stage_arms(stage)[2]
+    if units_of == "rerun":
+        return [unit for unit in bank.units() if bank.parse_unit(unit)[0] in RERUN_PANELS]
     checked = bank.price_check_units()
     if units_of == "price_check":
         return checked
@@ -75,6 +103,8 @@ def stage_units(stage: str) -> list[str]:
 def _plan(stage: str):
     experiment, split, units_of, models = stage_arms(stage)
     units = stage_units(stage)
+    protocol = stage_protocol(stage)
+    cases_sha256, engine_sha256 = bank.pins(protocol)
     routes, caps = campaign.ROSTER_ROUTES, campaign.ROSTER_CAPS_MICROUSD
     manifest = {
         "schema": SCHEMA,
@@ -87,15 +117,15 @@ def _plan(stage: str):
         "payment_rule": POOL_PAYMENT_RULE,
         "reward_rate_bps": 13000,
         "harness_commit": bank.HARNESS_COMMIT,
-        "cases_sha256": bank.CASES_SHA256,
-        "engine_sha256": bank.ENGINE_SHA256,
-        "settings": {"action_protocol": ACTION_PROTOCOL, "max_turns": bank.MAX_TURNS,
+        "cases_sha256": cases_sha256,
+        "engine_sha256": engine_sha256,
+        "settings": {"action_protocol": bank.ACTION_PROTOCOLS[protocol], "max_turns": bank.MAX_TURNS,
                      "max_output_tokens": campaign.MAX_OUTPUT_TOKENS,
                      "seconds_per_unit": campaign.SECONDS_PER_UNIT,
                      "provider_temperature": "provider_default", "provider_reasoning": "provider_default"},
         "arms": [{"model": model, "revision": route.REVISIONS[model], "route": routes[model],
                   "repeats": 1, "budget_microusd": caps[model]} for model in models],
-        "cases": [dict(bank.case(unit)) for unit in units],
+        "cases": [dict(bank.case(unit, protocol)) for unit in units],
     }
     blob = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                       allow_nan=False).encode()
@@ -132,9 +162,9 @@ def load(raw):
     slots = tuple((case, arm, 1) for case in raw["cases"] for arm in raw["arms"])
     return Experiment(raw, "sha256:" + identity, batch,
                       {model: campaign.ROSTER_ROUTES[model] for model in stage_models(stage)}, slots,
-                      BatchPolicy(batch, identity, bank.CASES_SHA256))
+                      BatchPolicy(batch, identity, bank.pins(stage_protocol(stage))[0]))
 
 
-__all__ = ["ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "SCHEMA", "STAGES", "TEACHER_EXPERIMENT",
-           "TEACHER_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "load", "plan", "slot_cap",
-           "stage_arms", "stage_models", "stage_units"]
+__all__ = ["ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "RERUN_PANELS", "SCHEMA", "STAGES", "TEACHER_EXPERIMENT",
+           "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "load", "plan",
+           "protocol_stage", "slot_cap", "stage_arms", "stage_models", "stage_protocol", "stage_units"]

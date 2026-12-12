@@ -101,9 +101,6 @@ def test_pool_room_from_key_totals_matches_799_in_every_state(current):
     install(p, 829)
     install(p, 831)
     install(p, 839)
-    fresh = register(p, 3, 1, 5_000_000, proof("new-wallet", 8_000_000))[6].adapted["key_id"]
-    # 812's signed-room proof answers without the full pool room read.
-    assert clipped(p, fresh, 100) == (100, 0)
     key = last_paid["openrouter_key_id"]
 
     # Long priced history on the key's own jobs, some unpriced, and two running leases:
@@ -126,6 +123,10 @@ def test_pool_room_from_key_totals_matches_799_in_every_state(current):
     p.sql("analyze collection_calls", owner=True)
     p.sql("analyze collection_call_receipts", owner=True)
 
+    # Registered after the leases so it cannot become their payer.
+    fresh = register(p, 3, 1, 5_000_000, proof("new-wallet", 8_000_000))[6].adapted["key_id"]
+    # 812's signed-room proof answers without the full pool room read.
+    assert clipped(p, fresh, 100) == (100, 0)
     # The fixture runs the exact production 799 body.
     assert body_hash(p) == BODY_799
     reference_799(p)

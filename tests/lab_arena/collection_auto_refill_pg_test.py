@@ -522,3 +522,17 @@ def test_941_approves_the_afternoon_reasoning_off_correction_window(refill):
         " where enabled and purpose like 'auto-refill: correction window, %%reasoning-off draws, one per%%'",
         owner=True,
     ) == [1, 3141, 252060000]
+
+
+def test_942_approves_evening_reasoning_off_c1_base_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    install(p, 942)
+    install(p, 942)
+    assert p.sql(
+        "select jsonb_agg(jsonb_build_array(slot_count,max_spend_microusd) order by created_at,scope_sha256)"
+        " from arena_ops.approved_scopes where enabled and purpose like 'auto-refill: C1 base evening window, reasoning-off lane,%%'",
+        owner=True,
+    ) == [
+        [2374, 59_350_000], [1996, 49_900_000], [1566, 281_880_000], [2375, 59_375_000], [1996, 49_900_000], [2375, 59_375_000], [1996, 49_900_000],
+    ]  # Flash, Nemotron, Kimi, then the second and third Flash and Nemotron passes

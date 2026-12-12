@@ -1179,7 +1179,9 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
             item = json.loads(raw)
             if "run" in item:
                 orig = get(item["run"])
-                example = shape(orig)
+                # A diagnosis turns the original attempt into context, so it keeps no reasoning.
+                example = (trainer_row(orig, short_words=0) if item.get("task") == "diagnose_failure"
+                           else shape(orig))
                 if arm == "S1":
                     example["scenario_id"] = orig["scenario_id"]
                 if item.get("task") == "diagnose_failure":

@@ -427,3 +427,18 @@ def test_student_self_runs_reach_a1_only_with_zero_reasoning_tokens(tmp_path, mo
     a1 = [json.loads(line)["run"] for line in (dest / "arms" / "A1.jsonl").read_text().splitlines()]
     assert sorted(a1) == ["hosted-off", "node-zero"]
     assert m["diagnostic_runs"] == {REASONING_ON_OUTPUT: 3}
+
+
+def test_a_failure_diagnosis_keeps_no_reasoning_on_the_attempt_it_quotes(tmp_path, monkeypatch):
+    import json
+    from scripts import freeze_sales_sandbox as f
+    from tests.lab_arena.sales_training_freeze_test import row
+
+    failed = row("failed", f.STUDENT, 1, False, student=True, ordinal=145)
+    failed["messages"][2]["reasoning"] = "short note"
+    monkeypatch.setattr(f, "packs", lambda *_: iter(()))
+    dest = tmp_path / "out"
+    f.freeze(tmp_path, dest, snapshot="1" * 64, node_rows=[(failed, "node")])
+    assert f.materialize(dest, "A10", tmp_path / "a10", keep_short_reasoning=True) == 1
+    example = json.loads((tmp_path / "a10").read_text())
+    assert all(not m.get("reasoning_content") for m in example["messages"] if m["role"] == "assistant")

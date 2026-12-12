@@ -140,6 +140,10 @@ ARENA_TASK_STAGES = frozenset(
         # because the store read behind it is not finishing (INC-1307). Carries the
         # age of what was served, so a stalled read is visible without a refused reader.
         "collection_miners_served_stale",
+        # The store read behind that page, timed where it now runs: off the
+        # request, in the background refresh. Without it the route's own timing
+        # reports the cache and the query itself is unmeasured.
+        "collection_miners_refresh",
         # Steps inside one advance_round. The parent stage reports only that
         # the whole transition failed, which is not enough to tell a slow
         # billing read from a blocked service lock from a slow SQL function.

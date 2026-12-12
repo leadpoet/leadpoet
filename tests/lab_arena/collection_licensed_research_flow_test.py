@@ -1037,6 +1037,12 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
         # These signed jobs exercise a shared payer as well as independently funded model and tool keys.
         for version in (785, 825, 851, 866, 907, 914, 918, 918):
             apply(p, next(SCRIPTS.glob(f"{version}-*.sql")))
+        # INC-1307: the newest-funded-call reader keeps this tool and model payer roster.
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            conn.autocommit = True  # 933 builds its index concurrently.
+            cur.execute("SET ROLE rate_test_migrator")
+            cur.execute(next(SCRIPTS.glob("933-*.sql")).read_text())
+        apply(p, next(SCRIPTS.glob("934-*.sql")))
         page = p.sql("select public.collection_public_miners_v1(null)", owner=True)
         public = {row["hotkey"]: row for row in page}
         activity = p.sql("""select jsonb_object_agg(payer, jsonb_build_object('count',n,'last',last_paid)) from (

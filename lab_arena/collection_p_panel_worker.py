@@ -1,4 +1,5 @@
 """Run, replay and report P-panel units on single governed miner leases. Evaluation only."""
+import json
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -177,10 +178,24 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
 
         def capture(req, req_hash, resp_hash, status, cost, generation, wire, response):
-            if (req != f"eval-{len(exchanges)}" or status != 200 or type(cost) is not int or cost < 0
+            if (req != f"eval-{len(exchanges)}" or status != 200
+                    or (cost is not None and (type(cost) is not int or cost < 0))
                     or not generation or sha256(wire).hexdigest() != req_hash
                     or sha256(response).hexdigest() != resp_hash):
                 raise ValueError("invalid original P-panel exchange")
+            if cost is None:
+                from lab_arena.collection_checkpoint import require_private_evidence
+                from lab_arena.collection_worker import _save_recovery_pointer
+
+                # Billing still refuses the turn. Keep its permitted wire evidence outside the priced replay.
+                require_private_evidence({"operation_id": "openrouter.chat", "effective_parameters": json.loads(wire)})
+                require_private_evidence(json.loads(response))
+                _save_recovery_pointer(objects, store_artifact, spec.batch_id, job["job_id"], f"wire-{req}", {
+                    "run_id": job["job_id"], "request_id": req, "request_sha256": req_hash,
+                    "response_sha256": resp_hash, "http_status": status, "miner_cost_microusd": None,
+                    "provider_generation_id": generation, "request_utf8": wire.decode(), "body_utf8": response.decode(),
+                })
+                return
             exchanges.append({"id": req, "request_sha256": req_hash, "response_sha256": resp_hash,
                               "cost_microusd": cost, "generation_id": generation, "response": response.decode()})
 

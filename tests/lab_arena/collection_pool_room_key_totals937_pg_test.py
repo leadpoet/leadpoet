@@ -118,8 +118,7 @@ def test_pool_room_from_key_totals_matches_799_in_every_state(current):
     over_token = "sha256:" + digest("over-budget")
     over = acquire(p, "over-budget", cost=100, token=over_token)
     assert p.reserve(over, over_token, "over-1", 100) == "reserved"
-    p.record(over, over_token, "over-1", 100, "gen-over-1")
-    p.sql("update collection_jobs set budget_microusd=50 where job_id=%s", (over["job_id"],), owner=True)
+    p.record(over, over_token, "over-1", 120, "gen-over-1")  # The invoice exceeds the 100 budget.
     p.sql("analyze collection_calls", owner=True)
     p.sql("analyze collection_call_receipts", owner=True)
 

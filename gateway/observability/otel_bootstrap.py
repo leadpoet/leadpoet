@@ -136,6 +136,10 @@ ARENA_TASK_STAGES = frozenset(
         "service_startup",
         "service_shutdown",
         "service_preflight",
+        # The miners page answering from a reading older than its refresh ceiling,
+        # because the store read behind it is not finishing (INC-1307). Carries the
+        # age of what was served, so a stalled read is visible without a refused reader.
+        "collection_miners_served_stale",
         # Steps inside one advance_round. The parent stage reports only that
         # the whole transition failed, which is not enough to tell a slow
         # billing read from a blocked service lock from a slow SQL function.

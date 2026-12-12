@@ -417,19 +417,31 @@ def test_cursor_cache_is_bounded_least_recently_used_first(tmp_path, monkeypatch
     assert calls.count(None) == 1
 
 
-def test_store_error_serves_stale_rows_until_the_ceiling_then_fails(tmp_path, monkeypatch):
+def test_store_error_serves_stale_rows_for_an_hour_then_fails(tmp_path, monkeypatch):
+    """A store read that will not finish must not become a refused reader (INC-1307)."""
     import pytest
 
-    from lab_arena.service import COLLECTION_MINERS_STALE_CEILING, COLLECTION_MINERS_TTL
+    from lab_arena import service as service_module
+    from lab_arena import telemetry
+    from lab_arena.service import (COLLECTION_MINERS_SERVE_CEILING,
+                                   COLLECTION_MINERS_STALE_CEILING, COLLECTION_MINERS_TTL)
     from lab_arena.store import ArenaStoreUnavailable
 
     state = {"fail": False, "calls": 0}
+    stale_notes = []
 
     def rpc(name, args):
         state["calls"] += 1
         if state["fail"]:
             raise ArenaStoreUnavailable("collection miners unavailable")
         return [{"hotkey": HOTKEY}]
+
+    def record(stage, outcome, **kwargs):
+        if stage == "collection_miners_served_stale":
+            stale_notes.append((outcome, kwargs.get("duration_ms", 0.0)))
+
+    monkeypatch.setattr(service_module.telemetry, "record", record)
+    assert telemetry is service_module.telemetry
 
     service = _miners_service(rpc, tmp_path, monkeypatch)
     page = service.public_collection_miners()
@@ -440,8 +452,18 @@ def test_store_error_serves_stale_rows_until_the_ceiling_then_fails(tmp_path, mo
         assert service.public_collection_miners() == page
         _wait_until(lambda: not service._collection_miners_flights)
     assert state["calls"] == 4
+    assert stale_notes == []
 
+    # Past the stale ceiling the page keeps answering, and says how old the reading is.
     _age(service, None, COLLECTION_MINERS_STALE_CEILING)
+    assert service.public_collection_miners() == page
+    _wait_until(lambda: not service._collection_miners_flights)
+    assert len(stale_notes) == 1
+    outcome, age_ms = stale_notes[0]
+    assert outcome == "ok" and age_ms >= COLLECTION_MINERS_STALE_CEILING * 1000.0
+
+    # An hour with nothing fresh is past the point of serving it.
+    _age(service, None, COLLECTION_MINERS_SERVE_CEILING)
     with pytest.raises(ArenaStoreUnavailable):
         service.public_collection_miners()
     state["fail"] = False

@@ -492,10 +492,20 @@ COLLECTION_STATUS_STALE_CEILING = 600.0
 COLLECTION_STATUS_RETRY_FLOOR = 10.0
 # collection_public_miners_v1 re-reads every funded job's calls and takes seconds
 # (INC-1307), so the miners page keeps the rows per cursor. A fresh reading is
-# served as is; an older one is served while one background refresh runs; a
-# reading past the ceiling is no longer served and the read fails as before.
+# served as is; an older one is served while one background refresh runs.
+#
+# That query has grown past the store's eight-second read budget: on 2026-12-12 it
+# did so for long enough that no refresh landed inside the 600 s ceiling, so every
+# reader fell through to an inline read and met the same timeout. Fourteen readers
+# were refused in an hour while the rest of the service answered in milliseconds.
+# A roster reading that is an hour old is a far better answer than a 503, so the
+# page keeps serving what it has for up to an hour and only a cursor with nothing
+# in hand reads inline. Anything served past the stale ceiling is reported as
+# `collection_miners_served_stale` with its age, so the staleness is visible rather
+# than silent. This bounds the symptom; the fix is to make the query cheap again.
 COLLECTION_MINERS_TTL = 60.0
 COLLECTION_MINERS_STALE_CEILING = 600.0
+COLLECTION_MINERS_SERVE_CEILING = 3600.0
 COLLECTION_MINERS_CACHE_KEYS = 64
 # A reader waiting on another caller's store read gives up after this long.
 COLLECTION_MINERS_WAIT = 30.0
@@ -2899,7 +2909,13 @@ class ArenaService:
             leader = flight is None
             if leader:
                 flight = self._collection_miners_flights[after] = _MinersFlight()
-        if cached is not None and now - cached[0] < COLLECTION_MINERS_STALE_CEILING:
+        if cached is not None and now - cached[0] < COLLECTION_MINERS_SERVE_CEILING:
+            age = now - cached[0]
+            if age >= COLLECTION_MINERS_STALE_CEILING:
+                # Past the point where a refresh should have landed: keep serving, but
+                # say so, so a stalled store read is visible without a refused reader.
+                telemetry.record("collection_miners_served_stale", "ok",
+                                 duration_ms=age * 1000.0)
             if leader:
                 try:
                     threading.Thread(target=self._refresh_collection_miners, args=(after, flight),

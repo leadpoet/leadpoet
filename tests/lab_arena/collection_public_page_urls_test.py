@@ -118,3 +118,51 @@ def test_grant_binds_extensionless_company_pages_and_refuses_documents():
     tampered = dict(good, deepline_requests=good["deepline_requests"][:1])
     with pytest.raises(ValueError, match="differ from the frozen URLs"):
         _bind(tampered)
+
+
+@pytest.mark.parametrize("returned", [
+    "https://example.com/jobs/?view=filtered",
+    "https://example.com/another-page/",
+    None,
+])
+def test_relay_keeps_paid_off_list_page_out_of_journal_and_worker(tmp_path, monkeypatch, returned):
+    from types import SimpleNamespace
+    from lab_arena import collection_research
+    from lab_arena.collection_research_capture import ResearchJournal
+    from lab_arena.service import LocalObjectStore
+
+    url = "https://example.com/jobs/"
+    grant = _bind(_grant([url], ["example.com"]))
+    job = {"job_id": "test-job", "batch_id": "pool-test", "scenario_id": "research-test"}
+    journal = ResearchJournal(grant, job, LocalObjectStore(tmp_path))
+    frame = {"operation_id": "deepline.execute", "action_sequence": 4, "timeout_ms": 5000,
+             "parameters": {"tool": "firecrawl_scrape", "payload": public_pages.plain_html_payload(url)}}
+    calls = []
+
+    def billed(request_id, params, *, with_cost):
+        assert with_cost and params == frame["parameters"]
+        calls.append(request_id)
+        return {"status": "completed", "result": {"data": {
+            "metadata": {"sourceURL": url, "url": returned}, "markdown": "unapproved-page-body",
+        }}}, 2000
+
+    # The catalog is tested in the licensed flow. Exercise the actual grant, journal and relay here.
+    monkeypatch.setattr(collection_research.operations, "validate_operation_request", lambda op, p, **kwargs: p)
+    broker = SimpleNamespace(job=job, catalog=None, deepline=billed)
+    trace = {}
+    with pytest.raises(ValueError, match="unverified public page"):
+        collection_research._public_call(frame, broker, trace, journal=journal)
+
+    assert calls == ["generate-research-4"] and not trace
+    files = list(tmp_path.rglob("*.json"))
+    assert files and all(b"unapproved-page-body" not in f.read_bytes() for f in files)
+
+
+def test_returned_page_keeps_the_exact_source_and_empty_provider_outcomes():
+    url = "https://example.com/jobs/"
+    public_pages.verify_scraped_page(url, {"result": {"data": {"metadata": {"sourceURL": url, "url": url}}}})
+    public_pages.verify_scraped_page(url, {"status": "no_result", "result": None})
+    with pytest.raises(ValueError, match="unverified public page"):
+        public_pages.verify_scraped_page(url, {"result": {"data": {"metadata": {"sourceURL": url + "other", "url": url}}}})
+    with pytest.raises(ValueError, match="unverified public page"):
+        public_pages.verify_scraped_page(url, {"status": "no_result", "result": {"data": {"markdown": "some page"}}})

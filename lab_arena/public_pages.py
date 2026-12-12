@@ -61,3 +61,15 @@ def plain_html_request(payload):
     if payload != plain_html_payload(payload["url"]) or payload.get("onlyMainContent") is not True:
         return False
     return public_html_page_url(payload["url"])
+
+
+def verify_scraped_page(requested_url, response):
+    """A paid public scrape may only supply the page the grant approved."""
+    result = response.get("result") if isinstance(response, Mapping) else None
+    if isinstance(response, Mapping) and response.get("status") == "no_result" and result is None:
+        return
+    data = result.get("data") if isinstance(result, Mapping) else None
+    metadata = data.get("metadata") if isinstance(data, Mapping) else None
+    if (not isinstance(metadata, Mapping) or metadata.get("sourceURL") != requested_url
+            or metadata.get("url") != requested_url):
+        raise ValueError("unverified public page returned by research provider")

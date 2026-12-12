@@ -574,6 +574,10 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 "billing": {"cost_usd": tool_cost / 1000000},
                 "result": {"hits": []},
             }
+            if public_html:
+                answer["result"] = {"success": True, "data": {
+                    "markdown": "Fictional public filing.", "metadata": {"url": page, "sourceURL": page, "statusCode": 200},
+                }}
             if count == 3:
                 answer["billing"] = {"pricing_status": "pending"}
             return UpstreamResponse(200, [("x-deepline-request-id", ident)], json.dumps(answer).encode())

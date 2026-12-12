@@ -766,7 +766,8 @@ ARENA_HTTP_ATTRIBUTE_TYPES: Dict[str, tuple] = {
 }
 
 ARENA_HTTP_ATTRIBUTE_ALLOWLIST = (
-    frozenset(ARENA_HTTP_ATTRIBUTE_TYPES) | frozenset({"arena.round_id"})
+    frozenset(ARENA_HTTP_ATTRIBUTE_TYPES)
+    | frozenset({"arena.round_id", "arena.collection_operation"})
 )
 
 # A registered public round route can name the requested round. The concrete
@@ -802,6 +803,38 @@ def _matched_http_round_id(scope: Mapping[str, Any], route: str) -> Optional[str
         return None
     value = params.get("round_id")
     return value if _canonical_http_round_id(value) else None
+
+
+# The collection write route names which of the eight writes ran. Its
+# vocabulary is the closed set ``collection_request`` itself accepts
+# (lab_arena/api.py); anything else answers 404 inside the handler, so an
+# unrecognised value is never admitted here either. One bounded label, no
+# request body, caller, or other path parameter.
+_ARENA_COLLECTION_WRITE_ROUTE = "/arena/v1/collection/{operation}"
+ARENA_COLLECTION_OPERATIONS = frozenset(
+    {
+        "register",
+        "statement",
+        "revoke",
+        "increase",
+        "receipts",
+        "decisionmodels_register",
+        "decisionmodels_statement",
+        "decisionmodels_revoke",
+    }
+)
+
+
+def _matched_collection_operation(
+    scope: Mapping[str, Any], route: str
+) -> Optional[str]:
+    if route != _ARENA_COLLECTION_WRITE_ROUTE:
+        return None
+    params = scope.get("path_params")
+    if not isinstance(params, Mapping):
+        return None
+    value = params.get("operation")
+    return value if value in ARENA_COLLECTION_OPERATIONS else None
 
 # The only per-run fields admitted on provider, terminal, and runtime spans. The Arena
 # service takes these from the authenticated database run row, not a request.
@@ -1184,9 +1217,15 @@ def _validating_exporter(
         if attributes is None:
             return "store_error"
         has_round_id = "arena.round_id" in attributes
+        has_operation = "arena.collection_operation" in attributes
         expected_types = ARENA_HTTP_ATTRIBUTE_TYPES
         if has_round_id:
             expected_types = {**expected_types, "arena.round_id": (str,)}
+        if has_operation:
+            expected_types = {
+                **expected_types,
+                "arena.collection_operation": (str,),
+            }
         if not _attributes_conform(attributes, expected_types):
             return "attributes"
         if has_round_id and (
@@ -1194,6 +1233,12 @@ def _validating_exporter(
             or not _canonical_http_round_id(attributes["arena.round_id"])
         ):
             return "round_id"
+        if has_operation and (
+            attributes["http.route"] != _ARENA_COLLECTION_WRITE_ROUTE
+            or attributes["arena.collection_operation"]
+            not in ARENA_COLLECTION_OPERATIONS
+        ):
+            return "collection_operation"
         denial = attributes["arena.denial"]
         if denial != ARENA_NO_DENIAL and (
             not _ARENA_DENIAL_RE.fullmatch(denial)
@@ -1203,7 +1248,8 @@ def _validating_exporter(
         trimmed = {
             key: value
             for key, value in attributes.items()
-            if key not in ("arena.denial", "arena.round_id")
+            if key
+            not in ("arena.denial", "arena.round_id", "arena.collection_operation")
         }
         return _http_violation(span, trimmed)
 
@@ -2176,6 +2222,9 @@ def configure_arena_otel(
                 round_id = _matched_http_round_id(scope, route)
                 if round_id is not None:
                     span.set_attribute("arena.round_id", round_id)
+                operation = _matched_collection_operation(scope, route)
+                if operation is not None:
+                    span.set_attribute("arena.collection_operation", operation)
                 denial = telemetry.take_denial()
                 span.set_attribute("arena.denial", denial)
                 if int(status_code) == 503 and denial == "arena_store_unavailable":

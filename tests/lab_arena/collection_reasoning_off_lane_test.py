@@ -11,6 +11,8 @@ from lab_arena.collection_generation import REASONING_OFF_EFFORT, arm_reasoning
 from lab_arena.collection_intake import CORRECTION_PAIRS
 from lab_arena.collection_training_eligibility import (
     ANTHROPIC_OUTPUT,
+    EXPORT_EXCLUSION_FIELD,
+    row_training_exclusion,
     REASONING_ON_OUTPUT,
     reasoning_extraction_exclusion,
     training_export_exclusion,
@@ -223,8 +225,10 @@ def test_every_archive_writer_marks_reasoning_on_and_anthropic_rows_excluded(tmp
         on = json.loads(z.read("trajectories/on-pass.jsonl"))
         anthropic = json.loads(z.read("trajectories/anthropic-fail.jsonl"))
         preferences = [json.loads(line) for line in z.read("preferences.jsonl").splitlines()]
-    assert on["training_exclusion"] == REASONING_ON_OUTPUT and on["no_loss_turns"] == [0]
-    assert anthropic["training_exclusion"] == ANTHROPIC_OUTPUT
+    assert on[EXPORT_EXCLUSION_FIELD] == REASONING_ON_OUTPUT
+    assert anthropic[EXPORT_EXCLUSION_FIELD] == ANTHROPIC_OUTPUT
+    # training_exclusion still means "unusable as a source or measurement"; these rows are not.
+    assert "training_exclusion" not in on and row_training_exclusion(on) is None
     assert {"pairs/off-pass.jsonl", "pairs/off-fail.jsonl",
             "diagnostics/pairs/on-pass.jsonl", "diagnostics/pairs/anthropic-fail.jsonl"} <= names
     assert not {"pairs/on-pass.jsonl", "pairs/anthropic-fail.jsonl"} & names
@@ -233,11 +237,10 @@ def test_every_archive_writer_marks_reasoning_on_and_anthropic_rows_excluded(tmp
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"publish": True, "qualification": {"test": True}},
     {"publish": False, "qualification": None},
     {"publish": False, "qualification": {"test": True}, "full_trajectories": True},
 ])
-def test_write_dataset_pricing_measurement_is_never_a_release(tmp_path, kwargs):
+def test_write_dataset_pricing_measurement_needs_a_qualified_pilot_pair_count(tmp_path, kwargs):
     from lab_arena.collection_experiment_export import write_dataset
 
     spec = SimpleNamespace(raw={"mode": "pilot", "payment_rule": "fixed"}, batch_id="b" * 64)
@@ -263,3 +266,23 @@ def test_qualified_correction_pairs_are_filtered_unless_only_measured(measuremen
     anthropic = dict(job, model="anthropic/claude-sonnet-5.5")
     assert _pair_exclusion(anthropic, calls(0), pricing_measurement=measurement) == (
         None if measurement else ANTHROPIC_OUTPUT)
+
+
+def test_freeze_keeps_restatements_of_reasoning_on_teachers_out_of_training(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+    from scripts import freeze_sales_sandbox as f
+    from tests.lab_arena.sales_training_freeze_test import row
+
+    off, on = row("off-pass", f.CLOSE, 1, True), row("on-pass", f.FAR, 1, True)
+    on["tokens"] = {"reasoning_tokens": 512}
+    monkeypatch.setattr(f, "packs", lambda *_: ((r, None, "private") for r in (off, on)))
+    student = row("unused", v3.QWEN_STUDENT, 1, True, student=True)
+    of_on_teacher = dict(student, run_id="restate-on", teacher_run_id="on-pass")
+    unmeasured = dict(student, run_id="restate-unknown", teacher_run_id="off-pass")
+    del unmeasured["tokens"]  # real local node records report no reasoning-token count
+    m = f.freeze(tmp_path, tmp_path / "frozen", snapshot="a" * 64, restated=[of_on_teacher, unmeasured])
+    assert m["diagnostic_restatements"] == {REASONING_ON_OUTPUT: 2}
+    with ZipFile(tmp_path / "frozen" / "sources.zip") as z:
+        names = set(z.namelist())
+    assert {"diagnostics/restatements/restate-on.jsonl", "diagnostics/restatements/restate-unknown.jsonl"} <= names
+    assert not any(n.startswith("restatements/") for n in names)

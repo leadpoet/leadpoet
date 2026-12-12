@@ -88,6 +88,10 @@ def row_training_exclusion(row):
 # a non-Anthropic model. Raw capture and the private archive keep every row; this
 # only marks a row as excluded from training.
 REASONING_ON_OUTPUT = "reasoning_on_output"
+EXPORT_EXCLUSIONS = frozenset({"reasoning_on_output", "anthropic_model_output"})
+# Archived rows record this check here, never in training_exclusion, which callers
+# read as "unusable for anything" (correction sourcing, pass-rate measurement).
+EXPORT_EXCLUSION_FIELD = "training_export_exclusion"
 ANTHROPIC_OUTPUT = "anthropic_model_output"
 
 

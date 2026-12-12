@@ -29,7 +29,10 @@ from lab_arena.collection_programs import (
     is_hosted_quantized_student,
     normalize_student_revisions,
 )
-from lab_arena.collection_training_eligibility import row_training_exclusion, training_export_exclusion
+from lab_arena.collection_training_eligibility import (
+    EXPORT_EXCLUSION_FIELD, EXPORT_EXCLUSIONS, reasoning_extraction_exclusion, row_training_exclusion,
+    training_export_exclusion,
+)
 from scripts.collection_review import read_file
 
 STUDENT = "Qwen/Qwen3.5-4B"
@@ -400,14 +403,14 @@ def packs(root, snapshot, *, batches=None):
                         case,
                     ):
                         raise ValueError("trajectory identity mismatch")
-                    exclusion = training_export_exclusion(row)
+                    exclusion = row_training_exclusion(row)
                     index_reason = group.get("training_exclusion") or group.get("diagnostic_runs", {}).get(rid)
                     if index_reason and index_reason != exclusion:
                         raise ValueError("export index training exclusion differs from its original row")
                     pair_path = f"pairs/{rid}.jsonl"
                     diagnostic_path = f"diagnostics/{pair_path}"
                     if diagnostic_path in z.NameToInfo:
-                        if not exclusion or pair_path in z.NameToInfo:
+                        if not (exclusion or row.get(EXPORT_EXCLUSION_FIELD)) or pair_path in z.NameToInfo:
                             raise ValueError("invalid diagnostic pair in export archive")
                         pair_path = diagnostic_path
                     pair = read_member(z, pair_path) if pair_path in z.NameToInfo else None
@@ -869,9 +872,13 @@ def freeze(
             def teacher_by_id(run):
                 if run not in seen:
                     raise ValueError("unknown teacher in frozen snapshot")
+                prefix = ""
                 if run in diagnostic:
-                    raise ValueError("diagnostic teacher is ineligible for restatement")
-                teacher = read_member(z, f"runs/{run}.jsonl")
+                    if diagnostic[run] not in EXPORT_EXCLUSIONS:
+                        raise ValueError("diagnostic teacher is ineligible for restatement")
+                    # Still a valid teacher; its restatements are kept out of training below.
+                    prefix = "diagnostics/"
+                teacher = read_member(z, f"{prefix}runs/{run}.jsonl")
                 o = observation(teacher, short_words)
                 if (
                     o.collection not in ("C1", "C2", "C4")
@@ -883,6 +890,7 @@ def freeze(
                     )
                 return teacher
 
+            diagnostic_restatements = {}
             records = restated(teacher_by_id) if callable(restated) else restated
             for rec in records:
                 key = rec["run_id"]
@@ -902,6 +910,17 @@ def freeze(
                         "student training source differs from the approved untuned weights"
                     )
                 if selected_student is not None and rec_model.lower() != selected_student:
+                    continue
+                # A restatement trains on the student's own action and its teacher's target. Either
+                # written with reasoning, or a teacher excluded only for that, keeps it out of training.
+                teacher_reason = diagnostic.get(rec["teacher_run_id"])
+                reason = reasoning_extraction_exclusion(rec) or (
+                    teacher_reason if teacher_reason in EXPORT_EXCLUSIONS else None)
+                if reason:
+                    if key in diagnostic_restatements:
+                        raise ValueError("duplicate or invalid restatement ID")
+                    diagnostic_restatements[key] = reason
+                    archive_entry(z, "diagnostics/restatements/" + key + ".jsonl", encoded(rec))
                     continue
                 teacher_by_id(rec["teacher_run_id"])
                 restatement_models[key] = (rec_model.lower(), rec["model_revision"])
@@ -1051,6 +1070,8 @@ def freeze(
             "training_eligible_runs": sum(o.passed is not None for o in eligible),
             "retained_incomplete_runs": sum(o.passed is None for o in eligible),
             "diagnostic_runs": dict(Counter(diagnostic.values())),
+            **({"diagnostic_restatements": dict(Counter(diagnostic_restatements.values()))}
+               if diagnostic_restatements else {}),
             "diagnostic_correction_pairs": dict(diagnostic_pairs),
             "arm_counts": counts,
             "subnet_arm_counts": subnet_counts,

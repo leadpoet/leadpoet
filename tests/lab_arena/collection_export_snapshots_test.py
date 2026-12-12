@@ -1625,5 +1625,6 @@ def test_snapshot_build_marks_reasoning_on_and_anthropic_rows_diagnostic_but_kee
     monkeypatch.setattr(snapshots, "write_exports", build)
     lab.tick()
     group = lab.index()[FIRST]["P7-s1"]
-    assert group["diagnostic_runs"] == {"on": REASONING_ON_OUTPUT, "anthropic": ANTHROPIC_OUTPUT}
-    assert set(group["released"]) == {"off", "on", "anthropic"}  # archived, not dropped
+    assert group["training_export_exclusions"] == {"on": REASONING_ON_OUTPUT, "anthropic": ANTHROPIC_OUTPUT}
+    # Archived, and still a correction source or measurement: only training use is excluded.
+    assert set(group["released"]) == {"off", "on", "anthropic"} and "diagnostic_runs" not in group

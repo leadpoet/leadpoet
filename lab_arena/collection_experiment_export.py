@@ -18,8 +18,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from lab_arena.collection_training_eligibility import (
-    CITATION_RULE, citation_desk, reasoning_extraction_exclusion, training_exclusion,
-    training_export_exclusion,
+    CITATION_RULE, citation_desk, reasoning_extraction_exclusion, row_training_exclusion,
+    training_exclusion,
 )
 from lab_arena import collection_judge as judge
 from lab_arena import collection_judge_review as review
@@ -336,9 +336,9 @@ def write_dataset(
                    or spec.raw["terms_sha256"] != POOL_TERMS_HASH):
         raise ValueError("invalid standing training grant or batch")
     trained = qualification is not None or (pooled and (full_trajectories or corrections_only))
-    if pricing_measurement and (publish or qualification is None or pooled or full_trajectories):
-        # The correction tariff measures reviewed pilot pairs; that count is never a release.
-        raise ValueError("a pricing measurement is an unpublished qualified pilot pair count")
+    if pricing_measurement and (qualification is None or pooled or full_trajectories):
+        # The correction tariff counts reviewed pilot pairs in a temporary zip; never a training export.
+        raise ValueError("a pricing measurement is a qualified pilot pair count")
     if only_jobs is not None and not (pooled and full_trajectories):
         raise ValueError("incremental experiment export requires a native paid batch")
     if _prior_source_free_row is not None and (not pooled or not full_trajectories or only_jobs is None or publish):
@@ -495,9 +495,10 @@ def write_dataset(
                         projected["manifest_sha256"] = job.get("artifact_sha256")
                     if "sampled_privacy" in coverage:
                         projected["sampled_privacy"] = coverage["sampled_privacy"]
-                    reason = exclusion or training_export_exclusion(projected)
+                    reason = exclusion or row_training_exclusion(projected)
                     if reason:
                         projected["training_exclusion"] = reason
+                    # TrajectoryArchive.write marks reasoning-on and anthropic/* rows separately.
                     if reason or meta.get("program", {}).get("use") == "pass_rate_only" or (pooled and projected["partial"]):
                         projected["no_loss_turns"] = list(projected["label_turns"])
                     if partial_bill:

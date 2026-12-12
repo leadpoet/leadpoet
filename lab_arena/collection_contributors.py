@@ -121,6 +121,32 @@ def _settlement_progress(directory):
         return {}
 
 
+def _pending_gross(directory, epoch, target, hotkey):
+    """Show a verified native emission while the separate validator attribution proof catches up."""
+    try:
+        root = directory / "distributions"
+        quote, paid = (json.loads(read_file(root / f"{n}.json", maximum=4 << 20)) for n in (epoch, epoch + 1))
+        if not isinstance(quote, dict) or not isinstance(paid, dict):
+            return {}
+        amounts, others = paid["miner_emissions_rao"], paid["other_mechanism_miner_rao"]
+        if (quote["epoch"] != epoch or paid["epoch"] != epoch + 1 or quote["state_hash"] != target["state_hash"]
+                or quote["quotes_microusd"][hotkey] != target["quote_microusd"]
+                or type(paid["boundary"]) is not int or not 0 < quote["boundary"] < paid["boundary"]
+                or not re.fullmatch(r"0x[0-9a-f]{64}", paid["block_hash"])
+                or type(paid["event_index"]) is not int or paid["event_index"] < 0
+                or datetime.fromisoformat(paid["closed_at"]).utcoffset() is None
+                or paid["ambiguous_recipient_uids"] != [] or not isinstance(others, dict) or any(others.values())
+                or not isinstance(amounts, dict) or any(type(v) is not int or v < 0 for v in amounts.values())
+                or type(paid["total_miner_rao"]) is not int or sum(amounts.values()) != paid["total_miner_rao"]
+                or amounts.get(hotkey, 0) <= 0):
+            return {}
+        return {"observed_gross_alpha_rao": str(amounts[hotkey]), "distribution_epoch": epoch + 1,
+                "block": paid["boundary"], "block_hash": paid["block_hash"], "event_index": paid["event_index"],
+                "closed_at": paid["closed_at"]}
+    except READ_ERRORS:
+        return {}
+
+
 def statement_payments(targets, hotkey, directory):
     """Attach only this hotkey's verified chain receipt to its corresponding target."""
     if not targets:
@@ -160,7 +186,9 @@ def statement_payments(targets, hotkey, directory):
             return {"status": "confirmed", "paid_alpha_rao": str(paid),
                     "marked_microusd_at_signed_price": receipt.marked_microusd.get(hotkey), **event}
         except FileNotFoundError:
-            return {"status": "pending_receipt" if type(through) is int and epoch > through else "unavailable"}
+            if type(through) is int and epoch > through:
+                return {"status": "pending_receipt", **_pending_gross(directory, epoch, target, hotkey)}
+            return {"status": "unavailable"}
         except READ_ERRORS:
             return {"status": "unavailable"}
 

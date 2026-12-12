@@ -121,7 +121,7 @@ def test_epoch_files_are_idempotent_and_missing_epochs_are_processed_in_order(mo
         collection_reward_start_epoch=lambda:100,
         get_weight_state=lambda _net,_uid,epoch:{"state_doc":{"valid_from_block":1000+360*epoch}}))
     monkeypatch.setattr(sampler.chain, "connect_substrate", lambda _:None)
-    monkeypatch.setattr(sampler.chain, "ArenaChain", lambda *a:SimpleNamespace(close=lambda:None))
+    monkeypatch.setattr(sampler.chain, "ArenaChain", lambda *a:SimpleNamespace(close=lambda:None, finalized_head=lambda:SimpleNamespace(number=10**9)))
     monkeypatch.setattr(sampler.signing, "KmsSigner", lambda *a, **kw:signer)
     monkeypatch.setattr(sampler, "HttpsJsonRpcTransport", lambda *a, **kw:SimpleNamespace(close=lambda:None))
     def collect(graph, rpc, db, key, cutover, boundary, epoch, validators):
@@ -147,3 +147,118 @@ def test_epoch_files_are_idempotent_and_missing_epochs_are_processed_in_order(mo
         observe(third,104)
     with pytest.raises(ValueError,match="changed"):
         observe(second,104)
+
+
+def test_payable_epoch_does_not_wait_for_archive_catchup(tmp_path, monkeypatch):
+    """Same lag as 26920: the live boundary is final while the archive still serves an older epoch."""
+    from contextlib import contextmanager
+    seen = []
+    @contextmanager
+    def reader(env, db, signer, cutover, epoch, boundary):
+        seen.append(boundary)
+        yield "finalized", "rpc"
+
+    weights = {"weight_start_epoch": 26910, "epoch": 26920, "last_epoch_block": 9695556,
+               "live_epoch": 26922, "live_last_epoch_block": 9696276}
+    monkeypatch.setattr(sampler, "receipt_reader", reader, raising=False)
+    monkeypatch.setattr(sampler.chain, "load_arena_cutover", lambda _: None)
+    monkeypatch.setattr(sampler, "ArenaStore", lambda _: None)
+    monkeypatch.setattr(sampler.signing, "KmsSigner", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sampler, "receipt_at", lambda g, r, db, s, c, n, e, v: {"epoch": e, "boundary": n, "result": "inspect"})
+    result = sampler.observe({"LAB_ARENA_SIGNING_KEY_ID": "test"}, None, tmp_path, {"epoch":26920},
+                             weights, watch.VALIDATORS)
+    assert result["epoch"] == 26921 and seen == [9696276]
+
+
+def test_ready_payment_verified_while_another_distribution_is_available(tmp_path, monkeypatch):
+    from lab_arena import collection_settlement
+    distributions, payments = [], []
+
+    def distribution(env, db, directory, previous, weights, validators):
+        distributions.append(previous["epoch"] + 1)
+        return {"epoch": distributions[-1]}
+
+    def settle(env, db, directory, previous, closed, first, validators):
+        payments.append(previous["through"] + 1)
+        return {"through": payments[-1]}
+
+    monkeypatch.setattr(sampler, "observe", distribution)
+    monkeypatch.setattr(collection_settlement, "observe", settle)
+    prior = {"distribution": {"epoch": 26920}, "settlement": {"through": 26919}}
+    previous = {"last_read": prior}
+    for _ in range(4):
+        data = {"read_errors": {}, "collection": {"first_epoch": 26645}}
+        watch.observe_payments({}, object(), tmp_path, previous, data)
+        previous = {**data, "last_read": {k: data[k] for k in ("distribution", "settlement")}}
+    assert distributions == [26921, 26922] and payments == [26920, 26921]
+
+
+@pytest.mark.parametrize("archive_height", [90, None, 101])
+def test_receipt_source_requires_a_finalized_signed_live_boundary(monkeypatch, archive_height):
+    from lab_arena import collection_rewards
+    live_url = "wss://entrypoint-finney.opentensor.ai:443"
+    archive_url = sampler.OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT
+    opened, closed = [], []
+    state = {"valid_from_block":100, "reward_basis":{"valuation":{"block":100,"block_hash":"block100"}}}
+    def connect(url):
+        opened.append(url)
+        if url == archive_url and archive_height is None:
+            raise sampler.chain.ArenaChainError("unavailable")
+        height = archive_height if url == archive_url else 110
+        def block(n, *, head):
+            assert n <= head.number
+            return f"block{n}"
+        return SimpleNamespace(config=SimpleNamespace(endpoint=url),
+                               finalized_head=lambda: SimpleNamespace(number=height, hash=f"block{height}"),
+                               finalized_block_hash=block, close=lambda:closed.append(url))
+    monkeypatch.setattr(sampler, "_graph", connect)
+    monkeypatch.setattr(sampler, "HttpsJsonRpcTransport", lambda url, **kw:SimpleNamespace(endpoint=url,close=lambda:None))
+    monkeypatch.setattr(sampler, "ArenaStore", lambda db:SimpleNamespace(get_weight_state=lambda n,u,e: {"state_doc":state}))
+    def signed(row, *, epoch, genesis_hash, signer):
+        assert (epoch, genesis_hash, signer) == (12, "abc", "pinned")
+        return row["state_doc"]
+    monkeypatch.setattr(collection_rewards, "existing_collection_state", signed)
+    args = ({"LAB_ARENA_CHAIN_ENDPOINT":live_url}, object(), "pinned", SimpleNamespace(network_genesis_hash="0xabc"), 11, 100)
+    chosen = archive_url if archive_height == 101 else live_url
+    with sampler.receipt_reader(*args) as (graph,rpc):
+        assert graph.config.endpoint == rpc.endpoint == chosen
+    assert chosen in closed
+    if chosen == live_url:
+        if archive_height is not None:
+            original_graph = sampler._graph
+            def disagree(url):
+                g = original_graph(url)
+                if url == archive_url:
+                    g.finalized_head = lambda: SimpleNamespace(number=90, hash="different")
+                return g
+            monkeypatch.setattr(sampler, "_graph", disagree)
+            with pytest.raises(ValueError, match="disagree"), sampler.receipt_reader(*args):
+                pytest.fail("conflicting finalized hash was accepted")
+            monkeypatch.setattr(sampler, "_graph", original_graph)
+        state["reward_basis"]["valuation"]["block_hash"]="fork"
+        with pytest.raises(ValueError,match="differs from signed valuation"), sampler.receipt_reader(*args):
+            pytest.fail("unverified live branch returned")
+        with pytest.raises(ValueError,match="official live"), sampler.receipt_reader({"LAB_ARENA_CHAIN_ENDPOINT":"wss://other.invalid"},*args[1:]):
+            pytest.fail("unexpected provider was trusted")
+
+
+def test_inconclusive_live_payment_stays_pending_until_archive_can_verify(monkeypatch):
+    from contextlib import contextmanager
+    from lab_arena import collection_settlement as settlement
+    endpoints = [f"wss://{sampler.PRODUCTION_CHAIN_HOST}:443", sampler.OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT,
+                 sampler.OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT]
+
+    @contextmanager
+    def reader(env, db, signer, cutover, closing_epoch, boundary):
+        assert (closing_epoch, boundary) in ((26920, 9695916), (26921, 9696276))
+        yield SimpleNamespace(config=SimpleNamespace(endpoint=endpoints.pop(0))), object()
+
+    monkeypatch.setattr(sampler, "receipt_reader", reader)
+    monkeypatch.setattr(sampler.chain, "load_arena_cutover", lambda _: None)
+    monkeypatch.setattr(sampler.signing, "KmsSigner", lambda *a, **kw: None)
+    monkeypatch.setattr(settlement, "payment_receipt", lambda *a, **kw: {"result":"inspect"})
+    args = ({"LAB_ARENA_SIGNING_KEY_ID":"test"}, object(), {"epoch":26920,"boundary":9695916},
+            {"boundary":9696276}, watch.VALIDATORS)
+    with pytest.raises(ValueError, match="pending archive"):
+        settlement.verify_closed_payment(*args)
+    assert settlement.verify_closed_payment(*args) == {"result":"inspect"}

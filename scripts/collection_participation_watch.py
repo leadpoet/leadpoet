@@ -122,7 +122,7 @@ def validator_snapshot(env, db):
             snap, live, archive_height = shared_finalized_snapshot(reader, rpc)
         result = _signed_validator_snapshot(env, db, rpc, cutover, snap)
         result.update(live_finalized_block=live.current_block, archive_finalized_block=archive_height,
-                      live_epoch=live.settlement_epoch_id(cutover))
+                      live_epoch=live.settlement_epoch_id(cutover), live_last_epoch_block=live.last_epoch_block)
         return result
 
 
@@ -402,6 +402,9 @@ def notices(data):
                     and settlement.get("distribution_epoch") == closed.get("epoch"))
     signals["closed miner distribution requires inspection"] = closed.get("result") == "inspect" and not settled_here
     progress = data.get("settlement") or {}
+    if weights and type(weights.get("live_epoch")) is int and type(progress.get("through")) is int:
+        signals["matured epochs awaiting finalized settlement readback"] = max(
+            0, weights["live_epoch"] - 2 - progress["through"])
     # An inspected epoch stays open until the watcher names the signed states its vectors came from.
     resolved = set(progress.get("resolved_inspection_epochs") or [])
     inspections = [e for e in progress.get("inspection_epochs") or [] if e not in resolved]
@@ -513,6 +516,37 @@ def publish_exports(directory, db, env):
         os.replace(stream.name, progress)
 
 
+def observe_payments(env, db, directory, previous, data):
+    """Give an already-observed payment its own proof tick, even during distribution catch-up."""
+    prior = previous.get("last_read", {})
+    try:
+        if (previous.get("settlement_deferred") and db is not None and "collection" in data
+                and (prior.get("distribution") or {}).get("epoch") is not None):
+            data["distribution"] = prior["distribution"]
+        elif db is not None:
+            data["distribution"] = collection_distributions.observe(
+                env, db, directory, prior.get("distribution") or {}, data.get("weights"), VALIDATORS)
+        else:
+            data["read_errors"]["distribution"] = "StoreUnavailable"
+    except Exception as exc:
+        data["read_errors"]["distribution"] = type(exc).__name__
+    try:
+        if db is not None and "distribution" in data and "collection" in data:
+            closed = data["distribution"].get("epoch")
+            previous_settlement = prior.get("settlement") or {}
+            # Keep the two expensive archive proofs in separate timer invocations.
+            if closed != (prior.get("distribution") or {}).get("epoch"):
+                data["settlement"] = previous_settlement
+                data["settlement_deferred"] = True
+            else:
+                data["settlement"] = collection_settlement.observe(
+                    env, db, directory, previous_settlement, closed,
+                    data["collection"].get("first_epoch"), VALIDATORS,
+                )
+    except Exception as exc:
+        data["read_errors"]["settlement"] = type(exc).__name__
+
+
 def main():
     from lab_arena.store import PostgrestTransport, safe_store_error_metadata
 
@@ -572,9 +606,11 @@ def main():
     except Exception as exc:
         data["read_errors"]["retention"] = type(exc).__name__
     prior = {}
+    previous = {}
     try:
         status = args.state_directory / "status.json"
-        prior = json.loads(status.read_text()).get("last_read", {}) if status.exists() else {}
+        previous = json.loads(status.read_text()) if status.exists() else {}
+        prior = previous.get("last_read", {})
         data["edge"] = edge_snapshot(Path("/home/ec2-user/gateway"), prior.get("edge") or {})
     except Exception as exc:
         data["read_errors"]["edge"] = type(exc).__name__
@@ -589,28 +625,7 @@ def main():
             data["read_errors"]["weights"] = "StoreUnavailable"
     except Exception as exc:
         data["read_errors"]["weights"] = type(exc).__name__
-    try:
-        if db is not None:
-            data["distribution"] = collection_distributions.observe(
-                env, db, args.state_directory, prior.get("distribution") or {}, data.get("weights"), VALIDATORS)
-        else:
-            data["read_errors"]["distribution"] = "StoreUnavailable"
-    except Exception as exc:
-        data["read_errors"]["distribution"] = type(exc).__name__
-    try:
-        if db is not None and "distribution" in data and "collection" in data:
-            closed = data["distribution"].get("epoch")
-            previous_settlement = prior.get("settlement") or {}
-            # Keep the two expensive archive proofs in separate timer invocations.
-            if closed != (prior.get("distribution") or {}).get("epoch"):
-                data["settlement"] = previous_settlement
-            else:
-                data["settlement"] = collection_settlement.observe(
-                    env, db, args.state_directory, previous_settlement, closed,
-                    data["collection"].get("first_epoch"), VALIDATORS,
-                )
-    except Exception as exc:
-        data["read_errors"]["settlement"] = type(exc).__name__
+    observe_payments(env, db, args.state_directory, previous, data)
     try:
         data["utilization"] = utilization_snapshot(args.state_directory)
     except Exception as exc:

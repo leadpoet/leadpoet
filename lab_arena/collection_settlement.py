@@ -110,10 +110,11 @@ def match_reveals(rpc, cutover, state, quoted, paid, validators):
 
 
 def payment_receipt(
-    graph, rpc, db, signer, cutover, quote_epoch, source_block, paid_block, validators
+    graph, rpc, db, signer, cutover, quote_epoch, source_block, paid_block, validators, *, quote_reader=None
 ):
+    quote_graph, quote_rpc = quote_reader or (graph, rpc)
     quoted = distributions.receipt_at(
-        graph, rpc, db, signer, cutover, source_block, quote_epoch, validators
+        quote_graph, quote_rpc, db, signer, cutover, source_block, quote_epoch, validators
     )
     paid = distributions.receipt_at(
         graph, rpc, db, signer, cutover, paid_block, quote_epoch + 1, validators
@@ -125,7 +126,7 @@ def payment_receipt(
     if state["state_hash"] != quoted["state_hash"]:
         raise ValueError("verified quote state changed")
     target = quoted["expected_weights_u16"]
-    origin = distributions.registry_at(rpc, source_block - 1, quoted["parent_hash"])
+    origin = distributions.registry_at(quote_rpc, source_block - 1, quoted["parent_hash"])
     weights = sorted((origin.index(h), w) for h, w in target.items())
     digest = compare_weights_hash(71, quote_epoch, weights)
     checks = {}
@@ -151,7 +152,7 @@ def payment_receipt(
         and all(v == "matches" for side in checks.values() for v in side.values())
     )
     reveals = (
-        match_reveals(rpc, cutover, state, quoted, paid, validators) if matched else {}
+        match_reveals(quote_rpc, cutover, state, quoted, paid, validators) if matched else {}
     )
     amounts = measured_amounts(
         quotes,
@@ -193,27 +194,19 @@ def payment_receipt(
 
 
 def verify_closed_payment(env, db, quote, distribution, validators):
-    config = chain.ArenaChainConfig(
-        OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT, 71, "finney", 20
-    )
     signer = signing.KmsSigner(env["LAB_ARENA_SIGNING_KEY_ID"], region_name="us-east-1")
-    with closing(chain.ArenaChain(config, chain.connect_substrate(config))) as graph:
-        with closing(
-            HttpsJsonRpcTransport(
-                OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT, timeout_seconds=20
-            )
-        ) as rpc:
-            return payment_receipt(
-                graph,
-                rpc,
-                db,
-                signer,
-                chain.load_arena_cutover(env),
-                quote["epoch"],
-                quote["boundary"],
-                distribution["boundary"],
-                validators,
-            )
+    cutover = chain.load_arena_cutover(env)
+    with distributions.receipt_reader(env, db, signer, cutover, quote["epoch"] + 1, distribution["boundary"]) as (graph, rpc):
+        args = (graph, rpc, db, signer, cutover, quote["epoch"], quote["boundary"], distribution["boundary"], validators)
+        if graph.config.endpoint == OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT:
+            return payment_receipt(*args)
+        # The archive can cover the previous epoch and reveals before it imports the payout block.
+        with distributions.receipt_reader(env, db, signer, cutover, quote["epoch"], quote["boundary"]) as source:
+            receipt = payment_receipt(*args, quote_reader=source)
+        # Never freeze an inconclusive live read as a permanent inspection.
+        if receipt["result"] != "collection_recipients_observed":
+            raise ValueError("complete finalized settlement proof pending archive")
+        return receipt
 
 
 def _verify_empty_quote(env, db, quote, signer):

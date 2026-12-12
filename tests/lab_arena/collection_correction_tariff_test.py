@@ -318,7 +318,9 @@ def test_worker_requires_exact_operator_signature_class_review_and_current_measu
 
     db = Database()
 
-    def released(spec, db, objects, dest, *, qualification):
+    def released(spec, db, objects, dest, *, qualification, publish, pricing_measurement):
+        # The tariff counts reviewed pilot pairs in a temporary, unpublished measurement.
+        assert publish is False and pricing_measurement is True
         (dest.parent / "guarded-release-check").write_text("test only")
         store_artifact(objects, pilot.batch_id, "export", "release", release)
         return release

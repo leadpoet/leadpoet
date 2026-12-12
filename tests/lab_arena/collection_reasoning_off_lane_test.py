@@ -191,3 +191,75 @@ def test_final_freeze_excludes_reasoning_on_rows_from_archives_built_before_the_
     with ZipFile(tmp_path / "frozen" / "sources.zip") as z:
         assert [n for n in z.namelist() if n.startswith("runs/")] == ["runs/off.jsonl"]
         assert json.loads(z.read("diagnostics/runs/on.jsonl")) == on
+
+
+def _trajectory(run, **extra):
+    return {"run_id": run, "scenario_id": "P10-s30000000", "model": v3.CLOSE, "model_revision": "pinned",
+            "provider_route": "deepinfra/fp8", "tokens": {"reasoning_tokens": 0}, "partial": False,
+            "unanswered": False, "verified_task_pass": run.endswith("pass"), "final_turn_present": True,
+            "judgment_status": "complete", "messages": [{"role": "assistant", "content": "x"}],
+            "label_turns": [0], "no_loss_turns": [], "repeat_group_id": "g", **extra}
+
+
+def test_every_archive_writer_marks_reasoning_on_and_anthropic_rows_excluded(tmp_path):
+    """write_exports, write_dataset trajectories and snapshot builds all write through TrajectoryArchive."""
+    import json
+    from zipfile import ZipFile
+    from lab_arena.collection_trajectories import TrajectoryArchive
+
+    rows = [
+        _trajectory("off-pass"), _trajectory("off-fail"),
+        _trajectory("on-pass", tokens={"reasoning_tokens": 300}),
+        _trajectory("anthropic-fail", model="anthropic/claude-sonnet-5.5"),
+    ]
+    pair = {"chosen": {"role": "assistant", "content": "x"}}
+    with ZipFile(tmp_path / "a.zip", "w") as z:
+        archive = TrajectoryArchive(z)
+        for row in rows:
+            archive.write(row, pair)
+        archive.finish()
+    with ZipFile(tmp_path / "a.zip") as z:
+        names = set(z.namelist())
+        on = json.loads(z.read("trajectories/on-pass.jsonl"))
+        anthropic = json.loads(z.read("trajectories/anthropic-fail.jsonl"))
+        preferences = [json.loads(line) for line in z.read("preferences.jsonl").splitlines()]
+    assert on["training_exclusion"] == REASONING_ON_OUTPUT and on["no_loss_turns"] == [0]
+    assert anthropic["training_exclusion"] == ANTHROPIC_OUTPUT
+    assert {"pairs/off-pass.jsonl", "pairs/off-fail.jsonl",
+            "diagnostics/pairs/on-pass.jsonl", "diagnostics/pairs/anthropic-fail.jsonl"} <= names
+    assert not {"pairs/on-pass.jsonl", "pairs/anthropic-fail.jsonl"} & names
+    assert [(p["chosen"]["path"], p["rejected"]["path"]) for p in preferences] == [
+        ("trajectories/off-pass.jsonl", "trajectories/off-fail.jsonl")]
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"publish": True, "qualification": {"test": True}},
+    {"publish": False, "qualification": None},
+    {"publish": False, "qualification": {"test": True}, "full_trajectories": True},
+])
+def test_write_dataset_pricing_measurement_is_never_a_release(tmp_path, kwargs):
+    from lab_arena.collection_experiment_export import write_dataset
+
+    spec = SimpleNamespace(raw={"mode": "pilot", "payment_rule": "fixed"}, batch_id="b" * 64)
+    with pytest.raises(ValueError, match="pricing measurement"):
+        write_dataset(spec, None, None, tmp_path / "x.zip", pricing_measurement=True, **kwargs)
+    assert not (tmp_path / "x.zip").exists()
+
+
+
+@pytest.mark.parametrize("measurement", [False, True])
+def test_qualified_correction_pairs_are_filtered_unless_only_measured(measurement):
+    """The pairs-only path of write_dataset (collection_batch corrections --qualification)."""
+    from lab_arena.collection_experiment_export import _pair_exclusion
+
+    def calls(reasoning):
+        return [{"usage": {"completion_tokens": 9, "completion_tokens_details": {"reasoning_tokens": reasoning}}}]
+
+    job = {"model": v3.CLOSE, "generator_calls": 1}
+    assert _pair_exclusion(job, calls(0), pricing_measurement=measurement) is None
+    expected = None if measurement else REASONING_ON_OUTPUT
+    assert _pair_exclusion(job, calls(120), pricing_measurement=measurement) == expected
+    assert _pair_exclusion(job, [{"usage": {}}], pricing_measurement=measurement) == expected
+    anthropic = dict(job, model="anthropic/claude-sonnet-5.5")
+    assert _pair_exclusion(anthropic, calls(0), pricing_measurement=measurement) == (
+        None if measurement else ANTHROPIC_OUTPUT)

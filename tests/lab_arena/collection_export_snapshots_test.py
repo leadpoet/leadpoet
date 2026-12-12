@@ -1596,3 +1596,34 @@ def test_a_withdrawn_offer_without_jobs_leaves_the_index_and_paid_history_still_
     with pytest.raises(ValueError, match="historical paid export manifest is missing"):
         lab.tick(second)
     assert paid in lab.index()
+
+
+def test_snapshot_build_marks_reasoning_on_and_anthropic_rows_diagnostic_but_keeps_them(lab, monkeypatch):
+    from lab_arena.collection_training_eligibility import ANTHROPIC_OUTPUT, REASONING_ON_OUTPUT
+
+    for rid in ("off", "on", "anthropic"):
+        lab.add(FIRST, rid)
+    shapes = {"on": {"tokens": {"reasoning_tokens": 640}},
+              "anthropic": {"model": "anthropic/claude-sonnet-5.5"}}
+
+    def build(raw, prompt, db, objects, path, **kwargs):
+        meta = lab.build(raw, prompt, db, objects, path, **kwargs)
+        rows = {}
+        with ZipFile(path) as archive:
+            for name in archive.namelist():
+                rows[name] = archive.read(name)
+        path.unlink()
+        with ZipFile(path, "x") as archive:
+            for name, blob in rows.items():
+                if name.startswith("trajectories/"):
+                    row = json.loads(blob)
+                    blob = json.dumps({**row, **shapes.get(row["run_id"], {})}).encode()
+                archive.writestr(name, blob)
+        path.chmod(0o600)
+        return meta
+
+    monkeypatch.setattr(snapshots, "write_exports", build)
+    lab.tick()
+    group = lab.index()[FIRST]["P7-s1"]
+    assert group["diagnostic_runs"] == {"on": REASONING_ON_OUTPUT, "anthropic": ANTHROPIC_OUTPUT}
+    assert set(group["released"]) == {"off", "on", "anthropic"}  # archived, not dropped

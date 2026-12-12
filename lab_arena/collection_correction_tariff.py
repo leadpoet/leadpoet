@@ -138,6 +138,8 @@ def prepare(live, pilot, directory, sources, database, objects, qualification):
             objects,
             Path(tmp) / "release.zip",
             qualification=qualification,
+            publish=False,
+            pricing_measurement=True,
         )
     measured = database.rpc(
         "collection_correction_measurement_v1", {"p_batch": pilot.batch_id}

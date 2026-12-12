@@ -236,6 +236,18 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
     }
 
 
+def _pair_exclusion(job, calls, *, pricing_measurement=False):
+    """A correction pair leaves as training only from a zero-reasoning open-model run.
+
+    Only the correction tariff's unpublished measurement counts reasoning-on pairs.
+    """
+    if pricing_measurement:
+        return None
+    return reasoning_extraction_exclusion(
+        {"model": job["model"], "tokens": trajectories._tokens(calls, job["generator_calls"])}
+    )
+
+
 def _verify_student(spec, database, objects, prompt, student, proof, checked_parent):
     from lab_arena.collection_pool_source import SCHEMA as FUNDED_STUDENT, verify_funded_source
     from lab_arena.collection_experiment import verify_provenance
@@ -306,6 +318,7 @@ def _refusal_after_prefix(marker, rid, interruption, last_event, delivered):
 def write_dataset(
     spec, database, objects, dest, *, qualification=None, full_trajectories=False,
     corrections_only=False, only_jobs=None, publish=True, prompt=None, _prior_source_free_row=None,
+    pricing_measurement=False,
 ):
     if spec.raw.get("use") == "evaluation_only":
         raise ValueError("evaluation-only results cannot be exported as a training dataset")
@@ -323,6 +336,9 @@ def write_dataset(
                    or spec.raw["terms_sha256"] != POOL_TERMS_HASH):
         raise ValueError("invalid standing training grant or batch")
     trained = qualification is not None or (pooled and (full_trajectories or corrections_only))
+    if pricing_measurement and (publish or qualification is None or pooled or full_trajectories):
+        # The correction tariff measures reviewed pilot pairs; that count is never a release.
+        raise ValueError("a pricing measurement is an unpublished qualified pilot pair count")
     if only_jobs is not None and not (pooled and full_trajectories):
         raise ValueError("incremental experiment export requires a native paid batch")
     if _prior_source_free_row is not None and (not pooled or not full_trajectories or only_jobs is None or publish):
@@ -845,11 +861,14 @@ def write_dataset(
                         ),
                         pair,
                     )
-                elif pair is not None and not exclusion and not (pooled and reasoning_extraction_exclusion(
-                    {"model": job["model"], "tokens": trajectories._tokens(calls, job["generator_calls"])}
-                )):
-                    # Frozen reviewed pilots (the correction tariff's measurement) keep their pairs;
-                    # every pooled training pair passes the reasoning-off filter.
+                elif pair is not None and not exclusion and _pair_exclusion(
+                    job, calls, pricing_measurement=pricing_measurement
+                ):
+                    # Kept in the archive and marked excluded; never a training row.
+                    z.writestr(f"diagnostics/pairs/{rid}.jsonl", judge._json(pair) + "\n")
+                    stats["diagnostic_correction_pairs"] += 1
+                elif pair is not None and not exclusion:
+                    # Only the tariff's unpublished temporary measurement counts reasoning-on pairs.
                     data = (judge._json(pair) + "\n").encode()
                     z.writestr(f"pairs/{rid}.jsonl", data)
                     training_rows.update(data)

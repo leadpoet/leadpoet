@@ -583,10 +583,15 @@ class TrajectoryArchive:
 
     def write(self, row, pair=None):
         from lab_arena.collection_programs import is_hosted_quantized_student
+        from lab_arena.collection_training_eligibility import training_export_exclusion
 
         run = row["run_id"]
         if not isinstance(run, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run):
             raise ValueError("invalid run path")
+        reason = None if row.get("capture_hold") else training_export_exclusion(row)
+        if reason and not row.get("training_exclusion"):
+            # Every archive writer applies the training-export checks; the row stays, marked excluded.
+            row = dict(row, training_exclusion=reason, no_loss_turns=list(row.get("label_turns", [])))
         ref = self.emit("trajectories/" + run + ".jsonl", row)
         self.stats["trajectory_rows"] += 1
         self.stats["partial_runs"] += row["partial"]

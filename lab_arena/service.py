@@ -2941,14 +2941,33 @@ class ArenaService:
     def _refresh_collection_miners(self, after: Optional[str], flight: "_MinersFlight") -> None:
         from lab_arena.collection_contributors import public_page
 
+        # Since the page began answering from the reading in hand, this refresh is
+        # the only thing that still runs `collection_public_miners_v1`, and it runs
+        # off the request. The route's own timing therefore says nothing about the
+        # query any more, and the Arena ships no logs, so the warning below is
+        # unreachable. Time the read here or INC-1307's exit criterion -- the query
+        # being cheap again -- has no measurement behind it.
+        start_ns = time.time_ns()
+        start = time.monotonic()
         try:
             rows = self._store._transport.rpc("collection_public_miners_v1", {"p_after": after})
             # Keep only rows the page accepts, so a malformed answer is never served later.
             public_page(rows, Path.home() / ".local/share/leadpoet/collection/watch")
         except Exception as exc:  # noqa: BLE001 - handed to every caller waiting on this read
             flight.error = exc
+            telemetry.record(
+                "collection_miners_refresh", "failed",
+                error_type=type(exc).__name__,
+                duration_ms=(time.monotonic() - start) * 1000.0,
+                start_ns=start_ns,
+            )
             logger.warning("collection miners refresh failed: %s", type(exc).__name__)
         else:
+            telemetry.record(
+                "collection_miners_refresh", "ok",
+                duration_ms=(time.monotonic() - start) * 1000.0,
+                start_ns=start_ns,
+            )
             flight.rows = rows
             with self._collection_miners_lock:
                 cache = self._collection_miners_cache

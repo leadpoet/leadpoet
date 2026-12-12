@@ -171,6 +171,30 @@ this signal scales with the problem rather than with traffic.
 | `arena.gate_outcome` | `admitted_after_wait` \| `timed_out` \| `cancelled` \| `no_capacity` |
 | `duration_ms` | `2400.0` (how long the call actually waited) |
 
+**`arena.store`** — one INTERNAL span per *slow or failed* PostgREST call, from
+the single chokepoint every stored-data call already passes through
+(`lab_arena/store.py`'s `ArenaStore._rpc`). A call that returns 2xx in under
+`SLOW_RPC_MS` (250 ms) emits nothing, so like `arena.gate` this signal scales
+with the problem rather than with traffic.
+
+| attribute | example |
+|---|---|
+| `arena.store_family` | `round` \| `collection` \| `review` \| `other` |
+| `arena.store_outcome` | `ok` \| `error` \| `unavailable` |
+| `arena.store_http_status` | `503` (`0` when the call never returned one) |
+| `duration_ms` | `4210.0` (wall time of the call) |
+
+Span name is `arena.store.rpc`. The RPC name is deliberately NOT exported: it is
+reduced to one of the four families by `lab_arena.store.rpc_family`, and
+`ARENA_STORE_FAMILIES` in the bootstrap is a copy of `STORE_RPC_FAMILIES`, held
+in sync by the boundary guard like every other frozen vocabulary. No request
+body, filter, row, identifier, or Supabase URL is copied into these attributes.
+
+This envelope exists to answer one question that nothing else can: whether a
+slow Arena is waiting on its database or blocking inside its own process. The
+request span and the task span both cover the whole call, so without this they
+move together whatever the cause.
+
 `lab_arena/telemetry.py` is the seam the pipeline calls. It owns no exporter
 and reads no destination; with no recorder installed every call is a no-op,
 so the Arena behaves identically whether or not telemetry is configured.
@@ -225,8 +249,8 @@ telemetry can never delay or break gateway startup.
    sidecar's own routes; an `arena.task` span must be INTERNAL, root, and
    carry exactly the five stage attributes with a stage name and outcome
    from their frozen vocabularies, a shape-checked exception class name,
-   and a bounded count. An `arena.provider`, `arena.run` or `arena.gate`
-   span is held to the same rule against its own table: operational strings
+   and a bounded count. An `arena.provider`, `arena.run`, `arena.gate` or
+   `arena.store` span is held to the same rule against its own table: operational strings
    use a frozen vocabulary, optional trusted run identities use bounded
    formats, and integers stay inside their stated bounds, or the span is
    dropped whole. Runtime-upload spans require the complete run identity

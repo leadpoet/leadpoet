@@ -19,6 +19,10 @@ import re
 import secrets
 import threading
 import time
+# Tests substitute a stub clock for the module's ``time`` to drive elapsed-time
+# branches; the wall clock used to stamp a telemetry span is bound separately so
+# a stub without it cannot break a stored-data call.
+from time import time_ns as _wall_time_ns
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
@@ -63,6 +67,32 @@ SCORE_BATCH_SIZE = 500
 
 # Read-only requests can retry one upstream capacity or origin-connectivity
 # failure. Keep mutating RPC response handling and replay policy separate.
+# A stored-data call slower than this, or one that did not return 2xx, is
+# reported as its own span. A fast successful call emits nothing, so an idle
+# Arena adds no telemetry at all and a busy one adds only its slow tail.
+# Stage spans time a whole stage; only this separates the seconds the Arena
+# spent waiting on PostgreSQL from the seconds it spent in its own process.
+SLOW_RPC_MS = 250.0
+
+# The closed set of call families reported on those spans. The RPC name itself
+# is never exported: it is one of several hundred keys of FUNCTION_SIGNATURES,
+# and the family is what separates a slow lane from a slow database.
+# ``gateway.observability.otel_bootstrap.ARENA_STORE_FAMILIES`` copies this set
+# and ``tests/test_otel_boundary_guard.py`` holds the two together.
+STORE_RPC_FAMILIES = frozenset({"round", "collection", "review", "other"})
+
+
+def rpc_family(function: str) -> str:
+    """Reduce an RPC name to one of ``STORE_RPC_FAMILIES``."""
+    if function.startswith("collection_"):
+        return "collection"
+    if "review" in function:
+        return "review"
+    if function.startswith("lab_arena_"):
+        return "round"
+    return "other"
+
+
 SELECT_UNAVAILABLE_HTTP_STATUSES = frozenset({429, 502, 503, 504, 520, 521, 522, 523, 524})
 READ_RETRY_TRANSPORT_ERRORS = (
     httpx.ReadError, httpx.ReadTimeout, httpx.ConnectError,
@@ -724,6 +754,41 @@ class PostgrestTransport(StoreTransport):
     def __repr__(self) -> str:  # never expose the token
         return "PostgrestTransport(%r)" % self._base_url
 
+    def _timed_post(
+        self, function: str, content: Any, request_options: Dict[str, Any]
+    ) -> httpx.Response:
+        """One PostgREST attempt, reporting it when it was slow or not 2xx.
+
+        Timing lives here, around the single network call, so the reported
+        elapsed time is the stored-data wait itself and nothing else. The
+        report is observational: it can never change the attempt's result and
+        never raises.
+        """
+        started = time.monotonic()
+        start_ns = _wall_time_ns()
+        outcome, status = "unavailable", 0
+        try:
+            response = self._client.post(
+                "%s/rest/v1/rpc/%s" % (self._base_url, function),
+                headers=self._headers, content=content, **request_options,
+            )
+            status = int(response.status_code)
+            outcome = "ok" if 200 <= status < 300 else "error"
+            return response
+        finally:
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            if outcome != "ok" or elapsed_ms >= SLOW_RPC_MS:
+                try:
+                    from lab_arena import telemetry
+
+                    telemetry.record_store_rpc(
+                        rpc_family(function), outcome,
+                        http_status=status, duration_ms=elapsed_ms,
+                        start_ns=start_ns,
+                    )
+                except BaseException:
+                    pass
+
     def _raise_for_status(self, response: httpx.Response, context: str,
                           *, operation: str, resource: str, prior_response_uncertain: bool = False) -> None:
         if 200 <= response.status_code < 300:
@@ -813,7 +878,7 @@ class PostgrestTransport(StoreTransport):
         deadlock_attempts = 0
         for _ in range(DEADLOCK_RETRIES + 1 + int(replayable_response)):
             try:
-                response = self._client.post("%s/rest/v1/rpc/%s" % (self._base_url, function), headers=self._headers, content=content, **request_options)
+                response = self._timed_post(function, content, request_options)
             except httpx.TransportError as exc:
                 if (replayable_response and not read_retry_used
                     and isinstance(exc, READ_RETRY_TRANSPORT_ERRORS)):

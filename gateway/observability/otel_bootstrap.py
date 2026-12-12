@@ -186,6 +186,7 @@ ARENA_RUN_SCOPE = "arena.run"
 ARENA_RUNTIME_SCOPE = "arena.runtime"
 ARENA_GATE_SCOPE = "arena.gate"
 ARENA_REVIEW_SCOPE = "arena.review"
+ARENA_STORE_SCOPE = "arena.store"
 
 # ``lab_arena.contracts.PROVIDERS`` plus the fixed label used when an
 # operation is not in the table at all.
@@ -325,6 +326,18 @@ ARENA_REVIEW_ERROR_CODES = frozenset({
 ARENA_GATE_OUTCOMES = frozenset(
     {"admitted_after_wait", "timed_out", "cancelled", "no_capacity"}
 )
+
+# Which family of stored-data call a slow PostgREST RPC belonged to. A copy of
+# ``lab_arena.store.STORE_RPC_FAMILIES``; the boundary guard compares them.
+# The family is derived in the service from the RPC name, which is a key of
+# ``FUNCTION_SIGNATURES`` and therefore written in this repo — never a value
+# computed from a request. The RPC name itself is NOT exported: the families
+# are what separate a slow lane from a slow database, and they keep the
+# exported vocabulary closed without copying three hundred function names.
+ARENA_STORE_FAMILIES = frozenset({"round", "collection", "review", "other"})
+
+# How one PostgREST RPC ended, from the Arena's point of view.
+ARENA_STORE_OUTCOMES = frozenset({"ok", "error", "unavailable"})
 
 # Exact operation-to-provider pairs from ``lab_arena.operations.OPERATIONS``.
 # Exa operations use Deepline, so the operation prefix is not the provider.
@@ -894,6 +907,18 @@ GATE_SPAN_ATTRIBUTE_TYPES: Dict[str, tuple] = {
 
 GATE_SPAN_ATTRIBUTE_ALLOWLIST = frozenset(GATE_SPAN_ATTRIBUTE_TYPES)
 
+# The ONLY attributes a stored-data RPC span may carry. No function name, no
+# parameters, no response — a family, how it ended, the HTTP status the
+# PostgREST hop returned, and how long the call took.
+STORE_SPAN_ATTRIBUTE_TYPES: Dict[str, tuple] = {
+    "arena.store_family": (str,),
+    "arena.store_outcome": (str,),
+    "arena.store_http_status": (int,),
+    "duration_ms": (int, float),
+}
+
+STORE_SPAN_ATTRIBUTE_ALLOWLIST = frozenset(STORE_SPAN_ATTRIBUTE_TYPES)
+
 # Log tokens, written out in full so the CI boundary guard can grep them.
 _GATEWAY_LOG = {
     "refused": "gateway_otel_bootstrap_refused",
@@ -1309,6 +1334,19 @@ def _validating_exporter(
             return "name"
         return None
 
+    def _store_violation(span: Any, attributes: Dict[str, Any]) -> Optional[str]:
+        if not _attributes_conform(attributes, STORE_SPAN_ATTRIBUTE_TYPES):
+            return "attributes"
+        if attributes["arena.store_family"] not in ARENA_STORE_FAMILIES:
+            return "store_family"
+        if attributes["arena.store_outcome"] not in ARENA_STORE_OUTCOMES:
+            return "store_outcome"
+        if not 0 <= attributes["arena.store_http_status"] <= 599:
+            return "store_http_status"
+        if span.name != "arena.store.rpc":
+            return "name"
+        return None
+
     def _review_violation(span: Any, attributes: Dict[str, Any]) -> Optional[str]:
         if not _attributes_conform(attributes, REVIEW_SPAN_ATTRIBUTE_TYPES):
             return "attributes"
@@ -1394,6 +1432,7 @@ def _validating_exporter(
         "runtime": _runtime_violation,
         "gate": _gate_violation,
         "review": _review_violation,
+        "store": _store_violation,
     }
 
     def _violation(span: Any) -> Optional[str]:
@@ -1671,9 +1710,9 @@ def configure_gateway_otel(app: Any, *, span_exporter: Optional[Any] = None) -> 
 class ArenaTelemetry:
     """Records Arena spans without raising or blocking normal work.
 
-    Six INTERNAL envelopes, each a root span with its own exact allowlist:
+    Seven INTERNAL envelopes, each a root span with its own exact allowlist:
     pipeline stages, provider calls, run outcomes, runtime uploads,
-    provider-gate waits, and submission reviews.
+    provider-gate waits, submission reviews, and slow stored-data RPCs.
     The caller supplies values from the frozen vocabularies; anything else is
     dropped whole by the same fail-closed validator that guards the HTTP
     envelope. A separate bounded flush is available at graceful shutdown.
@@ -1690,6 +1729,7 @@ class ArenaTelemetry:
         runtime_tracer: Any = None,
         gate_tracer: Any = None,
         review_tracer: Any = None,
+        store_tracer: Any = None,
         flush_spans: Optional[Callable[[int], bool]] = None,
     ) -> None:
         self._tracer = tracer
@@ -1698,6 +1738,7 @@ class ArenaTelemetry:
         self._runtime_tracer = runtime_tracer
         self._gate_tracer = gate_tracer
         self._review_tracer = review_tracer
+        self._store_tracer = store_tracer
         self._flush_spans = flush_spans
         # Per-request refusal code, read back by the Arena HTTP middleware.
         # A raw ASGI chain shares one context per request, so this is set and
@@ -1975,6 +2016,33 @@ class ArenaTelemetry:
         except BaseException as exc:
             self._log_emit_failure(exc)
 
+    # -- stored-data calls -----------------------------------------------
+
+    def record_store_rpc(
+        self,
+        family: str,
+        outcome: str,
+        *,
+        http_status: int = 0,
+        duration_ms: float = 0.0,
+        start_ns: Optional[int] = None,
+    ) -> None:
+        try:
+            if self._store_tracer is None:
+                return
+            from opentelemetry.trace import Status, StatusCode
+
+            span = self._start(self._store_tracer, "arena.store.rpc", start_ns)
+            span.set_attribute("arena.store_family", str(family))
+            span.set_attribute("arena.store_outcome", str(outcome))
+            span.set_attribute("arena.store_http_status", int(http_status))
+            span.set_attribute("duration_ms", float(duration_ms))
+            if outcome != "ok":
+                span.set_status(Status(StatusCode.ERROR))
+            span.end()
+        except BaseException as exc:
+            self._log_emit_failure(exc)
+
     # -- shared ----------------------------------------------------------
 
     def _start(self, tracer: Any, name: str, start_ns: Optional[int]) -> Any:
@@ -2087,6 +2155,7 @@ def configure_arena_otel(
     - a recorder for provider-call spans under ``arena.provider``;
     - a recorder for run-outcome spans under ``arena.run``;
     - a recorder for provider-gate contention under ``arena.gate``.
+    - a recorder for slow stored-data RPCs under ``arena.store``.
 
     The returned recorder is what ``lab_arena.telemetry`` installs; when this
     returns None the pipeline keeps calling a no-op and nothing changes.
@@ -2134,6 +2203,7 @@ def configure_arena_otel(
                 ARENA_RUN_SCOPE: "run",
                 ARENA_RUNTIME_SCOPE: "runtime",
                 ARENA_GATE_SCOPE: "gate",
+                ARENA_STORE_SCOPE: "store",
                 ARENA_REVIEW_SCOPE: "review",
             },
             log=_ARENA_LOG,
@@ -2153,6 +2223,7 @@ def configure_arena_otel(
             run_tracer=provider.get_tracer(ARENA_RUN_SCOPE),
             runtime_tracer=provider.get_tracer(ARENA_RUNTIME_SCOPE),
             gate_tracer=provider.get_tracer(ARENA_GATE_SCOPE),
+            store_tracer=provider.get_tracer(ARENA_STORE_SCOPE),
             review_tracer=provider.get_tracer(ARENA_REVIEW_SCOPE),
             flush_spans=lambda timeout: provider.force_flush(timeout_millis=timeout),
         )

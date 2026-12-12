@@ -171,3 +171,23 @@ def test_training_export_keeps_only_zero_reasoning_open_model_rows(row, reason):
 def test_an_earlier_exclusion_still_wins_over_the_reasoning_filter():
     assert training_export_exclusion(_row(sampled_privacy=True)) == "sampled_privacy"
     assert training_export_exclusion(_row(reasoning=7, training_exclusion="prior")) == "prior"
+
+
+def test_final_freeze_excludes_reasoning_on_rows_from_archives_built_before_the_filter(tmp_path, monkeypatch):
+    import json
+    from zipfile import ZipFile
+    from scripts import freeze_sales_sandbox as f
+    from tests.lab_arena.sales_training_freeze_test import row
+
+    off = row("off", f.CLOSE, 1, True)
+    on = row("on", f.FAR, 1, True)
+    on["tokens"] = {"reasoning_tokens": 812}  # an unstamped row from an earlier archive
+    unknown = row("unknown", f.CLOSE, 2, True)
+    del unknown["tokens"]
+    monkeypatch.setattr(f, "packs", lambda *_: ((r, None, "private") for r in (off, on, unknown)))
+    m = f.freeze(tmp_path, tmp_path / "frozen", snapshot="a" * 64)
+    assert m["training_eligible_runs"] == 1
+    assert m["diagnostic_runs"] == {REASONING_ON_OUTPUT: 2}
+    with ZipFile(tmp_path / "frozen" / "sources.zip") as z:
+        assert [n for n in z.namelist() if n.startswith("runs/")] == ["runs/off.jsonl"]
+        assert json.loads(z.read("diagnostics/runs/on.jsonl")) == on

@@ -29,7 +29,7 @@ from lab_arena.collection_programs import (
     is_hosted_quantized_student,
     normalize_student_revisions,
 )
-from lab_arena.collection_training_eligibility import row_training_exclusion
+from lab_arena.collection_training_eligibility import row_training_exclusion, training_export_exclusion
 from scripts.collection_review import read_file
 
 STUDENT = "Qwen/Qwen3.5-4B"
@@ -400,7 +400,7 @@ def packs(root, snapshot, *, batches=None):
                         case,
                     ):
                         raise ValueError("trajectory identity mismatch")
-                    exclusion = row_training_exclusion(row)
+                    exclusion = training_export_exclusion(row)
                     index_reason = group.get("training_exclusion") or group.get("diagnostic_runs", {}).get(rid)
                     if index_reason and index_reason != exclusion:
                         raise ValueError("export index training exclusion differs from its original row")
@@ -828,7 +828,7 @@ def freeze(
                 observations.append(o)
                 blob = encoded(row)
                 row_hash = sha256(blob).hexdigest()
-                reason = row_training_exclusion(row)
+                reason = training_export_exclusion(row)
                 prefix = ""
                 if reason:
                     diagnostic[o.run] = reason
@@ -1126,7 +1126,7 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
             if f"diagnostics/runs/{run}.jsonl" in z.NameToInfo:
                 raise ValueError("diagnostic source in training recipe; refreeze the verified snapshot")
             row = read_member(z, f"runs/{run}.jsonl")
-            if row_training_exclusion(row):
+            if training_export_exclusion(row):
                 raise ValueError("historical recipe includes a diagnostic source; refreeze the verified snapshot")
             if (arm in BF16_ONLY_STUDENT_ARMS and original_native_inkling(row["model"], row["model_revision"])
                     and (row.get("experiment") or {}).get("role") == "student"):

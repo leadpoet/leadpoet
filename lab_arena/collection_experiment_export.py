@@ -845,9 +845,11 @@ def write_dataset(
                         ),
                         pair,
                     )
-                elif pair is not None and not exclusion and not reasoning_extraction_exclusion(
+                elif pair is not None and not exclusion and not (pooled and reasoning_extraction_exclusion(
                     {"model": job["model"], "tokens": trajectories._tokens(calls, job["generator_calls"])}
-                ):
+                )):
+                    # Frozen reviewed pilots (the correction tariff's measurement) keep their pairs;
+                    # every pooled training pair passes the reasoning-off filter.
                     data = (judge._json(pair) + "\n").encode()
                     z.writestr(f"pairs/{rid}.jsonl", data)
                     training_rows.update(data)

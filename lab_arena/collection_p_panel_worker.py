@@ -1,4 +1,8 @@
-"""Run, replay and report P-panel units on single governed miner leases. Evaluation only."""
+"""Run, replay and report P-panel units on single governed miner leases. Evaluation only.
+
+A lease runs, replays and reports under its stage's action protocol (`p_spec.stage_protocol`). The
+staged tree is the same for both protocols.
+"""
 import json
 from functools import partial
 from hashlib import sha256
@@ -48,7 +52,7 @@ def stage_batches():
     return {p_spec.batch_id(stage): stage for stage in p_spec.ALL_STAGES}
 
 
-def replay(root, unit, model, exchanges, recorded_finish=None):
+def replay(root, unit, model, exchanges, recorded_finish=None, protocol="v1"):
     """Re-run one unit from its stored exchanges; each stored response must match its digest and bill."""
     if not isinstance(exchanges, list):
         raise ValueError("P-panel replay needs the stored exchanges")
@@ -57,7 +61,7 @@ def replay(root, unit, model, exchanges, recorded_finish=None):
                 or record.get("response_sha256") != sha256(record["response"].encode()).hexdigest()
                 or type(record.get("cost_microusd")) is not int or record["cost_microusd"] < 0):
             raise ValueError("P-panel replay differs from the original provider exchange")
-    return campaign.replay(root, unit, model, exchanges, recorded_finish=recorded_finish)
+    return campaign.replay(root, unit, model, exchanges, recorded_finish=recorded_finish, protocol=protocol)
 
 
 def _same_grade(checked, grade):
@@ -113,6 +117,7 @@ def report_jobs(harness, jobs, objects, stage):
     """
     _, batch, slots = p_spec.plan(stage)
     units = p_spec.stage_units(stage)
+    protocol = p_spec.stage_protocol(stage)
     by_slot = {}
     for job in jobs:
         slot = job.get("slot")
@@ -135,7 +140,7 @@ def report_jobs(harness, jobs, objects, stage):
             if (not isinstance(stored, dict)
                     or (artifact.get("slot"), artifact.get("job_id"), artifact.get("unit")) != (slot, job["job_id"], unit)):
                 raise ValueError("P-panel artifact differs from its lease")
-            grade = replay(harness, unit, model, artifact.get("exchanges"), stored.get("finish"))
+            grade = replay(harness, unit, model, artifact.get("exchanges"), stored.get("finish"), protocol)
             settled = sum(row["cost_microusd"] for row in artifact["exchanges"])
             if not _same_grade(grade, stored) or settled != artifact.get("settled_microusd"):
                 raise ValueError("P-panel report differs from original exchanges or costs")
@@ -147,7 +152,7 @@ def report_jobs(harness, jobs, objects, stage):
             row.update(status="failed", settled_microusd=_failed_bill(objects, batch, job))
         rows.append(row)
     return {"schema": REPORT_SCHEMA, "batch": batch, "stage": stage, "use": "evaluation_only",
-            "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.CASES_SHA256, "rows": rows}
+            "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.pins(protocol)[0], "rows": rows}
 
 
 def execute(spec, harness, intake, database, objects, transport, pricing, owner_lookup, epoch,
@@ -175,6 +180,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                  p_spec.slot_cap(spec.raw["stage"], slot, model), 0)
                 or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
             raise ValueError("P-panel job differs from its original lease")
+        protocol = p_spec.stage_protocol(spec.raw["stage"])
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
 
         def capture(req, req_hash, resp_hash, status, cost, generation, wire, response):
@@ -204,8 +210,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         def generate(body):
             return adapter.p_panel_evaluation_call(len(exchanges), body, CALL_TIMEOUT_SECONDS)
 
-        grade = campaign.run_case(harness, case["unit"], model, generate)
-        checked = replay(harness, case["unit"], model, exchanges, grade["finish"])
+        grade = campaign.run_case(harness, case["unit"], model, generate, protocol=protocol)
+        checked = replay(harness, case["unit"], model, exchanges, grade["finish"], protocol)
         if not _same_grade(checked, grade):
             raise ValueError("P-panel grade differs from replay")
         total = sum(row["cost_microusd"] for row in exchanges)

@@ -7,6 +7,12 @@ strict JSON action schema instead of native tool calls, because the evaluation l
 only. `p_panel_engine.py` runs the pinned Poet code in its own isolated process; the worker and
 the gateway call the same engine, so the request the gateway authorizes is the one the worker
 built.
+
+Two action protocols run on the same tree, units and tasks. v1 (`p_panel_engine.py`,
+`p_panel_cases.json`) writes a call as {"name", "arguments"}; v2 (`p_panel_engine_v2.py`,
+`p_panel_cases_v2.json`) keys each call by its tool's name, so a provider that decodes the sorted
+schema strictly names the tool before any argument. Every function takes the protocol, "v1" by
+default; a stage's protocol comes from `collection_p_panel_spec.stage_protocol`.
 """
 
 from __future__ import annotations
@@ -23,6 +29,10 @@ from typing import Any
 HARNESS_COMMIT = "72ed44fa16d32900b12ee345972a1f7391830255"
 CASES_SHA256 = "2a6e3680e2a7a341af52faf07c4f9855d79cb21d94bae71acd7a5eb20e8a1493"
 ENGINE_SHA256 = "88eeb3c094b596549fafe6d220c9186e965f6db3728114b7328af9701408fadb"
+CASES_V2_SHA256 = "f11a1510506bfdad140bbbde0532ffbb6382eebff121e8348c7c4fd6187ea947"
+ENGINE_V2_SHA256 = "f4c65b037b23418622c00c511392aa286699ef5f9ae0ab947d062e4c38b6e1a3"
+PROTOCOLS = ("v1", "v2")
+ACTION_PROTOCOLS = {"v1": "p_panel_json_actions_v1", "v2": "p_panel_json_actions_v2"}
 PANELS = ("heldout-P8", "V3-BRIEF-REVIEW-DEV", "contact-P9", "contact-P10")
 SCENARIO_PREFIX = {"heldout-P8": "PH8", "V3-BRIEF-REVIEW-DEV": "PBR", "contact-P9": "PC9", "contact-P10": "PC10"}
 MAX_TURNS = 64
@@ -31,6 +41,8 @@ ENGINE_TIMEOUT_SECONDS = 120
 _HERE = Path(__file__).resolve().parent
 ENGINE = _HERE / "p_panel_engine.py"
 CASES = _HERE / "p_panel_cases.json"
+ENGINE_V2 = _HERE / "p_panel_engine_v2.py"
+CASES_V2 = _HERE / "p_panel_cases_v2.json"
 
 
 class PPanelError(RuntimeError):
@@ -41,14 +53,36 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-@lru_cache(maxsize=1)
-def manifest() -> dict[str, Any]:
-    raw = CASES.read_bytes()
-    if _sha256(raw) != CASES_SHA256 or _sha256(ENGINE.read_bytes()) != ENGINE_SHA256:
+def pins(protocol: str = "v1") -> tuple[str, str]:
+    """A protocol's pinned (cases_sha256, engine_sha256)."""
+    if protocol == "v1":
+        return CASES_SHA256, ENGINE_SHA256
+    if protocol == "v2":
+        return CASES_V2_SHA256, ENGINE_V2_SHA256
+    raise PPanelError("unknown P-panel action protocol")
+
+
+def _engine_path(protocol: str) -> Path:
+    pins(protocol)
+    return ENGINE if protocol == "v1" else ENGINE_V2
+
+
+@lru_cache(maxsize=4)
+def manifest(protocol: str = "v1") -> dict[str, Any]:
+    cases_pin, engine_pin = pins(protocol)
+    raw = (CASES if protocol == "v1" else CASES_V2).read_bytes()
+    # v2 runs v1's code as well, so v1's engine stays pinned under both protocols.
+    if (_sha256(raw) != cases_pin or _sha256(ENGINE.read_bytes()) != ENGINE_SHA256
+            or _sha256(_engine_path(protocol).read_bytes()) != engine_pin):
         raise PPanelError("P-panel cases or engine differ from the pinned release")
     data = json.loads(raw)
     if data.get("harness_commit") != HARNESS_COMMIT or [c["unit"] for c in data["cases"]] != _expected_units():
         raise PPanelError("P-panel manifest differs from its commit or unit order")
+    if protocol != "v1":
+        first = manifest()
+        if (data.get("action_protocol") != ACTION_PROTOCOLS[protocol] or data.get("files") != first["files"]
+                or [c["task_sha256"] for c in data["cases"]] != [c["task_sha256"] for c in first["cases"]]):
+            raise PPanelError("P-panel manifest differs from the v1 tree or tasks")
     return data
 
 
@@ -84,25 +118,38 @@ def price_check_units() -> list[str]:
     return chosen
 
 
-@lru_cache(maxsize=1)
-def _by_unit() -> dict[str, dict[str, Any]]:
-    return {case["unit"]: case for case in manifest()["cases"]}
+@lru_cache(maxsize=4)
+def _by_unit(protocol: str = "v1") -> dict[str, dict[str, Any]]:
+    return {case["unit"]: case for case in manifest(protocol)["cases"]}
 
 
-def case(unit: str) -> dict[str, Any]:
-    found = _by_unit().get(unit)
+def case(unit: str, protocol: str = "v1") -> dict[str, Any]:
+    found = _by_unit(protocol).get(unit)
     if found is None:
         raise PPanelError("unregistered P-panel unit")
     return found
 
 
 @lru_cache(maxsize=1)
-def by_initial_hash() -> dict[str, str]:
-    return {case["initial_messages_sha256"]: case["unit"] for case in manifest()["cases"]}
+def by_initial_hash() -> dict[str, tuple[str, str]]:
+    """Every registered opening digest, under every protocol: digest -> (unit, protocol)."""
+    found: dict[str, tuple[str, str]] = {}
+    for protocol in PROTOCOLS:
+        for case in manifest(protocol)["cases"]:
+            if found.setdefault(case["initial_messages_sha256"], (case["unit"], protocol)) != (case["unit"], protocol):
+                raise PPanelError("P-panel opening digest registered twice")
+    return found
 
 
-def action_schema_hashes() -> frozenset[str]:
-    return frozenset(case["action_schema_sha256"] for case in manifest()["cases"])
+@lru_cache(maxsize=1)
+def action_schema_hashes() -> dict[str, str]:
+    """Every registered action schema digest and the one protocol it belongs to."""
+    found: dict[str, str] = {}
+    for protocol in PROTOCOLS:
+        for case in manifest(protocol)["cases"]:
+            if found.setdefault(case["action_schema_sha256"], protocol) != protocol:
+                raise PPanelError("P-panel action schema shared by two protocols")
+    return found
 
 
 def harness_root(inputs: str | os.PathLike | None = None) -> Path:
@@ -115,12 +162,11 @@ def harness_root(inputs: str | os.PathLike | None = None) -> Path:
     return Path(path)
 
 
-def engine(root: str | os.PathLike, request: dict[str, Any]) -> dict[str, Any]:
-    """Run the pinned engine on the staged tree in a fresh isolated interpreter."""
-    manifest()
-    body = json.dumps({**request, "files": manifest()["files"]}, ensure_ascii=False)
+def engine(root: str | os.PathLike, request: dict[str, Any], protocol: str = "v1") -> dict[str, Any]:
+    """Run the protocol's pinned engine on the staged tree in a fresh isolated interpreter."""
+    body = json.dumps({**request, "files": manifest(protocol)["files"]}, ensure_ascii=False)
     try:
-        done = subprocess.run([sys.executable, "-I", "-S", "-B", str(ENGINE), str(root)], input=body,
+        done = subprocess.run([sys.executable, "-I", "-S", "-B", str(_engine_path(protocol)), str(root)], input=body,
                               capture_output=True, text=True, timeout=ENGINE_TIMEOUT_SECONDS, check=False)
     except subprocess.TimeoutExpired as exc:
         raise PPanelError("p_panel_engine_timeout") from exc
@@ -133,16 +179,16 @@ def engine(root: str | os.PathLike, request: dict[str, Any]) -> dict[str, Any]:
     return answer
 
 
-def advance(root, unit: str, contents: list[str], *, end: str | None = None) -> dict[str, Any]:
-    registered = case(unit)
+def advance(root, unit: str, contents: list[str], *, end: str | None = None, protocol: str = "v1") -> dict[str, Any]:
+    registered = case(unit, protocol)
     answer = engine(root, {"op": "advance", "unit": unit, "contents": list(contents),
-                           **({"end": end} if end is not None else {})})
+                           **({"end": end} if end is not None else {})}, protocol)
     if any(answer.get(key) != registered[key]
            for key in ("unit", "task_sha256", "initial_messages_sha256", "action_schema_sha256")):
         raise PPanelError("engine opening differs from the registered unit")
     return answer
 
 
-__all__ = ["HARNESS_COMMIT", "MAX_TURNS", "PANELS", "PPanelError", "action_schema_hashes", "advance",
-           "by_initial_hash", "case", "engine", "harness_root", "manifest", "parse_unit",
-           "price_check_units", "scenario_id", "units"]
+__all__ = ["ACTION_PROTOCOLS", "HARNESS_COMMIT", "MAX_TURNS", "PANELS", "PPanelError", "PROTOCOLS",
+           "action_schema_hashes", "advance", "by_initial_hash", "case", "engine", "harness_root", "manifest",
+           "parse_unit", "pins", "price_check_units", "scenario_id", "units"]

@@ -2,7 +2,8 @@
 
 The component gap read is Sonnet against untuned Mini (`price_check`, `remainder`). The open-teacher
 ceiling read is the six open teachers in three pairs on the same units (`<pair>_price_check`,
-`<pair>_remainder`).
+`<pair>_remainder`). `rerun` runs the gap read's arms on heldout-P8 and V3-BRIEF-REVIEW-DEV under
+action protocol v2; staging it checks the v2 engine's openings on the installed tree.
 """
 import argparse
 from hashlib import sha256
@@ -14,7 +15,7 @@ import subprocess
 import tempfile
 
 from lab_arena import p_panel_cases as cases
-from lab_arena.collection_p_panel_spec import ALL_STAGES, batch_id, plan, stage_arms, stage_units
+from lab_arena.collection_p_panel_spec import ALL_STAGES, batch_id, plan, stage_arms, stage_protocol, stage_units
 from scripts.collection_ranked_prospecting import _write_new
 
 OPENINGS_PER_ENGINE_RUN = 40
@@ -63,34 +64,36 @@ def export_tree(checkout, target, *, commit=cases.HARNESS_COMMIT):
     return verify_tree(target)
 
 
-def check_openings(root, units):
-    """Run the pinned engine on every unit's opening; each must match its registered hashes."""
+def check_openings(root, units, protocol="v1"):
+    """Run the protocol's pinned engine on every unit's opening; each must match its registered hashes."""
     keys = ("unit", "task_sha256", "initial_messages_sha256", "action_schema_sha256")
     for start in range(0, len(units), OPENINGS_PER_ENGINE_RUN):
         chunk = units[start:start + OPENINGS_PER_ENGINE_RUN]
-        openings = cases.engine(root, {"op": "openings", "units": chunk})["openings"]
+        openings = cases.engine(root, {"op": "openings", "units": chunk}, protocol)["openings"]
         if (len(openings) != len(chunk)
-                or any(opening.get("state") != "open" or any(opening.get(key) != cases.case(unit)[key] for key in keys)
+                or any(opening.get("state") != "open"
+                       or any(opening.get(key) != cases.case(unit, protocol)[key] for key in keys)
                        for unit, opening in zip(chunk, openings))):
             raise ValueError("staged P-panel tree does not rebuild the registered openings")
 
 
-def install(inputs, checkout, units):
+def install(inputs, checkout, units, protocol="v1"):
     """Install the pinned tree once under `<inputs>/p-panel/<commit>`; a second call only re-verifies it.
 
-    A new tree is exported and checked beside the target, then moved into place whole.
+    A new tree is exported and checked beside the target, then moved into place whole. The openings
+    are checked with the engine of the protocol about to run; the tree is the same for both.
     """
     from lab_arena.collection_p_panel_worker import verify_tree
     root = cases.harness_root(inputs)
     if root.exists():
-        check_openings(verify_tree(root), units)
+        check_openings(verify_tree(root), units, protocol)
         return root
     if checkout is None:
         raise ValueError("supply --poet-checkout to install the pinned Poet tree")
     root.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=root.parent))
     try:
-        check_openings(export_tree(checkout, staging), units)
+        check_openings(export_tree(checkout, staging), units, protocol)
         os.replace(staging, root)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -130,7 +133,8 @@ def cli(argv=None):
         if args.batch not in stages:
             parser.error("supplied batch differs from the frozen P-panel stages")
         manifest, batch, slots = plan(stages[args.batch])
-        install(args.directory.parent / "experiment-inputs", args.poet_checkout, stage_units(manifest["stage"]))
+        install(args.directory.parent / "experiment-inputs", args.poet_checkout, stage_units(manifest["stage"]),
+                stage_protocol(manifest["stage"]))
         with lock_pool_directory(args.directory):
             store_private_json(args.directory / (batch + ".json"), manifest)
         print(json.dumps({"batch": batch, "stage": manifest["stage"], "staged": True, "slots": len(slots)}))

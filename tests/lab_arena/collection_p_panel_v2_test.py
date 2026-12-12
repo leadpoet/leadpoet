@@ -1,0 +1,658 @@
+"""P-panel action protocol v2: each call is keyed by its tool's name (evaluation only).
+
+Under v1 a call is {"name", "arguments"}; on the wire, as sorted canonical JSON, "arguments" comes
+first, so a provider that decodes the strict schema in order commits to an argument key before it
+names the tool. On heldout-P8, Sonnet 5.5 started every file write with "path", which only
+read_file accepts, and never wrote a file. v2 runs beside v1 on the same tree, units and tasks; v1,
+its manifest and every v1 batch stay byte-identical. The `rerun` stage reruns the gap read's two arms
+on heldout-P8 and V3-BRIEF-REVIEW-DEV under v2; migration 939 withdraws the remainder's unissued
+Sonnet V3-BRIEF-REVIEW-DEV draws and migration 940 registers the rerun.
+"""
+
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+from types import SimpleNamespace
+
+import pytest
+
+from lab_arena import collection_p_panel_spec as spec
+from lab_arena import collection_vault as gateway
+from lab_arena import p_panel_campaign as campaign
+from lab_arena import p_panel_cases as cases
+from lab_arena import p_panel_engine as engine_v1
+from lab_arena import p_panel_engine_v2 as engine_v2
+from lab_arena.collection_pool import POOL_TERMS_HASH
+from lab_arena.contracts import canonical_json
+from lab_arena.ranked_campaign import REVISIONS, digest
+from lead_order_vault import envelope
+
+SONNET, MINI = campaign.MODELS
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+WITHDRAW = SCRIPTS / "939-withdraw-p-panel-remainder-brief-sonnet-draws.sql"
+RERUN = SCRIPTS / "940-p-panel-rerun-evaluation-roster.sql"
+HARNESS = os.environ.get("P_PANEL_TEST_HARNESS")
+requires_harness = pytest.mark.skipif(not HARNESS or not Path(HARNESS).is_dir(),
+                                      reason="set P_PANEL_TEST_HARNESS to a staged P-panel Poet tree")
+TOKEN = "unit-test-only-gateway-authentication"
+P8 = "heldout-P8:40000000"
+BRIEF = "V3-BRIEF-REVIEW-DEV:1"
+CONTACT = "contact-P9:40000000"
+RERUN_BATCH = "pool-482694d46c8644059ac316ebd0bb564489380791ff4ef0f6d01d5353c4b763e7"
+
+# Computed on origin/main before protocol v2 existed; none of these may ever change.
+V1_BATCHES = {
+    "price_check": ("pool-959c74246bae25664e7bd492daa512059339e1fed3fc6c563a5d3f70114fb721", 80, 161_600_000),
+    "remainder": ("pool-04db66531b1318264cea04c6e40f14500b43436efb488b12d224803a1511397b", 1520, 3_070_400_000),
+    "qwen_deepseek_price_check": ("pool-229354a5556900de9046e521a90c3abf390e71faca4569189de6fdcb36a64e99", 80,
+                                  14_700_000),
+    "kimi_mistral_price_check": ("pool-907e0816645f1e0ce19ddcfad15ef4034c786d4041cf2f941d1147fa550b3578", 80,
+                                 15_700_000),
+    "nemotron_flash_price_check": ("pool-5f542f2c86f65184b0488c2f3c0981e71babfffa8c11f86530e7345f51b2eca6", 80,
+                                   12_700_000),
+    "qwen_deepseek_remainder": ("pool-44ff423cf2ed8e2feb4f38f38ace51007f41b363c2c283102e373caeda977036", 1520,
+                                2_280_000_000),
+    "kimi_mistral_remainder": ("pool-2aef08f42928b224ad1afdc0a8dac887a4245ffc3a2e77d06875c51e08770197", 1520,
+                               3_040_000_000),
+    "nemotron_flash_remainder": ("pool-d5279b853c3a8b202fbb17ea702630fa918f69c09e41904d373606be1703fad8", 1520,
+                                 760_000_000),
+}
+V1_ENGINE_FILE = "88eeb3c094b596549fafe6d220c9186e965f6db3728114b7328af9701408fadb"
+V1_CASES_FILE = "2a6e3680e2a7a341af52faf07c4f9855d79cb21d94bae71acd7a5eb20e8a1493"
+
+TOOLS = [
+    {"function": {"name": "list_files", "parameters": {"type": "object", "properties": {}}}},
+    {"function": {"name": "read_file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
+                                                     "required": ["path"]}}},
+    {"function": {"name": "write_file", "parameters": {"type": "object", "properties": {
+        "path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}}},
+    {"function": {"name": "lookup", "parameters": {"type": "object", "properties": {
+        "query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}}},
+]
+
+
+# ---------------------------------------------------------------- v1 stays byte-identical
+
+
+@pytest.mark.parametrize("stage", sorted(V1_BATCHES))
+def test_every_v1_stage_keeps_its_batch_slots_and_caps(stage):
+    batch, count, cap = V1_BATCHES[stage]
+    manifest, planned, slots = spec.plan(stage)
+    assert planned == spec.batch_id(stage) == batch and len(slots) == count and sum(row[-1] for row in slots) == cap
+    assert spec.stage_protocol(stage) == "v1" and manifest["settings"]["action_protocol"] == "p_panel_json_actions_v1"
+    assert (manifest["cases_sha256"], manifest["engine_sha256"]) == (V1_CASES_FILE, V1_ENGINE_FILE)
+    assert manifest["cases"] == [cases.case(unit) for unit in spec.stage_units(stage)]
+
+
+def test_the_v1_engine_and_manifest_files_are_unchanged():
+    assert sha256(cases.ENGINE.read_bytes()).hexdigest() == cases.ENGINE_SHA256 == V1_ENGINE_FILE
+    assert sha256(cases.CASES.read_bytes()).hexdigest() == cases.CASES_SHA256 == V1_CASES_FILE
+    assert cases.pins() == cases.pins("v1") == (V1_CASES_FILE, V1_ENGINE_FILE)
+    assert spec.TEACHER_STAGES == tuple(f"{pair}_{stage}" for stage in spec.STAGES for pair in campaign.TEACHER_PAIRS)
+    assert spec.ALL_STAGES == spec.STAGES + spec.TEACHER_STAGES + spec.V2_STAGES and spec.V2_STAGES == ("rerun",)
+    # The v1 protocol text and schema shape are v1's own; v2 never changes them.
+    assert '"name"' in json.dumps(engine_v1.response_format(TOOLS)) and engine_v2.v1 is not engine_v1
+    assert engine_v1.PROTOCOL != engine_v2.PROTOCOL
+
+
+# ---------------------------------------------------------------- the v2 manifest
+
+
+def test_the_v2_manifest_has_v1_tasks_and_tree_and_its_own_openings():
+    first, second = cases.manifest("v1"), cases.manifest("v2")
+    assert sha256(cases.CASES_V2.read_bytes()).hexdigest() == cases.CASES_V2_SHA256
+    assert sha256(cases.ENGINE_V2.read_bytes()).hexdigest() == cases.ENGINE_V2_SHA256
+    assert second["schema"] == "collection.p-panel-cases.v2" and second["action_protocol"] == "p_panel_json_actions_v2"
+    assert {key: second[key] for key in ("experiment", "files", "harness_commit", "source")} == {
+        key: first[key] for key in ("experiment", "files", "harness_commit", "source")}
+    assert len(second["cases"]) == len(first["cases"]) == 800
+    for old, new in zip(first["cases"], second["cases"]):
+        assert set(new) == set(old)
+        assert (new["unit"], new["scenario_id"], new["task_sha256"]) == (old["unit"], old["scenario_id"], old["task_sha256"])
+        assert new["initial_messages_sha256"] != old["initial_messages_sha256"]
+        assert new["action_schema_sha256"] != old["action_schema_sha256"]
+    # Every opening and every schema names one unit and one protocol, never both protocols.
+    openings, schemas = cases.by_initial_hash(), cases.action_schema_hashes()
+    assert len(openings) == 1600 and sorted(set(openings.values())) == sorted(
+        (unit, protocol) for unit in cases.units() for protocol in cases.PROTOCOLS)
+    assert len(schemas) == 14 and sorted(schemas.values()) == ["v1"] * 7 + ["v2"] * 7
+    for protocol in cases.PROTOCOLS:
+        for case in cases.manifest(protocol)["cases"]:
+            assert openings[case["initial_messages_sha256"]] == (case["unit"], protocol)
+            assert schemas[case["action_schema_sha256"]] == protocol
+    with pytest.raises(cases.PPanelError, match="unknown"):
+        cases.manifest("v3")
+
+
+def test_a_changed_v2_manifest_is_refused(tmp_path, monkeypatch):
+    changed = tmp_path / "p_panel_cases_v2.json"
+    changed.write_bytes(cases.CASES_V2.read_bytes().replace(b"PH8-s40000000", b"PH8-s40000001", 1))
+    monkeypatch.setattr(cases, "CASES_V2", changed)
+    cases.manifest.cache_clear()
+    try:
+        with pytest.raises(cases.PPanelError, match="pinned release"):
+            cases.manifest("v2")
+    finally:
+        monkeypatch.undo()
+        cases.manifest.cache_clear()
+    assert cases.manifest("v2")["action_protocol"] == "p_panel_json_actions_v2"
+
+
+# ---------------------------------------------------------------- the v2 action schema
+
+
+def _key_order(text):
+    """Each object's keys in the order the text writes them."""
+    found = []
+    json.loads(text, object_pairs_hook=lambda pairs: found.append([key for key, _ in pairs]) or dict(pairs))
+    return found
+
+
+def test_the_v2_schema_keys_each_call_by_its_tool_name():
+    fmt = engine_v2.response_format(TOOLS)
+    assert (fmt["type"], fmt["json_schema"]["name"], fmt["json_schema"]["strict"]) == ("json_schema", "actions", True)
+    schema = fmt["json_schema"]["schema"]
+    assert schema["required"] == ["answer", "calls"] and schema["additionalProperties"] is False
+    assert schema["properties"]["answer"] == {"type": ["string", "null"]}
+    assert set(schema["properties"]) == {"answer", "calls"} and schema["properties"]["calls"]["type"] == "array"
+    branches = schema["properties"]["calls"]["items"]["anyOf"]
+    assert len(branches) == len(TOOLS)
+    for tool, branch in zip(TOOLS, branches):
+        name = tool["function"]["name"]
+        assert branch == {"type": "object", "properties": {name: engine_v1.strict_parameters(tool["function"]["parameters"])},
+                          "required": [name], "additionalProperties": False}
+
+
+def test_on_the_wire_each_v2_call_starts_with_the_tool_name_and_v1_calls_did_not():
+    for tool, branch in zip(TOOLS, engine_v2.response_format(TOOLS)["json_schema"]["schema"]["properties"]["calls"]
+                            ["items"]["anyOf"]):
+        name = tool["function"]["name"]
+        wire = canonical_json(branch)
+        # The call object's properties are the outermost "properties" written; its first key is the tool.
+        properties = json.loads(wire)["properties"]
+        assert list(properties) == [name]
+        assert wire.index('"properties":{"' + name + '":') < wire.index('"required"')
+    for branch in engine_v1.response_format(TOOLS)["json_schema"]["schema"]["properties"]["calls"]["items"]["anyOf"]:
+        # The defect: v1's call writes "arguments" before "name", so the tool is chosen last.
+        assert list(json.loads(canonical_json(branch))["properties"]) == ["arguments", "name"]
+    # write_file's own arguments come in sorted order, "content" then "path"; under v1 a reply that starts
+    # an argument object with "path" fits read_file only. Under v2 the tool is already named by then.
+    write = next(b for b in engine_v2.response_format(TOOLS)["json_schema"]["schema"]["properties"]["calls"]["items"]
+                 ["anyOf"] if "write_file" in b["properties"])
+    assert list(json.loads(canonical_json(write))["properties"]["write_file"]["properties"]) == ["content", "path"]
+
+
+def test_the_v2_protocol_text_keeps_v1_rules_and_names_the_new_call_shape():
+    text = engine_v2.PROTOCOL.format(calls=24, turns=64, tools="[]")
+    assert "Each call is an object with exactly one key, the tool's name, whose value is that tool's arguments" in text
+    assert '{"<tool name>": {<its arguments>}}' in text
+    for rule in ('empty "calls" list and your final reply in "answer"; that ends the case', "Unused optional "
+                 "arguments are null.", "At most 24 calls per reply and 64 replies in all.", "\n\nTools:\n[]"):
+        assert rule in text and rule in engine_v1.PROTOCOL.format(calls=24, turns=64, tools="[]")
+    assert (engine_v2.MAX_CALLS, engine_v2.MAX_TURNS, engine_v2.PANELS) == (
+        engine_v1.MAX_CALLS, engine_v1.MAX_TURNS, engine_v1.PANELS)
+    assert engine_v2.EngineError is engine_v2.v1.EngineError
+
+
+@pytest.mark.parametrize("call,parsed", [
+    ({"write_file": {"path": "a", "content": "b"}}, ("write_file", {"path": "a", "content": "b"})),
+    ({"list_files": {}}, ("list_files", {})),
+    ({"no_such_tool": {}}, ("no_such_tool", {})),
+    ({}, None),
+    ({"read_file": {"path": "a"}, "write_file": {"path": "a", "content": ""}}, None),
+    ({"name": "write_file", "arguments": {"path": "a", "content": ""}}, None),  # a v1 call is not a v2 call
+    (["write_file", {}], None),
+    ("write_file", None),
+])
+def test_a_v2_call_is_an_object_with_exactly_one_tool_key(call, parsed):
+    assert engine_v2._call(call) == parsed
+
+
+def test_the_v2_engine_loads_v1_from_its_sibling_source_without_touching_v1():
+    assert engine_v2.v1.__file__ == str(Path(engine_v1.__file__).resolve())
+    for name in ("verify_tree", "_load", "strict_parameters", "_arguments", "_output", "_digest", "case_reference"):
+        assert getattr(engine_v2.v1, name).__code__.co_filename == engine_v2.v1.__file__
+    # v1's own module keeps its own protocol text; v2's text never leaks into it.
+    assert engine_v1.PROTOCOL == engine_v2.v1.PROTOCOL != engine_v2.PROTOCOL
+    source = Path(engine_v2.__file__).read_text(encoding="utf-8")
+    assert re.findall(r"^(?:import|from) (\S+)", source, re.M) == ["__future__", "json", "os", "sys", "types"]
+
+
+# ---------------------------------------------------------------- the rerun stage
+
+
+def test_the_rerun_runs_both_gap_read_arms_on_heldout_p8_and_brief_under_v2():
+    manifest, batch, slots = spec.plan("rerun")
+    assert batch == spec.batch_id("rerun") == RERUN_BATCH and spec.protocol_stage("v2") == "rerun"
+    assert spec.stage_protocol("rerun") == "v2" and spec.protocol_stage("v1") is None
+    units = spec.stage_units("rerun")
+    assert units == [unit for unit in cases.units() if unit.startswith(("heldout-P8:", "V3-BRIEF-REVIEW-DEV:"))]
+    assert len(units) == 400 and len(slots) == 800 and [row[1] for row in slots] == list(range(800))
+    assert sorted(units) == sorted(unit for stage in spec.STAGES for unit in spec.stage_units(stage)
+                                   if not unit.startswith("contact-"))
+    for index, unit in enumerate(units):
+        sonnet, mini = slots[2 * index:2 * index + 2]
+        assert sonnet[2] == mini[2] == cases.scenario_id(unit)
+        assert (sonnet[3], mini[3], sonnet[4], mini[4], sonnet[5], mini[5]) == (SONNET, MINI, 1, 1, 3_890_000, 150_000)
+    # The ceiling: 400 units x (3,890,000 + 150,000) micro-USD of provider caps, 1,616.00 USD.
+    assert sum(row[-1] for row in slots) == 400 * sum(campaign.CAPS_MICROUSD.values()) == 1_616_000_000
+    assert manifest["settings"]["action_protocol"] == "p_panel_json_actions_v2"
+    assert (manifest["cases_sha256"], manifest["engine_sha256"]) == (cases.CASES_V2_SHA256, cases.ENGINE_V2_SHA256)
+    assert manifest["cases"] == [cases.case(unit, "v2") for unit in units]
+    remainder = spec.plan("remainder")[0]
+    same = ("schema", "mode", "use", "terms_sha256", "payment_rule", "reward_rate_bps", "harness_commit", "arms",
+            "experiment", "split")
+    assert {key: manifest[key] for key in same} == {key: remainder[key] for key in same}
+    assert {**manifest["settings"], "action_protocol": None} == {**remainder["settings"], "action_protocol": None}
+    assert set(manifest) == set(remainder) and manifest["stage"] == "rerun"
+    assert manifest["terms_sha256"] == POOL_TERMS_HASH and manifest["reward_rate_bps"] == 13000
+    assert all(spec.slot_cap("rerun", row[1], row[3]) == row[-1] for row in slots)
+    loaded = spec.load(manifest)
+    assert loaded.batch_id == batch and len(loaded.slots) == 800
+
+
+def test_the_rerun_receipts_are_the_ones_migration_940_approves():
+    preview = pytest.importorskip("scripts.collection_p_panel").preview
+    sql = RERUN.read_text(encoding="utf-8")
+    _, _, slots = spec.plan("rerun")
+    for scope, rows, cost, digest_hex in (
+            ("canary", slots[:2], 4_040_000, "47faf88f625020b0a8b6bf857c844e9a550f4c30f81503e73887be3d71bceeae"),
+            ("remainder", slots[2:], 1_611_960_000, "da5ef6226cc4720344bb9b93fc453d9c7b8959ebb5447e37174e01810019de62")):
+        receipt, result = preview("rerun", scope)
+        assert receipt["slots"] == rows and receipt["scope"] == f"{spec.EXPERIMENT}-rerun-{scope}"
+        assert (result["scope_sha256"], result["maximum_inference_microusd"]) == (digest_hex, cost)
+        assert sql.count(f"'{digest_hex}'") == 2 and f"('{digest_hex}',{len(rows)},{cost}::bigint)" in sql
+        assert f",{len(rows)},{cost})" in sql
+    assert preview("rerun")[1]["scope_sha256"] not in sql
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted([
+        "47faf88f625020b0a8b6bf857c844e9a550f4c30f81503e73887be3d71bceeae",
+        "da5ef6226cc4720344bb9b93fc453d9c7b8959ebb5447e37174e01810019de62"])
+
+
+# ---------------------------------------------------------------- campaign and replay (stub engine)
+
+
+def _stub(monkeypatch):
+    """A stub engine that records the protocol it was asked for and returns that protocol's opening."""
+    asked = []
+    opening = [{"role": "system", "content": "system"}, {"role": "user", "content": "user"}]
+    formats = {"v1": {"type": "json_schema", "json_schema": {"name": "v1"}},
+               "v2": {"type": "json_schema", "json_schema": {"name": "v2"}}}
+
+    def registered(unit, protocol="v1"):
+        return {"unit": unit, "scenario_id": cases.scenario_id(unit), "task_sha256": "a" * 64,
+                "initial_messages_sha256": digest(opening), "action_schema_sha256": digest(formats[protocol])}
+
+    def advance(root, unit, contents, *, end=None, protocol="v1"):
+        asked.append(protocol)
+        identity = {k: registered(unit, protocol)[k] for k in ("unit", "task_sha256", "initial_messages_sha256",
+                                                               "action_schema_sha256")}
+        messages = [dict(m) for m in opening]
+        for index, content in enumerate(contents):
+            if not json.loads(content)["calls"]:
+                return {**identity, "state": "terminal", "finish": "answered", "turns": len(contents),
+                        "tool_call_counts": {"write_file": index}, "passed": True, "score": 1.0, "hard_fail": False,
+                        "verdict": {}}
+            messages += [{"role": "assistant", "content": content}, {"role": "user", "content": str(index)}]
+        return {**identity, "state": "open", "messages": messages, "response_format": formats[protocol],
+                "tool_call_counts": {}}
+
+    monkeypatch.setattr(campaign, "cases", SimpleNamespace(
+        advance=advance, case=registered, pins=cases.pins, scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
+        HARNESS_COMMIT=cases.HARNESS_COMMIT))
+    return asked, formats
+
+
+def _scripted(model, script):
+    sent = []
+
+    def call(body):
+        index = len(sent)
+        reply = {"id": f"gen-{index}", "model": REVISIONS[model],
+                 "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+                 "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": script[index]}}]}
+        sent.append((body, reply))
+        return reply
+
+    return call, sent
+
+
+def _exchanges(sent):
+    return [{"id": f"eval-{i}", "request_sha256": digest(body), "generation_id": reply["id"],
+             "response": json.dumps(reply)} for i, (body, reply) in enumerate(sent)]
+
+
+WRITE_V2 = json.dumps({"answer": None, "calls": [{"write_file": {"path": "qualification.json", "content": "{}"}}]})
+DONE = json.dumps({"answer": "insufficient", "calls": []})
+
+
+@pytest.mark.parametrize("model", campaign.MODELS)
+def test_a_v2_run_sends_the_v2_schema_records_v2_provenance_and_replays_only_as_v2(monkeypatch, model):
+    asked, formats = _stub(monkeypatch)
+    call, sent = _scripted(model, [WRITE_V2, DONE])
+    grade = campaign.run_case("root", P8, model, call, protocol="v2")
+    assert set(asked) == {"v2"} and [body["response_format"] for body, _ in sent] == [formats["v2"]] * 2
+    assert (grade["finish"], grade["passed"], grade["turns"]) == ("answered", True, 2)
+    assert (grade["provenance"]["cases_sha256"], grade["provenance"]["engine_sha256"]) == cases.pins("v2")
+    assert grade["provenance"]["action_schema_sha256"] == digest(formats["v2"])
+    asked.clear()
+    replayed = campaign.replay("root", P8, model, _exchanges(sent), protocol="v2")
+    assert set(asked) == {"v2"}
+    assert {k: v for k, v in replayed.items() if k != "seconds"} == {k: v for k, v in grade.items() if k != "seconds"}
+    # The same exchanges never replay under v1: the first request it would build differs.
+    with pytest.raises(campaign.PPanelCampaignError, match="differs from the original provider exchange"):
+        campaign.replay("root", P8, model, _exchanges(sent))
+    # A v1 run of the same unit keeps the v1 grade shape and the v1 pins.
+    v1_call, _ = _scripted(model, [WRITE_V2, DONE])
+    v1_grade = campaign.run_case("root", P8, model, v1_call)
+    assert set(v1_grade) == set(grade) and set(v1_grade["provenance"]) == set(grade["provenance"])
+    assert (v1_grade["provenance"]["cases_sha256"], v1_grade["provenance"]["engine_sha256"]) == cases.pins("v1")
+
+
+# ---------------------------------------------------------------- gateway
+
+
+def _fake_hash(unit, model, history, protocol):
+    return sha256(json.dumps([unit, model, list(history), protocol]).encode()).hexdigest()
+
+
+@pytest.fixture
+def gate(monkeypatch, tmp_path):
+    monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", TOKEN)
+    monkeypatch.setenv(cases.HARNESS_ENV, str(tmp_path))
+    monkeypatch.setattr(gateway, "route_prices", lambda *args, **kwargs: {"internal_reasoning": "0"})
+    seen = []
+
+    def wire(root, unit, model, history, protocol="v1"):
+        assert Path(root) == tmp_path
+        seen.append((unit, model, list(history), protocol))
+        return _fake_hash(unit, model, history, protocol)
+
+    monkeypatch.setattr(campaign, "wire_hash", wire)
+    return seen
+
+
+def _doc(protocol, model=SONNET, unit=P8, turn=0, *, opening=None, schema=None, request_hash=None):
+    history = [f"visible reply {index}" for index in range(turn)]
+    doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request=f"eval-{turn}", job="job",
+               lease="lease", boot="boot", envelope_hash="b" * 64, hotkey="miner",
+               request_hash=request_hash or _fake_hash(unit, model, history, protocol), model=model,
+               route=campaign.ROSTER_ROUTES[model], limits=campaign.provider_policy(model)["max_price"],
+               tokens=campaign.MAX_OUTPUT_TOKENS, wire_bytes=4096,
+               initial_messages_sha256="sha256:" + cases.case(unit, opening or protocol)["initial_messages_sha256"],
+               response_schema_sha256="sha256:" + cases.case(unit, schema or protocol)["action_schema_sha256"],
+               assistant_history=history)
+    if turn:
+        doc.update(previous_transcript_prefix_sha256="sha256:" + "c" * 64,
+                   previous_assistant_content_sha256="sha256:" + "d" * 64)
+    return doc
+
+
+def _consume(doc, calls):
+    def rpc(name, args):
+        calls.append((name, args))
+        return dict(authorized=True, request_hash=args["p_hash"], boot=args["p_boot"])
+
+    return gateway.consume(SimpleNamespace(rpc=rpc), doc, envelope.reservation_mac(TOKEN.encode(), doc))
+
+
+@pytest.mark.parametrize("model", campaign.MODELS)
+@pytest.mark.parametrize("unit", [P8, BRIEF])
+@pytest.mark.parametrize("turn", [0, 2])
+def test_a_v2_request_is_rebuilt_by_the_v2_engine_and_bound_to_the_rerun_batch(gate, model, unit, turn):
+    calls = []
+    doc = _doc("v2", model, unit, turn)
+    _consume(doc, calls)
+    [(name, args)] = calls
+    assert name == "collection_consume_evaluation_request_v1" and args["p_batch"] == RERUN_BATCH
+    assert (args["p_scenario"], args["p_model"], args["p_hash"]) == (cases.scenario_id(unit), model, doc["request_hash"])
+    assert gate == [(unit, model, doc["assistant_history"], "v2")]
+
+
+def test_a_v1_request_of_the_same_unit_keeps_the_job_row_path(gate):
+    calls = []
+    _consume(_doc("v1", MINI, P8, 1), calls)
+    [(name, args)] = calls
+    assert name == "collection_consume_evaluation_request_v2" and "p_batch" not in args
+    assert gate == [(P8, MINI, ["visible reply 0"], "v1")]
+
+
+V2_REFUSALS = {
+    # Neither protocol's opening verifies with the other's schema.
+    "v2_opening_with_v1_schema": (lambda: _doc("v2", schema="v1"), "policy"),
+    "v1_opening_with_v2_schema": (lambda: _doc("v1", schema="v2"), "policy"),
+    # A request rebuilt under the other protocol is not the request the engine expects.
+    "v2_opening_with_the_v1_request": (lambda: _doc("v2", request_hash=_fake_hash(P8, SONNET, [], "v1")), "wire"),
+    "v1_opening_with_the_v2_request": (lambda: _doc("v1", request_hash=_fake_hash(P8, SONNET, [], "v2")), "wire"),
+    # The rerun has heldout-P8 and V3-BRIEF-REVIEW-DEV only, and only the gap read's two arms.
+    "v2_contact_unit": (lambda: _doc("v2", unit=CONTACT), "policy"),
+    "v2_teacher": (lambda: _doc("v2", campaign.ROSTER_MODELS[2]), "policy"),
+    "v2_mini_on_the_sonnet_route": (lambda: {**_doc("v2", MINI), "route": campaign.ROUTES[SONNET]}, "policy"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(V2_REFUSALS))
+def test_the_gateway_refuses_cross_protocol_and_out_of_stage_requests_before_any_reservation(gate, case):
+    build, reason = V2_REFUSALS[case]
+    calls = []
+    with pytest.raises(ValueError, match=reason):
+        _consume(build(), calls)
+    assert calls == []
+
+
+# ---------------------------------------------------------------- the real engine (staged tree)
+
+
+def _v1_form(content):
+    action = json.loads(content)
+    return json.dumps({"calls": [{"name": name, "arguments": args} for call in action["calls"]
+                                 for name, args in call.items()], "answer": action["answer"]})
+
+
+def _script(unit):
+    write = {"write_file": {"path": "qualification.json", "content": json.dumps({"decision": "insufficient"})}}
+    return [json.dumps({"answer": None, "calls": [{"list_files": {}}]}),
+            json.dumps({"answer": None, "calls": [{"read_file": {"path": "research-order.md"}}]}),
+            json.dumps({"answer": None, "calls": [write]}),
+            json.dumps({"answer": None, "calls": [{"list_files": {}}]}),
+            json.dumps({"answer": "insufficient", "calls": []})]
+
+
+@requires_harness
+@pytest.mark.parametrize("unit", [P8, BRIEF])
+def test_a_scripted_v2_run_writes_its_file_and_grades_as_the_same_v1_actions_do(unit):
+    script = _script(unit)
+    v2_open = cases.advance(HARNESS, unit, script[:-1], protocol="v2")
+    v1_open = cases.advance(HARNESS, unit, [_v1_form(c) for c in script[:-1]])
+    assert v2_open["state"] == v1_open["state"] == "open"
+    assert v2_open["action_schema_sha256"] == cases.case(unit, "v2")["action_schema_sha256"]
+    # Every tool result is the same under both protocols; the write landed in the workspace.
+    v2_results = [m["content"] for m in v2_open["messages"][3::2]]
+    v1_results = [m["content"] for m in v1_open["messages"][3::2]]
+    assert v2_results == v1_results and len(v2_results) == 4
+    assert "qualification.json" in json.loads(v2_results[3])["tool_results"][0]["output"]
+    assert v2_open["tool_call_counts"] == v1_open["tool_call_counts"] == {"list_files": 2, "read_file": 1,
+                                                                          "write_file": 1}
+    # Only the opening and the action schema differ: v2's carries v2's protocol and its own schema.
+    assert v2_open["messages"][0]["content"] != v1_open["messages"][0]["content"]
+    assert v2_open["messages"][1] == v1_open["messages"][1]
+    assert v2_open["task_sha256"] == v1_open["task_sha256"]
+    v2_end = cases.advance(HARNESS, unit, script, protocol="v2")
+    v1_end = cases.advance(HARNESS, unit, [_v1_form(c) for c in script])
+    keys = ("state", "finish", "turns", "tool_call_counts", "score", "hard_fail", "passed", "verdict")
+    assert {k: v2_end[k] for k in keys} == {k: v1_end[k] for k in keys}
+    assert v2_end["finish"] == "answered"
+    # A call in the other protocol's shape is an invalid action, graded like any other.
+    assert cases.advance(HARNESS, unit, [_v1_form(script[0])], protocol="v2")["finish"] == "invalid_actions"
+    assert cases.advance(HARNESS, unit, [script[0]])["finish"] == "invalid_actions"
+
+
+@requires_harness
+@pytest.mark.parametrize("unit", [P8, BRIEF])
+def test_the_real_v2_schema_names_every_tool_first(unit):
+    opening = cases.advance(HARNESS, unit, [], protocol="v2")
+    branches = opening["response_format"]["json_schema"]["schema"]["properties"]["calls"]["items"]["anyOf"]
+    names = [next(iter(branch["properties"])) for branch in branches]
+    assert "write_file" in names and "read_file" in names
+    for name, branch in zip(names, branches):
+        assert list(json.loads(canonical_json(branch))["properties"]) == [name] and branch["required"] == [name]
+    assert "Each call is an object with exactly one key" in opening["messages"][0]["content"]
+
+
+@requires_harness
+@pytest.mark.parametrize("model", campaign.MODELS)
+def test_the_real_v2_run_replays_as_v2_and_never_as_v1(model):
+    script = _script(P8)
+    call, sent = _scripted(model, script)
+    grade = campaign.run_case(HARNESS, P8, model, call, protocol="v2")
+    assert grade["finish"] == "answered" and grade["counts"]["requests"] == 5
+    assert grade["provenance"]["action_schema_sha256"] == cases.case(P8, "v2")["action_schema_sha256"]
+    replayed = campaign.replay(HARNESS, P8, model, _exchanges(sent), protocol="v2")
+    assert {k: v for k, v in replayed.items() if k != "seconds"} == {k: v for k, v in grade.items() if k != "seconds"}
+    with pytest.raises(campaign.PPanelCampaignError, match="differs from the original provider exchange"):
+        campaign.replay(HARNESS, P8, model, _exchanges(sent))
+    # The gateway's wire check: v1 builds a different opening request, and v1 reads a v2 history as an
+    # invalid action that has already ended the unit.
+    assert campaign.wire_hash(HARNESS, P8, model, script[:2], protocol="v2") == digest(sent[2][0])
+    assert campaign.wire_hash(HARNESS, P8, model, [], protocol="v2") == digest(sent[0][0])
+    assert campaign.wire_hash(HARNESS, P8, model, []) != digest(sent[0][0])
+    with pytest.raises(ValueError, match="p_panel_evaluation_already_terminal"):
+        campaign.wire_hash(HARNESS, P8, model, script[:2])
+
+
+# ---------------------------------------------------------------- migrations 939 and 940
+
+
+def _sql(path):
+    return path.read_text(encoding="utf-8")
+
+
+def _numbers():
+    return sorted(int(path.name.split("-", 1)[0]) for path in SCRIPTS.glob("[0-9]*-*.sql"))
+
+
+def test_939_withdraws_only_the_unissued_sonnet_brief_draws_of_the_remainder():
+    sql = _sql(WITHDRAW)
+    assert _numbers().count(939) == 1
+    _, batch, slots = spec.plan("remainder")
+    assert f"p_panel_remainder constant text:='{batch}';" in sql and batch == V1_BATCHES["remainder"][0]
+    assert f"sonnet constant text:='{SONNET}';" in sql
+    brief = [row for row in slots if row[2].startswith("PBR-")]
+    assert [row[1] for row in brief] == list(range(380, 760))
+    withdrawn = [row[1] for row in brief if row[3] == SONNET]
+    assert withdrawn == list(range(380, 759, 2)) and len(withdrawn) == 190
+    assert all(row[3] == MINI for row in brief if row[1] % 2)
+    # One DELETE, of selected draws with no job, in exactly that slot range; nothing else is written.
+    assert sql.count("DELETE FROM") == 1 and "DELETE FROM public.collection_selected_slots t" in sql
+    assert sql.count("t.slot BETWEEN 380 AND 758 AND t.slot%2=0") == 2
+    assert sql.count("AND NOT EXISTS (SELECT FROM public.collection_jobs j") == 2
+    for verb in ("UPDATE ", "INSERT ", "ALTER ", "CREATE ", "DROP ", "TRUNCATE"):
+        assert verb not in sql.split("BEGIN;", 1)[1], verb
+    assert "work_rank" not in sql.split("BEGIN;", 1)[1] and "held_evaluation_draws" not in sql.split("BEGIN;", 1)[1]
+    assert "(x.scenario LIKE 'PBR-s%') <> (x.n-1 BETWEEN 380 AND 759)" in sql
+    assert "IF left_ready<>0 OR removed>190 THEN" in sql
+    assert spec.batch_id("rerun") not in sql
+
+
+def _constants(sql):
+    return dict(re.findall(r"^\s*([a-z0-9_]+) constant text:='([^']*)';", sql, re.M))
+
+
+def _concat(expr, names, known=None):
+    out = []
+    for part in (piece.strip() for piece in expr.split("||")):
+        literal = re.fullmatch(r"'((?:[^']|'')*)'", part)
+        quoted = re.fullmatch(r"quote_literal\(([a-z0-9_]+)\)", part)
+        if part == "known":
+            out.append(known)
+        elif quoted:
+            out.append("'" + names[quoted[1]] + "'")
+        elif literal:
+            out.append(literal[1].replace("''", "'"))
+        else:
+            raise AssertionError("unexpected expression part: " + part)
+    return "".join(out)
+
+
+def _predicates(sql):
+    names = _constants(sql)
+    known = _concat(re.search(r"^\s*known text:=(.*);$", sql, re.M)[1], names)
+    return tuple(_concat(re.search(rf"^\s*{which} text:=(.*);$", sql, re.M)[1], names, known)
+                 for which in ("marker", "extended"))
+
+
+def _dispatch(sql, which):
+    names = _constants(sql)
+    found = re.search(rf"^\s*{which}:=format\('((?:[^']|'')*)',(.*)\);$", sql, re.M)
+    parts = found[1].replace("''", "'").split("%L")
+    args = [names[name.strip()] for name in found[2].split(",")]
+    return parts[0] + "".join("'" + arg + "'" + part for arg, part in zip(args, parts[1:]))
+
+
+def test_940_registers_exactly_the_rerun_plan():
+    sql = _sql(RERUN)
+    names = _constants(sql)
+    manifest, batch, slots = spec.plan("rerun")
+    assert _numbers().count(940) == 1
+    assert names["p_panel_rerun"] == batch == RERUN_BATCH
+    assert names["poet_commit"] == cases.HARNESS_COMMIT and names["terms"] == POOL_TERMS_HASH
+    assert (names["sonnet"], names["mini"]) == campaign.MODELS
+    units = json.loads(re.search(r"pp_units constant jsonb:='(\[.*?\])'::jsonb;", sql, re.S)[1])
+    assert units == [row[2] for row in slots[::2]] == [row[2] for row in slots[1::2]] and len(set(units)) == 400
+    assert "generate_series(0,799)" in sql and "slot BETWEEN 0 AND 799" in sql and sql.count("slot BETWEEN") == 2
+    assert "jsonb_agg(CASE WHEN slot%2=0 THEN sonnet ELSE mini END ORDER BY slot)" in sql
+    assert "VALUES(p_panel_rerun,'evaluation','evaluation_chat_v1',pp_routes,pp_caps,ARRAY[0,1],64)" in sql
+    assert ("pp_routes constant jsonb:=jsonb_build_object(sonnet,'google-vertex/global',mini,'primeintellect/flex');"
+            in sql and campaign.ROUTES == {SONNET: "google-vertex/global", MINI: "primeintellect/flex"})
+    assert "pp_caps constant jsonb:=jsonb_build_object(sonnet,3890000,mini,150000);" in sql
+    assert campaign.CAPS_MICROUSD == {SONNET: 3_890_000, MINI: 150_000}
+    assert "budget_microusd=CASE WHEN slot%%2=0 THEN 3890000 ELSE 150000 END" in sql
+    assert re.findall(r"scenario_id ~ '([^']+)'", sql) == [r"^(PH8|PBR)-s[1-9][0-9]{0,7}$"]
+    assert all(re.fullmatch(r"^(PH8|PBR)-s[1-9][0-9]{0,7}$", unit) for unit in units)
+    assert "deepline_key_id IS NULL AND reward_rate_bps IS NOT DISTINCT FROM 13000" in sql
+    assert "WHERE b.batch_id IN (p_panel_price_check,p_panel_remainder) AND u ~ '^(PH8|PBR)-')" in sql
+    assert names["p_panel_price_check"] == V1_BATCHES["price_check"][0]
+    assert names["p_panel_remainder"] == V1_BATCHES["remainder"][0]
+    # 1,616.00 USD of caps paid by miners, 2,100.80 USD of SN71 subnet emissions at the 1.30x rate.
+    assert "1,616,000,000 micro-USD" in sql and "2,100.80 USD of SN71 subnet emissions" in sql
+    assert 1_616_000_000 * 13_000 // 10_000 == 2_100_800_000
+
+
+def test_940_chains_onto_929_922_and_leaves_the_v1_job_row_list_alone():
+    sql = _sql(RERUN)
+    before = _sql(SCRIPTS / "929-p-panel-open-teacher-price-check-rosters.sql")
+    remainder = _sql(SCRIPTS / "922-p-panel-remainder-evaluation-roster.sql")
+    marker_929, extended_929 = _predicates(before)
+    marker, extended = _predicates(sql)
+    assert marker == extended_929 and extended == marker[:-1] + ",'" + RERUN_BATCH + "')"
+    names_929, names = _constants(before), _constants(sql)
+    assert all(names[name] == value for name, value in names_929.items() if value.startswith("pool-"))
+    assert "IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters WHERE batch_id=pp_open_nemotron_flash)" in sql
+    assert "IF strpos(body,pp_open_nemotron_flash)=0 THEN RAISE EXCEPTION 'unexpected synthetic key scope predecessor'" in sql
+    # 922 last wrote the Mini dispatch guard and the roster sizes; nothing between 922 and 940 rewrote them.
+    assert _dispatch(sql, "old_dispatch") == _dispatch(remainder, "new_dispatch")
+    assert _dispatch(sql, "new_dispatch") == _dispatch(sql, "old_dispatch")[:-2] + ",'" + RERUN_BATCH + "'))"
+    sizes = "total NOT IN (72,80,96,160,200,600,1520)"
+    assert remainder.count(sizes) == 2 and sql.count(sizes) == 2
+    assert sql.count("total NOT IN (72,80,96,160,200,600,800,1520)") == 2
+    for path in SCRIPTS.glob("[0-9]*-*.sql"):
+        if 922 < int(path.name.split("-", 1)[0]) < 940:
+            text = _sql(path)
+            assert "total NOT IN" not in text and "old_dispatch" not in text, path.name
+    # The job-row path (v2 consume, the v1 protocol's) never names the rerun batch.
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "EXECUTE replace(body,v2_marker" not in sql
+    for path in SCRIPTS.glob("[0-9]*-*.sql"):
+        text = _sql(path)
+        if RERUN_BATCH in text:
+            assert path == RERUN, path.name
+    assert "the v1 job-row path names the v2 rerun batch" in sql
+    # The single-turn size list is checked only where it lives (consume), never in the job guard.
+    assert "OR (f=consume_fn AND strpos(body,'CASE WHEN total IN (96,160,200,600) THEN 1')=0) THEN" in sql
+    assert "'CASE WHEN total IN (96,160,200,600) THEN 1'" in _sql(SCRIPTS / "911-email-rl-evaluation-rosters.sql")
+    # 940 refuses to run before 939 has withdrawn the remainder's unissued Sonnet BRIEF draws.
+    assert "THEN RAISE EXCEPTION 'migration 940 requires migration 939'; END IF;" in sql
+    assert sql.count("t.slot BETWEEN 380 AND 758 AND t.slot%2=0") == 1
+    assert "<> 2 THEN" in sql and "approved 940 evaluation scopes differ" in sql

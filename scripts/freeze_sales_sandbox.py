@@ -841,13 +841,13 @@ def freeze(
                 archive_entry(z, prefix + "runs/" + o.run + ".jsonl", blob)
                 if pair is not None:
                     pair = strip_pair_reasoning(pair)
-                    kind = validate_pair(row, pair)
                     if not reason and (flip := student_side_flip(pair)):
                         # The student's action is never a chosen target: the run trains, the pair does not.
                         diagnostic_pairs[flip] += 1
                         archive_entry(z, "diagnostics/pairs/" + o.run + ".jsonl", encoded(pair))
                         pair = None
                 if pair is not None:
+                    kind = validate_pair(row, pair)
                     if reason:
                         diagnostic_pairs[reason] += 1
                     else:

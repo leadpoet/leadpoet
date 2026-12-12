@@ -359,10 +359,12 @@ def test_freeze_drops_a_pair_that_would_flip_and_strips_the_rest(tmp_path, monke
 
     kept = _student_pair({"role": "assistant", "content": "send", "reasoning": "student why"}, run="kept")
     tie = _student_pair({"role": "assistant", "content": "hold", "reasoning": "student why"}, run="tie")
-    monkeypatch.setattr(f, "packs", lambda *_: ((r, p, "private") for r, p in (kept, tie)))
+    exact = _student_pair({}, run="exact")  # equal once stripped: dropped, not a failed freeze
+    exact[1]["rejected"] = dict(exact[1]["chosen"], reasoning="student why")
+    monkeypatch.setattr(f, "packs", lambda *_: ((r, p, "private") for r, p in (kept, tie, exact)))
     m = f.freeze(tmp_path, tmp_path / "frozen", snapshot="a" * 64)
-    assert m["diagnostic_correction_pairs"] == {"student_action_tie": 1}
-    assert m["training_eligible_runs"] == 2  # the tie's run still trains; only its pair is dropped
+    assert m["diagnostic_correction_pairs"] == {"student_action_tie": 2}
+    assert m["training_eligible_runs"] == 3  # the tie's run still trains; only its pair is dropped
     with ZipFile(tmp_path / "frozen" / "sources.zip") as z:
         names = set(z.namelist())
         assert {"pairs/kept.jsonl", "diagnostics/pairs/tie.jsonl"} <= names and "pairs/tie.jsonl" not in names
@@ -379,8 +381,9 @@ def test_funded_student_effort_and_tokens_are_read_from_its_receipts(monkeypatch
     docs = {"manifest": {"experiment": {"reasoning_effort": "none"}, "calls": {"sha256": "c"}},
             "generation-receipts": [{"usage": {"completion_tokens_details": {"reasoning_tokens": 0}}}] * 3}
     monkeypatch.setattr(source, "read_artifact", lambda _o, _b, _r, kind, *_: docs[kind])
+    monkeypatch.setattr(source, "_cached_source_reasoning", lambda *a: tuple(source._read_source_reasoning(*a).items()))
     assert source.funded_source_reasoning(None, student) == {"requested_effort": "none", "reasoning_tokens": 0}
     docs["generation-receipts"] = [{"usage": {}}]  # an unreported count stays unknown, never zero
     del docs["manifest"]["experiment"]["reasoning_effort"]
-    assert source.funded_source_reasoning(None, student) == {"requested_effort": "low", "reasoning_tokens": None}
+    assert source.funded_source_reasoning(None, student) == {"requested_effort": None, "reasoning_tokens": None}
     assert source.funded_source_reasoning(None, {}) == {"requested_effort": None, "reasoning_tokens": None}

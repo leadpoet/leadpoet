@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 from uuid import UUID
 
@@ -211,16 +212,37 @@ def funded_source_reasoning(objects, student):
 
     Unknown values stay None: an exporter must never read a missing count as zero.
     """
+    origin = student.get("origin") or {}
+    try:
+        key = (origin["batch_id"], origin["job_id"], origin["artifact_sha256"])
+    except (KeyError, TypeError):
+        return {"requested_effort": None, "reasoning_tokens": None}
+    # Artifacts are content-addressed, so sibling pairs of one funded source share a read.
+    return dict(_source_reasoning(objects, *key))
+
+
+@lru_cache(maxsize=4096)
+def _cached_source_reasoning(objects, batch, run, artifact):
+    return tuple(_read_source_reasoning(objects, batch, run, artifact).items())
+
+
+def _source_reasoning(objects, batch, run, artifact):
+    try:
+        return _cached_source_reasoning(objects, batch, run, artifact)
+    except TypeError:  # an unhashable object store
+        return tuple(_read_source_reasoning(objects, batch, run, artifact).items())
+
+
+def _read_source_reasoning(objects, batch, run, artifact):
     from lab_arena.collection_trajectories import _tokens
 
-    origin = student.get("origin") or {}
     result = {"requested_effort": None, "reasoning_tokens": None}
     try:
-        batch, run = origin["batch_id"], origin["job_id"]
-        manifest = read_artifact(objects, batch, run, "manifest", {"sha256": origin["artifact_sha256"]}, 1 << 20)
-        # Comparison batches without an arm effort ran at the broker default.
-        result["requested_effort"] = manifest["experiment"].get("reasoning_effort", "low")
+        manifest = read_artifact(objects, batch, run, "manifest", {"sha256": artifact}, 1 << 20)
+        # An arm without a frozen effort is not inferred: unknown stays None.
+        result["requested_effort"] = manifest["experiment"].get("reasoning_effort")
         calls = read_artifact(objects, batch, run, "generation-receipts", manifest["calls"], 128 << 20)
+        # The whole source run's total, so a reasoning turn anywhere before the mistake shows.
         result["reasoning_tokens"] = _tokens(calls, 0)["reasoning_tokens"]
     except (KeyError, TypeError, ValueError, AttributeError):
         pass

@@ -5,13 +5,14 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from tempfile import NamedTemporaryFile
 
 from Leadpoet.utils.subnet_epoch import OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT, read_subnet_epoch_snapshot
 from lab_arena import chain, signing
 from lab_arena.local_weight_signer import HttpsJsonRpcTransport
 from lab_arena.store import ArenaStore
+from leadpoet_canonical.production_parity_boundary_v2 import PRODUCTION_CHAIN_HOST
 from leadpoet_canonical.arena_weights import (
     COLLECTION_BASIS_SCHEMA, compare_weights_hash, derive_arena_weights, verify_accepted_weight_state_signature,
 )
@@ -167,6 +168,70 @@ def persist_receipt(directory, epoch, receipt):
     return sha256(data).hexdigest()
 
 
+def _graph(endpoint):
+    config = chain.ArenaChainConfig(endpoint, 71, "finney", 20)
+    return chain.ArenaChain(config, chain.connect_substrate(config))
+
+
+def _live_endpoint(env):
+    endpoint = env.get("LAB_ARENA_CHAIN_ENDPOINT")
+    if endpoint not in (f"wss://{PRODUCTION_CHAIN_HOST}", f"wss://{PRODUCTION_CHAIN_HOST}:443"):
+        raise ValueError("recent settlement requires the official live chain")
+    return endpoint
+
+
+@contextmanager
+def receipt_reader(env, db, signer, cutover, closing_epoch, boundary):
+    """Prefer the archive. Bind a retained live boundary to the signed successor valuation."""
+    from lab_arena.collection_rewards import existing_collection_state
+
+    with ExitStack() as stack:
+        endpoint = OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT
+        try:
+            graph = stack.enter_context(closing(_graph(endpoint)))
+            common = graph.finalized_head()
+        except chain.ArenaChainError:
+            common = None
+        if common is None or common.number < boundary:
+            endpoint = _live_endpoint(env)
+            graph = stack.enter_context(closing(_graph(endpoint)))
+            live = graph.finalized_head()
+            if common is not None and graph.finalized_block_hash(common.number, head=live) != common.hash:
+                raise ValueError("settlement sources disagree on the finalized chain")
+            block_hash = graph.finalized_block_hash(boundary, head=live)
+            following = ArenaStore(db).get_weight_state("finney", 71, closing_epoch + 1)
+            if not following:
+                raise ValueError("signed live settlement boundary is unavailable")
+            state = existing_collection_state(following, epoch=closing_epoch + 1, signer=signer,
+                                              genesis_hash=cutover.network_genesis_hash.removeprefix("0x"))
+            basis = state["reward_basis"]
+            valuation = basis["valuation"]
+            if state["valid_from_block"] != boundary:
+                raise ValueError("live settlement boundary differs from signed state")
+            if valuation is None:
+                # No USD valuation is signed for an empty quote. Its signed boundary and the
+                # archive-confirmed prefix still bind the live scheduler's transition.
+                if (common is None or basis["job_count"] != 0 or basis["quotes_microusd"] != {}
+                        or basis["job_set_sha256"] != sha256(b"").hexdigest()):
+                    raise ValueError("live settlement boundary pending archive or signed valuation")
+            elif (valuation["block"], valuation["block_hash"]) != (boundary, block_hash):
+                raise ValueError("live settlement boundary differs from signed valuation")
+        rpc = stack.enter_context(closing(HttpsJsonRpcTransport(endpoint, timeout_seconds=20)))
+        yield graph, rpc
+
+
+def verify_saved_observation(directory, previous):
+    from scripts.collection_review import read_file
+    epoch = previous["epoch"]
+    raw = read_file(directory / "distributions" / f"{epoch}.json", maximum=4 << 20)
+    if sha256(raw).hexdigest() != previous["receipt_sha256"]:
+        raise ValueError("stored closed distribution differs")
+    saved = json.loads(raw)
+    if saved["epoch"] != epoch or saved["boundary"] != previous["boundary"]:
+        raise ValueError("stored closed distribution differs")
+    return previous
+
+
 def observe(env, db, directory, previous, weights, validators):
     """Record at most one closed epoch per poll, including catch-up after a missed poll."""
     cutover = chain.load_arena_cutover(env)
@@ -176,51 +241,42 @@ def observe(env, db, directory, previous, weights, validators):
         if previous.get("epoch") is not None:
             raise ValueError("recorded retirement epoch is unavailable")
         return {"result": "before_retirement"}
-    archive = None
+    if weights:
+        latest = (weights["live_epoch"] if "live_last_epoch_block" in weights else weights["epoch"]) - 1
+        latest_boundary = weights.get("live_last_epoch_block", weights["last_epoch_block"])
+    else:
+        try:
+            with closing(_graph(_live_endpoint(env))) as graph:
+                latest_snapshot = chain.finalized_epoch_snapshot(graph)
+        except (chain.ArenaChainError, ValueError):
+            with closing(_graph(OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT)) as archive:
+                latest_snapshot = chain.finalized_epoch_snapshot(archive)
+        latest = latest_snapshot.settlement_epoch_id(cutover) - 1
+        latest_boundary = latest_snapshot.last_epoch_block
+    if latest < first:
+        return {"result": "before_retirement"}
 
-    def archive_chain():
-        nonlocal archive
-        if archive is None:
-            config = chain.ArenaChainConfig(OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT, 71, "finney", 20)
-            archive = chain.ArenaChain(config, chain.connect_substrate(config))
-        return archive
+    receipt_dir = directory / "distributions"
+    last = previous.get("epoch")
+    if last is not None and latest < last:
+        raise ValueError("finalized settlement epoch moved backwards")
+    if latest == last:
+        if previous["boundary"] != latest_boundary:
+            raise ValueError("stored closed distribution differs")
+        return verify_saved_observation(directory, previous)
 
-    try:
-        if weights:
-            latest = weights["epoch"] - 1
-            latest_boundary = weights["last_epoch_block"]
-        else:
-            latest_snapshot = chain.finalized_epoch_snapshot(archive_chain())
-            latest = latest_snapshot.settlement_epoch_id(cutover) - 1
-            latest_boundary = latest_snapshot.last_epoch_block
-        if latest < first:
-            return {"result": "before_retirement"}
-
-        receipt_dir = directory / "distributions"
-        last = previous.get("epoch")
-        if last is not None and latest < last:
-            raise ValueError("finalized settlement epoch moved backwards")
-        if latest == last:
-            raw = (receipt_dir / f"{last}.json").read_bytes()
-            if previous["boundary"] != latest_boundary or sha256(raw).hexdigest() != previous["receipt_sha256"]:
-                raise ValueError("stored closed distribution differs")
-            return previous
-
-        epoch = latest if last is None else last + 1
-        boundary = latest_boundary
-        if epoch < latest:
-            # The following signed state supplies a candidate boundary. receipt_at
-            # verifies both adjacent subnet epochs independently on the archive.
-            following = store.get_weight_state("finney", 71, epoch + 1)
-            if not following:
-                raise ValueError("missing following signed epoch during catch-up")
-            boundary = following["state_doc"]["valid_from_block"]
-        signer = signing.KmsSigner(env["LAB_ARENA_SIGNING_KEY_ID"], region_name="us-east-1")
-        with closing(HttpsJsonRpcTransport(OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT, timeout_seconds=18)) as rpc:
-            receipt = receipt_at(archive_chain(), rpc, db, signer, cutover, boundary, epoch, validators)
-        digest = persist_receipt(receipt_dir, epoch, receipt)
-        return {"epoch": epoch, "boundary": boundary, "result": receipt["result"], "receipt_sha256": digest,
-                "epochs_to_catch_up": latest - epoch}
-    finally:
-        if archive is not None:
-            archive.close()
+    epoch = latest if last is None else last + 1
+    boundary = latest_boundary
+    if epoch < latest:
+        # The following signed state supplies a candidate boundary. receipt_at
+        # verifies both adjacent subnet epochs independently on the selected finalized chain.
+        following = store.get_weight_state("finney", 71, epoch + 1)
+        if not following:
+            raise ValueError("missing following signed epoch during catch-up")
+        boundary = following["state_doc"]["valid_from_block"]
+    signer = signing.KmsSigner(env["LAB_ARENA_SIGNING_KEY_ID"], region_name="us-east-1")
+    with receipt_reader(env, db, signer, cutover, epoch, boundary) as (graph, rpc):
+        receipt = receipt_at(graph, rpc, db, signer, cutover, boundary, epoch, validators)
+    digest = persist_receipt(receipt_dir, epoch, receipt)
+    return {"epoch": epoch, "boundary": boundary, "result": receipt["result"], "receipt_sha256": digest,
+            "epochs_to_catch_up": latest - epoch}

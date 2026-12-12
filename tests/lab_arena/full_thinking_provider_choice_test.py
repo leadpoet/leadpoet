@@ -226,6 +226,7 @@ def test_alternative_provider_survives_actual_worker_storage_and_strict_training
         assert wire['status'] == 200 and json.loads(base64.b64decode(wire['body_b64']))['model'] == bt.CHAT['model']
     finally:
         server.stop()
+        assert server.wait_for_handlers()
         directory.cleanup()
     assert len(transport.sent) == 1
     identity, saved = next(iter(store.calls.items()))

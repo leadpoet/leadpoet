@@ -548,3 +548,35 @@ def test_waiting_reader_gives_up_after_the_bounded_wait(tmp_path, monkeypatch):
     with pytest.raises(ArenaStoreUnavailable):
         service.public_collection_miners()
     assert service._collection_miners_flights[None] is stuck
+
+def test_pending_statement_exposes_only_observed_gross_until_validator_receipt(tmp_path):
+    from lab_arena.collection_contributors import statement_payments
+    directory = tmp_path / "distributions"
+    directory.mkdir()
+    state = "sha256:" + "a" * 64
+    target = {"epoch": 26920, "state_hash": state, "quote_microusd": 22000000}
+    (tmp_path/"status.json").write_text(json.dumps({"settlement": {"through": 26919}}))
+    quote = {"epoch": 26920, "boundary": 9695916, "state_hash": state, "quotes_microusd": {HOTKEY: 22000000}}
+    paid = {"epoch": 26921, "boundary": 9696276, "block_hash":"0x"+"a"*64,
+            "closed_at":"2026-12-11T03:25:24+00:00","event_index":42,"total_miner_rao":110,
+            "ambiguous_recipient_uids":[], "miner_emissions_rao": {HOTKEY:90,"burn":20}, "other_mechanism_miner_rao":{}}
+    def write(e, doc):
+        p = directory/f"{e}.json"
+        p.write_text(json.dumps(doc))
+        p.chmod(0o600)
+    (tmp_path/"status.json").chmod(0o600)
+    def result():
+        return statement_payments([target], HOTKEY, tmp_path)[0]["payment"]
+    assert result() == {"status":"pending_receipt"}
+    write(26920, quote)
+    write(26921, paid)
+    seen = result()
+    assert seen["status"] == "pending_receipt" and seen["observed_gross_alpha_rao"] == "90"
+    assert seen["block"] == 9696276 and seen["event_index"] == 42 and "paid_alpha_rao" not in seen
+    for change in ({"epoch":26920},{"total_miner_rao":1},{"ambiguous_recipient_uids":[1]},
+                   {"other_mechanism_miner_rao":{"1":5}},{"miner_emissions_rao":{"burn":110}}):
+        write(26921, dict(paid, **change))
+        assert "observed_gross_alpha_rao" not in result()
+    write(26921, paid)
+    write(26920, dict(quote,quotes_microusd={HOTKEY:1}))
+    assert "observed_gross_alpha_rao" not in result()

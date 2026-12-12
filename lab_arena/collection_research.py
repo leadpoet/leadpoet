@@ -25,7 +25,7 @@ from lab_arena import (
 from lab_arena.collection_broker import ReservationExceedsBudget
 from lab_arena.collection_generation import visible_reply
 from lab_arena.collection_workflow import CHAMPION_REV, PUBLIC_COMPANY_AGENT_REV, store_artifact
-from lab_arena.public_pages import plain_html_payload
+from lab_arena.public_pages import plain_html_payload, verify_scraped_page
 
 MAX_FRAME = 20 * 1024 * 1024
 MAX_CALLS = 1000
@@ -241,6 +241,9 @@ def _public_call(frame, broker, trace, *, journal=None):
             body = _catalog(broker.catalog, op, params)
         elif op == "deepline.execute":
             body, actual = broker.deepline(request_id, params, with_cost=True)
+            if journal is not None and journal.grant.public_company:
+                # The broker has already recorded the bill. Check before storing or forwarding page content.
+                verify_scraped_page(params["payload"]["url"], body)
         else:
             if params.get("model") != j["model"]:
                 raise ValueError("unassigned generator")

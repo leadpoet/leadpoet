@@ -5,13 +5,14 @@
 
 DIR holds the frozen standing manifests (``pool-<sha256>.json``). Each job's requested
 effort is re-derived from its (batch_id, slot) with ``collection_programs.draw_reasoning``,
-the same rule the worker used. ``--since`` must be at or after the worker deploy that
-started the lane: draws created earlier ran the frozen "low" effort for every slot.
+the same rule the worker used. ``--since`` must be after the last pre-lane worker exited
+on the deploy that started the lane: draws created earlier ran the frozen "low" effort
+for every slot.
 
 Only windows where a teacher has both off and on draws are compared, so the control is
 matched. Acceptance is accepted / (accepted + rejected + failed); running jobs are left
 out. A teacher whose off rate is more than 10 points below its on rate is flagged to go
-back to evaluation-only. Nothing is written to the database.
+back to evaluation-only once it has at least 30 terminal reasoning-on draws. Nothing is written to the database.
 """
 import argparse
 from collections import defaultdict
@@ -27,6 +28,8 @@ from lab_arena.collection_programs import draw_reasoning
 from lab_arena.collection_generation import REASONING_OFF_EFFORT
 
 THRESHOLD_POINTS = 10.0
+# With a ~10% control, a teacher needs this many terminal reasoning-on draws before a gap counts.
+MIN_CONTROL_DRAWS = 30
 TERMINAL = ("accepted", "rejected", "failed")
 BATCH = re.compile(r"pool-[0-9a-f]{64}")
 QUERY = """
@@ -55,7 +58,7 @@ def lane_draws(specs, jobs):
         yield arm["model"], spec.batch_id, ("off" if effort == REASONING_OFF_EFFORT else "on"), job["status"]
 
 
-def gap_report(draws, threshold=THRESHOLD_POINTS):
+def gap_report(draws, threshold=THRESHOLD_POINTS, min_control=MIN_CONTROL_DRAWS):
     """Pool each teacher's draws over the windows that have both lanes and compare acceptance."""
     cells = defaultdict(lambda: {"off": [0, 0], "on": [0, 0]})
     for teacher, batch, lane, status in draws:
@@ -80,8 +83,11 @@ def gap_report(draws, threshold=THRESHOLD_POINTS):
             out[lane]["rate"] = round(out[lane]["accepted"] / n, 4) if n else None
         off, on = out["off"]["rate"], out["on"]["rate"]
         out["gap_points"] = None if off is None or on is None else round((on - off) * 100, 2)
-        out["return_to_evaluation_only"] = out["gap_points"] is not None and out["gap_points"] > threshold
-    return {"threshold_points": threshold, "acceptance": "accepted / (accepted + rejected + failed)",
+        out["enough_control_draws"] = out["on"]["terminal"] >= min_control
+        out["return_to_evaluation_only"] = (
+            out["enough_control_draws"] and out["gap_points"] is not None and out["gap_points"] > threshold
+        )
+    return {"threshold_points": threshold, "min_control_draws": min_control, "acceptance": "accepted / (accepted + rejected + failed)",
             "teachers": teachers}
 
 
@@ -123,6 +129,7 @@ def main(argv=None):
     source.add_argument("--dsn-env", help="Environment variable holding a read-only database DSN")
     source.add_argument("--jobs", type=Path, help="JSON lines of {batch_id, slot, model, status, created_at}")
     parser.add_argument("--threshold", type=float, default=THRESHOLD_POINTS)
+    parser.add_argument("--min-control-draws", type=int, default=MIN_CONTROL_DRAWS)
     args = parser.parse_args(argv)
     since = datetime.fromisoformat(args.since.replace("Z", "+00:00"))
     if since.tzinfo is None:
@@ -136,7 +143,7 @@ def main(argv=None):
         if not dsn:
             parser.error(f"{args.dsn_env} is not set")
         jobs = read_jobs(dsn, specs, since)
-    report = gap_report(lane_draws(specs, jobs), args.threshold)
+    report = gap_report(lane_draws(specs, jobs), args.threshold, args.min_control_draws)
     report.update(since=since.isoformat(), windows=len(specs))
     json.dump(report, sys.stdout, indent=2, sort_keys=True)
     print()

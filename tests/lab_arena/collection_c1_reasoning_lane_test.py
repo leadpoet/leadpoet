@@ -165,7 +165,9 @@ def test_report_flags_a_teacher_more_than_ten_points_worse_off():
         # An unmatched window (no control draws) is left out of the comparison.
         + [(v3.CLOSE, other, "off", "rejected")] * 50
     )
-    out = report.gap_report(draws)["teachers"]
+    out = report.gap_report(draws, min_control=20)["teachers"]
+    # Too few control draws never flag a teacher.
+    assert not report.gap_report(draws)["teachers"][v3.CLOSE]["return_to_evaluation_only"]
     assert out[v3.CLOSE]["off"] == {"accepted": 80, "terminal": 100, "rate": 0.8}
     assert out[v3.CLOSE]["on"] == {"accepted": 19, "terminal": 20, "rate": 0.95}
     assert out[v3.CLOSE]["gap_points"] == 15.0 and out[v3.CLOSE]["return_to_evaluation_only"]

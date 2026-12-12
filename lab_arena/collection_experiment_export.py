@@ -18,7 +18,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from lab_arena.collection_training_eligibility import (
-    CITATION_RULE, citation_desk, row_training_exclusion, training_exclusion,
+    CITATION_RULE, citation_desk, reasoning_extraction_exclusion, row_training_exclusion,
+    strip_reasoning, student_side_flip, training_exclusion,
 )
 from lab_arena import collection_judge as judge
 from lab_arena import collection_judge_review as review
@@ -125,8 +126,11 @@ def verified_panel(
     return signed
 
 
-def _pair(row, packet, student, *, native=None, extra_revisions=()):
-    """Only the separately verified expert's action is a positive target."""
+def _pair(row, packet, student, *, native=None, extra_revisions=(), student_reasoning=None):
+    """Only the separately verified expert's action is a positive target.
+
+    The student side is only ever rejected or context, with its reasoning text stripped.
+    """
     link = row.get("correction")
     required_code = {
         "answered",
@@ -208,12 +212,13 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
         return None
     # The archive retains private world state and grade details. Models may train
     # only on information visible to the runner before acting.
-    return {
-        "context": msgs[:at],
+    pair = {
+        "context": [strip_reasoning(m) for m in msgs[:at]],
         "tools": row["tools"],
-        "rejected": _rejected_with_node_reasoning(
+        # The node check still binds the exported action to its original student turn.
+        "rejected": strip_reasoning(_rejected_with_node_reasoning(
             student, extra_revisions=extra_revisions
-        ),
+        )),
         "chosen": msgs[at],
         "step_checks": checks,
         **({"failure_kind": "unrepaired_grounding"} if grounding_error or repair else {}),
@@ -232,7 +237,30 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
             "checks": packet["checks"],
             "claim_verdict": judge.claim_verdict(packet),
         },
+        "student_reasoning": dict(
+            {"requested_effort": None, "reasoning_tokens": None}, **(student_reasoning or {}), stripped=True
+        ),
     }
+    # A tie or a student-written target would make the student's action the chosen side.
+    return None if student_side_flip(pair) else pair
+
+
+def _student_reasoning(objects, student):
+    from lab_arena.collection_pool_source import SCHEMA as FUNDED_STUDENT, funded_source_reasoning
+
+    return funded_source_reasoning(objects, student) if student.get("schema") == FUNDED_STUDENT else None
+
+
+def _pair_exclusion(job, calls, *, pricing_measurement=False):
+    """A correction pair leaves as training only from a zero-reasoning open-model run.
+
+    Only the correction tariff's unpublished measurement counts reasoning-on pairs.
+    """
+    if pricing_measurement:
+        return None
+    return reasoning_extraction_exclusion(
+        {"model": job["model"], "tokens": trajectories._tokens(calls, job["generator_calls"])}
+    )
 
 
 def _verify_student(spec, database, objects, prompt, student, proof, checked_parent):
@@ -305,6 +333,7 @@ def _refusal_after_prefix(marker, rid, interruption, last_event, delivered):
 def write_dataset(
     spec, database, objects, dest, *, qualification=None, full_trajectories=False,
     corrections_only=False, only_jobs=None, publish=True, prompt=None, _prior_source_free_row=None,
+    pricing_measurement=False,
 ):
     if spec.raw.get("use") == "evaluation_only":
         raise ValueError("evaluation-only results cannot be exported as a training dataset")
@@ -322,6 +351,9 @@ def write_dataset(
                    or spec.raw["terms_sha256"] != POOL_TERMS_HASH):
         raise ValueError("invalid standing training grant or batch")
     trained = qualification is not None or (pooled and (full_trajectories or corrections_only))
+    if pricing_measurement and (qualification is None or pooled or full_trajectories):
+        # The correction tariff counts reviewed pilot pairs in a temporary zip; never a training export.
+        raise ValueError("a pricing measurement is a qualified pilot pair count")
     if only_jobs is not None and not (pooled and full_trajectories):
         raise ValueError("incremental experiment export requires a native paid batch")
     if _prior_source_free_row is not None and (not pooled or not full_trajectories or only_jobs is None or publish):
@@ -481,6 +513,7 @@ def write_dataset(
                     reason = exclusion or row_training_exclusion(projected)
                     if reason:
                         projected["training_exclusion"] = reason
+                    # TrajectoryArchive.write marks reasoning-on and anthropic/* rows separately.
                     if reason or meta.get("program", {}).get("use") == "pass_rate_only" or (pooled and projected["partial"]):
                         projected["no_loss_turns"] = list(projected["label_turns"])
                     if partial_bill:
@@ -807,6 +840,7 @@ def write_dataset(
                         packet,
                         student,
                         native=native,
+                        student_reasoning=_student_reasoning(objects, student),
                         extra_revisions=(
                             producer_proof.get("student_revisions") or ()
                             if isinstance(producer_proof, dict)
@@ -844,7 +878,14 @@ def write_dataset(
                         ),
                         pair,
                     )
+                elif pair is not None and not exclusion and _pair_exclusion(
+                    job, calls, pricing_measurement=pricing_measurement
+                ):
+                    # Kept in the archive and marked excluded; never a training row.
+                    z.writestr(f"diagnostics/pairs/{rid}.jsonl", judge._json(pair) + "\n")
+                    stats["diagnostic_correction_pairs"] += 1
                 elif pair is not None and not exclusion:
+                    # Only the tariff's unpublished temporary measurement counts reasoning-on pairs.
                     data = (judge._json(pair) + "\n").encode()
                     z.writestr(f"pairs/{rid}.jsonl", data)
                     training_rows.update(data)

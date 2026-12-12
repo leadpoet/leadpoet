@@ -583,10 +583,16 @@ class TrajectoryArchive:
 
     def write(self, row, pair=None):
         from lab_arena.collection_programs import is_hosted_quantized_student
+        from lab_arena.collection_training_eligibility import EXPORT_EXCLUSION_FIELD, reasoning_extraction_exclusion
 
         run = row["run_id"]
         if not isinstance(run, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run):
             raise ValueError("invalid run path")
+        # Every archive writer applies the reasoning-off training check. The row stays, marked in
+        # its own field: training_exclusion keeps meaning "unusable as a source or measurement".
+        reason = None if row.get("capture_hold") else reasoning_extraction_exclusion(row)
+        if reason and row.get(EXPORT_EXCLUSION_FIELD) != reason:
+            row = dict(row, **{EXPORT_EXCLUSION_FIELD: reason})
         ref = self.emit("trajectories/" + run + ".jsonl", row)
         self.stats["trajectory_rows"] += 1
         self.stats["partial_runs"] += row["partial"]
@@ -602,6 +608,7 @@ class TrajectoryArchive:
         self.stats["model_transcripts"] += bool(row["messages"])
         if (
             not row.get("training_exclusion")
+            and not row.get(EXPORT_EXCLUSION_FIELD)
             and not is_hosted_quantized_student(row["model"], row["model_revision"], row.get("provider_route"))
             and row["verified_task_pass"] is not None
             and row.get("experiment", {}).get("program", {}).get("use") != "pass_rate_only"
@@ -612,7 +619,7 @@ class TrajectoryArchive:
                 dict(ref, run_id=run)
             )
         if pair:
-            if row.get("training_exclusion"):
+            if row.get("training_exclusion") or row.get(EXPORT_EXCLUSION_FIELD):
                 self.emit("diagnostics/pairs/" + run + ".jsonl", pair)
                 self.stats["diagnostic_correction_pairs"] += 1
             else:

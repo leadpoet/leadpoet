@@ -631,7 +631,8 @@ def test_native_freeze_keep_short_reasoning_and_student_model_isolation(tmp_path
 
     short_a8 = json.loads((tmp_path / "short-A8.jsonl").read_text())
     assert short_a8["chosen"]["messages"][-1]["reasoning_content"] == "The recipient withdrew consent."
-    assert short_a8["rejected"]["messages"][-1]["reasoning_content"] == "Skipped suppression lookup."
+    # The student side of a correction pair never carries its reasoning (lab ruling, PR 1861).
+    assert short_a8["rejected"]["messages"][-1]["reasoning_content"] == ""
 
     short_a9 = json.loads((tmp_path / "short-A9.jsonl").read_text())
     assert short_a9["chosen"]["messages"][-1]["reasoning_content"] == "The recipient withdrew consent."

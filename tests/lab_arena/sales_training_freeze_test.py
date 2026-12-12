@@ -40,6 +40,8 @@ def row(
         "manifest_sha256": "sha256:" + "3" * 64,
         "terms_sha256": "sha256:" + "4" * 64,
         "model": model,
+        # Released training rows are open-model output with zero reported reasoning tokens.
+        "tokens": {"reasoning_tokens": 0},
         "model_revision": f.STUDENT_REV if student else model + "-pinned",
         "messages": messages,
         "tools": [],
@@ -302,7 +304,7 @@ def test_retired_policy_preserves_diagnostics_and_removes_all_training_uses(tmp_
     # A new reader must also reject contaminated recipes in a pre-fix immutable bundle.
     old_dest = tmp_path / "historical"
     with monkeypatch.context() as patch:
-        patch.setattr(f, "row_training_exclusion", lambda _: None)
+        patch.setattr(f, "training_export_exclusion", lambda _: None)
         f.freeze(tmp_path, old_dest, snapshot="a"*64)
     original = (old_dest / "sources.zip").read_bytes()
     for arm in ("A5", "A9"):

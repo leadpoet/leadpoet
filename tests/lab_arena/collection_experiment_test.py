@@ -562,6 +562,7 @@ def test_real_harness_checkpoint_and_archive_under_funded_job_contract(
                     usage={
                         "cost": 0.00001,
                         "completion_tokens": 3,
+                        "completion_tokens_details": {"reasoning_tokens": 0},
                         "prompt_tokens": 45,
                     },
                 )

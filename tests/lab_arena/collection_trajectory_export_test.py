@@ -159,6 +159,8 @@ def test_repeat_preferences_reference_both_complete_verified_rows():
 
     kw = examples()
     fail = trajectory_row(**kw)
+    # Preferences are training rows: only zero-reasoning open-model output qualifies.
+    fail["tokens"] = dict(fail["tokens"], reasoning_tokens=0)
     good = {**fail, "run_id": "r2", "verified_task_pass": True}
     buf = BytesIO()
     with ZipFile(buf, "w") as z:
@@ -376,8 +378,8 @@ def test_long_native_verified_pairs_survive_judge_size_limit_and_keep_same_arm()
     kw = examples()
     kw["job"]["batch_id"] = "pool-" + "b" * 64
     kw["packet"]["projection_error"] = "full_evidence_exceeds_limit"
-    kw["calls"][1]["usage"].update(completion_tokens=9, total_tokens=17, completion_tokens_details={"reasoning_tokens": 2})
-    kw["calls"][0]["usage"]["completion_tokens_details"] = {"reasoning_tokens": 1}
+    kw["calls"][1]["usage"].update(completion_tokens=9, total_tokens=17, completion_tokens_details={"reasoning_tokens": 0})
+    kw["calls"][0]["usage"]["completion_tokens_details"] = {"reasoning_tokens": 0}
     meta = dict(id="repeats", arm="research", role="expert", repeat=1)
     false = trajectory_row(**kw, experiment=meta)
     true = trajectory_row(**kw, experiment=dict(meta, repeat=2))
@@ -387,7 +389,7 @@ def test_long_native_verified_pairs_survive_judge_size_limit_and_keep_same_arm()
                                   "payment_rule": "verified_actual_cost_v1"})
         assert row["verified_task_pass"] is passed and row["payment_eligible"] is True
         assert row["length"]["tokens"] == 17
-        assert row["tokens"]["reasoning_tokens"] == 3
+        assert row["tokens"]["reasoning_tokens"] == 0
     buf = BytesIO()
     with ZipFile(buf, "w") as z:
         archive = TrajectoryArchive(z)

@@ -116,6 +116,7 @@ def _pack(
     reference_route=REFERENCE_ROUTE,
     long_turn_models=(),
     mistral_budget_fallback=False,
+    student_reasoning_effort="low",
 ):
     collection = doc["collection"]
     role = {"C3": "student", "C4": "continuation"}.get(collection, "expert")
@@ -130,7 +131,7 @@ def _pack(
             max_steps=32,
             max_tokens=16384 if m in long_turn_models else 8192,
             max_run_tokens=65536,
-            reasoning_effort="high" if collection in programs.EFFORT_MEASUREMENTS else "low",
+            reasoning_effort=_arm_effort(collection, m, models, student_reasoning_effort),
             capture_reasoning=True,
             budget_microusd=cap[m],
         )
@@ -165,6 +166,16 @@ def _pack(
     if receipts:
         raw["provenance_sha256"] = _hash(receipts)
     return raw
+
+
+def _arm_effort(collection, model, models, student_effort="low"):
+    """Correction teachers default to reasoning off; a C3 student only when selected."""
+    allowed = programs.arm_efforts(collection, model, models)
+    if collection == "C3" and student_effort in allowed:
+        return student_effort
+    if collection == "C3" and student_effort != "low":
+        raise ValueError("reasoning-off student draws require an approved off-capable student")
+    return allowed[0]
 
 
 def slot_keys(raw):
@@ -448,11 +459,15 @@ def compile_program(args):
     if fallback and (args.collection not in ("C1", "C2") or set(args.family) - {"P8", "P9", "P10"}
                      or (args.collection == "C2" and "mistralai/mistral-large-4-0" not in _c2_models(teacher_cohort))):
         raise ValueError("Mistral budget fallback requires a matched C1/C2 Mistral teacher pack on P8, P9 or P10")
+    student_effort = getattr(args, "student_reasoning_effort", "low") or "low"
+    if student_effort != "low" and args.collection != "C3":
+        raise ValueError("student reasoning effort selection applies only to a hosted C3 program")
     make_pack = partial(
         _pack,
         reference_route=getattr(args, "reference_route", REFERENCE_ROUTE),
         long_turn_models=getattr(args, "long_turn_model", ()),
         mistral_budget_fallback=fallback,
+        student_reasoning_effort=student_effort,
     )
     if args.environment_file:
         load_scoped_environment(args.environment_file)
@@ -880,6 +895,8 @@ def cli(argv):
     parser.add_argument("--c4-teachers", help="C4 teachers, or reserve the Small and Flash pair on a single P8 Mini C3 case")
     parser.add_argument("--student-model", type=str.lower, choices=tuple(programs.APPROVED_STUDENTS),
                         help="Exact approved hosted C3 student; the route must also pin its revision")
+    parser.add_argument("--student-reasoning-effort", choices=("low", "none"), default="low",
+                        help="Hosted C3 student training draws; none sends reasoning off (Inkling 2 Mini only)")
     parser.add_argument("--environment-file", type=Path)
     args = parser.parse_args(argv)
     if (

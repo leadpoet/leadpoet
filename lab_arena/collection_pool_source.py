@@ -204,3 +204,46 @@ def _locked_mistake(objects, job, manifest, row, kind):
                 )
         before = event
     raise NoCorrectionState("no observed failed student step")
+
+
+def funded_source_reasoning(objects, student):
+    """The funded student's requested effort and reported reasoning tokens, from its own receipts.
+
+    Unknown values stay None: an exporter must never read a missing count as zero.
+    """
+    origin = student.get("origin") or {}
+    try:
+        key = (origin["batch_id"], origin["job_id"], origin["artifact_sha256"])
+    except (KeyError, TypeError):
+        return {"requested_effort": None, "reasoning_tokens": None}
+    # Artifacts are content-addressed, so sibling pairs of one funded source share a read.
+    return dict(_source_reasoning(objects, *key))
+
+
+_SOURCE_REASONING = {}
+
+
+def _source_reasoning(objects, batch, run, artifact):
+    # Keyed by the content-addressed source only, so no object store is kept alive.
+    key = (batch, run, artifact)
+    if key not in _SOURCE_REASONING:
+        if len(_SOURCE_REASONING) >= 4096:
+            _SOURCE_REASONING.clear()
+        _SOURCE_REASONING[key] = tuple(_read_source_reasoning(objects, batch, run, artifact).items())
+    return _SOURCE_REASONING[key]
+
+
+def _read_source_reasoning(objects, batch, run, artifact):
+    from lab_arena.collection_trajectories import _tokens
+
+    result = {"requested_effort": None, "reasoning_tokens": None}
+    try:
+        manifest = read_artifact(objects, batch, run, "manifest", {"sha256": artifact}, 1 << 20)
+        # An arm without a frozen effort is not inferred: unknown stays None.
+        result["requested_effort"] = manifest["experiment"].get("reasoning_effort")
+        calls = read_artifact(objects, batch, run, "generation-receipts", manifest["calls"], 128 << 20)
+        # The whole source run's total, so a reasoning turn anywhere before the mistake shows.
+        result["reasoning_tokens"] = _tokens(calls, 0)["reasoning_tokens"]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return result

@@ -22,7 +22,7 @@ from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
 from lab_arena.collection_journal import ExportReads, VerifiedObjectCache, ordered_reads
 from lab_arena.collection_programs import UnknownSandboxRevision
-from lab_arena.collection_training_eligibility import CITATION_REVIEW, CITATION_RULE, citation_desk, row_training_exclusion, training_exclusion
+from lab_arena.collection_training_eligibility import CITATION_REVIEW, CITATION_RULE, citation_desk, reasoning_extraction_exclusion, row_training_exclusion, training_exclusion
 from lab_arena.collection_experiment import load_experiment
 from lab_arena.collection_experiment_export import write_dataset
 from lab_arena.collection_workflow import store_artifact
@@ -321,6 +321,7 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
                 ):
                     raise ValueError("previous private archive differs from verified rows")
         diagnostic = {}
+        export_excluded = {}
         pair_runs = None
         with ZipFile(target) as z:
             if z.testzip() or json.loads(z.read("metadata.json")) != meta:
@@ -335,6 +336,9 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
                     held[rid] = row["capture_hold"]
                 elif reason := row_training_exclusion(row):
                     diagnostic[rid] = reason
+                elif reason := reasoning_extraction_exclusion(row):
+                    # Kept and still a correction source or measurement; never a training row.
+                    export_excluded[rid] = reason
             if (raw.get("program") or {}).get("collection") == "C4":
                 case = next(item for item in raw["cases"] if item["scenario_id"] == scenario)
                 pair_runs = _inkling_pair_runs(z, {"released": sorted(ready - held.keys()),
@@ -346,6 +350,8 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
             result["label_review"] = CITATION_REVIEW
         if diagnostic:
             result["diagnostic_runs"] = diagnostic
+        if export_excluded:
+            result["training_export_exclusions"] = export_excluded
         with target.open("rb") as stream:
             archive_hash = hashlib.file_digest(stream, "sha256").hexdigest()
         if previous.get("dataset_sha256") != meta["dataset_sha256"]:
@@ -372,14 +378,26 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
 
 
 def _inkling_pair_runs(archive, group, case):
-    """An exact-state repair must survive both the pair writer and training exclusions."""
+    """An exact-state repair must survive both the pair writer and training exclusions.
+
+    A correction kept out of training only by the reasoning-off check still repairs its
+    decision, so counting it here stops the same mistake from being bought again.
+    """
     from lab_arena.collection_programs import INKLING_STUDENT
+    from lab_arena.collection_training_eligibility import EXPORT_EXCLUSION_FIELD, EXPORT_EXCLUSIONS
     runs = []
     files = set(archive.namelist())
     for rid in group.get("released", ()):
-        path = f"pairs/{rid}.jsonl"
-        if rid in group.get("diagnostic_runs", {}) or path not in files:
+        if rid in group.get("diagnostic_runs", {}):
             continue
+        path = f"pairs/{rid}.jsonl"
+        if path not in files:
+            path = f"diagnostics/pairs/{rid}.jsonl"
+            row = f"trajectories/{rid}.jsonl"
+            if path not in files or row not in files or (
+                json.loads(archive.read(row)).get(EXPORT_EXCLUSION_FIELD) not in EXPORT_EXCLUSIONS
+            ):
+                continue
         pair = json.loads(archive.read(path))
         if pair["run_id"] != rid or pair["scenario_id"] != case["scenario_id"] or pair["source_sha256"] != case["source_sha256"]:
             raise ValueError("archived correction does not bind the frozen mistake")

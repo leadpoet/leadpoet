@@ -1,5 +1,7 @@
 """Training eligibility corrections for previously released, immutable sandbox records."""
 
+import json
+
 # In the initial V3 desks, the charter header used facts from a different RNG
 # draw than the roster and grader. Replaying all original 0..199 training
 # ordinals in every presentation certified exactly the two draws below. Later
@@ -81,3 +83,90 @@ def row_training_exclusion(row):
             if not programs.is_eligible_training_ordinal(ordinal):
                 return "reserved_dev_ordinal"
     return reason
+
+
+# Dec 10 reasoning_extraction line, cleared for reasoning-off open-model output on
+# Dec 11: a training export keeps only output written with no reasoning tokens by
+# a non-Anthropic model. Raw capture and the private archive keep every row; this
+# only marks a row as excluded from training.
+REASONING_ON_OUTPUT = "reasoning_on_output"
+EXPORT_EXCLUSIONS = frozenset({"reasoning_on_output", "anthropic_model_output"})
+# Archived rows record this check here, never in training_exclusion, which callers
+# read as "unusable for anything" (correction sourcing, pass-rate measurement).
+EXPORT_EXCLUSION_FIELD = "training_export_exclusion"
+ANTHROPIC_OUTPUT = "anthropic_model_output"
+
+
+def reasoning_extraction_exclusion(row):
+    """Return a reason unless every call reported zero reasoning tokens on an open model.
+
+    ``row["tokens"]["reasoning_tokens"]`` is the provider-reported total and is None
+    while any call's reasoning usage is unknown, so unknown never passes as zero.
+    """
+    model = row.get("model")
+    if not isinstance(model, str) or model.strip().lower().lstrip("~").startswith("anthropic/"):
+        return ANTHROPIC_OUTPUT
+    tokens = row.get("tokens")
+    reasoning = tokens.get("reasoning_tokens") if isinstance(tokens, dict) else None
+    if type(reasoning) is not int or reasoning != 0:
+        return REASONING_ON_OUTPUT
+    return None
+
+
+def training_export_exclusion(row):
+    """Every check a row must pass before it may leave as a training example."""
+    return row_training_exclusion(row) or reasoning_extraction_exclusion(row)
+
+
+# The student side of a correction pair is only ever the rejected action or the context
+# before it. It stays usable with its reasoning text stripped, because a dispreferred or
+# context input carries no reasoning signal to imitate.
+REASONING_KEYS = ("reasoning", "reasoning_content", "reasoning_details")
+STUDENT_IS_EXPERT = "student_is_expert"
+STUDENT_ACTION_TIE = "student_action_tie"
+
+
+def strip_reasoning(message):
+    """Return an assistant message with only its final action text and tool calls."""
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return message
+    out = {k: v for k, v in message.items() if k not in REASONING_KEYS}
+    content = out.get("content")
+    if isinstance(content, str) and content.lstrip().startswith("<think>"):
+        out["content"] = content.split("</think>", 1)[1].lstrip() if "</think>" in content else ""
+    return out
+
+
+def strip_pair_reasoning(pair):
+    """Strip student reasoning from every context input and the rejected action."""
+    return dict(pair, context=[strip_reasoning(m) for m in pair["context"]],
+                rejected=strip_reasoning(pair["rejected"]))
+
+
+def _action(message):
+    message = strip_reasoning(message) or {}
+    content = message.get("content") or ""
+    calls = []
+    for call in message.get("tool_calls") or ():
+        function = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(function, dict):
+            calls.append(call)
+            continue
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                pass
+        calls.append([function.get("name"), arguments])
+    return [content.strip() if isinstance(content, str) else content, calls]
+
+
+def student_side_flip(pair):
+    """Return a reason when the student's own action would be the chosen target."""
+    student = pair.get("student_model")
+    if not isinstance(student, str) or str(pair.get("expert_model") or "").lower() == student.lower():
+        return STUDENT_IS_EXPERT
+    if _action(pair["chosen"]) == _action(pair["rejected"]):
+        return STUDENT_ACTION_TIE
+    return None

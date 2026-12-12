@@ -31,6 +31,8 @@ from lab_arena.collection_generation import (
     CAPTURE_V2,
     MAX_RUN_TOKENS,
     OutputLimitReached,
+    REASONING_OFF_EFFORT,
+    arm_reasoning,
     output_charge,
 )
 
@@ -263,7 +265,7 @@ def load_experiment(raw, prompt, *, for_archive=False):
             )
             or not _integer(arm["budget_microusd"], 1, MAX_MICROUSD)
             or caps.setdefault(model, arm["budget_microusd"]) != arm["budget_microusd"]
-            or arm["reasoning_effort"] not in {"low", "medium", "high"}
+            or arm["reasoning_effort"] not in {REASONING_OFF_EFFORT, "low", "medium", "high"}
             or type(arm["capture_reasoning"]) is not bool
             or (pool and (not arm["capture_reasoning"] or "max_run_tokens" not in arm))
         ):
@@ -672,10 +674,7 @@ class ExperimentMeter:
         params = dict(
             body,
             max_tokens=limit,
-            reasoning={
-                "effort": self.arm["reasoning_effort"],
-                "exclude": not self.arm["capture_reasoning"],
-            },
+            reasoning=arm_reasoning(self.arm["reasoning_effort"], self.arm["capture_reasoning"]),
         )
         from lab_arena.collection_broker import ReservationExceedsBudget
 

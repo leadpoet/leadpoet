@@ -12,6 +12,19 @@ CAPTURE_V2 = "collection.workflow-events.v2"
 MAX_RUN_TOKENS = 90 * 8192
 
 
+# A frozen experiment arm may ask for no reasoning. It is sent as OpenRouter's
+# documented off switch (lab_arena/evaluation_request_options.REASONING_OFF), so
+# no effort or budget rides along and the provider writes no thinking tokens.
+REASONING_OFF_EFFORT = "none"
+
+
+def arm_reasoning(effort, capture_reasoning):
+    """The exact chat ``reasoning`` object a frozen arm's effort sends."""
+    if effort == REASONING_OFF_EFFORT:
+        return {"enabled": False}
+    return {"effort": effort, "exclude": not capture_reasoning}
+
+
 class OutputLimitReached(ValueError):
     """No output allowance remains for another paid model call."""
 

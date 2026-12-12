@@ -29,7 +29,11 @@ from lab_arena.collection_programs import (
     is_hosted_quantized_student,
     normalize_student_revisions,
 )
-from lab_arena.collection_training_eligibility import row_training_exclusion
+from lab_arena.collection_training_eligibility import (
+    EXPORT_EXCLUSION_FIELD, EXPORT_EXCLUSIONS, reasoning_extraction_exclusion, row_training_exclusion,
+    strip_pair_reasoning, strip_reasoning, student_side_flip,
+    training_export_exclusion,
+)
 from scripts.collection_review import read_file
 
 STUDENT = "Qwen/Qwen3.5-4B"
@@ -407,7 +411,7 @@ def packs(root, snapshot, *, batches=None):
                     pair_path = f"pairs/{rid}.jsonl"
                     diagnostic_path = f"diagnostics/{pair_path}"
                     if diagnostic_path in z.NameToInfo:
-                        if not exclusion or pair_path in z.NameToInfo:
+                        if not (exclusion or row.get(EXPORT_EXCLUSION_FIELD)) or pair_path in z.NameToInfo:
                             raise ValueError("invalid diagnostic pair in export archive")
                         pair_path = diagnostic_path
                     pair = read_member(z, pair_path) if pair_path in z.NameToInfo else None
@@ -699,10 +703,13 @@ def trainer_row(row, *, short_words=0):
         for i in labels
     ):
         raise ValueError("invalid loss positions")
-    for m in messages:
+    # Short reasoning is kept only on target turns. Context turns, such as a continuation's
+    # student prefix (no-loss turns), never carry reasoning, whatever --keep-short-reasoning says.
+    targets = set(labels) - set(row.get("no_loss_turns", ()))
+    for i, m in enumerate(messages):
         if m["role"] != "assistant":
             continue
-        exposed = reasoning(m)
+        exposed = reasoning(m) if i in targets else ""
         content = m.get("content")
         if isinstance(content, str) and content.lstrip().startswith("<think>"):
             m["content"] = (
@@ -757,7 +764,8 @@ def validate_pair(row, pair):
     at = len(pre)
     if (
         row.get("verified_task_pass") is not True
-        or pre != row["messages"][:at]
+        # Exported context carries no student reasoning; the native row keeps it.
+        or [strip_reasoning(m) for m in pre] != [strip_reasoning(m) for m in row["messages"][:at]]
         or pair["chosen"] != row["messages"][at]
         or pair["chosen"] == pair["rejected"]
         or pair["step_checks"]["same_pre_state"] is not True
@@ -828,12 +836,19 @@ def freeze(
                 observations.append(o)
                 blob = encoded(row)
                 row_hash = sha256(blob).hexdigest()
-                reason = row_training_exclusion(row)
+                reason = training_export_exclusion(row)
                 prefix = ""
                 if reason:
                     diagnostic[o.run] = reason
                     prefix = "diagnostics/"
                 archive_entry(z, prefix + "runs/" + o.run + ".jsonl", blob)
+                if pair is not None:
+                    pair = strip_pair_reasoning(pair)
+                    if not reason and (flip := student_side_flip(pair)):
+                        # The student's action is never a chosen target: the run trains, the pair does not.
+                        diagnostic_pairs[flip] += 1
+                        archive_entry(z, "diagnostics/pairs/" + o.run + ".jsonl", encoded(pair))
+                        pair = None
                 if pair is not None:
                     kind = validate_pair(row, pair)
                     if reason:
@@ -869,9 +884,13 @@ def freeze(
             def teacher_by_id(run):
                 if run not in seen:
                     raise ValueError("unknown teacher in frozen snapshot")
+                prefix = ""
                 if run in diagnostic:
-                    raise ValueError("diagnostic teacher is ineligible for restatement")
-                teacher = read_member(z, f"runs/{run}.jsonl")
+                    if diagnostic[run] not in EXPORT_EXCLUSIONS:
+                        raise ValueError("diagnostic teacher is ineligible for restatement")
+                    # Still a valid teacher; its restatements are kept out of training below.
+                    prefix = "diagnostics/"
+                teacher = read_member(z, f"{prefix}runs/{run}.jsonl")
                 o = observation(teacher, short_words)
                 if (
                     o.collection not in ("C1", "C2", "C4")
@@ -883,6 +902,7 @@ def freeze(
                     )
                 return teacher
 
+            diagnostic_restatements = {}
             records = restated(teacher_by_id) if callable(restated) else restated
             for rec in records:
                 key = rec["run_id"]
@@ -902,6 +922,17 @@ def freeze(
                         "student training source differs from the approved untuned weights"
                     )
                 if selected_student is not None and rec_model.lower() != selected_student:
+                    continue
+                # A restatement trains on the student's own action and its teacher's target. Either
+                # written with reasoning, or a teacher excluded only for that, keeps it out of training.
+                teacher_reason = diagnostic.get(rec["teacher_run_id"])
+                reason = reasoning_extraction_exclusion(dict(rec, model=rec.get("student_model") or rec.get("model"))) or (
+                    teacher_reason if teacher_reason in EXPORT_EXCLUSIONS else None)
+                if reason:
+                    if key in diagnostic_restatements:
+                        raise ValueError("duplicate or invalid restatement ID")
+                    diagnostic_restatements[key] = reason
+                    archive_entry(z, "diagnostics/restatements/" + key + ".jsonl", encoded(rec))
                     continue
                 teacher_by_id(rec["teacher_run_id"])
                 restatement_models[key] = (rec_model.lower(), rec["model_revision"])
@@ -1051,6 +1082,8 @@ def freeze(
             "training_eligible_runs": sum(o.passed is not None for o in eligible),
             "retained_incomplete_runs": sum(o.passed is None for o in eligible),
             "diagnostic_runs": dict(Counter(diagnostic.values())),
+            **({"diagnostic_restatements": dict(Counter(diagnostic_restatements.values()))}
+               if diagnostic_restatements else {}),
             "diagnostic_correction_pairs": dict(diagnostic_pairs),
             "arm_counts": counts,
             "subnet_arm_counts": subnet_counts,
@@ -1126,7 +1159,7 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
             if f"diagnostics/runs/{run}.jsonl" in z.NameToInfo:
                 raise ValueError("diagnostic source in training recipe; refreeze the verified snapshot")
             row = read_member(z, f"runs/{run}.jsonl")
-            if row_training_exclusion(row):
+            if training_export_exclusion(row):
                 raise ValueError("historical recipe includes a diagnostic source; refreeze the verified snapshot")
             if (arm in BF16_ONLY_STUDENT_ARMS and original_native_inkling(row["model"], row["model_revision"])
                     and (row.get("experiment") or {}).get("role") == "student"):
@@ -1146,7 +1179,9 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
             item = json.loads(raw)
             if "run" in item:
                 orig = get(item["run"])
-                example = shape(orig)
+                # A diagnosis turns the original attempt into context, so it keeps no reasoning.
+                example = (trainer_row(orig, short_words=0) if item.get("task") == "diagnose_failure"
+                           else shape(orig))
                 if arm == "S1":
                     example["scenario_id"] = orig["scenario_id"]
                 if item.get("task") == "diagnose_failure":
@@ -1172,7 +1207,7 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                     example["no_loss_turns"] = []
             elif "pair" in item:
                 origin = get(item["pair"])
-                pair = read_member(z, f"pairs/{item['pair']}.jsonl")
+                pair = strip_pair_reasoning(read_member(z, f"pairs/{item['pair']}.jsonl"))
 
                 example = {
                     "chosen": correction_branch(pair, "chosen", keep_words, pair["run_id"], origin["tools"]),

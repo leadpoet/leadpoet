@@ -204,3 +204,24 @@ def _locked_mistake(objects, job, manifest, row, kind):
                 )
         before = event
     raise NoCorrectionState("no observed failed student step")
+
+
+def funded_source_reasoning(objects, student):
+    """The funded student's requested effort and reported reasoning tokens, from its own receipts.
+
+    Unknown values stay None: an exporter must never read a missing count as zero.
+    """
+    from lab_arena.collection_trajectories import _tokens
+
+    origin = student.get("origin") or {}
+    result = {"requested_effort": None, "reasoning_tokens": None}
+    try:
+        batch, run = origin["batch_id"], origin["job_id"]
+        manifest = read_artifact(objects, batch, run, "manifest", {"sha256": origin["artifact_sha256"]}, 1 << 20)
+        # Comparison batches without an arm effort ran at the broker default.
+        result["requested_effort"] = manifest["experiment"].get("reasoning_effort", "low")
+        calls = read_artifact(objects, batch, run, "generation-receipts", manifest["calls"], 128 << 20)
+        result["reasoning_tokens"] = _tokens(calls, 0)["reasoning_tokens"]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return result

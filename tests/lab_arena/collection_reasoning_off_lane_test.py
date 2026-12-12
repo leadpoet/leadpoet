@@ -302,3 +302,85 @@ def test_a_reasoning_excluded_correction_still_counts_as_repairing_its_decision(
             z.writestr(f"diagnostics/pairs/{rid}.jsonl", json.dumps(dict(case, run_id=rid, student_model=v3.INKLING_STUDENT)))
             z.writestr(f"trajectories/{rid}.jsonl", json.dumps({"run_id": rid, EXPORT_EXCLUSION_FIELD: mark}))
         assert _inkling_pair_runs(z, group, case) == ["off", "on"]
+
+
+def _student_pair(rejected, **extra):
+    from tests.lab_arena.sales_training_freeze_test import row
+    from scripts import freeze_sales_sandbox as f
+
+    run = row(extra.pop("run", "fork"), f.FAR, 1, True)
+    run["experiment"]["role"] = "continuation"
+    run["experiment"]["program"].update(collection="C4", source_kind="funded_failure")
+    run["messages"].insert(2, {"role": "assistant", "content": "<think>student plan</think>look up",
+                               "reasoning_content": "student plan"})
+    run["messages"].insert(3, {"role": "user", "content": "result"})
+    run["label_turns"] = [len(run["messages"]) - 1]
+    pair = dict(run_id=run["run_id"], scenario_id=run["scenario_id"], split=run["split"],
+                context=run["messages"][:-1], chosen=run["messages"][-1], rejected=rejected, tools=[],
+                student_model=f.CLOSE, expert_model=f.FAR, source_sha256="aa", checkpoint_sha256="bb",
+                step_checks={"same_pre_state": True}, **extra)
+    return run, pair
+
+
+def test_student_reasoning_is_stripped_from_context_and_rejected_but_actions_stay():
+    from lab_arena.collection_training_eligibility import strip_pair_reasoning
+
+    call = {"id": "c", "type": "function", "function": {"name": "send", "arguments": "{}"}}
+    _, pair = _student_pair({"role": "assistant", "content": "<think>why</think> send now",
+                             "reasoning": "why", "reasoning_details": [{"type": "reasoning.text"}],
+                             "tool_calls": [call]})
+    out = strip_pair_reasoning(pair)
+    assert out["rejected"] == {"role": "assistant", "content": "send now", "tool_calls": [call]}
+    student_turn = out["context"][2]
+    assert student_turn == {"role": "assistant", "content": "look up"}
+    assert out["context"][0] == pair["context"][0] and out["chosen"] == pair["chosen"]
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({}, None),
+    ({"expert_model": "QWEN/qwen3.8-27b"}, "student_is_expert"),
+    ({"rejected": {"role": "assistant", "content": "  hold ", "reasoning": "different words"}}, "student_action_tie"),
+])
+def test_the_students_action_is_never_the_chosen_side(change, reason):
+    from lab_arena.collection_training_eligibility import student_side_flip
+
+    _, pair = _student_pair({"role": "assistant", "content": "send"})
+    pair.update(change)
+    if "expert_model" in change:
+        pair["student_model"] = "qwen/qwen3.8-27b"
+    assert student_side_flip(pair) == reason
+
+
+def test_freeze_drops_a_pair_that_would_flip_and_strips_the_rest(tmp_path, monkeypatch):
+    import json
+    from collections import Counter
+    from zipfile import ZipFile
+    from scripts import freeze_sales_sandbox as f
+
+    kept = _student_pair({"role": "assistant", "content": "send", "reasoning": "student why"}, run="kept")
+    tie = _student_pair({"role": "assistant", "content": "hold", "reasoning": "student why"}, run="tie")
+    monkeypatch.setattr(f, "packs", lambda *_: ((r, p, "private") for r, p in (kept, tie)))
+    m = f.freeze(tmp_path, tmp_path / "frozen", snapshot="a" * 64)
+    assert m["diagnostic_correction_pairs"] == {"student_action_tie": 1}
+    assert m["training_eligible_runs"] == 2  # the tie's run still trains; only its pair is dropped
+    with ZipFile(tmp_path / "frozen" / "sources.zip") as z:
+        names = set(z.namelist())
+        assert {"pairs/kept.jsonl", "diagnostics/pairs/tie.jsonl"} <= names and "pairs/tie.jsonl" not in names
+        pair = json.loads(z.read("pairs/kept.jsonl"))
+    assert pair["rejected"] == {"role": "assistant", "content": "send"}
+    assert not any(k in m for m in pair["context"] for k in ("reasoning", "reasoning_content"))
+    assert Counter(m["content"] for m in pair["context"] if m["role"] == "assistant") == {"look up": 1}
+
+
+def test_funded_student_effort_and_tokens_are_read_from_its_receipts(monkeypatch):
+    from lab_arena import collection_pool_source as source
+
+    student = {"origin": {"batch_id": "b", "job_id": "j", "artifact_sha256": "s"}}
+    docs = {"manifest": {"experiment": {"reasoning_effort": "none"}, "calls": {"sha256": "c"}},
+            "generation-receipts": [{"usage": {"completion_tokens_details": {"reasoning_tokens": 0}}}] * 3}
+    monkeypatch.setattr(source, "read_artifact", lambda _o, _b, _r, kind, *_: docs[kind])
+    assert source.funded_source_reasoning(None, student) == {"requested_effort": "none", "reasoning_tokens": 0}
+    docs["generation-receipts"] = [{"usage": {}}]  # an unreported count stays unknown, never zero
+    del docs["manifest"]["experiment"]["reasoning_effort"]
+    assert source.funded_source_reasoning(None, student) == {"requested_effort": "low", "reasoning_tokens": None}
+    assert source.funded_source_reasoning(None, {}) == {"requested_effort": None, "reasoning_tokens": None}

@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from lab_arena.collection_training_eligibility import (
     CITATION_RULE, citation_desk, reasoning_extraction_exclusion, row_training_exclusion,
-    training_exclusion,
+    strip_reasoning, student_side_flip, training_exclusion,
 )
 from lab_arena import collection_judge as judge
 from lab_arena import collection_judge_review as review
@@ -126,8 +126,11 @@ def verified_panel(
     return signed
 
 
-def _pair(row, packet, student, *, native=None, extra_revisions=()):
-    """Only the separately verified expert's action is a positive target."""
+def _pair(row, packet, student, *, native=None, extra_revisions=(), student_reasoning=None):
+    """Only the separately verified expert's action is a positive target.
+
+    The student side is only ever rejected or context, with its reasoning text stripped.
+    """
     link = row.get("correction")
     required_code = {
         "answered",
@@ -209,12 +212,13 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
         return None
     # The archive retains private world state and grade details. Models may train
     # only on information visible to the runner before acting.
-    return {
-        "context": msgs[:at],
+    pair = {
+        "context": [strip_reasoning(m) for m in msgs[:at]],
         "tools": row["tools"],
-        "rejected": _rejected_with_node_reasoning(
+        # The node check still binds the exported action to its original student turn.
+        "rejected": strip_reasoning(_rejected_with_node_reasoning(
             student, extra_revisions=extra_revisions
-        ),
+        )),
         "chosen": msgs[at],
         "step_checks": checks,
         **({"failure_kind": "unrepaired_grounding"} if grounding_error or repair else {}),
@@ -233,7 +237,18 @@ def _pair(row, packet, student, *, native=None, extra_revisions=()):
             "checks": packet["checks"],
             "claim_verdict": judge.claim_verdict(packet),
         },
+        "student_reasoning": dict(
+            {"requested_effort": None, "reasoning_tokens": None}, **(student_reasoning or {}), stripped=True
+        ),
     }
+    # A tie or a student-written target would make the student's action the chosen side.
+    return None if student_side_flip(pair) else pair
+
+
+def _student_reasoning(objects, student):
+    from lab_arena.collection_pool_source import SCHEMA as FUNDED_STUDENT, funded_source_reasoning
+
+    return funded_source_reasoning(objects, student) if student.get("schema") == FUNDED_STUDENT else None
 
 
 def _pair_exclusion(job, calls, *, pricing_measurement=False):
@@ -825,6 +840,7 @@ def write_dataset(
                         packet,
                         student,
                         native=native,
+                        student_reasoning=_student_reasoning(objects, student),
                         extra_revisions=(
                             producer_proof.get("student_revisions") or ()
                             if isinstance(producer_proof, dict)

@@ -31,6 +31,7 @@ from lab_arena.collection_programs import (
 )
 from lab_arena.collection_training_eligibility import (
     EXPORT_EXCLUSION_FIELD, EXPORT_EXCLUSIONS, reasoning_extraction_exclusion, row_training_exclusion,
+    strip_pair_reasoning, strip_reasoning, student_side_flip,
     training_export_exclusion,
 )
 from scripts.collection_review import read_file
@@ -760,7 +761,8 @@ def validate_pair(row, pair):
     at = len(pre)
     if (
         row.get("verified_task_pass") is not True
-        or pre != row["messages"][:at]
+        # Exported context carries no student reasoning; the native row keeps it.
+        or [strip_reasoning(m) for m in pre] != [strip_reasoning(m) for m in row["messages"][:at]]
         or pair["chosen"] != row["messages"][at]
         or pair["chosen"] == pair["rejected"]
         or pair["step_checks"]["same_pre_state"] is not True
@@ -838,7 +840,14 @@ def freeze(
                     prefix = "diagnostics/"
                 archive_entry(z, prefix + "runs/" + o.run + ".jsonl", blob)
                 if pair is not None:
+                    pair = strip_pair_reasoning(pair)
                     kind = validate_pair(row, pair)
+                    if not reason and (flip := student_side_flip(pair)):
+                        # The student's action is never a chosen target: the run trains, the pair does not.
+                        diagnostic_pairs[flip] += 1
+                        archive_entry(z, "diagnostics/pairs/" + o.run + ".jsonl", encoded(pair))
+                        pair = None
+                if pair is not None:
                     if reason:
                         diagnostic_pairs[reason] += 1
                     else:
@@ -1193,7 +1202,7 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                     example["no_loss_turns"] = []
             elif "pair" in item:
                 origin = get(item["pair"])
-                pair = read_member(z, f"pairs/{item['pair']}.jsonl")
+                pair = strip_pair_reasoning(read_member(z, f"pairs/{item['pair']}.jsonl"))
 
                 example = {
                     "chosen": correction_branch(pair, "chosen", keep_words, pair["run_id"], origin["tools"]),

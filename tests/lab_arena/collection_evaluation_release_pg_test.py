@@ -1218,3 +1218,78 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
             with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
                 prioritize(f"{pair}_remainder", scope, True)
         assert unregistered(collection_p_panel_spec.batch_id(f"{pair}_remainder"))
+
+    # 24. Migration 938: an OpenRouter charge still unpriced a day after its job finished stops holding
+    # its roster arm. Production lost both gap-read remainder arms this way on 2026-12-12: a call that
+    # dropped, or a 502 whose generation OpenRouter no longer finds, is never priced. The reservation
+    # keeps standing and the receipt keeps its NULL cost, and a fourth such job holds the arm again.
+    for slot in range(2, 12):
+        p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
+              (pr_batch, slot, pp_caps[pr_models[slot]]), owner=True)
+
+    def unpriced(job, label):
+        """The call is authorized and dispatched; OpenRouter answers 502 and the charge stays unknown."""
+        req_hash, resp_hash, boot = digest("req-" + label), digest("resp-" + label), str(uuid4())
+        assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", req_hash, 80)["status"] == "reserved"
+        assert p.sql(consume_sql, (job["job_id"], token, "eval-0", req_hash, digest("lov1.ranked-evaluation-fixture"),
+                                   job["miner_hotkey"], job["model"], "google-vertex/global", 50, boot,
+                                   job["scenario_id"], None, None))["authorized"]
+        doc = {"boot_id": boot, "standing_job": job["job_id"], "standing_request": "eval-0",
+               "provider": "openrouter", "outcome": "response", "request_sha256": req_hash,
+               "response_sha256": resp_hash, "response_status": 502, "generation_id": "gen-" + label}
+        assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", resp_hash, "gen-" + label, None, 502,
+                     Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc}))
+        assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+
+    def age(job, hours):
+        """Move only this fixture job's own timestamps back; the installed policy clock is untouched."""
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL session_replication_role=replica")
+            cur.execute("UPDATE collection_jobs SET created_at=created_at-make_interval(hours=>%s),"
+                        " finished_at=finished_at-make_interval(hours=>%s) WHERE job_id=%s",
+                        (hours, hours, job["job_id"]))
+            conn.commit()
+
+    def claim_sonnet():
+        return claim_eval(pr_batch, p_panel_cases.HARNESS_COMMIT, pr_cases, pr_models, pp_caps,
+                          p_panel_campaign.ROUTES, ranked_campaign.SONNET)
+
+    def sonnet_state():
+        return state(p, pr_batch, ranked_campaign.SONNET)
+
+    unpriced_receipts = ("SELECT jsonb_build_array(count(*),count(u.job_id)) FROM collection_jobs j "
+                         "JOIN collection_call_receipts r USING(job_id) "
+                         "LEFT JOIN collection_unsettled_standing_calls u USING(job_id,request_id) "
+                         "WHERE j.batch_id=%s AND r.http_status=502 AND r.cost_microusd IS NULL")
+    first = claim_sonnet()
+    assert first["slot"] == 2
+    unpriced(first, "p-panel-remainder-sonnet-2")
+    assert sonnet_state()["reason"] == "unsettled_charge"
+    install(p, 938)
+    install(p, 938)
+    # Under a day old, the unknown charge still holds the arm exactly as before.
+    assert sonnet_state()["reason"] == "unsettled_charge"
+    age(first, 23)
+    assert sonnet_state()["reason"] == "unsettled_charge"
+    age(first, 2)
+    opened = sonnet_state()
+    assert opened["reason"] == "wave_open" and opened["eligible_slots"] == [4, 6, 8, 10]
+    # Nothing was settled: the receipt keeps its NULL cost and its reservation still stands.
+    assert p.sql(unpriced_receipts, (pr_batch,), owner=True) == [1, 1]
+    for slot in (4, 6):
+        job = claim_sonnet()
+        assert job["slot"] == slot
+        unpriced(job, f"p-panel-remainder-sonnet-{slot}")
+        assert sonnet_state()["reason"] == "unsettled_charge"
+        age(job, 25)
+        assert sonnet_state()["reason"] != "unsettled_charge"
+    fourth = claim_sonnet()
+    assert fourth["slot"] == 8
+    unpriced(fourth, "p-panel-remainder-sonnet-8")
+    age(fourth, 25)
+    held = sonnet_state()
+    assert held["reason"] == "unsettled_charge" and held["eligible_slots"] == []
+    assert claim_sonnet() is None
+    assert p.sql(unpriced_receipts, (pr_batch,), owner=True) == [4, 4]
+    # Mini's arm of the same roster never had an unpriced call and stays open.
+    assert state(p, pr_batch, ranked_campaign.MINI)["reason"] == "wave_open"

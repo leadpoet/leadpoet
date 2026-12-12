@@ -27,7 +27,8 @@ from lab_arena.collection_experiment import load_experiment
 from lab_arena.collection_experiment_export import write_dataset
 from lab_arena.collection_workflow import store_artifact
 from scripts.collection_batch import write_exports
-from scripts.collection_review import MAX_PRIVATE_FILE_BYTES, read_file
+from scripts import collection_export_index as export_index
+from scripts.collection_review import read_file
 from scripts.run_locked_collection import load_batch, verify_live_panel
 
 
@@ -442,22 +443,41 @@ def _review_citation_pack(directory, case, group):
     return updated
 
 
+def _index_chunks(data):
+    # The same canonical JSON as judge._json(data), written one offer at a time.
+    if set(data) != {"schema", "offers"} or not isinstance(data["offers"], dict):
+        # Older callers may republish a previously stored manifest shape.
+        yield judge._json(data).encode()
+        return
+    yield b'{"offers":{'
+    for index, (batch, groups) in enumerate(sorted(data["offers"].items())):
+        if index:
+            yield b","
+        yield judge._json(batch).encode() + b":"
+        yield judge._json(groups).encode()
+    yield b'},"schema":' + judge._json(data["schema"]).encode() + b"}"
+
+
 def _save(directory, data):
-    encoded = judge._json(data).encode()
-    if len(encoded) > MAX_PRIVATE_FILE_BYTES:
-        raise ValueError("private export index exceeds the supported file size")
-    digest = hashlib.sha256(encoded).hexdigest()
     snapshots = directory / "snapshots"
-    snapshots.mkdir(mode=0o700, exist_ok=True)
+    snapshots.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=directory) as tmp:
-        tmp.write(encoded)
+        checksum = hashlib.sha256()
+        size = 0
+        for chunk in _index_chunks(data):
+            size += len(chunk)
+            if size > export_index.MAX_INDEX_BYTES:
+                raise ValueError("private export index exceeds the supported file size")
+            checksum.update(chunk)
+            tmp.write(chunk)
         tmp.flush()
         os.fsync(tmp.fileno())
+        digest = checksum.hexdigest()
         target = snapshots / (digest + ".json")
         try:
             os.link(tmp.name, target)
         except FileExistsError:
-            if read_file(target) != encoded:
+            if not export_index.matches_index_file(target, tmp):
                 raise ValueError("private snapshot manifest hash changed")
             # An older index published again is current from now on.
             os.utime(target)
@@ -575,12 +595,13 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             old_digest = json.loads(read_file(current))["snapshot"]
             if not intake.SHA.fullmatch("sha256:" + old_digest):
                 raise ValueError("invalid private snapshot identifier")
-            contents = read_file(directory / "snapshots" / (old_digest + ".json"))
+            contents = export_index.read_index_bytes(directory / "snapshots" / (old_digest + ".json"))
             if hashlib.sha256(contents).hexdigest() != old_digest:
                 raise ValueError("private export index changed")
             # Snapshot retention reads an index's time as when it was last current.
             os.utime(directory / "snapshots" / (old_digest + ".json"))
             old = json.loads(contents)["offers"]
+            del contents
         known = _roster_digests(directory, old_digest)
         prompt = json.loads(read_file(private_root / "prompt.json"))
         paid = private_root / "paid"

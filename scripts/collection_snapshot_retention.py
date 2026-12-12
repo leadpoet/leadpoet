@@ -31,6 +31,8 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager, nullcontext
 import fcntl
+import gzip
+import io
 import hashlib
 import json
 import os
@@ -41,12 +43,15 @@ import tempfile
 import time
 import zlib
 
+from scripts import collection_export_index as export_index
+from scripts.collection_review import open_bounded_file
+
 ARCHIVE_PREFIX = "collection/export-snapshots/"
 # Pins are written within minutes of reading the current pointer, and a training freeze
 # rereads its index while it runs. Three hours covers both with a wide margin.
 KEEP_SECONDS = 3 * 3600
-# The readers of an index accept at most 128 MiB.
-MAX_INDEX_BYTES = 128 << 20
+# DEFLATE headers can make incompressible data slightly larger than the original.
+_GZIP_OVERHEAD = 1 << 20
 # Release the exporter's lock between batches so a long first pass never stalls a tick.
 DELETE_BATCH = 256
 STATE_FILE = "snapshot-retention.json"
@@ -135,27 +140,44 @@ def referenced(root, candidates, skip, *, since=None):
     return hits, counts
 
 
-def _inflate(packed):
-    stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
-    data = stream.decompress(packed, MAX_INDEX_BYTES + 1)
-    if len(data) > MAX_INDEX_BYTES or stream.unconsumed_tail or not stream.eof:
-        raise RetentionError("archived export index is incomplete or too large")
-    return data
+def _archived_digest(packed):
+    """Verify the complete gzip stream with a bounded uncompressed working set."""
+    checksum = hashlib.sha256()
+    total = 0
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
+            while chunk := stream.read(export_index.CHUNK_BYTES):
+                total += len(chunk)
+                if total > export_index.MAX_INDEX_BYTES:
+                    raise RetentionError("archived export index is incomplete or too large")
+                checksum.update(chunk)
+    except (EOFError, OSError, zlib.error) as exc:
+        raise RetentionError("archived export index is incomplete or too large") from exc
+    return checksum.hexdigest()
 
 
 def archive(objects, path, digest):
     """Store one pinned index once under its digest; return its object key."""
     key = ARCHIVE_PREFIX + digest + ".json.gz"
-    existing = objects.get_optional_bounded(key, MAX_INDEX_BYTES)
+    existing = objects.get_optional_bounded(key, export_index.MAX_INDEX_BYTES + _GZIP_OVERHEAD)
     if existing is not None:
-        if hashlib.sha256(_inflate(existing)).hexdigest() != digest:
+        if _archived_digest(existing) != digest:
             raise RetentionError("archived export index differs from its digest")
         return key
-    data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != digest:
+    checksum = hashlib.sha256()
+    packed_stream = io.BytesIO()
+    with open_bounded_file(path, maximum=export_index.MAX_INDEX_BYTES, private=False) as (stream, size):
+        total = 0
+        with gzip.GzipFile(fileobj=packed_stream, mode="wb", compresslevel=6, mtime=0) as output:
+            while chunk := stream.read(export_index.CHUNK_BYTES):
+                total += len(chunk)
+                if total > size:
+                    raise RetentionError("private export index changed on disk")
+                checksum.update(chunk)
+                output.write(chunk)
+    if checksum.hexdigest() != digest:
         raise RetentionError("private export index changed on disk")
-    packer = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
-    packed = packer.compress(data) + packer.flush()
+    packed = packed_stream.getvalue()
     objects.put(key, packed)
     if objects.get_bounded(key, len(packed)) != packed:
         raise RetentionError("archived export index could not be read back")

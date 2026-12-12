@@ -173,8 +173,11 @@ def test_watch_alerts_when_snapshots_outgrow_the_bound(tmp_path, monkeypatch):
     snapshots.mkdir(parents=True)
     (snapshots / ("a" * 64 + ".json")).write_bytes(b"x" * 100)
     observed = watch.retention_snapshot(tmp_path)
-    assert observed == {"indexes": 1, "bytes": 100}
+    assert observed == {"indexes": 1, "bytes": 100, "largest_index_bytes": 100}
     assert watch.RETENTION_ALERT not in watch.notices({"retention": observed})
+    assert watch.INDEX_SIZE_ALERT not in watch.notices({"retention": observed})
+    monkeypatch.setattr(watch.export_index, "MAX_INDEX_BYTES", 132)
+    assert watch.notices({"retention": observed})[watch.INDEX_SIZE_ALERT] is True
     monkeypatch.setattr(watch, "RETENTION_BYTES", 99)
     assert watch.notices({"retention": observed})[watch.RETENTION_ALERT] is True
 
@@ -185,3 +188,16 @@ def test_retention_units_share_the_release_lock_and_run_hourly():
     assert "scripts.collection_snapshot_retention" in service and "--apply" in service
     assert "--shared" in service and "gateway-restart.lock" in service and "SuccessExitStatus=75" in service
     assert "OnUnitInactiveSec=1h" in (units / "leadpoet-collection-snapshot-retention.timer").read_text()
+
+def test_archived_export_verification_bounds_expansion_and_requires_complete_stream(monkeypatch):
+    import gzip
+    import hashlib
+
+    source = b"good" * 256
+    packed = gzip.compress(source)
+    monkeypatch.setattr(retention.export_index, "CHUNK_BYTES", 37)
+    monkeypatch.setattr(retention.export_index, "MAX_INDEX_BYTES", len(source))
+    assert retention._archived_digest(packed) == hashlib.sha256(source).hexdigest()
+    for bad in (packed[:-4], gzip.compress(source + b"!")):
+        with pytest.raises(retention.RetentionError, match="incomplete or too large"):
+            retention._archived_digest(bad)

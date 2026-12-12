@@ -14,6 +14,7 @@ import time
 import tempfile
 
 from lab_arena import collection_distributions, collection_settlement
+from scripts import collection_export_index as export_index
 from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
 
 # Migration 773 caps collection quotes at 90% of miner emissions; the rest burns.
@@ -31,6 +32,7 @@ RESERVE_HOURS = 24
 RESERVE_ALERT = "approved queue windows cover under 24 hours of starts; " + NO_PADDING
 # A bounded snapshot directory holds under 10 GB. Without cleanup it grows about 1.4 GB an hour.
 RETENTION_BYTES = 40 << 30
+INDEX_SIZE_ALERT = "largest private export index reached 75% of its verified size limit"
 RETENTION_ALERT = ("private export snapshots use over 40 GB; "
                    "check leadpoet-collection-snapshot-retention.service before the gateway disk fills")
 
@@ -282,16 +284,18 @@ def retention_snapshot(directory):
     snapshots = directory / "exports" / "snapshots"
     if not snapshots.is_dir():
         return None
-    count = size = 0
+    count = size = largest = 0
     with os.scandir(snapshots) as entries:
         for entry in entries:
             try:
                 if entry.name.endswith(".json") and entry.is_file(follow_symlinks=False):
-                    size += entry.stat(follow_symlinks=False).st_size
+                    length = entry.stat(follow_symlinks=False).st_size
+                    size += length
+                    largest = max(largest, length)
                     count += 1
             except FileNotFoundError:  # Removed by the cleanup pass during this read.
                 continue
-    return {"indexes": count, "bytes": size}
+    return {"indexes": count, "bytes": size, "largest_index_bytes": largest}
 
 
 def utilization_snapshot(directory):
@@ -344,6 +348,7 @@ def notices(data):
         signals[RESERVE_ALERT] = reserve_short(data["reserve"])
     if "retention" in data:
         signals[RETENTION_ALERT] = data["retention"]["bytes"] > RETENTION_BYTES
+        signals[INDEX_SIZE_ALERT] = data["retention"].get("largest_index_bytes", 0) >= export_index.MAX_INDEX_BYTES * 3 // 4
     policy = data.get("logging_enforcement", {})
     if policy:
         signals["stored-prompt policy active"] = policy["enforcing"]

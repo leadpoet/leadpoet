@@ -1,6 +1,7 @@
 """Offline reviewer utility. Publish no private artifacts; print only counts and digests."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,9 @@ from lab_arena import collection_judge_review as review
 MAX_PRIVATE_FILE_BYTES = 128 << 20
 
 
-def read_file(path, *, maximum=MAX_PRIVATE_FILE_BYTES, private=True):
+@contextmanager
+def open_bounded_file(path, *, maximum, private=True):
+    """Yield a validated regular file descriptor and its initial size."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(f.fileno())
@@ -26,6 +29,11 @@ def read_file(path, *, maximum=MAX_PRIVATE_FILE_BYTES, private=True):
             raise ValueError("input must be an owned regular private file (mode 0600)")
         if info.st_size > maximum:
             raise ValueError("input too large")
+        yield f, info.st_size
+
+
+def read_file(path, *, maximum=MAX_PRIVATE_FILE_BYTES, private=True):
+    with open_bounded_file(path, maximum=maximum, private=private) as (f, _):
         data = f.read(maximum + 1)
         if len(data) > maximum:
             raise ValueError("input too large")

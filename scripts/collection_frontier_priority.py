@@ -7,6 +7,7 @@ from pathlib import Path
 
 from psycopg2.extras import Json
 
+from scripts.collection_export_index import read_index_bytes
 from scripts.collection_review import read_file
 
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
@@ -216,7 +217,7 @@ def _released_mistakes(packs, export_root):
     pointer = json.loads(read_file(export_root / "current.json"))["snapshot"]
     if not programs.SHA.fullmatch("sha256:" + pointer):
         raise ValueError("invalid export pointer")
-    raw = read_file(export_root / "snapshots" / (pointer + ".json"), maximum=128 << 20)
+    raw = read_index_bytes(export_root / "snapshots" / (pointer + ".json"))
     if sha256(raw).hexdigest() != pointer:
         raise ValueError("correction export index changed")
     offers = json.loads(raw)["offers"]

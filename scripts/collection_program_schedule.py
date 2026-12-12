@@ -20,6 +20,7 @@ from lab_arena.collection_intake import CORRECTION_PAIRS, GENERATOR_ROUTES, STAN
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from lab_arena.collection_workflow import workflow_sources
+from scripts.collection_export_index import read_index_bytes
 from scripts.collection_review import read_file
 
 # Per-run ceilings include the next call reservation while earlier charges remain spent.
@@ -1017,7 +1018,7 @@ def stage_followups(
     digest = json.loads(read_file(exports / "current.json"))["snapshot"]
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("invalid release index")
-    frozen = read_file(exports / "snapshots" / (digest + ".json"), maximum=128 << 20)
+    frozen = read_index_bytes(exports / "snapshots" / (digest + ".json"))
     if sha256(frozen).hexdigest() != digest:
         raise ValueError("release index changed")
     roster = json.loads(frozen)["offers"]

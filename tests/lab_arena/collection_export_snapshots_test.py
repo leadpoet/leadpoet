@@ -361,10 +361,13 @@ def test_exporter_rereads_indexes_in_the_trainer_size_range(lab, monkeypatch, op
         info = fstat(fd)
         if info.st_ino != inode:
             return info
-        # Exercise the real file-size check without allocating 65 MiB in every CI run.
-        return SimpleNamespace(st_size=65 << 20, st_uid=info.st_uid, st_mode=info.st_mode)
+        # Exercise the real file-size check without allocating 129 MiB in every CI run.
+        return SimpleNamespace(st_size=129 << 20, st_uid=info.st_uid, st_mode=info.st_mode)
 
     monkeypatch.setattr(collection_review.os, "fstat", large_index)
+    # The larger allowance belongs only to the authenticated export index.
+    with pytest.raises(ValueError, match="too large"):
+        collection_review.read_file(path)
     data = read_export_index(lab.out, digest)
     if operation == "next_tick":
         assert lab.tick(initial)["snapshot"] == digest
@@ -376,7 +379,7 @@ def test_oversize_publication_keeps_the_last_readable_pointer(lab, monkeypatch):
     initial = lab.tick()
     digest = initial["snapshot"]
     current_size = (lab.out / "snapshots" / (digest + ".json")).stat().st_size
-    monkeypatch.setattr(snapshots, "MAX_PRIVATE_FILE_BYTES", current_size, raising=False)
+    monkeypatch.setattr(snapshots.export_index, "MAX_INDEX_BYTES", current_size)
     lab.add(FIRST, "new-paid-draw")
     with pytest.raises(ValueError, match="index exceeds"):
         lab.tick(initial)
@@ -1628,3 +1631,14 @@ def test_snapshot_build_marks_reasoning_on_and_anthropic_rows_diagnostic_but_kee
     assert group["training_export_exclusions"] == {"on": REASONING_ON_OUTPUT, "anthropic": ANTHROPIC_OUTPUT}
     # Archived, and still a correction source or measurement: only training use is excluded.
     assert set(group["released"]) == {"off", "on", "anthropic"} and "diagnostic_runs" not in group
+
+def test_streamed_export_index_has_original_hash_for_empty_and_unicode_offers(tmp_path):
+    from hashlib import sha256
+
+    for offers in ({}, {"b": {}, "a": {"trial": {"labels": ["résumé", "選択"]}}}):
+        data = {"schema": "collection.private-export-index.v1", "offers": offers}
+        original = snapshots.judge._json(data).encode()
+        expected = sha256(original).hexdigest()
+        assert snapshots._save(tmp_path, data) == expected
+        assert (tmp_path / "snapshots" / (expected + ".json")).read_bytes() == original
+        assert snapshots._save(tmp_path, data) == expected

@@ -723,9 +723,9 @@ def verify_selection(proof, raw, *, prompt=None, offers=None):
             Path.home() / ".local/share/leadpoet/collection/watch/exports",
         )
     )
-    data = read_file(
-        root / "snapshots" / (proof["snapshot"] + ".json"), maximum=128 << 20
-    )
+    from scripts.collection_export_index import read_index_bytes
+
+    data = read_index_bytes(root / "snapshots" / (proof["snapshot"] + ".json"))
     if sha256(data).hexdigest() != proof["snapshot"]:
         raise ValueError("calibration index changed")
     index = json.loads(data)["offers"]

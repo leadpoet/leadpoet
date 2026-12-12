@@ -34,6 +34,7 @@ from lab_arena.collection_training_eligibility import (
     strip_pair_reasoning, strip_reasoning, student_side_flip,
     training_export_exclusion,
 )
+from scripts.collection_export_index import read_index_bytes
 from scripts.collection_review import read_file
 
 STUDENT = "Qwen/Qwen3.5-4B"
@@ -361,7 +362,7 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
 def read_export_index(root, snapshot):
     if not INPUT_SHA.fullmatch(snapshot):
         raise ValueError("invalid snapshot digest")
-    raw = read_file(root / "snapshots" / (snapshot + ".json"), maximum=128 << 20)
+    raw = read_index_bytes(root / "snapshots" / (snapshot + ".json"))
     if sha256(raw).hexdigest() != snapshot:
         raise ValueError("private snapshot hash mismatch")
     index = json.loads(raw)

@@ -484,3 +484,14 @@ def test_921_approves_the_uncovered_correction_window(refill):
         " where enabled and purpose like 'auto-refill: correction window, %%unrecovered C4 decisions%%'",
         owner=True,
     ) == [1, 857, 55985000]
+
+
+def test_935_approves_the_reasoning_off_correction_window(refill):
+    p = refill
+    install(p, 935)
+    install(p, 935)
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose like 'auto-refill: correction window, %%reasoning-off teacher draws%%'",
+        owner=True,
+    ) == [1, 842, 68615000]

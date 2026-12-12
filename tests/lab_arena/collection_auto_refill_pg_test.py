@@ -495,3 +495,19 @@ def test_935_approves_the_reasoning_off_correction_window(refill):
         " where enabled and purpose like 'auto-refill: correction window, %%reasoning-off teacher draws%%'",
         owner=True,
     ) == [1, 842, 68615000]
+
+
+def test_936_approves_reasoning_off_c1_base_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    install(p, 936)
+    install(p, 936)
+    assert p.sql(
+        "select jsonb_agg(jsonb_build_array(slot_count,max_spend_microusd) order by created_at,scope_sha256)"
+        " from arena_ops.approved_scopes where enabled and purpose like 'auto-refill: C1 base window, reasoning-off lane,%%'",
+        owner=True,
+    ) == [
+        [2500, 62_500_000], [2500, 62_500_000], [2000, 360_000_000], [1000, 45_000_000],
+        [2500, 62_500_000], [2500, 62_500_000], [2000, 360_000_000],
+        [2500, 62_500_000], [2500, 62_500_000],
+    ]  # Flash, Nemotron, Kimi, Qwen, then the second and third passes

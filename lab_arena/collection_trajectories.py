@@ -439,6 +439,9 @@ def trajectory_row(
         # Contrast repeats of the same frozen arm. Never confound its outcome with a
         # different model, checkpoint, reasoning setting or budget.
         group.update(settings=settings_sha256, arm=experiment["arm"], model=revision, route=route)
+        if "reasoning_control" in experiment:
+            # A C1 base reasoning-off draw and its reasoning-on control are not repeats.
+            group["reasoning_effort"] = experiment["reasoning_effort"]
     final_context = _total_tokens(calls[-1].get("usage") or {}) if (
         final and calls and len(calls) == job["generator_calls"]
     ) else None

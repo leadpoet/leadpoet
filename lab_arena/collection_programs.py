@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from functools import lru_cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -92,6 +93,61 @@ def arm_efforts(collection, model, models):
     if collection == "C3" and model in REASONING_OFF_STUDENTS:
         return ("low", REASONING_OFF_EFFORT)
     return ("low",)
+
+
+# C1 base training lane (lab decision, Dec 12): a standing C1 base draw on a route
+# that accepts the off form runs with reasoning off. About one draw in ten keeps the
+# frozen arm's "low" effort as a matched reasoning-on control on the same windows;
+# its output stays evaluation-only. The choice is a pure function of the draw's
+# (batch_id, slot), so a job's requested effort is re-derivable for export and
+# reporting. Frozen manifests, caps, prices, grading and rewards are unchanged.
+C1_REASONING_CONTROL_MODULUS = 10
+
+
+def reasoning_control_draw(batch_id, slot):
+    """True for the reproducible ~10% reasoning-on control share: sha256("batch:slot")[:8] % 10 == 0."""
+    if not isinstance(batch_id, str) or type(slot) is not int or slot < 0:
+        raise ValueError("invalid draw identity")
+    digest = hashlib.sha256(f"{batch_id}:{slot}".encode()).hexdigest()
+    return int(digest[:8], 16) % C1_REASONING_CONTROL_MODULUS == 0
+
+
+def c1_base_reasoning_lane(raw, arm):
+    """Whether a frozen standing C1 base arm draws in the reasoning-off training lane.
+
+    Only the open-model routes PR #1861 reviewed for the off form qualify: each
+    teacher's approved standing route, plus DeepSeek V4 Pro's scheduler reference
+    route. Mistral Large 4 (refuses every off form), anthropic/* models, the Inkling
+    Small/Flash pair and every other collection keep the frozen arm's effort and stay
+    evaluation-only through the export filter.
+    """
+    from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
+    from lab_arena.collection_pool import POOL_PAYMENT_RULE
+
+    program = raw.get("program") or {}
+    model = arm.get("model")
+    routes = raw.get("routes") or {}
+    route = routes.get(model)
+    return bool(
+        raw.get("payment_rule") == POOL_PAYMENT_RULE
+        and program.get("collection") == "C1"
+        and program.get("variant") == "base"
+        and program.get("use") == "training"
+        and arm.get("role") == "expert"
+        and arm.get("reasoning_effort") == "low"
+        and model in REASONING_OFF_TEACHERS
+        and model in GENERATOR_ROUTES
+        and (route == GENERATOR_ROUTES[model].tag or (model, route) == (REFERENCE_MODEL, REFERENCE_ROUTE))
+        and not CORRECTION_TEACHERS.keys() & routes.keys()
+    )
+
+
+def draw_reasoning(raw, arm, batch_id, slot):
+    """Return (requested effort, control flag) for one draw; the flag is None outside the lane."""
+    if not c1_base_reasoning_lane(raw, arm):
+        return arm["reasoning_effort"], None
+    control = reasoning_control_draw(batch_id, slot)
+    return (arm["reasoning_effort"] if control else REASONING_OFF_EFFORT), control
 
 
 def allows_later_turn_budget_retry(program, arm):

@@ -90,7 +90,10 @@ def row_training_exclusion(row):
 # a non-Anthropic model. Raw capture and the private archive keep every row; this
 # only marks a row as excluded from training.
 REASONING_ON_OUTPUT = "reasoning_on_output"
-EXPORT_EXCLUSIONS = frozenset({"reasoning_on_output", "anthropic_model_output"})
+# A C1 base draw chosen as the lane's reasoning-on control is evaluation-only even if
+# its provider reported no reasoning tokens.
+REASONING_CONTROL = "reasoning_on_control_draw"
+EXPORT_EXCLUSIONS = frozenset({"reasoning_on_output", "anthropic_model_output", REASONING_CONTROL})
 # Archived rows record this check here, never in training_exclusion, which callers
 # read as "unusable for anything" (correction sourcing, pass-rate measurement).
 EXPORT_EXCLUSION_FIELD = "training_export_exclusion"
@@ -106,6 +109,10 @@ def reasoning_extraction_exclusion(row):
     model = row.get("model")
     if not isinstance(model, str) or model.strip().lower().lstrip("~").startswith("anthropic/"):
         return ANTHROPIC_OUTPUT
+    experiment = row.get("experiment")
+    # Only an exact False marks a lane draw that requested reasoning off.
+    if isinstance(experiment, dict) and experiment.get("reasoning_control", False) is not False:
+        return REASONING_CONTROL
     tokens = row.get("tokens")
     reasoning = tokens.get("reasoning_tokens") if isinstance(tokens, dict) else None
     if type(reasoning) is not int or reasoning != 0:

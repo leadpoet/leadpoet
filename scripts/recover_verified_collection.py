@@ -10,7 +10,7 @@ from uuid import UUID
 from lab_arena.collection_experiment import (
     CAPTURE_V2,
     SCHEMA,
-    experiment_metadata,
+    slot_metadata,
     load_experiment,
     source_revisions,
 )
@@ -94,8 +94,7 @@ def replay(db, objects, job_id, prompt):
     if spec.batch_id != batch or raw.get("payment_rule") != POOL_PAYMENT_RULE or not 0 <= slot < len(spec.slots):
         raise ValueError("incorrect original standing assignment")
     case, arm, repeat = spec.slots[slot]
-    expected_meta = experiment_metadata(spec, case, arm, repeat)
-    if (failure["experiment"] != expected_meta or case["scenario_id"] != scenario
+    if (failure["experiment"] not in slot_metadata(spec, slot) or case["scenario_id"] != scenario
             or arm["model"] != model or source_revisions(raw)[0] != agent):
         raise ValueError("interruption does not match its frozen slot")
     grant = verified_grants(

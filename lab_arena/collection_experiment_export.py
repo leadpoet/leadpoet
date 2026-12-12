@@ -443,14 +443,25 @@ def write_dataset(
                 source_ids.append([rid, job.get("artifact_sha256")])
                 if not trained:
                     z.writestr(f"{rid}/job.json", judge._json(job))
-                from lab_arena.collection_experiment import experiment_metadata
-                meta = experiment_metadata(spec, case, arm, repeat)
+                from lab_arena.collection_experiment import slot_metadata
                 program = spec.raw.get("program")
-                # Frozen run metadata predates the optional comparison field.
-                # Enrich only the projection from the verified per-arm policy.
-                export_meta = meta
-                if "budget_retry_tokens" in arm and program and program["collection"] != "C4":
-                    export_meta = {**meta, "budget_retry_tokens": arm["budget_retry_tokens"]}
+                # A C1 base slot may carry its reasoning-lane record or, if it ran before the
+                # lane, the frozen arm's. The draw's own receipt (manifest, interruption or
+                # prior row) picks one; with none, the current record applies.
+                slot_metas = slot_metadata(spec, i)
+
+                def use_meta(recorded=None):
+                    nonlocal meta, export_meta
+                    meta = recorded if recorded in slot_metas else slot_metas[0]
+                    # Frozen run metadata predates the optional comparison field.
+                    # Enrich only the projection from the verified per-arm policy.
+                    export_meta = meta
+                    if "budget_retry_tokens" in arm and program and program["collection"] != "C4":
+                        export_meta = {**meta, "budget_retry_tokens": arm["budget_retry_tokens"]}
+                    return meta, export_meta
+
+                meta, export_meta = None, None
+                use_meta()
                 exclusion = training_exclusion(program, case["scenario_id"])
                 if arm["role"] == "continuation" and citation_desk(program):
                     exclusion = CITATION_RULE
@@ -463,6 +474,8 @@ def write_dataset(
                     # authenticated manifest even if a legacy reader omitted the marker.
                     prior = None if arm["role"] == "student" else _prior_source_free_row(rid)
                     if prior is not None:
+                        if not any(prior["experiment"] in use_meta(m) for m in slot_metas):
+                            use_meta()
                         if (prior["run_id"] != rid or prior["scenario_id"] != job["scenario_id"]
                                 or prior["manifest_sha256"] != job["artifact_sha256"]
                                 or prior["settings_sha256"] != spec.settings_hash
@@ -542,6 +555,7 @@ def write_dataset(
                                                  {"sha256": job["artifact_sha256"]}, LIMIT)
                     coverage = manifest
                     event_hashes = manifest["events"]
+                    use_meta(manifest.get("experiment"))
                 else:
                     ref = objects.get_optional_bounded(
                         f"collection/{batch}/{rid}/interruption.json", 8192
@@ -559,6 +573,7 @@ def write_dataset(
                             )
                         coverage = failure
                         event_hashes = failure["events"]
+                        use_meta(failure.get("experiment"))
                         if not trained:
                             z.writestr(f"{rid}/interruption.json", judge._json(failure))
                 if "sampled_privacy" in coverage:

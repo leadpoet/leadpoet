@@ -914,7 +914,7 @@ def freeze(
                 # A restatement trains on the student's own action and its teacher's target. Either
                 # written with reasoning, or a teacher excluded only for that, keeps it out of training.
                 teacher_reason = diagnostic.get(rec["teacher_run_id"])
-                reason = reasoning_extraction_exclusion(rec) or (
+                reason = reasoning_extraction_exclusion(dict(rec, model=rec.get("student_model") or rec.get("model"))) or (
                     teacher_reason if teacher_reason in EXPORT_EXCLUSIONS else None)
                 if reason:
                     if key in diagnostic_restatements:

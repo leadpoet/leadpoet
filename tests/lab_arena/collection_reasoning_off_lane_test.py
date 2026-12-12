@@ -286,3 +286,19 @@ def test_freeze_keeps_restatements_of_reasoning_on_teachers_out_of_training(tmp_
         names = set(z.namelist())
     assert {"diagnostics/restatements/restate-on.jsonl", "diagnostics/restatements/restate-unknown.jsonl"} <= names
     assert not any(n.startswith("restatements/") for n in names)
+
+
+def test_a_reasoning_excluded_correction_still_counts_as_repairing_its_decision():
+    import json
+    from io import BytesIO
+    from zipfile import ZipFile
+    from scripts.collection_export_snapshots import _inkling_pair_runs
+
+    case = {"scenario_id": "s", "source_sha256": "src"}
+    group = {"released": ["off", "on", "private", "untagged"], "diagnostic_runs": {"private": "privacy"}}
+    with ZipFile(BytesIO(), mode="w") as z:
+        z.writestr("pairs/off.jsonl", json.dumps(dict(case, run_id="off", student_model=v3.INKLING_STUDENT)))
+        for rid, mark in (("on", REASONING_ON_OUTPUT), ("private", REASONING_ON_OUTPUT), ("untagged", None)):
+            z.writestr(f"diagnostics/pairs/{rid}.jsonl", json.dumps(dict(case, run_id=rid, student_model=v3.INKLING_STUDENT)))
+            z.writestr(f"trajectories/{rid}.jsonl", json.dumps({"run_id": rid, EXPORT_EXCLUSION_FIELD: mark}))
+        assert _inkling_pair_runs(z, group, case) == ["off", "on"]

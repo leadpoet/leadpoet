@@ -378,14 +378,26 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
 
 
 def _inkling_pair_runs(archive, group, case):
-    """An exact-state repair must survive both the pair writer and training exclusions."""
+    """An exact-state repair must survive both the pair writer and training exclusions.
+
+    A correction kept out of training only by the reasoning-off check still repairs its
+    decision, so counting it here stops the same mistake from being bought again.
+    """
     from lab_arena.collection_programs import INKLING_STUDENT
+    from lab_arena.collection_training_eligibility import EXPORT_EXCLUSION_FIELD, EXPORT_EXCLUSIONS
     runs = []
     files = set(archive.namelist())
     for rid in group.get("released", ()):
-        path = f"pairs/{rid}.jsonl"
-        if rid in group.get("diagnostic_runs", {}) or path not in files:
+        if rid in group.get("diagnostic_runs", {}):
             continue
+        path = f"pairs/{rid}.jsonl"
+        if path not in files:
+            path = f"diagnostics/pairs/{rid}.jsonl"
+            row = f"trajectories/{rid}.jsonl"
+            if path not in files or row not in files or (
+                json.loads(archive.read(row)).get(EXPORT_EXCLUSION_FIELD) not in EXPORT_EXCLUSIONS
+            ):
+                continue
         pair = json.loads(archive.read(path))
         if pair["run_id"] != rid or pair["scenario_id"] != case["scenario_id"] or pair["source_sha256"] != case["source_sha256"]:
             raise ValueError("archived correction does not bind the frozen mistake")

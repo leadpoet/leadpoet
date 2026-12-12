@@ -362,3 +362,68 @@ def test_the_printed_summary_never_shows_an_outcome():
     assert not any(f'"{word}"' in text for word in ("passed", "score", "hard_fail", "verdict"))
     assert summary["arms"][SONNET]["settled_microusd"] == 41000
     assert summary["arms"][MINI]["status"] == {"failed": 1}
+
+
+@pytest.mark.parametrize("case", ["unpriced", "opaque", "wrong_identity"])
+def test_unpriced_panel_response_keeps_only_verified_private_evidence(monkeypatch, case):
+    from lab_arena import broker as provider, collection_vault
+    from lab_arena.collection_workflow import read_artifact
+
+    job = lease(0)
+    real_turn = worker.CollectionBroker.p_panel_evaluation_call
+    args, completed, objects, _ = run_worker(monkeypatch, job)
+    monkeypatch.setattr(worker.CollectionBroker, "p_panel_evaluation_call", real_turn)
+    model = job["model"]
+    route = campaign.ROSTER_ROUTES[model]
+    args[6]["endpoint_providers"] = {model: "provider"}
+    monkeypatch.setattr(provider, "max_openrouter_cost_microusd", lambda *a, **kw: 25000)
+    monkeypatch.setattr(worker.CollectionBroker, "_credential", lambda *a: "lov1.fixture")
+    monkeypatch.setattr(worker.CollectionBroker, "_reserve_for_call",
+                        lambda self, req, p, amount, h, t: ({"status": "reserved"}, t))
+    ledger = []
+    monkeypatch.setattr(worker.CollectionBroker, "_record_call",
+                        lambda self, req, scoped, **fields: ledger.append(fields))
+    monkeypatch.setattr(worker.CollectionBroker, "usage", lambda _: {
+        "settled_microusd": 0, "reserved_or_uncertain_microusd": 25000, "inflight_calls": 0,
+    })
+    monkeypatch.setattr(collection_vault, "client", lambda: object())
+    monkeypatch.setattr(collection_vault, "StandingRequest", lambda *a, **kw: SimpleNamespace(post_started_ms=None))
+    sent = {}
+
+    def send(**request):
+        if request["method"] == "GET":
+            assert request["url"].startswith("https://openrouter.ai/api/v1/generation?")
+            return provider.ProviderResponse(404, {}, b"{}")
+        assert request["method"] == "POST"
+        reply = reply_for(model, 0, FINAL)
+        reply.pop("usage")
+        revision = "other" if case == "wrong_identity" else REVISIONS[model]
+        reply["openrouter_metadata"] = {"endpoints": {"available": [
+            {"selected": True, "model": revision, "provider": "provider", "tag": route},
+        ]}}
+        if case == "opaque":
+            reply["choices"][0]["message"]["encrypted_content"] = "opaque-provider-only"
+        sent.update(wire=request["body"], response=json.dumps(reply).encode())
+        return provider.ProviderResponse(200, {}, sent["response"])
+    monkeypatch.setattr(collection_vault, "VaultTransport", lambda _: SimpleNamespace(send=send))
+
+    with pytest.raises(collection_broker.CollectionCallError):
+        worker.execute(*args)
+    assert len(ledger) == 1 and ledger[0]["p_cost"] is None and ledger[0]["p_provider_id"] == "gen-0"
+    assert len(completed) == 1 and completed[0][2:4] == ("failed", {})
+    artifact = read_artifact(objects, job["batch_id"], job["job_id"], worker.INTERRUPTION_KIND,
+                             {"sha256": completed[0][4]}, worker.ARTIFACT_LIMIT)
+    assert artifact["grade"] is None and not artifact["exchanges"]
+    assert artifact["usage"]["reserved_or_uncertain_microusd"] == 25000
+    assert not any("/p-panel-evaluation-" in key for key in objects)
+    pointer = f"collection/{job['batch_id']}/{job['job_id']}/saved/wire-eval-0.json"
+    if case != "unpriced":
+        assert pointer not in objects and all(b"opaque-provider-only" not in value for value in objects.values())
+        return
+    saved = read_artifact(objects, job["batch_id"], job["job_id"], "wire-eval-0",
+                          json.loads(objects[pointer]), worker.ARTIFACT_LIMIT)
+    assert saved["run_id"] == job["job_id"] and saved["request_id"] == "eval-0"
+    assert saved["request_sha256"] == sha256(sent["wire"]).hexdigest()
+    assert saved["response_sha256"] == sha256(sent["response"]).hexdigest() == ledger[0]["p_hash"]
+    assert saved["request_utf8"].encode() == sent["wire"] and saved["body_utf8"].encode() == sent["response"]
+    assert saved["miner_cost_microusd"] is None and saved["provider_generation_id"] == "gen-0"

@@ -522,6 +522,13 @@ SUBMISSION_COSTS_READ_TIMEOUT_SECONDS = 20.0
 # Coalesced collection queue discovery and reserve refill RPCs scan the standing
 # slot queue and historical ledger bounds once per shard wave.
 COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS = 25.0
+# A miner's statement re-totals the calls and receipts of its hundred most recent
+# jobs. That history only accumulates, so the read has walked from two seconds to
+# seven and a half over eight days and is now refused at the ordinary deadline.
+# Serving a slow statement is better for the miner than refusing it; 937 makes
+# the read cheap again, and this ceiling keeps the lane answering until it is
+# applied. Remove it once the statement read is back inside the ordinary budget.
+COLLECTION_STATEMENT_READ_TIMEOUT_SECONDS = 20.0
 
 
 STORE_TRANSPORT_ERRORS = frozenset({
@@ -771,6 +778,8 @@ class PostgrestTransport(StoreTransport):
             read_timeout = CLOSED_PROVIDER_RECONCILIATION_READ_TIMEOUT_SECONDS
         elif function == "lab_arena_submission_costs":
             read_timeout = SUBMISSION_COSTS_READ_TIMEOUT_SECONDS
+        elif function == "collection_statement_v1":
+            read_timeout = COLLECTION_STATEMENT_READ_TIMEOUT_SECONDS
         elif function in {
             "collection_routable_packs_v1",
             "collection_selected_packs_v1",

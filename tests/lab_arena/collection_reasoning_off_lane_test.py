@@ -388,3 +388,42 @@ def test_funded_student_effort_and_tokens_are_read_from_its_receipts(monkeypatch
     del docs["manifest"]["experiment"]["reasoning_effort"]
     assert source.funded_source_reasoning(None, student) == {"requested_effort": None, "reasoning_tokens": None}
     assert source.funded_source_reasoning(None, {}) == {"requested_effort": None, "reasoning_tokens": None}
+
+
+def test_short_reasoning_is_never_kept_on_a_continuations_student_prefix():
+    from scripts import freeze_sales_sandbox as f
+    from tests.lab_arena.sales_training_freeze_test import row
+
+    run = row("c4", f.FAR, 1, True)
+    run["messages"][2]["reasoning"] = "student says skip"  # the student's prefix turn
+    run["messages"] += [{"role": "user", "content": "result"},
+                        {"role": "assistant", "content": "hold", "reasoning": "teacher short note"}]
+    run["label_turns"], run["no_loss_turns"] = [2, 4], [2]
+    shaped = f.trainer_row(run, short_words=256)
+    assert shaped["messages"][2]["reasoning_content"] == ""
+    assert shaped["messages"][4]["reasoning_content"] == "teacher short note"
+    assert all("reasoning" not in m for m in shaped["messages"])
+
+
+def test_student_self_runs_reach_a1_only_with_zero_reasoning_tokens(tmp_path, monkeypatch):
+    import json
+    from scripts import freeze_sales_sandbox as f
+    from tests.lab_arena.sales_training_freeze_test import row
+
+    def student(run, rep, tokens):
+        r = row(run, f.STUDENT, rep, True, student=True, ordinal=145)
+        r["tokens"] = {"reasoning_tokens": tokens}
+        return r
+
+    hosted = [student("hosted-off", 1, 0), student("hosted-on", 2, 9)]  # archive (hosted) path
+    for r in hosted:
+        r["repeat_group_id"] = "hosted-group"  # repeat groups never mix node and hosted origins
+    node = [student("node-off", 3, 0), student("node-on", 4, 5)]  # node-row path
+    del node[0]["tokens"]["reasoning_tokens"]  # local nodes record no count yet: excluded
+    node.append(student("node-zero", 5, 0))
+    monkeypatch.setattr(f, "packs", lambda *_: ((r, None, "arc") for r in hosted))
+    dest = tmp_path / "out"
+    m = f.freeze(tmp_path, dest, snapshot="1" * 64, node_rows=[(r, "node") for r in node])
+    a1 = [json.loads(line)["run"] for line in (dest / "arms" / "A1.jsonl").read_text().splitlines()]
+    assert sorted(a1) == ["hosted-off", "node-zero"]
+    assert m["diagnostic_runs"] == {REASONING_ON_OUTPUT: 3}

@@ -703,10 +703,13 @@ def trainer_row(row, *, short_words=0):
         for i in labels
     ):
         raise ValueError("invalid loss positions")
-    for m in messages:
+    # Short reasoning is kept only on target turns. Context turns, such as a continuation's
+    # student prefix (no-loss turns), never carry reasoning, whatever --keep-short-reasoning says.
+    targets = set(labels) - set(row.get("no_loss_turns", ()))
+    for i, m in enumerate(messages):
         if m["role"] != "assistant":
             continue
-        exposed = reasoning(m)
+        exposed = reasoning(m) if i in targets else ""
         content = m.get("content")
         if isinstance(content, str) and content.lstrip().startswith("<think>"):
             m["content"] = (

@@ -522,7 +522,7 @@ def observe_payments(env, db, directory, previous, data):
     try:
         if (previous.get("settlement_deferred") and db is not None and "collection" in data
                 and (prior.get("distribution") or {}).get("epoch") is not None):
-            data["distribution"] = prior["distribution"]
+            data["distribution"] = collection_distributions.verify_saved_observation(directory, prior["distribution"])
         elif db is not None:
             data["distribution"] = collection_distributions.observe(
                 env, db, directory, prior.get("distribution") or {}, data.get("weights"), VALIDATORS)
@@ -530,6 +530,11 @@ def observe_payments(env, db, directory, previous, data):
             data["read_errors"]["distribution"] = "StoreUnavailable"
     except Exception as exc:
         data["read_errors"]["distribution"] = type(exc).__name__
+        closed = (prior.get("distribution") or {}).get("epoch")
+        through = (prior.get("settlement") or {}).get("through")
+        if (not previous.get("settlement_deferred") and type(through) is int
+                and type(closed) is int and through + 1 < closed):
+            data["settlement_deferred"] = True
     try:
         if db is not None and "distribution" in data and "collection" in data:
             closed = data["distribution"].get("epoch")

@@ -204,11 +204,32 @@ def receipt_reader(env, db, signer, cutover, closing_epoch, boundary):
                 raise ValueError("signed live settlement boundary is unavailable")
             state = existing_collection_state(following, epoch=closing_epoch + 1, signer=signer,
                                               genesis_hash=cutover.network_genesis_hash.removeprefix("0x"))
-            valuation = state["reward_basis"]["valuation"]
-            if (state["valid_from_block"], valuation["block"], valuation["block_hash"]) != (boundary, boundary, block_hash):
+            basis = state["reward_basis"]
+            valuation = basis["valuation"]
+            if state["valid_from_block"] != boundary:
+                raise ValueError("live settlement boundary differs from signed state")
+            if valuation is None:
+                # No USD valuation is signed for an empty quote. Its signed boundary and the
+                # archive-confirmed prefix still bind the live scheduler's transition.
+                if (common is None or basis["job_count"] != 0 or basis["quotes_microusd"] != {}
+                        or basis["job_set_sha256"] != sha256(b"").hexdigest()):
+                    raise ValueError("live settlement boundary pending archive or signed valuation")
+            elif (valuation["block"], valuation["block_hash"]) != (boundary, block_hash):
                 raise ValueError("live settlement boundary differs from signed valuation")
         rpc = stack.enter_context(closing(HttpsJsonRpcTransport(endpoint, timeout_seconds=20)))
         yield graph, rpc
+
+
+def verify_saved_observation(directory, previous):
+    from scripts.collection_review import read_file
+    epoch = previous["epoch"]
+    raw = read_file(directory / "distributions" / f"{epoch}.json", maximum=4 << 20)
+    if sha256(raw).hexdigest() != previous["receipt_sha256"]:
+        raise ValueError("stored closed distribution differs")
+    saved = json.loads(raw)
+    if saved["epoch"] != epoch or saved["boundary"] != previous["boundary"]:
+        raise ValueError("stored closed distribution differs")
+    return previous
 
 
 def observe(env, db, directory, previous, weights, validators):
@@ -240,10 +261,9 @@ def observe(env, db, directory, previous, weights, validators):
     if last is not None and latest < last:
         raise ValueError("finalized settlement epoch moved backwards")
     if latest == last:
-        raw = (receipt_dir / f"{last}.json").read_bytes()
-        if previous["boundary"] != latest_boundary or sha256(raw).hexdigest() != previous["receipt_sha256"]:
+        if previous["boundary"] != latest_boundary:
             raise ValueError("stored closed distribution differs")
-        return previous
+        return verify_saved_observation(directory, previous)
 
     epoch = latest if last is None else last + 1
     boundary = latest_boundary

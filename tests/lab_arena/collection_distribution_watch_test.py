@@ -176,7 +176,13 @@ def test_ready_payment_verified_while_another_distribution_is_available(tmp_path
 
     def distribution(env, db, directory, previous, weights, validators):
         distributions.append(previous["epoch"] + 1)
-        return {"epoch": distributions[-1]}
+        epoch = distributions[-1]
+        raw = json.dumps({"epoch":epoch, "boundary":epoch * 360}).encode()
+        path = tmp_path / "distributions" / f"{epoch}.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        return {"epoch":epoch, "boundary":epoch * 360, "receipt_sha256":sha256(raw).hexdigest()}
 
     def settle(env, db, directory, previous, closed, first, validators):
         payments.append(previous["through"] + 1)
@@ -235,6 +241,15 @@ def test_receipt_source_requires_a_finalized_signed_live_boundary(monkeypatch, a
             with pytest.raises(ValueError, match="disagree"), sampler.receipt_reader(*args):
                 pytest.fail("conflicting finalized hash was accepted")
             monkeypatch.setattr(sampler, "_graph", original_graph)
+        priced = state["reward_basis"]["valuation"]
+        state["reward_basis"].update(valuation=None, job_count=0, quotes_microusd={}, job_set_sha256=sha256(b"").hexdigest())
+        if archive_height is None:
+            with pytest.raises(ValueError,match="pending archive"), sampler.receipt_reader(*args):
+                pytest.fail("empty successor without signed hash or common finalized prefix")
+        else:
+            with sampler.receipt_reader(*args) as (graph, rpc):
+                assert graph.config.endpoint == live_url
+        state["reward_basis"]["valuation"] = priced
         state["reward_basis"]["valuation"]["block_hash"]="fork"
         with pytest.raises(ValueError,match="differs from signed valuation"), sampler.receipt_reader(*args):
             pytest.fail("unverified live branch returned")
@@ -262,3 +277,29 @@ def test_inconclusive_live_payment_stays_pending_until_archive_can_verify(monkey
     with pytest.raises(ValueError, match="pending archive"):
         settlement.verify_closed_payment(*args)
     assert settlement.verify_closed_payment(*args) == {"result":"inspect"}
+
+
+def test_newer_pruned_read_does_not_starve_ready_receipt_or_trust_modified_cache(tmp_path, monkeypatch):
+    from lab_arena import collection_settlement
+    raw = b'{"epoch":26921,"boundary":9696276}'
+    path = tmp_path / "distributions" / "26921.json"
+    path.parent.mkdir()
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    prior = {"distribution":{"epoch":26921,"boundary":9696276,"receipt_sha256":sha256(raw).hexdigest()},
+             "settlement":{"through":26919}}
+    def pruned(*args):
+        raise ConnectionError("newer history unavailable")
+    monkeypatch.setattr(sampler, "observe", pruned)
+    monkeypatch.setattr(collection_settlement, "observe", lambda *a: {"through":26920})
+    def tick(prev):
+        data={"read_errors":{}, "collection":{"first_epoch":26645}}
+        watch.observe_payments({},object(),tmp_path,prev,data)
+        return data
+    missed=tick({"last_read":prior})
+    assert missed["read_errors"] == {"distribution":"ConnectionError"} and missed["settlement_deferred"]
+    ready=tick({**missed,"last_read":prior})
+    assert ready["settlement"] == {"through":26920} and not ready["read_errors"]
+    path.write_bytes(b"{}")
+    refused=tick({**missed,"last_read":prior})
+    assert refused["read_errors"] == {"distribution":"ValueError"} and "settlement" not in refused

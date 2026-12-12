@@ -65,10 +65,15 @@ class Experiment:
         return self.raw["mode"] == "pilot"
 
 
-def experiment_metadata(spec, case, arm, repeat):
-    from lab_arena.collection_programs import run_metadata
+def experiment_metadata(spec, case, arm, repeat, slot=None):
+    """A draw's experiment record. With its slot, it names the effort the draw requests.
 
-    return {
+    Without a slot it is the frozen arm's record, which C1 base draws run before the
+    reasoning-off lane still carry (``slot_metadata`` accepts both).
+    """
+    from lab_arena.collection_programs import draw_reasoning, run_metadata
+
+    meta = {
         **run_metadata(spec.raw, case["scenario_id"]),
         "id": spec.raw["id"],
         "arm": arm["id"],
@@ -78,6 +83,24 @@ def experiment_metadata(spec, case, arm, repeat):
         "capture_reasoning": arm["capture_reasoning"],
         "reasoning_effort": arm["reasoning_effort"],
     }
+    if slot is not None:
+        effort, control = draw_reasoning(spec.raw, arm, spec.batch_id, slot)
+        if control is not None:
+            meta.update(reasoning_effort=effort, reasoning_control=control)
+    return meta
+
+
+def slot_metadata(spec, slot):
+    """Every experiment record a slot's draw may carry, the one current workers write first."""
+    case, arm, repeat = spec.slots[slot]
+    current = experiment_metadata(spec, case, arm, repeat, slot=slot)
+    frozen = experiment_metadata(spec, case, arm, repeat)
+    return (current,) if current == frozen else (current, frozen)
+
+
+def draw_arm(arm, meta):
+    """The arm a draw's generator calls use: the frozen arm at the draw's requested effort."""
+    return dict(arm, reasoning_effort=meta["reasoning_effort"])
 
 
 def source_revisions(raw=None):
@@ -905,7 +928,7 @@ def run_experiment(
         run_id = job["job_id"]
         case, arm, repeat = spec.slots[job["slot"]]
         batch = spec.batch_id
-        meta = experiment_metadata(spec, case, arm, repeat)
+        meta = experiment_metadata(spec, case, arm, repeat, slot=job["slot"])
         meter = None
         generator_finished = False
         journal = WorkflowJournal(objects, batch, run_id)
@@ -965,7 +988,7 @@ def run_experiment(
             )
             if tariff:
                 adapter.panel_qualification = tariff["panel_sha256"]
-            meter = ExperimentMeter(adapter, arm)
+            meter = ExperimentMeter(adapter, draw_arm(arm, meta))
             role_option = (
                 "continuation" if arm["role"] == "continuation" else "student_source"
             )

@@ -4,7 +4,9 @@ from tests.lab_arena.collection_bounded_invoice_reads_pg_test import install_ind
 from tests.lab_arena.collection_clipped_payer_pg_test import history
 from tests.lab_arena.collection_grouped_reservations_pg_test import archived_reservations, register_key
 from tests.lab_arena.collection_ordered_fallback_pg_test import install
+from tests.lab_arena.collection_provider_credit_pg_test import proof, register
 from tests.lab_arena.collection_single_cap_claim_pg_test import acquire, current, db, pool  # noqa: F401
+from tests.lab_arena.collection_sparse_indexed_room_pg_test import clipped
 from tests.lab_arena.collection_standing_pool_pg_test import digest
 
 FN = "public.collection_pool_available_v1(uuid,uuid)"
@@ -98,6 +100,10 @@ def test_pool_room_from_key_totals_matches_799_in_every_state(current):
     install_index(p)
     install(p, 829)
     install(p, 831)
+    install(p, 839)
+    fresh = register(p, 3, 1, 5_000_000, proof("new-wallet", 8_000_000))[6].adapted["key_id"]
+    # 812's signed-room proof answers without the full pool room read.
+    assert clipped(p, fresh, 100) == (100, 0)
     key = last_paid["openrouter_key_id"]
 
     # Long priced history on the key's own jobs, some unpriced, and two running leases:
@@ -130,6 +136,8 @@ def test_pool_room_from_key_totals_matches_799_in_every_state(current):
     install(p, 937)  # A second apply is a no-op.
     assert body_hash(p) == BODY_937
     assert compare(p) == before
+    # 937 moved the proof's pin to the new body, so the proof still short-circuits.
+    assert clipped(p, fresh, 100) == (100, 0)
     # 799 read a receipt for every call of the key; 937 reads only the running jobs' calls.
     new_reads = receipt_reads(p, key)
     assert old_reads > 500 and new_reads < 10, (old_reads, new_reads)

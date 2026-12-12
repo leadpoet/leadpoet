@@ -6,6 +6,7 @@
 -- only running jobs per job. Same value: production read-only parity on every
 -- key (255) and 60 running-job exclusions matched, worst read 166 ms.
 -- Requires the 799 body. A missing, damaged or unhooked total keeps the full read.
+-- Also moves the hash pins of 812's signed-room proof and 857's hint (below).
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='5s';
@@ -122,4 +123,35 @@ BEGIN
   RAISE EXCEPTION '937 changed the pool room authority or body';
  END IF;
 END $verify937$;
+-- 812's signed-room proof and 857's closed-rank hint pin the 799 pool room by
+-- hash and fall back to the full read on any other body. The value is the same,
+-- so move both pins to the 937 body, and 857's pin of the proof to its new hash.
+DO $repin937$
+DECLARE
+ targets constant jsonb := jsonb_build_array(
+  jsonb_build_array('public.collection_clipped_signed_room_v1(uuid,bigint,uuid)','5fff956fac774004f373452653c5a473bbb844ce4da15cac65c5ade38505e466','0ff1fa4e491aad56acf5ecf3df8a5683f03925a06cb76273a96eba37afd009d9',true),
+  jsonb_build_array('public.collection_hint_lower_ranks_closed_v1()','a48dc89fa3a4f22623e8e56c1e731ddef79332b2a350ce8b26675011ed505e7e','f258ed0ba2a6c5a4c461059df2d0aed181956a681a2249614cd8d64eba3d56b1',false));
+ t jsonb; fn regprocedure; body text; attrs jsonb; acl aclitem[]; digest text;
+BEGIN
+ FOR t IN SELECT * FROM jsonb_array_elements(targets) LOOP
+  fn := to_regprocedure(t->>0);
+  IF fn IS NULL THEN
+   IF (t->>3)::boolean THEN RAISE EXCEPTION '937 requires %', t->>0; END IF;
+   CONTINUE;
+  END IF;
+  SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc',p.proacl,encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')
+    INTO STRICT body,attrs,acl,digest FROM pg_proc p WHERE p.oid=fn;
+  IF digest=t->>1 THEN
+   IF cardinality(string_to_array(body,'48c6115840127a93477780548cbbd48d7f025c1abf8c7d40b6d198708ef912d3'))<>2 THEN RAISE EXCEPTION '937 unexpected pin in %', t->>0; END IF;
+   EXECUTE replace(replace(body,'48c6115840127a93477780548cbbd48d7f025c1abf8c7d40b6d198708ef912d3','d9400b68d4bdc39674f21a798b7ef6eb7d07da9083fedb3d8ca28f7b63fad17d'),'5fff956fac774004f373452653c5a473bbb844ce4da15cac65c5ade38505e466','0ff1fa4e491aad56acf5ecf3df8a5683f03925a06cb76273a96eba37afd009d9');
+  ELSIF digest IS DISTINCT FROM t->>2 THEN
+   RAISE EXCEPTION '937 requires the verified %', t->>0;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid=fn AND to_jsonb(p)-'prosrc'=attrs
+     AND p.proacl IS NOT DISTINCT FROM acl
+     AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=t->>2) THEN
+   RAISE EXCEPTION '937 changed %', t->>0;
+  END IF;
+ END LOOP;
+END $repin937$;
 COMMIT;

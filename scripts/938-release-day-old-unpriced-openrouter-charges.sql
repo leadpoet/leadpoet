@@ -17,6 +17,11 @@
 -- with more than three such jobs holds again, so a systemic billing failure still stops the lane.
 -- The job still counts as an unsettled_charge failure in the circuit breaker. Unpriced calls to
 -- any other provider, and OpenRouter calls under a day old, hold exactly as before.
+--
+-- It also closes a gap 895 opened. A funded OpenRouter call with no receipt row at all (the worker
+-- died after reserve_call and the lease expiry failed the job) read as neither unknown nor a
+-- refusal, because its NULL status made the refusal test NULL. Such a call held before 895, and
+-- now holds again, under the same one-day rule.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='5s';
@@ -37,11 +42,12 @@ DECLARE
   'bills.unknown,bills.dispatched,bills.http_error',
   'bills.unknown,bills.holds,bills.dispatched,bills.http_error',
 
-  $o$AND r.http_status IN (403,429))) AS unknown,$o$,
-  $n$AND r.http_status IN (403,429))) AS unknown,
-              -- 938: an OpenRouter charge still unpriced a day after its job finished stops holding.
-              bool_or(r.cost_microusd IS NULL AND NOT (c.provider='openrouter' AND r.http_status IN (403,429))
-                      AND NOT (c.provider='openrouter' AND j.finished_at<statement_timestamp()-interval '24 hours')) AS holds,$n$,
+  $o$bool_or(r.cost_microusd IS NULL AND NOT (c.provider='openrouter' AND r.http_status IN (403,429))) AS unknown,$o$,
+  $n$bool_or(r.cost_microusd IS NULL AND NOT coalesce(c.provider='openrouter' AND r.http_status IN (403,429),false)) AS unknown,
+              -- 938: a funded call with no receipt is unpriced too. An OpenRouter charge still unpriced a day
+              -- after its job finished stops holding release; more than three such jobs hold it again.
+              bool_or(r.cost_microusd IS NULL AND NOT coalesce(c.provider='openrouter' AND r.http_status IN (403,429),false)
+                      AND NOT coalesce(c.provider='openrouter' AND j.finished_at<statement_timestamp()-interval '24 hours',false)) AS holds,$n$,
 
   'unresolved:=unresolved OR coalesce(job.unknown,false);',
   $n$unresolved:=unresolved OR coalesce(job.holds,false);

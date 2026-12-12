@@ -1241,21 +1241,35 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                      Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc}))
         assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
 
-    def age(job, hours):
-        """Move only this fixture job's own timestamps back; the installed policy clock is untouched."""
+    def elapse(hours):
+        """Let time pass for the Sonnet arm: its fixture jobs' own timestamps move back together, so
+        their order and gaps are kept. The installed policy clock is untouched."""
         with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
             cur.execute("SET LOCAL session_replication_role=replica")
             cur.execute("UPDATE collection_jobs SET created_at=created_at-make_interval(hours=>%s),"
-                        " finished_at=finished_at-make_interval(hours=>%s) WHERE job_id=%s",
-                        (hours, hours, job["job_id"]))
+                        " finished_at=finished_at-make_interval(hours=>%s) WHERE batch_id=%s AND model=%s",
+                        (hours, hours, pr_batch, ranked_campaign.SONNET))
             conn.commit()
+
+    def sonnet_state():
+        result = state(p, pr_batch, ranked_campaign.SONNET)
+        return result["reason"], result["eligible_slots"]
+
+    def sonnet_state_if(change):
+        """The Sonnet arm's release state after a fixture change that is rolled back."""
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            cur.execute("SET LOCAL session_replication_role=replica")
+            cur.execute(change)
+            cur.execute("SET LOCAL session_replication_role=origin")
+            cur.execute("SELECT reason FROM public.collection_evaluation_release_v1(%s) WHERE model=%s",
+                        (pr_batch, ranked_campaign.SONNET))
+            result = cur.fetchone()[0]
+            conn.rollback()
+        return result
 
     def claim_sonnet():
         return claim_eval(pr_batch, p_panel_cases.HARNESS_COMMIT, pr_cases, pr_models, pp_caps,
                           p_panel_campaign.ROUTES, ranked_campaign.SONNET)
-
-    def sonnet_state():
-        return state(p, pr_batch, ranked_campaign.SONNET)
 
     unpriced_receipts = ("SELECT jsonb_build_array(count(*),count(u.job_id)) FROM collection_jobs j "
                          "JOIN collection_call_receipts r USING(job_id) "
@@ -1264,31 +1278,49 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     first = claim_sonnet()
     assert first["slot"] == 2
     unpriced(first, "p-panel-remainder-sonnet-2")
-    assert sonnet_state()["reason"] == "unsettled_charge"
+    assert sonnet_state() == ("unsettled_charge", [])
     install(p, 938)
     install(p, 938)
     # Under a day old, the unknown charge still holds the arm exactly as before.
-    assert sonnet_state()["reason"] == "unsettled_charge"
-    age(first, 23)
-    assert sonnet_state()["reason"] == "unsettled_charge"
-    age(first, 2)
-    opened = sonnet_state()
-    assert opened["reason"] == "wave_open" and opened["eligible_slots"] == [4, 6, 8, 10]
+    assert sonnet_state() == ("unsettled_charge", [])
+    elapse(23)
+    assert sonnet_state() == ("unsettled_charge", [])
+    elapse(2)
+    assert sonnet_state() == ("wave_open", [4, 6, 8, 10])
     # Nothing was settled: the receipt keeps its NULL cost and its reservation still stands.
     assert p.sql(unpriced_receipts, (pr_batch,), owner=True) == [1, 1]
-    for slot in (4, 6):
-        job = claim_sonnet()
-        assert job["slot"] == slot
-        unpriced(job, f"p-panel-remainder-sonnet-{slot}")
-        assert sonnet_state()["reason"] == "unsettled_charge"
-        age(job, 25)
-        assert sonnet_state()["reason"] != "unsettled_charge"
-    fourth = claim_sonnet()
-    assert fourth["slot"] == 8
-    unpriced(fourth, "p-panel-remainder-sonnet-8")
-    age(fourth, 25)
-    held = sonnet_state()
-    assert held["reason"] == "unsettled_charge" and held["eligible_slots"] == []
+    job_2 = "'" + first["job_id"] + "'"
+    # A day-old unpriced call to any other provider still holds.
+    assert sonnet_state_if("UPDATE collection_calls SET provider='deepline' WHERE job_id=" + job_2) == "unsettled_charge"
+    # A funded call with no receipt at all is unpriced too: it holds while under a day old, and a
+    # day-old one stops holding like any other unpriced OpenRouter call.
+    no_receipt = "DELETE FROM collection_call_receipts WHERE job_id=" + job_2
+    assert sonnet_state_if(no_receipt) == "wave_open"
+    assert sonnet_state_if(no_receipt + "; UPDATE collection_jobs SET created_at=clock_timestamp()-interval '1 minute',"
+                           " finished_at=clock_timestamp() WHERE job_id=" + job_2) == "unsettled_charge"
+    # A second day-old unpriced job keeps the wave open.
+    job = claim_sonnet()
+    assert job["slot"] == 4
+    unpriced(job, "p-panel-remainder-sonnet-4")
+    assert sonnet_state() == ("unsettled_charge", [])
+    elapse(25)
+    assert sonnet_state() == ("wave_open", [6, 8, 10])
+    # A third trips the 865 circuit breaker (three unsettled charges in the last ten), which still
+    # releases its one probe once the cooldown has passed.
+    job = claim_sonnet()
+    assert job["slot"] == 6
+    unpriced(job, "p-panel-remainder-sonnet-6")
+    assert sonnet_state() == ("unsettled_charge", [])
+    elapse(25)
+    assert sonnet_state() == ("one_probe", [8])
+    # The probe fails the same way. A day later it is the fourth day-old unpriced job, and the arm holds
+    # on the charges themselves; without 938's bound it would wait for a probe review instead.
+    probe = claim_sonnet()
+    assert probe["slot"] == 8
+    unpriced(probe, "p-panel-remainder-sonnet-8")
+    assert sonnet_state() == ("unsettled_charge", [])
+    elapse(25)
+    assert sonnet_state() == ("unsettled_charge", [])
     assert claim_sonnet() is None
     assert p.sql(unpriced_receipts, (pr_batch,), owner=True) == [4, 4]
     # Mini's arm of the same roster never had an unpriced call and stays open.

@@ -141,6 +141,7 @@ def by_initial_hash() -> dict[str, tuple[str, str]]:
     return found
 
 
+@lru_cache(maxsize=1)
 def action_schema_hashes() -> dict[str, str]:
     """Every registered action schema digest and the one protocol it belongs to."""
     found: dict[str, str] = {}

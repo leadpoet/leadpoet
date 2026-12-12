@@ -1226,7 +1226,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     # 380 to 758), which a protocol v2 rerun replaces. A draw that already has a job, every Mini draw and
     # the Sonnet draws of the other panels stay selected, at any work rank; no job changes.
     assert {pr_cases[slot].split("-s")[0] for slot in range(380, 760)} == {"PBR"}
-    assert pr_cases[379].startswith("PBR-") and not pr_cases[378].startswith("PBR-")
+    assert pr_cases[380].startswith("PBR-") and not pr_cases[379].startswith("PBR-")
     assert not pr_cases[760].startswith("PBR-")
     p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,380,0,%s)",
           (pr_batch, pp_caps[ranked_campaign.SONNET]), owner=True)
@@ -1236,6 +1236,13 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     for slot, rank in ((100, 0), (381, 0), (382, 0), (384, 1), (758, 0), (760, 0)):
         p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,%s,%s)",
               (pr_batch, slot, rank, pp_caps[pr_models[slot]]), owner=True)
+    # While slot 100's wave is the open one, the BRIEF draws read as held: 939 withdraws them anyway,
+    # as it must in production, where the frozen batch holds every unissued draw.
+    held = p.sql("SELECT public.collection_held_evaluation_draws_v1()->%s", (pr_batch,), owner=True)
+    assert {"382", "384", "758"} <= set(held)
+    # 940 refuses to register the rerun while those draws are still selected.
+    with pytest.raises(p.driver.Error, match="migration 940 requires migration 939"):
+        install(p, 940)
     jobs_sql = "SELECT jsonb_agg(jsonb_build_array(job_id,slot,status) ORDER BY slot) FROM collection_jobs WHERE batch_id=%s"
     jobs = p.sql(jobs_sql, (pr_batch,), owner=True)
     install(p, 939)

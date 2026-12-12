@@ -602,7 +602,7 @@ def test_940_registers_exactly_the_rerun_plan():
     assert (names["sonnet"], names["mini"]) == campaign.MODELS
     units = json.loads(re.search(r"pp_units constant jsonb:='(\[.*?\])'::jsonb;", sql, re.S)[1])
     assert units == [row[2] for row in slots[::2]] == [row[2] for row in slots[1::2]] and len(set(units)) == 400
-    assert "generate_series(0,799)" in sql and "slot BETWEEN 0 AND 799" in sql and sql.count("slot BETWEEN") == 1
+    assert "generate_series(0,799)" in sql and "slot BETWEEN 0 AND 799" in sql and sql.count("slot BETWEEN") == 2
     assert "jsonb_agg(CASE WHEN slot%2=0 THEN sonnet ELSE mini END ORDER BY slot)" in sql
     assert "VALUES(p_panel_rerun,'evaluation','evaluation_chat_v1',pp_routes,pp_caps,ARRAY[0,1],64)" in sql
     assert ("pp_routes constant jsonb:=jsonb_build_object(sonnet,'google-vertex/global',mini,'primeintellect/flex');"
@@ -649,4 +649,10 @@ def test_940_chains_onto_929_922_and_leaves_the_v1_job_row_list_alone():
         if RERUN_BATCH in text:
             assert path == RERUN, path.name
     assert "the v1 job-row path names the v2 rerun batch" in sql
+    # The single-turn size list is checked only where it lives (consume), never in the job guard.
+    assert "OR (f=consume_fn AND strpos(body,'CASE WHEN total IN (96,160,200,600) THEN 1')=0) THEN" in sql
+    assert "'CASE WHEN total IN (96,160,200,600) THEN 1'" in _sql(SCRIPTS / "911-email-rl-evaluation-rosters.sql")
+    # 940 refuses to run before 939 has withdrawn the remainder's unissued Sonnet BRIEF draws.
+    assert "THEN RAISE EXCEPTION 'migration 940 requires migration 939'; END IF;" in sql
+    assert sql.count("t.slot BETWEEN 380 AND 758 AND t.slot%2=0") == 1
     assert "<> 2 THEN" in sql and "approved 940 evaluation scopes differ" in sql

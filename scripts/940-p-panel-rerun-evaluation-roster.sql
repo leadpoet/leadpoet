@@ -16,7 +16,8 @@
 -- (v2 consume) does not name it, so a v1 request can never be paid on one of its jobs. The
 -- generic evaluation guards now also admit an 800-slot multi-turn roster. Admits the canary and
 -- remainder queue-priority scope digests: 800 slots and 1,616,000,000 micro-USD of original caps
--- in all, at most 2,100.80 USD of SN71 subnet emissions at the 1.30x reward rate. Requires 929.
+-- in all, at most 2,100.80 USD of SN71 subnet emissions at the 1.30x reward rate. Requires 929,
+-- and 939's withdrawal of the remainder's unissued Sonnet V3-BRIEF-REVIEW-DEV draws.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='5s';
@@ -154,6 +155,12 @@ DECLARE
 BEGIN
  IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters WHERE batch_id=pp_open_nemotron_flash)
  THEN RAISE EXCEPTION 'migration 940 requires migration 929'; END IF;
+ -- The rerun replaces the remainder's Sonnet V3-BRIEF-REVIEW-DEV runs: 939 must have withdrawn
+ -- every one of those draws that has no job yet.
+ IF EXISTS (SELECT FROM public.collection_selected_slots t
+            WHERE t.batch_id=p_panel_remainder AND t.slot BETWEEN 380 AND 758 AND t.slot%2=0
+              AND NOT EXISTS (SELECT FROM public.collection_jobs j WHERE j.batch_id=t.batch_id AND j.slot=t.slot))
+ THEN RAISE EXCEPTION 'migration 940 requires migration 939'; END IF;
 
  -- The 400 units are exactly the heldout-P8 and V3-BRIEF-REVIEW-DEV units of the gap read's price
  -- check and remainder, which together hold each panel's 200 units once.
@@ -207,8 +214,9 @@ BEGIN
   SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs
   FROM pg_proc p WHERE p.oid=f AND p.proowner='lab_arena_owner'::regrole;
   IF strpos(body,new_text)>0 AND strpos(body,old_text)=0 THEN CONTINUE; END IF;
+  -- consume_fn keeps 911's single-turn sizes, so 800 slots keep the roster's 64 requests.
   IF cardinality(string_to_array(body,old_text))<>expected+1 OR strpos(body,new_text)>0
-     OR strpos(body,'CASE WHEN total IN (96,160,200,600) THEN 1')=0 THEN
+     OR (f=consume_fn AND strpos(body,'CASE WHEN total IN (96,160,200,600) THEN 1')=0) THEN
    RAISE EXCEPTION 'unexpected evaluation roster sizes in %',f;
   END IF;
   EXECUTE replace(body,old_text,new_text);

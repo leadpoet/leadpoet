@@ -13,6 +13,7 @@ import pytest
 from lab_arena.store import ArenaStore, ArenaStoreError, FUNCTION_SIGNATURES, PostgrestTransport, PsycopgTransport, SCORE_BATCH_SIZE, TABLES, create_http1_client
 from lab_arena.store import ArenaStoreUnavailable
 import lab_arena.store as arena_store
+import lab_arena.collection_intake as collection_intake
 
 
 
@@ -321,6 +322,7 @@ def test_submission_costs_extends_only_its_read_deadline():
 @pytest.mark.parametrize(("function", "timeout_setting", "closing_stage"), [
     ("lab_arena_submission_costs", "SUBMISSION_COSTS_READ_TIMEOUT_SECONDS", 2),
     ("lab_arena_next_closed_provider_reconciliation_v1", "CLOSED_PROVIDER_RECONCILIATION_READ_TIMEOUT_SECONDS", 2),
+    ("collection_statement_v1", "COLLECTION_STATEMENT_READ_TIMEOUT_SECONDS", 2),
     ("collection_routable_packs_v1", "COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS", 2),
     ("collection_selected_packs_v1", "COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS", 2),
     ("collection_auto_refill_v1", "COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS", 2),
@@ -367,6 +369,10 @@ def test_scoped_rpc_waits_for_slow_read_and_does_not_replay_timeout(monkeypatch,
             service_key="sb_secret_test", timeout_seconds=0.1,
         )
         store = ArenaStore(transport)
+        if function == "collection_statement_v1":
+            # The miner statement signature is registered by the collection intake module,
+            # not listed in store.py, so register it the way a live Arena does.
+            collection_intake.register_signatures()
         if function == "lab_arena_close_scoring":
             operation = lambda: store.close_scoring("arena-2026-10-24", closing_stage)
         elif function == "lab_arena_close_stage":

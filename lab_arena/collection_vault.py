@@ -79,7 +79,7 @@ def _ranked_wire_hash(case, model, history, checks=None, *, strict_schema=False)
 
 
 def _p_panel_schema(schema):
-    """Whether an evaluation request claims one of the P-panel action schemas.
+    """Whether an evaluation request claims one of the P-panel action schemas, under either protocol.
 
     The two ranked schemas never load the P-panel manifest, so a ranked request is decided as before.
     """
@@ -377,6 +377,7 @@ def consume(database, document, caller):
         submit_checks = False
         gtm_reasoning_off_batch = None
         email_rl_batch = None
+        p_panel_batch = None
         icp_frontier = (
             document.get("response_schema_sha256") == "sha256:" + collection_icp_fit.FRONTIER_ACTION_SCHEMA_SHA256
         )
@@ -451,13 +452,20 @@ def consume(database, document, caller):
             matched = []
             strict_ranked = False
         elif _p_panel_schema(document.get("response_schema_sha256")):
-            from lab_arena import p_panel_campaign, p_panel_cases
+            from lab_arena import collection_p_panel_spec, p_panel_campaign, p_panel_cases
             initial = document.get("initial_messages_sha256")
-            unit = (p_panel_cases.by_initial_hash().get(initial[7:])
-                    if isinstance(initial, str) and initial.startswith("sha256:") else None)
+            # The opening names the unit and its action protocol; the schema must be that protocol's,
+            # and the engine of that protocol rebuilds the request. Neither protocol verifies the other's.
+            unit, protocol = (p_panel_cases.by_initial_hash().get(initial[7:], (None, None))
+                              if isinstance(initial, str) and initial.startswith("sha256:") else (None, None))
+            # A v2 request runs only on the v2 stage, with its arms and its units.
+            stage = collection_p_panel_spec.protocol_stage(protocol) if unit is not None else None
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or unit is None
-                    or "sha256:" + p_panel_cases.case(unit)["action_schema_sha256"] != document["response_schema_sha256"]
+                    or "sha256:" + p_panel_cases.case(unit, protocol)["action_schema_sha256"]
+                    != document["response_schema_sha256"]
+                    or (stage is not None and (model not in collection_p_panel_spec.stage_models(stage)
+                                               or unit not in collection_p_panel_spec.stage_units(stage)))
                     or model not in p_panel_campaign.ROSTER_ROUTES
                     or p_panel_campaign.ROSTER_ROUTES[model] != route
                     or document["tokens"] != p_panel_campaign.MAX_OUTPUT_TOKENS
@@ -469,12 +477,16 @@ def consume(database, document, caller):
             # The pinned engine rebuilds the only request allowed after this history. A unit that has
             # already ended raises ValueError("p_panel_evaluation_already_terminal") and is refused.
             try:
-                expected = p_panel_campaign.wire_hash(p_panel_cases.harness_root(), unit, model, history)
+                expected = p_panel_campaign.wire_hash(p_panel_cases.harness_root(), unit, model, history,
+                                                      protocol=protocol)
             except (p_panel_cases.PPanelError, p_panel_campaign.PPanelCampaignError) as exc:
                 raise ValueError(str(exc)) from None
             if expected != document["request_hash"]:
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             scenario = p_panel_cases.scenario_id(unit)
+            # The database binds a v2 request to its stage's batch (v1 consume with p_batch). The job-row
+            # path (v2 consume) does not list that batch, so a v1 request is never paid on one of its jobs.
+            p_panel_batch = collection_p_panel_spec.batch_id(stage) if stage is not None else None
             matched = []
             strict_ranked = False
         else:
@@ -589,6 +601,9 @@ def consume(database, document, caller):
         elif email_rl_batch:
             rpc = "collection_consume_evaluation_request_v1"
             grant_binding = {"p_batch": email_rl_batch}
+        elif p_panel_batch:
+            rpc = "collection_consume_evaluation_request_v1"
+            grant_binding = {"p_batch": p_panel_batch}
     result = database.rpc(
         rpc,
         {

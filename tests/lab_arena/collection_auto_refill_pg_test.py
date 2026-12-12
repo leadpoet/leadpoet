@@ -511,3 +511,14 @@ def test_936_approves_reasoning_off_c1_base_windows_in_run_order(refill):
         [2500, 62_500_000], [2500, 62_500_000], [2000, 360_000_000],
         [2500, 62_500_000], [2500, 62_500_000],
     ]  # Flash, Nemotron, Kimi, Qwen, then the second and third passes
+
+
+def test_941_approves_the_afternoon_reasoning_off_correction_window(refill):
+    p = refill
+    install(p, 941)
+    install(p, 941)
+    assert p.sql(
+        "select jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) from arena_ops.approved_scopes"
+        " where enabled and purpose like 'auto-refill: correction window, %%reasoning-off draws, one per%%'",
+        owner=True,
+    ) == [1, 3141, 252060000]

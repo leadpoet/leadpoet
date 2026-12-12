@@ -207,3 +207,77 @@ def test_report_derives_each_jobs_lane_from_its_frozen_slot(tmp_path, monkeypatc
     assert report.main(["--specs", str(tmp_path), "--prompt", str(tmp_path / "prompt.json"),
                         "--since", "2026-12-12T00:00:00Z", "--jobs", str(tmp_path / "jobs.jsonl")]) == 0
     assert printed[0]["windows"] == 1 and printed[0]["threshold_points"] == 10.0
+
+
+def test_report_separates_completed_job_acceptance_from_verified_task_pass(monkeypatch):
+    spec = _c1()
+    monkeypatch.setattr(v3, "reasoning_control_draw", lambda batch, slot: slot == on)
+    slots = [i for i, (_, arm, _) in enumerate(spec.slots) if arm["model"] == v3.CLOSE]
+    off, on = slots[:2]
+
+    def job(slot, label):
+        case, arm, repeat = spec.slots[slot]
+        return {"batch_id": spec.batch_id, "slot": slot, "model": arm["model"], "status": "accepted",
+                "scenario_id": case["scenario_id"], "training_status": label, "artifact_sha256": "sha256:" + "a" * 64,
+                "experiment": xp.experiment_metadata(spec, case, arm, repeat, slot)}
+
+    jobs = [job(off, "code_rejected"), job(on, "accepted")]
+    specs = {spec.batch_id: spec}
+    original = report.gap_report(report.lane_draws(specs, jobs))["teachers"][v3.CLOSE]
+    assert original["off"]["rate"] == original["on"]["rate"] == 1
+    q = report.task_quality_report(specs, jobs)[v3.CLOSE]
+    assert q["matched_cells"] == 1 and q["gap_points"] == 100
+    assert q["off"] == {"passed": 0, "graded": 1, "mean_cell_pass_rate": 0}
+    assert q["on"] == {"passed": 1, "graded": 1, "mean_cell_pass_rate": 1}
+    assert q["lane_provenance"] == {"recorded": 2}
+
+    # The same batch and teacher cannot establish a comparison across different seeds.
+    other_case = {"scenario_id": "P10-s10000001"}
+    raw = _pack(v3.program("C1", "P10", "base"), [CASE, other_case], list(v3.TEACHERS),
+                dict.fromkeys(v3.TEACHERS, 65_000))
+    other = xp.load_experiment(raw, PROMPT)
+    off, on = (next(i for i, (case, arm, _) in enumerate(other.slots) if case == wanted and arm["model"] == v3.CLOSE)
+               for wanted in (CASE, other_case))
+    jobs = [{"batch_id": other.batch_id, "slot": slot, "model": v3.CLOSE, "status": "accepted",
+             "training_status": "accepted", "artifact_sha256": "sha256:" + "b" * 64} for slot in (off, on)]
+    q = report.task_quality_report({other.batch_id: other}, jobs)[v3.CLOSE]
+    assert q["matched_cells"] == 0 and q["unmatched_cells"] == 2 and q["gap_points"] is None
+    assert q["off"]["mean_cell_pass_rate"] is None and q["on"]["graded"] == 0
+    assert q["lane_provenance"] == {"assigned_from_slot": 2}
+
+
+def test_task_quality_excludes_ungraded_historical_and_mismatched_evidence(monkeypatch):
+    spec = _c1()
+    monkeypatch.setattr(v3, "reasoning_control_draw", lambda batch, slot: False)
+    slot = next(i for i, (_, a, _) in enumerate(spec.slots) if a["model"] == v3.CLOSE)
+    case, arm, repeat = spec.slots[slot]
+    old = {"batch_id": spec.batch_id, "slot": slot, "model": v3.CLOSE, "status": "accepted"}
+    graded = dict(old, training_status="accepted", artifact_sha256="sha256:" + "e" * 64)
+    jobs = [old, dict(graded, status="failed"), dict(graded, artifact_sha256=None),
+            dict(graded, experiment=xp.experiment_metadata(spec, case, arm, repeat)),
+            dict(graded, scenario_id="P10-s10000001")]
+    q = report.task_quality_report({spec.batch_id: spec}, jobs)[v3.CLOSE]
+    assert q["excluded"] == {"no_native_grade": 2, "no_original_artifact": 1, "unconfirmed_experiment": 1,
+                             "scenario_mismatch": 1}
+    assert q["matched_cells"] == 0 and q["gap_points"] is None
+
+
+def test_task_quality_weights_shared_cases_equally_when_repeats_differ(monkeypatch):
+    cases = [CASE, {"scenario_id": "P10-s10000001"}]
+    raw = _pack(v3.program("C1", "P10", "base"), cases, list(v3.TEACHERS), dict.fromkeys(v3.TEACHERS, 65_000))
+    spec = xp.load_experiment(raw, PROMPT)
+    jobs, controls = [], set()
+    for case in cases:
+        slots = [i for i, (s, arm, _) in enumerate(spec.slots) if s == case and arm["model"] == v3.CLOSE]
+        controls.add(slots[-1])
+        # Two failed off draws in the first cell, one passing off draw in the second.
+        for slot in ([slots[0], slots[1], slots[-1]] if case == CASE else [slots[0], slots[-1]]):
+            passed = slot in controls or case != CASE
+            jobs.append({"batch_id": spec.batch_id, "slot": slot, "model": v3.CLOSE, "status": "accepted",
+                         "training_status": "accepted" if passed else "code_rejected",
+                         "artifact_sha256": "sha256:" + "c" * 64})
+    monkeypatch.setattr(v3, "reasoning_control_draw", lambda batch, slot: slot in controls)
+    q = report.task_quality_report({spec.batch_id: spec}, jobs)[v3.CLOSE]
+    assert q["matched_cells"] == 2
+    assert q["off"] == {"passed": 1, "graded": 3, "mean_cell_pass_rate": 0.5}
+    assert q["gap_points"] == 50.0

@@ -24,6 +24,7 @@ BATCHES = {
     "qwen_deepseek_remainder": "pool-44ff423cf2ed8e2feb4f38f38ace51007f41b363c2c283102e373caeda977036",
     "kimi_mistral_remainder": "pool-2aef08f42928b224ad1afdc0a8dac887a4245ffc3a2e77d06875c51e08770197",
     "nemotron_flash_remainder": "pool-d5279b853c3a8b202fbb17ea702630fa918f69c09e41904d373606be1703fad8",
+    "rerun": "pool-482694d46c8644059ac316ebd0bb564489380791ff4ef0f6d01d5353c4b763e7",
 }
 # The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
 TEACHERS = {
@@ -48,13 +49,13 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     assert batch == spec.batch_id(stage) == BATCHES[stage]
     routes = {model: campaign.ROSTER_ROUTES[model] for model in spec.stage_models(stage)}
     assert routes == {arm["model"]: arm["route"] for arm in manifest["arms"]}
-    assert (routes == campaign.ROUTES) == (stage in spec.STAGES)
+    assert (routes == campaign.ROUTES) == (stage in spec.STAGES + spec.V2_STAGES)
     for raw in (manifest, json.loads(json.dumps(manifest))):
         loaded = load_experiment(raw, None)
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * 2
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 8
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 9
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

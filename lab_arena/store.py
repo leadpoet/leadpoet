@@ -522,6 +522,11 @@ SUBMISSION_COSTS_READ_TIMEOUT_SECONDS = 20.0
 # Coalesced collection queue discovery and reserve refill RPCs scan the standing
 # slot queue and historical ledger bounds once per shard wave.
 COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS = 25.0
+# INC-1336: a miner's statement shows each pool grant's room, which re-adds the
+# grant key's whole call and receipt history. For the largest miner (1.9M calls)
+# that read takes about 7 s against the ordinary 8 s deadline. Serving a slow
+# statement beats refusing it. Remove once the statement is back under 4 s.
+COLLECTION_STATEMENT_READ_TIMEOUT_SECONDS = 20.0
 
 
 STORE_TRANSPORT_ERRORS = frozenset({
@@ -771,6 +776,8 @@ class PostgrestTransport(StoreTransport):
             read_timeout = CLOSED_PROVIDER_RECONCILIATION_READ_TIMEOUT_SECONDS
         elif function == "lab_arena_submission_costs":
             read_timeout = SUBMISSION_COSTS_READ_TIMEOUT_SECONDS
+        elif function == "collection_statement_v1":
+            read_timeout = COLLECTION_STATEMENT_READ_TIMEOUT_SECONDS
         elif function in {
             "collection_routable_packs_v1",
             "collection_selected_packs_v1",

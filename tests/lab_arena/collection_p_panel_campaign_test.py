@@ -29,8 +29,8 @@ def stub_engine(monkeypatch):
     registered = {"unit": UNIT, "scenario_id": cases.scenario_id(UNIT), "task_sha256": "a" * 64,
                   "initial_messages_sha256": digest(OPENING), "action_schema_sha256": digest(FORMAT)}
 
-    def advance(root, unit, contents, *, end=None):
-        assert root == "root" and unit == UNIT
+    def advance(root, unit, contents, *, end=None, protocol="v1"):
+        assert root == "root" and unit == UNIT and protocol == "v1"
         messages, finish, final, used = [dict(m) for m in OPENING], None, "", 0
         for index, content in enumerate(contents):
             try:
@@ -58,7 +58,8 @@ def stub_engine(monkeypatch):
                 "tool_call_counts": {"lookup": used}, "passed": passed, "score": 1.0 if passed else 0.25,
                 "hard_fail": False, "verdict": {"reason": "private grader text"}}
 
-    stub = SimpleNamespace(advance=advance, case=lambda unit: registered, scenario_id=cases.scenario_id,
+    stub = SimpleNamespace(advance=advance, case=lambda unit, protocol="v1": registered, pins=cases.pins,
+                           scenario_id=cases.scenario_id,
                            MAX_TURNS=cases.MAX_TURNS, HARNESS_COMMIT=cases.HARNESS_COMMIT,
                            CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256)
     monkeypatch.setattr(campaign, "cases", stub)

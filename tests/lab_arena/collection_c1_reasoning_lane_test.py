@@ -260,3 +260,24 @@ def test_task_quality_excludes_ungraded_historical_and_mismatched_evidence(monke
     assert q["excluded"] == {"no_native_grade": 2, "no_original_artifact": 1, "unconfirmed_experiment": 1,
                              "scenario_mismatch": 1}
     assert q["matched_cells"] == 0 and q["gap_points"] is None
+
+
+def test_task_quality_weights_shared_cases_equally_when_repeats_differ(monkeypatch):
+    cases = [CASE, {"scenario_id": "P10-s10000001"}]
+    raw = _pack(v3.program("C1", "P10", "base"), cases, list(v3.TEACHERS), dict.fromkeys(v3.TEACHERS, 65_000))
+    spec = xp.load_experiment(raw, PROMPT)
+    jobs, controls = [], set()
+    for case in cases:
+        slots = [i for i, (s, arm, _) in enumerate(spec.slots) if s == case and arm["model"] == v3.CLOSE]
+        controls.add(slots[-1])
+        # Two failed off draws in the first cell, one passing off draw in the second.
+        for slot in ([slots[0], slots[1], slots[-1]] if case == CASE else [slots[0], slots[-1]]):
+            passed = slot in controls or case != CASE
+            jobs.append({"batch_id": spec.batch_id, "slot": slot, "model": v3.CLOSE, "status": "accepted",
+                         "training_status": "accepted" if passed else "code_rejected",
+                         "artifact_sha256": "sha256:" + "c" * 64})
+    monkeypatch.setattr(v3, "reasoning_control_draw", lambda batch, slot: slot in controls)
+    q = report.task_quality_report({spec.batch_id: spec}, jobs)[v3.CLOSE]
+    assert q["matched_cells"] == 2
+    assert q["off"] == {"passed": 1, "graded": 3, "mean_cell_pass_rate": 0.5}
+    assert q["gap_points"] == 50.0

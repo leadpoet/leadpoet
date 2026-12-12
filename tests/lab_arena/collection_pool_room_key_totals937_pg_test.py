@@ -148,7 +148,11 @@ def test_pool_room_from_key_totals_matches_799_in_every_state(current):
     assert compare(p) == before
     p.sql("delete from collection_key_cost_totals where key_id=%s", (key,), owner=True)
     assert compare(p) == before
-    install(p, 831)  # Rebuilds the total.
+    # Rebuild the total as 831 does (831 itself pins the pre-937 proof hash).
+    p.sql("""insert into collection_key_cost_totals(key_id,settled_microusd,unresolved_microusd)
+             select %s,coalesce(sum(r.cost_microusd),0),coalesce(sum(c.reserved_microusd) filter(where r.cost_microusd is null),0)
+             from collection_calls c left join collection_call_receipts r using(job_id,request_id) where c.key_id=%s""",
+          (key, key), owner=True)
     p.sql("alter table collection_call_receipts disable trigger collection_price_original_reservation", owner=True)
     assert compare(p) == before
     p.sql("alter table collection_call_receipts enable trigger collection_price_original_reservation", owner=True)

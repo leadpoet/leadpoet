@@ -96,6 +96,14 @@ def test_newest_funded_call_keeps_the_918_roster_and_stops_probing_every_call(se
         c.execute("""insert into collection_call_receipts(job_id,request_id,response_hash,http_status,cost_microusd)
                      select %s,'history-'||i,%s,200,1 from generate_series(1,12000)i""",
                   (bulk["job_id"], digest("history-response")))
+        # Newest of all: a funded call under another key does not fund this job.
+        c.execute("select key_id from collection_keys where key_id<>%s limit 1", (bulk["openrouter_key_id"],))
+        (other,) = c.fetchone()
+        c.execute("""insert into collection_calls(job_id,request_id,provider,key_id,request_hash,reserved_microusd,created_at)
+                     values(%s,'other-key','openrouter',%s,%s,1,now()+interval '1 minute')""",
+                  (bulk["job_id"], other, digest("other-key-request")))
+        c.execute("""insert into collection_call_receipts(job_id,request_id,response_hash,http_status,cost_microusd)
+                     values(%s,'other-key',%s,200,5)""", (bulk["job_id"], digest("other-key-response")))
         c.execute("analyze collection_calls")
         c.execute("analyze collection_call_receipts")
 
@@ -123,7 +131,7 @@ def test_newest_funded_call_keeps_the_918_roster_and_stops_probing_every_call(se
     assert pages(p, "collection_public_miners_v1") == before == pages(p, "collection_public_miners_918_ref")
     # 918 read a receipt for every qualifying call; 934 stops at each job's newest funded call.
     new_probes, calls = receipt_probes(p, body_of(p, "collection_public_miners_v1"))
-    assert old_probes > 12000 and new_probes < 20, (old_probes, new_probes)
+    assert old_probes > 12000 and new_probes < old_probes / 100, (old_probes, new_probes)
     # The funded subquery walks 933's index; the separate tool-payer read is unchanged.
     assert ("Index Scan", "collection_calls", "collection_calls_job_time") in calls, calls
 

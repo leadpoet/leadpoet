@@ -381,8 +381,9 @@ def test_funded_student_effort_and_tokens_are_read_from_its_receipts(monkeypatch
     docs = {"manifest": {"experiment": {"reasoning_effort": "none"}, "calls": {"sha256": "c"}},
             "generation-receipts": [{"usage": {"completion_tokens_details": {"reasoning_tokens": 0}}}] * 3}
     monkeypatch.setattr(source, "read_artifact", lambda _o, _b, _r, kind, *_: docs[kind])
-    monkeypatch.setattr(source, "_cached_source_reasoning", lambda *a: tuple(source._read_source_reasoning(*a).items()))
+    monkeypatch.setattr(source, "_SOURCE_REASONING", {})
     assert source.funded_source_reasoning(None, student) == {"requested_effort": "none", "reasoning_tokens": 0}
+    source._SOURCE_REASONING.clear()
     docs["generation-receipts"] = [{"usage": {}}]  # an unreported count stays unknown, never zero
     del docs["manifest"]["experiment"]["reasoning_effort"]
     assert source.funded_source_reasoning(None, student) == {"requested_effort": None, "reasoning_tokens": None}

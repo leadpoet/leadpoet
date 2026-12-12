@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 import json
 from uuid import UUID
 
@@ -221,16 +220,17 @@ def funded_source_reasoning(objects, student):
     return dict(_source_reasoning(objects, *key))
 
 
-@lru_cache(maxsize=4096)
-def _cached_source_reasoning(objects, batch, run, artifact):
-    return tuple(_read_source_reasoning(objects, batch, run, artifact).items())
+_SOURCE_REASONING = {}
 
 
 def _source_reasoning(objects, batch, run, artifact):
-    try:
-        return _cached_source_reasoning(objects, batch, run, artifact)
-    except TypeError:  # an unhashable object store
-        return tuple(_read_source_reasoning(objects, batch, run, artifact).items())
+    # Keyed by the content-addressed source only, so no object store is kept alive.
+    key = (batch, run, artifact)
+    if key not in _SOURCE_REASONING:
+        if len(_SOURCE_REASONING) >= 4096:
+            _SOURCE_REASONING.clear()
+        _SOURCE_REASONING[key] = tuple(_read_source_reasoning(objects, batch, run, artifact).items())
+    return _SOURCE_REASONING[key]
 
 
 def _read_source_reasoning(objects, batch, run, artifact):

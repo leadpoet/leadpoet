@@ -193,7 +193,7 @@ class Broker:
         self.replies, self.sent, self.catalog, self.raw_response_sink = dict(replies), [], None, None
 
     def deepline(self, request_id, params, *, with_cost=False):
-        """Like CollectionBroker: the raw reply reaches the private sink after billing, before any check."""
+        """Like CollectionBroker: the raw reply reaches the private sink before billing and validation."""
         assert with_cost and self.catalog is not None
         self.sent.append((request_id, params))
         reply = self.replies[request_id.removeprefix("evidence-")]

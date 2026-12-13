@@ -1,11 +1,12 @@
 """Provider replies survive a transient billing-ledger write failure."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from lab_arena.broker import ProviderResponse
-from lab_arena.collection_broker import CollectionBroker, VERSIONS
+from lab_arena.broker import ProviderResponse, ProviderTransportError
+from lab_arena.collection_broker import CollectionBroker, CollectionCallError, VERSIONS
 from lab_arena.collection_intake import GENERATOR_ROUTES
 from lab_arena.collection_judge import QUALIFICATION_JUDGES
 from lab_arena.collection_generation import encoded
@@ -148,6 +149,38 @@ def test_valid_provider_response_is_durable_before_billing_write_fails():
     assert json.loads(saved[0][0][7])["id"] == "gen-exact-capture-test"
 
 
+@pytest.mark.parametrize("status", [200, 429, 0])
+@pytest.mark.parametrize("storage_down", [False, True])
+def test_deepline_private_capture_and_billing_are_independent(status, storage_down):
+    events = []
+    db = Database(fail_receipt=not storage_down, events=events)
+    broker = make_broker(db, events=events)
+    broker.intake = SimpleNamespace(credential=lambda *_: "fixture-only")
+    body = b'{"fixture":true}' if status else b'{"fixture":'
+
+    def send(**kwargs):
+        assert kwargs["method"] == "POST"
+        events.append("send")
+        if status == 0:
+            raise ProviderTransportError("interrupted", observed_body=body)
+        return ProviderResponse(status, {}, body)
+
+    def save(*args):
+        events.append(args)
+        if storage_down:
+            raise OSError("storage unavailable")
+
+    broker.transport = SimpleNamespace(send=send)
+    broker.raw_response_sink = save
+    if storage_down:
+        error = pytest.raises(CollectionCallError, match="capture failed" if status else "transport failed")
+    else:
+        error = pytest.raises(RuntimeError, match="simulated receipt database outage")
+    with error:
+        broker._call("evidence-info", "deepline", "https://offline.invalid", b"{}", 1)
+    assert events == ["reserve", "send", ("evidence-info", status, body), "receipt"]
+
+
 def test_invalid_provider_identity_is_not_captured_as_training_reply():
     events = []
     db = Database(events=events)
@@ -188,7 +221,6 @@ def test_receipt_failure_exports_the_exact_durable_reply_as_ungraded_partial(
 ):
     from hashlib import sha256
     import re
-    from types import SimpleNamespace
 
     from lab_arena.collection_journal import WorkflowJournal
     from lab_arena.collection_generation import GenerationCapture
@@ -393,7 +425,6 @@ def test_proved_receipt_rollback_repeats_only_the_idempotent_database_write():
 def test_successful_return_reuses_the_prebilling_request_capture():
     from hashlib import sha256
     import re
-    from types import SimpleNamespace
 
     from lab_arena.collection_generation import GenerationCapture
 
@@ -436,7 +467,6 @@ def test_normal_workflow_binds_broker_exchange_before_receipt_and_restores_hooks
     """Exercise the normal None-initialized adapter, the real broker and the workflow binder."""
     import re
     from hashlib import sha256
-    from types import SimpleNamespace
     from lab_arena.collection_workflow import play_workflow
 
     events = []

@@ -656,6 +656,84 @@ def _followup_window(root, monkeypatch, count=16):
                 database=None, objects=None, max_cases=count)
 
 
+def test_changed_archive_does_not_mark_a_review(tmp_path, monkeypatch):
+    args = _followup_window(tmp_path, monkeypatch, count=1)
+    archive, = args["exports"].glob("*/*.zip")
+    archive.write_bytes(archive.read_bytes()[:-1])
+    with pytest.raises(ValueError, match="changed baseline archive"):
+        schedule.stage_followups(**args)
+    assert not (args["inputs"] / "program-followups").exists()
+
+
+def test_review_uses_the_archive_bytes_that_passed_verification(tmp_path, monkeypatch):
+    args = _followup_window(tmp_path, monkeypatch, count=1)
+    original = schedule.read_file
+
+    def read_and_rotate(path, **kwargs):
+        data = original(path, **kwargs)
+        if path.suffix == ".zip":
+            path.rename(path.with_suffix(".retired"))
+        return data
+
+    monkeypatch.setattr(schedule, "read_file", read_and_rotate)
+    result = schedule.stage_followups(**args)
+    assert len(result) == 1 and len(result[0]["staged"]) == 1
+
+
+@pytest.mark.parametrize("damage", ["empty", "batch", "scenario", "dataset_sha256"])
+def test_corrupt_review_marker_cannot_silently_skip_evidence(tmp_path, monkeypatch, damage):
+    args = _followup_window(tmp_path, monkeypatch, count=1)
+    assert len(schedule.stage_followups(**args)) == 1
+    mark, = (args["inputs"] / "program-followups").glob("*/*.json")
+    marker = json.loads(mark.read_bytes())
+    marker[damage] = "changed"
+    mark.write_text("" if damage == "empty" else json.dumps(marker))
+    with pytest.raises(ValueError):
+        schedule.stage_followups(**args)
+    assert len(list(args["directory"].glob("pool-*.json"))) == 2
+
+
+def test_followup_progress_only_reports_saved_groups(tmp_path, monkeypatch):
+    from io import StringIO
+
+    args = _followup_window(tmp_path, monkeypatch, count=10)
+    original = schedule.publish
+    progress = StringIO()
+
+    def interrupt(packs, *params, **kwargs):
+        if len(packs) == 2:
+            raise RuntimeError("stop before last publication")
+        return original(packs, *params, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(schedule, "publish", interrupt)
+        with pytest.raises(RuntimeError, match="last publication"):
+            schedule.stage_followups(**args, progress=progress)
+    assert [json.loads(line) for line in progress.getvalue().splitlines()] == [
+        {"followup_checkpoint": {"reviews": 4, "offers": 4}},
+        {"followup_checkpoint": {"reviews": 8, "offers": 8}},
+    ]
+    assert len(list((args["inputs"] / "program-followups").glob("*/*.json"))) == 8
+    assert len(schedule.stage_followups(**args)) == 2
+
+
+def test_publication_expands_only_slots_in_requested_scenarios(tmp_path, monkeypatch):
+    args = _followup_window(tmp_path, monkeypatch, count=16)
+    keys = schedule.slot_keys
+    visited = set()
+
+    def observe(*params, **kwargs):
+        for slot in keys(*params, **kwargs):
+            visited.add(slot[1])
+            yield slot
+
+    monkeypatch.setattr(schedule, "slot_keys", observe)
+    args["max_cases"] = 1
+    review, = schedule.stage_followups(**args)
+    assert len(review["staged"]) == 1
+    assert visited == {review["scenario"]}
+
+
 def test_followups_share_inventory_and_match_one_case_publications(tmp_path, monkeypatch):
     separate = _followup_window(tmp_path / "serial", monkeypatch)
     expected = [schedule.stage_followups(**{**separate, "max_cases": 1})[0] for _ in range(16)]

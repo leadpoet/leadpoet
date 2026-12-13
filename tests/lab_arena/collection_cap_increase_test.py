@@ -287,7 +287,8 @@ def drive(monkeypatch, capsys, answers, gateway, args=()):
     monkeypatch.setattr(builtins, "input", typed)
     parsed = miner_cli.build_parser().parse_args(["interactive", "--api-base-url", "http://127.0.0.1:9", *args])
     code = miner_menu.main(parsed, lambda a: Keypair.create_from_uri("//CapIncreaseMiner"), gateway)
-    return code, capsys.readouterr().out
+    output = capsys.readouterr()
+    return code, output.out + output.err
 
 
 def test_menu_raises_a_submission_by_a_dollar_amount(monkeypatch, capsys):
@@ -367,3 +368,22 @@ def test_menu_refuses_a_new_limit_above_the_maximum(monkeypatch, capsys):
     assert code == 0
     assert "The most one submission can have is $10,000.00." in screen and "Enter a dollar amount, like $20." in screen
     assert "Traceback" not in screen and "agreement" not in screen
+
+
+@pytest.mark.parametrize("status, returned_id, confirmed", [
+    ("revoked", GRANT, True), ("revoked", RESEARCH, False), ("enrolled", GRANT, False),
+    (None, GRANT, False), ("revoked", None, False),
+])
+def test_menu_confirms_only_the_selected_grant(monkeypatch, capsys, status, returned_id, confirmed):
+    class StopGateway(Gateway):
+        def post(self, url, *, json, **kwargs):
+            if url.endswith("/statement"):
+                return super().post(url, json=json, **kwargs)
+            assert url.endswith("/revoke") and json["body"] == {"registration_id": GRANT}
+            return SimpleNamespace(status_code=200, json=lambda: {"status": status, "registration_id": returned_id})
+
+    code, screen = drive(monkeypatch, capsys, ["", "", "5", "1", "yes", "q"], StopGateway())
+    assert code == 0
+    assert ("Stopped." in screen) is confirmed
+    assert GRANT in screen and RESEARCH in screen
+    assert ("collection-statement" in screen) is not confirmed

@@ -442,7 +442,7 @@ def test_miner_cli_signs_synthetic_scope_and_sends_only_openrouter(monkeypatch):
             terms_sha256=intake.TERMS_HASH,
         )
         return SimpleNamespace(
-            status_code=200, json=lambda: {"registration_id": str(uuid.uuid4())}
+            status_code=200, json=lambda: {"status": "enrolled", "registration_id": str(uuid.UUID(hex=signed["request_id"]))}
         )
 
     args = SimpleNamespace(

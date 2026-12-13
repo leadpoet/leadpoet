@@ -59,7 +59,7 @@ def test_register_from_terminal_prompts_only_for_funding_keys(scope, slots, monk
             json["credentials"]
         )
         return SimpleNamespace(
-            status_code=200, json=lambda: {"registration_id": str(uuid.uuid4())}
+            status_code=200, json=lambda: {"status": "enrolled", "registration_id": str(uuid.UUID(hex=signed["request_id"]))}
         )
     session = SimpleNamespace(
         get=lambda *a, **k: SimpleNamespace(
@@ -146,7 +146,7 @@ def test_paid_registration_displays_offer_and_signs_only_after_consent(monkeypat
         signed = contracts.validate_signed_request(json['authorization'], expected_scope=intake.SCOPE['register'],
                 expected_round_id=intake.scope_id('live'), now=json['authorization']['timestamp'], verify_signature=wallet_signature_verifier)
         got.append(signed['body'])
-        return SimpleNamespace(status_code=200, json=lambda: {'registration_id': str(uuid.uuid4())})
+        return SimpleNamespace(status_code=200, json=lambda: {"status": "enrolled", "registration_id": str(uuid.UUID(hex=signed["request_id"]))})
     session = SimpleNamespace(get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: offer), post=post)
     monkeypatch.setattr('builtins.input', lambda prompt: 'no')
     assert collection_cli.run(args, lambda _: pytest.fail('wallet accessed before consent'), session=session) == 2
@@ -251,8 +251,12 @@ def test_standing_vault_cli_never_posts_raw_keys(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY",OPENROUTER_KEY)
     monkeypatch.setenv("OPENROUTER_MANAGEMENT_KEY",MANAGEMENT_KEY)
     sent=[]
-    session=SimpleNamespace(get=lambda *a,**kw: SimpleNamespace(status_code=200,json=lambda:terms),
-        post=lambda *a,**kw: sent.append(kw["json"]) or SimpleNamespace(status_code=200,json=lambda:{"registration_id":str(uuid.uuid4())}))
+    def post(url, *, json, **kwargs):
+        sent.append(json)
+        rid = str(uuid.UUID(hex=json["authorization"]["request_id"]))
+        return SimpleNamespace(status_code=200, json=lambda: {"status": "enrolled", "registration_id": rid})
+
+    session = SimpleNamespace(get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: terms), post=post)
     # Empty pins must fail before opening the wallet or posting anything, whatever the repository ships.
     def no_vault():
         raise trust.VaultNotConfigured("The vault is not deployed yet (empty deployment.json).")
@@ -408,3 +412,26 @@ def test_live_policy_notice_reaches_existing_funders_without_changing_signed_ter
         "enrollments": [], "jobs": [], "weight_targets": [], "logging_policy_notice": notice,
     }
     assert "logging_policy_notice" not in intake.terms("pilot")
+
+
+@pytest.mark.parametrize("last_page, expected", [
+    ({"receipts": [], "more": False}, 0),
+    ({"receipts": [], "more": True}, 2),
+    ({"receipts": [], "more": 0}, 2),
+    ({"receipts": [{"job_id": "job", "request_id": "call", "receipt": None, "reserved_at": 1}], "more": False}, 2),
+])
+def test_receipt_cursor_checks_the_last_page(last_page, expected, capsys):
+    key = Keypair.create_from_uri("//ReceiptPages")
+    args = miner_cli.build_parser().parse_args(["collection-receipts", "--mode", "live"])
+    row = {"job_id": "job", "request_id": "call", "receipt": None, "reserved_at": 1}
+    pages = iter([{"receipts": [row], "more": True}, last_page])
+
+    def post(*args, **kwargs):
+        return SimpleNamespace(status_code=200, json=lambda: next(pages))
+
+    assert collection_cli.run(args, lambda _: key, session=SimpleNamespace(post=post)) == expected
+    output = capsys.readouterr()
+    if expected:
+        assert not output.out
+    else:
+        assert len(json.loads(output.out)["awaiting_receipt"]) == 1

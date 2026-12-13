@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import UUID
 
 import pytest
 from bittensor_wallet import Keypair
@@ -49,7 +49,7 @@ def test_registration_authorizes_a_total_and_reuse_without_per_run_selection(mon
         assert set(body) == {"spend_limit_microusd","terms_sha256","task_scope","priority","credentials_sha256"}
         assert intake.standing_limit(body) == 1230000
         assert body["priority"] == (1 if priority is None else priority)
-        rpc = Mock(return_value={"registration_id": str(uuid4())})
+        rpc = Mock(return_value={"status": "enrolled", "registration_id": str(UUID(hex=sig["request_id"]))})
         cm = Mock(); cm.validate_openrouter_funding.return_value = "encrypted"
         result = intake.CollectionIntake(SimpleNamespace(rpc=rpc),cm,"live").register(sig,"owner",json["credentials"],published=published)
         assert rpc.call_args.args[1]["p_cap"] == body["spend_limit_microusd"]
@@ -128,7 +128,6 @@ def test_cli_refuses_mismatched_multiplier_before_reading_funding_keys():
 def test_service_resumes_only_the_exact_pre_cutover_registration(monkeypatch):
     from copy import deepcopy
     from datetime import datetime, timezone
-    from uuid import UUID
     from lab_arena import service as gateway
 
     key = Keypair.create_from_uri("//CutoverRetry")

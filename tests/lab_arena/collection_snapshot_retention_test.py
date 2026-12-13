@@ -97,6 +97,58 @@ def test_republishing_an_unchanged_index_refreshes_its_time(tmp_path):
     assert time.time() - path.stat().st_mtime < HOUR
 
 
+def test_pins_in_separate_cache_shards_are_read_concurrently(lab, monkeypatch):
+    from threading import Barrier
+
+    root, exports, snapshots, d = lab
+    cache = root / "watch" / "export-object-cache" / "2026-12-13"
+    for name in ("stale", "state_only"):
+        path = cache / d[name][:2] / (d[name] + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"snapshot": d[name]}))
+
+    both = Barrier(2)
+    original = retention._tokens
+
+    def tokens(path):
+        if cache in path.parents:
+            both.wait(timeout=2)
+        return original(path)
+
+    monkeypatch.setattr(retention, "_tokens", tokens)
+    result = retention.prune(exports, root)
+    assert result["kept_pinned"] == 4 and result["removed"] == 0
+    assert result["scanned_files"] == 5
+    assert present(snapshots) == set(d.values())
+
+
+def test_pin_scan_counts_every_batch_and_fails_closed_on_late_read_error(lab, monkeypatch):
+    root, exports, snapshots, d = lab
+    monkeypatch.setattr(retention, "_SCAN_BATCH", 2)
+    monkeypatch.setattr(retention, "_SCAN_READERS", 2)
+    inputs = root / "pilot" / "paid" / "experiment-inputs"
+    for i in range(17):
+        (inputs / f"part-{i}.json").write_text(json.dumps({"hash": d["proof"]}))
+    files = [p for p in root.rglob("*.json") if p.parent != snapshots and p.name != retention.STATE_FILE]
+    counts = retention.prune(exports, root, dry_run=True)
+    assert counts["scanned_files"] == len(files)
+    assert counts["scanned_bytes"] == sum(p.stat().st_size for p in files)
+
+    state = (exports / retention.STATE_FILE).read_bytes()
+    original = retention._tokens
+
+    def fail(path):
+        if path.name == "part-16.json":
+            raise OSError("read failed")
+        return original(path)
+
+    monkeypatch.setattr(retention, "_tokens", fail)
+    with pytest.raises(retention.RetentionError, match="could not read"):
+        retention.prune(exports, root)
+    assert present(snapshots) == set(d.values())
+    assert (exports / retention.STATE_FILE).read_bytes() == state
+
+
 def test_unreadable_pin_source_removes_nothing(lab, monkeypatch):
     root, exports, snapshots, d = lab
     real = retention._tokens

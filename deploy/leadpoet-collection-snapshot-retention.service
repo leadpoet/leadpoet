@@ -15,5 +15,5 @@ Nice=10
 # A checkout release holds this same lock exclusively. Retry on the next tick.
 SuccessExitStatus=75
 ExecStart=/usr/bin/flock --shared --nonblock --conflict-exit-code 75 --no-fork /home/ec2-user/.config/leadpoet/gateway-restart.lock /home/ec2-user/venv311/bin/python3 -B -m scripts.collection_snapshot_retention --environment-file /home/ec2-user/.config/leadpoet/gateway.env --state-directory /home/ec2-user/.local/share/leadpoet/collection/watch --apply
-# The first pass archives every pinned index; later passes take about a minute.
+# Include time for the full private JSON scan, late pins and archival.
 TimeoutStartSec=1h

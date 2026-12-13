@@ -1,6 +1,6 @@
 """Keep the private export index directory bounded.
 
-The exporter publishes a complete, content-addressed index on every tick (about 80 MB
+The exporter publishes a complete, content-addressed index on every tick (about 150 MB
 every few minutes) and never removed the older ones. Readers use the current pointer,
 and a few private inputs pin an older index by digest: pass-rate selection and
 frontier-effort proofs, training freezes and daily case maps.
@@ -19,7 +19,7 @@ Restore an index that was removed or lost, as ec2-user with the gateway environm
     aws s3 cp "s3://$LAB_ARENA_BUCKET/${LAB_ARENA_OBJECT_PREFIX:+$LAB_ARENA_OBJECT_PREFIX/}collection/export-snapshots/<digest>.json.gz" - \
         | gunzip > ~/.local/share/leadpoet/collection/watch/exports/snapshots/<digest>.json
 
-``leadpoet-collection-snapshot-retention.timer`` runs a pass every hour. Preview a pass
+``leadpoet-collection-snapshot-retention.timer`` starts one hour after the previous pass finishes. Preview a pass
 from the watch runner (the default changes nothing):
 
     python -m scripts.collection_snapshot_retention \
@@ -29,11 +29,13 @@ from the watch runner (the default changes nothing):
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager, nullcontext
 import fcntl
 import gzip
 import io
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -54,6 +56,9 @@ KEEP_SECONDS = 3 * 3600
 _GZIP_OVERHEAD = 1 << 20
 # Release the exporter's lock between batches so a long first pass never stalls a tick.
 DELETE_BATCH = 256
+# Overlap cold file reads without queuing millions of paths or individual futures.
+_SCAN_READERS = 8
+_SCAN_BATCH = 512
 STATE_FILE = "snapshot-retention.json"
 _CHUNK = 16 << 20
 # File change times use a coarse kernel clock; rescan anything this close to the scan start.
@@ -96,15 +101,7 @@ def _tokens(path):
             tail = data[-63:]
 
 
-def referenced(root, candidates, skip, *, since=None):
-    """Return the candidate digests named in private JSON files under root, except skip.
-
-    With since, read only files whose status changed at or after that time.
-    """
-    root = os.path.realpath(root)
-    skip = {os.path.realpath(path) for path in skip}
-    hits = set()
-    counts = {"scanned_files": 0, "scanned_bytes": 0}
+def _file_batches(root, skip):
     for top, dirs, names in os.walk(root, onerror=_walk_error):
         kept = []
         for d in dirs:
@@ -116,27 +113,72 @@ def referenced(root, candidates, skip, *, since=None):
                 continue
             kept.append(d)
         dirs[:] = kept
-        for name in names:
-            path = os.path.join(top, name)
-            if not name.endswith(".json") or path in skip:
+        files = (name for name in names if name.endswith(".json"))
+        while batch := list(islice(files, _SCAN_BATCH)):
+            yield top, batch
+
+
+def _scan_files(root, candidates, skip, since, top, names):
+    hits = set()
+    counts = {"scanned_files": 0, "scanned_bytes": 0}
+    for name in names:
+        path = os.path.join(top, name)
+        if path in skip:
+            continue
+        try:
+            info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode):
+                _check_link(root, path)
                 continue
-            try:
-                info = os.lstat(path)
-                if stat.S_ISLNK(info.st_mode):
-                    _check_link(root, path)
-                    continue
-                if not stat.S_ISREG(info.st_mode) or (since is not None and info.st_ctime < since):
-                    continue
-                for token in _tokens(Path(path)):
-                    digest = token.decode()
-                    if digest in candidates:
-                        hits.add(digest)
-            except FileNotFoundError:
+            if not stat.S_ISREG(info.st_mode) or (since is not None and info.st_ctime < since):
                 continue
-            except OSError as exc:
-                raise RetentionError("could not read a private JSON file") from exc
-            counts["scanned_files"] += 1
-            counts["scanned_bytes"] += info.st_size
+            for token in _tokens(Path(path)):
+                digest = token.decode()
+                if digest in candidates:
+                    hits.add(digest)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise RetentionError("could not read a private JSON file") from exc
+        counts["scanned_files"] += 1
+        counts["scanned_bytes"] += info.st_size
+    return hits, counts
+
+
+def referenced(root, candidates, skip, *, since=None):
+    """Read every private JSON file except skip, optionally limiting reads by ctime.
+
+    Readers have no side effects. Every result must succeed before the caller
+    can remove an index. A late pass still runs under the publication lock.
+    """
+    root = os.path.realpath(root)
+    skip = {os.path.realpath(path) for path in skip}
+    hits = set()
+    counts = {"scanned_files": 0, "scanned_bytes": 0}
+
+    def collect(result):
+        found, scanned = result
+        hits.update(found)
+        for key in counts:
+            counts[key] += scanned[key]
+
+    batches = _file_batches(root, skip)
+    if since is not None:
+        # The locked rescan mostly stats warm files. Dispatching those reads
+        # to multiple threads takes longer and delays the export writer.
+        for top, names in batches:
+            collect(_scan_files(root, candidates, skip, since, top, names))
+    else:
+        with ThreadPoolExecutor(max_workers=_SCAN_READERS) as pool:
+            pending = set()
+            for top, names in batches:
+                pending.add(pool.submit(_scan_files, root, candidates, skip, since, top, names))
+                if len(pending) == _SCAN_READERS:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        collect(future.result())
+            for future in pending:
+                collect(future.result())
     return hits, counts
 
 

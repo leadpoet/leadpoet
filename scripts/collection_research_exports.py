@@ -93,7 +93,18 @@ def _export(root, entry, database, objects):
     }
 
 
-def sweep(collection_root, database, objects, *, limit=1, clock=time.time):
+def _dataset_counts(index):
+    counts = Counter(record["dataset"] for record in index["jobs"].values())
+    return {"positive": counts["positive"], "negative": counts["negative"]}
+
+
+def _recent_summary(index, every, clock):
+    if index.get("ready") or "checked_at" not in index or clock() - index["checked_at"] >= every:
+        return None
+    return {"skipped": "checked recently", **_dataset_counts(index)}
+
+
+def sweep(collection_root, database, objects, *, limit=1, clock=time.time, every=None):
     """Export up to `limit` new jobs; a job that fails waits RETRY_SECONDS before its next try."""
     root = Path(collection_root) / "poet-training" / "research"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -104,6 +115,11 @@ def sweep(collection_root, database, objects, *, limit=1, clock=time.time):
             return {"skipped": "another research export is running"}
         index_path = root / "index.json"
         index = _read_index(index_path)
+        # Decide from the same locked index we will update. Manual sweeps always run.
+        if every is not None:
+            recent = _recent_summary(index, every, clock)
+            if recent is not None:
+                return recent
         # Only an interrupted export (killed or timed out) leaves anything here; it was never published.
         shutil.rmtree(root / "staging", ignore_errors=True)
         (root / "staging").mkdir(mode=0o700)
@@ -137,14 +153,13 @@ def sweep(collection_root, database, objects, *, limit=1, clock=time.time):
                 exported.append(job)
             index["observed_at"] = datetime.now(timezone.utc).isoformat()
             _write_index(index_path, index)
-        datasets = Counter(record["dataset"] for record in index["jobs"].values())
+        datasets = _dataset_counts(index)
         index["checked_at"] = int(clock())
         index["pending"] = sum(1 for e in roster if e["job_id"] not in index["jobs"])
         index["ready"] = sum(1 for e in roster if ready(e))
         _write_index(index_path, index)
         return {"listed": len(roster), "exported": exported, "failed": failed,
-                "positive": datasets["positive"], "negative": datasets["negative"],
-                "pending": index["pending"], "ready": index["ready"]}
+                **datasets, "pending": index["pending"], "ready": index["ready"]}
 
 
 class ExportBudgetExpired(Exception):
@@ -156,14 +171,10 @@ def tick(collection_root, database, env, *, budget, every=300, clock=time.time):
     seconds, or on the next tick while a job is ready; a job in its back-off waits for the periodic read."""
     from lab_arena.service import S3ObjectStore
 
-    path = Path(collection_root) / "poet-training" / "research" / "index.json"
-    if path.exists():
-        index = _read_index(path)
-        if not index.get("ready") and clock() - index.get("checked_at", 0) < every:
-            return {"skipped": "checked recently", "positive": sum(r["dataset"] == "positive" for r in index["jobs"].values()),
-                    "negative": sum(r["dataset"] == "negative" for r in index["jobs"].values())}
     if budget < 15:
-        return {"skipped": "no time left in this tick"}
+        # Keep the read-only path for short ticks without touching staging or taking a lock.
+        path = Path(collection_root) / "poet-training" / "research" / "index.json"
+        return _recent_summary(_read_index(path), every, clock) or {"skipped": "no time left in this tick"}
 
     def expired(*_):
         raise ExportBudgetExpired("research export exceeded its time budget")
@@ -172,7 +183,7 @@ def tick(collection_root, database, env, *, budget, every=300, clock=time.time):
     try:
         signal.setitimer(signal.ITIMER_REAL, budget)
         objects = lambda: S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
-        return sweep(collection_root, database, objects, limit=1, clock=clock)
+        return sweep(collection_root, database, objects, limit=1, clock=clock, every=every)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, prior)

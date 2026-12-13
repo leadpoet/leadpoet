@@ -444,18 +444,30 @@ def _review_citation_pack(directory, case, group):
 
 
 def _index_chunks(data):
-    # The same canonical JSON as judge._json(data), written one offer at a time.
+    """Stream judge._json(data) in offer order, buffering small writes up to one block."""
     if set(data) != {"schema", "offers"} or not isinstance(data["offers"], dict):
         # Older callers may republish a previously stored manifest shape.
         yield judge._json(data).encode()
         return
-    yield b'{"offers":{'
-    for index, (batch, groups) in enumerate(sorted(data["offers"].items())):
+
+    offers = data["offers"]
+    block = bytearray(b'{"offers":{')
+    for index, batch in enumerate(sorted(offers)):
         if index:
-            yield b","
-        yield judge._json(batch).encode() + b":"
-        yield judge._json(groups).encode()
-    yield b'},"schema":' + judge._json(data["schema"]).encode() + b"}"
+            block.extend(b",")
+        block.extend(judge._json(batch).encode())
+        block.extend(b":")
+        groups = judge._json(offers[batch]).encode()
+        # Large offers go straight to the writer instead of being copied into the buffer.
+        if len(block) + len(groups) >= export_index.CHUNK_BYTES:
+            yield block
+            yield groups
+            block = bytearray()
+        else:
+            block.extend(groups)
+        del groups
+    block.extend(b'},"schema":' + judge._json(data["schema"]).encode() + b"}")
+    yield block
 
 
 def _save(directory, data):

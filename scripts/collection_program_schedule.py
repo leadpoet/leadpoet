@@ -965,7 +965,7 @@ def _followup_cases(manifests, roster, inputs, prompt, allowed_collections, incl
         queues[tier][cell].append((batch, raw))
 
     for tier in sorted(queues):
-        # The four-case watcher can examine both presentations from both priority
+        # The watcher can examine both presentations from both priority
         # sandboxes in one tick, even if a single manifest has 25 fresh archives.
         streams = deque(_unreviewed_cases(parents, roster, inputs, prompt)
                         for parents in queues[tier].values())
@@ -1044,6 +1044,32 @@ def stage_followups(
     parents = {b: raw for b, raw in parents.items()
                if programs.paired_followup(raw) == requested_pair}
     candidates = _followup_cases(parents, roster, inputs, prompt, allowed_collections, include_c2, include_c3)
+
+    # Publishing revalidates the entire offer directory under its lock. Share
+    # that scan across up to four cases with new offers before checkpointing.
+    pending = []
+    purchases = []
+    sources = {}
+
+    def flush():
+        if purchases:
+            packs = [pack for _, group in purchases for pack in group]
+            owners = {
+                load_experiment(pack, prompt).batch_id: review
+                for review, group in purchases for pack in group
+            }
+            for staged in publish(packs, prompt, directory, (inputs, sources)):
+                # A concurrent owner may have won a decision since discovery.
+                # Attribute only actual publications, never by list position.
+                owners[staged["batch"]]["staged"].append(staged)
+        # Even a case with no new offer can depend on an earlier decision
+        # in this group. Mark nothing until every required offer is durable.
+        for path, marker in pending:
+            store_private_json(path, marker)
+        pending.clear()
+        purchases.clear()
+        sources.clear()
+
     # Adjacent cases of the same pack share its teacher policy.
     for batch, cases in groupby(islice(candidates, max_cases), key=lambda item: item[0]):
         raw = manifests[batch]
@@ -1201,27 +1227,15 @@ def stage_followups(
                                 arm[field] = source_arm[field]
                     packs.append(sweep)
                     prior_maps[family].add(sid)
-            published = (
-                publish(packs, prompt, directory, (inputs, source_objects))
-                if packs
-                else []
-            )
-            store_private_json(
-                mark,
-                {
-                    "batch": batch,
-                    "scenario": sid,
-                    "dataset_sha256": g["dataset_sha256"],
-                },
-            )
-            result.append(
-                {
-                    "baseline": batch,
-                    "scenario": sid,
-                    "staged": published,
-                    "observations": len(observations),
-                }
-            )
+            review = {"baseline": batch, "scenario": sid, "staged": [], "observations": len(observations)}
+            result.append(review)
+            pending.append((mark, {"batch": batch, "scenario": sid, "dataset_sha256": g["dataset_sha256"]}))
+            if packs:
+                purchases.append((review, packs))
+                sources.update(source_objects)
+            if not purchases or len(purchases) == 4:
+                flush()
+    flush()
     return result
 
 

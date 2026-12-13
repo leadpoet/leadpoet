@@ -274,7 +274,7 @@ def _append_chunked_packs(
         packs.append(make_pack(doc, cases[i : i + size], models, cap, repeats=repeats))
 
 
-def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
+def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False, new_only=False):
     """Fail before publishing a changed purchase of a slot. Retries reuse the original immutable ID."""
     from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec
     from lead_order_vault import icp_fit
@@ -404,8 +404,13 @@ def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
                 store_private_json(path, inputs[1][digest])
             elif _hash(json.loads(read_file(path))) != digest:
                 raise ValueError("existing experiment input changed")
+        # Compiler retries return the frozen plan. Reconciliation reports
+        # only offers actually created by this invocation.
+        published = {}
         for bid, spec in staged.items():
-            store_private_json(directory / (bid + ".json"), spec.raw)
+            created = store_private_json(directory / (bid + ".json"), spec.raw)
+            if created or not new_only:
+                published[bid] = spec
     return [
         {
             "batch": bid,
@@ -413,7 +418,7 @@ def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
             "program": s.raw["program"],
             "max_microusd": s.raw["budget_microusd"],
         }
-        for bid, s in staged.items()
+        for bid, s in published.items()
     ]
 
 
@@ -965,7 +970,7 @@ def _followup_cases(manifests, roster, inputs, prompt, allowed_collections, incl
         queues[tier][cell].append((batch, raw))
 
     for tier in sorted(queues):
-        # The four-case watcher can examine both presentations from both priority
+        # The watcher can examine both presentations from both priority
         # sandboxes in one tick, even if a single manifest has 25 fresh archives.
         streams = deque(_unreviewed_cases(parents, roster, inputs, prompt)
                         for parents in queues[tier].values())
@@ -1044,6 +1049,32 @@ def stage_followups(
     parents = {b: raw for b, raw in parents.items()
                if programs.paired_followup(raw) == requested_pair}
     candidates = _followup_cases(parents, roster, inputs, prompt, allowed_collections, include_c2, include_c3)
+
+    # Publishing revalidates the entire offer directory under its lock. Share
+    # that scan across up to four cases with new offers before checkpointing.
+    pending = []
+    purchases = []
+    sources = {}
+
+    def flush():
+        if purchases:
+            packs = [pack for _, group in purchases for pack in group]
+            owners = {
+                load_experiment(pack, prompt).batch_id: review
+                for review, group in purchases for pack in group
+            }
+            for staged in publish(packs, prompt, directory, (inputs, sources), new_only=True):
+                # A concurrent owner may have won a decision since discovery.
+                # Attribute only actual publications, never by list position.
+                owners[staged["batch"]]["staged"].append(staged)
+        # Even a case with no new offer can depend on an earlier decision
+        # in this group. Mark nothing until every required offer is durable.
+        for path, marker in pending:
+            store_private_json(path, marker)
+        pending.clear()
+        purchases.clear()
+        sources.clear()
+
     # Adjacent cases of the same pack share its teacher policy.
     for batch, cases in groupby(islice(candidates, max_cases), key=lambda item: item[0]):
         raw = manifests[batch]
@@ -1080,6 +1111,7 @@ def stage_followups(
             ):
                 raise ValueError("changed baseline archive")
             observations = []
+            all_low_effort = True
             packs = []
             source_objects = {}
             expected_role = "student" if collection == "C3" else "expert"
@@ -1104,6 +1136,10 @@ def stage_followups(
                     # comparison or supply a C4 correction.
                     if programs.baseline_excluded(g, row) or not programs.is_eligible_training_ordinal(ordn):
                         continue
+                    # A frozen low-effort arm can now draw with reasoning off.
+                    # Those rows can still supply C4, but cannot calibrate C5.
+                    if row["experiment"].get("reasoning_effort") != "low":
+                        all_low_effort = False
                     observations.append(
                         {
                             "run_id": rid,
@@ -1171,7 +1207,8 @@ def stage_followups(
                 draws = {(r["model"], r["repeat"]) for r in observations}
                 expected = {(m, i) for m in programs.TEACHERS for i in range(1, repeats + 1)}
                 if (
-                    sid not in prior_maps[family]
+                    all_low_effort
+                    and sid not in prior_maps[family]
                     and len(prior_maps[family]) < 50
                     and len(observations) == len(expected)
                     and draws == expected
@@ -1201,27 +1238,15 @@ def stage_followups(
                                 arm[field] = source_arm[field]
                     packs.append(sweep)
                     prior_maps[family].add(sid)
-            published = (
-                publish(packs, prompt, directory, (inputs, source_objects))
-                if packs
-                else []
-            )
-            store_private_json(
-                mark,
-                {
-                    "batch": batch,
-                    "scenario": sid,
-                    "dataset_sha256": g["dataset_sha256"],
-                },
-            )
-            result.append(
-                {
-                    "baseline": batch,
-                    "scenario": sid,
-                    "staged": published,
-                    "observations": len(observations),
-                }
-            )
+            review = {"baseline": batch, "scenario": sid, "staged": [], "observations": len(observations)}
+            result.append(review)
+            pending.append((mark, {"batch": batch, "scenario": sid, "dataset_sha256": g["dataset_sha256"]}))
+            if packs:
+                purchases.append((review, packs))
+                sources.update(source_objects)
+            if not purchases or len(purchases) == 4:
+                flush()
+    flush()
     return result
 
 

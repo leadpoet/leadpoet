@@ -520,7 +520,7 @@ def test_node_student_c4_import_retains_odd_and_wave2_ordinals(monkeypatch, tmp_
     assert {b["program"]["variant"] for b in compiled} == {"base", "brief"}
 
 
-@pytest.mark.parametrize("exclusion", ["row", "index", "group", "export_only"])
+@pytest.mark.parametrize("exclusion", ["row", "index", "group", "export_only", "concurrent", "mixed_effort"])
 def test_c5_requires_all_draws_usable_for_measurement(tmp_path, monkeypatch, exclusion):
     from lab_arena.collection_pool_source import NoCorrectionState
 
@@ -553,6 +553,8 @@ def test_c5_requires_all_draws_usable_for_measurement(tmp_path, monkeypatch, exc
                 if not observations:
                     if exclusion == "row":
                         row["sampled_privacy"] = {"selected": 1, "sampled_out": 2, "revision": "a" * 64}
+                    elif exclusion == "mixed_effort":
+                        row["experiment"].update(reasoning_effort="none", reasoning_control=False)
                     elif exclusion == "export_only":
                         row["training_export_exclusion"] = "reasoning_on_output"
                         row["tokens"]["reasoning_tokens"] = 10
@@ -583,20 +585,171 @@ def test_c5_requires_all_draws_usable_for_measurement(tmp_path, monkeypatch, exc
         raise NoCorrectionState()
 
     monkeypatch.setattr("lab_arena.collection_pool_source.funded_source", no_source)
+    if exclusion == "concurrent":
+        original = schedule.publish
+
+        def concurrent(packs, *args, **kwargs):
+            assert [p["program"]["collection"] for p in packs] == ["C5"]
+            assert len(original(packs, *args, **kwargs)) == 1
+            return original(packs, *args, **kwargs)
+
+        monkeypatch.setattr(schedule, "publish", concurrent)
     reviewed, = schedule.stage_followups(directory=offers, inputs=inputs, exports=exports,
                                          prompt=PROMPT, database=None, objects=None)
     proof = dict(schema="collection.pass-rate-selection.v1", snapshot=digest,
                  scenario_id=sid, observations=observations)
     sweep = schedule._pack(v3.program("C5", "P9", "base", selection=schedule._hash(proof)),
                            [{"scenario_id": sid}], v3.TEACHERS, schedule.RECOMMENDED_CAPS_MICROUSD, repeats=4)
-    if exclusion != "export_only":
-        assert reviewed["staged"] == [] and reviewed["observations"] == (0 if exclusion == "group" else 23)
+    if exclusion == "concurrent":
+        v3.verify_selection(proof, sweep, prompt=PROMPT, offers=offers)
+        assert reviewed["observations"] == 24 and reviewed["staged"] == []
+        assert len(list(offers.glob("pool-*.json"))) == 2
+    elif exclusion != "export_only":
+        assert reviewed["staged"] == []
+        assert reviewed["observations"] == {"group": 0, "mixed_effort": 24}.get(exclusion, 23)
         with pytest.raises(ValueError, match="calibration row"):
             v3.verify_selection(proof, sweep, prompt=PROMPT, offers=offers)
     else:
         v3.verify_selection(proof, sweep, prompt=PROMPT, offers=offers)
         staged, = reviewed["staged"]
         assert staged["program"] == sweep["program"] and reviewed["observations"] == 24
+
+
+def _followup_window(root, monkeypatch, count=16):
+    entry, split = _install_fake_p9_sources(monkeypatch)
+    offers, inputs, exports = (root / name for name in ("offers", "inputs", "exports"))
+    offers.mkdir(parents=True)
+    store_private_json(inputs / (entry["partition"][7:] + ".json"), split)
+    (exports / "snapshots").mkdir(parents=True)
+    ids = [f"P9-s{v3.BAND + n}" for n in range(count)]
+    raw = schedule._pack(v3.program("C1", "P9", "base"), [{"scenario_id": sid} for sid in ids],
+                         v3.TEACHERS, schedule.RECOMMENDED_CAPS_MICROUSD, repeats=4)
+    raw["followups"] = ["C4", "C5"]
+    batch = xp.load_experiment(raw, PROMPT).batch_id
+    write_new(offers / (batch + ".json"), raw)
+    (exports / batch).mkdir()
+    groups = {}
+    for n, sid in enumerate(ids):
+        key = sha256(sid.encode()).hexdigest()
+        path = exports / batch / (key + ".zip")
+        row = freeze_row(sid, v3.CLOSE, 1, False, family="P9", variant="base", ordinal=n)
+        row["experiment"]["program"] = raw["program"]
+        with ZipFile(path, "w") as archive:
+            archive.writestr("trajectories/" + sid + ".jsonl", json.dumps(row))
+        path.chmod(0o600)
+        groups[sid] = dict(file=path.name, dataset_sha256="sha256:" + key,
+                           archive_sha256=sha256(path.read_bytes()).hexdigest(), released=[sid])
+    blob = freeze.encoded({"offers": {batch: groups}})
+    snapshot = sha256(blob).hexdigest()
+    path = exports / "snapshots" / (snapshot + ".json")
+    path.write_bytes(blob)
+    path.chmod(0o600)
+    write_new(exports / "current.json", {"snapshot": snapshot})
+
+    def source(db, objects, parent, rid, prompt, **kwargs):
+        assert batch == parent
+        return dict(scenario_id=rid, student_model=v3.CLOSE, checkpoint_sha256=sha256(rid.encode()).hexdigest(),
+                    rejected={"role": "assistant", "content": rid}, rejected_fatal=True, failure={})
+
+    monkeypatch.setattr("lab_arena.collection_pool_source.funded_source", source)
+    return dict(directory=offers, inputs=inputs, exports=exports, prompt=PROMPT,
+                database=None, objects=None, max_cases=count)
+
+
+def test_followups_share_inventory_and_match_one_case_publications(tmp_path, monkeypatch):
+    separate = _followup_window(tmp_path / "serial", monkeypatch)
+    expected = [schedule.stage_followups(**{**separate, "max_cases": 1})[0] for _ in range(16)]
+    together = _followup_window(tmp_path / "together", monkeypatch)
+    scans = []
+    original = schedule.publish
+
+    def counted(packs, *args, **kwargs):
+        scans.append(len(packs))
+        return original(packs, *args, **kwargs)
+
+    monkeypatch.setattr(schedule, "publish", counted)
+    assert schedule.stage_followups(**together) == expected
+    assert schedule.stage_followups(**together) == []
+
+    def files(root):
+        return {path.relative_to(root): path.read_bytes() for path in root.rglob("*.json")}
+
+    for key in ("directory", "inputs"):
+        assert files(separate[key]) == files(together[key])
+    assert sum(scans) == 16 and len(scans) <= 4
+
+
+def test_concurrent_correction_owner_cannot_shift_other_results(tmp_path, monkeypatch):
+    args = _followup_window(tmp_path, monkeypatch, count=4)
+    original = schedule.publish
+
+    def concurrent(packs, prompt, directory, inputs, **kwargs):
+        # Another publisher wins only the second decision with different teachers.
+        rival = schedule._pack(packs[1]["program"], packs[1]["cases"], (v3.FAR, v3.MISTRAL_LARGE),
+                               schedule.RECOMMENDED_CAPS_MICROUSD)
+        assert original([rival], prompt, directory, inputs)
+        return original(packs, prompt, directory, inputs, **kwargs)
+
+    monkeypatch.setattr(schedule, "publish", concurrent)
+    results = schedule.stage_followups(**args)
+    assert [len(r["staged"]) for r in results] == [1, 0, 1, 1]
+    for r in results:
+        for offer in r["staged"]:
+            path = args["directory"] / (offer["batch"] + ".json")
+            assert json.loads(path.read_bytes())["cases"][0]["scenario_id"] == r["scenario"]
+    assert schedule.stage_followups(**args) == []
+
+
+def test_partial_marker_write_resumes_without_republishing(tmp_path, monkeypatch):
+    from scripts import prepare_collection_experiment as prep
+
+    args = _followup_window(tmp_path, monkeypatch, count=4)
+    original = prep.store_private_json
+    marked = []
+
+    def interrupt(path, value):
+        if "program-followups" in path.parts:
+            if marked:
+                raise RuntimeError("interrupted during checkpoint")
+            marked.append(path)
+        return original(path, value)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(prep, "store_private_json", interrupt)
+        with pytest.raises(RuntimeError, match="during checkpoint"):
+            schedule.stage_followups(**args)
+    assert len(marked) == 1 and marked[0].exists()
+    assert len(list(args["directory"].glob("pool-*.json"))) == 5
+    resumed = schedule.stage_followups(**args)
+    assert len(resumed) == 3 and all(not r["staged"] for r in resumed)
+    assert schedule.stage_followups(**args) == []
+
+
+def test_followup_interrupted_publication_resumes_without_duplicate_purchases(tmp_path, monkeypatch):
+    from scripts import prepare_collection_experiment as prep
+
+    args = _followup_window(tmp_path, monkeypatch, count=6)
+    original = prep.store_private_json
+    writes = []
+
+    def stop_on_second(path, value):
+        if path.parent == args["directory"]:
+            writes.append(path)
+            if len(writes) == 2:
+                raise RuntimeError("interrupted while publishing")
+        original(path, value)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(prep, "store_private_json", stop_on_second)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            schedule.stage_followups(**args)
+    assert len(list(args["directory"].glob("pool-*.json"))) == 2
+    assert not (args["inputs"] / "program-followups").exists()
+    resumed = schedule.stage_followups(**args)
+    assert len(resumed) == 6 and resumed[0]["staged"] == []
+    assert sum(len(case["staged"]) for case in resumed) == 5
+    assert len(list(args["directory"].glob("pool-*.json"))) == 7
+    assert schedule.stage_followups(**args) == []
 
 
 def test_stage_followups_prioritizes_c3_and_c2_over_c1_and_rightsizes_fast_c4_caps(

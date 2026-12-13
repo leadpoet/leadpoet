@@ -805,6 +805,54 @@ def test_second_build_review_checks_individual_outcomes_from_the_original_zip(tm
         snapshots._review_citation_pack(tmp_path, case, {**group, "archive_sha256":"0"*64})
 
 
+def test_pack_checks_parsed_rows_and_extra_members_once(lab, monkeypatch):
+    from lab_arena.collection_programs import INKLING_STUDENT
+    from lab_arena.collection_training_eligibility import EXPORT_EXCLUSION_FIELD, REASONING_ON_OUTPUT
+
+    case = dict(scenario_id="P7-s1", source_sha256="sha256:" + "b" * 64, decision_sha256="sha256:" + "a" * 64)
+    private(lab.root / "paid/batch.json", {"id": FIRST, "split_manifest": {}, "cases": [case],
+                                           "program": {"collection": "C4"}})
+    lab.add(FIRST, "repair")
+    opened = []
+
+    class CountingZip(ZipFile):
+        def open(self, *args, **kwargs):
+            stream = super().open(*args, **kwargs)
+            opened.append(stream.name)
+            return stream
+
+    def build(raw, prompt, db, objects, path, **kwargs):
+        meta = lab.build(raw, prompt, db, objects, path, **kwargs)
+        with ZipFile(path) as archive:
+            row = json.loads(archive.read("trajectories/repair.jsonl"))
+        row[EXPORT_EXCLUSION_FIELD] = REASONING_ON_OUTPUT
+        row["tokens"]["reasoning_tokens"] = 10
+        with ZipFile(path, "w") as archive:
+            archive.writestr("metadata.json", json.dumps(meta))
+            archive.writestr("trajectories/repair.jsonl", json.dumps(row))
+            pair = dict(case, run_id="repair", student_model=INKLING_STUDENT)
+            archive.writestr("diagnostics/pairs/repair.jsonl", json.dumps(pair))
+            archive.writestr("other", b"data" * (1 << 19))
+        return meta
+
+    monkeypatch.setattr(snapshots, "write_exports", build)
+    monkeypatch.setattr(snapshots, "ZipFile", CountingZip)
+    assert lab.tick()["distinct_usable_inkling_mistakes"] == 1
+    assert sorted(opened) == ["diagnostics/pairs/repair.jsonl", "metadata.json", "other", "trajectories/repair.jsonl"]
+
+
+def test_crc_checked_even_for_shadowed_members(tmp_path):
+    path = tmp_path / "pack.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("row", b"original")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr("row", b"replacement")
+    path.write_bytes(path.read_bytes().replace(b"original", b"damaged!"))
+    with pytest.raises(ValueError, match="invalid stored private trajectory archive"):
+        with snapshots._checked_archive(path) as (_, read):
+            assert read("row") == b"replacement"
+
+
 def test_prior_pool_rosters_share_fresh_pages_and_a_failed_read_preserves_the_index(lab, monkeypatch):
     batches = ["pool-" + f"{number:064x}" for number in range(19)]
     monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _, *, for_archive: SimpleNamespace(batch_id=raw["id"]))

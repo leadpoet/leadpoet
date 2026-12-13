@@ -123,12 +123,10 @@ def reasoning(message):
     if details:
         return "\n".join(details).strip()
     content = message.get("content")
-    if (
-        isinstance(content, str)
-        and content.lstrip().startswith("<think>")
-        and "</think>" in content
-    ):
-        return content.lstrip()[len("<think>") : content.index("</think>")].strip()
+    if isinstance(content, str):
+        text = content.lstrip()
+        if text.startswith("<think>") and "</think>" in text:
+            return text[len("<think>") : text.index("</think>")].strip()
     return ""
 
 
@@ -604,6 +602,24 @@ def _matched_arms(comparisons, variant_family, second_family):
     return arms, controls
 
 
+def _distinct_pass(passes, failure, start):
+    """Walk the existing list in round-robin order without copying it for each failure."""
+    for offset in range(len(passes)):
+        candidate = passes[(start + offset) % len(passes)]
+        if candidate.run != failure.run and candidate.action_digest != failure.action_digest:
+            return candidate
+    return None
+
+
+def _preference_pairs(failures, all_passes, *, same_model=()):
+    for i, failure in enumerate(failures):
+        chosen = _distinct_pass(same_model, failure, i)
+        if chosen is None and len(same_model) < len(all_passes):
+            chosen = _distinct_pass(all_passes, failure, i)
+        if chosen is not None:
+            yield {"chosen": chosen.run, "rejected": failure.run}
+
+
 def make_subnet_arms(
     observations,
     corrections,
@@ -667,34 +683,9 @@ def make_subnet_arms(
             model_runs = by_model[model_name]
             good_m = [o for o in model_runs if o.passed]
             bad_m = [o for o in model_runs if not o.passed]
-            for i, b in enumerate(bad_m):
-                chosen = None
-                for pool in ((good_m, any_good) if good_m else (any_good,)):
-                    rotated = pool[i % len(pool) :] + pool[: i % len(pool)]
-                    chosen = next(
-                        (
-                            g
-                            for g in rotated
-                            if g.run != b.run and g.action_digest != b.action_digest
-                        ),
-                        None,
-                    )
-                    if chosen is not None:
-                        break
-                if chosen is not None:
-                    subnet["S2"].append({"chosen": chosen.run, "rejected": b.run})
-        for i, b in enumerate(student_bad_by_case.get(case_key, ())):
-            rotated = any_good[i % len(any_good) :] + any_good[: i % len(any_good)]
-            chosen = next(
-                (
-                    g
-                    for g in rotated
-                    if g.run != b.run and g.action_digest != b.action_digest
-                ),
-                None,
-            )
-            if chosen is not None:
-                subnet["S2"].append({"chosen": chosen.run, "rejected": b.run})
+            subnet["S2"].extend(_preference_pairs(bad_m, any_good, same_model=good_m))
+        student_failures = student_bad_by_case.get(case_key, ())
+        subnet["S2"].extend(_preference_pairs(student_failures, any_good))
     for case_key in sorted(scored_by_case):
         ordered = sorted(
             scored_by_case[case_key], key=lambda x: (x.repeat, x.model, x.run)
@@ -718,40 +709,41 @@ def _behavior(observation):
 
 
 def trainer_row(row, *, short_words=0):
-    """The trainer sees only the observed messages, tools and verified target positions."""
-    messages = deepcopy(row["messages"])
+    """Give standalone callers editable messages independent of the source."""
+    example = _trainer_view(row, short_words)
+    example["messages"] = deepcopy(example["messages"])
+    return example
+
+
+def _trainer_view(row, short_words):
+    """Project a row for immediate serialization. Nested tool payloads stay read-only."""
+    source = row["messages"]
     labels = list(row["label_turns"])
     if any(
         type(i) is not int
-        or not 0 <= i < len(messages)
-        or messages[i]["role"] != "assistant"
+        or not 0 <= i < len(source)
+        or source[i]["role"] != "assistant"
         for i in labels
     ):
         raise ValueError("invalid loss positions")
-    # Short reasoning is kept only on target turns. Context turns, such as a continuation's
-    # student prefix (no-loss turns), never carry reasoning, whatever --keep-short-reasoning says.
-    targets = set(labels) - set(row.get("no_loss_turns", ()))
-    for i, m in enumerate(messages):
-        if m["role"] != "assistant":
+
+    # Context and no-loss turns never expose reasoning, even in a short-reasoning arm.
+    no_loss = row.get("no_loss_turns", [])
+    targets = set(labels).difference(no_loss)
+    messages = []
+    for i, original in enumerate(source):
+        if original["role"] != "assistant":
+            messages.append(original)
             continue
-        exposed = reasoning(m) if i in targets else ""
-        content = m.get("content")
-        if isinstance(content, str) and content.lstrip().startswith("<think>"):
-            m["content"] = (
-                content.split("</think>", 1)[1].lstrip()
-                if "</think>" in content
-                else ""
-            )
-        for k in ("reasoning", "reasoning_content", "reasoning_details"):
-            m.pop(k, None)
-        m["reasoning_content"] = (
-            exposed if 0 < len(exposed.split()) <= short_words else ""
-        )
+        message = strip_reasoning(original)
+        exposed = reasoning(original) if short_words and i in targets else ""
+        message["reasoning_content"] = exposed if exposed and len(exposed.split()) <= short_words else ""
+        messages.append(message)
     return dict(
         messages=messages,
         tools=row["tools"],
         label_turns=labels,
-        no_loss_turns=row.get("no_loss_turns", []),
+        no_loss_turns=no_loss,
         steps=[],
         run_id=row["run_id"],
     )
@@ -1253,19 +1245,19 @@ class FrozenBundle:
             else 0
         )
 
-        def shape(r):
-            return trainer_row(r, short_words=keep_words)
+        def shape(row):
+            return _trainer_view(row, keep_words)
 
         for raw in recipe.splitlines():
             item = json.loads(raw)
             if "run" in item:
                 orig = get(item["run"])
-                # A diagnosis turns the original attempt into context, so it keeps no reasoning.
-                example = (trainer_row(orig, short_words=0) if item.get("task") == "diagnose_failure"
-                           else shape(orig))
+                # A diagnosis uses the entire attempt as context.
+                diagnose = item.get("task") == "diagnose_failure"
+                example = _trainer_view(orig, 0 if diagnose else keep_words)
                 if arm == "S1":
                     example["scenario_id"] = orig["scenario_id"]
-                if item.get("task") == "diagnose_failure":
+                if diagnose:
                     first = orig["first_failed_check"]
                     answer = {
                         k: first[k] for k in ("check", "kind", "turn") if k in first

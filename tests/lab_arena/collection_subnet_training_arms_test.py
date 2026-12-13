@@ -27,6 +27,28 @@ def action_row(run, passed, *, call_id="call-a", arguments='{"decision":"hold","
     return record
 
 
+def test_s2_rotates_within_model_then_falls_back_to_distinct_actions():
+    from dataclasses import replace
+
+    def run(name, passed, action, model=freeze.CLOSE):
+        item = action_row(name, passed, arguments=json.dumps({"decision": action}))
+        return replace(freeze.observation(item, 256), model=model)
+
+    cases = [
+        run("a", True, "hold"), run("b", True, "hold"), run("c", True, "wait", freeze.FAR),
+        run("d", False, "send"), run("e", False, "send"), run("f", False, "hold"),
+        run("g", False, "send"),
+        replace(run("s", False, "hold", freeze.STUDENT), role="student", origin="hosted_quantized_student"),
+    ]
+    assert freeze.make_subnet_arms(reversed(cases), {})["S2"] == [
+        {"chosen": "a", "rejected": "d"},
+        {"chosen": "b", "rejected": "e"},
+        {"chosen": "c", "rejected": "f"},
+        {"chosen": "b", "rejected": "g"},
+        {"chosen": "c", "rejected": "s"},
+    ]
+
+
 def test_s2_transport_ids_and_equivalent_json_are_not_different_actions():
     good = action_row("good", True)
     same = action_row("same", False, call_id="other-id", arguments=' { "count": 1, "decision": "hold" } ', repeat=2)

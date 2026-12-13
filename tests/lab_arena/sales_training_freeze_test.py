@@ -191,6 +191,59 @@ def test_shared_rows_materialize_genuine_training_objectives(tmp_path, monkeypat
         f.materialize(dest, "A5", tmp_path / "tampered")
 
 
+def test_indented_reasoning_uses_the_same_offsets_for_both_tags():
+    run = row("tagged", f.CLOSE, 1, True)
+    run["messages"][-1] = {"role": "assistant", "content": "  \n<think>two words</think> final"}
+    shaped = f.trainer_row(run, short_words=2)
+    assert shaped["messages"][-1] == {"role": "assistant", "content": "final", "reasoning_content": "two words"}
+    assert f.trainer_row(run, short_words=1)["messages"][-1]["reasoning_content"] == ""
+
+
+def test_render_skips_discarded_reasoning_and_recursive_message_copies(tmp_path, monkeypatch):
+    teacher = row("tool", f.CLOSE, 1, True)
+    call = {"id": "id", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    teacher["messages"][2].update(tool_calls=[call], reasoning="prefix")
+    teacher["messages"].extend([
+        {"role": "tool", "tool_call_id": "id", "content": "result"},
+        {"role": "assistant", "content": "hold", "reasoning_details": [
+            {"type": "reasoning.text", "text": "verified"}
+        ]},
+    ])
+    teacher.update(label_turns=[2, 4], no_loss_turns=[2])
+    original = f.encoded(teacher)
+    expected = f.trainer_row(teacher)
+    bounded = f.trainer_row(teacher, short_words=256)
+    assert [bounded["messages"][i]["reasoning_content"] for i in (2, 4)] == ["", "verified"]
+    assert f.encoded(teacher) == original
+
+    monkeypatch.setattr(f, "packs", lambda *_: iter([(teacher, None, "archive")]))
+    bundle = tmp_path / "bundle"
+    f.freeze(tmp_path, bundle, snapshot="1" * 64)
+    seen = []
+    extract = f.reasoning
+
+    def record(message):
+        seen.append(message["content"])
+        return extract(message)
+
+    def unexpected_copy(*args, **kwargs):
+        pytest.fail("rendering an owned archive record should not copy its nested payloads")
+
+    monkeypatch.setattr(f, "reasoning", record)
+    monkeypatch.setattr(f, "deepcopy", unexpected_copy)
+    for arm, wanted in (("A5", expected), ("A6", bounded)):
+        output = tmp_path / (arm + ".jsonl")
+        assert f.materialize(bundle, arm, output) == 1
+        assert output.read_bytes() == f.encoded(wanted)
+    assert seen == ["hold"]
+    with ZipFile(bundle / "sources.zip") as z:
+        assert z.read("runs/tool.jsonl") == original
+
+    # A standalone caller can edit nested messages independently of its input.
+    expected["messages"][2]["tool_calls"][0]["function"]["name"] = "other"
+    assert f.encoded(teacher) == original
+
+
 def test_existing_destination_fails_before_reading_the_bundle(tmp_path):
     output = tmp_path / "A5.jsonl"
     output.write_bytes(b"prior")

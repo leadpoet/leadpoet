@@ -550,3 +550,17 @@ def test_943_approves_late_reasoning_off_c1_base_windows_in_run_order(refill):
     ) == [
         [2431, 60_775_000], [2715, 67_875_000], [1316, 236_880_000], [481, 21_645_000], [2432, 60_800_000], [2716, 67_900_000], [1316, 236_880_000], [2431, 60_775_000], [2715, 67_875_000], [1317, 237_060_000], [2432, 60_800_000], [2716, 67_900_000],
     ]  # Flash, Nemotron, Kimi, Qwen, then the further Flash, Nemotron and Kimi passes
+
+
+def test_945_approves_dec13_part_a_reasoning_off_c1_base_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    install(p, 945)
+    install(p, 945)
+    assert p.sql(
+        "select jsonb_agg(jsonb_build_array(slot_count,max_spend_microusd) order by created_at,scope_sha256)"
+        " from arena_ops.approved_scopes where enabled and purpose like 'auto-refill: C1 base Dec 13 window A, reasoning-off lane,%%'",
+        owner=True,
+    ) == [
+        [2483, 62_075_000], [1944, 48_600_000], [2483, 62_075_000],
+    ]  # Flash, Nemotron, then the second Flash pass

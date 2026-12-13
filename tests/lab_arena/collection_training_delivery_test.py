@@ -1,3 +1,4 @@
+import gzip
 import json
 from hashlib import sha256
 from pathlib import Path
@@ -48,6 +49,10 @@ def test_download_verifies_each_frozen_archive_once(tmp_path, monkeypatch, freez
     out = tmp_path / "training.tar.gz"
     assert delivery._write_download(tmp_path, out, training.STUDENT, "1" * 64)
     with open_tar(out) as archive:
+        members = archive.getmembers()
+        assert members[0].name == "delivery.json"
+        assert all(m.isfile() and m.mode == 0o600 for m in members)
+        assert all(m.uid == m.gid == m.mtime == 0 and not m.uname and not m.gname for m in members)
         header = json.load(archive.extractfile("delivery.json"))
         assert header["files"]["sources.zip"] == header["source_sha256"]
         assert json.load(archive.extractfile("P9-P10/A5.jsonl"))["run_id"] == "teacher"
@@ -56,6 +61,29 @@ def test_download_verifies_each_frozen_archive_once(tmp_path, monkeypatch, freez
     # One digest during creation and one verification before rendering both comparisons.
     assert verified.count("bundle") == 1
     assert len(verified) == 2
+
+
+def test_repeat_download_checks_payload_even_when_header_and_gzip_are_valid(tmp_path, freeze_bundle):
+    out = tmp_path / "training.tar.gz"
+    assert delivery._write_download(tmp_path, out, delivery.training.STUDENT, "1" * 64)
+    with open_tar(out) as archive:
+        header = json.load(archive.extractfile("delivery.json"))
+        payload = archive.getmember("P9-P10/A5.jsonl")
+    data = bytearray(gzip.decompress(out.read_bytes()))
+    assert payload.size > 0
+    data[payload.offset_data] ^= 1
+    out.write_bytes(gzip.compress(data))
+    assert not delivery.current_download(out, header["inputs"])
+
+
+def test_repeat_download_rejects_unlisted_data_after_the_tar_end(tmp_path, freeze_bundle):
+    out = tmp_path / "training.tar.gz"
+    assert delivery._write_download(tmp_path, out, delivery.training.STUDENT, "1" * 64)
+    with open_tar(out) as archive:
+        header = json.load(archive.extractfile("delivery.json"))
+    with gzip.open(out, "ab") as extra:
+        extra.write(b"unlisted data")
+    assert not delivery.current_download(out, header["inputs"])
 
 
 def _matched_students(pairs):
@@ -204,6 +232,25 @@ def test_changed_comparison_cannot_replace_the_last_download(tmp_path, monkeypat
         return files
 
     monkeypatch.setattr(delivery, "_render_arms", change_after_render)
+    with pytest.raises(ValueError, match="changed before packaging"):
+        delivery._write_download(tmp_path, dest, delivery.training.STUDENT, "1" * 64)
+    assert dest.read_bytes() == b"previous download"
+
+
+@pytest.mark.parametrize("relative", ["freeze/case-map.jsonl", "P9-P10-A5.jsonl"])
+def test_payload_changed_at_packaging_cannot_replace_download(tmp_path, monkeypatch, freeze_bundle, relative):
+    dest = tmp_path / "download.tar.gz"
+    dest.write_bytes(b"previous download")
+
+    def change_before_copy(name=None, mode="r", **kwargs):
+        if mode == "w:gz":
+            path = Path(name).parent / relative
+            data = path.read_bytes()
+            assert data
+            path.write_bytes(b"!" + data[1:])
+        return open_tar(name, mode, **kwargs)
+
+    monkeypatch.setattr(delivery.tarfile, "open", change_before_copy)
     with pytest.raises(ValueError, match="changed before packaging"):
         delivery._write_download(tmp_path, dest, delivery.training.STUDENT, "1" * 64)
     assert dest.read_bytes() == b"previous download"

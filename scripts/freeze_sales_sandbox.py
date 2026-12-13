@@ -846,14 +846,20 @@ def _write_case_map(path, observations, diagnostic):
     return {family: sorted(values) for family, values in sorted(patterns.items())}
 
 
-def _write_recipe(directory, name, rows):
+def _write_jsonl(stream, rows):
+    """Hash the exact bytes written, including the newline on each record."""
     digest = sha256()
+    for row in rows:
+        line = encoded(row)
+        stream.write(line)
+        digest.update(line)
+    return digest.hexdigest()
+
+
+def _write_recipe(directory, name, rows):
     with (directory / "arms" / f"{name}.jsonl").open("xb") as stream:
-        for row in rows:
-            line = encoded(row)
-            stream.write(line)
-            digest.update(line)
-    return {"examples": len(rows), "sha256": digest.hexdigest()}
+        checksum = _write_jsonl(stream, rows)
+    return {"examples": len(rows), "sha256": checksum}
 
 
 def _write_arms(directory, arms, *, plain_forks=None, bounded_forks=None):
@@ -1209,20 +1215,20 @@ class FrozenBundle:
             raise ValueError("training recipe hash differs")
         return recipe, expected["examples"]
 
-    def materialize(self, arm, output, *, control=False, keep_short_reasoning=False):
+    def materialize(self, arm, output, *, control=False, keep_short_reasoning=False) -> tuple[int, str]:
+        """Return the example count and the digest of the rendered file."""
         _check_output(arm, output, control)
         recipe, count = self._recipe(arm, control, keep_short_reasoning)
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=output.parent) as temp:
-            for example in self._examples(arm, recipe, keep_short_reasoning):
-                temp.write(encoded(example))
+            checksum = _write_jsonl(temp, self._examples(arm, recipe, keep_short_reasoning))
             temp.flush()
             os.fsync(temp.fileno())
             # The private freeze must stay immutable until each output is linked.
             if _source_version(self.source.stat()) != self.source_version:
                 raise ValueError("shared training data changed")
             os.link(temp.name, output)
-        return count
+        return count, checksum
 
     def _examples(self, arm, recipe, keep_short_reasoning):
         manifest = self.manifest
@@ -1339,7 +1345,8 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
     # Fail invalid CLI requests before scanning a potentially large source archive.
     _check_output(arm, output, control)
     with open_bundle(bundle) as frozen:
-        return frozen.materialize(arm, output, control=control, keep_short_reasoning=keep_short_reasoning)
+        count, _ = frozen.materialize(arm, output, control=control, keep_short_reasoning=keep_short_reasoning)
+        return count
 
 
 def _reward_group(arm, item, manifest, get, shape):

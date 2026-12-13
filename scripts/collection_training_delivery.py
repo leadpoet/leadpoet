@@ -135,6 +135,25 @@ def refresh_models(root, directory, *, snapshot=None):
             yield inkling, pending.result()
 
 
+def _render_arms(frozen, temp, label, arms):
+    """Render this comparison's recipes in delivery order from a single open ZIP."""
+    files = {}
+
+    def render(arm, suffix="", **options):
+        name = arm + suffix + ".jsonl"
+        path = temp / (label + "-" + name)
+        frozen.materialize(arm, path, **options)
+        files[label + "/" + name] = path
+
+    for arm in arms:
+        render(arm)
+        if arm in ("A12", "A13"):
+            render(arm, "-control", control=True)
+        if "with_short_reasoning" in frozen.manifest["arm_counts"].get(arm, {}):
+            render(arm, "-short", keep_short_reasoning=True)
+    return files
+
+
 def _write_download(root, output, student_model, snapshot):
     paid = root / "pilot" / "paid"
     if student_model not in (training.STUDENT, training.INKLING_STUDENT):
@@ -170,38 +189,35 @@ def _write_download(root, output, student_model, snapshot):
             for path in paths:
                 base.extend([flag, str(path)])
         files = {}
+        expected = {}
         metadata = {}
         for i, (family, second) in enumerate(identity["comparisons"]):
             bundle = temp / ("freeze-" + family)
             with open(os.devnull, "w") as sink, redirect_stdout(sink):
                 training.main([*base, "--output", str(bundle), "--variant-family", family, "--second-family", second])
-            m = json.loads(read_file(bundle / "manifest.json"))
-            if m["snapshot"] != snapshot or (i and m["source_sha256"] != source_hash):
-                raise ValueError("comparison inputs differ")
-            source_hash = m["source_sha256"]
-            label = family + "-" + second
-            metadata[label] = {"counts": m["arm_counts"], "controls": m["controls"]}
-            files[label + "/manifest.json"] = bundle / "manifest.json"
-            if not i:
-                files["sources.zip"] = bundle / "sources.zip"
-                files["case-map.jsonl"] = bundle / "case-map.jsonl"
-            arms = ("A12", "A13") if i else training.ALL_ARM_ORDER
-            for arm in arms:
-                for ctrl in ((False, True) if arm in ("A12", "A13") else (False,)):
-                    fname = arm + ("-control" if ctrl else "") + ".jsonl"
-                    path = temp / (label + "-" + fname)
-                    training.materialize(bundle, arm, path, control=ctrl)
-                    files[label + "/" + fname] = path
-                if "with_short_reasoning" in m["arm_counts"].get(arm, {}):
-                    fname = arm + "-short.jsonl"
-                    path = temp / (label + "-" + fname)
-                    training.materialize(bundle, arm, path, keep_short_reasoning=True)
-                    files[label + "/" + fname] = path
+            with training.open_bundle(bundle) as frozen:
+                manifest = frozen.manifest
+                if manifest["snapshot"] != snapshot or (i and manifest["source_sha256"] != expected["sources.zip"]):
+                    raise ValueError("comparison inputs differ")
+                label = family + "-" + second
+                metadata[label] = {"counts": manifest["arm_counts"], "controls": manifest["controls"]}
+                files[label + "/manifest.json"] = bundle / "manifest.json"
+                expected[label + "/manifest.json"] = frozen.manifest_sha256
+                if not i:
+                    files["sources.zip"] = bundle / "sources.zip"
+                    files["case-map.jsonl"] = bundle / "case-map.jsonl"
+                    expected["sources.zip"] = manifest["source_sha256"]
+                    expected["case-map.jsonl"] = manifest["case_map_sha256"]
+                arms = ("A12", "A13") if i else training.ALL_ARM_ORDER
+                files.update(_render_arms(frozen, temp, label, arms))
+
         sums = {}
         for name, path in files.items():
             with path.open("rb") as f:
                 sums[name] = file_digest(f, "sha256").hexdigest()
-        delivery = dict(inputs=identity, source_sha256=source_hash, comparisons=metadata, files=sums)
+            if name in expected and sums[name] != expected[name]:
+                raise ValueError(f"{name} changed before packaging")
+        delivery = dict(inputs=identity, source_sha256=sums["sources.zip"], comparisons=metadata, files=sums)
         header = temp / "delivery.json"
         header.write_bytes(training.encoded(delivery))
         staged = temp / "ready.tar.gz"

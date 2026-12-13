@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import file_digest, sha256
@@ -371,6 +372,17 @@ def read_export_index(root, snapshot):
     return index
 
 
+@contextmanager
+def _verified_zip(path, expected, error):
+    """Parse the very same file that passed the digest check."""
+    with path.open("rb") as stream:
+        if file_digest(stream, "sha256").hexdigest() != expected:
+            raise ValueError(error)
+        stream.seek(0)
+        with ZipFile(stream) as archive:
+            yield archive
+
+
 def packs(root, snapshot, *, batches=None):
     index = read_export_index(root, snapshot)
     for batch, cases in sorted(index["offers"].items()):
@@ -388,10 +400,7 @@ def packs(root, snapshot, *, batches=None):
             if not re.fullmatch(r"[0-9a-f]{64}\.zip", name):
                 raise ValueError("invalid private archive path")
             path = root / batch / name
-            with path.open("rb") as stream:
-                if file_digest(stream, "sha256").hexdigest() != group["archive_sha256"]:
-                    raise ValueError("immutable archive hash mismatch")
-            with ZipFile(path) as z:
+            with _verified_zip(path, group["archive_sha256"], "immutable archive hash mismatch") as z:
                 if (
                     read_member(z, "metadata.json")["dataset_sha256"]
                     != group["dataset_sha256"]
@@ -1122,39 +1131,75 @@ def freeze(
     return manifest
 
 
-def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=False):
-    if (
-        arm not in ALL_ARM_ORDER
-        or output.exists()
-        or (control and arm not in {"A12", "A13"})
-    ):
+def _source_version(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _check_output(arm, output, control):
+    if arm not in ALL_ARM_ORDER or output.exists() or (control and arm not in {"A12", "A13"}):
         raise ValueError("unknown training arm, control, or existing destination")
-    manifest = json.loads(read_file(bundle / "manifest.json"))
+
+
+@contextmanager
+def open_bundle(directory):
+    """Keep one verified descriptor and ZIP directory for this freeze's recipes."""
+    contents = read_file(directory / "manifest.json")
+    manifest = json.loads(contents)
     if manifest["schema"] != "collection.sales-training-freeze.v3":
         raise ValueError("unexpected dataset")
-    source = bundle / "sources.zip"
-    with source.open("rb") as stream:
-        if file_digest(stream, "sha256").hexdigest() != manifest["source_sha256"]:
-            raise ValueError("shared training data changed")
-    name = arm + ("-control" if control else "")
-    if control:
-        expected = manifest["controls"][arm]
-    elif arm in SUBNET_ARM_ORDER:
-        if "subnet_arm_counts" not in manifest or arm not in manifest["subnet_arm_counts"]:
-            raise ValueError(
-                "bundle predates subnet training arms; refreeze the verified snapshot"
-            )
-        expected = manifest["subnet_arm_counts"][arm]
-    else:
-        expected = manifest["arm_counts"][arm]
-        if keep_short_reasoning and "with_short_reasoning" in expected:
-            name += "-short"
-            expected = expected["with_short_reasoning"]
-    recipe = read_file(bundle / "arms" / (name + ".jsonl"))
-    if sha256(recipe).hexdigest() != expected["sha256"]:
-        raise ValueError("training recipe hash differs")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with ZipFile(source) as z, tempfile.NamedTemporaryFile(dir=output.parent) as temp:
+    source = directory / "sources.zip"
+    version = _source_version(source.stat())
+    with _verified_zip(source, manifest["source_sha256"], "shared training data changed") as archive:
+        yield FrozenBundle(directory, manifest, sha256(contents).hexdigest(), archive, version)
+
+
+@dataclass(frozen=True)
+class FrozenBundle:
+    directory: Path
+    manifest: dict
+    manifest_sha256: str
+    archive: ZipFile
+    source_version: tuple
+
+    def _recipe(self, arm, control, keep_short_reasoning):
+        manifest = self.manifest
+        name = arm + ("-control" if control else "")
+        if control:
+            expected = manifest["controls"][arm]
+        elif arm in SUBNET_ARM_ORDER:
+            if "subnet_arm_counts" not in manifest or arm not in manifest["subnet_arm_counts"]:
+                raise ValueError(
+                    "bundle predates subnet training arms; refreeze the verified snapshot"
+                )
+            expected = manifest["subnet_arm_counts"][arm]
+        else:
+            expected = manifest["arm_counts"][arm]
+            if keep_short_reasoning and "with_short_reasoning" in expected:
+                name += "-short"
+                expected = expected["with_short_reasoning"]
+        recipe = read_file(self.directory / "arms" / (name + ".jsonl"))
+        if sha256(recipe).hexdigest() != expected["sha256"]:
+            raise ValueError("training recipe hash differs")
+        return recipe, expected["examples"]
+
+    def materialize(self, arm, output, *, control=False, keep_short_reasoning=False):
+        _check_output(arm, output, control)
+        recipe, count = self._recipe(arm, control, keep_short_reasoning)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=output.parent) as temp:
+            for example in self._examples(arm, recipe, keep_short_reasoning):
+                temp.write(encoded(example))
+            temp.flush()
+            os.fsync(temp.fileno())
+            # The private freeze must stay immutable until each output is linked.
+            if _source_version((self.directory / "sources.zip").stat()) != self.source_version:
+                raise ValueError("shared training data changed")
+            os.link(temp.name, output)
+        return count
+
+    def _examples(self, arm, recipe, keep_short_reasoning):
+        manifest = self.manifest
+        z = self.archive
 
         def get(run):
             if f"diagnostics/runs/{run}.jsonl" in z.NameToInfo:
@@ -1251,38 +1296,7 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                         rejected_model=worse["model"],
                     )
             elif "group" in item:
-                if arm == "S3":
-                    facts = [observation(get(rid), manifest["short_reasoning_words"])
-                             for rid, _ in item["group"]]
-                    if (len(facts) != 8 or len({o.run for o in facts}) != 8
-                            or len({o.repeat for o in facts}) != 8
-                            or len({o.matched_case for o in facts}) != 1
-                            or any(o.passed is None or o.collection not in {"C1", "C2"}
-                                   or o.role != "expert" or o.model not in TEACHERS or not o.has_targets
-                                   or not o.route or not o.revision or not o.group
-                                   or _behavior(o) != item.get("behavior") for o in facts)
-                            or [o.score for o in facts] != [score for _, score in item["group"]]
-                            or any(o.score is None for o in facts)
-                            or min(o.score for o in facts) == max(o.score for o in facts)):
-                        raise ValueError("subnet reward group lacks one verified generator policy; refreeze")
-                example = {
-                    "members": [
-                        {"run_id": rid, "reward": score, "row": shape(get(rid))}
-                        for rid, score in item["group"]
-                    ]
-                }
-                if arm == "S3":
-                    example.update(behavior=item["behavior"], scenario_id=facts[0].case)
-                if arm == "A14":
-                    rows = [get(rid) for rid, _ in item["group"]]
-                    models = {(r["model"].lower(), r["model_revision"]) for r in rows}
-                    if len(models) != 1 or len({r["scenario_id"] for r in rows}) != 1:
-                        raise ValueError("reward group crosses student checkpoints or scenarios")
-                    model, revision = models.pop()
-                    allowed = manifest.get("student_revisions") or [APPROVED_STUDENTS.get(model)]
-                    if model != (manifest.get("student_model") or model) or revision not in allowed:
-                        raise ValueError("reward group belongs to another student checkpoint")
-                    example.update(model_revision=revision, scenario_id=rows[0]["scenario_id"])
+                example = _reward_group(arm, item, manifest, get, shape)
             else:
                 record = read_member(z, f"restatements/{item['restatement']}.jsonl")
                 rec_model = record.get("student_model") or record.get("model") or ""
@@ -1290,11 +1304,54 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                     raise ValueError("bf16 restatement uses the native mixed-weight checkpoint; refreeze the verified snapshot")
                 get(record["teacher_run_id"])
                 example = shape(record)
-            temp.write(encoded(example))
-        temp.flush()
-        os.fsync(temp.fileno())
-        os.link(temp.name, output)
-    return expected["examples"]
+            yield example
+
+
+def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=False):
+    """Render one standalone recipe with the same checks used by the full download."""
+    # Fail invalid CLI requests before scanning a potentially large source archive.
+    _check_output(arm, output, control)
+    with open_bundle(bundle) as frozen:
+        return frozen.materialize(arm, output, control=control, keep_short_reasoning=keep_short_reasoning)
+
+
+def _reward_group(arm, item, manifest, get, shape):
+    members = []
+    facts = []
+    models = set()
+    scenarios = set()
+    for rid, score in item["group"]:
+        row = get(rid)
+        if arm == "S3":
+            facts.append(observation(row, manifest["short_reasoning_words"]))
+        if arm == "A14":
+            models.add((row["model"].lower(), row["model_revision"]))
+            scenarios.add(row["scenario_id"])
+        members.append({"run_id": rid, "reward": score, "row": shape(row)})
+
+    example = {"members": members}
+    if arm == "S3":
+        scores = [o.score for o in facts]
+        if (len(facts) != 8 or len({o.run for o in facts}) != 8
+                or len({o.repeat for o in facts}) != 8
+                or len({o.matched_case for o in facts}) != 1
+                or any(o.passed is None or o.collection not in {"C1", "C2"}
+                       or o.role != "expert" or o.model not in TEACHERS or not o.has_targets
+                       or not o.route or not o.revision or not o.group
+                       or _behavior(o) != item.get("behavior") for o in facts)
+                or scores != [score for _, score in item["group"]]
+                or None in scores or min(scores) == max(scores)):
+            raise ValueError("subnet reward group lacks one verified generator policy; refreeze")
+        example.update(behavior=item["behavior"], scenario_id=facts[0].case)
+    if arm == "A14":
+        if len(models) != 1 or len(scenarios) != 1:
+            raise ValueError("reward group crosses student checkpoints or scenarios")
+        model, revision = models.pop()
+        allowed = manifest.get("student_revisions") or [APPROVED_STUDENTS.get(model)]
+        if model != (manifest.get("student_model") or model) or revision not in allowed:
+            raise ValueError("reward group belongs to another student checkpoint")
+        example.update(model_revision=revision, scenario_id=scenarios.pop())
+    return example
 
 
 def signed_students(

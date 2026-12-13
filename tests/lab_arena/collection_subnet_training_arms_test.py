@@ -61,7 +61,16 @@ def test_s3_complete_same_policy_group_preserves_origin_when_materialized(tmp_pa
     bundle, output = tmp_path / "freeze", tmp_path / "S3.jsonl"
     manifest = freeze.freeze(tmp_path, bundle, snapshot="1" * 64)
     assert manifest["subnet_arm_counts"]["S3"]["examples"] == 1
+    reads = []
+    read = freeze.read_member
+
+    def track(archive, name):
+        reads.append(name)
+        return read(archive, name)
+
+    monkeypatch.setattr(freeze, "read_member", track)
     freeze.materialize(bundle, "S3", output)
+    assert sorted(reads) == [f"runs/run-{i}.jsonl" for i in range(8)]
     group = json.loads(output.read_text())
     assert group["scenario_id"] == rows[0]["scenario_id"]
     assert len(group["members"]) == 8

@@ -331,11 +331,30 @@ def test_watch_tick_reads_the_roster_only_when_due_or_ready(tmp_path, fake_expor
     assert tick()["failed"] == {"bad1": "ValueError"}
     # A job in its back-off does not make every tick read the roster.
     assert tick() == {"skipped": "checked recently", "positive": 1, "negative": 1}
+    assert exports.tick(tmp_path, db, env, budget=14, clock=clock) == {
+        "skipped": "checked recently", "positive": 1, "negative": 1}
     assert db.calls == 3
     clock.sleep(300)
     assert tick()["exported"] == [] and db.calls == 4
     assert exports.tick(tmp_path, db, env, budget=14, clock=clock.sleep(300) or clock) == {
         "skipped": "no time left in this tick"}
+
+
+def test_watch_checks_and_exports_from_one_locked_index_read(tmp_path, fake_export, monkeypatch):
+    monkeypatch.setattr("lab_arena.service.S3ObjectStore", lambda *a, **k: None)
+    db = Roster([entry("pos1", "accepted"), entry("pos2", "accepted")])
+    exports.sweep(tmp_path, db, None)
+    reads = []
+    read_index = exports._read_index
+
+    def read(path):
+        reads.append(path)
+        return read_index(path)
+
+    monkeypatch.setattr(exports, "_read_index", read)
+    result = exports.tick(tmp_path, db, {"LAB_ARENA_BUCKET": "b"}, budget=60)
+    assert result["exported"] == ["pos2"] and result["positive"] == 2
+    assert len(reads) == 1
 
 
 def test_an_export_that_overruns_its_budget_backs_off_and_leaves_nothing_published(tmp_path, monkeypatch):

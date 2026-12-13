@@ -1643,3 +1643,18 @@ def test_streamed_export_index_has_original_hash_for_empty_and_unicode_offers(tm
         assert snapshots._save(tmp_path, data) == expected
         assert (tmp_path / "snapshots" / (expected + ".json")).read_bytes() == original
         assert snapshots._save(tmp_path, data) == expected
+
+
+def test_export_index_batches_writes_without_changing_canonical_bytes(monkeypatch):
+    monkeypatch.setattr(snapshots.export_index, "CHUNK_BYTES", 128)
+    offers = {f'batch-"{i}"': {"case": {"labels": ["résumé", "選択"]}} for i in reversed(range(24))}
+    data = {"schema": "collection.private-export-index.v1", "offers": offers}
+    chunks = list(snapshots._index_chunks(data))
+    assert 1 < len(chunks) < len(offers)
+    assert b"".join(chunks) == snapshots.judge._json(data).encode()
+
+    data["offers"]["large"] = {"case": {"payload": "x" * 512}}
+    assert b"".join(snapshots._index_chunks(data)) == snapshots.judge._json(data).encode()
+
+    legacy = {"schema": "collection.private-export-index.v0", "offers": {}, "legacy": True}
+    assert b"".join(snapshots._index_chunks(legacy)) == snapshots.judge._json(legacy).encode()

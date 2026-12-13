@@ -1,4 +1,5 @@
 """The P-panel loop, its replay and the gateway's next-request digest, on a stub engine and the pinned one."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -58,7 +59,8 @@ def stub_engine(monkeypatch):
                 "tool_call_counts": {"lookup": used}, "passed": passed, "score": 1.0 if passed else 0.25,
                 "hard_fail": False, "verdict": {"reason": "private grader text"}}
 
-    stub = SimpleNamespace(advance=advance, case=lambda unit, protocol="v1": registered, pins=cases.pins,
+    stub = SimpleNamespace(advance=advance, replay_session=lambda *_: nullcontext(advance),
+                           case=lambda unit, protocol="v1": registered, pins=cases.pins,
                            scenario_id=cases.scenario_id,
                            MAX_TURNS=cases.MAX_TURNS, HARNESS_COMMIT=cases.HARNESS_COMMIT,
                            CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256)
@@ -181,6 +183,63 @@ def test_time_limit_is_graded_and_replay_stops_where_the_original_stopped(monkey
     assert same(campaign.replay("root", UNIT, MINI, exchanges(sent), recorded_finish="time_limit"), grade)
     with pytest.raises(campaign.PPanelCampaignError, match="more exchanges"):
         campaign.replay("root", UNIT, MINI, exchanges(sent))
+
+
+def test_replay_checks_runner_even_when_the_manifest_is_cached(tmp_path, monkeypatch):
+    cases.manifest()
+    changed = tmp_path / "changed.py"
+    changed.write_bytes(cases.REPLAY_RUNNER.read_bytes() + b"\n")
+    monkeypatch.setattr(cases, "REPLAY_RUNNER", changed)
+    with pytest.raises(cases.PPanelError, match="runner differs"):
+        with cases.replay_session(tmp_path):
+            pytest.fail("modified replay code was accepted")
+
+
+def test_replay_timeout_covers_incomplete_output_and_reaps_child(tmp_path, monkeypatch):
+    stalled = tmp_path / "stalled.py"
+    stalled.write_text("import time\nprint('{', end='', flush=True)\ntime.sleep(10)\n")
+    monkeypatch.setattr(cases, "REPLAY_RUNNER", stalled)
+    monkeypatch.setattr(cases, "REPLAY_RUNNER_SHA256", cases._sha256(stalled.read_bytes()))
+    monkeypatch.setattr(cases, "ENGINE_TIMEOUT_SECONDS", 0.2)
+    start = cases.subprocess.Popen
+    children = []
+
+    def record(*args, **kwargs):
+        child = start(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(cases.subprocess, "Popen", record)
+    with pytest.raises(cases.PPanelError, match="engine_timeout"):
+        with cases.replay_session(tmp_path) as step:
+            step(tmp_path, UNIT, [])
+    child, = children
+    assert child.returncode is not None and child.stdin.closed and child.stdout.closed
+
+
+def test_replay_rejects_an_engine_that_fails_after_returning_a_result(tmp_path, monkeypatch):
+    runner = tmp_path / "failed.py"
+    registered = cases.case(UNIT)
+    answer = {k: registered[k] for k in ("unit", "task_sha256", "initial_messages_sha256", "action_schema_sha256")}
+    runner.write_text(f"import sys\nsys.stdin.readline()\nprint({json.dumps(answer)!r}, flush=True)\nsys.exit(1)\n")
+    monkeypatch.setattr(cases, "REPLAY_RUNNER", runner)
+    monkeypatch.setattr(cases, "REPLAY_RUNNER_SHA256", cases._sha256(runner.read_bytes()))
+    with pytest.raises(cases.PPanelError, match="engine_failed"):
+        with cases.replay_session(tmp_path) as step:
+            assert step(tmp_path, UNIT, []) == answer
+
+
+@requires_harness
+@pytest.mark.parametrize("protocol", ["v1", "v2"])
+def test_replay_rechecks_the_pinned_tree_after_loading_it(tmp_path, protocol):
+    import shutil
+
+    root = shutil.copytree(HARNESS, tmp_path / "tree")
+    with pytest.raises(cases.PPanelError, match="differs from the manifest"):
+        with cases.replay_session(root, protocol) as step:
+            assert step(root, UNIT, [], protocol=protocol)["state"] == "open"
+            (root / "unexpected").touch()
+            step(root, UNIT, [answer("finished")], protocol=protocol)
 
 
 @pytest.mark.parametrize("change", [

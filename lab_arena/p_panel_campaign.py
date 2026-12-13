@@ -198,6 +198,11 @@ def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, 
              protocol: str = "v1", reasoning_off: bool = False,
              frozen_route: str | None = None) -> dict[str, Any]:
     """The worker loop. Operational failures raise; every model-caused end is graded."""
+    return _run_case(root, unit, model, provider_call, seconds, clock, protocol, reasoning_off,
+                     frozen_route, cases.advance)
+
+
+def _run_case(root, unit, model, provider_call, seconds, clock, protocol, reasoning_off, frozen_route, advance):
     if model not in (OFF_MODELS if reasoning_off else DEFAULT_MODELS) or not callable(provider_call):
         raise PPanelCampaignError("unsupported model or provider callback")
     started = clock()
@@ -206,7 +211,7 @@ def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, 
     wire_sha256: list[str] = []
     end = None
     while True:
-        opening = cases.advance(root, unit, contents, protocol=protocol)
+        opening = advance(root, unit, contents, protocol=protocol)
         if opening["state"] != "open":
             break
         if clock() - started >= seconds:
@@ -236,7 +241,7 @@ def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, 
         # Only the visible content is executed and sent back; reasoning never re-enters the transcript.
         contents.append(message["content"])
     if end is not None:
-        opening = cases.advance(root, unit, contents, end=end, protocol=protocol)
+        opening = advance(root, unit, contents, end=end, protocol=protocol)
     if opening["finish"] not in GRADED_ENDS:
         raise PPanelCampaignError("P-panel unit ended outside the graded finishes")
     registered = cases.case(unit, protocol)
@@ -286,8 +291,11 @@ def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, s
         clock = lambda: next(ticks)  # noqa: E731
     else:
         clock = lambda: 0.0  # noqa: E731
-    grade = run_case(root, unit, model, original, seconds=seconds, clock=clock, protocol=protocol,
-                     reasoning_off=reasoning_off, frozen_route=frozen_route)
+    # Reuse imports only inside this one replay. Rebuild every turn from
+    # its complete history with the original route and reasoning settings.
+    with cases.replay_session(root, protocol) as advance:
+        grade = _run_case(root, unit, model, original, seconds, clock, protocol, reasoning_off,
+                          frozen_route, advance)
     if next(remaining, None) is not None or grade["counts"]["requests"] != len(exchanges):
         raise PPanelCampaignError("replay did not consume every stored exchange")
     return grade

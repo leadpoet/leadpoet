@@ -34,6 +34,7 @@ class OriginalReply:
     """Test-only broker preserving ordinary caller responsibilities: genuine tests never debit a miner."""
 
     record_generation = None
+    reasoning_off = False
 
     def __init__(self, steps, tag):
         self.steps = iter(steps)
@@ -43,10 +44,12 @@ class OriginalReply:
     def model_call(self, req, params):
         self.prefixes.append(params["messages"])
         action = next(self.steps)
-        msg = {
-            "role": "assistant",
-            "reasoning": "Examine the dated source and its issuing account.",
-        }
+        msg = {"role": "assistant"}
+        usage = {"cost": 0.00001, "completion_tokens": 12}
+        if self.reasoning_off:
+            usage["completion_tokens_details"] = {"reasoning_tokens": 0}
+        else:
+            msg["reasoning"] = "Examine the dated source and its issuing account."
         if isinstance(action, str):
             msg.update(content=action)
         else:
@@ -75,7 +78,7 @@ class OriginalReply:
                     ),
                 }
             ],
-            "usage": {"cost": 0.00001, "completion_tokens": 12},
+            "usage": usage,
         }
         raw = encoded(out)
         self.record_generation(

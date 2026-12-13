@@ -13,9 +13,12 @@ from scripts.collection_export_snapshots import observe
 from scripts.collection_review import write_new
 from tests.lab_arena.collection_judge_test import PROMPT
 from tests.lab_arena.collection_pool_worker_test import EXPERT, pool_fixture, pool_raw, scripts_for, simulation
+from tests.lab_arena.collection_sales_evidence_test import OriginalReply
 
 
 def test_pool_siblings_repeats_and_actual_counterfactual_export(pool_fixture, tmp_path, monkeypatch):
+    # Training preferences require explicit zero reasoning usage from every reply.
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     # Simulate the same deployed reader tree at both snapshot ticks.
     monkeypatch.setattr("scripts.collection_export_snapshots._reader_tree", lambda: "fixture-reader")
     env = pool_fixture
@@ -146,8 +149,6 @@ def test_pool_siblings_repeats_and_actual_counterfactual_export(pool_fixture, tm
 
 
 def test_interrupted_pool_prefix_exports_before_its_final_bill(pool_fixture, tmp_path, monkeypatch):
-    from tests.lab_arena.collection_sales_evidence_test import OriginalReply
-
     env = pool_fixture
     raw = pool_raw(repeats=2)
     actions, _ = scripts_for(env, "P9")
@@ -276,7 +277,6 @@ def test_interrupted_pool_prefix_exports_before_its_final_bill(pool_fixture, tmp
     assert partial["messages"] == settled["messages"]
 
     # A signed grant alone cannot authorize invented provider output.
-    grant["unresolved"] = 1
     read_original = env.objects.get_bounded
 
     def missing_wire(key, maximum):
@@ -285,7 +285,13 @@ def test_interrupted_pool_prefix_exports_before_its_final_bill(pool_fixture, tmp
         return read_original(key, maximum)
 
     monkeypatch.setattr(env.objects, "get_bounded", missing_wire)
-    damaged = observe(root, output, env.db, env.objects, after)
+    # Each billing change forces a fresh export. Only the first has a verified local copy.
+    grant["unresolved"] = 2
+    warm, _, cached = tick(after)
+    assert cached["messages"] == partial["messages"]
+    (tmp_path / "export-object-cache").rename(tmp_path / "evicted-cache")
+    grant["unresolved"] = 1
+    damaged = observe(root, output, env.db, env.objects, warm)
     snapshot = json.loads((output / "snapshots" / (damaged["snapshot"] + ".json")).read_bytes())
     group = snapshot["offers"][spec.batch_id][case]
     assert rid not in group["released"] and group["held"][rid] == "missing_artifact"
@@ -303,6 +309,8 @@ def test_interrupted_pool_prefix_exports_before_its_final_bill(pool_fixture, tmp
         return read_optional(key, maximum)
     with monkeypatch.context() as patch:
         patch.setattr(env.objects, "get_optional_bounded", no_interruption)
+        # Start without a verified write-once pointer. It cannot disappear once observed.
+        old_index_without_pointers(healthy)
         unsealed = observe(root, output, env.db, env.objects, healthy)
         attempted = []
         rebuild = snapshots._pack
@@ -467,7 +475,8 @@ def test_export_reuses_only_unchanged_signed_parent_and_rechecks_source_holds(po
     assert visits == [job["job_id"]]
 
 
-def test_two_exported_continuations_check_the_same_native_parent_once(pool_fixture, tmp_path, monkeypatch):
+@pytest.mark.parametrize("reasoning_off", [True, False])
+def test_two_exported_continuations_check_the_same_native_parent_once(pool_fixture, tmp_path, monkeypatch, reasoning_off):
     from lab_arena import collection_experiment
 
     env = pool_fixture
@@ -481,6 +490,7 @@ def test_two_exported_continuations_check_the_same_native_parent_once(pool_fixtu
     continuation.pop("successor_seeds")
     continuation["arms"][0]["role"] = "continuation"
     continuation["cases"][0]["source_sha256"] = digest
+    monkeypatch.setattr(OriginalReply, "reasoning_off", reasoning_off)
     spec = simulation(env, continuation, [good[-2:], good[-2:]])
     original = collection_experiment.pool_verified_result
     replayed = []
@@ -491,6 +501,11 @@ def test_two_exported_continuations_check_the_same_native_parent_once(pool_fixtu
 
     monkeypatch.setattr(collection_experiment, "pool_verified_result", count)
     result = write_dataset(spec, env.db, env.objects, tmp_path / "siblings.zip", full_trajectories=True, prompt=PROMPT)
-    assert result["correction_pairs"] == result["trajectory_rows"] == 2
+    if reasoning_off:
+        assert result["correction_pairs"] == result["trajectory_rows"] == 2
+        assert not result.get("diagnostic_correction_pairs")
+    else:
+        assert result["diagnostic_correction_pairs"] == result["trajectory_rows"] == 2
+        assert not result.get("correction_pairs")
     assert replayed.count(original_id) == 1
     assert len(replayed) == 3

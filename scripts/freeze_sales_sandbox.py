@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import file_digest, sha256
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -159,10 +160,18 @@ def _stripped_assistant_turn(message):
     return out
 
 
-def _stripped_actions_digest(messages):
-    return digest(
-        [_stripped_assistant_turn(m) for m in messages if m.get("role") == "assistant"]
-    )
+def _assistant_actions(messages):
+    for message in messages:
+        if message.get("role") == "assistant":
+            yield _stripped_assistant_turn(message)
+
+
+def _same_actions(left, right):
+    # Check the final decision first. A differing action is conclusive even
+    # when both runs share a long history. An unmatched turn also differs.
+    a = _assistant_actions(reversed(left))
+    b = _assistant_actions(reversed(right))
+    return all(x == y for x, y in zip_longest(a, b))
 
 
 def initial_context(row):
@@ -191,7 +200,7 @@ def student_protocol(row):
 
 
 @dataclass(frozen=True, slots=True)
-class Observation:
+class _RunFacts:
     run: str
     model: str
     case: str
@@ -215,8 +224,6 @@ class Observation:
     revision: str
     checkpoint: str | None
     has_targets: bool = True
-    action_digest: str = ""
-    protocol: str | None = ""
 
     @property
     def matched_case(self):
@@ -224,7 +231,26 @@ class Observation:
         return self.case, self.builder, self.split, self.variant, self.context
 
 
+@dataclass(frozen=True, slots=True)
+class Observation(_RunFacts):
+    action_digest: str = ""
+    protocol: str | None = ""
+
+
 def observation(row, short_words, *, node=False, student_revisions=(), for_archive=False):
+    """Add the comparison keys needed when selecting recipes."""
+    fields = _run_fields(
+        row, short_words, node=node, student_revisions=student_revisions, for_archive=for_archive
+    )
+    return Observation(
+        **fields,
+        action_digest=digest(list(_assistant_actions(row["messages"]))),
+        protocol=student_protocol(row) if fields["collection"] == "C3" else "",
+    )
+
+
+def _run_fields(row, short_words, *, node=False, student_revisions=(), for_archive=False):
+    """Validate source identity, completion and scores for both selection and reward replay."""
     run = row["run_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run) or row.get("capture_hold"):
         raise ValueError("invalid or quarantined training source")
@@ -326,32 +352,30 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
         origin = "hosted_quantized_student"
     else:
         origin = "v3" if program else "earlier_training"
-    return Observation(
-        run,
-        row["model"],
-        row["scenario_id"],
-        family,
-        variant,
-        experiment.get("case_pattern"),
-        collection,
-        origin,
-        experiment.get("role", "expert"),
-        experiment.get("repeat", 1),
-        row["repeat_group_id"],
-        initial_context(row),
-        row["builder_commit"],
-        split["manifest_sha256"],
-        passed,
-        bool(row.get("first_failed_check")),
-        short,
-        score,
-        experiment.get("reasoning_effort", "low"),
-        row.get("provider_route"),
-        row["model_revision"],
-        row.get("student_source_sha256"),
-        bool(turns),
-        _stripped_actions_digest(row["messages"]),
-        student_protocol(row) if collection == "C3" else "",
+    return dict(
+        run=run,
+        model=model,
+        case=row["scenario_id"],
+        family=family,
+        variant=variant,
+        pattern=experiment.get("case_pattern"),
+        collection=collection,
+        origin=origin,
+        role=experiment.get("role", "expert"),
+        repeat=experiment.get("repeat", 1),
+        group=row["repeat_group_id"],
+        context=initial_context(row),
+        builder=row["builder_commit"],
+        split=split["manifest_sha256"],
+        passed=passed,
+        first_failure=bool(row.get("first_failed_check")),
+        short=short,
+        score=score,
+        effort=experiment.get("reasoning_effort", "low"),
+        route=route,
+        revision=revision,
+        checkpoint=row.get("student_source_sha256"),
+        has_targets=bool(turns),
     )
 
 
@@ -1301,33 +1325,7 @@ class FrozenBundle:
                         rejected_model=pair["student_model"],
                     )
             elif "chosen" in item:
-                better, worse = get(item["chosen"]), get(item["rejected"])
-                if initial_context(better) != initial_context(worse):
-                    raise ValueError(
-                        "paired trajectories have different initial contexts"
-                    )
-                chosen_row, rejected_row = shape(better), shape(worse)
-                if arm == "S2" and [
-                    _stripped_assistant_turn(m)
-                    for m in better["messages"]
-                    if m.get("role") == "assistant"
-                ] == [
-                    _stripped_assistant_turn(m)
-                    for m in worse["messages"]
-                    if m.get("role") == "assistant"
-                ]:
-                    raise ValueError(
-                        "subnet preference pair has identical visible actions"
-                    )
-                example = {"chosen": chosen_row, "rejected": rejected_row}
-                if arm == "S2":
-                    if better["scenario_id"] != worse["scenario_id"]:
-                        raise ValueError("subnet preference pair crosses scenarios")
-                    example.update(
-                        scenario_id=worse["scenario_id"],
-                        student_failure=(worse.get("experiment") or {}).get("role") == "student",
-                        rejected_model=worse["model"],
-                    )
+                example = _trajectory_pair(arm, get(item["chosen"]), get(item["rejected"]), shape)
             elif "group" in item:
                 example = _reward_group(arm, item, manifest, get, shape)
             else:
@@ -1349,6 +1347,23 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
         return count
 
 
+def _trajectory_pair(arm, better, worse, shape):
+    if initial_context(better) != initial_context(worse):
+        raise ValueError("paired trajectories have different initial contexts")
+    example = {"chosen": shape(better), "rejected": shape(worse)}
+    if arm == "S2":
+        if _same_actions(better["messages"], worse["messages"]):
+            raise ValueError("subnet preference pair has identical visible actions")
+        if better["scenario_id"] != worse["scenario_id"]:
+            raise ValueError("subnet preference pair crosses scenarios")
+        example.update(
+            scenario_id=worse["scenario_id"],
+            student_failure=(worse.get("experiment") or {}).get("role") == "student",
+            rejected_model=worse["model"],
+        )
+    return example
+
+
 def _reward_group(arm, item, manifest, get, shape):
     members = []
     facts = []
@@ -1357,7 +1372,7 @@ def _reward_group(arm, item, manifest, get, shape):
     for rid, score in item["group"]:
         row = get(rid)
         if arm == "S3":
-            facts.append(observation(row, manifest["short_reasoning_words"]))
+            facts.append(_RunFacts(**_run_fields(row, manifest["short_reasoning_words"])))
         if arm == "A14":
             models.add((row["model"].lower(), row["model_revision"]))
             scenarios.add(row["scenario_id"])

@@ -58,9 +58,19 @@ def test_s2_transport_ids_and_equivalent_json_are_not_different_actions():
     observations = [freeze.observation(r, 256) for r in [good, same, changed]]
     assert observations[0].action_digest == observations[1].action_digest
     assert observations[0].action_digest != observations[2].action_digest
+    assert freeze._same_actions(good["messages"], same["messages"])
+    assert not freeze._same_actions(good["messages"], changed["messages"])
     arms = freeze.make_subnet_arms(observations, {}, distinct_pair_runs=set())
     assert arms["S2"] == [{"chosen": "good", "rejected": "changed"}]
     assert [good, same, changed] == original
+
+
+def test_s2_equal_final_actions_do_not_hide_earlier_differences():
+    start, middle, end = [{"role": "assistant", "content": text} for text in ("open", "hold", "close")]
+    sequence = [start, middle, end]
+    assert not freeze._same_actions(sequence, [start, start, end])
+    assert not freeze._same_actions(sequence, [middle, end])
+    assert not freeze._same_actions([middle, end], sequence)
 
 
 @pytest.mark.parametrize("difference", ["model", "model_revision", "provider_route", "reasoning_effort", "repeat_group_id", "repeat"])
@@ -77,12 +87,19 @@ def test_s3_requires_one_frozen_generator_policy_and_distinct_draws(difference):
     assert freeze.make_subnet_arms(observations, {}, distinct_pair_runs=set())["S3"] == []
 
 
-def test_s3_complete_same_policy_group_preserves_origin_when_materialized(tmp_path, monkeypatch):
+@pytest.fixture
+def reward_bundle(tmp_path, monkeypatch):
     rows = [action_row(f"run-{i}", i % 2 == 0, repeat=i + 1) for i in range(8)]
-    monkeypatch.setattr(freeze, "packs", lambda *_: iter((r, None, "verified-archive") for r in rows))
-    bundle, output = tmp_path / "freeze", tmp_path / "S3.jsonl"
+    monkeypatch.setattr(freeze, "packs", lambda *_: ((r, None, "archive") for r in rows))
+    bundle = tmp_path / "freeze"
     manifest = freeze.freeze(tmp_path, bundle, snapshot="1" * 64)
     assert manifest["subnet_arm_counts"]["S3"]["examples"] == 1
+    return bundle, rows, manifest
+
+
+def test_s3_complete_same_policy_group_preserves_origin_when_materialized(tmp_path, monkeypatch, reward_bundle):
+    bundle, rows, manifest = reward_bundle
+    output = tmp_path / "S3.jsonl"
     reads = []
     read = freeze.read_member
 
@@ -90,6 +107,10 @@ def test_s3_complete_same_policy_group_preserves_origin_when_materialized(tmp_pa
         reads.append(name)
         return read(archive, name)
 
+    def unexpected_comparison(*args):
+        pytest.fail("rendering an existing reward group repeated preference analysis")
+
+    monkeypatch.setattr(freeze, "_stripped_assistant_turn", unexpected_comparison)
     monkeypatch.setattr(freeze, "read_member", track)
     freeze.materialize(bundle, "S3", output)
     assert sorted(reads) == [f"runs/run-{i}.jsonl" for i in range(8)]
@@ -103,6 +124,35 @@ def test_s3_complete_same_policy_group_preserves_origin_when_materialized(tmp_pa
     }
     assert {m["reward"] for m in group["members"]} == {0, 1}
     assert tuple(manifest["arm_counts"]) == freeze.ARM_ORDER
+
+
+def test_s3_rechecks_the_frozen_reward_against_the_source(reward_bundle):
+    bundle, _, _ = reward_bundle
+    recipe = json.loads((bundle / "arms" / "S3.jsonl").read_bytes())
+    recipe["group"][0][1] = 0.5
+    with freeze.open_bundle(bundle) as frozen:
+        with pytest.raises(ValueError, match="subnet reward group"):
+            list(frozen._examples("S3", freeze.encoded(recipe), False))
+
+
+def test_s2_stops_comparing_when_the_final_actions_differ(tmp_path, monkeypatch):
+    good = action_row("good", True)
+    bad = action_row("bad", False, repeat=2)
+    bad["messages"][-1]["content"] = "Cancelled."
+    monkeypatch.setattr(freeze, "packs", lambda *_: ((r, None, "archive") for r in (good, bad)))
+    bundle, output = tmp_path / "freeze", tmp_path / "S2.jsonl"
+    freeze.freeze(tmp_path, bundle, snapshot="1" * 64)
+    compared = []
+    strip = freeze._stripped_assistant_turn
+
+    def track(message):
+        compared.append(message["content"])
+        return strip(message)
+
+    monkeypatch.setattr(freeze, "_stripped_assistant_turn", track)
+    assert freeze.materialize(bundle, "S2", output) == 1
+    assert sorted(compared) == ["Cancelled.", "Done."]
+    assert json.loads(output.read_bytes())["rejected"]["messages"][-1]["content"] == "Cancelled."
 
 
 def test_actual_inkling_consumer_confirms_transport_only_difference_is_identical():

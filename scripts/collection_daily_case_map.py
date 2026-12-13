@@ -17,6 +17,7 @@ from scripts.freeze_sales_sandbox import (
     make_arms,
     observation,
     packs,
+    packs_from_index,
     read_export_index,
     reasoning,
     validate_pair,
@@ -24,12 +25,17 @@ from scripts.freeze_sales_sandbox import (
 
 
 def released_counts(root, snapshot, exclusion_reasons=None, metrics=None):
+    """Count a standalone snapshot without keeping its index for membership reconciliation."""
+    return _count_released(packs(root, snapshot), exclusion_reasons, metrics)
+
+
+def _count_released(rows, exclusion_reasons, metrics):
     counts = defaultdict(Counter)
     seen = set()
     eligible = {}
     corrections = {}
     fingerprints = {}
-    for row, pair, _ in packs(root, snapshot):
+    for row, pair, _ in rows:
         o = observation(row, 256, for_archive=True)
         if o.run in seen:
             raise ValueError("duplicate trajectory in daily snapshot")
@@ -80,10 +86,11 @@ def released_counts(root, snapshot, exclusion_reasons=None, metrics=None):
 def report(root, manifest_dir, db, snapshot):
     exclusion_reasons = Counter()
     metrics = {"patterns": defaultdict(set), "capture": Counter()}
-    counts, recipes, by_source = released_counts(root, snapshot, exclusion_reasons, metrics)
+    index = read_export_index(root, snapshot)
+    counts, recipes, by_source = _count_released(packs_from_index(root, index), exclusion_reasons, metrics)
     registered = 0
     released = 0
-    for batch, cases in read_export_index(root, snapshot)["offers"].items():
+    for batch, cases in index["offers"].items():
         missing = {}
         for case, group in cases.items():
             ids = set(group["members"])
@@ -118,6 +125,8 @@ def report(root, manifest_dir, db, snapshot):
             ][status] += 1
         if missing:
             raise ValueError("unreleased job missing from ledger")
+    # Coverage and per-case output no longer need the full roster.
+    del index
     totals = Counter()
     for group in counts.values():
         totals.update(group)

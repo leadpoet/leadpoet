@@ -30,7 +30,7 @@ def test_unreleased_work_uses_frozen_snapshot_membership(tmp_path, monkeypatch):
     key = ("P9", "base", "C1", case, FAR)
     monkeypatch.setattr(
         report,
-        "released_counts",
+        "_count_released",
         lambda *_: (defaultdict(Counter, {key: Counter({"fail": 1})}), {}, {}),
     )
     offers = tmp_path / "offers"
@@ -55,7 +55,7 @@ def test_unreleased_work_uses_frozen_snapshot_membership(tmp_path, monkeypatch):
 def test_training_counts_use_arm_recipes_and_distinct_scenarios(monkeypatch):
     rows = [row(str(i), FAR, i, True) for i in range(1, 4)]
     rows[2]["training_exclusion"] = "historical_fault"
-    monkeypatch.setattr(report, "packs", lambda *_: ((r, None, "hash") for r in rows))
+    monkeypatch.setattr(report, "packs_from_index", lambda *_: ((r, None, "hash") for r in rows))
     monkeypatch.setattr(
         report,
         "read_export_index",
@@ -99,7 +99,7 @@ def test_report_counts_released_reasoning_and_registered_patterns(monkeypatch):
     rows[1]["messages"][-1].pop("reasoning")
     rows[1]["tokens"] = {"known_reasoning_tokens": 0, "unknown_reasoning_tokens_calls": 1}
     rows[0]["tokens"] = {"known_reasoning_tokens": 23, "unknown_reasoning_tokens_calls": 0}
-    monkeypatch.setattr(report, "packs", lambda *_: ((r, None, "hash") for r in rows))
+    monkeypatch.setattr(report, "packs_from_index", lambda *_: ((r, None, "hash") for r in rows))
     monkeypatch.setattr(report, "read_export_index", lambda *_: {"offers": {
         rows[0]["batch_id"]: {rows[0]["scenario_id"]: {"members": ["pass", "fail"], "released": ["pass", "fail"]}}
     }})
@@ -110,6 +110,47 @@ def test_report_counts_released_reasoning_and_registered_patterns(monkeypatch):
     assert result["capture"]["unknown_reasoning_usage_calls"] == 1
     assert result["coverage"][0]["observed_v3_patterns"] == [145]
     assert result["coverage"][0]["outcomes"] == {"pass": 1, "fail": 1}
+
+
+def test_report_uses_one_verified_index_for_membership_and_rows(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from zipfile import ZipFile
+    import pytest
+    from scripts import freeze_sales_sandbox as freezer
+
+    record = row("released", FAR, 1, True)
+    batch, case = record["batch_id"], record["scenario_id"]
+    (tmp_path / batch).mkdir()
+    archive = tmp_path / batch / ("a" * 64 + ".zip")
+    with ZipFile(archive, "w") as z:
+        z.writestr("metadata.json", freezer.encoded({"dataset_sha256": "dataset"}))
+        z.writestr("trajectories/released.jsonl", freezer.encoded(record))
+    group = {
+        "file": archive.name, "archive_sha256": sha256(archive.read_bytes()).hexdigest(),
+        "dataset_sha256": "dataset", "members": ["released"], "released": ["released"],
+    }
+    payload = freezer.encoded({"schema": "collection.private-export-index.v1", "offers": {batch: {case: group}}})
+    digest = sha256(payload).hexdigest()
+    (tmp_path / "snapshots").mkdir()
+    path = tmp_path / "snapshots" / (digest + ".json")
+    path.write_bytes(payload)
+    path.chmod(0o600)
+
+    reads = []
+    read = freezer.read_index_bytes
+
+    def track_index(file):
+        reads.append(file)
+        return read(file)
+
+    monkeypatch.setattr(freezer, "read_index_bytes", track_index)
+    result = report.report(tmp_path, None, None, digest)
+    assert reads == [path]
+    assert result["registered"] == result["released"] == 1
+    assert result["totals"] == {"pass": 1}
+    path.write_bytes(payload + b" ")
+    with pytest.raises(ValueError, match="snapshot hash"):
+        report.report(tmp_path, None, None, digest)
 
 
 def test_private_mirror_contains_only_the_aggregate_report():

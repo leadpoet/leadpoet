@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import file_digest, sha256
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -68,7 +70,9 @@ INPUT_SHA = re.compile(r"[0-9a-f]{64}")
 POOL_ID = re.compile(r"(?:pool|dv)-[0-9a-f]{64}")
 ARM_ORDER = tuple(f"A{n}" for n in range(1, 15))
 SUBNET_ARM_ORDER = ("S1", "S2", "S3")
+MATCHED_ARMS = ("A12", "A13")
 ALL_ARM_ORDER = ARM_ORDER + SUBNET_ARM_ORDER
+RECIPE_NAMES = dict(zip(ALL_ARM_ORDER, ARM_NAMES + SUBNET_ARM_NAMES, strict=True))
 SHORT_REASONING_ARMS = frozenset(ALL_ARM_ORDER) - {"A5", "A7"}
 
 
@@ -86,17 +90,12 @@ BF16_ONLY_STUDENT_ARMS = {"A1", "A2", "A3", "A10", "A11", "A12", "A13", "A14"}
 def original_native_inkling(model, revision):
     return model.lower() == INKLING_STUDENT and revision in INKLING_NATIVE_REVISIONS
 
+
+_JSON = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
 def encoded(value):
-    return (
-        json.dumps(
-            value,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        )
-        + "\n"
-    ).encode()
+    return (_JSON.encode(value) + "\n").encode()
 
 
 def archive_entry(z, name, data):
@@ -125,12 +124,10 @@ def reasoning(message):
     if details:
         return "\n".join(details).strip()
     content = message.get("content")
-    if (
-        isinstance(content, str)
-        and content.lstrip().startswith("<think>")
-        and "</think>" in content
-    ):
-        return content.lstrip()[len("<think>") : content.index("</think>")].strip()
+    if isinstance(content, str):
+        text = content.lstrip()
+        if text.startswith("<think>") and "</think>" in text:
+            return text[len("<think>") : text.index("</think>")].strip()
     return ""
 
 
@@ -163,10 +160,18 @@ def _stripped_assistant_turn(message):
     return out
 
 
-def _stripped_actions_digest(messages):
-    return digest(
-        [_stripped_assistant_turn(m) for m in messages if m.get("role") == "assistant"]
-    )
+def _assistant_actions(messages):
+    for message in messages:
+        if message.get("role") == "assistant":
+            yield _stripped_assistant_turn(message)
+
+
+def _same_actions(left, right):
+    # Check the final decision first. A differing action is conclusive even
+    # when both runs share a long history. An unmatched turn also differs.
+    a = _assistant_actions(reversed(left))
+    b = _assistant_actions(reversed(right))
+    return all(x == y for x, y in zip_longest(a, b))
 
 
 def initial_context(row):
@@ -194,8 +199,8 @@ def student_protocol(row):
     return digest([row.get("harness_commit"), system])
 
 
-@dataclass(frozen=True)
-class Observation:
+@dataclass(frozen=True, slots=True)
+class _RunFacts:
     run: str
     model: str
     case: str
@@ -219,8 +224,6 @@ class Observation:
     revision: str
     checkpoint: str | None
     has_targets: bool = True
-    action_digest: str = ""
-    protocol: str | None = ""
 
     @property
     def matched_case(self):
@@ -228,7 +231,26 @@ class Observation:
         return self.case, self.builder, self.split, self.variant, self.context
 
 
+@dataclass(frozen=True, slots=True)
+class Observation(_RunFacts):
+    action_digest: str = ""
+    protocol: str | None = ""
+
+
 def observation(row, short_words, *, node=False, student_revisions=(), for_archive=False):
+    """Add the comparison keys needed when selecting recipes."""
+    fields = _run_fields(
+        row, short_words, node=node, student_revisions=student_revisions, for_archive=for_archive
+    )
+    return Observation(
+        **fields,
+        action_digest=digest(list(_assistant_actions(row["messages"]))),
+        protocol=student_protocol(row) if fields["collection"] == "C3" else "",
+    )
+
+
+def _run_fields(row, short_words, *, node=False, student_revisions=(), for_archive=False):
+    """Validate source identity, completion and scores for both selection and reward replay."""
     run = row["run_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run) or row.get("capture_hold"):
         raise ValueError("invalid or quarantined training source")
@@ -330,32 +352,30 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
         origin = "hosted_quantized_student"
     else:
         origin = "v3" if program else "earlier_training"
-    return Observation(
-        run,
-        row["model"],
-        row["scenario_id"],
-        family,
-        variant,
-        experiment.get("case_pattern"),
-        collection,
-        origin,
-        experiment.get("role", "expert"),
-        experiment.get("repeat", 1),
-        row["repeat_group_id"],
-        initial_context(row),
-        row["builder_commit"],
-        split["manifest_sha256"],
-        passed,
-        bool(row.get("first_failed_check")),
-        short,
-        score,
-        experiment.get("reasoning_effort", "low"),
-        row.get("provider_route"),
-        row["model_revision"],
-        row.get("student_source_sha256"),
-        bool(turns),
-        _stripped_actions_digest(row["messages"]),
-        student_protocol(row) if collection == "C3" else "",
+    return dict(
+        run=run,
+        model=model,
+        case=row["scenario_id"],
+        family=family,
+        variant=variant,
+        pattern=experiment.get("case_pattern"),
+        collection=collection,
+        origin=origin,
+        role=experiment.get("role", "expert"),
+        repeat=experiment.get("repeat", 1),
+        group=row["repeat_group_id"],
+        context=initial_context(row),
+        builder=row["builder_commit"],
+        split=split["manifest_sha256"],
+        passed=passed,
+        first_failure=bool(row.get("first_failed_check")),
+        short=short,
+        score=score,
+        effort=experiment.get("reasoning_effort", "low"),
+        route=route,
+        revision=revision,
+        checkpoint=row.get("student_source_sha256"),
+        has_targets=bool(turns),
     )
 
 
@@ -371,8 +391,23 @@ def read_export_index(root, snapshot):
     return index
 
 
+@contextmanager
+def _verified_zip(path, expected, error):
+    """Parse the very same file that passed the digest check."""
+    with path.open("rb") as stream:
+        if file_digest(stream, "sha256").hexdigest() != expected:
+            raise ValueError(error)
+        stream.seek(0)
+        with ZipFile(stream) as archive:
+            yield archive
+
+
 def packs(root, snapshot, *, batches=None):
-    index = read_export_index(root, snapshot)
+    yield from packs_from_index(root, read_export_index(root, snapshot), batches=batches)
+
+
+def packs_from_index(root, index, *, batches=None):
+    """Read the archives named by one already verified export index."""
     for batch, cases in sorted(index["offers"].items()):
         if batches is not None and batch not in batches:
             continue
@@ -388,10 +423,7 @@ def packs(root, snapshot, *, batches=None):
             if not re.fullmatch(r"[0-9a-f]{64}\.zip", name):
                 raise ValueError("invalid private archive path")
             path = root / batch / name
-            with path.open("rb") as stream:
-                if file_digest(stream, "sha256").hexdigest() != group["archive_sha256"]:
-                    raise ValueError("immutable archive hash mismatch")
-            with ZipFile(path) as z:
+            with _verified_zip(path, group["archive_sha256"], "immutable archive hash mismatch") as z:
                 if (
                     read_member(z, "metadata.json")["dataset_sha256"]
                     != group["dataset_sha256"]
@@ -431,8 +463,24 @@ def make_arms(
     restatement_models=None,
     comparison_controls=None,
 ):
+    arms, comparisons = _common_arms(
+        observations, corrections, restatements, student_model=student_model,
+        pair_student_models=pair_student_models, restatement_models=restatement_models,
+    )
+    matched, controls = _matched_arms(comparisons, variant_family, second_family)
+    if comparison_controls is not None:
+        comparison_controls.update(controls)
+    arms.update(matched)
+    return {arm: arms[arm] for arm in ARM_ORDER}
+
+
+def _common_arms(
+    observations, corrections, restatements, *, student_model, pair_student_models, restatement_models,
+):
+    """Select the shared recipes and index eligible students for matched comparisons."""
     target_student = student_model.lower() if isinstance(student_model, str) else None
-    arms = {a: [] for a in ARM_ORDER}
+    arms = {a: [] for a in ARM_ORDER if a not in MATCHED_ARMS}
+    comparisons = defaultdict(lambda: defaultdict(list))
     groups = defaultdict(list)
     teachers = defaultdict(list)
     obs = sorted(observations, key=lambda o: o.run)
@@ -467,6 +515,10 @@ def make_arms(
                 continue
             groups[o.group].append(o)
             if o.origin not in QUANTIZED_STUDENT_ORIGINS:
+                if o.passed and o.has_targets and o.protocol is not None:
+                    ordinal = int(o.case.rpartition("-s")[2]) % 10_000_000
+                    key = (o.model.lower(), o.revision, o.effort, o.origin, o.route or "", o.protocol, ordinal)
+                    comparisons[key][o.family, o.builder, o.split, o.variant].append(o)
                 if o.passed and o.variant == "base":
                     arms["A1"].append({"run": o.run})
                 if not o.passed and o.first_failure and o.variant == "base":
@@ -545,23 +597,17 @@ def make_arms(
         or restatement_models.get(key) == target_student
     )
 
+    return arms, comparisons
+
+
+def _matched_arms(comparisons, variant_family, second_family):
     # A base-only control must cover the same producer ordinals as the treatment.
-    controls = comparison_controls if comparison_controls is not None else {}
-    controls.update(A12=[], A13=[])
-    comparisons = defaultdict(lambda: defaultdict(list))
-    for o in obs:
-        if (o.role == "student" and o.collection == "C3" and o.passed and o.has_targets
-                and o.protocol is not None
-                and o.origin not in QUANTIZED_STUDENT_ORIGINS
-                and (target_student is None or o.model.lower() == target_student)):
-            ordinal = int(o.case.rpartition("-s")[2]) % 10_000_000
-            comparisons[o.model.lower(), o.revision, o.effort, o.origin, o.route or "", o.protocol, ordinal][
-                o.family, o.builder, o.split, o.variant
-            ].append(o)
+    arms = {a: [] for a in MATCHED_ARMS}
+    controls = {a: [] for a in MATCHED_ARMS}
     for cells in comparisons.values():
         other = [o for (family, _, _, variant), rows in cells.items()
                  if family == second_family and variant == "base" for o in rows]
-        for (family, builder, split, variant), base in list(cells.items()):
+        for (family, builder, split, variant), base in cells.items():
             if family != variant_family or variant != "base":
                 continue
             # Include one of the same base runs on both sides of each matched block.
@@ -577,7 +623,25 @@ def make_arms(
                 arms["A13"].extend({"run": o.run} for o in (block[0], other[i]))
                 controls["A13"].extend({"run": o.run} for o in block)
             other = other[n:]
-    return arms
+    return arms, controls
+
+
+def _distinct_pass(passes, failure, start):
+    """Walk the existing list in round-robin order without copying it for each failure."""
+    for offset in range(len(passes)):
+        candidate = passes[(start + offset) % len(passes)]
+        if candidate.run != failure.run and candidate.action_digest != failure.action_digest:
+            return candidate
+    return None
+
+
+def _preference_pairs(failures, all_passes, *, same_model=()):
+    for i, failure in enumerate(failures):
+        chosen = _distinct_pass(same_model, failure, i)
+        if chosen is None and len(same_model) < len(all_passes):
+            chosen = _distinct_pass(all_passes, failure, i)
+        if chosen is not None:
+            yield {"chosen": chosen.run, "rejected": failure.run}
 
 
 def make_subnet_arms(
@@ -643,34 +707,9 @@ def make_subnet_arms(
             model_runs = by_model[model_name]
             good_m = [o for o in model_runs if o.passed]
             bad_m = [o for o in model_runs if not o.passed]
-            for i, b in enumerate(bad_m):
-                chosen = None
-                for pool in ((good_m, any_good) if good_m else (any_good,)):
-                    rotated = pool[i % len(pool) :] + pool[: i % len(pool)]
-                    chosen = next(
-                        (
-                            g
-                            for g in rotated
-                            if g.run != b.run and g.action_digest != b.action_digest
-                        ),
-                        None,
-                    )
-                    if chosen is not None:
-                        break
-                if chosen is not None:
-                    subnet["S2"].append({"chosen": chosen.run, "rejected": b.run})
-        for i, b in enumerate(student_bad_by_case.get(case_key, ())):
-            rotated = any_good[i % len(any_good) :] + any_good[: i % len(any_good)]
-            chosen = next(
-                (
-                    g
-                    for g in rotated
-                    if g.run != b.run and g.action_digest != b.action_digest
-                ),
-                None,
-            )
-            if chosen is not None:
-                subnet["S2"].append({"chosen": chosen.run, "rejected": b.run})
+            subnet["S2"].extend(_preference_pairs(bad_m, any_good, same_model=good_m))
+        student_failures = student_bad_by_case.get(case_key, ())
+        subnet["S2"].extend(_preference_pairs(student_failures, any_good))
     for case_key in sorted(scored_by_case):
         ordered = sorted(
             scored_by_case[case_key], key=lambda x: (x.repeat, x.model, x.run)
@@ -694,40 +733,41 @@ def _behavior(observation):
 
 
 def trainer_row(row, *, short_words=0):
-    """The trainer sees only the observed messages, tools and verified target positions."""
-    messages = deepcopy(row["messages"])
+    """Give standalone callers editable messages independent of the source."""
+    example = _trainer_view(row, short_words)
+    example["messages"] = deepcopy(example["messages"])
+    return example
+
+
+def _trainer_view(row, short_words):
+    """Project a row for immediate serialization. Nested tool payloads stay read-only."""
+    source = row["messages"]
     labels = list(row["label_turns"])
     if any(
         type(i) is not int
-        or not 0 <= i < len(messages)
-        or messages[i]["role"] != "assistant"
+        or not 0 <= i < len(source)
+        or source[i]["role"] != "assistant"
         for i in labels
     ):
         raise ValueError("invalid loss positions")
-    # Short reasoning is kept only on target turns. Context turns, such as a continuation's
-    # student prefix (no-loss turns), never carry reasoning, whatever --keep-short-reasoning says.
-    targets = set(labels) - set(row.get("no_loss_turns", ()))
-    for i, m in enumerate(messages):
-        if m["role"] != "assistant":
+
+    # Context and no-loss turns never expose reasoning, even in a short-reasoning arm.
+    no_loss = row.get("no_loss_turns", [])
+    targets = set(labels).difference(no_loss)
+    messages = []
+    for i, original in enumerate(source):
+        if original["role"] != "assistant":
+            messages.append(original)
             continue
-        exposed = reasoning(m) if i in targets else ""
-        content = m.get("content")
-        if isinstance(content, str) and content.lstrip().startswith("<think>"):
-            m["content"] = (
-                content.split("</think>", 1)[1].lstrip()
-                if "</think>" in content
-                else ""
-            )
-        for k in ("reasoning", "reasoning_content", "reasoning_details"):
-            m.pop(k, None)
-        m["reasoning_content"] = (
-            exposed if 0 < len(exposed.split()) <= short_words else ""
-        )
+        message = strip_reasoning(original)
+        exposed = reasoning(original) if short_words and i in targets else ""
+        message["reasoning_content"] = exposed if exposed and len(exposed.split()) <= short_words else ""
+        messages.append(message)
     return dict(
         messages=messages,
         tools=row["tools"],
         label_turns=labels,
-        no_loss_turns=row.get("no_loss_turns", []),
+        no_loss_turns=no_loss,
         steps=[],
         run_id=row["run_id"],
     )
@@ -783,6 +823,87 @@ def validate_pair(row, pair):
     return "expert"
 
 
+def _file_sha256(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def _write_case_map(path, observations, diagnostic):
+    """Keep diagnostic and eligible repeats separate, including incomplete attempts."""
+    groups = defaultdict(list)
+    patterns = defaultdict(set)
+    for o in observations:
+        exclusion = diagnostic.get(o.run, "")
+        groups[o.origin, o.collection, o.family, o.variant, o.case, o.model, o.role, o.group, exclusion].append(o)
+        family_patterns = patterns[o.family]
+        if o.pattern is not None:
+            family_patterns.add(o.pattern)
+
+    with path.open("xb") as stream:
+        for key in sorted(groups):
+            group = groups[key]
+            first = group[0]
+            exclusion = key[-1]
+            record = dict(
+                origin=first.origin,
+                collection=first.collection,
+                sandbox=first.family,
+                variant=first.variant,
+                scenario=first.case,
+                model=first.model,
+                role=first.role,
+                pattern=first.pattern,
+                repeat_group_id=first.group,
+                repeats=sorted(o.repeat for o in group),
+                reasoning_effort=first.effort,
+                route=first.route,
+                model_revision=first.revision,
+                source_state=first.checkpoint,
+                attempts=len(group),
+                passes=sum(o.passed is True for o in group),
+                failures=sum(o.passed is False for o in group),
+                incomplete=sum(o.passed is None for o in group),
+            )
+            if exclusion:
+                record["training_exclusion"] = exclusion
+            stream.write(encoded(record))
+    return {family: sorted(values) for family, values in sorted(patterns.items())}
+
+
+def _write_jsonl(stream, rows):
+    """Hash the exact bytes written, including the newline on each record."""
+    digest = sha256()
+    for row in rows:
+        line = encoded(row)
+        stream.write(line)
+        digest.update(line)
+    return digest.hexdigest()
+
+
+def _write_recipe(directory, name, rows):
+    with (directory / "arms" / f"{name}.jsonl").open("xb") as stream:
+        checksum = _write_jsonl(stream, rows)
+    return {"examples": len(rows), "sha256": checksum}
+
+
+def _write_arms(directory, arms, *, plain_forks=None, bounded_forks=None):
+    counts = {}
+    for arm, rows in arms.items():
+        bounded = None
+        if arm in ("A8", "A9"):
+            bounded = distinct_corrections(rows, bounded_forks)
+            rows = distinct_corrections(rows, plain_forks)
+        counts[arm] = {"recipe": RECIPE_NAMES[arm], **_write_recipe(directory, arm, rows)}
+        if bounded is not None and bounded != rows:
+            counts[arm]["with_short_reasoning"] = _write_recipe(directory, arm + "-short", bounded)
+    return counts
+
+
+def _comparison_dir(bundle, index):
+    # The first comparison is a standalone v3 freeze. Others store only the four varying recipes.
+    return bundle if index == 0 else bundle / f"comparison-{index}"
+
+
 def freeze(
     root,
     dest,
@@ -791,12 +912,14 @@ def freeze(
     short_words=256,
     variant_family="P9",
     second_family="P10",
+    additional_comparisons=(),
     node_rows=(),
     restated=(),
     student_model=None,
     student_revisions=(),
 ):
-    if dest.exists() or not 1 <= short_words <= 4096 or variant_family == second_family:
+    families = [(variant_family, second_family), *additional_comparisons]
+    if dest.exists() or not 1 <= short_words <= 4096 or any(a == b for a, b in families):
         raise ValueError("invalid or existing training output")
     if student_model is not None and (
         not isinstance(student_model, str)
@@ -815,7 +938,6 @@ def freeze(
     pair_student_models = {}
     pair_revisions = {}
     distinct_pair_runs = set()
-    seen = set()
     provenance = {}
     diagnostic = {}
     diagnostic_pairs = Counter()
@@ -831,9 +953,8 @@ def freeze(
                 o = observation(
                     row, short_words, node=node, student_revisions=allowed_revisions, for_archive=not node
                 )
-                if o.run in seen:
+                if o.run in provenance:
                     raise ValueError("duplicate source ID")
-                seen.add(o.run)
                 observations.append(o)
                 blob = encoded(row)
                 row_hash = sha256(blob).hexdigest()
@@ -883,7 +1004,7 @@ def freeze(
                     add(row, None, source, True)
 
             def teacher_by_id(run):
-                if run not in seen:
+                if run not in provenance:
                     raise ValueError("unknown teacher in frozen snapshot")
                 prefix = ""
                 if run in diagnostic:
@@ -908,7 +1029,7 @@ def freeze(
             for rec in records:
                 key = rec["run_id"]
                 if (
-                    key in seen
+                    key in provenance
                     or key in restatement_models
                     or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
                 ):
@@ -939,6 +1060,15 @@ def freeze(
                 restatement_models[key] = (rec_model.lower(), rec["model_revision"])
                 archive_entry(z, "restatements/" + key + ".jsonl", encoded(rec))
                 lineage.update(encoded([key, digest(rec)]))
+
+        # A closed ZipFile still owns its full member index. Release it before writing metadata.
+        del z
+        with (bundle / "provenance.json").open("x", encoding="utf-8", newline="\n") as stream:
+            stream.writelines(_JSON.iterencode(provenance))
+            stream.write("\n")
+        del provenance
+        patterns = _write_case_map(bundle / "case-map.jsonl", observations, diagnostic)
+
         eligible = [o for o in observations if o.run not in diagnostic]
         present_students = (
             {
@@ -961,19 +1091,18 @@ def freeze(
             run: model for run, (model, revision) in restatement_models.items()
             if revision == active_revision and not original_native_inkling(model, revision)
         }
-        selected_controls = {}
-        arms = make_arms(
+        arms, comparisons = _common_arms(
             current,
             corrections,
             current_restatements.keys(),
-            variant_family,
-            second_family,
             student_model=selected_student,
             pair_student_models={run: model for run, model in pair_student_models.items()
                                  if not pair_revisions[run] or pair_revisions[run] == active_revision},
             restatement_models=current_restatements,
-            comparison_controls=selected_controls,
         )
+        (bundle / "arms").mkdir(mode=0o700)
+        counts = _write_arms(bundle, arms, plain_forks=plain_forks, bounded_forks=bounded_forks)
+        del arms
         subnet_arms = make_subnet_arms(
             eligible,
             corrections,
@@ -981,101 +1110,14 @@ def freeze(
             pair_student_models=pair_student_models,
             distinct_pair_runs=distinct_pair_runs,
         )
-        (bundle / "arms").mkdir(mode=0o700)
-        counts = {}
-        for arm, rows in arms.items():
-            bounded = None
-            if arm in ("A8", "A9"):
-                bounded = distinct_corrections(rows, bounded_forks)
-                rows = distinct_corrections(rows, plain_forks)
-            content = b"".join(encoded(r) for r in rows)
-            (bundle / "arms" / f"{arm}.jsonl").write_bytes(content)
-            counts[arm] = {
-                "recipe": ARM_NAMES[int(arm[1:]) - 1],
-                "examples": len(rows),
-                "sha256": sha256(content).hexdigest(),
-            }
-            if bounded is not None and bounded != rows:
-                bounded_content = b"".join(encoded(r) for r in bounded)
-                (bundle / "arms" / f"{arm}-short.jsonl").write_bytes(bounded_content)
-                counts[arm]["with_short_reasoning"] = {
-                    "examples": len(bounded), "sha256": sha256(bounded_content).hexdigest(),
-                }
-        subnet_counts = {}
-        for arm, rows in subnet_arms.items():
-            content = b"".join(encoded(r) for r in rows)
-            (bundle / "arms" / f"{arm}.jsonl").write_bytes(content)
-            subnet_counts[arm] = {
-                "recipe": SUBNET_ARM_NAMES[int(arm[1:]) - 1],
-                "examples": len(rows),
-                "sha256": sha256(content).hexdigest(),
-            }
-        controls = {}
-        for arm in ("A12", "A13"):
-            matches = selected_controls[arm]
-            content = b"".join(encoded(r) for r in matches)
-            (bundle / "arms" / (arm + "-control.jsonl")).write_bytes(content)
-            controls[arm] = {
-                "examples": len(matches),
-                "sha256": sha256(content).hexdigest(),
-            }
-        maps = defaultdict(list)
-        for o in observations:
-            maps[
-                (
-                    o.origin,
-                    o.collection,
-                    o.family,
-                    o.variant,
-                    o.case,
-                    o.model,
-                    o.role,
-                    o.group,
-                    diagnostic.get(o.run, ""),
-                )
-            ].append(o)
-        with (bundle / "case-map.jsonl").open("xb") as f:
-            for key, g in sorted(maps.items()):
-                origin, coll, fam, v, case, model, role, group_id, exclusion = key
-                f.write(
-                    encoded(
-                        dict(
-                            origin=origin,
-                            collection=coll,
-                            sandbox=fam,
-                            variant=v,
-                            scenario=case,
-                            model=model,
-                            role=role,
-                            pattern=g[0].pattern,
-                            repeat_group_id=group_id,
-                            **({"training_exclusion": exclusion} if exclusion else {}),
-                            repeats=sorted(o.repeat for o in g),
-                            reasoning_effort=g[0].effort,
-                            route=g[0].route,
-                            model_revision=g[0].revision,
-                            source_state=g[0].checkpoint,
-                            attempts=len(g),
-                            passes=sum(o.passed is True for o in g),
-                            failures=sum(o.passed is False for o in g),
-                            incomplete=sum(o.passed is None for o in g),
-                        )
-                    )
-                )
-        (bundle / "provenance.json").write_bytes(encoded(provenance))
-        with (bundle / "sources.zip").open("rb") as f:
-            payload = file_digest(f, "sha256").hexdigest()
-        manifest = {
+        subnet_counts = _write_arms(bundle, subnet_arms)
+        common = {
             "schema": "collection.sales-training-freeze.v3",
             "snapshot": snapshot,
-            "source_sha256": payload,
+            "source_sha256": _file_sha256(bundle / "sources.zip"),
             "lineage_sha256": lineage.hexdigest(),
-            "provenance_sha256": sha256(
-                (bundle / "provenance.json").read_bytes()
-            ).hexdigest(),
-            "case_map_sha256": sha256(
-                (bundle / "case-map.jsonl").read_bytes()
-            ).hexdigest(),
+            "provenance_sha256": _file_sha256(bundle / "provenance.json"),
+            "case_map_sha256": _file_sha256(bundle / "case-map.jsonl"),
             "short_reasoning_words": short_words,
             "student_model": selected_student,
             **({"student_revisions": list(allowed_revisions)} if allowed_revisions else {}),
@@ -1086,19 +1128,8 @@ def freeze(
             **({"diagnostic_restatements": dict(Counter(diagnostic_restatements.values()))}
                if diagnostic_restatements else {}),
             "diagnostic_correction_pairs": dict(diagnostic_pairs),
-            "arm_counts": counts,
             "subnet_arm_counts": subnet_counts,
-            "controls": controls,
-            "case_patterns_by_sandbox": {
-                family: sorted(
-                    {
-                        o.pattern
-                        for o in observations
-                        if o.family == family and o.pattern is not None
-                    }
-                )
-                for family in sorted({o.family for o in observations})
-            },
+            "case_patterns_by_sandbox": patterns,
             "verified_outcomes": {
                 "pass": sum(o.passed is True for o in observations),
                 "fail": sum(o.passed is False for o in observations),
@@ -1109,52 +1140,123 @@ def freeze(
             "sandbox_counts": dict(Counter(o.family for o in observations)),
             "collection_counts": dict(Counter(o.collection for o in observations)),
             "source_counts": dict(Counter(o.origin for o in observations)),
-            "matched_controls": {
-                "A12": [variant_family, "base", "brief", "review"],
-                "A13": [variant_family, second_family],
-            },
         }
-        (bundle / "manifest.json").write_bytes(encoded(manifest))
+        for index, (family, second) in enumerate(families):
+            directory = _comparison_dir(bundle, index)
+            if index:
+                directory.mkdir(mode=0o700)
+                (directory / "arms").mkdir(mode=0o700)
+            matched, controls = _matched_arms(comparisons, family, second)
+            arm_counts = {**counts, **_write_arms(directory, matched)}
+            manifest = {
+                **common,
+                "arm_counts": {arm: arm_counts[arm] for arm in ARM_ORDER},
+                "controls": {
+                    arm: _write_recipe(directory, arm + "-control", rows)
+                    for arm, rows in controls.items()
+                },
+                "matched_controls": {
+                    "A12": [family, "base", "brief", "review"],
+                    "A13": [family, second],
+                },
+            }
+            (directory / "manifest.json").write_bytes(encoded(manifest))
+            if index == 0:
+                primary = manifest
         for file in bundle.rglob("*"):
             if file.is_file():
                 file.chmod(0o600)
         bundle.rename(dest)
-    return manifest
+    return primary
 
 
-def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=False):
-    if (
-        arm not in ALL_ARM_ORDER
-        or output.exists()
-        or (control and arm not in {"A12", "A13"})
-    ):
+def _source_version(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _check_output(arm, output, control):
+    if arm not in ALL_ARM_ORDER or output.exists() or (control and arm not in MATCHED_ARMS):
         raise ValueError("unknown training arm, control, or existing destination")
-    manifest = json.loads(read_file(bundle / "manifest.json"))
+
+
+def _manifest(directory):
+    contents = read_file(directory / "manifest.json")
+    manifest = json.loads(contents)
     if manifest["schema"] != "collection.sales-training-freeze.v3":
         raise ValueError("unexpected dataset")
-    source = bundle / "sources.zip"
-    with source.open("rb") as stream:
-        if file_digest(stream, "sha256").hexdigest() != manifest["source_sha256"]:
-            raise ValueError("shared training data changed")
-    name = arm + ("-control" if control else "")
-    if control:
-        expected = manifest["controls"][arm]
-    elif arm in SUBNET_ARM_ORDER:
-        if "subnet_arm_counts" not in manifest or arm not in manifest["subnet_arm_counts"]:
-            raise ValueError(
-                "bundle predates subnet training arms; refreeze the verified snapshot"
-            )
-        expected = manifest["subnet_arm_counts"][arm]
-    else:
-        expected = manifest["arm_counts"][arm]
-        if keep_short_reasoning and "with_short_reasoning" in expected:
-            name += "-short"
-            expected = expected["with_short_reasoning"]
-    recipe = read_file(bundle / "arms" / (name + ".jsonl"))
-    if sha256(recipe).hexdigest() != expected["sha256"]:
-        raise ValueError("training recipe hash differs")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with ZipFile(source) as z, tempfile.NamedTemporaryFile(dir=output.parent) as temp:
+    return manifest, sha256(contents).hexdigest()
+
+
+@contextmanager
+def open_bundle(directory):
+    """Keep one verified descriptor and ZIP directory for this freeze's recipes."""
+    manifest, checksum = _manifest(directory)
+    source = directory / "sources.zip"
+    version = _source_version(source.stat())
+    with _verified_zip(source, manifest["source_sha256"], "shared training data changed") as archive:
+        yield FrozenBundle(directory, manifest, checksum, archive, version, source)
+
+
+@dataclass(frozen=True)
+class FrozenBundle:
+    directory: Path
+    manifest: dict
+    manifest_sha256: str
+    archive: ZipFile
+    source_version: tuple
+    source: Path
+
+    def comparison(self, index):
+        """Index zero includes all arms. Later views contain only matched recipes and controls."""
+        if index == 0:
+            return self
+        directory = _comparison_dir(self.source.parent, index)
+        manifest, checksum = _manifest(directory)
+        shared = ("snapshot", "student_model", "student_revisions", "source_sha256",
+                  "case_map_sha256", "provenance_sha256", "lineage_sha256", "short_reasoning_words")
+        if any(manifest.get(k) != self.manifest.get(k) for k in shared):
+            raise ValueError("comparison inputs differ")
+        return replace(self, directory=directory, manifest=manifest, manifest_sha256=checksum)
+
+    def _recipe(self, arm, control, keep_short_reasoning):
+        manifest = self.manifest
+        name = arm + ("-control" if control else "")
+        if control:
+            expected = manifest["controls"][arm]
+        elif arm in SUBNET_ARM_ORDER:
+            if "subnet_arm_counts" not in manifest or arm not in manifest["subnet_arm_counts"]:
+                raise ValueError(
+                    "bundle predates subnet training arms; refreeze the verified snapshot"
+                )
+            expected = manifest["subnet_arm_counts"][arm]
+        else:
+            expected = manifest["arm_counts"][arm]
+            if keep_short_reasoning and "with_short_reasoning" in expected:
+                name += "-short"
+                expected = expected["with_short_reasoning"]
+        recipe = read_file(self.directory / "arms" / (name + ".jsonl"))
+        if sha256(recipe).hexdigest() != expected["sha256"]:
+            raise ValueError("training recipe hash differs")
+        return recipe, expected["examples"]
+
+    def materialize(self, arm, output, *, control=False, keep_short_reasoning=False) -> tuple[int, str]:
+        """Return the example count and the digest of the rendered file."""
+        _check_output(arm, output, control)
+        recipe, count = self._recipe(arm, control, keep_short_reasoning)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=output.parent) as temp:
+            checksum = _write_jsonl(temp, self._examples(arm, recipe, keep_short_reasoning))
+            temp.flush()
+            os.fsync(temp.fileno())
+            # The private freeze must stay immutable until each output is linked.
+            if _source_version(self.source.stat()) != self.source_version:
+                raise ValueError("shared training data changed")
+            os.link(temp.name, output)
+        return count, checksum
+
+    def _examples(self, arm, recipe, keep_short_reasoning):
+        manifest = self.manifest
+        z = self.archive
 
         def get(run):
             if f"diagnostics/runs/{run}.jsonl" in z.NameToInfo:
@@ -1173,19 +1275,19 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
             else 0
         )
 
-        def shape(r):
-            return trainer_row(r, short_words=keep_words)
+        def shape(row):
+            return _trainer_view(row, keep_words)
 
         for raw in recipe.splitlines():
             item = json.loads(raw)
             if "run" in item:
                 orig = get(item["run"])
-                # A diagnosis turns the original attempt into context, so it keeps no reasoning.
-                example = (trainer_row(orig, short_words=0) if item.get("task") == "diagnose_failure"
-                           else shape(orig))
+                # A diagnosis uses the entire attempt as context.
+                diagnose = item.get("task") == "diagnose_failure"
+                example = _trainer_view(orig, 0 if diagnose else keep_words)
                 if arm == "S1":
                     example["scenario_id"] = orig["scenario_id"]
-                if item.get("task") == "diagnose_failure":
+                if diagnose:
                     first = orig["first_failed_check"]
                     answer = {
                         k: first[k] for k in ("check", "kind", "turn") if k in first
@@ -1223,66 +1325,9 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                         rejected_model=pair["student_model"],
                     )
             elif "chosen" in item:
-                better, worse = get(item["chosen"]), get(item["rejected"])
-                if initial_context(better) != initial_context(worse):
-                    raise ValueError(
-                        "paired trajectories have different initial contexts"
-                    )
-                chosen_row, rejected_row = shape(better), shape(worse)
-                if arm == "S2" and [
-                    _stripped_assistant_turn(m)
-                    for m in better["messages"]
-                    if m.get("role") == "assistant"
-                ] == [
-                    _stripped_assistant_turn(m)
-                    for m in worse["messages"]
-                    if m.get("role") == "assistant"
-                ]:
-                    raise ValueError(
-                        "subnet preference pair has identical visible actions"
-                    )
-                example = {"chosen": chosen_row, "rejected": rejected_row}
-                if arm == "S2":
-                    if better["scenario_id"] != worse["scenario_id"]:
-                        raise ValueError("subnet preference pair crosses scenarios")
-                    example.update(
-                        scenario_id=worse["scenario_id"],
-                        student_failure=(worse.get("experiment") or {}).get("role") == "student",
-                        rejected_model=worse["model"],
-                    )
+                example = _trajectory_pair(arm, get(item["chosen"]), get(item["rejected"]), shape)
             elif "group" in item:
-                if arm == "S3":
-                    facts = [observation(get(rid), manifest["short_reasoning_words"])
-                             for rid, _ in item["group"]]
-                    if (len(facts) != 8 or len({o.run for o in facts}) != 8
-                            or len({o.repeat for o in facts}) != 8
-                            or len({o.matched_case for o in facts}) != 1
-                            or any(o.passed is None or o.collection not in {"C1", "C2"}
-                                   or o.role != "expert" or o.model not in TEACHERS or not o.has_targets
-                                   or not o.route or not o.revision or not o.group
-                                   or _behavior(o) != item.get("behavior") for o in facts)
-                            or [o.score for o in facts] != [score for _, score in item["group"]]
-                            or any(o.score is None for o in facts)
-                            or min(o.score for o in facts) == max(o.score for o in facts)):
-                        raise ValueError("subnet reward group lacks one verified generator policy; refreeze")
-                example = {
-                    "members": [
-                        {"run_id": rid, "reward": score, "row": shape(get(rid))}
-                        for rid, score in item["group"]
-                    ]
-                }
-                if arm == "S3":
-                    example.update(behavior=item["behavior"], scenario_id=facts[0].case)
-                if arm == "A14":
-                    rows = [get(rid) for rid, _ in item["group"]]
-                    models = {(r["model"].lower(), r["model_revision"]) for r in rows}
-                    if len(models) != 1 or len({r["scenario_id"] for r in rows}) != 1:
-                        raise ValueError("reward group crosses student checkpoints or scenarios")
-                    model, revision = models.pop()
-                    allowed = manifest.get("student_revisions") or [APPROVED_STUDENTS.get(model)]
-                    if model != (manifest.get("student_model") or model) or revision not in allowed:
-                        raise ValueError("reward group belongs to another student checkpoint")
-                    example.update(model_revision=revision, scenario_id=rows[0]["scenario_id"])
+                example = _reward_group(arm, item, manifest, get, shape)
             else:
                 record = read_member(z, f"restatements/{item['restatement']}.jsonl")
                 rec_model = record.get("student_model") or record.get("model") or ""
@@ -1290,11 +1335,72 @@ def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=Fals
                     raise ValueError("bf16 restatement uses the native mixed-weight checkpoint; refreeze the verified snapshot")
                 get(record["teacher_run_id"])
                 example = shape(record)
-            temp.write(encoded(example))
-        temp.flush()
-        os.fsync(temp.fileno())
-        os.link(temp.name, output)
-    return expected["examples"]
+            yield example
+
+
+def materialize(bundle, arm, output, *, control=False, keep_short_reasoning=False):
+    """Render one standalone recipe with the same checks used by the full download."""
+    # Fail invalid CLI requests before scanning a potentially large source archive.
+    _check_output(arm, output, control)
+    with open_bundle(bundle) as frozen:
+        count, _ = frozen.materialize(arm, output, control=control, keep_short_reasoning=keep_short_reasoning)
+        return count
+
+
+def _trajectory_pair(arm, better, worse, shape):
+    if initial_context(better) != initial_context(worse):
+        raise ValueError("paired trajectories have different initial contexts")
+    example = {"chosen": shape(better), "rejected": shape(worse)}
+    if arm == "S2":
+        if _same_actions(better["messages"], worse["messages"]):
+            raise ValueError("subnet preference pair has identical visible actions")
+        if better["scenario_id"] != worse["scenario_id"]:
+            raise ValueError("subnet preference pair crosses scenarios")
+        example.update(
+            scenario_id=worse["scenario_id"],
+            student_failure=(worse.get("experiment") or {}).get("role") == "student",
+            rejected_model=worse["model"],
+        )
+    return example
+
+
+def _reward_group(arm, item, manifest, get, shape):
+    members = []
+    facts = []
+    models = set()
+    scenarios = set()
+    for rid, score in item["group"]:
+        row = get(rid)
+        if arm == "S3":
+            facts.append(_RunFacts(**_run_fields(row, manifest["short_reasoning_words"])))
+        if arm == "A14":
+            models.add((row["model"].lower(), row["model_revision"]))
+            scenarios.add(row["scenario_id"])
+        members.append({"run_id": rid, "reward": score, "row": shape(row)})
+
+    example = {"members": members}
+    if arm == "S3":
+        scores = [o.score for o in facts]
+        if (len(facts) != 8 or len({o.run for o in facts}) != 8
+                or len({o.repeat for o in facts}) != 8
+                or len({o.matched_case for o in facts}) != 1
+                or any(o.passed is None or o.collection not in {"C1", "C2"}
+                       or o.role != "expert" or o.model not in TEACHERS or not o.has_targets
+                       or not o.route or not o.revision or not o.group
+                       or _behavior(o) != item.get("behavior") for o in facts)
+                or scores != [score for _, score in item["group"]]
+                or None in scores or min(scores) == max(scores)):
+            raise ValueError("subnet reward group lacks one verified generator policy; refreeze")
+        example.update(behavior=item["behavior"], scenario_id=facts[0].case)
+    if arm == "A14":
+        if len(models) != 1 or len(scenarios) != 1:
+            raise ValueError("reward group crosses student checkpoints or scenarios")
+        model, revision = models.pop()
+        allowed = manifest.get("student_revisions") or [APPROVED_STUDENTS.get(model)]
+        if model != (manifest.get("student_model") or model) or revision not in allowed:
+            raise ValueError("reward group belongs to another student checkpoint")
+        example.update(model_revision=revision, scenario_id=scenarios.pop())
+    return example
 
 
 def signed_students(
@@ -1397,6 +1503,55 @@ def signed_restatements(
             }
 
 
+def signed_inputs(node_bundles, restatement_bundles, champion_repo, poet_repo, *, student_revisions=()):
+    """Verify producer inputs against pinned builders and resolve teachers during the freeze."""
+    if not node_bundles and not restatement_bundles:
+        return (), ()
+    from lab_arena.collection_node_runs import node_registry
+    from lab_arena.collection_programs import sandbox
+    from lab_arena.collection_workflow import workflow_sources
+
+    key_file = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
+    if not key_file or not champion_repo or not poet_repo:
+        raise ValueError(
+            "signed node input requires the pinned producer public key and both source checkouts"
+        )
+    key = Path(key_file)
+
+    def sources(builder):
+        return workflow_sources(champion_repo, poet_repo, corrections=True, builder_revision=builder)
+
+    def sources_for_bundle(bundle):
+        family, registration = node_registry(bundle, key)
+        return sources(sandbox(family, registration)["builder"])
+
+    @contextmanager
+    def builders_for_teacher(teacher):
+        with sources(teacher["builder_commit"]) as (_, builders):
+            yield builders
+
+    nodes = signed_students(
+        node_bundles,
+        None,
+        None,
+        key,
+        sources_for_bundle=sources_for_bundle,
+        student_revisions=student_revisions,
+    )
+
+    def restatements(lookup):
+        return signed_restatements(
+            restatement_bundles,
+            None,
+            key,
+            lookup,
+            builders_for_teacher=builders_for_teacher,
+            student_revisions=student_revisions,
+        )
+
+    return nodes, restatements
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -1454,49 +1609,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.action == "freeze":
-        nodes = ()
-        restatements = ()
-        if args.node_bundle or args.restatement_bundle:
-            from contextlib import contextmanager
-            from lab_arena.collection_node_runs import node_registry
-            from lab_arena.collection_programs import sandbox
-            from lab_arena.collection_workflow import workflow_sources
-
-            key_file = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
-            if not key_file or not args.champion_repo or not args.poet_repo:
-                parser.error(
-                    "signed node input requires the pinned producer public key and both source checkouts"
-                )
-            key = Path(key_file)
-
-            def sources(builder):
-                return workflow_sources(args.champion_repo, args.poet_repo, corrections=True, builder_revision=builder)
-
-            def sources_for_bundle(bundle):
-                family, registration = node_registry(bundle, key)
-                return sources(sandbox(family, registration)["builder"])
-
-            @contextmanager
-            def builders_for_teacher(teacher):
-                with sources(teacher["builder_commit"]) as (_, builders):
-                    yield builders
-
-            nodes = signed_students(
-                args.node_bundle,
-                None,
-                None,
-                key,
-                sources_for_bundle=sources_for_bundle,
+        try:
+            nodes, restatements = signed_inputs(
+                args.node_bundle, args.restatement_bundle, args.champion_repo, args.poet_repo,
                 student_revisions=args.student_revision,
             )
-            restatements = lambda lookup: signed_restatements(
-                args.restatement_bundle,
-                None,
-                key,
-                lookup,
-                builders_for_teacher=builders_for_teacher,
-                student_revisions=args.student_revision,
-            )
+        except ValueError as error:
+            parser.error(str(error))
         m = freeze(
             args.export_root,
             args.output,

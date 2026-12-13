@@ -191,6 +191,91 @@ def test_shared_rows_materialize_genuine_training_objectives(tmp_path, monkeypat
         f.materialize(dest, "A5", tmp_path / "tampered")
 
 
+def test_indented_reasoning_uses_the_same_offsets_for_both_tags():
+    run = row("tagged", f.CLOSE, 1, True)
+    run["messages"][-1] = {"role": "assistant", "content": "  \n<think>two words</think> final"}
+    shaped = f.trainer_row(run, short_words=2)
+    assert shaped["messages"][-1] == {"role": "assistant", "content": "final", "reasoning_content": "two words"}
+    assert f.trainer_row(run, short_words=1)["messages"][-1]["reasoning_content"] == ""
+
+
+def test_render_skips_discarded_reasoning_and_recursive_message_copies(tmp_path, monkeypatch):
+    teacher = row("tool", f.CLOSE, 1, True)
+    call = {"id": "id", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    teacher["messages"][2].update(tool_calls=[call], reasoning="prefix")
+    teacher["messages"].extend([
+        {"role": "tool", "tool_call_id": "id", "content": "result"},
+        {"role": "assistant", "content": "hold", "reasoning_details": [
+            {"type": "reasoning.text", "text": "verified"}
+        ]},
+    ])
+    teacher.update(label_turns=[2, 4], no_loss_turns=[2])
+    original = f.encoded(teacher)
+    expected = f.trainer_row(teacher)
+    bounded = f.trainer_row(teacher, short_words=256)
+    assert [bounded["messages"][i]["reasoning_content"] for i in (2, 4)] == ["", "verified"]
+    assert f.encoded(teacher) == original
+
+    monkeypatch.setattr(f, "packs", lambda *_: iter([(teacher, None, "archive")]))
+    bundle = tmp_path / "bundle"
+    f.freeze(tmp_path, bundle, snapshot="1" * 64)
+    seen = []
+    extract = f.reasoning
+
+    def record(message):
+        seen.append(message["content"])
+        return extract(message)
+
+    def unexpected_copy(*args, **kwargs):
+        pytest.fail("rendering an owned archive record should not copy its nested payloads")
+
+    monkeypatch.setattr(f, "reasoning", record)
+    monkeypatch.setattr(f, "deepcopy", unexpected_copy)
+    for arm, wanted in (("A5", expected), ("A6", bounded)):
+        output = tmp_path / (arm + ".jsonl")
+        assert f.materialize(bundle, arm, output) == 1
+        assert output.read_bytes() == f.encoded(wanted)
+    assert seen == ["hold"]
+    with ZipFile(bundle / "sources.zip") as z:
+        assert z.read("runs/tool.jsonl") == original
+
+    # A standalone caller can edit nested messages independently of its input.
+    expected["messages"][2]["tool_calls"][0]["function"]["name"] = "other"
+    assert f.encoded(teacher) == original
+
+
+def test_existing_destination_fails_before_reading_the_bundle(tmp_path):
+    output = tmp_path / "A5.jsonl"
+    output.write_bytes(b"prior")
+    with pytest.raises(ValueError, match="existing destination"):
+        f.materialize(tmp_path / "missing", "A5", output)
+    assert output.read_bytes() == b"prior"
+
+
+def test_changed_source_cannot_publish_a_recipe(tmp_path, monkeypatch):
+    teacher = row("teacher", f.CLOSE, 1, True)
+    monkeypatch.setattr(f, "packs", lambda *_: iter([(teacher, None, "archive")]))
+    bundle = tmp_path / "freeze"
+    f.freeze(tmp_path, bundle, snapshot="1" * 64)
+    source = bundle / "sources.zip"
+    digest = f.file_digest
+
+    def replace_after_hash(stream, algorithm):
+        result = digest(stream, algorithm)
+        other = tmp_path / "other.zip"
+        with ZipFile(other, "w") as archive:
+            changed = dict(teacher, messages=[*teacher["messages"][:2], {"role": "assistant", "content": "changed"}])
+            archive.writestr("runs/teacher.jsonl", f.encoded(changed))
+        other.replace(source)
+        return result
+
+    monkeypatch.setattr(f, "file_digest", replace_after_hash)
+    output = tmp_path / "A5.jsonl"
+    with pytest.raises(ValueError, match="shared training data changed"):
+        f.materialize(bundle, "A5", output)
+    assert not output.exists()
+
+
 def test_no_heldout_high_effort_or_counterfactual_leakage():
     for variant, seed in (("base", 101), ("heldout", 40_000_018), ("base", 40_000_018)):
         r = row("r", f.FAR, 1, True)
@@ -212,7 +297,7 @@ def test_no_heldout_high_effort_or_counterfactual_leakage():
         f.observation(r, 256, node=True)
 
 
-def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path):
+def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path, monkeypatch):
     from hashlib import sha256
     from zipfile import ZipFile
 
@@ -246,9 +331,52 @@ def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path):
     index.write_bytes(idx)
     index.chmod(0o600)
     assert [record[0]["run_id"] for record in f.packs(root, ident)] == ["good"]
-    archive.write_bytes(archive.read_bytes() + b"x")
+
+    digest = f.file_digest
+
+    def replace_after_hash(stream, algorithm):
+        result = digest(stream, algorithm)
+        replacement = tmp_path / "replacement.zip"
+        with ZipFile(replacement, "w") as z:
+            z.writestr("metadata.json", f.encoded({"dataset_sha256": group["dataset_sha256"]}))
+            z.writestr("trajectories/good.jsonl", f.encoded(dict(row1, messages=[])))
+        replacement.replace(archive)
+        return result
+
+    # The current reader must finish on the bytes it verified. The next
+    # reader must verify the replacement before attempting to decode it.
+    with monkeypatch.context() as changed:
+        changed.setattr(f, "file_digest", replace_after_hash)
+        assert list(f.packs(root, ident)) == [(row1, None, group["archive_sha256"])]
     with pytest.raises(ValueError, match="archive hash"):
         list(f.packs(root, ident))
+
+
+def test_freeze_streams_canonical_metadata_without_whole_file_reads(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    rows = [row("z-last", f.CLOSE, 1, True), row("a-first", f.FAR, 2, False)]
+    source = 'archive "α"'
+    monkeypatch.setattr(f, "packs", lambda *_: ((r, None, source) for r in rows))
+    read_bytes = Path.read_bytes
+
+    def bounded_read(path):
+        assert path.name not in {"provenance.json", "case-map.jsonl"}
+        return read_bytes(path)
+
+    bundle = tmp_path / "bundle"
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "read_bytes", bounded_read)
+        manifest = f.freeze(tmp_path, bundle, snapshot="1" * 64)
+
+    provenance = {
+        r["run_id"]: {"archive": source, "trajectory": sha256(f.encoded(r)).hexdigest()}
+        for r in rows
+    }
+    assert (bundle / "provenance.json").read_bytes() == f.encoded(provenance)
+    for name, field in (("provenance.json", "provenance_sha256"), ("case-map.jsonl", "case_map_sha256")):
+        assert sha256((bundle / name).read_bytes()).hexdigest() == manifest[field]
+    assert manifest["case_patterns_by_sandbox"] == {"P9": [145]}
 
 
 def test_retired_policy_preserves_diagnostics_and_removes_all_training_uses(tmp_path, monkeypatch):
@@ -320,32 +448,36 @@ def test_retired_policy_preserves_diagnostics_and_removes_all_training_uses(tmp_
         f.freeze(tmp_path, tmp_path / "restatements", snapshot="a"*64, restated=restate)
 
 
+def correction_rows(prior, source_kind):
+    for rid, rationale, rejected in (
+        ("alpha", "Grant was revoked.", "send"),
+        ("beta", "Grant was revoked.", "send"),
+        ("gamma", "Consent has expired.", "send"),
+        ("delta", "Grant was revoked.", "contact later"),
+    ):
+        run = row(rid, f.FAR, 1, True)
+        run["experiment"]["role"] = "continuation"
+        run["experiment"]["program"].update(collection="C4", source_kind=source_kind)
+        run["messages"][-1]["reasoning"] = rationale
+        pair = dict(
+            run_id=rid, scenario_id=run["scenario_id"], split=run["split"],
+            context=run["messages"][:-1], chosen=run["messages"][-1],
+            rejected={"role": "assistant", "content": rejected}, tools=[],
+            student_model=prior, source_sha256="aa", checkpoint_sha256="bb",
+            step_checks={"same_pre_state": True},
+        )
+        if rid == "beta":
+            del pair["tools"]  # An older source kept the registered tools on its native run.
+        yield run, pair, "archive"
+
+
 @pytest.mark.parametrize("arm, prior, source_kind", [
     ("A8", f.STUDENT, "node_student"),
     ("A9", f.CLOSE, "funded_failure"),
 ])
 def test_correction_recipes_count_distinct_supervised_forks(tmp_path, monkeypatch, arm, prior, source_kind):
     def stream(*_):
-        for rid, rationale, rejected in (
-            ("alpha", "Grant was revoked.", "send"),
-            ("beta", "Grant was revoked.", "send"),
-            ("gamma", "Consent has expired.", "send"),
-            ("delta", "Grant was revoked.", "contact later"),
-        ):
-            run = row(rid, f.FAR, 1, True)
-            run["experiment"]["role"] = "continuation"
-            run["experiment"]["program"].update(collection="C4", source_kind=source_kind)
-            run["messages"][-1]["reasoning"] = rationale
-            pair = dict(
-                run_id=rid, scenario_id=run["scenario_id"], split=run["split"],
-                context=run["messages"][:-1], chosen=run["messages"][-1],
-                rejected={"role": "assistant", "content": rejected}, tools=[],
-                student_model=prior, source_sha256="aa", checkpoint_sha256="bb",
-                step_checks={"same_pre_state": True},
-            )
-            if rid == "beta":
-                del pair["tools"]  # An older source kept the registered tools on its native run.
-            yield run, pair, "archive"
+        return correction_rows(prior, source_kind)
 
     monkeypatch.setattr(f, "packs", stream)
     bundle = tmp_path / "freeze"

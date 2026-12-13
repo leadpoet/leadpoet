@@ -1,21 +1,24 @@
 """Refresh the private trainer download from one export snapshot and the admitted node bundles."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager
+from dataclasses import dataclass
 import fcntl
 import gzip
-from hashlib import sha256, file_digest
+from hashlib import file_digest, sha256
+from io import BytesIO
 import json
 import multiprocessing
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import tarfile
 import zlib
 
 from scripts import freeze_sales_sandbox as training
-from scripts.collection_review import read_file
+from scripts.collection_review import open_bounded_file, read_file
 from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
 
 
@@ -79,27 +82,33 @@ def current_download(path, identity):
     if not path.is_file():
         return False
     try:
-        with gzip.open(path, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r|") as archive:
+        # GzipFile already buffers decompressed data. Read each member fully in order
+        # so tar never has to seek backwards and replay the gzip stream.
+        with gzip.open(path, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r:") as archive:
             member = archive.next()
             if not member or member.name != "delivery.json" or not member.isfile() or member.size > 4 << 20:
                 return False
             header = json.load(archive.extractfile(member))
             if not isinstance(header, dict) or header.get("inputs") != identity:
                 return False
-            expected = header.get("files")
-            if not isinstance(expected, dict) or not expected:
+            remaining = header.get("files")
+            if not isinstance(remaining, dict) or not remaining or "delivery.json" in remaining:
                 return False
-            remaining = dict(expected)
-            while member := archive.next():
-                if not member.isfile() or member.name not in remaining:
+            while remaining:
+                member = archive.next()
+                if not member or not member.isfile() or member.name not in remaining:
                     return False
                 with archive.extractfile(member) as stream:
                     if file_digest(stream, "sha256").hexdigest() != remaining.pop(member.name):
                         return False
-            # Check the gzip footer even when tar ends before the compressed stream.
-            while compressed.read(1 << 20):
-                pass
-            return not remaining
+            # Only zero padding and the two tar end blocks may follow the last payload.
+            # Reading to EOF also checks the gzip footer.
+            padding = 0
+            while chunk := compressed.read(1 << 20):
+                if chunk.strip(b"\0"):
+                    return False
+                padding += len(chunk)
+            return padding >= 2 * tarfile.BLOCKSIZE
     except (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError, UnicodeDecodeError, json.JSONDecodeError):
         return False
 
@@ -135,6 +144,102 @@ def refresh_models(root, directory, *, snapshot=None):
             yield inkling, pending.result()
 
 
+def _private_member(name, size):
+    """Keep local owners and timestamps out of the trainer download."""
+    info = tarfile.TarInfo(name)
+    info.mode = 0o600
+    info.size = size
+    return info
+
+
+class _HashingReader:
+    """Hash only the bytes copied into the tar member."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = sha256()
+
+    def read(self, size):
+        data = self.stream.read(size)
+        self.digest.update(data)
+        return data
+
+
+@dataclass(frozen=True)
+class _Payload:
+    path: Path
+    checksum: str
+
+    def add_to(self, archive, name):
+        # These private files can exceed the in-memory review limit. Stream them in chunks.
+        with open_bounded_file(self.path, maximum=sys.maxsize) as (stream, size):
+            reader = _HashingReader(stream)
+            archive.addfile(_private_member(name, size), reader)
+            if reader.digest.hexdigest() != self.checksum:
+                raise ValueError(f"{name} changed before packaging completed")
+
+
+def _render_arms(frozen, temp, label, arms):
+    """Render this comparison's recipes in delivery order from a single open ZIP."""
+    files = {}
+
+    def render(arm, suffix="", **options):
+        name = arm + suffix + ".jsonl"
+        path = temp / (label + "-" + name)
+        _, checksum = frozen.materialize(arm, path, **options)
+        files[label + "/" + name] = _Payload(path, checksum)
+
+    for arm in arms:
+        render(arm)
+        if arm in training.MATCHED_ARMS:
+            render(arm, "-control", control=True)
+        if "with_short_reasoning" in frozen.manifest["arm_counts"].get(arm, {}):
+            render(arm, "-short", keep_short_reasoning=True)
+    return files
+
+
+def _render_comparisons(bundle, temp, identity):
+    """Build each manifest and the payload list in the trainer's established order."""
+    files = {}
+    metadata = {}
+    with training.open_bundle(bundle) as frozen:
+        for i, pair in enumerate(identity["comparisons"]):
+            comparison = frozen.comparison(i)
+            manifest = comparison.manifest
+            if (
+                manifest["snapshot"] != identity["snapshot"]
+                or manifest["student_model"] != identity["model"].lower()
+                or manifest["matched_controls"]["A13"] != pair
+            ):
+                raise ValueError("comparison inputs differ")
+            label = "-".join(pair)
+            metadata[label] = {"counts": manifest["arm_counts"], "controls": manifest["controls"]}
+            files[label + "/manifest.json"] = _Payload(
+                comparison.directory / "manifest.json", comparison.manifest_sha256
+            )
+            if not i:
+                files["sources.zip"] = _Payload(bundle / "sources.zip", manifest["source_sha256"])
+                files["case-map.jsonl"] = _Payload(bundle / "case-map.jsonl", manifest["case_map_sha256"])
+            arms = training.MATCHED_ARMS if i else training.ALL_ARM_ORDER
+            files.update(_render_arms(comparison, temp, label, arms))
+    return files, metadata
+
+
+def _publish_download(output, temp, identity, files, metadata):
+    """Write the header first, then verify every payload in the same pass that packages it."""
+    sums = {name: payload.checksum for name, payload in files.items()}
+    delivery = dict(inputs=identity, source_sha256=sums["sources.zip"], comparisons=metadata, files=sums)
+    header = training.encoded(delivery)
+    staged = temp / "ready.tar.gz"
+    with tarfile.open(staged, "w:gz", compresslevel=1, copybufsize=1 << 20) as archive:
+        archive.addfile(_private_member("delivery.json", len(header)), BytesIO(header))
+        for name, payload in files.items():
+            payload.add_to(archive, name)
+    # Keep the previous download available until the new one is complete.
+    staged.chmod(0o600)
+    os.replace(staged, output)
+
+
 def _write_download(root, output, student_model, snapshot):
     paid = root / "pilot" / "paid"
     if student_model not in (training.STUDENT, training.INKLING_STUDENT):
@@ -164,53 +269,16 @@ def _write_download(root, output, student_model, snapshot):
         return False
     with TemporaryDirectory(dir=output.parent) as td:
         temp = Path(td)
-        base = ["freeze", "--snapshot", snapshot, "--export-root", str(exports),
-                "--champion-repo", str(agent), "--poet-repo", str(poet), "--student-model", student_model]
-        for flag, paths in (("--node-bundle", nodes), ("--restatement-bundle", restated)):
-            for path in paths:
-                base.extend([flag, str(path)])
-        files = {}
-        metadata = {}
-        for i, (family, second) in enumerate(identity["comparisons"]):
-            bundle = temp / ("freeze-" + family)
-            with open(os.devnull, "w") as sink, redirect_stdout(sink):
-                training.main([*base, "--output", str(bundle), "--variant-family", family, "--second-family", second])
-            m = json.loads(read_file(bundle / "manifest.json"))
-            if m["snapshot"] != snapshot or (i and m["source_sha256"] != source_hash):
-                raise ValueError("comparison inputs differ")
-            source_hash = m["source_sha256"]
-            label = family + "-" + second
-            metadata[label] = {"counts": m["arm_counts"], "controls": m["controls"]}
-            files[label + "/manifest.json"] = bundle / "manifest.json"
-            if not i:
-                files["sources.zip"] = bundle / "sources.zip"
-                files["case-map.jsonl"] = bundle / "case-map.jsonl"
-            arms = ("A12", "A13") if i else training.ALL_ARM_ORDER
-            for arm in arms:
-                for ctrl in ((False, True) if arm in ("A12", "A13") else (False,)):
-                    fname = arm + ("-control" if ctrl else "") + ".jsonl"
-                    path = temp / (label + "-" + fname)
-                    training.materialize(bundle, arm, path, control=ctrl)
-                    files[label + "/" + fname] = path
-                if "with_short_reasoning" in m["arm_counts"].get(arm, {}):
-                    fname = arm + "-short.jsonl"
-                    path = temp / (label + "-" + fname)
-                    training.materialize(bundle, arm, path, keep_short_reasoning=True)
-                    files[label + "/" + fname] = path
-        sums = {}
-        for name, path in files.items():
-            with path.open("rb") as f:
-                sums[name] = file_digest(f, "sha256").hexdigest()
-        delivery = dict(inputs=identity, source_sha256=source_hash, comparisons=metadata, files=sums)
-        header = temp / "delivery.json"
-        header.write_bytes(training.encoded(delivery))
-        staged = temp / "ready.tar.gz"
-        with tarfile.open(staged, "w:gz", compresslevel=1) as archive:
-            archive.add(header, arcname="delivery.json")
-            for name, path in files.items():
-                archive.add(path, arcname=name, recursive=False)
-        # Keep the previous download available until the new one is complete.
-        os.replace(staged, output)
+        bundle = temp / "freeze"
+        node_rows, restated_rows = training.signed_inputs(nodes, restated, agent, poet)
+        (first, second), *additional = identity["comparisons"]
+        training.freeze(
+            exports, bundle, snapshot=snapshot, student_model=student_model,
+            node_rows=node_rows, restated=restated_rows,
+            variant_family=first, second_family=second, additional_comparisons=additional,
+        )
+        files, metadata = _render_comparisons(bundle, temp, identity)
+        _publish_download(output, temp, identity, files, metadata)
         return True
 
 

@@ -13,6 +13,7 @@ from scripts.collection_review import write_new
 from tests.lab_arena.collection_hosted_inkling_c3_test import _hosted_inkling_row
 from tests.lab_arena.collection_judge_test import PROMPT
 from tests.lab_arena.collection_pool_worker_test import pool_fixture, simulation
+from tests.lab_arena.collection_sales_evidence_test import OriginalReply
 
 
 @pytest.mark.parametrize("route,revision", [
@@ -65,7 +66,9 @@ def test_funded_hosted_failure_rescue_and_freeze(pool_fixture, tmp_path, monkeyp
     with monkeypatch.context() as counted:
         counted.setattr(xp, "pool_verified_result", count_replay)
         status = observe(pilot, exports, env.db, env.objects, first)
-    assert native_replays == [last]
+    # A cached student row can predate the sampling marker. Recheck every
+    # authenticated student manifest, including the seven already released.
+    assert sorted(native_replays) == sorted(job["job_id"] for job in env.jobs)
     assert status["released"] == 8 and not status["held"]
     index = json.loads((exports / "snapshots" / (status["snapshot"] + ".json")).read_bytes())
     archive = exports / spec.batch_id / index["offers"][spec.batch_id][sid]["file"]
@@ -84,6 +87,8 @@ def test_funded_hosted_failure_rescue_and_freeze(pool_fixture, tmp_path, monkeyp
     assert {a["model"]: a["budget_microusd"] for a in correction["arms"]} == {
         programs.CLOSE: 55_000, programs.FAR: 55_000}
     assert schedule.stage_followups(**kw, include_c3=True) == []
+    # Only replies with explicit zero reasoning usage can supply a training target.
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     simulation(env, correction, [good[-2:]] * 4)
     status = observe(pilot, exports, env.db, env.objects, status)
     assert status["released"] == 12 and not status["held"]

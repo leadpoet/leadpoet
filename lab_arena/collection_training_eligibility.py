@@ -93,7 +93,15 @@ REASONING_ON_OUTPUT = "reasoning_on_output"
 # A C1 base draw chosen as the lane's reasoning-on control is evaluation-only even if
 # its provider reported no reasoning tokens.
 REASONING_CONTROL = "reasoning_on_control_draw"
-EXPORT_EXCLUSIONS = frozenset({"reasoning_on_output", "anthropic_model_output", REASONING_CONTROL})
+# Dec 13 C1 review. These teacher/family pairs fell below 20% on native off-mode
+# grades. Keep the assessment fixed across freezes until a new review clears it.
+C1_GRADE_FLOOR = "c1_grade_floor"
+C1_EVALUATION_ONLY = frozenset({
+    ("deepseek/deepseek-v4.1-flash-1017", "P7"),
+    ("nvidia/nemotron-3.5-super-vl", "P9"),
+    ("nvidia/nemotron-3.5-super-vl", "P10"),
+})
+EXPORT_EXCLUSIONS = frozenset({"reasoning_on_output", "anthropic_model_output", REASONING_CONTROL, C1_GRADE_FLOOR})
 # Archived rows record this check here, never in training_exclusion, which callers
 # read as "unusable for anything" (correction sourcing, pass-rate measurement).
 EXPORT_EXCLUSION_FIELD = "training_export_exclusion"
@@ -122,7 +130,16 @@ def reasoning_extraction_exclusion(row):
 
 def training_export_exclusion(row):
     """Every check a row must pass before it may leave as a training example."""
-    return row_training_exclusion(row) or reasoning_extraction_exclusion(row)
+    reason = row_training_exclusion(row) or reasoning_extraction_exclusion(row)
+    if reason:
+        return reason
+    experiment = row.get("experiment") or {}
+    program = experiment.get("program") or {}
+    if (program.get("collection") == "C1" and program.get("variant") == "base"
+            and experiment.get("reasoning_control") is False and experiment.get("reasoning_effort") == "none"
+            and (row["model"], program.get("sandbox")) in C1_EVALUATION_ONLY):
+        return C1_GRADE_FLOOR
+    return None
 
 
 # The student side of a correction pair is only ever the rejected action or the context

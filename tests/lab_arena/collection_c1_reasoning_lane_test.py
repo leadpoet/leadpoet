@@ -26,9 +26,57 @@ from tests.lab_arena.collection_judge_test import PROMPT
 CASE = {"scenario_id": "P10-s10000000"}
 
 
+@pytest.mark.parametrize("model,family", [
+    ("nvidia/nemotron-3.5-super-vl", "P9"),
+    ("nvidia/nemotron-3.5-super-vl", "P10"),
+    ("deepseek/deepseek-v4.1-flash-1017", "P7"),
+])
+def test_reviewed_low_pass_pairs_are_measurement_only_at_freeze(model, family):
+    from lab_arena.collection_training_eligibility import row_training_exclusion
+    program = v3.program("C1", family, "base")
+    experiment = {"program": program, "reasoning_control": False, "reasoning_effort": "none"}
+    row = dict(model=model, scenario_id=family+"-s10000002", tokens={"reasoning_tokens": 0},
+               experiment=experiment, verified_complete=True, verified_task_pass=True)
+    assert training_export_exclusion(row) == "c1_grade_floor"
+    assert "c1_grade_floor" in EXPORT_EXCLUSIONS
+    assert row_training_exclusion(row) is None
+    assert training_export_exclusion(dict(row, verified_task_pass=False)) == "c1_grade_floor"
+    assert training_export_exclusion(dict(row, model=v3.FAR)) is None
+    assert training_export_exclusion(dict(row, tokens={"reasoning_tokens": 1})) == REASONING_ON_OUTPUT
+    assert training_export_exclusion(dict(row, experiment=dict(experiment, reasoning_control=True))) == REASONING_CONTROL
+    for collection, other, variant in (("C2", family, "brief"), ("C4", family, "base"), ("C1", "P8", "base")):
+        replacement = dict(program, collection=collection, sandbox=other, variant=variant)
+        assert training_export_exclusion(dict(row, scenario_id=other+"-s10000002",
+                                               experiment=dict(experiment, program=replacement))) is None
+
+
 def _c1(models=v3.TEACHERS):
     raw = _pack(v3.program("C1", "P10", "base"), [CASE], list(models), dict.fromkeys(models, 65_000))
     return xp.load_experiment(raw, PROMPT)
+
+
+def test_grade_floor_preserves_raw_evidence_outside_training(tmp_path, monkeypatch):
+    from zipfile import ZipFile
+    from scripts import freeze_sales_sandbox as freeze
+    from tests.lab_arena.sales_training_freeze_test import row
+
+    model = "nvidia/nemotron-3.5-super-vl"
+    runs = [row("under", model, 1, True), row("negative", model, 2, False),
+            row("keep", v3.FAR, 1, True)]
+    for run in runs:
+        run["experiment"].update(reasoning_effort="none", reasoning_control=False)
+    monkeypatch.setattr(freeze, "packs", lambda *_: ((run, None, "original") for run in runs))
+    dest = tmp_path / "freeze"
+    result = freeze.freeze(tmp_path, dest, snapshot="a" * 64)
+    assert result["diagnostic_runs"] == {"c1_grade_floor": 2}
+    assert result["training_eligible_runs"] == 1
+    with ZipFile(dest / "sources.zip") as archive:
+        for run in runs[:2]:
+            assert json.loads(archive.read("diagnostics/runs/" + run["run_id"] + ".jsonl")) == run
+        assert json.loads(archive.read("runs/keep.jsonl")) == runs[2]
+    for arm in freeze.ARM_ORDER + freeze.SUBNET_ARM_ORDER:
+        recipe = (dest / "arms" / (arm + ".jsonl")).read_text()
+        assert '"under"' not in recipe and '"negative"' not in recipe
 
 
 def test_the_control_share_is_a_reproducible_hash_of_batch_and_slot():
@@ -230,6 +278,14 @@ def test_report_separates_completed_job_acceptance_from_verified_task_pass(monke
     assert q["off"] == {"passed": 0, "graded": 1, "mean_cell_pass_rate": 0}
     assert q["on"] == {"passed": 1, "graded": 1, "mean_cell_pass_rate": 1}
     assert q["lane_provenance"] == {"recorded": 2}
+    assert q["families"]["P10"] == {"off_graded": 1, "off_passed": 0,
+                                    "meets_grade_floor": False, "evaluation_only": False}
+
+    # Count every native grade once, including cells without an on-lane counterpart.
+    only_off = [job(off, "code_rejected") for _ in range(4)] + [job(off, "accepted")]
+    floor = report.task_quality_report(specs, only_off)[v3.CLOSE]["families"]["P10"]
+    assert floor["off_graded"] == 5 and floor["off_passed"] == 1 and floor["meets_grade_floor"]
+    assert report.task_quality_report(specs, [job(on, "accepted")])[v3.CLOSE]["families"] == {}
 
     # The same batch and teacher cannot establish a comparison across different seeds.
     other_case = {"scenario_id": "P10-s10000001"}

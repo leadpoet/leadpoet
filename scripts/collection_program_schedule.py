@@ -1080,6 +1080,7 @@ def stage_followups(
             ):
                 raise ValueError("changed baseline archive")
             observations = []
+            all_low_effort = True
             packs = []
             source_objects = {}
             expected_role = "student" if collection == "C3" else "expert"
@@ -1104,6 +1105,8 @@ def stage_followups(
                     # comparison or supply a C4 correction.
                     if programs.baseline_excluded(g, row) or not programs.is_eligible_training_ordinal(ordn):
                         continue
+                    # Reasoning-off draws still count and can supply C4 corrections.
+                    all_low_effort = all_low_effort and programs.low_effort_draw(row)
                     observations.append(
                         {
                             "run_id": rid,
@@ -1167,7 +1170,7 @@ def stage_followups(
                         case["decision_sha256"]
                     )
             repeats = raw["arms"][0]["repeats"]
-            if collection == "C1" and (ordn in calibration_ordinals(family) or repeats == 8):
+            if collection == "C1" and all_low_effort and (ordn in calibration_ordinals(family) or repeats == 8):
                 draws = {(r["model"], r["repeat"]) for r in observations}
                 expected = {(m, i) for m in programs.TEACHERS for i in range(1, repeats + 1)}
                 if (

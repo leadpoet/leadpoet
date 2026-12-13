@@ -1,4 +1,4 @@
-"""Keep original local-student reasoning in an independently verified C4 pair."""
+"""Verify original student reasoning while keeping it out of C4 training pairs."""
 from copy import deepcopy
 import json
 from types import SimpleNamespace
@@ -65,13 +65,15 @@ def node_correction(pool_fixture, tmp_path, monkeypatch):
         dict.fromkeys((programs.CLOSE, programs.FAR), 100000), receipts=receipt)
     store_private_json(env.inputs / (source_hash[7:] + ".json"), source)
     store_private_json(env.inputs / (xp._hash(receipt)[7:] + ".json"), receipt)
+    from tests.lab_arena.collection_sales_evidence_test import OriginalReply
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     spec = simulation(env, raw, [[reference["calls"][-1], reference["answer"]]])
     return SimpleNamespace(env=env, source=source, original_source=original_source,
         spec=spec, messages=messages, source_hash=source_hash)
 
 
 @pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
-def test_native_node_correction_export_keeps_rejected_reasoning_without_changing_checkpoint(
+def test_native_node_correction_export_strips_reasoning_without_changing_checkpoint(
     node_correction, tmp_path, monkeypatch,
 ):
     fixture = node_correction
@@ -84,8 +86,9 @@ def test_native_node_correction_export_keeps_rejected_reasoning_without_changing
         row = json.loads(z.read("trajectories/" + fixture.env.jobs[-1]["job_id"] + ".jsonl"))
     assistant = [m for m in fixture.messages if m.get("role") == "assistant"]
     original = assistant[fixture.source["branch_turn"]]
-    assert pair["rejected"]["reasoning_content"] == original["reasoning_content"]
-    assert {k: v for k, v in pair["rejected"].items() if k != "reasoning_content"} == fixture.source["rejected"]
+    assert _rejected_with_node_reasoning(fixture.source)["reasoning_content"] == original["reasoning_content"]
+    assert "reasoning_content" not in pair["rejected"]
+    assert pair["rejected"] == fixture.source["rejected"]
     assert pair["source_sha256"] == fixture.source_hash
     assert pair["checkpoint_sha256"] == fixture.source["checkpoint_sha256"]
     assert fixture.source == fixture.original_source
@@ -99,7 +102,7 @@ def test_native_node_correction_export_keeps_rejected_reasoning_without_changing
     materialized = tmp_path / "A8.jsonl"
     freeze.materialize(bundle, "A8", materialized, keep_short_reasoning=True)
     target = json.loads(materialized.read_text())
-    assert target["rejected"]["messages"][-1]["reasoning_content"] == original["reasoning_content"]
+    assert target["rejected"]["messages"][-1]["reasoning_content"] == ""
     assert target["rejected"]["label_turns"] == [len(pair["context"])]
 
 

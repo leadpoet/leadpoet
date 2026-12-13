@@ -79,6 +79,8 @@ def test_native_variant_failure_to_exact_state_correction(
     assert {arm["model"]: arm["budget_microusd"] for arm in correction["arms"]} == {
         model: compiler.RECOMMENDED_CAPS_MICROUSD[model] for model in expected
     }
+    from tests.lab_arena.collection_sales_evidence_test import OriginalReply
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     child = simulation(env, correction, [good[-2:]] * 4)
     out = tmp_path / "corrected.zip"
     meta = write_dataset(child, env.db, env.objects, out,

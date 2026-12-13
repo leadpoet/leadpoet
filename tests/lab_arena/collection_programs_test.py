@@ -12,6 +12,7 @@ from lab_arena.collection_experiment_export import write_dataset
 from scripts.collection_program_schedule import _pack, compile_program
 from scripts.collection_review import write_new
 from tests.lab_arena.collection_pool_worker_test import pool_fixture, simulation
+from tests.lab_arena.collection_sales_evidence_test import OriginalReply
 from tests.lab_arena.collection_judge_test import PROMPT
 from lab_arena.collection_broker import CollectionBroker
 
@@ -91,7 +92,7 @@ def test_small_correction_replays_mini_checkpoint_and_exports_verified_pair(pool
                 v3.SMALL_C4_PAIR, dict.fromkeys(v3.SMALL_C4_PAIR, 25000))
     # Replay the actual frozen runner messages through the production serializer.
     # The fixture normally replaces that broker with a scripted model.
-    from tests.lab_arena.collection_sales_evidence_test import OriginalReply
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     from tests.lab_arena.collection_small_teacher_test import catalog
     from lab_arena.collection_prices import endpoint_prices
     from lead_order_vault.provider_inference import training_chat
@@ -410,6 +411,7 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
     env = pool_fixture
     env.inputs = args.inputs
     ref = env.sources[1].perfect(env.sources[1].build("P9", v3.BAND))
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     resumed = simulation(env, raw, [[ref["calls"][-1], ref["answer"]]])
     out = tmp_path / "node-correction.zip"
     stats = write_dataset(
@@ -470,6 +472,8 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
         mistral_budget_fallback=(repeats == 8),
     )
     raw["followups"] = ["C4", "C5"]
+    # Replay the historical all-low C1 baseline, before per-slot effort assignment.
+    monkeypatch.setattr(v3, "c1_base_reasoning_lane", lambda raw, arm: False)
     spec = xp.load_experiment(raw, PROMPT)
     write_new(offers / (spec.batch_id + ".json"), raw)
     write_new(folder / "prompt.json", PROMPT)
@@ -556,6 +560,7 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
                 and r["experiment"]["program"]["use"] == "pass_rate_only"
             )
             assert r["payment_eligible"] and r["no_loss_turns"] == r["label_turns"]
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     c4spec = simulation(env, c4[0], [yes[-2:]])
     destination = tmp_path / "recover.zip"
     md = write_dataset(

@@ -14,7 +14,9 @@ import subprocess
 import tempfile
 
 from lab_arena import p_panel_cases as cases
-from lab_arena.collection_p_panel_spec import ALL_STAGES, batch_id, plan, stage_arms, stage_protocol, stage_units
+from lab_arena.collection_p_panel_spec import (
+    ALL_STAGES, batch_id, plan, stage_arms, stage_protocol, stage_roster, stage_units,
+)
 from scripts.collection_queue_receipts import prepare
 
 OPENINGS_PER_ENGINE_RUN = 40
@@ -24,10 +26,16 @@ def preview(stage, scope=None, *, path=None):
     """Slots of one stage; `canary` is its first matched pair and `remainder` the rest."""
     if scope not in (None, "canary", "remainder"):
         raise ValueError("unknown P-panel scope")
-    _, batch, all_slots = plan(stage)
-    slots = all_slots if scope is None else all_slots[:2] if scope == "canary" else all_slots[2:]
-    receipt, summary = prepare(f"{stage_arms(stage)[0]}-{stage}" + (f"-{scope}" if scope else ""), slots, path)
-    return receipt, {"batch": batch, "stage": stage, "scope": scope or "all",
+    roster = stage_roster(stage)
+    selected = roster.slots
+    if scope == "canary":
+        selected = selected[:2]
+    elif scope == "remainder":
+        selected = selected[2:]
+    # A caller may edit the receipt. Copy just the selected rows.
+    label = f"{stage_arms(stage)[0]}-{stage}" + (f"-{scope}" if scope else "")
+    receipt, summary = prepare(label, [list(slot) for slot in selected], path)
+    return receipt, {"batch": roster.batch_id, "stage": stage, "scope": scope or "all",
                      "selected_slots": summary["slot_count"],
                      "maximum_inference_microusd": summary["max_spend_microusd"],
                      "scope_sha256": summary["scope_sha256"]}

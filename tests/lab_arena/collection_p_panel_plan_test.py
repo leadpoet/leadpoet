@@ -13,6 +13,7 @@ from lab_arena import p_panel_campaign as campaign
 from lab_arena import p_panel_cases as cases
 from lab_arena import ranked_campaign
 from lab_arena.ranked_campaign import MINI, SONNET
+from scripts import collection_p_panel as panel_script
 from scripts.collection_p_panel import cli, export_tree, preview
 
 BATCHES = {
@@ -171,6 +172,18 @@ def test_load_and_report_use_the_frozen_roster_without_copying_a_public_plan(mon
     report = worker.report_jobs("root", [], {}, "price_check")
     assert len(report["rows"]) == 80 and report["rows"][0]["status"] == "not_run"
     assert report["rows"][0]["unit"] == loaded.raw["cases"][0]["unit"] != "caller-mutated"
+
+
+def test_preview_uses_the_frozen_roster_without_materializing_the_manifest(monkeypatch):
+    def unexpected_plan(*args, **kwargs):
+        raise AssertionError("preview must use the prepared roster")
+
+    monkeypatch.setattr(panel_script, "plan", unexpected_plan)
+    receipt, summary = panel_script.preview("remainder", "canary")
+    assert len(receipt["slots"]) == summary["selected_slots"] == 2
+    assert summary["batch"] == BATCHES["remainder"]
+    receipt["slots"][0][0] = "changed"
+    assert preview("remainder", "canary")[0]["slots"][0][0] == BATCHES["remainder"]
 
 
 @pytest.mark.parametrize("change", [

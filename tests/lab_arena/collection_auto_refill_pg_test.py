@@ -524,6 +524,20 @@ def test_941_approves_the_afternoon_reasoning_off_correction_window(refill):
     ) == [1, 3141, 252060000]
 
 
+def test_946_approves_dec13_part_b_fresh_qwen_c1_base_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    install(p, 946)
+    install(p, 946)
+    assert p.sql(
+        "select jsonb_agg(jsonb_build_array(slot_count,max_spend_microusd) order by created_at,scope_sha256)"
+        " from arena_ops.approved_scopes where enabled and purpose like 'auto-refill: C1 base Dec 13 window B, reasoning-off lane,%%'",
+        owner=True,
+    ) == [
+        [2322, 104_490_000], [2323, 104_535_000], [2323, 104_535_000], [2322, 104_490_000], [2323, 104_535_000], [2323, 104_535_000],
+    ]  # Qwen3.8-27B on fresh ordinals: P9, then P10, then P8
+
+
 def test_942_approves_evening_reasoning_off_c1_base_windows_in_run_order(refill):
     p = refill
     install(p, 878)

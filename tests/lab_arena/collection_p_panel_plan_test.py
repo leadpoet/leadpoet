@@ -137,6 +137,42 @@ def test_stages_split_the_800_units_without_overlap():
     assert [cases.parse_unit(unit)[0] for unit in first] == [panel for panel in cases.PANELS for _ in range(10)]
 
 
+def test_plan_and_stage_units_return_isolated_copies_of_cached_rosters():
+    first_manifest, first_batch, first_slots = spec.plan("price_check")
+    first_units = spec.stage_units("price_check")
+    first_manifest["cases"].clear()
+    first_slots.clear()
+    first_units.clear()
+
+    second_manifest, second_batch, second_slots = spec.plan("price_check")
+    second_units = spec.stage_units("price_check")
+    assert second_batch == first_batch == BATCHES["price_check"]
+    assert len(second_manifest["cases"]) == 40 and len(second_slots) == 80
+    assert len(second_units) == 40
+
+
+def test_teacher_stages_reuse_the_same_frozen_unit_order():
+    gap = spec.stage_roster("price_check")
+    teacher = spec.stage_roster("qwen_deepseek_price_check")
+    assert gap.units is teacher.units
+    assert gap.units == tuple(spec.stage_units("price_check"))
+    assert gap.batch_id != teacher.batch_id
+
+
+def test_load_and_report_use_the_frozen_roster_without_copying_a_public_plan(monkeypatch):
+    raw = spec.plan("price_check")[0]
+
+    def unexpected_plan(*args, **kwargs):
+        raise AssertionError("already prepared the roster")
+
+    monkeypatch.setattr(spec, "plan", unexpected_plan)
+    loaded = spec.load(raw)
+    raw["cases"][0]["unit"] = "caller-mutated"
+    report = worker.report_jobs("root", [], {}, "price_check")
+    assert len(report["rows"]) == 80 and report["rows"][0]["status"] == "not_run"
+    assert report["rows"][0]["unit"] == loaded.raw["cases"][0]["unit"] != "caller-mutated"
+
+
 @pytest.mark.parametrize("change", [
     lambda raw: raw["arms"][0].update(budget_microusd=7_770_000),
     lambda raw: raw.update(use="training"),

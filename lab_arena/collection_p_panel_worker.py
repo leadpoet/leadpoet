@@ -115,9 +115,10 @@ def report_jobs(harness, jobs, objects, stage):
     `accepted` rows come only from a replay-verified artifact. `failed` is a lease that ended
     without one; `not_run` is a slot with no finished lease. No verdict text or model content.
     """
-    _, batch, slots = p_spec.plan(stage)
-    units = p_spec.stage_units(stage)
+    roster = p_spec.stage_roster(stage)
+    batch, slots = roster.batch_id, roster.slots
     protocol = p_spec.stage_protocol(stage)
+    arm_count = len(roster.models)
     by_slot = {}
     for job in jobs:
         slot = job.get("slot")
@@ -128,7 +129,7 @@ def report_jobs(harness, jobs, objects, stage):
         by_slot[slot] = job
     rows = []
     for slot, (_, _, scenario, model, _, _) in enumerate(slots):
-        unit = units[slot // len(p_spec.stage_models(stage))]
+        unit = roster.units[slot // arm_count]
         row = {"slot": slot, "unit": unit, "scenario_id": scenario, "model": model, "status": "not_run",
                **dict.fromkeys(_GRADE_FIELDS)}
         job = by_slot.get(slot)

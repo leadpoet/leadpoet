@@ -11,7 +11,7 @@ from scripts.collection_export_index import read_index_bytes
 from scripts.collection_review import read_file
 
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
-from lab_arena.collection_intake import STANDING_ROUTES
+from lab_arena.collection_intake import standing_tag_approved
 from lab_arena import collection_programs as programs
 from lab_arena.collection_programs import identity, is_eligible_training_ordinal
 from scripts.collection_program_schedule import RECOMMENDED_CAPS_MICROUSD
@@ -51,7 +51,7 @@ def choose(packs, rows, holds, limit, *, comparisons=None, funded_starts=None, a
         if collection != "C4" and cap != RECOMMENDED_CAPS_MICROUSD[model]:
             continue
         scoped_reference = doc.get("comparison_slots_only") and (model, route) == (REFERENCE_MODEL, REFERENCE_ROUTE)
-        if route != STANDING_ROUTES[model].tag and not scoped_reference:
+        if not standing_tag_approved(model, route) and not scoped_reference:
             continue
         cell = (collection, family, variant, model)
         if collection == "C4":

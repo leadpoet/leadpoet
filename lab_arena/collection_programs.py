@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from lab_arena import collection_judge as judge
 from lab_arena.collection_intake import (
     CORRECTION_PAIRS, CORRECTION_TEACHERS, GENERATOR_ROUTES, HOSTED_STUDENT_ROUTES, INKLING_SMALL,
+    standing_tag_approved,
 )
 from lab_arena.collection_generation import REASONING_OFF_EFFORT
 
@@ -137,7 +138,8 @@ def c1_base_reasoning_lane(raw, arm):
         and arm.get("reasoning_effort") == "low"
         and model in REASONING_OFF_TEACHERS
         and model in GENERATOR_ROUTES
-        and (route == GENERATOR_ROUTES[model].tag or (model, route) == (REFERENCE_MODEL, REFERENCE_ROUTE))
+        and (route == GENERATOR_ROUTES[model].tag or standing_tag_approved(model, route)
+             or (model, route) == (REFERENCE_MODEL, REFERENCE_ROUTE))
         and not CORRECTION_TEACHERS.keys() & routes.keys()
     )
 

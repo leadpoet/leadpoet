@@ -22,6 +22,7 @@ from lab_arena.collection_intake import (
     correction_pair,
     OPENROUTER_BUDGET_LIMITS,
     STANDING_ROUTES,
+    standing_tag_approved,
     VERIFIED_PRICE_SCHEMA,
     VERIFIED_TASK_PRICE_SCHEMA,
 )
@@ -203,6 +204,10 @@ def model_only_rejection(request, response, *, batch=None, mode=None):
     if route is None:
         return None
     policy = request.get("provider")
+    # A standing pack may pin a rerouted model's original route or its successor.
+    only = policy.get("only") if isinstance(policy, dict) else None
+    pinned_tag = (only[0] if is_pool and isinstance(only, list) and len(only) == 1
+                  and isinstance(only[0], str) and standing_tag_approved(model, only[0]) else route.tag)
     direct_license = (
         is_pool
         and _direct_license_route(model, route.tag)
@@ -222,7 +227,7 @@ def model_only_rejection(request, response, *, batch=None, mode=None):
             "max_price",
         }
         or (
-            policy.get("only") != [route.tag]
+            policy.get("only") != [pinned_tag]
             and not (
                 policy.get("only") == [REFERENCE_ROUTE]
                 and approved_reference_route(model, REFERENCE_ROUTE, batch, mode)
@@ -347,7 +352,7 @@ class CollectionBroker:
         if mode == "live" and re.fullmatch(r"pool-[0-9a-f]{64}", str(batch)):
             if model not in STANDING_ROUTES:
                 return False
-            return route == STANDING_ROUTES[model].tag or (model, route) == (REFERENCE_MODEL, REFERENCE_ROUTE)
+            return standing_tag_approved(model, route) or (model, route) == (REFERENCE_MODEL, REFERENCE_ROUTE)
         if model not in GENERATOR_ROUTES:
             return False
         if mode == "live" and re.fullmatch(r"dv-[0-9a-f]{64}", str(batch)):

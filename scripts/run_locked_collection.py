@@ -1259,12 +1259,13 @@ def _vault_gate(args):
 
 def _selected_packs(database):
     from lab_arena.collection_broker import REFERENCE_MODEL
-    from lab_arena.collection_intake import STANDING_ROUTES
+    from lab_arena.collection_intake import STANDING_ROUTES, STANDING_SUCCESSOR_TAGS
 
     # The reference model can legitimately use an alternate approved provider.
     # The scheduling hint may suppress only unambiguous model/route pairs.
+    # A rerouted model has two approved routes, so neither is unambiguous here either.
     single_routes = {model: route.tag for model, route in STANDING_ROUTES.items()
-                     if model != REFERENCE_MODEL}
+                     if model != REFERENCE_MODEL and model not in STANDING_SUCCESSOR_TAGS}
     result = database.rpc("collection_routable_packs_v1", {"p_single_routes": single_routes})
     return _selected_pack_ids(result)
 

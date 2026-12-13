@@ -22,6 +22,7 @@ from lab_arena.collection_intake import (
     IntakeError,
     MAX_MICROUSD,
     STANDING_ROUTES,
+    standing_tag_approved,
     SYNTHETIC_SCENARIO,
 )
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH, job_reward_rate, pool_target_microusd
@@ -356,6 +357,7 @@ def load_experiment(raw, prompt, *, for_archive=False):
             or set(selected) != set(caps)
             or not all(
                 route == allowed_routes[m].tag
+                or (v3 and standing_tag_approved(m, route))
                 or (m, route) == (REFERENCE_MODEL, REFERENCE_ROUTE)
                 for m, route in selected.items()
             )

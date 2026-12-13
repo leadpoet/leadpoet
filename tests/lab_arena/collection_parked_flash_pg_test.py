@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from psycopg2.extras import Json
 
-from lab_arena.collection_intake import STANDING_ROUTES
+from lab_arena.collection_intake import STANDING_ROUTES, STANDING_SUCCESSOR_TAGS
 from tests.lab_arena.collection_ordered_fallback_pg_test import install, ordered, select
 from tests.lab_arena.collection_provider_credit_pg_test import funded, proof, register
 from tests.lab_arena.collection_v3_governor_pg_test import A, B, ROUTES, claim, db, digest, gov, pool
@@ -12,6 +12,8 @@ from tests.lab_arena.collection_v3_governor_pg_test import A, B, ROUTES, claim, 
 FLASH = "deepseek/deepseek-v4.1-flash-1017"
 FLEX = STANDING_ROUTES[FLASH].tag
 assert FLEX == "particle-ai/us/flex"
+SUCCESSOR = STANDING_SUCCESSOR_TAGS[FLASH]
+assert SUCCESSOR == "cohere/fp8"
 
 
 def prepare(p):
@@ -133,3 +135,32 @@ def test_current_schema_keeps_route_recovery_lanes_and_licensed_grants_intact(po
     assert draw(p, "working", (FLASH,B))["registration_id"] == sales[0]
     assert _claim_research(p, "wrong-license", licensed_registration=sales[0]) is None
     assert _claim_research(p, "proper-license", licensed_registration=research[0])["registration_id"] == research[0]
+
+
+def test_successor_route_claims_new_flash_draws_and_registered_particle_draws_stay_claimable(ordered):
+    p = ordered
+    prepare(p)
+    install(p, 810)
+    unpark(p)
+    assert claim(p, "new-cohere", models=(FLASH,), routes={FLASH: SUCCESSOR}) is None
+    install(p, 947)
+    install(p, 947)  # Reapplication is a no-op.
+    assert draw(p, "registered-particle", (FLASH,))["slot"] == 0
+    assert claim(p, "new-cohere", models=(FLASH,), routes={FLASH: SUCCESSOR})["slot"] == 0
+    # Any other route string still cannot buy a standing Flash draw.
+    assert claim(p, "other-route", models=(FLASH,), routes={FLASH: "particle-ai/us"}) is None
+    assert claim(p, "other-route", models=(FLASH,), routes={FLASH: "cohere/fp8/fast"}) is None
+
+
+@pytest.mark.parametrize("held", [FLEX, SUCCESSOR])
+def test_park_flag_and_a_cooldown_on_either_route_still_park_every_flash_draw(ordered, held):
+    p = ordered
+    prepare(p)
+    install(p, 810)
+    install(p, 947)
+    assert claim(p, "parked", models=(FLASH,), routes={FLASH: SUCCESSOR}) is None
+    unpark(p)
+    p.rpc("route_backoff", FLASH, held, 120)
+    assert claim(p, "held-cohere", models=(FLASH,), routes={FLASH: SUCCESSOR}) is None
+    assert draw(p, "held-particle", (FLASH,)) is None
+    assert p.sql("select count(*) from collection_jobs where model=%s", (FLASH,), owner=True) == 0

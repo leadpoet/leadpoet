@@ -76,6 +76,8 @@ def test_training_counts_use_arm_recipes_and_distinct_scenarios(monkeypatch):
     assert result["arm_recipe_scope"] == {
         "source": "released_gateway_trajectories",
         "comparison": ["P9", "P10"],
+        "comparison_arms": ["A12", "A13"],
+        "other_arms": "all_eligible_sandboxes",
         "includes_signed_student_inputs": False,
         "includes_signed_restatements": False,
         "materialized_counts": "delivery.json:comparisons[comparison].counts",

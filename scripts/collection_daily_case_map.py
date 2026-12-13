@@ -12,6 +12,7 @@ import tempfile
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from scripts.collection_review import read_file
 from scripts.freeze_sales_sandbox import (
+    MATCHED_ARMS,
     correction_fingerprint,
     distinct_corrections,
     make_arms,
@@ -166,6 +167,8 @@ def report(root, manifest_dir, db, snapshot):
         "arm_recipe_scope": {
             "source": "released_gateway_trajectories",
             "comparison": ["P9", "P10"],
+            "comparison_arms": list(MATCHED_ARMS),
+            "other_arms": "all_eligible_sandboxes",
             "includes_signed_student_inputs": False,
             "includes_signed_restatements": False,
             "materialized_counts": "delivery.json:comparisons[comparison].counts",

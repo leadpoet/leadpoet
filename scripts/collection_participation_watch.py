@@ -334,8 +334,12 @@ def utilization_snapshot(directory):
     return {"epochs": shares}
 
 
-def notices(data):
+def notices(data, *, observed=None):
     """Milestones are monotone where possible. Keep idle polls and ordinary blocks quiet."""
+    # Preserve counts through an outage, but never use a remembered payment
+    # schedule to interpret a new signed weight state.
+    observed = data if observed is None else observed
+    paid_start = observed.get("collection", {}).get("first_epoch", observed.get("settlement_first_epoch"))
     signals = {}
     for name in ("collection", "worker", "weights", "edge", "distribution", "settlement"):
         if name not in data:
@@ -358,7 +362,9 @@ def notices(data):
         signals[label + " first billed execution"] = bool(row["funded_runs"])
         signals[label + " bills unresolved after two hours"] = row["unresolved"]
     signals["completed candidate packs; verify ordinary runs and controls for blind review"] = collection.get("completed_review_candidate_packs")
-    for name in ("staged", "first_epoch", "correction_quotes"):
+    signals["collection first_epoch"] = paid_start
+    signals["research training exports awaiting successful retry"] = data.get("research_exports", {}).get("unresolved")
+    for name in ("staged", "correction_quotes"):
         signals["collection " + name] = collection.get(name)
     recent = data.get("utilization", {}).get("epochs", {})
     signals[LOW_USE_ALERT] = len(recent) == LOW_USE_EPOCHS and all(v < LOW_USE_SHARE for v in recent.values())
@@ -392,7 +398,7 @@ def notices(data):
     waiting = data.get("exports", {}).get("awaiting_registry_jobs", 0)
     if waiting:
         signals["collection jobs awaiting a compatible export reader"] = waiting
-    weights = data.get("weights")
+    weights = observed.get("weights")
     if weights:
         if weights.get("live_epoch") is not None and weights["live_epoch"] > weights["epoch"]:
             signals["archive validator readback is an earlier finalized epoch"] = 1
@@ -402,7 +408,6 @@ def notices(data):
             if state not in ("matches", "pending_reveal"):
                 signals[validator + " finalized vector " + state] = 1
         signals["collection allocation is nonzero; verify recipients"] = bool(weights.get("collection_ppb"))
-        paid_start = collection.get("first_epoch", data.get("settlement_first_epoch"))
         weight_start = weights.get("weight_start_epoch") or paid_start
         signals["first collection-weight epoch"] = weight_start
         if weight_start is not None and weights["signed_state"] and weights["epoch"] >= weight_start:
@@ -411,7 +416,7 @@ def notices(data):
                            and weights.get("quoted_jobs_match") is True and weights.get("unweighted_funders") == 0
                            and weights.get("champion_ppb") == 0)
             verified = valid_basis and all(matches.get(name) == "matches" for name in VALIDATORS)
-            if paid_start is None and "collection" not in data:
+            if paid_start is None and "collection" not in observed:
                 signals["collection payment schedule unavailable"] = 1
             elif paid_start is None or weights["epoch"] < paid_start:
                 verified = verified and weights.get("signed_burn_only") is True
@@ -452,14 +457,22 @@ def save(directory, data):
     # An unread source means unknown. Keep its last signals until it can be read again.
     previous_observations = previous.get("last_read", {})
     last_read = {name: data.get(name, previous_observations.get(name)) for name in ("collection", "worker", "weights", "edge", "distribution", "settlement")}
-    for name in ("exports", "logging_enforcement", "utilization", "reserve", "retention"):
+    for name in ("exports", "logging_enforcement", "utilization", "reserve", "retention",
+                 "settled_usage_sweep", "research_exports"):
         if name in data or name in previous_observations or name in data.get("read_errors", {}):
             last_read[name] = data.get(name, previous_observations.get(name))
-    current = notices({name: value for name, value in last_read.items() if value is not None})
+    # A busy or out-of-budget export tick has no new index observation.
+    research = data.get("research_exports", {})
+    skipped_index = "skipped" in research and "unresolved" not in research
+    if skipped_index:
+        last_read["research_exports"] = previous_observations.get("research_exports")
+    current = notices({name: value for name, value in last_read.items() if value is not None}, observed=data)
     for name in last_read:
         if name not in data:
             current[name + " read unavailable"] = 1
     previous_signals = previous.get("signals", {})
+    if skipped_index and previous_signals.get("research_exports read unavailable"):
+        current["research_exports read unavailable"] = 1
     differences = sorted(k for k in current.keys() | previous_signals.keys() if current.get(k) != previous_signals.get(k))
     now = datetime.now(timezone.utc).isoformat()
     event = previous.get("event")
@@ -603,6 +616,7 @@ def main():
     os.umask(0o077)
     started = time.monotonic()
     data = {"read_errors": {}}
+    env = {}
     db = None
     try:
         env = _read_scoped_environment(args.environment_file)

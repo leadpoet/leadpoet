@@ -46,7 +46,7 @@ NEW_ROSTER_PAGE = 8
 # code that derives members from a roster (see _member_code).
 ROSTER_STATE = "roster-digests.json"
 ROSTER_STATE_SCHEMA = "collection.export-roster-digests.v1"
-MEMBER_ROSTER_FIELDS = ("state", "job_status", "evidence_sha256")
+MEMBER_ROSTER_FIELDS = frozenset({"state", "job_status", "evidence_sha256"})
 _ROSTER_DIGEST = re.compile(r"[0-9a-f]{64}")
 # Local, already-released ZIPs only. Keep the original proof deadline and publication reserve.
 PAIR_BACKFILL_LIMIT = 256
@@ -592,6 +592,77 @@ def _needs_billing_recheck(previous, members):
     )
 
 
+def _failed_runs(data, prior):
+    """Pair each failed job with its prior evidence without indexing every successful job."""
+    if data.rows is None:
+        for group in prior.values():
+            for rid, member in group["members"].items():
+                if member["job_status"] == "failed":
+                    yield rid, member
+        return
+
+    for job in data.rows:
+        if job["status"] == "failed":
+            rid = job["job_id"]
+            group = prior.get(job["scenario_id"], {})
+            yield rid, group.get("members", {}).get(rid, {})
+
+
+def _refresh_members(members, pointers):
+    """Reuse verified members until an independent pointer or the member shape changes."""
+    current = members
+    for rid, prior in members.items():
+        updates = pointers.get(rid)
+        if updates is None and prior.keys() == MEMBER_ROSTER_FIELDS:
+            continue
+        # The roster digest authenticates only these fields. Discard obsolete
+        # fields and rebuild pointer evidence from this tick's verified reads.
+        member = {field: prior[field] for field in MEMBER_ROSTER_FIELDS}
+        if updates:
+            member.update(updates)
+        if member != prior:
+            if current is members:
+                current = members.copy()
+            current[rid] = member
+    return current
+
+
+def _members_by_case(data, prior, pointers):
+    if data.rows is None:
+        # The database proved this batch unchanged. An empty group has no
+        # registered work and must still fail the caller's disappearance check.
+        return {case: _refresh_members(group["members"], pointers)
+                for case, group in prior.items() if group["members"]}
+
+    funding = data.funding or ()
+    grants = {r["job_id"]: r for r in funding}
+    if len(grants) != len(funding):
+        raise ValueError("duplicate original funding grant")
+    by_case = defaultdict(dict)
+    for job in data.rows:
+        rid = job["job_id"]
+        auth = grants.get(rid)
+        members = by_case[job["scenario_id"]]
+        if not auth or rid in members:
+            raise ValueError("job funding changed while preparing export")
+        status = job["status"]
+        state = status
+        if status in TERMINAL:
+            if not auth["unresolved"]:
+                state = "settled"
+            elif data.experiment and status == "failed":
+                state = "partial_billing_pending"
+            else:
+                state = "billing_pending"
+        members[rid] = {
+            "state": state,
+            "job_status": status,
+            "evidence_sha256": judge.digest([job, auth]),
+            **pointers.get(rid, {}),
+        }
+    return by_case
+
+
 def observe(private_root, directory, db, objects, previous=None, *, max_groups=3, deadline=None, begin_publication=None):
     """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
     intake.register_signatures()
@@ -682,74 +753,32 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             batch, rid, name, path = item
             return batch, rid, name, _partial_pointer(objects, f"collection/{batch}/{rid}/{path}")
 
-        def failed_runs(batch, data):
-            if data.rows is not None:
-                return (row["job_id"] for row in data.rows if row["status"] == "failed")
-            return (rid for group in old[batch].values()
-                    for rid, member in group["members"].items() if member["job_status"] == "failed")
-
         # These pointers are write-once. Every writer creates them with an S3
         # If-None-Match condition, the bucket is versioned under Object Lock, and
         # the collection role cannot delete. A pointer this verified index already
         # holds is therefore final. Only an absent pointer can still appear, for
         # example a provider callback that quarantines a run after it failed, so
         # every absent or unreadable pointer is read again on each tick.
-        pointers = defaultdict(dict)
+        pointers = defaultdict(lambda: defaultdict(dict))
         paths = []
         for batch, (_, data) in inputs.items():
-            failed = list(failed_runs(batch, data)) if data.experiment else ()
-            if not failed:
+            if not data.experiment:
                 continue
-            prior = {rid: member for group in old.get(batch, {}).values()
-                     for rid, member in group["members"].items()}
-            for rid in failed:
-                member = prior.get(rid, {})
+            for rid, member in _failed_runs(data, old.get(batch, {})):
                 for name, path in (("interruption", "interruption.json"), ("quarantine", "saved/quarantine.json")):
                     digest = member.get(name) if member.get("job_status") == "failed" else None
                     if isinstance(digest, str) and intake.SHA.fullmatch("sha256:" + digest):
-                        pointers[batch, rid][name] = digest
+                        pointers[batch][rid][name] = digest
                     else:
                         paths.append((batch, rid, name, path))
         for batch, rid, name, digest in ordered_reads(objects, failed_pointer, paths):
-            pointers[batch, rid][name] = digest
+            pointers[batch][rid][name] = digest
 
         for batch, (raw, data) in inputs.items():
             experiment = data.experiment
-            by_case = defaultdict(dict)
-            if data.rows is None:
-                # The database proved these rows equal the ones behind the current index.
-                # Their members are the same; every pointer that could still appear is rechecked.
-                for case, group in old[batch].items():
-                    for rid, prior in group["members"].items():
-                        member = {field: prior[field] for field in MEMBER_ROSTER_FIELDS}
-                        if (batch, rid) in pointers:
-                            member.update(pointers[batch, rid])
-                        by_case[case][rid] = member
-            grants = {r["job_id"]: r for r in data.funding or ()}
-            if len(grants) != len(data.funding or ()):
-                raise ValueError("duplicate original funding grant")
-            for j in data.rows or ():
-                rid = j["job_id"]
-                auth = grants.get(rid)
-                if not auth or rid in by_case[j["scenario_id"]]:
-                    raise ValueError("job funding changed while preparing export")
-                state = (
-                    j["status"]
-                    if j["status"] not in TERMINAL
-                    else ("billing_pending" if auth["unresolved"] else "settled")
-                )
-                if experiment and state == "billing_pending" and j["status"] == "failed":
-                    state = "partial_billing_pending"
-                member = {
-                    "state": state,
-                    "job_status": j["status"],
-                    "evidence_sha256": judge.digest([j, auth]),
-                }
-                if (batch, rid) in pointers:
-                    member.update(pointers[batch, rid])
-                by_case[j["scenario_id"]][rid] = member
+            prior = old[batch] if data.rows is None else old.get(batch, {})
+            by_case = _members_by_case(data, prior, pointers.get(batch, {}))
             groups = offers[batch] = {}
-            prior = old.get(batch, {})
             if not set(prior) <= set(by_case):
                 raise ValueError("previously registered work disappeared")
             for case, members in sorted(by_case.items()):

@@ -922,6 +922,28 @@ def _pool_dataset(monkeypatch, batches, rows_seen=None):
     return raws
 
 
+def test_digest_match_reuses_unchanged_members_but_reprojects_pointer_fields():
+    settled = {"state": "settled", "job_status": "accepted", "evidence_sha256": "a" * 64}
+    failed = dict(settled, job_status="failed", interruption="b" * 64, quarantine=None)
+    members = {"paid": settled, "failed": failed}
+    pointers = {"failed": {"interruption": "b" * 64, "quarantine": None}}
+    assert snapshots._refresh_members(members, pointers) is members
+    assert snapshots._refresh_members({"paid": settled}, {})["paid"] is settled
+
+    pointers["failed"]["quarantine"] = "c" * 64
+    refreshed = snapshots._refresh_members(members, pointers)
+    assert refreshed["paid"] is settled
+    assert refreshed["failed"] == dict(failed, quarantine="c" * 64)
+    assert members["failed"]["quarantine"] is None
+
+    # A digest covers the roster only. Older fields do not become part of
+    # current evidence, even beside a failed sibling with refreshed pointers.
+    legacy = dict(members, paid=dict(settled, quarantine="old", obsolete=True))
+    assert snapshots._refresh_members(legacy, pointers) == refreshed
+    with pytest.raises(KeyError, match="evidence_sha256"):
+        snapshots._refresh_members({"paid": {"state": "settled", "job_status": "accepted"}}, {})
+
+
 def test_unchanged_rosters_reuse_members_and_changed_rosters_match_a_full_read(lab, monkeypatch, tmp_path):
     """Skipping unchanged history gives the same index as reading every roster."""
     import shutil

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from lab_arena.broker import ProviderResponse, ProviderTransportError
-from lab_arena.collection_broker import CollectionBroker, CollectionCallError, VERSIONS
+from lab_arena.collection_broker import CollectionBroker, RawCaptureError, VERSIONS
 from lab_arena.collection_intake import GENERATOR_ROUTES
 from lab_arena.collection_judge import QUALIFICATION_JUDGES
 from lab_arena.collection_generation import encoded
@@ -34,6 +34,7 @@ class Database:
             return {"status": "reserved"}
         if name == "collection_record_call_v1":
             self.events.append("receipt")
+            self.receipt = params
             if self.fail_receipt:
                 raise RuntimeError("simulated receipt database outage")
             return {"status": "recorded"}
@@ -149,9 +150,9 @@ def test_valid_provider_response_is_durable_before_billing_write_fails():
     assert json.loads(saved[0][0][7])["id"] == "gen-exact-capture-test"
 
 
-@pytest.mark.parametrize("status", [200, 429, 0])
+@pytest.mark.parametrize("status, observed", [(200, None), (429, None), (0, None), (0, 200), (0, 429)])
 @pytest.mark.parametrize("storage_down", [False, True])
-def test_deepline_private_capture_and_billing_are_independent(status, storage_down):
+def test_deepline_private_capture_and_billing_are_independent(status, observed, storage_down):
     events = []
     db = Database(fail_receipt=not storage_down, events=events)
     broker = make_broker(db, events=events)
@@ -162,7 +163,7 @@ def test_deepline_private_capture_and_billing_are_independent(status, storage_do
         assert kwargs["method"] == "POST"
         events.append("send")
         if status == 0:
-            raise ProviderTransportError("interrupted", observed_body=body)
+            raise ProviderTransportError("interrupted", observed_body=body, observed_status=observed)
         return ProviderResponse(status, {}, body)
 
     def save(*args):
@@ -173,12 +174,13 @@ def test_deepline_private_capture_and_billing_are_independent(status, storage_do
     broker.transport = SimpleNamespace(send=send)
     broker.raw_response_sink = save
     if storage_down:
-        error = pytest.raises(CollectionCallError, match="capture failed" if status else "transport failed")
+        error = pytest.raises(RawCaptureError, match="capture failed")
     else:
         error = pytest.raises(RuntimeError, match="simulated receipt database outage")
     with error:
         broker._call("evidence-info", "deepline", "https://offline.invalid", b"{}", 1)
-    assert events == ["reserve", "send", ("evidence-info", status, body), "receipt"]
+    assert events == ["reserve", "send", ("evidence-info", observed or status, body), "receipt"]
+    assert db.receipt["p_status"] == status
 
 
 def test_invalid_provider_identity_is_not_captured_as_training_reply():

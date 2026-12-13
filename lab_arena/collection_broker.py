@@ -119,6 +119,10 @@ class CollectionCallError(RuntimeError):
     pass
 
 
+class RawCaptureError(CollectionCallError):
+    """The receipt was recorded, but the private provider reply could not be verified."""
+
+
 class OpenRouterBudgetRefusal(CollectionCallError):
     """OpenRouter identified a budget limit in its structured 403 response."""
 
@@ -610,7 +614,11 @@ class CollectionBroker:
             if openrouter_post:
                 outcome = "not_forwarded" if getattr(exc, "forwarded", None) is False else "transport_error"
                 record_post(time.time_ns() // 1_000_000, exc.observed_status, outcome)
-            self._capture_raw(provider, request_id, 0, exc.observed_body or b"")
+            # Preserve any status seen on the wire. The incomplete call still
+            # settles with status 0, even when the provider sent a 200 header.
+            raw_capture_failed = self._capture_raw(
+                provider, request_id, exc.observed_status or 0, exc.observed_body or b""
+            )
             # A provider can send the generation ID before interrupting the body.
             # Keep it for an exact billing lookup without treating the run as complete.
             receipt_id = exc.deepline_job_id if provider == "deepline" else exc.openrouter_generation_id
@@ -624,6 +632,8 @@ class CollectionBroker:
                 p_provider_id=provider_id,
                 p_hash=digest(exc.observed_body or b""),
             )
+            if raw_capture_failed:
+                raise RawCaptureError("interrupted provider response capture failed after receipt") from None
             if provider == "openrouter":
                 trusted = exc.observed_status == 200 and secret.encode() not in (exc.observed_body or b"")
                 generation = provider_id if trusted else None
@@ -736,7 +746,7 @@ class CollectionBroker:
             p_status=response.status, p_provider_id=upstream_id,
         )
         if raw_capture_failed:
-            raise CollectionCallError("provider response capture failed after billing was recorded") from None
+            raise RawCaptureError("provider response capture failed after billing was recorded") from None
         if provider == "openrouter":
             if response.status == 200:
                 trusted = response.internal_provenance is None and not identity_mismatch and not contains_credential

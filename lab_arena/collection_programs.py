@@ -686,6 +686,18 @@ def producer_partition(builders, family, seed):
     )
 
 
+def baseline_excluded(group, row):
+    """Check both the frozen index and the row, including archives predating the index flags."""
+    from lab_arena.collection_training_eligibility import row_training_exclusion
+
+    return bool(
+        group.get("training_exclusion")
+        or row["run_id"] in group.get("diagnostic_runs", {})
+        or row.get("capture_hold")
+        or row_training_exclusion(row)
+    )
+
+
 def verify_selection(proof, raw, *, prompt=None, offers=None):
     """Rebind a high-effort purchase to complete low-effort results from the private watcher."""
     from zipfile import ZipFile
@@ -791,6 +803,7 @@ def verify_selection(proof, raw, *, prompt=None, offers=None):
                 != program("C1", raw["program"]["sandbox"], "base", registry_sha256=raw["program"]["registry_sha256"])
                 or not r["verified_complete"]
                 or r["verified_task_pass"] is not obs["pass"]
+                or baseline_excluded(g, r)
             ):
                 raise ValueError(
                     "calibration row differs from original verified outcome"

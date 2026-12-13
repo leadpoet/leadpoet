@@ -9,6 +9,7 @@ on heldout-P8 and V3-BRIEF-REVIEW-DEV under v2; migration 939 withdraws the rema
 Sonnet V3-BRIEF-REVIEW-DEV draws and migration 940 registers the rerun.
 """
 
+from contextlib import nullcontext
 from hashlib import sha256
 import json
 import os
@@ -300,7 +301,8 @@ def _stub(monkeypatch):
                 "tool_call_counts": {}}
 
     monkeypatch.setattr(campaign, "cases", SimpleNamespace(
-        advance=advance, case=registered, pins=cases.pins, scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
+        advance=advance, replay_session=lambda *_: nullcontext(advance), case=registered, pins=cases.pins,
+        scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
         HARNESS_COMMIT=cases.HARNESS_COMMIT))
     return asked, formats
 
@@ -459,6 +461,18 @@ def _script(unit):
             json.dumps({"answer": None, "calls": [write]}),
             json.dumps({"answer": None, "calls": [{"list_files": {}}]}),
             json.dumps({"answer": "insufficient", "calls": []})]
+
+
+@requires_harness
+@pytest.mark.parametrize("protocol", ["v1", "v2"])
+def test_replay_matches_fresh_processes_even_after_a_workspace_write(protocol):
+    history = _script(P8)
+    if protocol == "v1":
+        history = [_v1_form(action) for action in history]
+    with cases.replay_session(HARNESS, protocol) as step:
+        for count in range(len(history) + 1):
+            expected = cases.advance(HARNESS, P8, history[:count], protocol=protocol)
+            assert step(HARNESS, P8, history[:count], protocol=protocol) == expected
 
 
 @requires_harness

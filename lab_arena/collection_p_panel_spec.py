@@ -59,6 +59,9 @@ class StageRoster(NamedTuple):
     units: tuple[str, ...]
     models: tuple[str, ...]
 
+    def unit_for_slot(self, slot: int) -> str:
+        return self.units[slot // len(self.models)]
+
 
 def slot_cap(stage: str, slot: int, model: str) -> int:
     """A slot's spend cap: the model's ranked cap, or the capped price-check remainder's 0.15 USD."""

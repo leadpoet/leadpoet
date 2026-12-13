@@ -104,6 +104,33 @@ def run_worker(monkeypatch, job, failure=None, experiment=EXPERIMENT):
     return args, completed, objects, timeouts
 
 
+@pytest.mark.parametrize("mismatch", ["batch", "unit"])
+def test_worker_binds_the_loaded_draw_to_its_own_frozen_stage(monkeypatch, mismatch):
+    from dataclasses import replace
+
+    experiment = spec.load(spec.plan("price_check")[0])
+    if mismatch == "batch":
+        # A valid batch from another stage is not this experiment's batch.
+        experiment = replace(experiment, batch_id=spec.batch_id("remainder"))
+    else:
+        experiment.slots[0][0]["unit"] = experiment.slots[2][0]["unit"]
+    job = lease(0, experiment)
+    args, completed, objects, timeouts = run_worker(monkeypatch, job, experiment=experiment)
+    with pytest.raises(ValueError, match="differs from its original lease"):
+        worker.execute(*args)
+    assert not timeouts and not objects and completed[0][2:5] == ("failed", {}, None)
+
+
+def test_worker_does_not_plan_unrelated_stages(monkeypatch):
+    def unexpected_batches():
+        raise AssertionError("one lease only needs its own stage")
+
+    monkeypatch.setattr(worker, "stage_batches", unexpected_batches)
+    args, completed, _, _ = run_worker(monkeypatch, lease(0))
+    assert worker.execute(*args) == 1
+    assert completed[0][2] == "accepted"
+
+
 @pytest.mark.parametrize("slot", [0, 1])
 def test_worker_replays_and_settles_only_a_complete_original_bill(monkeypatch, slot):
     from lead_order_vault import provider_inference

@@ -118,7 +118,6 @@ def report_jobs(harness, jobs, objects, stage):
     roster = p_spec.stage_roster(stage)
     batch, slots = roster.batch_id, roster.slots
     protocol = p_spec.stage_protocol(stage)
-    arm_count = len(roster.models)
     by_slot = {}
     for job in jobs:
         slot = job.get("slot")
@@ -129,7 +128,7 @@ def report_jobs(harness, jobs, objects, stage):
         by_slot[slot] = job
     rows = []
     for slot, (_, _, scenario, model, _, _) in enumerate(slots):
-        unit = roster.units[slot // arm_count]
+        unit = roster.unit_for_slot(slot)
         row = {"slot": slot, "unit": unit, "scenario_id": scenario, "model": model, "status": "not_run",
                **dict.fromkeys(_GRADE_FIELDS)}
         job = by_slot.get(slot)
@@ -156,6 +155,30 @@ def report_jobs(harness, jobs, objects, stage):
             "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.pins(protocol)[0], "rows": rows}
 
 
+def _verified_draw(spec, job, owner_lookup):
+    """Bind the loaded experiment and claimed lease to the same frozen slot."""
+    stage = spec.raw["stage"]
+    roster = p_spec.stage_roster(stage)
+    slot = job["slot"]
+    if type(slot) is not int or not 0 <= slot < len(roster.slots) or slot >= len(spec.slots):
+        raise ValueError("invalid P-panel evaluation slot")
+    if job_reward_rate(job) != spec.raw["reward_rate_bps"]:
+        raise ValueError("P-panel evaluation requires the signed 1.30x reward rate")
+
+    batch, _, scenario, model, repeat, cap = roster.slots[slot]
+    unit = roster.unit_for_slot(slot)
+    case, arm, loaded_repeat = spec.slots[slot]
+    draw = (spec.batch_id, case["unit"], case["scenario_id"], arm["model"], loaded_repeat)
+    lease = (job["batch_id"], job["scenario_id"], job["model"], job["mode"], job["harness_commit"],
+             job["budget_microusd"], job["price_microusd"])
+    if (draw != (batch, unit, scenario, model, repeat)
+            or model not in campaign.ROSTER_MODELS
+            or lease != (batch, scenario, model, "live", cases.HARNESS_COMMIT, cap, 0)
+            or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
+        raise ValueError("P-panel job differs from its original lease")
+    return unit, model, p_spec.stage_protocol(stage)
+
+
 def execute(spec, harness, intake, database, objects, transport, pricing, owner_lookup, epoch,
             before_claim=None, on_settled=None):
     job, prices = claim_at_current_price(partial(intake.claim_pool, spec, cases.HARNESS_COMMIT),
@@ -168,20 +191,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     adapter = None
     try:
         slot = job["slot"]
-        if type(slot) is not int or not 0 <= slot < len(spec.slots):
-            raise ValueError("invalid P-panel evaluation slot")
-        case, arm, _ = spec.slots[slot]
-        model = arm["model"]
-        if job_reward_rate(job) != spec.raw["reward_rate_bps"]:
-            raise ValueError("P-panel evaluation requires the signed 1.30x reward rate")
-        if (spec.batch_id not in stage_batches() or model not in campaign.ROSTER_MODELS
-                or (job["batch_id"], job["model"], job["scenario_id"], job["mode"], job["harness_commit"],
-                    job["budget_microusd"], job["price_microusd"]) !=
-                (spec.batch_id, model, case["scenario_id"], "live", cases.HARNESS_COMMIT,
-                 p_spec.slot_cap(spec.raw["stage"], slot, model), 0)
-                or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
-            raise ValueError("P-panel job differs from its original lease")
-        protocol = p_spec.stage_protocol(spec.raw["stage"])
+        unit, model, protocol = _verified_draw(spec, job, owner_lookup)
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
 
         def capture(req, req_hash, resp_hash, status, cost, generation, wire, response):
@@ -211,8 +221,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         def generate(body):
             return adapter.p_panel_evaluation_call(len(exchanges), body, CALL_TIMEOUT_SECONDS)
 
-        grade = campaign.run_case(harness, case["unit"], model, generate, protocol=protocol)
-        checked = replay(harness, case["unit"], model, exchanges, grade["finish"], protocol)
+        grade = campaign.run_case(harness, unit, model, generate, protocol=protocol)
+        checked = replay(harness, unit, model, exchanges, grade["finish"], protocol)
         if not _same_grade(checked, grade):
             raise ValueError("P-panel grade differs from replay")
         total = sum(row["cost_microusd"] for row in exchanges)
@@ -222,7 +232,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                 or usage["providers"] != {"openrouter": {"used": len(exchanges), "inflight": 0}}):
             raise ValueError("P-panel evaluation has an incomplete miner bill")
         ref = store_artifact(objects, spec.batch_id, job["job_id"], EVALUATION_KIND,
-                             {"job_id": job["job_id"], "slot": slot, "unit": case["unit"], "grade": grade,
+                             {"job_id": job["job_id"], "slot": slot, "unit": unit, "grade": grade,
                               "exchanges": exchanges, "settled_microusd": total})
     except Exception:
         evidence = None

@@ -23,6 +23,7 @@ from __future__ import annotations
 from functools import lru_cache
 from hashlib import sha256
 import json
+from typing import NamedTuple
 
 from lab_arena import p_panel_campaign as campaign
 from lab_arena import p_panel_cases as bank
@@ -48,6 +49,15 @@ _SLOTS = {"price_check": 80, "remainder": 1520, "rerun": 800}
 # same per-slot cap (`arena_ops.slot_cap_override_v1`, migration 931).
 CAPPED_STAGES = tuple(f"{pair}_price_check" for pair in campaign.TEACHER_PAIRS)
 CAPPED_SLOT_MICROUSD = 150_000
+
+
+class StageRoster(NamedTuple):
+    """Immutable execution fields shared by a prepared P-panel stage."""
+
+    batch_id: str
+    slots: tuple[tuple, ...]
+    units: tuple[str, ...]
+    models: tuple[str, ...]
 
 
 def slot_cap(stage: str, slot: int, model: str) -> int:
@@ -88,21 +98,29 @@ def protocol_stage(protocol: str) -> str | None:
     return stages[0]
 
 
-def stage_units(stage: str) -> list[str]:
-    units_of = stage_arms(stage)[2]
+@lru_cache(maxsize=len(_SLOTS))
+def _units_for_scope(units_of: str) -> tuple[str, ...]:
+    """Teacher stages share the same frozen unit order as the matching gap-read stage."""
     if units_of == "rerun":
-        return [unit for unit in bank.units() if bank.parse_unit(unit)[0] in RERUN_PANELS]
+        return tuple(unit for unit in bank.units() if bank.parse_unit(unit)[0] in RERUN_PANELS)
+    if units_of not in ("price_check", "remainder"):
+        raise ValueError("unknown P-panel unit scope")
     checked = bank.price_check_units()
     if units_of == "price_check":
-        return checked
+        return tuple(checked)
     chosen = set(checked)
-    return [unit for unit in bank.units() if unit not in chosen]
+    return tuple(unit for unit in bank.units() if unit not in chosen)
+
+
+def stage_units(stage: str) -> list[str]:
+    """Return a mutable copy of the frozen unit order for one stage."""
+    return list(_units_for_scope(stage_arms(stage)[2]))
 
 
 @lru_cache(maxsize=len(ALL_STAGES))
-def _plan(stage: str):
+def _plan(stage: str) -> tuple[bytes, StageRoster]:
     experiment, split, units_of, models = stage_arms(stage)
-    units = stage_units(stage)
+    units = _units_for_scope(units_of)
     protocol = stage_protocol(stage)
     cases_sha256, engine_sha256 = bank.pins(protocol)
     routes, caps = campaign.ROSTER_ROUTES, campaign.ROSTER_CAPS_MICROUSD
@@ -130,23 +148,30 @@ def _plan(stage: str):
     blob = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                       allow_nan=False).encode()
     batch = "pool-" + sha256(blob).hexdigest()
-    slots = [[batch, index * len(models) + arm, bank.scenario_id(unit), model, 1,
-              slot_cap(stage, index * len(models) + arm, model)]
-             for index, unit in enumerate(units) for arm, model in enumerate(models)]
+    slots = tuple((batch, index * len(models) + arm, bank.scenario_id(unit), model, 1,
+                   slot_cap(stage, index * len(models) + arm, model))
+                  for index, unit in enumerate(units) for arm, model in enumerate(models))
     pair = sum(caps[model] for model in models)
     if (len(models) != 2 or len(slots) != _SLOTS[units_of] or sum(slot[-1] for slot in slots[:2]) > pair
             or sum(slot[-1] for slot in slots) > pair * len(units)):
         raise ValueError("P-panel plan exceeds the authorized scope")
-    return manifest, batch, slots
+    # Only immutable data crosses the cache boundary. The exact bytes used to
+    # derive the batch ID also supply fresh documents for load() and plan().
+    return blob, StageRoster(batch, slots, units, models)
 
 
 def plan(stage: str = "price_check"):
-    manifest, batch, slots = _plan(stage)
-    return json.loads(json.dumps(manifest)), batch, [list(slot) for slot in slots]
+    blob, roster = _plan(stage)
+    return json.loads(blob), roster.batch_id, [list(slot) for slot in roster.slots]
+
+
+def stage_roster(stage: str) -> StageRoster:
+    """Return the execution roster without materializing an editable manifest."""
+    return _plan(stage)[1]
 
 
 def batch_id(stage: str = "price_check") -> str:
-    return _plan(stage)[1]
+    return stage_roster(stage).batch_id
 
 
 def load(raw):
@@ -155,16 +180,19 @@ def load(raw):
     stage = raw.get("stage") if isinstance(raw, dict) else None
     if stage not in ALL_STAGES:
         raise ValueError("P-panel offer names no known stage")
-    manifest, batch, _ = plan(stage)
+    blob, roster = _plan(stage)
+    manifest = json.loads(blob)
     if raw != manifest:
         raise ValueError("P-panel offer differs from the frozen experiment")
+    batch = roster.batch_id
     identity = batch.removeprefix("pool-")
-    slots = tuple((case, arm, 1) for case in raw["cases"] for arm in raw["arms"])
-    return Experiment(raw, "sha256:" + identity, batch,
-                      {model: campaign.ROSTER_ROUTES[model] for model in stage_models(stage)}, slots,
+    slots = tuple((case, arm, 1) for case in manifest["cases"] for arm in manifest["arms"])
+    return Experiment(manifest, "sha256:" + identity, batch,
+                      {model: campaign.ROSTER_ROUTES[model] for model in roster.models}, slots,
                       BatchPolicy(batch, identity, bank.pins(stage_protocol(stage))[0]))
 
 
-__all__ = ["ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "RERUN_PANELS", "SCHEMA", "STAGES", "TEACHER_EXPERIMENT",
+__all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "RERUN_PANELS", "SCHEMA", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "load", "plan",
-           "protocol_stage", "slot_cap", "stage_arms", "stage_models", "stage_protocol", "stage_units"]
+           "protocol_stage", "slot_cap", "stage_arms", "stage_models", "stage_protocol", "stage_roster",
+           "stage_units"]

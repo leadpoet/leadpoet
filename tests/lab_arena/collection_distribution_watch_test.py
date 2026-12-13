@@ -303,3 +303,59 @@ def test_newer_pruned_read_does_not_starve_ready_receipt_or_trust_modified_cache
     path.write_bytes(b"{}")
     refused=tick({**missed,"last_read":prior})
     assert refused["read_errors"] == {"distribution":"ValueError"} and "settlement" not in refused
+
+
+@pytest.mark.parametrize("schedule", [
+    {"first_epoch": 11}, {"first_epoch": 11, "staged": True}, {}, {"first_epoch": True}, None,
+])
+def test_participation_timeout_does_not_block_an_independently_provable_receipt(tmp_path, monkeypatch, schedule):
+    from lab_arena import collection_settlement
+
+    def rpc(name, params):
+        assert (name, params) == ("collection_reward_schedule_v1", {})
+        if schedule is None:
+            raise ConnectionError("schedule unavailable")
+        return schedule
+
+    payments = []
+
+    def settle(env, db, directory, previous, closed, first, validators):
+        payments.append((previous["through"], closed, first))
+        return {"through": 12}
+
+    monkeypatch.setattr(sampler, "observe", lambda *args: {"epoch": 13})
+    monkeypatch.setattr(collection_settlement, "observe", settle)
+    prior = {"distribution": {"epoch": 13}, "settlement": {"through": 11},
+             "collection": {"first_epoch": 7}}
+    data = {"read_errors": {"collection": "ArenaStoreUnavailable"},
+            "weights": {"signed_state": True, "epoch": 14, "weight_start_epoch": 6,
+                        "validators": dict.fromkeys(watch.VALIDATORS, "matches"),
+                        "quoted_jobs_match": True, "basis_schema": COLLECTION_BASIS_SCHEMA,
+                        "unweighted_funders": 0, "champion_ppb": 0}}
+    watch.observe_payments({}, SimpleNamespace(rpc=rpc), tmp_path, {"last_read": prior}, data)
+    alerts = watch.notices(data)
+    assert alerts["collection read unavailable"] and "collection" not in data
+    assert data["distribution"]["epoch"] == 13
+    if schedule == {"first_epoch": 11}:
+        assert payments == [(11, 13, 11)] and data["settlement"]["through"] == 12
+        assert alerts["post-cutover collection basis and zero champion component verified on all three validators"]
+        assert "inspect burn-only retirement weights" not in alerts
+    else:
+        assert not payments and "settlement" not in data
+        assert alerts["settlement read unavailable"]
+        assert alerts["collection payment schedule unavailable"]
+        assert "inspect burn-only retirement weights" not in alerts
+
+
+def test_schedule_fallback_still_verifies_deferred_distribution(tmp_path):
+    prior = {"distribution": {"epoch": 102, "boundary": 36720, "receipt_sha256": "0" * 64},
+             "settlement": {"through": 100}}
+    path = tmp_path / "distributions" / "102.json"
+    path.parent.mkdir()
+    path.write_bytes(b"{}")
+    path.chmod(0o600)
+    data = {"read_errors": {"collection": "ArenaStoreUnavailable"}}
+    db = SimpleNamespace(rpc=lambda *_: {"first_epoch": 80})
+    watch.observe_payments({}, db, tmp_path, {"last_read": prior, "settlement_deferred": True}, data)
+    assert data["read_errors"]["distribution"] == "ValueError"
+    assert "settlement" not in data and prior["settlement"]["through"] == 100

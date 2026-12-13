@@ -382,7 +382,7 @@ def notices(data):
             if state not in ("matches", "pending_reveal"):
                 signals[validator + " finalized vector " + state] = 1
         signals["collection allocation is nonzero; verify recipients"] = bool(weights.get("collection_ppb"))
-        paid_start = collection.get("first_epoch")
+        paid_start = collection.get("first_epoch", data.get("settlement_first_epoch"))
         weight_start = weights.get("weight_start_epoch") or paid_start
         signals["first collection-weight epoch"] = weight_start
         if weight_start is not None and weights["signed_state"] and weights["epoch"] >= weight_start:
@@ -391,7 +391,9 @@ def notices(data):
                            and weights.get("quoted_jobs_match") is True and weights.get("unweighted_funders") == 0
                            and weights.get("champion_ppb") == 0)
             verified = valid_basis and all(matches.get(name) == "matches" for name in VALIDATORS)
-            if paid_start is None or weights["epoch"] < paid_start:
+            if paid_start is None and "collection" not in data:
+                signals["collection payment schedule unavailable"] = 1
+            elif paid_start is None or weights["epoch"] < paid_start:
                 verified = verified and weights.get("signed_burn_only") is True
                 signals["retired champion weights verified at the designated burn hotkey on all three validators"] = verified
                 signals["inspect burn-only retirement weights"] = not verified
@@ -524,8 +526,19 @@ def publish_exports(directory, db, env):
 def observe_payments(env, db, directory, previous, data):
     """Give an already-observed payment its own proof tick, even during distribution catch-up."""
     prior = previous.get("last_read", {})
+    # A full participation rollup can time out. Read only the active paid cutover
+    # in that case. Champion retirement and a staged launch can both precede it.
+    if db is not None and "collection" not in data:
+        try:
+            schedule = db.rpc("collection_reward_schedule_v1", {})
+            first = schedule.get("first_epoch")
+            if "staged" not in schedule and type(first) is int and first > 0:
+                data["settlement_first_epoch"] = first
+        except Exception as exc:
+            data["read_errors"]["settlement"] = type(exc).__name__
+    have_schedule = "collection" in data or "settlement_first_epoch" in data
     try:
-        if (previous.get("settlement_deferred") and db is not None and "collection" in data
+        if (previous.get("settlement_deferred") and db is not None and have_schedule
                 and (prior.get("distribution") or {}).get("epoch") is not None):
             data["distribution"] = collection_distributions.verify_saved_observation(directory, prior["distribution"])
         elif db is not None:
@@ -541,7 +554,7 @@ def observe_payments(env, db, directory, previous, data):
                 and type(closed) is int and through + 1 < closed):
             data["settlement_deferred"] = True
     try:
-        if db is not None and "distribution" in data and "collection" in data:
+        if db is not None and "distribution" in data and have_schedule:
             closed = data["distribution"].get("epoch")
             previous_settlement = prior.get("settlement") or {}
             # Keep the two expensive archive proofs in separate timer invocations.
@@ -551,7 +564,7 @@ def observe_payments(env, db, directory, previous, data):
             else:
                 data["settlement"] = collection_settlement.observe(
                     env, db, directory, previous_settlement, closed,
-                    data["collection"].get("first_epoch"), VALIDATORS,
+                    data.get("collection", {}).get("first_epoch", data.get("settlement_first_epoch")), VALIDATORS,
                 )
     except Exception as exc:
         data["read_errors"]["settlement"] = type(exc).__name__
@@ -668,8 +681,12 @@ def main():
         data["read_errors"]["research_exports"] = type(exc).__name__
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
-    return bool(data["read_errors"].keys() - {"settlement", "exports", "logging_enforcement", "utilization", "reserve",
-                                              "retention", "settled_usage_sweep", "research_exports"})
+    advisory = {"settlement", "exports", "logging_enforcement", "utilization", "reserve",
+                "retention", "settled_usage_sweep", "research_exports"}
+    if "settlement_first_epoch" in data and "settlement" in data:
+        # Keep the collection alert visible without suppressing ExecStartPost billing.
+        advisory.add("collection")
+    return bool(data["read_errors"].keys() - advisory)
 
 
 if __name__ == "__main__":

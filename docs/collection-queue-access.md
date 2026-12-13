@@ -5,6 +5,23 @@ Gavin (`gavin` or `gavin-admin`) and Pranav (`pranav`) use the existing
 PostgreSQL. Neither person creates an account or enters a database password.
 The existing migration credential remains dedicated to its current operator.
 
+## Review a set of receipts offline
+
+The ranked, P-panel, ICP, GTM and email planners write private receipts with
+the same six fields. Before requesting approval, check files intended to run
+together. Use the original bytes and keep the files private.
+
+```sh
+python -m scripts.collection_queue_receipts "$CANARY_RECEIPT" "$REMAINDER_RECEIPT"
+```
+
+The command prints each file's SHA-256, slot count and original cap in
+micro-USD in argument order, then the combined count and cap. Repeated
+batch and slot pairs fail the whole check. For example, a full roster
+can already include its canary. The check has no database access. The
+owner still approves exact scopes and the live preview checks current
+eligibility, holds and prior work.
+
 ## Use
 
 From the subnet checkout, with the normal local RDS tunnel, regional CA and the

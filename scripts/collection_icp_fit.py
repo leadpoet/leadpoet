@@ -5,6 +5,7 @@ from pathlib import Path
 
 from lab_arena import collection_icp_fit as measure, ranked_campaign
 from lead_order_vault import icp_fit as icp
+from scripts.collection_queue_receipts import experiment_summary
 
 
 def cli(argv):
@@ -47,26 +48,15 @@ def cli(argv):
                   "per_job_cap_microusd": cap, "miner_cap_microusd": len(spec.slots) * cap,
                   "routes": raw["routes"], "staged": False}
         if args.command == "plan":
-            from hashlib import sha256
-            from scripts.prepare_prospecting_campaign import _write_new
-            canary_slots = 2 if is_frontier_schema else 4
-            count = canary_slots if args.canary else len(spec.slots)
-            prefix = (measure.frontier_roster_config(roster)[0] + "-") if is_frontier_schema else "paired-icp-actions-v1-"
-            slots = spec.slots[:2] if (is_frontier_schema and args.canary) else (
-                spec.slots[2:] if (is_frontier_schema and not args.canary) else spec.slots[:count]
-            )
-            receipt = {"scope": prefix + ("canary" if args.canary else ("remainder" if is_frontier_schema else "full")),
-                       "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
-                       "slots": [[spec.batch_id, (i if (not is_frontier_schema or args.canary) else i + 2),
-                                  c["scenario_id"], a["model"], n, cap]
-                                 for i, (c, a, n) in enumerate(slots)]}
-            payload = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
-            if args.receipt:
-                _write_new(args.receipt, receipt)
-                if args.receipt.read_bytes() != payload:
-                    raise ValueError("written receipt bytes differ from the reviewed identity")
-            result.update(selected_slots=len(slots), selected_cap_microusd=len(slots) * cap,
-                          scope_sha256=sha256(payload).hexdigest())
+            if is_frontier_schema:
+                prefix = measure.frontier_roster_config(roster)[0]
+                selection = slice(2) if args.canary else slice(2, None)
+                suffix = "canary" if args.canary else "remainder"
+            else:
+                prefix = "paired-icp-actions-v1"
+                selection = slice(4) if args.canary else slice(None)
+                suffix = "canary" if args.canary else "full"
+            result.update(experiment_summary(spec, f"{prefix}-{suffix}", selection, cap, args.receipt))
         if args.command == "stage":
             from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
             if args.batch != spec.batch_id:

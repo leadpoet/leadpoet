@@ -888,11 +888,14 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
     monkeypatch.setattr(trust, "on_chain", lambda *_: "fixture-owner")
 
     posted = []
-    new_reg_id = str(uuid.uuid4())
+    def enrolled(payload):
+        rid = str(uuid.UUID(hex=payload["authorization"]["request_id"]))
+        return SimpleNamespace(status_code=200, json=lambda: {"status": "enrolled", "registration_id": rid})
+
     session = SimpleNamespace(
         get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: terms),
         post=lambda url, **kw: posted.append((url, kw["json"]))
-        or SimpleNamespace(status_code=200, json=lambda: {"registration_id": new_reg_id}),
+        or enrolled(kw["json"]),
     )
     args = miner_cli.build_parser().parse_args(
         [
@@ -945,7 +948,6 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
     monkeypatch.setattr(trust, "connect", lambda _: (_identity(), None))
     active_id = str(uuid.uuid4())
     revoked_already = str(uuid.uuid4())
-    replacement_id = str(uuid.uuid4())
     calls = []
 
     def topup_post(url, *, json, **kwargs):
@@ -993,7 +995,7 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
         assert checked["body"]["priority"] == 0
         assert checked["body"]["replaces_registration_id"] == active_id
         assert "envelope" in json["credentials"]
-        return SimpleNamespace(status_code=200, json=lambda: {"registration_id": replacement_id})
+        return enrolled(json)
 
     topup_session = SimpleNamespace(
         get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: terms),
@@ -1021,7 +1023,7 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
         assert collection_cli.run(parsed, lambda _: key, session=topup_session) == 0
         output = json.loads(capsys.readouterr().out)
         assert output == {
-            "registration_id": replacement_id,
+            "registration_id": str(uuid.UUID(hex=calls[-1][1]["authorization"]["request_id"])),
             "revoked_registration_ids": [active_id],
             "status": "register",
         }
@@ -1035,7 +1037,7 @@ def test_auto_phala_vault_detection_legacy_opt_out_and_replace_active_topup(monk
         empty_calls.append(action)
         if action == "statement":
             return SimpleNamespace(status_code=200, json=lambda: {"enrollments": [], "jobs": []})
-        return SimpleNamespace(status_code=200, json=lambda: {"registration_id": replacement_id})
+        return enrolled(json)
 
     fresh_session = SimpleNamespace(
         get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: terms),

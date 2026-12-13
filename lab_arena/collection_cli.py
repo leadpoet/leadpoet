@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import time
+import uuid
 
 import requests
 
@@ -306,7 +307,15 @@ def _receipts(args, wallet, base, session):
         if not 200 <= response.status_code < 300:
             return _report_http_failure(response)
         page = response.json()
-        rows = page["receipts"]
+        rows, more = page["receipts"], page["more"]
+        if not isinstance(rows, list) or type(more) is not bool or (more and not rows):
+            raise ValueError("invalid receipt page")
+        # A full page can be followed by an empty final page. Check every
+        # nonempty page, including a short last page, before counting calls.
+        fresh = {(row["job_id"], row["request_id"]) for row in rows}
+        if len(fresh) != len(rows) or fresh & seen:
+            raise ValueError("receipt pages did not advance")
+        seen |= fresh
         if identity is None and any(row["receipt"] is not None for row in rows):
             from lead_order_vault import trust
 
@@ -318,13 +327,8 @@ def _receipts(args, wallet, base, session):
                 raise MinerSubmissionError("collection_receipts_unverified") from None
         for field, found in audit_vault_receipts(rows, identity, keypair.ss58_address).items():
             result[field] += found
-        if page["more"] is not True:
+        if not more:
             break
-        # Every page must bring calls not yet seen, so a full read always ends.
-        fresh = {(row["job_id"], row["request_id"]) for row in rows}
-        if len(fresh) != len(rows) or not fresh or fresh & seen:
-            raise ValueError("receipt pages did not advance")
-        seen |= fresh
         body = dict(body, after_job=rows[-1]["job_id"], after_request=rows[-1]["request_id"])
     result.update(ok=not result["bad_receipts"], vault_verified=identity is not None)
     print(json.dumps(result, sort_keys=True))
@@ -370,6 +374,9 @@ def standing_submissions(statement):
     for row in rows:
         if (isinstance(row, dict) and row.get("revoked_at") is None and row.get("task_scope") in STANDING_POOL_SCOPES
                 and type(row.get("spend_limit_microusd")) is int and type(row.get("available_microusd")) is int):
+            rid = row.get("registration_id")
+            if not isinstance(rid, str) or str(uuid.UUID(rid)) != rid:
+                raise ValueError("invalid statement registration ID")
             active.append(row)
     return active
 
@@ -469,7 +476,7 @@ def run(args, wallet, *, session=requests, report=None):
     replacement_id = getattr(args, "replace_registration_id", None)
     replace_active = raw_action == "topup" or getattr(args, "replace_active", False) or replacement_id is not None
     action = "register" if raw_action == "topup" else raw_action
-    replacement_sent = False
+    pending_grant = None
     try:
         base = _api_base_url(args.api_base_url) + "/arena/v1/collection/"
         if action == "receipts":
@@ -705,8 +712,6 @@ def run(args, wallet, *, session=requests, report=None):
                     body["provider_inference_consent"]
                 )
             if action == "register" and replace_active:
-                import uuid
-
                 stmt_signed = _signed_request(
                     scope=SCOPE["statement"],
                     round_id=scope_id(args.mode),
@@ -766,10 +771,17 @@ def run(args, wallet, *, session=requests, report=None):
                 if creds is None
                 else {"authorization": signed, "credentials": creds}
             )
-            replacement_sent = action == "register" and "replaces_registration_id" in body
+            # The gateway derives a new grant from the signed request. A revoke
+            # addresses an existing grant, never the revoke request's own ID.
+            if action == "register":
+                pending_grant = str(uuid.UUID(hex=signed["request_id"]))
+            elif action == "revoke":
+                pending_grant = str(uuid.UUID(signed["body"]["registration_id"]))
             response = session.post(
                 base + action, json=payload, timeout=65, allow_redirects=False
             )
+        if pending_grant and response.status_code >= 500:
+            raise ValueError("unconfirmed grant change")
         if not 200 <= response.status_code < 300:
             return _report_http_failure(response)
         result = response.json()
@@ -778,12 +790,14 @@ def run(args, wallet, *, session=requests, report=None):
             if (offers.get(result.get("reward_multiplier")) != (result.get("terms"), result.get("terms_sha256"))
                     or result.get("funded_provider") != funded or result.get("source_profile") != (PUBLIC_SCRAPE_SCOPE if public_scrapes else None)):
                 raise MinerSubmissionError("collection_terms_changed")
-        if action == "register" or action == "revoke":
-            import uuid
-
+        if pending_grant:
+            expected_status = "enrolled" if action == "register" else "revoked"
+            if (not isinstance(result, dict) or result.get("status") != expected_status
+                    or result.get("registration_id") != pending_grant):
+                raise ValueError("unconfirmed grant change")
             result = {
                 "status": action,
-                "registration_id": str(uuid.UUID(result["registration_id"])),
+                "registration_id": pending_grant,
                 **({"revoked_registration_ids": revoked_ids} if replace_active else {}),
             }
         if report is not None:
@@ -803,8 +817,8 @@ def run(args, wallet, *, session=requests, report=None):
             (
                 _ERROR_GUIDANCE.get(exc.code, exc.code)
                 if isinstance(exc, MinerSubmissionError)
-                else "Replacement result unavailable. Check collection-statement before retrying; the replacement may already be enrolled."
-                if replacement_sent and isinstance(exc, requests.RequestException)
+                else f"Grant change unconfirmed for {pending_grant}. Check collection-statement before retrying."
+                if pending_grant
                 else "Collection request failed."
             ),
             file=sys.stderr,

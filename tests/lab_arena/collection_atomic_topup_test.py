@@ -1,7 +1,7 @@
 """Replacement never revokes a working grant before server-side validation."""
 import json
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from bittensor_wallet import Keypair
 import pytest
@@ -39,9 +39,9 @@ def session(terms, grants, calls, *, status=200):
         if action == "statement":
             return SimpleNamespace(status_code=200, json=lambda: {"enrollments": grants})
         assert action == "register", "no separate revocation is safe"
-        return SimpleNamespace(status_code=status, json=lambda: {
-            "registration_id": str(uuid4()), "code": "openrouter_api_key_invalid",
-        })
+        rid = str(UUID(hex=kw["json"]["authorization"]["request_id"]))
+        result = {"status": "enrolled", "registration_id": rid} if status == 200 else {"code": "openrouter_api_key_invalid"}
+        return SimpleNamespace(status_code=status, json=lambda: result)
     return SimpleNamespace(get=lambda *a, **kw: SimpleNamespace(status_code=200, json=lambda: terms), post=post)
 
 
@@ -144,3 +144,22 @@ def test_replacement_signed_id_must_be_exact_uuid(value):
                 task_scope=intake.POOL_SCOPE, spend_limit_microusd=1000000, priority=1, replaces_registration_id=value)
     with pytest.raises(intake.IntakeError):
         intake.standing_limit(body)
+
+
+@pytest.mark.parametrize("wrong_id, status", [(True, "enrolled"), (False, "revoked"), (False, None)])
+def test_replacement_needs_confirmation_of_the_signed_grant(setup, capsys, wrong_id, status):
+    terms, key = setup
+    api = session(terms, [grant()], [])
+    original = api.post
+
+    def post(url, **kwargs):
+        if url.endswith("/statement"):
+            return original(url, **kwargs)
+        request_id = kwargs["json"]["authorization"]["request_id"]
+        rid = str(uuid4()) if wrong_id else str(UUID(hex=request_id))
+        return SimpleNamespace(status_code=200, json=lambda: {"status": status, "registration_id": rid})
+
+    api.post = post
+    assert collection_cli.run(args(terms), lambda _: key, session=api) == 2
+    output = capsys.readouterr()
+    assert not output.out and "collection-statement" in output.err

@@ -6,7 +6,6 @@ ceiling read is the six open teachers in three pairs on the same units (`<pair>_
 action protocol v2; staging it checks the v2 engine's openings on the installed tree.
 """
 import argparse
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -16,26 +15,22 @@ import tempfile
 
 from lab_arena import p_panel_cases as cases
 from lab_arena.collection_p_panel_spec import ALL_STAGES, batch_id, plan, stage_arms, stage_protocol, stage_units
-from scripts.collection_ranked_prospecting import _write_new
+from scripts.collection_queue_receipts import prepare
 
 OPENINGS_PER_ENGINE_RUN = 40
 
 
-def preview(stage, scope=None):
+def preview(stage, scope=None, *, path=None):
     """Slots of one stage; `canary` is its first matched pair and `remainder` the rest."""
     if scope not in (None, "canary", "remainder"):
         raise ValueError("unknown P-panel scope")
     _, batch, all_slots = plan(stage)
     slots = all_slots if scope is None else all_slots[:2] if scope == "canary" else all_slots[2:]
-    receipt = {
-        "scope": f"{stage_arms(stage)[0]}-{stage}" + (f"-{scope}" if scope else ""),
-        "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
-        "slots": slots,
-    }
-    encoded = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
-    return receipt, {"batch": batch, "stage": stage, "scope": scope or "all", "selected_slots": len(slots),
-                     "maximum_inference_microusd": sum(row[-1] for row in slots),
-                     "scope_sha256": sha256(encoded).hexdigest()}
+    receipt, summary = prepare(f"{stage_arms(stage)[0]}-{stage}" + (f"-{scope}" if scope else ""), slots, path)
+    return receipt, {"batch": batch, "stage": stage, "scope": scope or "all",
+                     "selected_slots": summary["slot_count"],
+                     "maximum_inference_microusd": summary["max_spend_microusd"],
+                     "scope_sha256": summary["scope_sha256"]}
 
 
 def export_tree(checkout, target, *, commit=cases.HARNESS_COMMIT):
@@ -150,11 +145,7 @@ def cli(argv=None):
         _write_private(args.out, report)
         print(json.dumps(blinded_summary(report), sort_keys=True))
         return 0
-    receipt, result = preview(args.stage, args.scope)
-    if args.receipt:
-        _write_new(args.receipt, receipt)
-        if sha256(args.receipt.read_bytes()).hexdigest() != result["scope_sha256"]:
-            raise ValueError("priority receipt bytes changed")
+    _, result = preview(args.stage, args.scope, path=args.receipt)
     print(json.dumps(result, sort_keys=True))
     return 0
 

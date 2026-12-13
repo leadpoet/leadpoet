@@ -48,8 +48,9 @@ def _table(entries):
         _added(e) + (" (reserve)" if e.get("priority") == 0 else ""),
     ) for e in entries]
     widths = [max(len(row[i]) for row in rows) for i in range(3)]
-    for number, row in enumerate(rows, 1):
+    for number, (row, entry) in enumerate(zip(rows, entries), 1):
         _say(f"  {number}. {row[0]:<{widths[0]}}   {row[1]:>{widths[1]}}   {row[2]:>{widths[2]}}   {row[3]}".rstrip())
+        _say(f"     Registration ID {entry['registration_id']}")
 
 
 def _choose(prompt, count):
@@ -87,9 +88,10 @@ class Menu:
             raise _Back
         _say("\nYour submissions")
         _table(entries)
-        if len(entries) == 1:
-            return entries[0]
-        return entries[_choose(f"\nWhich submission {verb}? (1-{len(entries)}): ", len(entries)) - 1]
+        index = 0 if len(entries) == 1 else _choose(f"\nWhich submission {verb}? (1-{len(entries)}): ", len(entries)) - 1
+        entry = entries[index]
+        _say(f"\nSelected registration {entry['registration_id']}")
+        return entry
 
     def view(self):
         entries = self.submissions()
@@ -140,7 +142,7 @@ class Menu:
 
     def stop(self):
         entry = self._pick("do you want to stop")
-        _say("\nStopping ends new charges right away. Calls already sent may still be billed.")
+        _say("Stopping ends new charges right away. Calls already sent may still be billed.")
         if not _yes("Stop this submission? (y/n): "):
             _say("Cancelled. Nothing changed.")
             return
@@ -171,6 +173,7 @@ class Menu:
                                   lambda _args: self.keypair, session=self.session, report=done.update)
         if code == 0:
             _say(f"\nSubmitted. Your {name} key can fund work up to {collection_cli.dollars(limit)}.")
+            _say(f"Registration ID {done['registration_id']}")
 
     def submit_openrouter(self):
         self._submit("openrouter")

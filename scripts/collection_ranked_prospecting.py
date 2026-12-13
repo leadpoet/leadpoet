@@ -1,25 +1,13 @@
 """Preview the two disjoint queue scopes for the frozen December 4 comparison."""
 import argparse
-from hashlib import sha256
 import json
 from pathlib import Path
 
 from lab_arena.collection_ranked_spec import plan
+from scripts.collection_queue_receipts import prepare
 
 
-def _write_new(path, value):
-    """Write a receipt without importing the production campaign builder."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    try:
-        with target.open("xb") as stream:
-            stream.write(payload)
-    except FileExistsError as exc:
-        raise ValueError(f"refusing to overwrite existing output: {target}") from exc
-
-
-def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
+def preview(scope, *, path=None, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
             open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False,
             mini_luna=False, submit_checks=False, qwen_submit_checks=False):
     if scope not in ("canary", "remainder"):
@@ -53,15 +41,11 @@ def preview(scope, *, public_actions=False, bounded_actions=False, gate0=False, 
               "ranked-prospecting-mini-luna-v1-" if mini_luna else
               "ranked-prospecting-bounded-actions-v3-" if bounded_actions else
               "ranked-prospecting-public-actions-v2-" if public_actions else "ranked-prospecting-20261204-")
-    receipt = {
-        "scope": prefix + scope,
-        "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
-        "slots": slots,
-    }
-    encoded = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
-    return receipt, {"batch": batch_id, "scope": scope, "selected_slots": len(slots),
-                     "maximum_inference_microusd": sum(row[-1] for row in slots),
-                     "scope_sha256": sha256(encoded).hexdigest()}
+    receipt, summary = prepare(prefix + scope, slots, path)
+    return receipt, {"batch": batch_id, "scope": scope,
+                     "selected_slots": summary["slot_count"],
+                     "maximum_inference_microusd": summary["max_spend_microusd"],
+                     "scope_sha256": summary["scope_sha256"]}
 
 
 def cli(argv=None):
@@ -184,8 +168,9 @@ def cli(argv=None):
             mini_canary=mini,
         ), sort_keys=True))
         return 0
-    receipt, result = preview(
+    _, result = preview(
         args.scope,
+        path=args.receipt,
         public_actions=args.public_actions,
         bounded_actions=args.bounded_actions,
         gate0=args.gate0,
@@ -199,10 +184,6 @@ def cli(argv=None):
         submit_checks=args.submit_checks,
         qwen_submit_checks=args.qwen_submit_checks,
     )
-    if args.receipt:
-        _write_new(args.receipt, receipt)
-        if sha256(args.receipt.read_bytes()).hexdigest() != result["scope_sha256"]:
-            raise ValueError("priority receipt bytes changed")
     print(json.dumps(result, sort_keys=True))
     return 0
 

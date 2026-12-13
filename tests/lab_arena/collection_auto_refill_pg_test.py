@@ -578,3 +578,18 @@ def test_945_approves_dec13_part_a_reasoning_off_c1_base_windows_in_run_order(re
     ) == [
         [2483, 62_075_000], [1944, 48_600_000], [2483, 62_075_000],
     ]  # Flash, Nemotron, then the second Flash pass
+
+
+def test_949_approves_dec13_afternoon_part_a_fresh_c1_base_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    install(p, 949)
+    install(p, 949)
+    assert p.sql(
+        "select jsonb_agg(jsonb_build_array(slot_count,max_spend_microusd) order by created_at,scope_sha256)"
+        " from arena_ops.approved_scopes where enabled and purpose like 'auto-refill: C1 base Dec 13 afternoon window A, reasoning-off lane,%%'",
+        owner=True,
+    ) == [
+        [2419, 60_475_000], [2339, 105_255_000], [2419, 60_475_000], [2340, 105_300_000], [2419, 60_475_000],
+        [2339, 105_255_000], [2419, 60_475_000], [2340, 105_300_000], [2420, 60_500_000],
+    ]  # Nemotron P8 and Qwen P8 then P9 windows, interleaved

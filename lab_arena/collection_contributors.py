@@ -33,11 +33,8 @@ class _Payment:
     attributable_gross: dict
 
 
-# Every public page re-walks each miner's whole epoch history in ascending order, so this
-# cache is read as a sequential scan over the settled range. An LRU smaller than that range
-# is the worst case for the policy - it evicts each entry just before the next page needs it
-# - so size it well past the number of settlement epochs the collection will accumulate.
-# Entries are the parsed per-epoch amounts, not the receipt bytes, which are discarded.
+# A refreshed roster and private statements may scan the same long history.
+# Cache only parsed, immutable receipts. A missing receipt is always retried.
 @lru_cache(maxsize=1024)
 def _payment_receipt(path: Path, epoch: int) -> _Payment:
     # The settlement watcher publishes each epoch file exactly once by atomic link.
@@ -224,33 +221,71 @@ def _latest_payout(progress, settlement):
         return {"status": "unavailable"}
 
 
-def _payout(hotkey, quotes, through, settlement):
-    """Include confirmed amounts while later quotes are pending. Never total unverifiable claims."""
-    unavailable = {"paid_alpha_rao": None, "payout_status": "unavailable"}
-    paid = 0
-    status = "confirmed"
-    for epoch, quote in quotes:
+@dataclass(frozen=True)
+class _VerifiedTotal:
+    """A sum for this roster only. persist_receipt refuses to replace a
+    published settlement or resolution, so only uncounted quotes can change.
+    """
+    directory: Path
+    through: int
+    paid: int
+    pending: tuple[tuple[int, int], ...]
+
+    def summary(self):
+        return {"paid_alpha_rao": str(self.paid), "payout_status": "pending" if self.pending else "confirmed"}
+
+
+@dataclass
+class _Miner:
+    details: dict
+    quotes: tuple[tuple[int, int], ...]
+    verified: _VerifiedTotal | None = None
+
+    def payout(self, directory, through, settlement):
+        if not self.quotes:
+            return {"paid_alpha_rao": "0", "payout_status": "confirmed"}
+        unavailable = {"paid_alpha_rao": None, "payout_status": "unavailable"}
         if type(through) is not int:
             return unavailable
-        if epoch > through:
-            status = "pending"
-            continue
-        receipt, resolved = settlement(epoch)
-        if receipt is None:
-            return unavailable
-        if receipt.under_review:
-            if receipt.quotes.get(hotkey) != quote:
-                return unavailable
-            if not resolved or hotkey not in receipt.attributable_gross:
-                return {**unavailable, "payout_reason": "settlement_under_review"}
-            paid += receipt.attributable_gross[hotkey]
+
+        # Each roster refresh creates new miners. Within this roster, only
+        # newly settled quotes need checking unless the watcher rolls back.
+        prior = self.verified
+        if prior is not None and prior.directory == directory and through >= prior.through:
+            if through == prior.through or not prior.pending:
+                return prior.summary()
+            paid, quotes = prior.paid, prior.pending
         else:
-            # Combined supplier earnings have a quote but no separable lab amount.
-            observed = receipt.amounts.get(hotkey)
-            if observed is None or observed[0] != quote:
+            paid, quotes = 0, self.quotes
+
+        hotkey = self.details["hotkey"]
+        pending = []
+        for item in quotes:
+            epoch, quote = item
+            if epoch > through:
+                pending.append(item)
+                continue
+            receipt, resolved = settlement(epoch)
+            if receipt is None:
                 return unavailable
-            paid += observed[1]
-    return {"paid_alpha_rao": str(paid), "payout_status": status}
+            if receipt.under_review:
+                if receipt.quotes.get(hotkey) != quote:
+                    return unavailable
+                if not resolved or hotkey not in receipt.attributable_gross:
+                    return {**unavailable, "payout_reason": "settlement_under_review"}
+                paid += receipt.attributable_gross[hotkey]
+            else:
+                # Combined supplier earnings have a quote but no separable lab amount.
+                observed = receipt.amounts.get(hotkey)
+                if observed is None or observed[0] != quote:
+                    return unavailable
+                paid += observed[1]
+
+        # Publish one complete value. A concurrent reader may have a different
+        # cursor, so return this request's result even if another one finishes.
+        total = _VerifiedTotal(directory, through, paid, tuple(pending))
+        self.verified = total
+        return total.summary()
 
 
 def _public_miner(row):
@@ -264,11 +299,11 @@ def _public_miner(row):
     quotes = tuple((int(key), quote) for key, quote in epochs.items())
     details = {"hotkey": hotkey, "joined_at": joined, "last_funded_at": funded, "funded_runs": runs,
                "earned_quote_microusd": str(sum(epochs.values()))}
-    return details, quotes
+    return _Miner(details, quotes)
 
 
 class MinerRoster:
-    """A cursor's public store fields. Settlement evidence is read only when serving a page."""
+    """Public fields and verified totals for one cursor, discarded on store refresh."""
 
     def __init__(self, rows):
         if not isinstance(rows, list) or len(rows) > PAGE_SIZE + 1:
@@ -300,8 +335,7 @@ class MinerRoster:
             settled[epoch] = result
             return result
 
-        miners = [{**details, **_payout(details["hotkey"], quotes, through, settlement)}
-                  for details, quotes in self._miners]
+        miners = [{**miner.details, **miner.payout(directory, through, settlement)} for miner in self._miners]
         return {"miners": miners, "next": miners[-1]["hotkey"] if self._has_more else None,
                 "latest_payout": _latest_payout(progress, settlement)}
 

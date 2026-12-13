@@ -363,6 +363,14 @@ def test_public_page_shares_missing_proof_only_until_the_next_request(tmp_path, 
         assert [m["paid_alpha_rao"] for m in confirmed["miners"]] == ["7", "0"]
         assert confirmed["latest_payout"]["shares"] == {keys[0]: 7, keys[1]: 0}
         assert reads == ["status.json", "settlement-resolutions/8.json"]
+
+        # The chart still needs the watcher's current receipt digest on every read.
+        last["receipt_sha256"] = "0" * 64
+        write("status.json", json.dumps({"settlement": {"through": 8, "last_paid": last}}).encode())
+        changed = get_page()
+        assert changed["miners"] == confirmed["miners"]
+        assert changed["latest_payout"] == {"status": "unavailable"}
+        assert reads == ["status.json"]
         assert calls == ["collection_public_miners_v1"]
 
 
@@ -416,6 +424,67 @@ def test_miners_rows_are_cached_and_the_page_is_rebuilt_each_read(tmp_path, monk
     assert calls == [("collection_public_miners_v1", {"p_after": None})]
     service.public_collection_miners(HOTKEY)
     assert calls[-1] == ("collection_public_miners_v1", {"p_after": HOTKEY})
+
+
+def test_roster_only_reconciles_new_quotes_and_retries_missing_evidence(tmp_path, monkeypatch):
+    from lab_arena import collection_contributors as contributors
+
+    # The database does not promise epoch order. Advancing the cursor must pick
+    # up a deferred quote even when it appeared before an already paid one.
+    row = dict(_miner(HOTKEY), epochs={"9": 90, "7": 70, "8": 80})
+    roster = contributors.MinerRoster([row])
+    other = tmp_path / "other"
+    for root in (tmp_path, other):
+        (root / "settlements").mkdir(parents=True)
+
+    def save(path, data):
+        path.write_text(json.dumps(data))
+        path.chmod(0o600)
+
+    def publish(root, epoch, paid):
+        quote = epoch * 10
+        save(root / "settlements" / f"{epoch}.json", {
+            "schema": "leadpoet.collection.revealed_payment.v1",
+            "result": "collection_recipients_observed", "quote_epoch": epoch,
+            "distribution_epoch": epoch + 1, "quotes_microusd": {HOTKEY: quote},
+            "burn_hotkey": "burn", "amounts": {HOTKEY: {"quoted_microusd": quote, "actual_rao": paid}},
+            "miner_emissions_rao": {HOTKEY: paid}, "total_miner_rao": paid,
+            "closed_at": "2026-11-27T03:23:00Z",
+        })
+
+    seen = []
+    receipt = contributors._payment_receipt
+
+    def observe(path, epoch):
+        seen.append(epoch)
+        return receipt(path, epoch)
+
+    monkeypatch.setattr(contributors, "_payment_receipt", observe)
+
+    def read(through, expected, status, probes, *, root=tmp_path, source=roster):
+        seen.clear()
+        save(root / "status.json", {"settlement": {"through": through}})
+        miner = source.page(root)["miners"][0]
+        assert (miner["paid_alpha_rao"], miner["payout_status"]) == (expected, status)
+        assert seen == probes
+        return miner
+
+    publish(tmp_path, 7, 7)
+    read(7, "7", "pending", [7])["paid_alpha_rao"] = "changed"
+    read(7, "7", "pending", [])
+    read(8, None, "unavailable", [8])
+    publish(tmp_path, 8, 8)
+    read(8, "15", "pending", [8])
+    publish(tmp_path, 9, 9)
+    read(9, "24", "confirmed", [9])
+    read(9, "24", "confirmed", [])
+    read(True, None, "unavailable", [])
+    read(7, "7", "pending", [7])
+    publish(other, 7, 101)
+    read(7, "101", "pending", [7], root=other)
+    # A store refresh owns a separate quote set even at the same cursor.
+    changed = contributors.MinerRoster([dict(row, epochs={"7": 71})])
+    read(7, None, "unavailable", [7], root=other, source=changed)
 
 
 def test_invalid_public_field_is_never_cached_or_forwarded(tmp_path, monkeypatch):

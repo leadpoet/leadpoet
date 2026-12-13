@@ -1,12 +1,12 @@
 """Plan, stage, install inputs for, or export attempts of the SN71 email RL draft rosters."""
 import argparse
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import tempfile
 
 from lab_arena import collection_email_rl as rosters
+from scripts.collection_queue_receipts import experiment_summary
 
 
 def _install_block(source: Path, inputs: Path, block: str) -> Path:
@@ -88,28 +88,9 @@ def cli(argv=None):
         "staged": False,
     }
     if args.command == "plan":
-        from scripts.prepare_prospecting_campaign import _write_new
-
-        selected = spec.slots[:2] if args.canary else spec.slots[2:]
-        offset = 0 if args.canary else 2
-        receipt = {
-            "scope": raw["id"] + "-" + ("canary" if args.canary else "remainder"),
-            "slot_fields": ["batch_id", "slot", "scenario_id", "model", "repeat", "original_cap_microusd"],
-            "slots": [
-                [spec.batch_id, offset + i, c["scenario_id"], a["model"], n, cap]
-                for i, (c, a, n) in enumerate(selected)
-            ],
-        }
-        payload = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
-        if args.receipt:
-            _write_new(args.receipt, receipt)
-            if args.receipt.read_bytes() != payload:
-                raise ValueError("written receipt bytes differ from the reviewed identity")
-        result.update(
-            selected_slots=len(selected),
-            selected_cap_microusd=len(selected) * cap,
-            scope_sha256=sha256(payload).hexdigest(),
-        )
+        scope = raw["id"] + ("-canary" if args.canary else "-remainder")
+        selection = slice(2) if args.canary else slice(2, None)
+        result.update(experiment_summary(spec, scope, selection, cap, args.receipt))
     if args.command == "stage":
         from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
 

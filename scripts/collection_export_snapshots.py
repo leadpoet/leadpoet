@@ -32,8 +32,8 @@ from scripts.collection_review import read_file
 from scripts.run_locked_collection import load_batch, verify_live_panel
 
 
-# Shared across the independent case proofs. Database roster reads have a separate bound.
-EXPORT_READERS = 24
+# Shared by four case proofs and the dedicated S3 client. Roster reads have a separate bound.
+EXPORT_READERS = 48
 # Roster pages read ahead of manifest checks. The serial two-page reads left one tick
 # about 70 seconds for proofs; see test_roster_pages_are_read_ahead_in_order.
 ROSTER_PAGES_AHEAD = 6

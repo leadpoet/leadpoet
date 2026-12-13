@@ -1381,7 +1381,8 @@ def test_final_pointers_are_reused_but_absent_and_unreadable_ones_are_read_every
     snapshots.observe(lab.root, lab.out, db, SimpleNamespace(get_optional_bounded=later_tick), max_groups=0)
     assert reads == []
 
-def test_four_proofs_share_one_reader_pool_after_the_first_case():
+@pytest.mark.parametrize("width", [24, 48])
+def test_four_proofs_share_one_reader_pool_after_the_first_case(width):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from lab_arena.collection_journal import ExportReads
@@ -1401,12 +1402,12 @@ def test_four_proofs_share_one_reader_pool_after_the_first_case():
             barriers[item].wait()
         return item
 
-    with ThreadPoolExecutor(max_workers=24) as pool:
-        reader = ExportReads(None, pool, 24)
+    with ThreadPoolExecutor(max_workers=width) as pool:
+        reader = ExportReads(None, pool, width)
         proof = snapshots._verified_groups(work, build, reader, time.monotonic() + 30)
         assert list(proof) == [(item, item) for item in work]
     # The first case is timed alone; a lone final case keeps the full read budget.
-    assert [budgets[i] for i in work] == [24, 6, 6, 6, 6, 6, 6, 6, 6, 24]
+    assert [budgets[i] for i in work] == [width] + [width // 4] * 8 + [width]
 
 
 def test_two_independent_case_proofs_share_original_read_budget_and_publish_once(lab, monkeypatch):
@@ -1432,7 +1433,7 @@ def test_two_independent_case_proofs_share_original_read_budget_and_publish_once
     )
     left, right = readers.values()
     assert left is not right and left.executor is right.executor
-    assert left.width == right.width == snapshots.EXPORT_READERS // 2 == 12
+    assert left.width == right.width == snapshots.EXPORT_READERS // 2 == 24
     assert publications == [1] and result["released"] == 3
     assert result["last_group"].endswith("/P7-s3")
 
@@ -1519,7 +1520,7 @@ def test_export_transport_reuses_one_connection_per_bounded_object_reader(tmp_pa
     assert watch.export_window(tmp_path, None, {"LAB_ARENA_BUCKET": "export-bucket"}, {}, 225, 250) == "published"
     export = client.call_args.kwargs["config"]
     assert normal.max_pool_connections == 10
-    assert export.max_pool_connections == snapshots.EXPORT_READERS == 24
+    assert export.max_pool_connections == snapshots.EXPORT_READERS == 48
     assert (export.connect_timeout, export.read_timeout, export.retries, export.signature_version) == (
         normal.connect_timeout, normal.read_timeout, normal.retries, normal.signature_version
     )

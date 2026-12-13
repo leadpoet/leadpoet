@@ -9,7 +9,7 @@ from lab_arena import collection_broker, collection_governor, collection_prices,
 from lab_arena import collection_vault
 from lab_arena.collection_experiment import load_experiment
 from lab_arena.collection_intake import (
-    DIRECT_LICENSE_HOSTED_STUDENTS, GENERATOR_ROUTES, INKLING_SMALL as SMALL,
+    DIRECT_LICENSE_HOSTED_STUDENTS, GENERATOR_ROUTES, INKLING_SMALL as SMALL, STANDING_SUCCESSOR_TAGS, standing_tag,
     INKLING_SMALL_ROUTE as PIN, MODELS,
 )
 from scripts import collection_program_schedule as schedule
@@ -53,6 +53,10 @@ def test_small_is_optional_and_preserves_frozen_base():
         assert SMALL not in schedule._normalize_c4_teachers(pool)
     raw = schedule._pack(programs.program("C1", "P8", "base"), [{"scenario_id": "P8-s10000000"}],
                          programs.TEACHERS, schedule.RECOMMENDED_CAPS_MICROUSD)
+    # New packs pin the successor routes; the pack registered on the original routes keeps its ID.
+    for model in STANDING_SUCCESSOR_TAGS:
+        assert raw["routes"][model] == standing_tag(model) == STANDING_SUCCESSOR_TAGS[model]
+        raw["routes"][model] = GENERATOR_ROUTES[model].tag
     assert load_experiment(raw, PROMPT).batch_id == "pool-476bf145eed1045f7682a249849af255571d1ccf2457196adc02ad207075079a"
     spec = load_experiment(pack(), PROMPT)
     assert [arm["model"] for _, arm, _ in spec.slots] == list(PAIR) * 2

@@ -553,6 +553,21 @@ def test_950_approves_dec13_afternoon_part_b_fresh_c1_base_windows_in_run_order(
     ]  # Qwen P9 then P10 interleaved with Nemotron P7, then the last Qwen windows
 
 
+def test_952_approves_dec14_part_b_fresh_c1_base_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    install(p, 952)
+    install(p, 952)
+    assert p.sql(
+        "select jsonb_agg(jsonb_build_array(slot_count,max_spend_microusd) order by created_at,scope_sha256)"
+        " from arena_ops.approved_scopes where enabled and purpose like 'auto-refill: C1 base Dec 14 window B, reasoning-off lane,%%'",
+        owner=True,
+    ) == [
+        [2138, 96_210_000], [2128, 53_200_000], [2138, 96_210_000], [2128, 53_200_000], [2139, 96_255_000],
+        [2128, 53_200_000], [2138, 96_210_000], [2128, 53_200_000], [2139, 96_255_000],
+    ]  # Qwen P8 then P10 interleaved with Nemotron P7
+
+
 def test_942_approves_evening_reasoning_off_c1_base_windows_in_run_order(refill):
     p = refill
     install(p, 878)

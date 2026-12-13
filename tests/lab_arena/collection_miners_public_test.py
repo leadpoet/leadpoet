@@ -298,19 +298,86 @@ def test_one_page_reads_each_settled_epoch_once(tmp_path):
 # -- miners rows cache (INC-1307) ---------------------------------------------
 
 
-def _miners_service(rpc, tmp_path, monkeypatch, pages=None):
+def test_public_page_shares_missing_proof_only_until_the_next_request(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from lab_arena import collection_contributors as contributors
+
+    watch = tmp_path / ".local/share/leadpoet/collection/watch"
+    (watch / "settlements").mkdir(parents=True)
+    (watch / "settlement-resolutions").mkdir()
+    keys = [HOTKEY, "5" + "B" * 47]
+    rows = [dict(hotkey=key, joined_at=None, last_funded_at=None, funded_runs=1, epochs={"8": 10})
+            for key in keys]
+    receipt = {
+        "schema": "leadpoet.collection.revealed_payment.v1", "result": "inspect",
+        "quote_epoch": 8, "distribution_epoch": 9, "closed_at": "2026-11-27T03:23:00Z",
+        "burn_hotkey": "burn", "total_miner_rao": 100, "ambiguous_recipient_uids": [],
+        "other_mechanism_miner_rao": {}, "miner_emissions_rao": {keys[0]: 7, keys[1]: 0, "burn": 93},
+        "quotes_microusd": dict.fromkeys(keys, 10),
+        "amounts": {key: {"quoted_microusd": 10, "actual_rao": amount} for key, amount in zip(keys, (7, 0))},
+    }
+    raw = json.dumps(receipt).encode()
+    digest = sha256(raw).hexdigest()
+    last = {"quote_epoch": 8, "distribution_epoch": 9, "result": "inspect", "receipt_sha256": digest}
+
+    def write(name, data):
+        path = watch / name
+        path.write_bytes(data)
+        path.chmod(0o600)
+
+    write("status.json", json.dumps({"settlement": {"through": 8, "last_paid": last}}).encode())
+    reads = []
+    read_file = contributors.read_file
+
+    def count(path, **kwargs):
+        reads.append(str(path.relative_to(watch)))
+        return read_file(path, **kwargs)
+
+    calls = []
+    monkeypatch.setattr(contributors, "read_file", count)
+    service = _miners_service(lambda name, args: calls.append(name) or rows, tmp_path, monkeypatch)
+    with TestClient(create_app(service)) as client:
+        def get_page():
+            reads.clear()
+            response = client.get("/arena/v1/collection/miners")
+            assert response.status_code == 200
+            return response.json()
+
+        missing = get_page()
+        assert [m["payout_status"] for m in missing["miners"]] == ["unavailable"] * 2
+        assert missing["latest_payout"] == {"status": "unavailable"}
+        assert reads == ["status.json", "settlements/8.json"]
+
+        write("settlements/8.json", raw)
+        inspecting = get_page()
+        assert [m["payout_reason"] for m in inspecting["miners"]] == ["settlement_under_review"] * 2
+        assert inspecting["latest_payout"] == {"status": "unavailable"}
+        assert reads == ["status.json", "settlements/8.json", "settlement-resolutions/8.json"]
+
+        write("settlement-resolutions/8.json", json.dumps({
+            "schema": "leadpoet.collection.settlement_resolution.v1",
+            "result": "signed_collection_weights_observed", "settlement_sha256": digest,
+            "quote_epoch": 8, "distribution_epoch": 9, "applied_weight_states": {"7": {}},
+        }).encode())
+        confirmed = get_page()
+        assert [m["paid_alpha_rao"] for m in confirmed["miners"]] == ["7", "0"]
+        assert confirmed["latest_payout"]["shares"] == {keys[0]: 7, keys[1]: 0}
+        assert reads == ["status.json", "settlement-resolutions/8.json"]
+        assert calls == ["collection_public_miners_v1"]
+
+
+def _miner(hotkey):
+    return dict(hotkey=hotkey, joined_at=None, last_funded_at=None, funded_runs=1, epochs={})
+
+
+def _miners_service(rpc, tmp_path, monkeypatch):
     """A bare service wired just enough to exercise public_collection_miners."""
     import collections
     import threading
     from pathlib import Path
     from types import SimpleNamespace
 
-    import lab_arena.collection_contributors as contributors
-
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
-    built = [] if pages is None else pages
-    monkeypatch.setattr(contributors, "public_page",
-                        lambda rows, watch: built.append(rows) or {"miners": list(rows)})
     service = object.__new__(ArenaService)
     service._config = SimpleNamespace(mode="live")
     service._chain_scope = lambda: ("finney", 71)
@@ -337,16 +404,42 @@ def _wait_until(predicate, timeout=5.0):
 
 
 def test_miners_rows_are_cached_and_the_page_is_rebuilt_each_read(tmp_path, monkeypatch):
-    calls, pages = [], []
-    service = _miners_service(lambda name, args: calls.append((name, args)) or [{"hotkey": HOTKEY}],
-                              tmp_path, monkeypatch, pages)
-
-    assert service.public_collection_miners() == service.public_collection_miners() == {"miners": [{"hotkey": HOTKEY}]}
+    calls = []
+    rows = [dict(_miner(str(i)), coldkey="private") for i in range(26)]
+    service = _miners_service(lambda name, args: calls.append((name, args)) or rows,
+                              tmp_path, monkeypatch)
+    first = service.public_collection_miners()
+    assert first["next"] == "24" and len(first["miners"]) == 25
+    assert "private" not in json.dumps(first)
+    first["miners"][0]["hotkey"] = "changed"
+    assert service.public_collection_miners()["miners"][0]["hotkey"] == "0"
     assert calls == [("collection_public_miners_v1", {"p_after": None})]
-    # One validation at refresh plus one page per read: watch-directory data stays current.
-    assert len(pages) == 3
     service.public_collection_miners(HOTKEY)
     assert calls[-1] == ("collection_public_miners_v1", {"p_after": HOTKEY})
+
+
+def test_invalid_public_field_is_never_cached_or_forwarded(tmp_path, monkeypatch):
+    bad = dict(_miner(HOTKEY), joined_at={"coldkey": "private"})
+    answers = iter([[bad], [_miner(HOTKEY)]])
+    service = _miners_service(lambda name, args: next(answers), tmp_path, monkeypatch)
+    with TestClient(create_app(service)) as client:
+        response = client.get("/arena/v1/collection/miners")
+        assert response.status_code == 503 and "private" not in response.text
+        assert not service._collection_miners_cache
+        assert client.get("/arena/v1/collection/miners").json()["miners"][0]["hotkey"] == HOTKEY
+
+
+def test_malformed_roster_cannot_replace_a_good_reading(tmp_path, monkeypatch):
+    from lab_arena.service import COLLECTION_MINERS_TTL
+
+    answers = iter([[_miner(HOTKEY)], [dict(_miner(HOTKEY), epochs={"bad": 1})]])
+    service = _miners_service(lambda name, args: next(answers), tmp_path, monkeypatch)
+    service.public_collection_miners()
+    _age(service, None, COLLECTION_MINERS_TTL + 1)
+    cached = service._collection_miners_cache[None]
+    assert service.public_collection_miners()["miners"][0]["hotkey"] == HOTKEY
+    _wait_until(lambda: not service._collection_miners_flights)
+    assert service._collection_miners_cache[None] is cached
 
 
 def test_stale_rows_are_served_while_one_background_refresh_runs(tmp_path, monkeypatch):
@@ -355,7 +448,7 @@ def test_stale_rows_are_served_while_one_background_refresh_runs(tmp_path, monke
     from lab_arena.service import COLLECTION_MINERS_TTL
 
     release, started = threading.Event(), []
-    answers = iter([[{"hotkey": "old"}], [{"hotkey": "new"}]])
+    answers = iter([[_miner("old")], [_miner("new")]])
 
     def rpc(name, args):
         started.append(args)
@@ -364,16 +457,16 @@ def test_stale_rows_are_served_while_one_background_refresh_runs(tmp_path, monke
         return next(answers)
 
     service = _miners_service(rpc, tmp_path, monkeypatch)
-    assert service.public_collection_miners() == {"miners": [{"hotkey": "old"}]}
+    assert service.public_collection_miners()["miners"][0]["hotkey"] == "old"
     _age(service, None, COLLECTION_MINERS_TTL + 1)
 
     # The refresh is blocked in the store, yet every reader gets the stale rows at once.
     for _ in range(5):
-        assert service.public_collection_miners() == {"miners": [{"hotkey": "old"}]}
+        assert service.public_collection_miners()["miners"][0]["hotkey"] == "old"
     assert len(started) == 2, "exactly one refresh runs"
     release.set()
     _wait_until(lambda: not service._collection_miners_flights)
-    assert service.public_collection_miners() == {"miners": [{"hotkey": "new"}]}
+    assert service.public_collection_miners()["miners"][0]["hotkey"] == "new"
     assert len(started) == 2
 
 
@@ -385,7 +478,7 @@ def test_cold_reads_share_one_store_call(tmp_path, monkeypatch):
     def rpc(name, args):
         started.append(args)
         assert release.wait(5)
-        return [{"hotkey": HOTKEY}]
+        return [_miner(HOTKEY)]
 
     service = _miners_service(rpc, tmp_path, monkeypatch)
     results = []
@@ -398,7 +491,7 @@ def test_cold_reads_share_one_store_call(tmp_path, monkeypatch):
     for reader in readers:
         reader.join(5)
     assert len(started) == 1
-    assert results == [{"miners": [{"hotkey": HOTKEY}]}] * 8
+    assert [page["miners"][0]["hotkey"] for page in results] == [HOTKEY] * 8
 
 
 def test_cursor_cache_is_bounded_least_recently_used_first(tmp_path, monkeypatch):
@@ -434,7 +527,7 @@ def test_store_error_serves_stale_rows_for_an_hour_then_fails(tmp_path, monkeypa
         state["calls"] += 1
         if state["fail"]:
             raise ArenaStoreUnavailable("collection miners unavailable")
-        return [{"hotkey": HOTKEY}]
+        return [_miner(HOTKEY)]
 
     def record(stage, outcome, **kwargs):
         if stage == "collection_miners_served_stale":
@@ -514,7 +607,7 @@ def test_refresh_that_cannot_start_a_thread_keeps_serving_and_retries(tmp_path, 
 
     real_thread = threading.Thread
     calls = []
-    service = _miners_service(lambda name, args: calls.append(args) or [{"hotkey": HOTKEY}],
+    service = _miners_service(lambda name, args: calls.append(args) or [_miner(HOTKEY)],
                               tmp_path, monkeypatch)
     service.public_collection_miners()
     _age(service, None, service_module.COLLECTION_MINERS_TTL + 1)
@@ -527,7 +620,7 @@ def test_refresh_that_cannot_start_a_thread_keeps_serving_and_retries(tmp_path, 
             raise RuntimeError("can't start new thread")
 
     monkeypatch.setattr(service_module.threading, "Thread", _NoThread)
-    assert service.public_collection_miners() == {"miners": [{"hotkey": HOTKEY}]}
+    assert service.public_collection_miners()["miners"][0]["hotkey"] == HOTKEY
     # The failed flight is released, so the next stale read leads a fresh refresh.
     assert service._collection_miners_flights == {}
     monkeypatch.setattr(service_module.threading, "Thread", real_thread)

@@ -100,15 +100,15 @@ def _resolution(path: Path, epoch: int) -> tuple[str, tuple[int, ...]]:
     return resolution["settlement_sha256"], tuple(sorted(map(int, applied)))
 
 
-def _resolved_gross(directory, epoch, receipt, hotkey):
-    """Return (gross rao, applied epochs) when an inspected payment is attributed, otherwise None."""
-    if hotkey not in receipt.attributable_gross:
-        return None
+def _applied_epochs(directory, epoch, receipt):
+    """Only a resolution for these exact receipt bytes can attribute inspected earnings."""
+    if not receipt.attributable_gross:
+        return ()
     try:
         digest, applied = _resolution(directory / "settlement-resolutions" / f"{epoch}.json", epoch)
     except READ_ERRORS:
-        return None
-    return (receipt.attributable_gross[hotkey], list(applied)) if digest == receipt.digest else None
+        return ()
+    return applied if digest == receipt.digest else ()
 
 
 def _settlement_progress(directory):
@@ -171,12 +171,11 @@ def statement_payments(targets, hotkey, directory):
             event = {"distribution_epoch": epoch + 1, "block": receipt.block, "block_hash": receipt.block_hash,
                      "event_index": receipt.event_index, "closed_at": receipt.closed_at}
             if receipt.under_review:
-                resolved = _resolved_gross(directory, epoch, receipt, hotkey)
-                if resolved:
-                    paid, applied = resolved
-                    return {"status": "confirmed", "paid_alpha_rao": str(paid),
+                applied = _applied_epochs(directory, epoch, receipt)
+                if applied and hotkey in receipt.attributable_gross:
+                    return {"status": "confirmed", "paid_alpha_rao": str(receipt.attributable_gross[hotkey]),
                             "marked_microusd_at_signed_price": receipt.marked_microusd.get(hotkey),
-                            "applied_weight_epochs": applied, **event}
+                            "applied_weight_epochs": list(applied), **event}
                 if hotkey in receipt.attributable_gross:
                     event["observed_gross_alpha_rao"] = str(receipt.attributable_gross[hotkey])
                 return {"status": "under_review", **event}
@@ -195,7 +194,7 @@ def statement_payments(targets, hotkey, directory):
     return [{**target, "payment": payment(target)} for target in targets]
 
 
-def _latest_payout(progress, directory):
+def _latest_payout(progress, settlement):
     """Compare all recipients of the same payment, including burn in the denominator only."""
     try:
         through = progress["through"]
@@ -209,15 +208,13 @@ def _latest_payout(progress, directory):
                 or last["distribution_epoch"] != epoch + 1
                 or last["result"] not in ("collection_recipients_observed", "inspect")):
             raise ValueError("unconfirmed payout")
-        payment = _payment_receipt(directory / "settlements" / f"{epoch}.json", epoch)
-        if (payment.digest != last["receipt_sha256"] or payment.pool_rao is None
+        payment, resolved = settlement(epoch)
+        if (payment is None or payment.digest != last["receipt_sha256"] or payment.pool_rao is None
                 or payment.under_review != (last["result"] == "inspect")
                 or datetime.fromisoformat(payment.closed_at).utcoffset() is None):
             raise ValueError("invalid payout receipt")
         if payment.under_review:
-            digest, _ = _resolution(directory / "settlement-resolutions" / f"{epoch}.json", epoch)
-            if (digest != payment.digest or not payment.attributable_gross
-                    or payment.attributable_gross.keys() != payment.quotes.keys()):
+            if not resolved or payment.attributable_gross.keys() != payment.quotes.keys():
                 raise ValueError("unresolved payout receipt")
         return {
             "status": "confirmed", "epoch": epoch + 1, "closed_at": payment.closed_at,
@@ -227,63 +224,87 @@ def _latest_payout(progress, directory):
         return {"status": "unavailable"}
 
 
-def public_page(rows, directory: Path):
-    if not isinstance(rows, list) or len(rows) > PAGE_SIZE + 1:
-        raise ArenaStoreUnavailable("unavailable collection contributors")
+def _payout(hotkey, quotes, through, settlement):
+    """Include confirmed amounts while later quotes are pending. Never total unverifiable claims."""
+    unavailable = {"paid_alpha_rao": None, "payout_status": "unavailable"}
+    paid = 0
+    status = "confirmed"
+    for epoch, quote in quotes:
+        if type(through) is not int:
+            return unavailable
+        if epoch > through:
+            status = "pending"
+            continue
+        receipt, resolved = settlement(epoch)
+        if receipt is None:
+            return unavailable
+        if receipt.under_review:
+            if receipt.quotes.get(hotkey) != quote:
+                return unavailable
+            if not resolved or hotkey not in receipt.attributable_gross:
+                return {**unavailable, "payout_reason": "settlement_under_review"}
+            paid += receipt.attributable_gross[hotkey]
+        else:
+            # Combined supplier earnings have a quote but no separable lab amount.
+            observed = receipt.amounts.get(hotkey)
+            if observed is None or observed[0] != quote:
+                return unavailable
+            paid += observed[1]
+    return {"paid_alpha_rao": str(paid), "payout_status": status}
 
-    progress = _settlement_progress(directory)
-    through = progress.get("through")
 
-    settled: dict = {}
+def _public_miner(row):
+    """Keep only public scalars and a private copy of the quotes used to reconcile them."""
+    hotkey, joined, funded, runs = (row[k] for k in ("hotkey", "joined_at", "last_funded_at", "funded_runs"))
+    epochs = row["epochs"]
+    if (not isinstance(hotkey, str) or type(runs) is not int
+            or any(value is not None and not isinstance(value, str) for value in (joined, funded))
+            or not isinstance(epochs, dict) or any(type(quote) is not int for quote in epochs.values())):
+        raise ValueError("invalid contributor fields")
+    quotes = tuple((int(key), quote) for key, quote in epochs.items())
+    details = {"hotkey": hotkey, "joined_at": joined, "last_funded_at": funded, "funded_runs": runs,
+               "earned_quote_microusd": str(sum(epochs.values()))}
+    return details, quotes
 
-    def settlement(epoch: int) -> _Payment:
-        """Read each settled epoch at most once per page, whatever the shared cache holds."""
-        payment = settled.get(epoch)
-        if payment is None:
-            payment = settled[epoch] = _payment_receipt(directory / "settlements" / f"{epoch}.json", epoch)
-        return payment
 
-    miners = []
-    for row in rows[:PAGE_SIZE]:
-        hotkey = row["hotkey"]
-        paid = 0
-        status = "confirmed"
-        reason = {}
-        for key, quote in row["epochs"].items():
-            epoch = int(key)
-            if type(through) is not int:
-                status = "unavailable"
-                break
-            if epoch > through:
-                status = "pending"
-                continue
+class MinerRoster:
+    """A cursor's public store fields. Settlement evidence is read only when serving a page."""
+
+    def __init__(self, rows):
+        if not isinstance(rows, list) or len(rows) > PAGE_SIZE + 1:
+            raise ArenaStoreUnavailable("unavailable collection contributors")
+        try:
+            self._miners = tuple(_public_miner(row) for row in rows[:PAGE_SIZE])
+        except (KeyError, ValueError, TypeError) as exc:
+            raise ArenaStoreUnavailable("invalid collection contributor") from exc
+        self._has_more = len(rows) > PAGE_SIZE
+
+    def page(self, directory: Path):
+        progress = _settlement_progress(directory)
+        through = progress.get("through")
+        settled = {}
+
+        def settlement(epoch):
+            # One observation per epoch for the roster and the chart, even if a file
+            # is missing. A proof linked after this read is visible on the next page.
+            cached = settled.get(epoch)
+            if cached is not None:
+                return cached
             try:
-                receipt = settlement(epoch)
-                resolved = receipt.under_review and _resolved_gross(directory, epoch, receipt, hotkey)
-                if resolved and receipt.quotes.get(hotkey) == quote:
-                    paid += resolved[0]
-                    continue
-                if receipt.under_review and receipt.quotes.get(hotkey) == quote:
-                    reason = {"payout_reason": "settlement_under_review"}
-                    status = "unavailable"
-                    break
-                if receipt.under_review:
-                    raise ValueError("inspection quote mismatch")
-                observed, amount = receipt.amounts[hotkey]
-                if observed != quote:
-                    raise ValueError("settled quote mismatch")
-                paid += amount
+                receipt = _payment_receipt(directory / "settlements" / f"{epoch}.json", epoch)
             except READ_ERRORS:
-                status = "unavailable"
-                break
-        miners.append({
-            "hotkey": hotkey, "joined_at": row["joined_at"], "last_funded_at": row["last_funded_at"],
-            "funded_runs": row["funded_runs"],
-            "earned_quote_microusd": str(sum(row["epochs"].values())),
-            "paid_alpha_rao": None if status == "unavailable" else str(paid), "payout_status": status, **reason,
-        })
-    return {
-        "miners": miners,
-        "next": miners[-1]["hotkey"] if len(rows) > PAGE_SIZE else None,
-        "latest_payout": _latest_payout(progress, directory),
-    }
+                result = (None, False)
+            else:
+                resolved = receipt.under_review and bool(_applied_epochs(directory, epoch, receipt))
+                result = (receipt, resolved)
+            settled[epoch] = result
+            return result
+
+        miners = [{**details, **_payout(details["hotkey"], quotes, through, settlement)}
+                  for details, quotes in self._miners]
+        return {"miners": miners, "next": miners[-1]["hotkey"] if self._has_more else None,
+                "latest_payout": _latest_payout(progress, settlement)}
+
+
+def public_page(rows, directory: Path):
+    return MinerRoster(rows).page(directory)

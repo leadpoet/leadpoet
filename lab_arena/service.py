@@ -2887,17 +2887,15 @@ class ArenaService:
             raise ServiceError(exc.code, exc.status) from None
 
     def public_collection_miners(self, after: Optional[str] = None) -> Dict[str, Any]:
-        from lab_arena.collection_contributors import public_page
-
         if self._config.mode != "live" or self._chain_scope() != ("finney", 71) or self._pinned_round_id():
             raise ServiceError("collection_inactive", 404)
-        rows = self._collection_miners_rows(after)
+        roster = self._collection_miners_roster(after)
         # Settlement and review files change on their own schedule, so the page is
         # always built from the current watch directory.
-        return public_page(rows, Path.home() / ".local/share/leadpoet/collection/watch")
+        return roster.page(Path.home() / ".local/share/leadpoet/collection/watch")
 
-    def _collection_miners_rows(self, after: Optional[str]) -> Any:
-        """Rows for one cursor: fresh, stale while one refresh runs, or one shared store read."""
+    def _collection_miners_roster(self, after: Optional[str]) -> Any:
+        """Roster for one cursor: fresh, stale while one refresh runs, or one shared store read."""
         now = time.monotonic()
         with self._collection_miners_lock:
             cached = self._collection_miners_cache.get(after)
@@ -2939,12 +2937,11 @@ class ArenaService:
         return flight.rows
 
     def _refresh_collection_miners(self, after: Optional[str], flight: "_MinersFlight") -> None:
-        from lab_arena.collection_contributors import public_page
+        from lab_arena.collection_contributors import MinerRoster
 
         try:
-            rows = self._store._transport.rpc("collection_public_miners_v1", {"p_after": after})
-            # Keep only rows the page accepts, so a malformed answer is never served later.
-            public_page(rows, Path.home() / ".local/share/leadpoet/collection/watch")
+            raw = self._store._transport.rpc("collection_public_miners_v1", {"p_after": after})
+            rows = MinerRoster(raw)
         except Exception as exc:  # noqa: BLE001 - handed to every caller waiting on this read
             flight.error = exc
             logger.warning("collection miners refresh failed: %s", type(exc).__name__)

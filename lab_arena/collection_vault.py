@@ -21,6 +21,7 @@ from lab_arena.collection_intake import (
     CORRECTION_TEACHERS,
     MAX_MICROUSD,
     STANDING_ROUTES,
+    standing_tag_approved,
 )
 from lab_arena.collection_prices import endpoint_prices
 from lab_arena.lead_orders.vault_client import (
@@ -548,7 +549,7 @@ def consume(database, document, caller):
     ):
         raise ValueError("standing_vault_invalid_policy")
     # The claim binds the exact route; restrict the catalog lookup to the approved production routes too.
-    if not measurement and not evaluation and route != STANDING_ROUTES[model].tag:
+    if not measurement and not evaluation and not standing_tag_approved(model, route):
         from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
 
         if model != REFERENCE_MODEL or route != REFERENCE_ROUTE:

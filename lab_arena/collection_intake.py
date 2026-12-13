@@ -103,6 +103,27 @@ STANDING_ROUTES = {
     **GENERATOR_ROUTES, **HOSTED_STUDENT_ROUTES,
     **{m: entry.pin for m, entry in CORRECTION_TEACHERS.items()},
 }
+# New standing packs send these models to a successor route. The original pins above
+# drop an optional nested array from tool arguments (P7's registrations list, Dec 12
+# canary), so their posts arrive without it. Registered packs keep the route they were
+# signed with, their batch IDs and their claims. Correction-pair packs keep the pair's
+# registered route (migration 872). Migration 947 lets the Flash claim accept both.
+STANDING_SUCCESSOR_TAGS = {
+    "moonshotai/kimi-k3.1-pro": "baseten/fp8",
+    "deepseek/deepseek-v4.1-flash-1017": "cohere/fp8",
+}
+
+
+def standing_tag(model, models=()):
+    """The route a newly built standing pack pins for ``model``."""
+    if CORRECTION_TEACHERS.keys() & set(models):
+        return STANDING_ROUTES[model].tag
+    return STANDING_SUCCESSOR_TAGS.get(model, STANDING_ROUTES[model].tag)
+
+
+def standing_tag_approved(model, tag):
+    """A standing pack may pin a model's original route or its reviewed successor."""
+    return model in STANDING_ROUTES and tag in (STANDING_ROUTES[model].tag, STANDING_SUCCESSOR_TAGS.get(model))
 
 
 def correction_pair(routes):

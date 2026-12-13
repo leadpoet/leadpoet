@@ -16,7 +16,7 @@ from lab_arena import collection_programs as programs
 from lab_arena.collection_broker import REFERENCE_MODEL, REFERENCE_ROUTE
 from lab_arena.collection_experiment import SCHEMA, NAME, _hash, load_experiment
 from lab_arena.collection_generation import CAPTURE_V2
-from lab_arena.collection_intake import CORRECTION_PAIRS, GENERATOR_ROUTES, STANDING_ROUTES
+from lab_arena.collection_intake import CORRECTION_PAIRS, GENERATOR_ROUTES, STANDING_ROUTES, standing_tag
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 from lab_arena.collection_training_eligibility import row_training_exclusion
 from lab_arena.collection_workflow import workflow_sources
@@ -160,7 +160,7 @@ def _pack(
         question="Which observed sales decisions satisfy the frozen native checks?",
         pass_mark="Complete workflow and exact native task evidence.",
         routes={
-            m: reference_route if m == REFERENCE_MODEL else STANDING_ROUTES[m].tag
+            m: reference_route if m == REFERENCE_MODEL else standing_tag(m, models)
             for m in models
         },
     )

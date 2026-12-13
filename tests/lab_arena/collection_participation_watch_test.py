@@ -100,6 +100,58 @@ def test_edge_counts_only_allowlisted_new_complete_responses_and_detects_rotatio
     assert third["windows_with_gap"] == 1 and third["http"]["POST register 200"] == 1
 
 
+def test_edge_same_inode_regrowth_surfaces_one_gap_without_storing_requests(tmp_path):
+    from scripts.collection_participation_watch import edge_snapshot
+
+    path = tmp_path / "arena-edge-slot0.log"
+    path.touch()
+    baseline = edge_snapshot(tmp_path, {})
+    path.write_bytes(b'private "GET /arena/v1/collection/terms HTTP/1.1" 200 OK\n')
+    first = edge_snapshot(tmp_path, baseline)
+    assert "private" not in str(first)
+    path.write_bytes(b'"POST /arena/v1/collection/register HTTP/1.1" 503 failed\n' + b"x" * 100 + b"\n")
+    second = edge_snapshot(tmp_path, first)
+    assert second["http"] == {"GET terms 200": 1, "POST register 503": 1}
+    assert second["windows_with_gap"] == 1
+    assert edge_snapshot(tmp_path, second) == second
+    save(tmp_path, {"edge": first})
+    save(tmp_path, {"edge": second})
+    event = json.loads((tmp_path / "status.json").read_text())["event"]
+    assert event["changes"]["public request log windows with gaps"] == 1
+    save(tmp_path, {"edge": second})
+    assert json.loads((tmp_path / "status.json").read_text())["event"] == event
+
+
+def test_edge_fingerprint_read_stays_bounded_with_invalid_state(tmp_path):
+    import pytest
+    from scripts.collection_participation_watch import edge_snapshot
+
+    path = tmp_path / "arena-edge-slot0.log"
+    path.write_bytes(b"x" * 8200)
+    prior = edge_snapshot(tmp_path, {})
+    prior["cursors"][path.name].extend([8192, "untrusted"])
+    with pytest.raises(ValueError, match="invalid edge cursor"):
+        edge_snapshot(tmp_path, prior)
+
+
+def test_edge_preserves_one_absent_log_cursor_and_accepts_old_cursors(tmp_path):
+    from scripts.collection_participation_watch import edge_snapshot
+
+    path = tmp_path / "arena-edge-slot0.log"
+    path.touch()
+    (tmp_path / "arena-edge-slot1.log").touch()
+    prior = edge_snapshot(tmp_path, {})
+    prior["cursors"][path.name] = [path.stat().st_ino, 0]
+    away = path.rename(tmp_path / "away")
+    partial = edge_snapshot(tmp_path, prior)
+    assert notices({"edge": partial})["public request log temporarily unavailable"] == 1
+    away.write_bytes(b'"POST /arena/v1/collection/register HTTP/1.1" 429 retry\n')
+    away.rename(path)
+    restored = edge_snapshot(tmp_path, partial)
+    assert restored["http"] == {"POST register 429": 1}
+    assert "public request log temporarily unavailable" not in notices({"edge": restored})
+
+
 def test_readback_uses_the_private_rpc_through_normal_scoped_transport():
     import httpx
     from lab_arena.store import PostgrestTransport

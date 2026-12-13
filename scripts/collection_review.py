@@ -33,10 +33,12 @@ def open_bounded_file(path, *, maximum, private=True):
 
 
 def read_file(path, *, maximum=MAX_PRIVATE_FILE_BYTES, private=True):
-    with open_bounded_file(path, maximum=maximum, private=private) as (f, _):
-        data = f.read(maximum + 1)
-        if len(data) > maximum:
-            raise ValueError("input too large")
+    with open_bounded_file(path, maximum=maximum, private=private) as (f, size):
+        # Most manifests are a few KiB. Request one byte past the checked
+        # length to detect a growing input without allocating the whole cap.
+        data = f.read(size + 1)
+        if len(data) > size:
+            raise ValueError("input grew during read")
         return data
 
 

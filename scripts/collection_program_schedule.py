@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict, deque
 from functools import partial
+from io import BytesIO
 from itertools import chain, groupby, islice
 import json
 from pathlib import Path
 import re
+import sys
 from zipfile import ZipFile
 from hashlib import sha256
 
@@ -178,19 +180,18 @@ def _arm_effort(collection, model, models, student_effort="low"):
     return allowed[0]
 
 
-def slot_keys(raw):
+def slot_keys(raw, *, scenarios=None):
+    registry = (raw.get("program") or {}).get("registry_sha256")
+    arms = [(a["model"], a["role"], a["reasoning_effort"], range(1, a["repeats"] + 1))
+            for a in raw["arms"]]
     for case in raw["cases"]:
-        for arm in raw["arms"]:
-            for repeat in range(1, arm["repeats"] + 1):
-                yield (
-                    (raw.get("program") or {}).get("registry_sha256"),
-                    case["scenario_id"],
-                    case.get("decision_sha256", case.get("source_sha256")),
-                    arm["model"],
-                    arm["role"],
-                    arm["reasoning_effort"],
-                    repeat,
-                )
+        sid = case["scenario_id"]
+        if scenarios is not None and sid not in scenarios:
+            continue
+        decision = case.get("decision_sha256", case.get("source_sha256"))
+        for model, role, effort, repeats in arms:
+            for repeat in repeats:
+                yield registry, sid, decision, model, role, effort, repeat
 
 
 def _correction_key(raw, case):
@@ -289,6 +290,10 @@ def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False, new_onl
                           collection_email_rl.SCHEMA: collection_email_rl.load,
                           collection_ranked_spec.SCHEMA: collection_ranked_spec.load,
                           collection_p_panel_spec.SCHEMA: collection_p_panel_spec.load}
+    # Every slot key includes the scenario. Keep all manifests for global
+    # quotas and validation, but expand only potentially conflicting slots.
+    packs = list(packs)
+    requested = {case["scenario_id"] for pack in packs for case in pack["cases"]}
     staged = {}
     with lock_pool_directory(directory):
         occupied = {}
@@ -311,7 +316,7 @@ def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False, new_onl
             if program.get("collection") == "C4" and not programs.is_retired_program(program):
                 for case in old["cases"]:
                     correction_owners.setdefault(_correction_key(old, case), (path.stem, old))
-            for slot in slot_keys(old):
+            for slot in slot_keys(old, scenarios=requested):
                 occupied.setdefault(slot, old.get("route_parent", path.stem))
         for raw in packs:
             spec = load_experiment(raw, prompt)
@@ -935,15 +940,18 @@ def _unreviewed_cases(parents, roster, inputs, prompt):
             suffix = ".json" if ordn in old_ordinals else ".all-ordinals.json"
             if collection == "C1" and all(arm["repeats"] == 8 for arm in raw["arms"]):
                 suffix = ".eight-draw.json"
-            mark = (
-                inputs
-                / "program-followups"
-                / batch
-                / (g["dataset_sha256"].removeprefix("sha256:") + suffix)
-            )
-            if mark.exists():
-                continue
-            yield batch, sid, g, mark, family, var, ordn
+            digest = g["dataset_sha256"].removeprefix("sha256:")
+            if not re.fullmatch(r"[0-9a-f]{64}", digest) or g["file"] != digest + ".zip":
+                raise ValueError("invalid baseline archive")
+            mark = inputs / "program-followups" / batch / (digest + suffix)
+            marker = {"batch": batch, "scenario": sid, "dataset_sha256": g["dataset_sha256"]}
+            try:
+                saved = json.loads(read_file(mark, maximum=1024))
+            except FileNotFoundError:
+                yield batch, sid, g, (mark, marker), family, var, ordn
+            else:
+                if saved != marker:
+                    raise ValueError("follow-up marker differs from its baseline evidence")
 
 
 def _followup_cases(manifests, roster, inputs, prompt, allowed_collections, include_c2, include_c3):
@@ -993,6 +1001,7 @@ def stage_followups(
     c4_teachers=None,
     families=None,
     frontier_families=(),
+    progress=None,
 ):
     """Reconcile a bounded number of newly released C1/C2/C3 groups (prioritizing C3 -> C2 -> C1)."""
     from lab_arena.collection_pool_source import funded_source, NoCorrectionState
@@ -1071,6 +1080,11 @@ def stage_followups(
         # in this group. Mark nothing until every required offer is durable.
         for path, marker in pending:
             store_private_json(path, marker)
+        if pending and progress is not None:
+            # A timeout may prevent the final stdout report. These are cumulative
+            # counts of completed checkpoints, never planned or in-flight work.
+            counts = {"reviews": len(result), "offers": sum(len(r["staged"]) for r in result)}
+            print(json.dumps({"followup_checkpoint": counts}), file=progress, flush=True)
         pending.clear()
         purchases.clear()
         sources.clear()
@@ -1090,7 +1104,7 @@ def stage_followups(
             if collection == "C3":
                 inherited_cap = max(inherited_cap, 35_000)
             c4_caps = {m: baseline_caps.get(m, inherited_cap) for m in GENERATOR_ROUTES}
-        for _, sid, g, mark, family, var, ordn in cases:
+        for _, sid, g, receipt, family, var, ordn in cases:
             expected_variants = (
                 {"base"}
                 if collection == "C1"
@@ -1098,24 +1112,16 @@ def stage_followups(
             )
             if var not in expected_variants or var != raw["program"]["variant"]:
                 raise ValueError("unexpected calibration variant")
-            filename = g["dataset_sha256"].removeprefix("sha256:") + ".zip"
-            if (
-                not re.fullmatch(r"[0-9a-f]{64}\.zip", filename)
-                or g["file"] != filename
-            ):
-                raise ValueError("invalid baseline archive")
-            path = exports / batch / filename
-            if (
-                sha256(read_file(path, maximum=256 << 20)).hexdigest()
-                != g["archive_sha256"]
-            ):
+            archive_bytes = read_file(exports / batch / g["file"], maximum=256 << 20)
+            if sha256(archive_bytes).hexdigest() != g["archive_sha256"]:
                 raise ValueError("changed baseline archive")
             observations = []
             all_low_effort = True
             packs = []
             source_objects = {}
             expected_role = "student" if collection == "C3" else "expert"
-            with ZipFile(path) as archive:
+            with ZipFile(BytesIO(archive_bytes)) as archive:
+                del archive_bytes
                 for rid in sorted(g["released"]):
                     data = archive.read("trajectories/" + rid + ".jsonl")
                     row = json.loads(data)
@@ -1240,7 +1246,7 @@ def stage_followups(
                     prior_maps[family].add(sid)
             review = {"baseline": batch, "scenario": sid, "staged": [], "observations": len(observations)}
             result.append(review)
-            pending.append((mark, {"batch": batch, "scenario": sid, "dataset_sha256": g["dataset_sha256"]}))
+            pending.append(receipt)
             if packs:
                 purchases.append((review, packs))
                 sources.update(source_objects)
@@ -1321,6 +1327,7 @@ def reconcile_cli(argv):
             c4_teachers=a.c4_teachers,
             families=a.families,
             frontier_families=a.frontier_families,
+            progress=sys.stderr,
         )
     print(json.dumps({"reviewed": result}))
     return 0

@@ -4,6 +4,7 @@ import argparse
 import fcntl
 from collections import Counter
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -214,6 +215,7 @@ def worker_snapshot():
             "result": states[service]["Result"], "recent_arms": arms, "unit_failed_recently": recent_failure}
 
 
+_EDGE_TAIL_BYTES = 4096
 _EDGE_REQUEST = re.compile(rb'\b(GET|POST) /arena/v1/collection/(terms|register|revoke|statement)(?:\?[^\s"]*)? HTTP/[\d.]+"\s+([1-5]\d\d)\b')
 
 
@@ -221,24 +223,34 @@ def edge_snapshot(directory, prior):
     """Keep bounded forward cursors. Public requests can include operator probes."""
     counts = dict(prior.get("http", {}))
     cursors = {}
+    missing = 0
     gaps = prior.get("windows_with_gap", 0)
     for slot in (0, 1):
         name = f"arena-edge-slot{slot}.log"
+        previous = prior.get("cursors", {}).get(name)
         try:
             stream = (directory / name).open("rb")
         except FileNotFoundError:
+            if previous:
+                cursors[name] = previous
+                missing += 1
             continue
         with stream:
             st = os.fstat(stream.fileno())
-            previous = prior.get("cursors", {}).get(name)
             # The baseline begins at installation. Historical reads require a separate scope.
             offset = st.st_size if not previous else previous[1]
-            if previous and (previous[0] != st.st_ino or offset > st.st_size):
+            rotated = previous and (previous[0] != st.st_ino or offset > st.st_size)
+            # A truncated log can regrow past the old offset on the same inode.
+            # Old two-field cursors gain a digest after their next complete line.
+            if previous and not rotated and len(previous) == 4:
+                length, digest = previous[2:]
+                if type(length) is not int or not 0 < length <= min(offset, _EDGE_TAIL_BYTES):
+                    raise ValueError("invalid edge cursor")
+                stream.seek(offset - length)
+                rotated = sha256(stream.read(length)).hexdigest() != digest
+            if rotated or st.st_size - offset > 4 * 1024 * 1024:
                 gaps += 1
-                offset = 0
-            if st.st_size - offset > 4 * 1024 * 1024:
-                gaps += 1
-                offset = st.st_size - 4 * 1024 * 1024
+                offset = max(0, st.st_size - 4 * 1024 * 1024)
             stream.seek(offset)
             chunk = stream.read(st.st_size - offset)
             complete = chunk.rfind(b"\n") + 1
@@ -246,10 +258,16 @@ def edge_snapshot(directory, prior):
                 if (verb == b"GET") == (op == b"terms"):
                     key = b" ".join((verb, op, status)).decode("ascii")
                     counts[key] = counts.get(key, 0) + 1
-            cursors[name] = [st.st_ino, offset + complete]
-    if not cursors:
+            cursor = [st.st_ino, offset + complete]
+            if complete:
+                tail = chunk[max(0, complete - _EDGE_TAIL_BYTES):complete]
+                cursor.extend([len(tail), sha256(tail).hexdigest()])
+            elif previous and cursor == previous[:2] and not rotated:
+                cursor = previous
+            cursors[name] = cursor
+    if len(cursors) == missing:
         raise FileNotFoundError("no edge log")
-    return {"http": counts, "cursors": cursors, "windows_with_gap": gaps}
+    return {"http": counts, "cursors": cursors, "windows_with_gap": gaps, "missing": missing}
 
 
 def logging_policy_snapshot(db):
@@ -356,6 +374,8 @@ def notices(data):
         signals["collection jobs forfeited"] = policy["forfeited_jobs"]
         signals["inspect early collection forfeitures"] = policy["early_forfeits"]
     edge = data.get("edge", {})
+    signals["public request log windows with gaps"] = edge.get("windows_with_gap")
+    signals["public request log temporarily unavailable"] = edge.get("missing")
     for name, count in edge.get("http", {}).items():
         if name.startswith("POST register ") and int(name[-3:]) >= 400:
             signals["public registration " + name[-3:] + " responses; check intake"] = count

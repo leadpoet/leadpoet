@@ -84,6 +84,32 @@ def test_preview_changes_nothing_and_apply_keeps_current_recent_and_pinned(lab, 
     assert present(snapshots) == {d["current"], d["recent"], d["proof"], d["freeze"]}
 
 
+def test_private_reads_allocate_for_the_observed_size_and_reject_growth(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from io import BytesIO
+    from scripts import collection_review as review
+
+    requested = []
+
+    class Observed(BytesIO):
+        def read(self, size=-1):
+            requested.append(size)
+            return super().read(size)
+
+    @contextmanager
+    def opened(path, **kwargs):
+        yield Observed(path.read_bytes()), 3
+
+    path = tmp_path / "private.json"
+    monkeypatch.setattr(review, "open_bounded_file", opened)
+    path.write_bytes(b"123")
+    assert review.read_file(path) == b"123"
+    assert requested == [4]
+    path.write_bytes(b"1234")
+    with pytest.raises(ValueError, match="grew during read"):
+        review.read_file(path)
+
+
 def test_republishing_an_unchanged_index_refreshes_its_time(tmp_path):
     from scripts import collection_export_snapshots as snapshots
 

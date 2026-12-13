@@ -35,11 +35,14 @@ class VerifiedObjectCache:
     keeps every object for a year, longer than any copy is kept unread.
     """
 
-    def __init__(self, directory, *, today=None):
+    def __init__(self, directory, *, today=None, read_only=False):
         self.root = Path(directory)
+        self.read_only = read_only
         self.today = today or date.today()
         keep = {(self.today - timedelta(days=d)).isoformat() for d in range(CACHE_KEEP_DAYS)}
         self._days = sorted(keep, reverse=True)
+        if read_only:
+            return  # Only the exporter owns cache creation and day rotation.
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         for entry in self.root.iterdir():
             if entry.is_dir() and entry.name not in keep:
@@ -68,13 +71,15 @@ class VerifiedObjectCache:
         digest = self.digest(ref)
         if digest is None:
             return None
+        bound = min(limit, CACHE_MAX_OBJECT_BYTES)
         for day in self._days:
             path = self._path(day, ref)
             try:
-                raw = path.read_bytes()
+                with path.open("rb") as stream:
+                    raw = stream.read(bound + 1)
             except OSError:
                 continue
-            if len(raw) > limit or hashlib.sha256(raw).hexdigest() != digest:
+            if len(raw) > bound or hashlib.sha256(raw).hexdigest() != digest:
                 return None  # The ordinary S3 read enforces the limit and classifies errors.
             if day != self._days[0]:
                 self._write(ref, raw)
@@ -88,6 +93,8 @@ class VerifiedObjectCache:
             self._write(ref, raw)
 
     def _write(self, ref, raw):
+        if self.read_only:
+            return
         path = self._path(self._days[0], ref)
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

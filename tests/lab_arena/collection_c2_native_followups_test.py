@@ -100,13 +100,28 @@ def test_native_variant_failure_to_exact_state_correction(
 
 
 def test_reconcile_entrypoint_bounds_only_object_reads_and_closes_its_pool(tmp_path, monkeypatch):
+    from datetime import date, timedelta
+    from hashlib import sha256
     from types import SimpleNamespace
-    from lab_arena.collection_journal import ExportReads
+    from lab_arena.collection_journal import ExportReads, VerifiedObjectCache
     from scripts.collection_review import write_new
 
     prompt = tmp_path / "prompt.json"
     write_new(prompt, PROMPT)
-    source = SimpleNamespace(get_bounded=lambda key, limit: b"same original")
+    raw = b"same original"
+    key = f"collection/batch/run/manifest-{sha256(raw).hexdigest()}.json"
+    cache_root = tmp_path / "export-object-cache"
+    yesterday = date.today() - timedelta(days=1)
+    VerifiedObjectCache(cache_root, today=yesterday).put(key, raw)
+    old = cache_root / "2020-01-01"
+    old.mkdir()
+    reads = []
+
+    def read(ref, limit):
+        reads.append(ref)
+        return raw
+
+    source = SimpleNamespace(get_bounded=read, get_optional_bounded=read)
     db = object()
     observed = []
     monkeypatch.setattr("scripts.run_lab_arena_service.load_scoped_environment", lambda _: None)
@@ -116,7 +131,15 @@ def test_reconcile_entrypoint_bounds_only_object_reads_and_closes_its_pool(tmp_p
         assert args["database"] is db
         reader = args["objects"]
         assert isinstance(reader, ExportReads) and reader.objects is source and reader.width == 4
-        assert reader.executor.submit(reader.get_bounded, "immutable", 64).result() == b"same original"
+        assert reader.executor.submit(reader.get_bounded, key, 64).result() == raw
+        assert not reads
+        quarantine = "collection/batch/run/saved/quarantine.json"
+        other = key.replace("/run/", "/other/")
+        assert reader.get_optional_bounded(quarantine, 64) == raw
+        assert reader.get_bounded(other, 64) == raw
+        assert reads == [quarantine, other]
+        # The watcher may neither rotate the export cache nor populate it.
+        assert old.is_dir() and not (cache_root / date.today().isoformat()).exists()
         assert args["collections"] == "C3,C2" and args["c4_teachers"] == "fast"
         observed.append(reader.executor)
         raise ValueError("source evidence did not verify")

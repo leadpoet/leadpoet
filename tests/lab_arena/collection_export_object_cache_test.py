@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from hashlib import sha256
 
-from lab_arena.collection_journal import ExportReads, VerifiedObjectCache
+from lab_arena.collection_journal import CACHE_MAX_OBJECT_BYTES, ExportReads, VerifiedObjectCache
 
 
 class Store:
@@ -92,6 +92,21 @@ def test_the_size_limit_still_comes_from_the_original_read(tmp_path):
     else:
         raise AssertionError("a cached copy bypassed the caller's size limit")
     assert store.reads == [key, key]
+
+
+def test_read_only_cache_leaves_untrusted_and_oversized_copies_to_the_store(tmp_path):
+    cache = VerifiedObjectCache(tmp_path / "copies", read_only=True)
+    assert not cache.root.exists()
+    large = b"x" * (CACHE_MAX_OBJECT_BYTES + 1)
+    for data, copy in [(b"valid", b"changed"), (large, large)]:
+        key = artifact("calls", data)
+        store = Store({key: data})
+        entry = cache._path(date.today().isoformat(), key)
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_bytes(copy)
+        assert reader(store, cache).get_bounded(key, len(data) * 2) == data
+        assert store.reads == [key]
+        assert entry.read_bytes() == copy
 
 
 def test_old_days_are_removed_and_a_reused_copy_moves_to_today(tmp_path):

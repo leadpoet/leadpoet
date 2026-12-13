@@ -274,7 +274,7 @@ def _append_chunked_packs(
         packs.append(make_pack(doc, cases[i : i + size], models, cap, repeats=repeats))
 
 
-def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
+def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False, new_only=False):
     """Fail before publishing a changed purchase of a slot. Retries reuse the original immutable ID."""
     from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec
     from lead_order_vault import icp_fit
@@ -404,8 +404,13 @@ def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
                 store_private_json(path, inputs[1][digest])
             elif _hash(json.loads(read_file(path))) != digest:
                 raise ValueError("existing experiment input changed")
+        # Compiler retries return the frozen plan. Reconciliation reports
+        # only offers actually created by this invocation.
+        published = {}
         for bid, spec in staged.items():
-            store_private_json(directory / (bid + ".json"), spec.raw)
+            created = store_private_json(directory / (bid + ".json"), spec.raw)
+            if created or not new_only:
+                published[bid] = spec
     return [
         {
             "batch": bid,
@@ -413,7 +418,7 @@ def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False):
             "program": s.raw["program"],
             "max_microusd": s.raw["budget_microusd"],
         }
-        for bid, s in staged.items()
+        for bid, s in published.items()
     ]
 
 
@@ -1058,7 +1063,7 @@ def stage_followups(
                 load_experiment(pack, prompt).batch_id: review
                 for review, group in purchases for pack in group
             }
-            for staged in publish(packs, prompt, directory, (inputs, sources)):
+            for staged in publish(packs, prompt, directory, (inputs, sources), new_only=True):
                 # A concurrent owner may have won a decision since discovery.
                 # Attribute only actual publications, never by list position.
                 owners[staged["batch"]]["staged"].append(staged)

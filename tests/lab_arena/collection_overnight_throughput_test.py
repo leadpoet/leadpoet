@@ -520,7 +520,7 @@ def test_node_student_c4_import_retains_odd_and_wave2_ordinals(monkeypatch, tmp_
     assert {b["program"]["variant"] for b in compiled} == {"base", "brief"}
 
 
-@pytest.mark.parametrize("exclusion", ["row", "index", "group", "export_only"])
+@pytest.mark.parametrize("exclusion", ["row", "index", "group", "export_only", "concurrent"])
 def test_c5_requires_all_draws_usable_for_measurement(tmp_path, monkeypatch, exclusion):
     from lab_arena.collection_pool_source import NoCorrectionState
 
@@ -583,13 +583,26 @@ def test_c5_requires_all_draws_usable_for_measurement(tmp_path, monkeypatch, exc
         raise NoCorrectionState()
 
     monkeypatch.setattr("lab_arena.collection_pool_source.funded_source", no_source)
+    if exclusion == "concurrent":
+        original = schedule.publish
+
+        def concurrent(packs, *args, **kwargs):
+            assert [p["program"]["collection"] for p in packs] == ["C5"]
+            assert len(original(packs, *args, **kwargs)) == 1
+            return original(packs, *args, **kwargs)
+
+        monkeypatch.setattr(schedule, "publish", concurrent)
     reviewed, = schedule.stage_followups(directory=offers, inputs=inputs, exports=exports,
                                          prompt=PROMPT, database=None, objects=None)
     proof = dict(schema="collection.pass-rate-selection.v1", snapshot=digest,
                  scenario_id=sid, observations=observations)
     sweep = schedule._pack(v3.program("C5", "P9", "base", selection=schedule._hash(proof)),
                            [{"scenario_id": sid}], v3.TEACHERS, schedule.RECOMMENDED_CAPS_MICROUSD, repeats=4)
-    if exclusion != "export_only":
+    if exclusion == "concurrent":
+        v3.verify_selection(proof, sweep, prompt=PROMPT, offers=offers)
+        assert reviewed["observations"] == 24 and reviewed["staged"] == []
+        assert len(list(offers.glob("pool-*.json"))) == 2
+    elif exclusion != "export_only":
         assert reviewed["staged"] == [] and reviewed["observations"] == (0 if exclusion == "group" else 23)
         with pytest.raises(ValueError, match="calibration row"):
             v3.verify_selection(proof, sweep, prompt=PROMPT, offers=offers)
@@ -647,9 +660,9 @@ def test_followups_share_inventory_and_match_one_case_publications(tmp_path, mon
     scans = []
     original = schedule.publish
 
-    def counted(packs, *args):
+    def counted(packs, *args, **kwargs):
         scans.append(len(packs))
-        return original(packs, *args)
+        return original(packs, *args, **kwargs)
 
     monkeypatch.setattr(schedule, "publish", counted)
     assert schedule.stage_followups(**together) == expected
@@ -667,12 +680,12 @@ def test_concurrent_correction_owner_cannot_shift_other_results(tmp_path, monkey
     args = _followup_window(tmp_path, monkeypatch, count=4)
     original = schedule.publish
 
-    def concurrent(packs, prompt, directory, inputs):
+    def concurrent(packs, prompt, directory, inputs, **kwargs):
         # Another publisher wins only the second decision with different teachers.
         rival = schedule._pack(packs[1]["program"], packs[1]["cases"], (v3.FAR, v3.MISTRAL_LARGE),
                                schedule.RECOMMENDED_CAPS_MICROUSD)
         assert original([rival], prompt, directory, inputs)
-        return original(packs, prompt, directory, inputs)
+        return original(packs, prompt, directory, inputs, **kwargs)
 
     monkeypatch.setattr(schedule, "publish", concurrent)
     results = schedule.stage_followups(**args)
@@ -681,6 +694,31 @@ def test_concurrent_correction_owner_cannot_shift_other_results(tmp_path, monkey
         for offer in r["staged"]:
             path = args["directory"] / (offer["batch"] + ".json")
             assert json.loads(path.read_bytes())["cases"][0]["scenario_id"] == r["scenario"]
+    assert schedule.stage_followups(**args) == []
+
+
+def test_partial_marker_write_resumes_without_republishing(tmp_path, monkeypatch):
+    from scripts import prepare_collection_experiment as prep
+
+    args = _followup_window(tmp_path, monkeypatch, count=4)
+    original = prep.store_private_json
+    marked = []
+
+    def interrupt(path, value):
+        if "program-followups" in path.parts:
+            if marked:
+                raise RuntimeError("interrupted during checkpoint")
+            marked.append(path)
+        return original(path, value)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(prep, "store_private_json", interrupt)
+        with pytest.raises(RuntimeError, match="during checkpoint"):
+            schedule.stage_followups(**args)
+    assert len(marked) == 1 and marked[0].exists()
+    assert len(list(args["directory"].glob("pool-*.json"))) == 5
+    resumed = schedule.stage_followups(**args)
+    assert len(resumed) == 3 and all(not r["staged"] for r in resumed)
     assert schedule.stage_followups(**args) == []
 
 

@@ -31,8 +31,8 @@ def sign(value, key_path):
     }
 
 
-def store_private_json(path, value):
-    """Publish a complete immutable input even if two operator workers resume together."""
+def store_private_json(path, value) -> bool:
+    """Publish immutable JSON and return whether this worker created the file."""
     encoded = judge._json(value).encode()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
@@ -44,6 +44,8 @@ def store_private_json(path, value):
         except FileExistsError:
             if json.loads(read_file(path)) != value:
                 raise ValueError("a different frozen experiment already exists at this path")
+            return False
+    return True
 
 
 def _open_lock_directory(directory):

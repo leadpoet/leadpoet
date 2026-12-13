@@ -17,6 +17,7 @@ default; a stage's protocol comes from `collection_p_panel_spec.stage_protocol`.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from functools import lru_cache
 import hashlib
 import json
@@ -24,6 +25,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from typing import Any
 
 HARNESS_COMMIT = "72ed44fa16d32900b12ee345972a1f7391830255"
@@ -43,6 +45,8 @@ ENGINE = _HERE / "p_panel_engine.py"
 CASES = _HERE / "p_panel_cases.json"
 ENGINE_V2 = _HERE / "p_panel_engine_v2.py"
 CASES_V2 = _HERE / "p_panel_cases_v2.json"
+REPLAY_RUNNER = _HERE / "p_panel_replay_runner.py"
+REPLAY_RUNNER_SHA256 = "537e43b843564adc6f83ec18cb3d48bab8e1df3d7f174ac8201e031b37898847"
 
 
 class PPanelError(RuntimeError):
@@ -170,25 +174,89 @@ def engine(root: str | os.PathLike, request: dict[str, Any], protocol: str = "v1
                               capture_output=True, text=True, timeout=ENGINE_TIMEOUT_SECONDS, check=False)
     except subprocess.TimeoutExpired as exc:
         raise PPanelError("p_panel_engine_timeout") from exc
+    return _answer(done.stdout, done.returncode)
+
+
+def _answer(payload, returncode=0):
     try:
-        answer = json.loads(done.stdout)
+        answer = json.loads(payload)
     except ValueError as exc:
         raise PPanelError("p_panel_engine_failed") from exc
-    if done.returncode != 0 or not isinstance(answer, dict) or "error" in answer:
+    if returncode != 0 or not isinstance(answer, dict) or "error" in answer:
         raise PPanelError("p_panel_engine_refused: " + str(answer.get("error") if isinstance(answer, dict) else ""))
     return answer
 
 
-def advance(root, unit: str, contents: list[str], *, end: str | None = None, protocol: str = "v1") -> dict[str, Any]:
-    registered = case(unit, protocol)
-    answer = engine(root, {"op": "advance", "unit": unit, "contents": list(contents),
-                           **({"end": end} if end is not None else {})}, protocol)
+def _validate_advance(registered, answer):
     if any(answer.get(key) != registered[key]
            for key in ("unit", "task_sha256", "initial_messages_sha256", "action_schema_sha256")):
         raise PPanelError("engine opening differs from the registered unit")
     return answer
 
 
+def _replay_turn(child, data):
+    """Bound the entire pipe exchange, including a stalled write or partial response."""
+    expired = threading.Event()
+
+    def timeout():
+        expired.set()
+        child.kill()
+
+    timer = threading.Timer(ENGINE_TIMEOUT_SECONDS, timeout)
+    timer.start()
+    try:
+        child.stdin.write(data)
+        child.stdin.flush()
+        line = child.stdout.readline()
+    except OSError as exc:
+        raise PPanelError("p_panel_engine_timeout" if expired.is_set() else "p_panel_engine_failed") from exc
+    finally:
+        timer.cancel()
+        timer.join()
+    if expired.is_set():
+        raise PPanelError("p_panel_engine_timeout")
+    if not line.endswith("\n"):
+        raise PPanelError("p_panel_engine_failed")
+    return _answer(line)
+
+
+@contextmanager
+def replay_session(root: str | os.PathLike, protocol: str = "v1"):
+    """Share imports within one replay only. Each turn rebuilds the world from its history."""
+    files = manifest(protocol)["files"]
+    if _sha256(REPLAY_RUNNER.read_bytes()) != REPLAY_RUNNER_SHA256:
+        raise PPanelError("P-panel replay runner differs from the pinned release")
+    expected_root, expected_protocol = root, protocol
+    command = [sys.executable, "-I", "-S", "-B", str(REPLAY_RUNNER), str(root), protocol]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True) as child:
+        def step(root, unit, contents, *, end=None, protocol="v1"):
+            if root != expected_root or protocol != expected_protocol:
+                raise PPanelError("replay changed engine or harness")
+            registered = case(unit, protocol)
+            request = {"unit": unit, "contents": contents, "end": end, "files": files}
+            answer = _replay_turn(child, json.dumps(request) + "\n")
+            return _validate_advance(registered, answer)
+
+        try:
+            yield step
+            # A result is final only after the isolated engine exits cleanly.
+            child.stdin.close()
+            if child.wait(timeout=ENGINE_TIMEOUT_SECONDS) or child.stdout.read():
+                raise PPanelError("p_panel_engine_failed")
+        except subprocess.TimeoutExpired as exc:
+            raise PPanelError("p_panel_engine_timeout") from exc
+        finally:
+            child.kill()
+
+
+def advance(root, unit: str, contents: list[str], *, end: str | None = None, protocol: str = "v1") -> dict[str, Any]:
+    registered = case(unit, protocol)
+    answer = engine(root, {"op": "advance", "unit": unit, "contents": list(contents),
+                           **({"end": end} if end is not None else {})}, protocol)
+    return _validate_advance(registered, answer)
+
+
 __all__ = ["ACTION_PROTOCOLS", "HARNESS_COMMIT", "MAX_TURNS", "PANELS", "PPanelError", "PROTOCOLS",
            "action_schema_hashes", "advance", "by_initial_hash", "case", "engine", "harness_root", "manifest",
-           "parse_unit", "pins", "price_check_units", "scenario_id", "units"]
+           "parse_unit", "pins", "price_check_units", "replay_session", "scenario_id", "units"]

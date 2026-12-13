@@ -1,4 +1,5 @@
 """The P-panel worker, its broker turn and its report, without provider calls."""
+from contextlib import nullcontext
 from hashlib import sha256
 import json
 from types import SimpleNamespace
@@ -58,7 +59,8 @@ def stub_engine(monkeypatch):
                 "state": "open", "messages": messages, "response_format": FORMAT, "tool_call_counts": {}}
 
     monkeypatch.setattr(campaign, "cases", SimpleNamespace(
-        advance=advance, case=registered, pins=cases.pins, scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
+        advance=advance, replay_session=lambda *_: nullcontext(advance), case=registered, pins=cases.pins,
+        scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
         HARNESS_COMMIT=cases.HARNESS_COMMIT, CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256))
 
 

@@ -318,6 +318,17 @@ def test_optional_archive_failure_keeps_existing_billing_post_step_enabled(
     assert observed["read_errors"]["reserve"] == "KeyError"
     assert "logging_enforcement" in observed["read_errors"]
 
+    # Keep the unit's post-start billing sweep on a partial, verifiable read.
+    del responses["collection_participation_v1"]
+    responses["collection_reward_schedule_v1"] = {"first_epoch": 11}
+    monkeypatch.setattr(settlement, "observe", lambda *args: {"through": 11})
+    assert not watch.main()
+    assert observed["read_errors"]["collection"] == "KeyError"
+    assert observed["settlement"]["through"] == 11
+    del responses["collection_reward_schedule_v1"]
+    assert watch.main()
+    assert observed["read_errors"]["settlement"] == "KeyError"
+
 
 def test_preupgrade_inspection_receipts_remain_visible_after_later_success_without_rewriting(tmp_path):
     import json

@@ -89,17 +89,12 @@ BF16_ONLY_STUDENT_ARMS = {"A1", "A2", "A3", "A10", "A11", "A12", "A13", "A14"}
 def original_native_inkling(model, revision):
     return model.lower() == INKLING_STUDENT and revision in INKLING_NATIVE_REVISIONS
 
+
+_JSON = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
 def encoded(value):
-    return (
-        json.dumps(
-            value,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        )
-        + "\n"
-    ).encode()
+    return (_JSON.encode(value) + "\n").encode()
 
 
 def archive_entry(z, name, data):
@@ -197,7 +192,7 @@ def student_protocol(row):
     return digest([row.get("harness_commit"), system])
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Observation:
     run: str
     model: str
@@ -386,7 +381,11 @@ def _verified_zip(path, expected, error):
 
 
 def packs(root, snapshot, *, batches=None):
-    index = read_export_index(root, snapshot)
+    yield from packs_from_index(root, read_export_index(root, snapshot), batches=batches)
+
+
+def packs_from_index(root, index, *, batches=None):
+    """Read the archives named by one already verified export index."""
     for batch, cases in sorted(index["offers"].items()):
         if batches is not None and batch not in batches:
             continue
@@ -808,6 +807,53 @@ def validate_pair(row, pair):
     return "expert"
 
 
+def _file_sha256(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def _write_case_map(path, observations, diagnostic):
+    """Keep diagnostic and eligible repeats separate, including incomplete attempts."""
+    groups = defaultdict(list)
+    patterns = defaultdict(set)
+    for o in observations:
+        exclusion = diagnostic.get(o.run, "")
+        groups[o.origin, o.collection, o.family, o.variant, o.case, o.model, o.role, o.group, exclusion].append(o)
+        family_patterns = patterns[o.family]
+        if o.pattern is not None:
+            family_patterns.add(o.pattern)
+
+    with path.open("xb") as stream:
+        for key in sorted(groups):
+            group = groups[key]
+            first = group[0]
+            exclusion = key[-1]
+            record = dict(
+                origin=first.origin,
+                collection=first.collection,
+                sandbox=first.family,
+                variant=first.variant,
+                scenario=first.case,
+                model=first.model,
+                role=first.role,
+                pattern=first.pattern,
+                repeat_group_id=first.group,
+                repeats=sorted(o.repeat for o in group),
+                reasoning_effort=first.effort,
+                route=first.route,
+                model_revision=first.revision,
+                source_state=first.checkpoint,
+                attempts=len(group),
+                passes=sum(o.passed is True for o in group),
+                failures=sum(o.passed is False for o in group),
+                incomplete=sum(o.passed is None for o in group),
+            )
+            if exclusion:
+                record["training_exclusion"] = exclusion
+            stream.write(encoded(record))
+    return {family: sorted(values) for family, values in sorted(patterns.items())}
+
+
 def _write_recipe(directory, name, rows):
     digest = sha256()
     with (directory / "arms" / f"{name}.jsonl").open("xb") as stream:
@@ -870,7 +916,6 @@ def freeze(
     pair_student_models = {}
     pair_revisions = {}
     distinct_pair_runs = set()
-    seen = set()
     provenance = {}
     diagnostic = {}
     diagnostic_pairs = Counter()
@@ -886,9 +931,8 @@ def freeze(
                 o = observation(
                     row, short_words, node=node, student_revisions=allowed_revisions, for_archive=not node
                 )
-                if o.run in seen:
+                if o.run in provenance:
                     raise ValueError("duplicate source ID")
-                seen.add(o.run)
                 observations.append(o)
                 blob = encoded(row)
                 row_hash = sha256(blob).hexdigest()
@@ -938,7 +982,7 @@ def freeze(
                     add(row, None, source, True)
 
             def teacher_by_id(run):
-                if run not in seen:
+                if run not in provenance:
                     raise ValueError("unknown teacher in frozen snapshot")
                 prefix = ""
                 if run in diagnostic:
@@ -963,7 +1007,7 @@ def freeze(
             for rec in records:
                 key = rec["run_id"]
                 if (
-                    key in seen
+                    key in provenance
                     or key in restatement_models
                     or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
                 ):
@@ -994,6 +1038,15 @@ def freeze(
                 restatement_models[key] = (rec_model.lower(), rec["model_revision"])
                 archive_entry(z, "restatements/" + key + ".jsonl", encoded(rec))
                 lineage.update(encoded([key, digest(rec)]))
+
+        # A closed ZipFile still owns its full member index. Release it before writing metadata.
+        del z
+        with (bundle / "provenance.json").open("x", encoding="utf-8", newline="\n") as stream:
+            stream.writelines(_JSON.iterencode(provenance))
+            stream.write("\n")
+        del provenance
+        patterns = _write_case_map(bundle / "case-map.jsonl", observations, diagnostic)
+
         eligible = [o for o in observations if o.run not in diagnostic]
         present_students = (
             {
@@ -1025,6 +1078,9 @@ def freeze(
                                  if not pair_revisions[run] or pair_revisions[run] == active_revision},
             restatement_models=current_restatements,
         )
+        (bundle / "arms").mkdir(mode=0o700)
+        counts = _write_arms(bundle, arms, plain_forks=plain_forks, bounded_forks=bounded_forks)
+        del arms
         subnet_arms = make_subnet_arms(
             eligible,
             corrections,
@@ -1032,66 +1088,14 @@ def freeze(
             pair_student_models=pair_student_models,
             distinct_pair_runs=distinct_pair_runs,
         )
-        (bundle / "arms").mkdir(mode=0o700)
-        counts = _write_arms(bundle, arms, plain_forks=plain_forks, bounded_forks=bounded_forks)
         subnet_counts = _write_arms(bundle, subnet_arms)
-        maps = defaultdict(list)
-        for o in observations:
-            maps[
-                (
-                    o.origin,
-                    o.collection,
-                    o.family,
-                    o.variant,
-                    o.case,
-                    o.model,
-                    o.role,
-                    o.group,
-                    diagnostic.get(o.run, ""),
-                )
-            ].append(o)
-        with (bundle / "case-map.jsonl").open("xb") as f:
-            for key, g in sorted(maps.items()):
-                origin, coll, fam, v, case, model, role, group_id, exclusion = key
-                f.write(
-                    encoded(
-                        dict(
-                            origin=origin,
-                            collection=coll,
-                            sandbox=fam,
-                            variant=v,
-                            scenario=case,
-                            model=model,
-                            role=role,
-                            pattern=g[0].pattern,
-                            repeat_group_id=group_id,
-                            **({"training_exclusion": exclusion} if exclusion else {}),
-                            repeats=sorted(o.repeat for o in g),
-                            reasoning_effort=g[0].effort,
-                            route=g[0].route,
-                            model_revision=g[0].revision,
-                            source_state=g[0].checkpoint,
-                            attempts=len(g),
-                            passes=sum(o.passed is True for o in g),
-                            failures=sum(o.passed is False for o in g),
-                            incomplete=sum(o.passed is None for o in g),
-                        )
-                    )
-                )
-        (bundle / "provenance.json").write_bytes(encoded(provenance))
-        with (bundle / "sources.zip").open("rb") as f:
-            payload = file_digest(f, "sha256").hexdigest()
         common = {
             "schema": "collection.sales-training-freeze.v3",
             "snapshot": snapshot,
-            "source_sha256": payload,
+            "source_sha256": _file_sha256(bundle / "sources.zip"),
             "lineage_sha256": lineage.hexdigest(),
-            "provenance_sha256": sha256(
-                (bundle / "provenance.json").read_bytes()
-            ).hexdigest(),
-            "case_map_sha256": sha256(
-                (bundle / "case-map.jsonl").read_bytes()
-            ).hexdigest(),
+            "provenance_sha256": _file_sha256(bundle / "provenance.json"),
+            "case_map_sha256": _file_sha256(bundle / "case-map.jsonl"),
             "short_reasoning_words": short_words,
             "student_model": selected_student,
             **({"student_revisions": list(allowed_revisions)} if allowed_revisions else {}),
@@ -1103,16 +1107,7 @@ def freeze(
                if diagnostic_restatements else {}),
             "diagnostic_correction_pairs": dict(diagnostic_pairs),
             "subnet_arm_counts": subnet_counts,
-            "case_patterns_by_sandbox": {
-                family: sorted(
-                    {
-                        o.pattern
-                        for o in observations
-                        if o.family == family and o.pattern is not None
-                    }
-                )
-                for family in sorted({o.family for o in observations})
-            },
+            "case_patterns_by_sandbox": patterns,
             "verified_outcomes": {
                 "pass": sum(o.passed is True for o in observations),
                 "fail": sum(o.passed is False for o in observations),

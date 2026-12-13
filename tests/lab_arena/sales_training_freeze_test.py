@@ -299,6 +299,33 @@ def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path, monkey
         list(f.packs(root, ident))
 
 
+def test_freeze_streams_canonical_metadata_without_whole_file_reads(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    rows = [row("z-last", f.CLOSE, 1, True), row("a-first", f.FAR, 2, False)]
+    source = 'archive "α"'
+    monkeypatch.setattr(f, "packs", lambda *_: ((r, None, source) for r in rows))
+    read_bytes = Path.read_bytes
+
+    def bounded_read(path):
+        assert path.name not in {"provenance.json", "case-map.jsonl"}
+        return read_bytes(path)
+
+    bundle = tmp_path / "bundle"
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "read_bytes", bounded_read)
+        manifest = f.freeze(tmp_path, bundle, snapshot="1" * 64)
+
+    provenance = {
+        r["run_id"]: {"archive": source, "trajectory": sha256(f.encoded(r)).hexdigest()}
+        for r in rows
+    }
+    assert (bundle / "provenance.json").read_bytes() == f.encoded(provenance)
+    for name, field in (("provenance.json", "provenance_sha256"), ("case-map.jsonl", "case_map_sha256")):
+        assert sha256((bundle / name).read_bytes()).hexdigest() == manifest[field]
+    assert manifest["case_patterns_by_sandbox"] == {"P9": [145]}
+
+
 def test_retired_policy_preserves_diagnostics_and_removes_all_training_uses(tmp_path, monkeypatch):
     from lab_arena.collection_programs import program_entry
     from lab_arena.collection_training_eligibility import DESK_CONFLICT, ORIGINAL_DESKS

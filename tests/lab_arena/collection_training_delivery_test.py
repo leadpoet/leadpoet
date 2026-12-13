@@ -24,25 +24,17 @@ def freeze_bundle(tmp_path, monkeypatch):
     """Run the real freezer and renderer with synthetic inputs instead of signed repositories."""
     from tests.lab_arena.sales_training_freeze_test import row
 
+    for repo in ("sales-agent-a.git", "poet-workflows-b.git"):
+        (tmp_path / "sources" / repo).mkdir(parents=True)
     training = delivery.training
     teacher = row("teacher", training.CLOSE, 1, True)
     monkeypatch.setattr(training, "packs", lambda *_: iter([(teacher, None, "archive")]))
 
-    def freeze(args):
-        training.freeze(tmp_path, Path(args[args.index("--output") + 1]),
-                        snapshot=args[args.index("--snapshot") + 1],
-                        student_model=args[args.index("--student-model") + 1],
-                        variant_family=args[args.index("--variant-family") + 1],
-                        second_family=args[args.index("--second-family") + 1])
-
-    monkeypatch.setattr(training, "main", freeze)
-    return freeze
+    return training.freeze
 
 
 def test_download_verifies_each_frozen_archive_once(tmp_path, monkeypatch, freeze_bundle):
     training = delivery.training
-    for repo in ("sales-agent-a.git", "poet-workflows-b.git"):
-        (tmp_path / "sources" / repo).mkdir(parents=True)
 
     verified = []
     digest = training.file_digest
@@ -61,8 +53,102 @@ def test_download_verifies_each_frozen_archive_once(tmp_path, monkeypatch, freez
         assert json.load(archive.extractfile("P9-P10/A5.jsonl"))["run_id"] == "teacher"
         assert archive.extractfile("P7-P8/A13-control.jsonl").read() == b""
     assert delivery.current_download(out, header["inputs"])
-    # Each freeze hashes its own source in a staging directory named "bundle".
-    assert [name for name in verified if name != "bundle"] == ["freeze-P9", "freeze-P7"]
+    # One digest during creation and one verification before rendering both comparisons.
+    assert verified.count("bundle") == 1
+    assert len(verified) == 2
+
+
+def _matched_students(pairs):
+    from tests.lab_arena.sales_training_freeze_test import row
+
+    for i, (family, other) in enumerate(pairs, 1):
+        for ordinal in range(50, 50 + i):
+            for sandbox, variant, repeats in (
+                (family, "base", 3), (family, "brief", 1), (family, "review", 1), (other, "base", 1),
+            ):
+                for rep in range(repeats):
+                    run = f"{sandbox}-{variant}-{ordinal}-{rep}"
+                    student = row(run, delivery.training.STUDENT, rep, True, student=True,
+                                  family=sandbox, variant=variant, ordinal=ordinal)
+                    yield student, "signed"
+
+
+def test_shared_freeze_matches_two_standalone_builds(tmp_path, monkeypatch, freeze_bundle):
+    from tests.lab_arena.sales_training_freeze_test import correction_rows
+
+    training = delivery.training
+    snapshot = "1" * 64
+    pairs = [("P9", "P10"), ("P7", "P8")]
+    students = list(_matched_students(pairs))
+
+    calls = []
+
+    def packs(*_):
+        calls.append("export")
+        yield from correction_rows(training.CLOSE, "funded_failure")
+
+    def nodes(*args, **kwargs):
+        calls.append("students")
+        yield from students
+
+    def restatements(*args, **kwargs):
+        calls.append("restatements")
+        return ()
+
+    monkeypatch.setattr(training, "packs", packs)
+    monkeypatch.setattr(training, "signed_students", nodes)
+    monkeypatch.setattr(training, "signed_restatements", restatements)
+    monkeypatch.setenv("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE", "test-key")
+    monkeypatch.setattr(delivery, "signed_student_inputs", lambda path, index, *_: {index: path})
+    out = tmp_path / "training.tar.gz"
+    assert delivery._write_download(tmp_path, out, training.STUDENT, snapshot)
+    assert calls == ["export", "students", "restatements"]
+    assert out.stat().st_mode & 0o777 == 0o600
+
+    expected = {"delivery.json", "sources.zip", "case-map.jsonl"}
+    with open_tar(out) as archive:
+        for i, (family, other) in enumerate(pairs, 1):
+            label = f"{family}-{other}"
+            folder = tmp_path / label
+            manifest = freeze_bundle(tmp_path, folder, snapshot=snapshot, student_model=training.STUDENT,
+                                     node_rows=students, variant_family=family, second_family=other)
+            for name in ("sources.zip", "case-map.jsonl"):
+                assert archive.extractfile(name).read() == (folder / name).read_bytes()
+            expected.add(label + "/manifest.json")
+            assert archive.extractfile(label + "/manifest.json").read() == (folder / "manifest.json").read_bytes()
+            assert manifest["controls"]["A12"]["examples"] == 3 * i
+            assert manifest["controls"]["A13"]["examples"] == 2 * i
+            for recipe in (folder / "arms").iterdir():
+                arm = recipe.stem.split("-")[0]
+                if i == 2 and arm not in ("A12", "A13"):
+                    continue
+                standalone = tmp_path / (label + "-" + recipe.name)
+                count = training.materialize(folder, arm, standalone, control="-control" in recipe.stem,
+                                             keep_short_reasoning="-short" in recipe.stem)
+                name = label + "/" + recipe.name
+                expected.add(name)
+                payload = archive.extractfile(name).read()
+                assert payload == standalone.read_bytes(), name
+                assert len(payload.splitlines()) == count
+        assert sorted(archive.getnames()) == sorted(expected)
+
+
+def test_mismatched_case_map_cannot_replace_download(tmp_path, monkeypatch, freeze_bundle):
+    dest = tmp_path / "download.tar.gz"
+    dest.write_bytes(b"previous download")
+
+    def change_map(root, folder, **options):
+        result = freeze_bundle(root, folder, **options)
+        path = folder / "comparison-1" / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["case_map_sha256"] = sha256(b"").hexdigest()
+        path.write_bytes(delivery.training.encoded(manifest))
+        return result
+
+    monkeypatch.setattr(delivery.training, "freeze", change_map)
+    with pytest.raises(ValueError, match="comparison inputs differ"):
+        delivery._write_download(tmp_path, dest, delivery.training.STUDENT, "1" * 64)
+    assert dest.read_bytes() == b"previous download"
 
 
 def test_download_is_atomic_and_resumes_on_new_inputs(tmp_path, monkeypatch, freeze_bundle):
@@ -71,10 +157,6 @@ def test_download_is_atomic_and_resumes_on_new_inputs(tmp_path, monkeypatch, fre
     snapshot = "1" * 64
     current.write_text(json.dumps({"snapshot": snapshot}))
     current.chmod(0o600)
-    sources = tmp_path / "sources"
-    sources.mkdir()
-    for repo in ("sales-agent-a.git", "poet-workflows-b.git"):
-        (sources / repo).mkdir()
     dest = tmp_path / "private" / "download.tar.gz"
     from tests.lab_arena.sales_training_freeze_test import correction_rows
 
@@ -107,21 +189,21 @@ def test_download_is_atomic_and_resumes_on_new_inputs(tmp_path, monkeypatch, fre
     assert dest.read_bytes() == original
 
 
-@pytest.mark.parametrize("name", ["manifest.json", "sources.zip", "case-map.jsonl"])
+@pytest.mark.parametrize("name", ["manifest.json", "sources.zip", "case-map.jsonl", "comparison-1/manifest.json"])
 def test_changed_comparison_cannot_replace_the_last_download(tmp_path, monkeypatch, freeze_bundle, name):
-    for repo in ("sales-agent-a.git", "poet-workflows-b.git"):
-        (tmp_path / "sources" / repo).mkdir(parents=True)
     dest = tmp_path / "download.tar.gz"
     dest.write_bytes(b"previous download")
 
-    def change_first_comparison(args):
-        freeze_bundle(args)
-        folder = Path(args[args.index("--output") + 1])
-        if folder.name == "freeze-P7":
-            with (folder.parent / "freeze-P9" / name).open("ab") as stream:
-                stream.write(b" ")
+    render = delivery._render_arms
 
-    monkeypatch.setattr(delivery.training, "main", change_first_comparison)
+    def change_after_render(frozen, temp, label, arms):
+        files = render(frozen, temp, label, arms)
+        if label == "P7-P8":
+            with (frozen.source.parent / name).open("ab") as stream:
+                stream.write(b" ")
+        return files
+
+    monkeypatch.setattr(delivery, "_render_arms", change_after_render)
     with pytest.raises(ValueError, match="changed before packaging"):
         delivery._write_download(tmp_path, dest, delivery.training.STUDENT, "1" * 64)
     assert dest.read_bytes() == b"previous download"
@@ -167,29 +249,34 @@ def test_signed_inkling_discovery_uses_signatures_and_checkpoint_instead_of_fold
 
 
 def test_mixed_training_delivery_selects_exact_model_without_touching_qwen(tmp_path, monkeypatch, freeze_bundle):
-    root=tmp_path
-    current=root/"watch/exports/current.json";current.parent.mkdir(parents=True)
-    current.write_text(json.dumps({"snapshot":"1"*64}));current.chmod(0o600)
-    sources=root/"sources";sources.mkdir()
-    for name in ("sales-agent-a.git","poet-workflows-b.git"):(sources/name).mkdir()
-    nodes=root/"pilot/paid/node-bundles";nodes.mkdir(parents=True)
-    checked=nodes/"signed-inkling";checked.mkdir()
-    monkeypatch.setattr(delivery,"signed_student_inputs",lambda _,index,key,model:{"node-digest":checked} if index=="nodes.json" else {})
-    def freeze(args):
-        assert args[args.index("--student-model")+1] == delivery.training.INKLING_STUDENT
-        assert args[args.index("--node-bundle")+1] == str(checked)
-        freeze_bundle(args)
+    root = tmp_path
+    current = root / "watch" / "exports" / "current.json"
+    current.parent.mkdir(parents=True)
+    current.write_text(json.dumps({"snapshot": "1" * 64}))
+    current.chmod(0o600)
+    checked = root / "pilot" / "paid" / "node-bundles" / "signed-inkling"
+    checked.mkdir(parents=True)
+    monkeypatch.setattr(delivery, "signed_student_inputs",
+                        lambda _, index, key, model: {"node-digest": checked} if index == "nodes.json" else {})
 
-    monkeypatch.setattr(delivery.training, "main", freeze)
-    old=root/"qwen-training.tar.gz";old.write_bytes(b"existing qwen")
-    out=root/"inkling-training.tar.gz"
-    assert delivery.refresh(root,out,student_model=delivery.training.INKLING_STUDENT)
+    def signed_inputs(nodes, restatements, agent, poet):
+        assert nodes == [checked] and restatements == []
+        return (), ()
+
+    monkeypatch.setattr(delivery.training, "signed_inputs", signed_inputs)
+    old = root / "qwen-training.tar.gz"
+    old.write_bytes(b"existing qwen")
+    out = root / "inkling-training.tar.gz"
+    assert delivery.refresh(root, out, student_model=delivery.training.INKLING_STUDENT)
     with open_tar(out) as z:
-        header=json.load(z.extractfile("delivery.json"))
-        assert header["inputs"]["model"]==delivery.training.INKLING_STUDENT
-        assert header["inputs"]["nodes"]==["node-digest"]
-    assert old.read_bytes()==b"existing qwen"
-    assert not delivery.refresh(root,out,student_model=delivery.training.INKLING_STUDENT)
+        header = json.load(z.extractfile("delivery.json"))
+        assert header["inputs"]["model"] == delivery.training.INKLING_STUDENT
+        assert header["inputs"]["nodes"] == ["node-digest"]
+        for label in ("P9-P10", "P7-P8"):
+            manifest = json.load(z.extractfile(label + "/manifest.json"))
+            assert manifest["student_model"] == delivery.training.INKLING_STUDENT.lower()
+    assert old.read_bytes() == b"existing qwen"
+    assert not delivery.refresh(root, out, student_model=delivery.training.INKLING_STUDENT)
 
 
 def test_inkling_delivery_publishes_on_released_hosted_c3_without_node_bundles(tmp_path, monkeypatch, freeze_bundle):
@@ -198,10 +285,6 @@ def test_inkling_delivery_publishes_on_released_hosted_c3_without_node_bundles(t
     (exports / "snapshots").mkdir(parents=True)
     offers = root / "pilot" / "paid" / "offers"
     offers.mkdir(parents=True)
-    sources = root / "sources"
-    sources.mkdir()
-    for name in ("sales-agent-a.git", "poet-workflows-b.git"):
-        (sources / name).mkdir()
 
     batch = "pool-" + "c" * 64
     offer_file = offers / (batch + ".json")
@@ -227,12 +310,6 @@ def test_inkling_delivery_publishes_on_released_hosted_c3_without_node_bundles(t
     current.write_text(json.dumps({"snapshot": snap_sha}))
     current.chmod(0o600)
 
-    def freeze(args):
-        assert args[args.index("--student-model") + 1] == delivery.training.INKLING_STUDENT
-        assert "--node-bundle" not in args
-        freeze_bundle(args)
-
-    monkeypatch.setattr(delivery.training, "main", freeze)
     out = root / "inkling-training.tar.gz"
     assert delivery.refresh(root, out, student_model=delivery.training.INKLING_STUDENT)
     with open_tar(out) as z:
@@ -273,8 +350,6 @@ def test_hourly_downloads_share_the_paid_snapshot_when_exports_advance(tmp_path,
     first, later = "1" * 64, "2" * 64
     current.write_text(json.dumps({"snapshot": first}))
     current.chmod(0o600)
-    for name in ("sales-agent-a.git", "poet-workflows-b.git"):
-        (tmp_path / "sources" / name).mkdir(parents=True)
     key = "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
     monkeypatch.setattr(delivery, "_read_scoped_environment", lambda _: {key: "test-key"})
     monkeypatch.setenv(key, "test-key")
@@ -285,11 +360,12 @@ def test_hourly_downloads_share_the_paid_snapshot_when_exports_advance(tmp_path,
     monkeypatch.setattr(delivery, "hosted_student_released",
                         lambda _o, _e, snap, _m: seen_file.open("a").write(snap + "\n") > 0)
 
-    def freeze(args):
-        freeze_bundle(args)
+    def freeze(*args, **options):
+        result = freeze_bundle(*args, **options)
         current.write_text(json.dumps({"snapshot": later}))
+        return result
 
-    monkeypatch.setattr(delivery.training, "main", freeze)
+    monkeypatch.setattr(delivery.training, "freeze", freeze)
     delivery.main()
     outputs = tmp_path / "poet-training" / "current"
     for filename in ("qwen-training.tar.gz", "inkling-training.tar.gz"):
@@ -317,15 +393,13 @@ def test_models_build_concurrently_and_a_child_failure_surfaces(tmp_path, monkey
     current.parent.mkdir(parents=True)
     current.write_text(json.dumps({"snapshot": "1" * 64}))
     current.chmod(0o600)
-    for name in ("sales-agent-a.git", "poet-workflows-b.git"):
-        (tmp_path / "sources" / name).mkdir(parents=True)
     monkeypatch.setenv("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE", "test-key")
     monkeypatch.setattr(delivery, "hosted_student_released", lambda *_: True)
     meet = tmp_path / "meet"
     meet.mkdir()
 
-    def freeze(args):
-        model = args[args.index("--student-model") + 1]
+    def freeze(*args, **options):
+        model = options["student_model"]
         (meet / sha256(model.encode()).hexdigest()).touch()
         deadline = time.monotonic() + 30
         while len(list(meet.iterdir())) < 2:
@@ -334,9 +408,9 @@ def test_models_build_concurrently_and_a_child_failure_surfaces(tmp_path, monkey
             time.sleep(0.01)
         if model == delivery.training.INKLING_STUDENT:
             raise ValueError("inkling build failed")
-        freeze_bundle(args)
+        return freeze_bundle(*args, **options)
 
-    monkeypatch.setattr(delivery.training, "main", freeze)
+    monkeypatch.setattr(delivery.training, "freeze", freeze)
     directory = tmp_path / "out"
     outputs = delivery.refresh_models(tmp_path, directory)
     assert next(outputs) == (directory / "qwen-training.tar.gz", True)

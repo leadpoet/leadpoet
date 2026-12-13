@@ -6,7 +6,7 @@ import argparse
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import file_digest, sha256
 import json
 import os
@@ -69,7 +69,9 @@ INPUT_SHA = re.compile(r"[0-9a-f]{64}")
 POOL_ID = re.compile(r"(?:pool|dv)-[0-9a-f]{64}")
 ARM_ORDER = tuple(f"A{n}" for n in range(1, 15))
 SUBNET_ARM_ORDER = ("S1", "S2", "S3")
+MATCHED_ARMS = ("A12", "A13")
 ALL_ARM_ORDER = ARM_ORDER + SUBNET_ARM_ORDER
+RECIPE_NAMES = dict(zip(ALL_ARM_ORDER, ARM_NAMES + SUBNET_ARM_NAMES, strict=True))
 SHORT_REASONING_ARMS = frozenset(ALL_ARM_ORDER) - {"A5", "A7"}
 
 
@@ -440,8 +442,24 @@ def make_arms(
     restatement_models=None,
     comparison_controls=None,
 ):
+    arms, comparisons = _common_arms(
+        observations, corrections, restatements, student_model=student_model,
+        pair_student_models=pair_student_models, restatement_models=restatement_models,
+    )
+    matched, controls = _matched_arms(comparisons, variant_family, second_family)
+    if comparison_controls is not None:
+        comparison_controls.update(controls)
+    arms.update(matched)
+    return {arm: arms[arm] for arm in ARM_ORDER}
+
+
+def _common_arms(
+    observations, corrections, restatements, *, student_model, pair_student_models, restatement_models,
+):
+    """Select the shared recipes and index eligible students for matched comparisons."""
     target_student = student_model.lower() if isinstance(student_model, str) else None
-    arms = {a: [] for a in ARM_ORDER}
+    arms = {a: [] for a in ARM_ORDER if a not in MATCHED_ARMS}
+    comparisons = defaultdict(lambda: defaultdict(list))
     groups = defaultdict(list)
     teachers = defaultdict(list)
     obs = sorted(observations, key=lambda o: o.run)
@@ -476,6 +494,10 @@ def make_arms(
                 continue
             groups[o.group].append(o)
             if o.origin not in QUANTIZED_STUDENT_ORIGINS:
+                if o.passed and o.has_targets and o.protocol is not None:
+                    ordinal = int(o.case.rpartition("-s")[2]) % 10_000_000
+                    key = (o.model.lower(), o.revision, o.effort, o.origin, o.route or "", o.protocol, ordinal)
+                    comparisons[key][o.family, o.builder, o.split, o.variant].append(o)
                 if o.passed and o.variant == "base":
                     arms["A1"].append({"run": o.run})
                 if not o.passed and o.first_failure and o.variant == "base":
@@ -554,23 +576,17 @@ def make_arms(
         or restatement_models.get(key) == target_student
     )
 
+    return arms, comparisons
+
+
+def _matched_arms(comparisons, variant_family, second_family):
     # A base-only control must cover the same producer ordinals as the treatment.
-    controls = comparison_controls if comparison_controls is not None else {}
-    controls.update(A12=[], A13=[])
-    comparisons = defaultdict(lambda: defaultdict(list))
-    for o in obs:
-        if (o.role == "student" and o.collection == "C3" and o.passed and o.has_targets
-                and o.protocol is not None
-                and o.origin not in QUANTIZED_STUDENT_ORIGINS
-                and (target_student is None or o.model.lower() == target_student)):
-            ordinal = int(o.case.rpartition("-s")[2]) % 10_000_000
-            comparisons[o.model.lower(), o.revision, o.effort, o.origin, o.route or "", o.protocol, ordinal][
-                o.family, o.builder, o.split, o.variant
-            ].append(o)
+    arms = {a: [] for a in MATCHED_ARMS}
+    controls = {a: [] for a in MATCHED_ARMS}
     for cells in comparisons.values():
         other = [o for (family, _, _, variant), rows in cells.items()
                  if family == second_family and variant == "base" for o in rows]
-        for (family, builder, split, variant), base in list(cells.items()):
+        for (family, builder, split, variant), base in cells.items():
             if family != variant_family or variant != "base":
                 continue
             # Include one of the same base runs on both sides of each matched block.
@@ -586,7 +602,7 @@ def make_arms(
                 arms["A13"].extend({"run": o.run} for o in (block[0], other[i]))
                 controls["A13"].extend({"run": o.run} for o in block)
             other = other[n:]
-    return arms
+    return arms, controls
 
 
 def make_subnet_arms(
@@ -792,6 +808,34 @@ def validate_pair(row, pair):
     return "expert"
 
 
+def _write_recipe(directory, name, rows):
+    digest = sha256()
+    with (directory / "arms" / f"{name}.jsonl").open("xb") as stream:
+        for row in rows:
+            line = encoded(row)
+            stream.write(line)
+            digest.update(line)
+    return {"examples": len(rows), "sha256": digest.hexdigest()}
+
+
+def _write_arms(directory, arms, *, plain_forks=None, bounded_forks=None):
+    counts = {}
+    for arm, rows in arms.items():
+        bounded = None
+        if arm in ("A8", "A9"):
+            bounded = distinct_corrections(rows, bounded_forks)
+            rows = distinct_corrections(rows, plain_forks)
+        counts[arm] = {"recipe": RECIPE_NAMES[arm], **_write_recipe(directory, arm, rows)}
+        if bounded is not None and bounded != rows:
+            counts[arm]["with_short_reasoning"] = _write_recipe(directory, arm + "-short", bounded)
+    return counts
+
+
+def _comparison_dir(bundle, index):
+    # The first comparison is a standalone v3 freeze. Others store only the four varying recipes.
+    return bundle if index == 0 else bundle / f"comparison-{index}"
+
+
 def freeze(
     root,
     dest,
@@ -800,12 +844,14 @@ def freeze(
     short_words=256,
     variant_family="P9",
     second_family="P10",
+    additional_comparisons=(),
     node_rows=(),
     restated=(),
     student_model=None,
     student_revisions=(),
 ):
-    if dest.exists() or not 1 <= short_words <= 4096 or variant_family == second_family:
+    families = [(variant_family, second_family), *additional_comparisons]
+    if dest.exists() or not 1 <= short_words <= 4096 or any(a == b for a, b in families):
         raise ValueError("invalid or existing training output")
     if student_model is not None and (
         not isinstance(student_model, str)
@@ -970,18 +1016,14 @@ def freeze(
             run: model for run, (model, revision) in restatement_models.items()
             if revision == active_revision and not original_native_inkling(model, revision)
         }
-        selected_controls = {}
-        arms = make_arms(
+        arms, comparisons = _common_arms(
             current,
             corrections,
             current_restatements.keys(),
-            variant_family,
-            second_family,
             student_model=selected_student,
             pair_student_models={run: model for run, model in pair_student_models.items()
                                  if not pair_revisions[run] or pair_revisions[run] == active_revision},
             restatement_models=current_restatements,
-            comparison_controls=selected_controls,
         )
         subnet_arms = make_subnet_arms(
             eligible,
@@ -991,43 +1033,8 @@ def freeze(
             distinct_pair_runs=distinct_pair_runs,
         )
         (bundle / "arms").mkdir(mode=0o700)
-        counts = {}
-        for arm, rows in arms.items():
-            bounded = None
-            if arm in ("A8", "A9"):
-                bounded = distinct_corrections(rows, bounded_forks)
-                rows = distinct_corrections(rows, plain_forks)
-            content = b"".join(encoded(r) for r in rows)
-            (bundle / "arms" / f"{arm}.jsonl").write_bytes(content)
-            counts[arm] = {
-                "recipe": ARM_NAMES[int(arm[1:]) - 1],
-                "examples": len(rows),
-                "sha256": sha256(content).hexdigest(),
-            }
-            if bounded is not None and bounded != rows:
-                bounded_content = b"".join(encoded(r) for r in bounded)
-                (bundle / "arms" / f"{arm}-short.jsonl").write_bytes(bounded_content)
-                counts[arm]["with_short_reasoning"] = {
-                    "examples": len(bounded), "sha256": sha256(bounded_content).hexdigest(),
-                }
-        subnet_counts = {}
-        for arm, rows in subnet_arms.items():
-            content = b"".join(encoded(r) for r in rows)
-            (bundle / "arms" / f"{arm}.jsonl").write_bytes(content)
-            subnet_counts[arm] = {
-                "recipe": SUBNET_ARM_NAMES[int(arm[1:]) - 1],
-                "examples": len(rows),
-                "sha256": sha256(content).hexdigest(),
-            }
-        controls = {}
-        for arm in ("A12", "A13"):
-            matches = selected_controls[arm]
-            content = b"".join(encoded(r) for r in matches)
-            (bundle / "arms" / (arm + "-control.jsonl")).write_bytes(content)
-            controls[arm] = {
-                "examples": len(matches),
-                "sha256": sha256(content).hexdigest(),
-            }
+        counts = _write_arms(bundle, arms, plain_forks=plain_forks, bounded_forks=bounded_forks)
+        subnet_counts = _write_arms(bundle, subnet_arms)
         maps = defaultdict(list)
         for o in observations:
             maps[
@@ -1074,7 +1081,7 @@ def freeze(
         (bundle / "provenance.json").write_bytes(encoded(provenance))
         with (bundle / "sources.zip").open("rb") as f:
             payload = file_digest(f, "sha256").hexdigest()
-        manifest = {
+        common = {
             "schema": "collection.sales-training-freeze.v3",
             "snapshot": snapshot,
             "source_sha256": payload,
@@ -1095,9 +1102,7 @@ def freeze(
             **({"diagnostic_restatements": dict(Counter(diagnostic_restatements.values()))}
                if diagnostic_restatements else {}),
             "diagnostic_correction_pairs": dict(diagnostic_pairs),
-            "arm_counts": counts,
             "subnet_arm_counts": subnet_counts,
-            "controls": controls,
             "case_patterns_by_sandbox": {
                 family: sorted(
                     {
@@ -1118,17 +1123,34 @@ def freeze(
             "sandbox_counts": dict(Counter(o.family for o in observations)),
             "collection_counts": dict(Counter(o.collection for o in observations)),
             "source_counts": dict(Counter(o.origin for o in observations)),
-            "matched_controls": {
-                "A12": [variant_family, "base", "brief", "review"],
-                "A13": [variant_family, second_family],
-            },
         }
-        (bundle / "manifest.json").write_bytes(encoded(manifest))
+        for index, (family, second) in enumerate(families):
+            directory = _comparison_dir(bundle, index)
+            if index:
+                directory.mkdir(mode=0o700)
+                (directory / "arms").mkdir(mode=0o700)
+            matched, controls = _matched_arms(comparisons, family, second)
+            arm_counts = {**counts, **_write_arms(directory, matched)}
+            manifest = {
+                **common,
+                "arm_counts": {arm: arm_counts[arm] for arm in ARM_ORDER},
+                "controls": {
+                    arm: _write_recipe(directory, arm + "-control", rows)
+                    for arm, rows in controls.items()
+                },
+                "matched_controls": {
+                    "A12": [family, "base", "brief", "review"],
+                    "A13": [family, second],
+                },
+            }
+            (directory / "manifest.json").write_bytes(encoded(manifest))
+            if index == 0:
+                primary = manifest
         for file in bundle.rglob("*"):
             if file.is_file():
                 file.chmod(0o600)
         bundle.rename(dest)
-    return manifest
+    return primary
 
 
 def _source_version(info):
@@ -1136,21 +1158,26 @@ def _source_version(info):
 
 
 def _check_output(arm, output, control):
-    if arm not in ALL_ARM_ORDER or output.exists() or (control and arm not in {"A12", "A13"}):
+    if arm not in ALL_ARM_ORDER or output.exists() or (control and arm not in MATCHED_ARMS):
         raise ValueError("unknown training arm, control, or existing destination")
+
+
+def _manifest(directory):
+    contents = read_file(directory / "manifest.json")
+    manifest = json.loads(contents)
+    if manifest["schema"] != "collection.sales-training-freeze.v3":
+        raise ValueError("unexpected dataset")
+    return manifest, sha256(contents).hexdigest()
 
 
 @contextmanager
 def open_bundle(directory):
     """Keep one verified descriptor and ZIP directory for this freeze's recipes."""
-    contents = read_file(directory / "manifest.json")
-    manifest = json.loads(contents)
-    if manifest["schema"] != "collection.sales-training-freeze.v3":
-        raise ValueError("unexpected dataset")
+    manifest, checksum = _manifest(directory)
     source = directory / "sources.zip"
     version = _source_version(source.stat())
     with _verified_zip(source, manifest["source_sha256"], "shared training data changed") as archive:
-        yield FrozenBundle(directory, manifest, sha256(contents).hexdigest(), archive, version)
+        yield FrozenBundle(directory, manifest, checksum, archive, version, source)
 
 
 @dataclass(frozen=True)
@@ -1160,6 +1187,19 @@ class FrozenBundle:
     manifest_sha256: str
     archive: ZipFile
     source_version: tuple
+    source: Path
+
+    def comparison(self, index):
+        """Index zero includes all arms. Later views contain only matched recipes and controls."""
+        if index == 0:
+            return self
+        directory = _comparison_dir(self.source.parent, index)
+        manifest, checksum = _manifest(directory)
+        shared = ("snapshot", "student_model", "student_revisions", "source_sha256",
+                  "case_map_sha256", "provenance_sha256", "lineage_sha256", "short_reasoning_words")
+        if any(manifest.get(k) != self.manifest.get(k) for k in shared):
+            raise ValueError("comparison inputs differ")
+        return replace(self, directory=directory, manifest=manifest, manifest_sha256=checksum)
 
     def _recipe(self, arm, control, keep_short_reasoning):
         manifest = self.manifest
@@ -1192,7 +1232,7 @@ class FrozenBundle:
             temp.flush()
             os.fsync(temp.fileno())
             # The private freeze must stay immutable until each output is linked.
-            if _source_version((self.directory / "sources.zip").stat()) != self.source_version:
+            if _source_version(self.source.stat()) != self.source_version:
                 raise ValueError("shared training data changed")
             os.link(temp.name, output)
         return count
@@ -1454,6 +1494,55 @@ def signed_restatements(
             }
 
 
+def signed_inputs(node_bundles, restatement_bundles, champion_repo, poet_repo, *, student_revisions=()):
+    """Verify producer inputs against pinned builders and resolve teachers during the freeze."""
+    if not node_bundles and not restatement_bundles:
+        return (), ()
+    from lab_arena.collection_node_runs import node_registry
+    from lab_arena.collection_programs import sandbox
+    from lab_arena.collection_workflow import workflow_sources
+
+    key_file = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
+    if not key_file or not champion_repo or not poet_repo:
+        raise ValueError(
+            "signed node input requires the pinned producer public key and both source checkouts"
+        )
+    key = Path(key_file)
+
+    def sources(builder):
+        return workflow_sources(champion_repo, poet_repo, corrections=True, builder_revision=builder)
+
+    def sources_for_bundle(bundle):
+        family, registration = node_registry(bundle, key)
+        return sources(sandbox(family, registration)["builder"])
+
+    @contextmanager
+    def builders_for_teacher(teacher):
+        with sources(teacher["builder_commit"]) as (_, builders):
+            yield builders
+
+    nodes = signed_students(
+        node_bundles,
+        None,
+        None,
+        key,
+        sources_for_bundle=sources_for_bundle,
+        student_revisions=student_revisions,
+    )
+
+    def restatements(lookup):
+        return signed_restatements(
+            restatement_bundles,
+            None,
+            key,
+            lookup,
+            builders_for_teacher=builders_for_teacher,
+            student_revisions=student_revisions,
+        )
+
+    return nodes, restatements
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -1511,49 +1600,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.action == "freeze":
-        nodes = ()
-        restatements = ()
-        if args.node_bundle or args.restatement_bundle:
-            from contextlib import contextmanager
-            from lab_arena.collection_node_runs import node_registry
-            from lab_arena.collection_programs import sandbox
-            from lab_arena.collection_workflow import workflow_sources
-
-            key_file = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
-            if not key_file or not args.champion_repo or not args.poet_repo:
-                parser.error(
-                    "signed node input requires the pinned producer public key and both source checkouts"
-                )
-            key = Path(key_file)
-
-            def sources(builder):
-                return workflow_sources(args.champion_repo, args.poet_repo, corrections=True, builder_revision=builder)
-
-            def sources_for_bundle(bundle):
-                family, registration = node_registry(bundle, key)
-                return sources(sandbox(family, registration)["builder"])
-
-            @contextmanager
-            def builders_for_teacher(teacher):
-                with sources(teacher["builder_commit"]) as (_, builders):
-                    yield builders
-
-            nodes = signed_students(
-                args.node_bundle,
-                None,
-                None,
-                key,
-                sources_for_bundle=sources_for_bundle,
+        try:
+            nodes, restatements = signed_inputs(
+                args.node_bundle, args.restatement_bundle, args.champion_repo, args.poet_repo,
                 student_revisions=args.student_revision,
             )
-            restatements = lambda lookup: signed_restatements(
-                args.restatement_bundle,
-                None,
-                key,
-                lookup,
-                builders_for_teacher=builders_for_teacher,
-                student_revisions=args.student_revision,
-            )
+        except ValueError as error:
+            parser.error(str(error))
         m = freeze(
             args.export_root,
             args.output,

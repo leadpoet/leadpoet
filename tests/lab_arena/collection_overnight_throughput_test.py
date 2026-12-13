@@ -520,6 +520,85 @@ def test_node_student_c4_import_retains_odd_and_wave2_ordinals(monkeypatch, tmp_
     assert {b["program"]["variant"] for b in compiled} == {"base", "brief"}
 
 
+@pytest.mark.parametrize("exclusion", ["row", "index", "group", "export_only"])
+def test_c5_requires_all_draws_usable_for_measurement(tmp_path, monkeypatch, exclusion):
+    from lab_arena.collection_pool_source import NoCorrectionState
+
+    entry, split = _install_fake_p9_sources(monkeypatch)
+    offers, inputs, exports = (tmp_path / name for name in ("offers", "inputs", "exports"))
+    offers.mkdir()
+    inputs.mkdir()
+    store_private_json(inputs / (entry["partition"][7:] + ".json"), split)
+    (exports / "snapshots").mkdir(parents=True)
+    monkeypatch.setenv("LAB_ARENA_COLLECTION_EXPORT_DIRECTORY", str(exports))
+    sid = "P9-s10000000"
+    raw = schedule._pack(v3.program("C1", "P9", "base"), [{"scenario_id": sid}],
+                         v3.TEACHERS, schedule.RECOMMENDED_CAPS_MICROUSD, repeats=4)
+    raw["followups"] = ["C4", "C5"]
+    spec = xp.load_experiment(raw, PROMPT)
+    batch = spec.batch_id
+    write_new(offers / (batch + ".json"), raw)
+    dataset = sha256(sid.encode()).hexdigest()
+    archive = exports / batch / (dataset + ".zip")
+    archive.parent.mkdir()
+    observations = []
+    with ZipFile(archive, "w") as z:
+        for model in v3.TEACHERS:
+            for repeat in range(1, 5):
+                rid = f"run-{len(observations):02d}"
+                passed = repeat <= 2
+                row = freeze_row(rid, model, repeat, passed, family="P9", variant="base", ordinal=0)
+                row.update(batch_id=batch, settings_sha256=spec.settings_hash, provider_route=raw["routes"][model])
+                row["experiment"]["program"] = raw["program"]
+                if not observations:
+                    if exclusion == "row":
+                        row["sampled_privacy"] = {"selected": 1, "sampled_out": 2, "revision": "a" * 64}
+                    elif exclusion == "export_only":
+                        row["training_export_exclusion"] = "reasoning_on_output"
+                        row["tokens"]["reasoning_tokens"] = 10
+                blob = json.dumps(row).encode()
+                z.writestr("trajectories/" + rid + ".jsonl", blob)
+                observations.append({
+                    "run_id": rid, "model": model, "repeat": repeat, "batch": batch,
+                    "row_sha256": "sha256:" + sha256(blob).hexdigest(), "pass": passed,
+                })
+    archive.chmod(0o600)
+    group = dict(dataset_sha256="sha256:" + dataset, file=archive.name,
+                 archive_sha256=sha256(archive.read_bytes()).hexdigest(),
+                 released=[obs["run_id"] for obs in observations])
+    # A frozen index may record a later review without rewriting the row.
+    # Conversely older snapshots may predate the summary entirely.
+    if exclusion == "index":
+        group["diagnostic_runs"] = {observations[0]["run_id"]: "sampled_privacy"}
+    elif exclusion == "group":
+        group["training_exclusion"] = "retired_desk_policy_state_conflict"
+    index = json.dumps({"offers": {batch: {sid: group}}}).encode()
+    digest = sha256(index).hexdigest()
+    path = exports / "snapshots" / (digest + ".json")
+    path.write_bytes(index)
+    path.chmod(0o600)
+    write_new(exports / "current.json", {"snapshot": digest})
+
+    def no_source(*args, **kwargs):
+        raise NoCorrectionState()
+
+    monkeypatch.setattr("lab_arena.collection_pool_source.funded_source", no_source)
+    reviewed, = schedule.stage_followups(directory=offers, inputs=inputs, exports=exports,
+                                         prompt=PROMPT, database=None, objects=None)
+    proof = dict(schema="collection.pass-rate-selection.v1", snapshot=digest,
+                 scenario_id=sid, observations=observations)
+    sweep = schedule._pack(v3.program("C5", "P9", "base", selection=schedule._hash(proof)),
+                           [{"scenario_id": sid}], v3.TEACHERS, schedule.RECOMMENDED_CAPS_MICROUSD, repeats=4)
+    if exclusion != "export_only":
+        assert reviewed["staged"] == [] and reviewed["observations"] == (0 if exclusion == "group" else 23)
+        with pytest.raises(ValueError, match="calibration row"):
+            v3.verify_selection(proof, sweep, prompt=PROMPT, offers=offers)
+    else:
+        v3.verify_selection(proof, sweep, prompt=PROMPT, offers=offers)
+        staged, = reviewed["staged"]
+        assert staged["program"] == sweep["program"] and reviewed["observations"] == 24
+
+
 def test_stage_followups_prioritizes_c3_and_c2_over_c1_and_rightsizes_fast_c4_caps(
     tmp_path, monkeypatch
 ):

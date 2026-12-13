@@ -197,6 +197,8 @@ class Broker:
         assert with_cost and self.catalog is not None
         self.sent.append((request_id, params))
         reply = self.replies[request_id.removeprefix("evidence-")]
+        if isinstance(reply, (ev.RawCaptureError, ReservationExceedsBudget)):
+            raise reply
         if isinstance(reply, CollectionCallError):
             self.raw_response_sink(request_id, 404, NOT_FOUND_RAW)
             raise reply
@@ -259,6 +261,7 @@ def test_a_verified_people_data_labs_miss_is_a_terminal_answer(block):
     # A non-200 reply, including a provider "no result" status, is never guessed to be a miss.
     (CollectionCallError("provider reply unavailable or unverified"), "provider_unverified"),
     (ReservationExceedsBudget("budget"), "budget_exhausted"),
+    (ev.RawCaptureError("private capture failed"), "raw_capture_failed"),
     ((PDL_BODY, None), "cost_unverified"),
 ])
 def test_provider_error_or_uncertain_cost_leaves_the_job_incomplete_without_further_spend(block, reply, error):
@@ -268,7 +271,9 @@ def test_provider_error_or_uncertain_cost_leaves_the_job_incomplete_without_furt
     assert evidence["parts"]["info"]["status"] == "error" and evidence["parts"]["info"]["error"] == error
     assert list(evidence["parts"]) == ["info"] and evidence["checks"]["complete_plan"] is False
     assert evidence["parts"]["info"]["result"] is None
-    if error != "budget_exhausted":  # A refused reservation never reached the provider.
+    if error in ("budget_exhausted", "raw_capture_failed"):
+        assert evidence["provenance"]["info"]["raw_sha256"] is None
+    else:
         raw = raw_reply(objects, evidence["provenance"]["info"]["raw_sha256"])
         assert raw["http_status"] in (200, 404) and raw["body_b64"]
     index = journal_index(objects, job_for(block))

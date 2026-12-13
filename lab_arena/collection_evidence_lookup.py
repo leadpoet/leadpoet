@@ -20,7 +20,7 @@ import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from lab_arena import collection_judge as judge, collection_logging, contracts, deepline_catalog, operations, training_capture
-from lab_arena.collection_broker import CollectionBroker, CollectionCallError, ReservationExceedsBudget
+from lab_arena.collection_broker import CollectionBroker, CollectionCallError, RawCaptureError, ReservationExceedsBudget
 from lab_arena.collection_evidence_grant import (  # noqa: F401 (the plan and grant live in the vault-safe module)
     APPROVALS, DOMAIN_FIELD, EVIDENCE_LOOKUP_REV, GRANT_SCHEMA, MAX_HASHES, MAX_SLOTS, PLAN, PLAN_SHA256, SCENARIO,
     STEPS, TOOLS, EvidenceGrant, deployed_grant, plan_requests, public_domain, request_hash, scenario_for,
@@ -179,6 +179,9 @@ class EvidenceLookup:
                                                          "parameters_hash": digest})
             try:
                 body, actual = broker.deepline(request_id, params, with_cost=True)
+            except RawCaptureError:
+                settle("error", "raw_capture_failed", None)
+                break
             except CollectionCallError as exc:
                 # Non-200 replies (including a provider "no result" status), unverified bills
                 # and refused reservations end the plan here. No further spend.

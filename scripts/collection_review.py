@@ -33,8 +33,12 @@ def open_bounded_file(path, *, maximum, private=True):
 
 
 def read_file(path, *, maximum=MAX_PRIVATE_FILE_BYTES, private=True):
-    with open_bounded_file(path, maximum=maximum, private=private) as (f, _):
-        data = f.read(maximum + 1)
+    with open_bounded_file(path, maximum=maximum, private=private) as (f, size):
+        # Probe one byte past the measured size. Only a growing file needs
+        # the remaining allowance, including the byte that detects overflow.
+        data = f.read(size + 1)
+        if len(data) > size:
+            data += f.read(maximum - size)
         if len(data) > maximum:
             raise ValueError("input too large")
         return data

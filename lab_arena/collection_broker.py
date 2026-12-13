@@ -605,6 +605,7 @@ class CollectionBroker:
             if openrouter_post:
                 outcome = "not_forwarded" if getattr(exc, "forwarded", None) is False else "transport_error"
                 record_post(time.time_ns() // 1_000_000, exc.observed_status, outcome)
+            self._capture_raw(provider, request_id, 0, exc.observed_body or b"")
             # A provider can send the generation ID before interrupting the body.
             # Keep it for an exact billing lookup without treating the run as complete.
             receipt_id = exc.deepline_job_id if provider == "deepline" else exc.openrouter_generation_id
@@ -618,7 +619,6 @@ class CollectionBroker:
                 p_provider_id=provider_id,
                 p_hash=digest(exc.observed_body or b""),
             )
-            self._capture_raw(provider, request_id, 0, exc.observed_body or b"")
             if provider == "openrouter":
                 trusted = exc.observed_status == 200 and secret.encode() not in (exc.observed_body or b"")
                 generation = provider_id if trusted else None
@@ -628,6 +628,9 @@ class CollectionBroker:
             raise CollectionCallError(
                 "provider transport failed; reservation retained" if cost is None else "provider transport failed after billing"
             ) from None
+        # Keep the private Deepline reply even if the receipt write fails.
+        # A storage outage must still allow the original charge to be recorded.
+        raw_capture_failed = self._capture_raw(provider, request_id, response.status, response.body)
         ended_ms = time.time_ns() // 1_000_000 if openrouter_post else None
         try:
             body = json.loads(response.body)
@@ -727,7 +730,7 @@ class CollectionBroker:
             request_id, scoped, p_hash=digest(response.body), p_cost=cost,
             p_status=response.status, p_provider_id=upstream_id,
         )
-        if self._capture_raw(provider, request_id, response.status, response.body):
+        if raw_capture_failed:
             raise CollectionCallError("provider response capture failed after billing was recorded") from None
         if provider == "openrouter":
             if response.status == 200:

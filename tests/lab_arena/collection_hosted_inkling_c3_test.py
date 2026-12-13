@@ -423,7 +423,8 @@ def test_c3_pack_validates_with_followups_and_reconciles_into_c4(tmp_path, monke
     monkeypatch.setattr(pool_source_mod, "funded_source", lambda *a, **kw: fake_source)
     staged_packs = []
 
-    def _capture_publish(packs, p, directory, input_pair):
+    def _capture_publish(packs, p, directory, input_pair, *, new_only):
+        assert new_only
         out = []
         for c4_raw in packs:
             c4_spec = xp.load_experiment(c4_raw, p)

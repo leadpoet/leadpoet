@@ -698,11 +698,6 @@ def baseline_excluded(group, row):
     )
 
 
-def low_effort_draw(row):
-    """C5 compares high against low. A C1 arm marked low can also draw with reasoning off."""
-    return row["experiment"].get("reasoning_effort") == "low"
-
-
 def verify_selection(proof, raw, *, prompt=None, offers=None):
     """Rebind a high-effort purchase to complete low-effort results from the private watcher."""
     from zipfile import ZipFile
@@ -801,7 +796,7 @@ def verify_selection(proof, raw, *, prompt=None, offers=None):
                 or r["run_id"] != rid
                 or r["scenario_id"] != sid
                 or r["experiment"]["repeat"] != obs["repeat"]
-                or not low_effort_draw(r)
+                or r["experiment"]["reasoning_effort"] != "low"
                 or recorded_retry != expected_retry
                 or r["provider_route"] != raw["routes"][obs["model"]]
                 or r["experiment"]["program"]

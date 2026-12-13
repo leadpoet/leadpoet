@@ -11,6 +11,7 @@ from scripts import collection_program_schedule as compiler
 from scripts.collection_export_snapshots import observe
 from scripts.collection_review import write_new
 from tests.lab_arena.collection_judge_test import PROMPT
+from tests.lab_arena.collection_sales_evidence_test import OriginalReply
 from tests.lab_arena.collection_pool_worker_test import pool_fixture, simulation
 
 
@@ -79,6 +80,8 @@ def test_native_variant_failure_to_exact_state_correction(
     assert {arm["model"]: arm["budget_microusd"] for arm in correction["arms"]} == {
         model: compiler.RECOMMENDED_CAPS_MICROUSD[model] for model in expected
     }
+    # Training pairs require explicit zero reasoning usage in every reply.
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     child = simulation(env, correction, [good[-2:]] * 4)
     out = tmp_path / "corrected.zip"
     meta = write_dataset(child, env.db, env.objects, out,

@@ -1111,6 +1111,7 @@ def stage_followups(
             ):
                 raise ValueError("changed baseline archive")
             observations = []
+            all_low_effort = True
             packs = []
             source_objects = {}
             expected_role = "student" if collection == "C3" else "expert"
@@ -1135,6 +1136,10 @@ def stage_followups(
                     # comparison or supply a C4 correction.
                     if programs.baseline_excluded(g, row) or not programs.is_eligible_training_ordinal(ordn):
                         continue
+                    # A frozen low-effort arm can now draw with reasoning off.
+                    # Those rows can still supply C4, but cannot calibrate C5.
+                    if row["experiment"].get("reasoning_effort") != "low":
+                        all_low_effort = False
                     observations.append(
                         {
                             "run_id": rid,
@@ -1202,7 +1207,8 @@ def stage_followups(
                 draws = {(r["model"], r["repeat"]) for r in observations}
                 expected = {(m, i) for m in programs.TEACHERS for i in range(1, repeats + 1)}
                 if (
-                    sid not in prior_maps[family]
+                    all_low_effort
+                    and sid not in prior_maps[family]
                     and len(prior_maps[family]) < 50
                     and len(observations) == len(expected)
                     and draws == expected

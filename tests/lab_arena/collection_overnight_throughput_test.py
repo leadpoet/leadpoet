@@ -520,7 +520,7 @@ def test_node_student_c4_import_retains_odd_and_wave2_ordinals(monkeypatch, tmp_
     assert {b["program"]["variant"] for b in compiled} == {"base", "brief"}
 
 
-@pytest.mark.parametrize("exclusion", ["row", "index", "group", "export_only", "concurrent"])
+@pytest.mark.parametrize("exclusion", ["row", "index", "group", "export_only", "concurrent", "mixed_effort"])
 def test_c5_requires_all_draws_usable_for_measurement(tmp_path, monkeypatch, exclusion):
     from lab_arena.collection_pool_source import NoCorrectionState
 
@@ -553,6 +553,8 @@ def test_c5_requires_all_draws_usable_for_measurement(tmp_path, monkeypatch, exc
                 if not observations:
                     if exclusion == "row":
                         row["sampled_privacy"] = {"selected": 1, "sampled_out": 2, "revision": "a" * 64}
+                    elif exclusion == "mixed_effort":
+                        row["experiment"].update(reasoning_effort="none", reasoning_control=False)
                     elif exclusion == "export_only":
                         row["training_export_exclusion"] = "reasoning_on_output"
                         row["tokens"]["reasoning_tokens"] = 10
@@ -603,7 +605,8 @@ def test_c5_requires_all_draws_usable_for_measurement(tmp_path, monkeypatch, exc
         assert reviewed["observations"] == 24 and reviewed["staged"] == []
         assert len(list(offers.glob("pool-*.json"))) == 2
     elif exclusion != "export_only":
-        assert reviewed["staged"] == [] and reviewed["observations"] == (0 if exclusion == "group" else 23)
+        assert reviewed["staged"] == []
+        assert reviewed["observations"] == {"group": 0, "mixed_effort": 24}.get(exclusion, 23)
         with pytest.raises(ValueError, match="calibration row"):
             v3.verify_selection(proof, sweep, prompt=PROMPT, offers=offers)
     else:

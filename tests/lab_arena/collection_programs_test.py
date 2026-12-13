@@ -13,6 +13,7 @@ from scripts.collection_program_schedule import _pack, compile_program
 from scripts.collection_review import write_new
 from tests.lab_arena.collection_pool_worker_test import pool_fixture, simulation
 from tests.lab_arena.collection_judge_test import PROMPT
+from tests.lab_arena.collection_sales_evidence_test import OriginalReply
 from lab_arena.collection_broker import CollectionBroker
 
 
@@ -91,7 +92,6 @@ def test_small_correction_replays_mini_checkpoint_and_exports_verified_pair(pool
                 v3.SMALL_C4_PAIR, dict.fromkeys(v3.SMALL_C4_PAIR, 25000))
     # Replay the actual frozen runner messages through the production serializer.
     # The fixture normally replaces that broker with a scripted model.
-    from tests.lab_arena.collection_sales_evidence_test import OriginalReply
     from tests.lab_arena.collection_small_teacher_test import catalog
     from lab_arena.collection_prices import endpoint_prices
     from lead_order_vault.provider_inference import training_chat
@@ -104,6 +104,7 @@ def test_small_correction_replays_mini_checkpoint_and_exports_verified_pair(pool
         return original_call(self, request, params)
 
     monkeypatch.setattr(OriginalReply, "model_call", capture)
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     recovery = simulation(env, raw, [correct[-2:]])
     tariff = endpoint_prices(recovery.routes, models=[v3.INKLING_SMALL], open_url=catalog())
     adapter = CollectionBroker(None, None, None, env.jobs[-1], tariff, routes=recovery.routes)
@@ -410,6 +411,7 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
     env = pool_fixture
     env.inputs = args.inputs
     ref = env.sources[1].perfect(env.sources[1].build("P9", v3.BAND))
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     resumed = simulation(env, raw, [[ref["calls"][-1], ref["answer"]]])
     out = tmp_path / "node-correction.zip"
     stats = write_dataset(
@@ -439,9 +441,9 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
 
 
 @pytest.mark.parametrize("pool_fixture", ["v3"], indirect=True)
-@pytest.mark.parametrize("repeats", [4, 8])
+@pytest.mark.parametrize("repeats,legacy", [(4, True), (8, True), (4, False)])
 def test_verified_followups_recover_after_interruption_and_map_only_exports(
-    pool_fixture, tmp_path, monkeypatch, repeats
+    pool_fixture, tmp_path, monkeypatch, repeats, legacy
 ):
     from scripts import collection_program_schedule as compiler
     from scripts import prepare_collection_experiment as prep
@@ -479,7 +481,18 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
     bad = deepcopy(yes)
     for r in bad[-2][1]["plan"]:
         r["disposition"] = "release"
-    simulation(env, raw, ([bad] * 6 + [yes] * 6) * (repeats // 2 - 1) + [bad] * 6)
+
+    def baseline(scripts):
+        # Simulate historical all-low draws as well as the current mixed lane.
+        # Use the real reader, selection verifier and exporter in both cases.
+        with monkeypatch.context() as mp:
+            if legacy:
+                mp.setattr(v3, "c1_base_reasoning_lane", lambda raw, arm: False)
+            simulation(env, raw, scripts)
+
+    # Training targets need explicit zero reasoning usage on every reply.
+    monkeypatch.setattr(OriginalReply, "reasoning_off", True)
+    baseline(([bad] * 6 + [yes] * 6) * (repeats // 2 - 1) + [bad] * 6)
     observe(folder, exports, env.db, env.objects)
     args = dict(
         directory=offers,
@@ -494,14 +507,14 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
     assert all(
         p["program"]["collection"] != "C5" for d in unfinished for p in d["staged"]
     )
-    simulation(env, raw, [yes] * 6)
+    baseline([yes] * 6)
     observe(folder, exports, env.db, env.objects)
     original = prep.store_private_json
 
     def fail_mark(path, value):
         if "program-followups" in path.parts:
             raise RuntimeError("interrupted after publish")
-        original(path, value)
+        return original(path, value)
 
     with monkeypatch.context() as mp:
         mp.setattr(prep, "store_private_json", fail_mark)
@@ -518,7 +531,11 @@ def test_verified_followups_recover_after_interruption_and_map_only_exports(
         r["max_slots"] == 4 and len(r["arms"]) == 2 for r in c4
     )
     assert all(r["routes"].get(v3.FAR, "deepinfra/fp8") == "deepinfra/fp8" for r in c4)
-    (c5,) = [r for r in staged.values() if r["program"]["collection"] == "C5"]
+    sweeps = [r for r in staged.values() if r["program"]["collection"] == "C5"]
+    if not legacy:
+        assert not sweeps and resumed[0]["observations"] == len(v3.TEACHERS) * repeats
+        return
+    (c5,) = sweeps
     assert c5["routes"][v3.FAR] == "coreweave/fp8"
     assert {arm["repeats"] for arm in c5["arms"]} == {repeats}
     parent_retries = {a["model"]: a.get("budget_retry_tokens") for a in raw["arms"]}

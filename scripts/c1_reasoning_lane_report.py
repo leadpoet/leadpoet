@@ -11,8 +11,9 @@ for every slot.
 
 Only windows where a teacher has both off and on draws are compared, so the control is
 matched. Acceptance is accepted / (accepted + rejected + failed); running jobs are left
-out. A teacher whose off rate is more than 10 points below its on rate is flagged to go
-back to evaluation-only once it has at least 30 terminal reasoning-on draws. Nothing is written to the database.
+out. The historical per-teacher threshold flag is diagnostic. For refill decisions use
+task_quality[teacher].families, which counts every native off grade for the Dec 13
+20% floor. A partial window cannot itself change training policy. Nothing is written to the database.
 
 The separate task_quality section counts accepted jobs with an original artifact and a native
 training_status of accepted (pass) or code_rejected (fail). Each matched (batch, scenario, arm)
@@ -33,6 +34,7 @@ import sys
 
 from lab_arena.collection_programs import draw_reasoning
 from lab_arena.collection_generation import REASONING_OFF_EFFORT
+from lab_arena.collection_training_eligibility import C1_EVALUATION_ONLY
 
 THRESHOLD_POINTS = 10.0
 # With a ~10% control, a teacher needs this many terminal reasoning-on draws before a gap counts.
@@ -112,6 +114,7 @@ def task_quality_report(specs, jobs):
     for job, spec, scenario, arm, repeat, effort, control in _assignments(specs, jobs):
         model = job["model"]
         out = teachers.setdefault(model, {
+            "families": {},
             "matched_cells": 0, "unmatched_cells": 0, "excluded": Counter(), "lane_provenance": Counter(),
             **{lane: {"passed": 0, "graded": 0, "mean_cell_pass_rate": 0.0} for lane in ("off", "on")},
         })
@@ -136,6 +139,14 @@ def task_quality_report(specs, jobs):
                 continue
             provenance = "recorded"
         out["lane_provenance"][provenance] += 1
+        if not control:
+            family = spec.raw["program"]["sandbox"]
+            counts = out["families"].setdefault(family, {
+                "off_graded": 0, "off_passed": 0, "evaluation_only": (model, family) in C1_EVALUATION_ONLY,
+            })
+            counts["off_graded"] += 1
+            counts["off_passed"] += int(grade == "accepted")
+            counts["meets_grade_floor"] = 5 * counts["off_passed"] >= counts["off_graded"]
         lane = "on" if control else "off"
         cells[model, spec.batch_id, scenario, arm][lane].append(grade == "accepted")
 

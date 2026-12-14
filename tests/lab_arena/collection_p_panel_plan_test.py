@@ -35,6 +35,14 @@ BATCHES = {
     "sol_p10": "pool-103d44ceb5164db9907715929798a3783192fc56c56188a345607fda3ca887c3",
     "sol_p9": "pool-f00e2fa7009f4cad753c9c3bf0b885f7c0e5ee04e537ae59bbb92e81387ccab8",
     "sol_p8": "pool-ccaa8ebf8a38a0b23f05eb02a6022f79de987bb033693da35bbd75ee5ddf8ca8",
+    "pro_p10_off": "pool-0803305b905b50467545a533fd16a8888ecf1704c8222f36fd17a2d4ad5af04c",
+    "pro_p9_off": "pool-286a0c0c2c50fbee13453a1e9fd704ba15b1c6446bef6776d8a157e31449e6e3",
+    "flash1214_p10_off": "pool-f89710c941b7aa5523ffd82b3d1aacba1a37c36b397ba88dc356e844d8bfd984",
+    "flash1214_p9_off": "pool-bfd9b2f568f7139d212cd1ece698d3fe3710037403e85a062162bb438665817d",
+    "flash1214_p8_off": "pool-02abe1e56c7ad504e72231c199a5f3985f59c6e046d660d5493d5269a542b5d1",
+    "flash1214_p10": "pool-8f887f6bc2387430a199412479199e39e05f3e649e55b6855cdb997591b03e23",
+    "flash1214_p9": "pool-60822a4659eb71458041003014fab8b6358e8d86b14b973c1b5287971e23abc9",
+    "flash1214_p8": "pool-dc4100cc5313f762ab3ee4708570200c298ef99416b5d69779b91714edc39e91",
 }
 # The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
 TEACHERS = {
@@ -57,7 +65,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     from lab_arena.collection_experiment import load_experiment
     manifest, batch, _ = spec.plan(stage)
     assert batch == spec.batch_id(stage) == BATCHES[stage]
-    off = stage in spec.OFF_STAGES
+    off = spec.stage_reasoning_off(stage)
     routes = {model: (campaign.OFF_ROUTES if off else campaign.DEFAULT_ROUTES)[model]
               for model in spec.stage_models(stage)}
     assert routes == spec.stage_routes(stage) == {arm["model"]: arm["route"] for arm in manifest["arms"]}
@@ -67,7 +75,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * len(manifest["arms"]) == len(spec.plan(stage)[2])
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 18
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 26
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

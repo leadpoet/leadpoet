@@ -113,8 +113,9 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
     from lead_order_vault import icp_fit
     if roster is not None:
-        # Only a named safety-retention roster (collection_prices.SAFETY_RETENTION_ROSTERS) is priced on
-        # its own routes; endpoint_prices refuses any roster, route or model outside that allowance.
+        # A P-panel roster priced on its own routes: a named safety-retention roster
+        # (collection_prices.SAFETY_RETENTION_ROSTERS), or a model off its ranked route (Flash 1214).
+        # endpoint_prices applies the allowance only to the named rosters; every other one is strict.
         from lab_arena import collection_p_panel_spec
         if correction or standing or collection_p_panel_spec.stage_routes(roster).get(model) != route:
             raise ValueError("standing_vault_invalid_route")
@@ -367,7 +368,7 @@ def consume(database, document, caller):
         raise ValueError("standing_vault_invalid")
     model, route = document["model"], document["route"]
     # Set only for a P-panel Sol request bound to its own roster (below).
-    safety_retention_roster = None
+    priced_roster = None
     if evaluation:
         from lab_arena import collection_gtm_workflows, collection_icp_fit, ranked_campaign, ranked_cases
         turn = int(document["request"][5:])
@@ -472,10 +473,11 @@ def consume(database, document, caller):
             # A v2 request runs only on the v2 stage, with its arms and its units.
             # A frontier-arm request (Opus) likewise runs only on its own panel's stage.
             stage = collection_p_panel_spec.protocol_stage(protocol, model, unit) if unit is not None else None
-            # A v1 request may instead be a reasoning-off stage's: that stage alone runs this model on
-            # this unit, on its own route. It is tried only when the default request does not match.
-            off_stage = (collection_p_panel_spec.reasoning_off_stage(model, unit)
-                         if unit is not None and protocol == "v1" else None)
+            # A request may instead be a reasoning-off stage's: that stage alone runs this model on this
+            # unit under this protocol, on its own route. It is tried only when the default request
+            # does not match. Only Flash 1214's heldout-P8 stage runs reasoning off under v2.
+            off_stage = (collection_p_panel_spec.reasoning_off_stage(model, unit, protocol)
+                         if unit is not None else None)
             policies = []
             if model in p_panel_campaign.DEFAULT_ROUTES and p_panel_campaign.DEFAULT_ROUTES[model] == route:
                 policies.append(False)
@@ -484,7 +486,8 @@ def consume(database, document, caller):
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or unit is None
                     or (protocol != "v1" and stage is None)
-                    or (model in p_panel_campaign.FRONTIER_MODELS + p_panel_campaign.SOL_MODELS and stage is None)
+                    or (model in p_panel_campaign.FRONTIER_MODELS + p_panel_campaign.SOL_MODELS
+                        + p_panel_campaign.FLASH_1214_MODELS and stage is None and off_stage is None)
                     or "sha256:" + p_panel_cases.case(unit, protocol)["action_schema_sha256"]
                     != document["response_schema_sha256"]
                     or (stage is not None and (model not in collection_p_panel_spec.stage_models(stage)
@@ -518,9 +521,17 @@ def consume(database, document, caller):
             if matched_off:
                 stage = off_stage
             p_panel_batch = collection_p_panel_spec.batch_id(stage) if stage is not None else None
-            # Sol is priced only through its own roster's named safety-retention allowance.
-            if stage in collection_p_panel_spec.SOL_STAGES:
-                safety_retention_roster = stage
+            if p_panel_batch is None and model in (p_panel_campaign.FRONTIER_MODELS + p_panel_campaign.SOL_MODELS
+                                                   + p_panel_campaign.FLASH_1214_MODELS):
+                # These models run only on their own named stages, never on the job-row path.
+                raise ValueError("standing_vault_invalid_evaluation_policy")
+            # Sol is priced only through its own roster's named safety-retention allowance. A model off
+            # its ranked route (Flash 1214 on Cloudflare) is priced on its own roster's routes, under
+            # the strict zero-retention filter (no allowance names those rosters).
+            if (stage in collection_p_panel_spec.SOL_STAGES
+                    or (stage in collection_p_panel_spec.SOLO_STAGES
+                        and ranked_campaign.ALL_ROUTES.get(model) != route)):
+                priced_roster = stage
             matched = []
             strict_ranked = False
         else:
@@ -588,7 +599,7 @@ def consume(database, document, caller):
         if model != REFERENCE_MODEL or route != REFERENCE_ROUTE:
             raise ValueError("standing_vault_invalid_route")
     price = route_prices(model, route, int(time.time() // 60), standing=not (measurement or evaluation),
-                         **({"roster": safety_retention_roster} if safety_retention_roster else {})).copy()
+                         **({"roster": priced_roster} if priced_roster else {})).copy()
     limits = document["limits"]
     if not isinstance(limits, dict) or set(limits) != {
         "prompt",

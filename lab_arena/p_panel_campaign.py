@@ -47,8 +47,11 @@ ROSTER_ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in ROSTER_MO
 ROSTER_CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in ROSTER_MODELS}
 # Every model a default-reasoning P-panel request may name: the roster models, the frontier arm and
 # Sol. Opus and Sol run only on their own named stages (the gateway checks the stage).
-DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS + SOL_MODELS
-DEFAULT_ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in DEFAULT_MODELS}
+# DeepSeek V4.1 Flash 1214 (Poet PR 688) runs on its own named stages only, on Cloudflare, in two
+# settings: provider default and reasoning off (effort "none", REASONING_OFF_OPTIONS).
+FLASH_1214_MODELS = (ranked_campaign.DEEPSEEK_V41_FLASH_1214,)
+DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS + SOL_MODELS + FLASH_1214_MODELS
+DEFAULT_ROUTES = {model: ranked_campaign.provider_policy(model)["only"][0] for model in DEFAULT_MODELS}
 # The reasoning-off open-teacher read on contact-P9 and contact-P10 (Poet-26B docs/component-gap-read.md,
 # December 13, amended by Poet PR 563). Each pair's frozen requests switch reasoning off explicitly
 # (evaluation_request_options.REASONING_OFF). Kimi runs on baseten/fp8, its standing route since
@@ -56,8 +59,10 @@ DEFAULT_ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in DEFAULT_
 # 0.15 USD of provider charges (Poet PR 569; it was 0.05, below Kimi's one-call reservation of
 # 8,192 tokens at its 10 USD/M ceiling); a run the cap ends is unfunded and counts as a failure.
 OFF_TEACHER_PAIRS = dict(zip(("pro_kimi", "qwen_flash", "mistral_nemotron"), ranked_campaign.P_PANEL_OFF_PAIRS))
-OFF_MODELS = tuple(model for pair in OFF_TEACHER_PAIRS.values() for model in pair)
-OFF_ROUTES = dict(ranked_campaign.P_PANEL_OFF_ROUTES)
+OFF_MODELS = tuple(model for pair in OFF_TEACHER_PAIRS.values() for model in pair) + FLASH_1214_MODELS
+OFF_ROUTES = dict(ranked_campaign.P_PANEL_OFF_ROUTES) | ranked_campaign.P_PANEL_FLASH_1214_ROUTES
+# The off switch each model's frozen requests carry. Flash 1214's card switches it off with effort "none".
+REASONING_OFF_OPTIONS = {ranked_campaign.DEEPSEEK_V41_FLASH_1214: {"reasoning": {"effort": "none"}}}
 OFF_CAP_MICROUSD = 150_000
 SECONDS_PER_UNIT = 1800
 # A run that stops for any of these is graded on the world as it stands, with no final answer.
@@ -89,7 +94,10 @@ def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: s
                   reasoning_off: bool = False) -> dict[str, Any]:
     registered = cases.case(unit, protocol)
     messages, response_format = opening.get("messages"), opening.get("response_format")
-    if (reasoning_off and protocol != "v1") or type(reasoning_off) is not bool:
+    # Reasoning off runs under action protocol v1, except Flash 1214's heldout-P8 stage (v2). The gateway
+    # binds a reasoning-off request only to a stage that runs this model, unit and protocol.
+    if (type(reasoning_off) is not bool
+            or (reasoning_off and protocol != "v1" and model not in FLASH_1214_MODELS)):
         raise PPanelCampaignError("reasoning-off P-panel requests use action protocol v1")
     if (model not in (OFF_MODELS if reasoning_off else DEFAULT_MODELS)
             or opening.get("state") != "open" or not isinstance(messages, list)
@@ -107,7 +115,7 @@ def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: s
     if not reasoning_off:
         return request
     from lab_arena.evaluation_request_options import REASONING_OFF, with_options
-    return with_options(request, REASONING_OFF)
+    return with_options(request, REASONING_OFF_OPTIONS.get(model, REASONING_OFF))
 
 
 def wire_hash(root, unit: str, model: str, history: list[str], protocol: str = "v1",
@@ -243,7 +251,7 @@ def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, s
     return grade
 
 
-__all__ = ["CAPS_MICROUSD", "DEFAULT_MODELS", "DEFAULT_ROUTES", "FRONTIER_MODELS", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "OFF_CAP_MICROUSD", "OFF_MODELS",
-           "OFF_ROUTES", "OFF_TEACHER_PAIRS", "PPanelCampaignError", "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS",
+__all__ = ["CAPS_MICROUSD", "DEFAULT_MODELS", "DEFAULT_ROUTES", "FLASH_1214_MODELS", "FRONTIER_MODELS", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "OFF_CAP_MICROUSD", "OFF_MODELS",
+           "OFF_ROUTES", "OFF_TEACHER_PAIRS", "PPanelCampaignError", "REASONING_OFF_OPTIONS", "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS",
            "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT", "SOL_MODELS", "TEACHER_PAIRS", "build_request",
            "provider_policy", "reasoning_trace", "replay", "route", "run_case", "wire_hash"]

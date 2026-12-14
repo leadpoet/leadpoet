@@ -39,6 +39,18 @@ zero-retention filter (collection_prices.SAFETY_RETENTION_ROSTERS): these three 
 price Sol's safety-retention endpoint, because their inputs are made-up cases and they are
 evaluation-only. Each manifest says so (`inputs`, `endpoint_retention`, `training`), every report row
 says safety retention was in effect, and no Sol output may enter a training store.
+
+Single-model open-teacher rosters (`SOLO_STAGES`, December 14), one panel and one model per stage, one
+slot per unit, each bound to its batch by name:
+
+* Wave 1, roster A (Poet PR 687): DeepSeek V4 Pro alone on deepinfra/fp8 with reasoning off, on the
+  400 contact-P10 and contact-P9 units (`pro_p10_off`, `pro_p9_off`), with the pair stages' settings
+  and 0.15 USD cap. pro_kimi_p9p10_off could not run: Kimi's baseten/fp8 route lacks structured
+  output, and its canary receipt holds Kimi's slots. DeepSeek V4 Pro reasoning-off requests now bind
+  to these stages; pro_kimi_p9p10_off keeps its batch, and only its Kimi slots can still be paid.
+* DeepSeek V4.1 Flash 1214 (Poet PR 688), on Cloudflare, on contact-P10, contact-P9 (v1) and
+  heldout-P8 (v2), in two settings: reasoning off (effort "none", `flash1214_<panel>_off`) and the
+  provider default (`flash1214_<panel>`, evaluation only), 0.15 USD per slot. Its canary is one unit.
 """
 
 from __future__ import annotations
@@ -81,9 +93,28 @@ SOL_CAPS_MICROUSD = {route.SOL: 300_000}
 # What a Sol stage's manifest declares; collection_prices checks every field before its allowance.
 SOL_MANIFEST_FIELDS = {"inputs": "synthetic", "endpoint_retention": "safety_retention",
                        "training": "quarantined"}
+# Single-model open-teacher stages: stage -> (panel, action protocol, model, reasoning off), in run order.
+SOLO_STAGES_TABLE = {
+    "pro_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V4_PRO, True),
+    "pro_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V4_PRO, True),
+    "flash1214_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V41_FLASH_1214, True),
+    "flash1214_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V41_FLASH_1214, True),
+    "flash1214_p8_off": ("heldout-P8", "v2", route.DEEPSEEK_V41_FLASH_1214, True),
+    "flash1214_p10": ("contact-P10", "v1", route.DEEPSEEK_V41_FLASH_1214, False),
+    "flash1214_p9": ("contact-P9", "v1", route.DEEPSEEK_V41_FLASH_1214, False),
+    "flash1214_p8": ("heldout-P8", "v2", route.DEEPSEEK_V41_FLASH_1214, False),
+}
+SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
+SOLO_OFF_STAGES = tuple(stage for stage, row in SOLO_STAGES_TABLE.items() if row[3])
+SOLO_CAP_MICROUSD = 150_000
+# One unit per stage for Flash 1214 (its card's 6-slot canary); the first two units otherwise.
+SOLO_CANARY_SLOTS = {stage: 1 if row[2] == route.DEEPSEEK_V41_FLASH_1214 else 2
+                     for stage, row in SOLO_STAGES_TABLE.items()}
 # Stages the gateway binds to their batch by name from the request alone (v1 consume with p_batch).
-NAMED_STAGES = V2_STAGES + FRONTIER_STAGES + SOL_STAGES
-ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES + OFF_STAGES + FRONTIER_STAGES + SOL_STAGES
+# A reasoning-off stage is bound by reasoning_off_stage instead.
+NAMED_STAGES = V2_STAGES + FRONTIER_STAGES + SOL_STAGES + tuple(
+    stage for stage in SOLO_STAGES if stage not in SOLO_OFF_STAGES)
+ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES + OFF_STAGES + FRONTIER_STAGES + SOL_STAGES + SOLO_STAGES
 ACTION_PROTOCOL = bank.ACTION_PROTOCOLS["v1"]
 _SLOTS = {"price_check": 80, "remainder": 1520, "rerun": 800, "p9p10": 800,
           "contact-P10": 200, "contact-P9": 200, "heldout-P8": 200}
@@ -118,13 +149,15 @@ def slot_cap(stage: str, slot: int, model: str) -> int:
         return FRONTIER_CAPS_MICROUSD[model]
     if stage in SOL_STAGES:
         return SOL_CAPS_MICROUSD[model]
+    if stage in SOLO_STAGES:
+        return SOLO_CAP_MICROUSD
     return campaign.ROSTER_CAPS_MICROUSD[model]
 
 
 def stage_reasoning_off(stage: str) -> bool:
     """Whether a stage's frozen requests switch reasoning off."""
     stage_arms(stage)
-    return stage in OFF_STAGES
+    return stage in OFF_STAGES or stage in SOLO_OFF_STAGES
 
 
 def stage_routes(stage: str) -> dict[str, str]:
@@ -135,6 +168,8 @@ def stage_routes(stage: str) -> dict[str, str]:
 
 def stage_caps(stage: str) -> dict[str, int]:
     """Each model's per-run cap on a stage's roster (the capped price-check slots are set per slot)."""
+    if stage in SOLO_STAGES:
+        return {model: SOLO_CAP_MICROUSD for model in stage_models(stage)}
     if stage_reasoning_off(stage):
         return {model: campaign.OFF_CAP_MICROUSD for model in stage_models(stage)}
     if stage in FRONTIER_STAGES:
@@ -146,12 +181,21 @@ def stage_caps(stage: str) -> dict[str, int]:
 
 def canary_size(stage: str) -> int:
     """How many leading slots a stage's canary receipt holds."""
+    if stage in SOLO_STAGES:
+        return SOLO_CANARY_SLOTS[stage]
     return OFF_CANARY_SLOTS if stage_reasoning_off(stage) else 2
 
 
-def reasoning_off_stage(model: str, unit: str) -> str | None:
-    """The one reasoning-off stage that runs `model` on `unit`, if any. Each model is in one pair."""
-    found = [stage for stage in OFF_STAGES if model in stage_models(stage) and unit in _units_for_scope("p9p10")]
+def reasoning_off_stage(model: str, unit: str, protocol: str = "v1") -> str | None:
+    """The one reasoning-off stage that runs `model` on `unit` under `protocol`, if any.
+
+    A single-model stage supersedes a pair stage for its model: DeepSeek V4 Pro's reasoning-off
+    requests bind to pro_p10_off and pro_p9_off, never again to pro_kimi_p9p10_off."""
+    found = [stage for stage in SOLO_OFF_STAGES if model in stage_models(stage)
+             and stage_protocol(stage) == protocol and unit in stage_units(stage)]
+    if not found and protocol == "v1" and not any(model in stage_models(stage) for stage in SOLO_OFF_STAGES):
+        found = [stage for stage in OFF_STAGES
+                 if model in stage_models(stage) and unit in _units_for_scope("p9p10")]
     if len(found) > 1:
         raise ValueError("P-panel reasoning-off model is in more than one stage")
     return found[0] if found else None
@@ -165,6 +209,10 @@ def stage_arms(stage: str):
         return FRONTIER_EXPERIMENT, "frontier_arms_read", FRONTIER_PANELS[stage][0], campaign.FRONTIER_MODELS
     if stage in SOL_STAGES:
         return FRONTIER_EXPERIMENT, "frontier_arms_read", SOL_PANELS[stage][0], campaign.SOL_MODELS
+    if stage in SOLO_STAGES:
+        panel, _, model, off = SOLO_STAGES_TABLE[stage]
+        split = "open_teacher_reasoning_off_read" if off else "open_teacher_provider_default_read"
+        return OFF_EXPERIMENT, split, panel, (model,)
     for pair, models in campaign.OFF_TEACHER_PAIRS.items():
         if stage == f"{pair}_p9p10_off":
             return OFF_EXPERIMENT, "open_teacher_reasoning_off_read", "p9p10", models
@@ -186,6 +234,8 @@ def stage_protocol(stage: str) -> str:
         return FRONTIER_PANELS[stage][1]
     if stage in SOL_STAGES:
         return SOL_PANELS[stage][1]
+    if stage in SOLO_STAGES:
+        return SOLO_STAGES_TABLE[stage][1]
     return "v2" if stage in V2_STAGES else "v1"
 
 
@@ -240,8 +290,10 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
                 "max_output_tokens": campaign.MAX_OUTPUT_TOKENS,
                 "seconds_per_unit": campaign.SECONDS_PER_UNIT,
                 "provider_temperature": "provider_default", "provider_reasoning": "provider_default"}
-    if stage in OFF_STAGES:
+    if stage in OFF_STAGES or stage in SOLO_OFF_STAGES:
         settings["provider_reasoning"] = "off"
+    if stage in SOLO_OFF_STAGES and models[0] in campaign.REASONING_OFF_OPTIONS:
+        settings["provider_reasoning"] = "off (effort none)"
     manifest = {
         "schema": SCHEMA,
         "experiment": experiment,
@@ -269,7 +321,7 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
                    slot_cap(stage, index * len(models) + arm, model))
                   for index, unit in enumerate(units) for arm, model in enumerate(models))
     pair = sum(caps[model] for model in models)
-    if (len(models) != (1 if stage in FRONTIER_STAGES + SOL_STAGES else 2) or len(slots) != _SLOTS[units_of]
+    if (len(models) != (1 if stage in FRONTIER_STAGES + SOL_STAGES + SOLO_STAGES else 2) or len(slots) != _SLOTS[units_of]
             or sum(slot[-1] for slot in slots[:len(models)]) > pair
             or sum(slot[-1] for slot in slots) > pair * len(units)):
         raise ValueError("P-panel plan exceeds the authorized scope")
@@ -312,7 +364,8 @@ def load(raw):
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
            "OFF_PANELS", "OFF_STAGES", "RERUN_PANELS", "SCHEMA", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
-           "SOL_PANELS", "SOL_STAGES", "STAGES", "TEACHER_EXPERIMENT",
+           "SOL_PANELS", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES",
+           "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",
            "plan", "protocol_stage", "reasoning_off_stage", "slot_cap", "stage_arms", "stage_caps", "stage_models",
            "stage_protocol", "stage_reasoning_off", "stage_roster", "stage_routes", "stage_units"]

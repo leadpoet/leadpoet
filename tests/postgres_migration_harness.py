@@ -17,6 +17,18 @@ def _free_port() -> int:
         return int(listener.getsockname()[1])
 
 
+def _remove_container(container):
+    # A busy runner can take over 20 s to remove a container; allow the same
+    # 60 s the harness gives `docker run` so teardown does not error a passed test.
+    subprocess.run(
+        [str(DOCKER), "rm", "--force", container],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
 def _database_with_migrations(migrations, *, setup_sql="", image="postgres:15", network=None):
     if DOCKER is None:
         pytest.skip("Docker is unavailable for the Docker-only migration harness")
@@ -98,10 +110,4 @@ def _database_with_migrations(migrations, *, setup_sql="", image="postgres:15", 
         yield psycopg2, dsn
     finally:
         if started:
-            subprocess.run(
-                [str(DOCKER), "rm", "--force", container],
-                capture_output=True,
-                text=True,
-                timeout=20,
-                check=False,
-            )
+            _remove_container(container)

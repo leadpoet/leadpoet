@@ -335,7 +335,7 @@ def write_dataset(
     corrections_only=False, only_jobs=None, publish=True, prompt=None, _prior_source_free_row=None,
     pricing_measurement=False,
 ):
-    if spec.raw.get("use") == "evaluation_only":
+    if spec.raw.get("use") == "evaluation_only" or spec.raw.get("training") == "quarantined":
         raise ValueError("evaluation-only results cannot be exported as a training dataset")
     from scripts.collection_batch import read_artifact
     from lab_arena.collection_intake import (

@@ -23,7 +23,7 @@ import time
 from zipfile import ZipFile
 
 from lab_arena.collection_pool import LIVE_RESEARCH_GRANT_HASHES
-from lab_arena.collection_research_pool import export_research_job
+from lab_arena import collection_research_pool as research_pool
 
 INDEX_SCHEMA = "collection.research-training-index.v1"
 DATASETS = {"accepted": "positive", "code_rejected": "negative"}
@@ -53,31 +53,52 @@ def _write_index(path, index):
     os.replace(stream.name, path)
 
 
+def _recover(archive, batch, database, objects):
+    # A crash can leave a linked ZIP without a trusted digest. Compare the
+    # uncompressed members, since ZIP timestamps are not part of the evidence.
+    expected = set()
+
+    def compare(name, text):
+        content = text.encode("utf-8")
+        if archive.getinfo(name).file_size != len(content) or archive.read(name) != content:
+            raise ValueError("research archive differs from its frozen evidence")
+        expected.add(name)
+
+    metadata = research_pool.write_verified_research_job(batch, database, objects, compare)
+    if len(expected) != len(archive.infolist()):
+        raise ValueError("unexpected or duplicate research archive member")
+    return metadata
+
+
 def _export(root, entry, database, objects):
     dataset = DATASETS[entry["training_status"]]
     final = root / dataset / f"{entry['job_id']}.zip"
     final.parent.mkdir(mode=0o700, exist_ok=True)
-    if not final.exists():
-        # Verified in full and written privately (0600) outside the datasets, then linked into place.
-        staged = root / "staging" / final.name
-        export_research_job(entry["batch_id"], database, objects, staged)
-        os.link(staged, final)
-        staged.unlink()
-    # An archive already in place (a crash before the index was written) is checked, not rebuilt.
-    with final.open("rb") as stream:
+    recovering = final.exists()
+    path = final if recovering else root / "staging" / final.name
+    if not recovering:
+        metadata = research_pool.export_research_job(entry["batch_id"], database, objects, path)
+    with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    with ZipFile(final) as archive:
-        metadata = json.loads(archive.read("metadata.json"))
-        members = set(archive.namelist())
+        stream.seek(0)
+        with ZipFile(stream) as archive:
+            if recovering:
+                metadata = _recover(archive, entry["batch_id"], database, objects)
+            elif archive.testzip() is not None or json.loads(archive.read("metadata.json")) != metadata:
+                raise ValueError("damaged staged research archive")
+            members = set(archive.namelist())
     if (
         metadata["run_id"] != entry["job_id"]
         or metadata["batch_id"] != entry["batch_id"]
         or metadata["training_status"] != entry["training_status"]
         or metadata.get("agent_revision") != entry["harness_commit"]
-        or MEMBERS[dataset] not in members
-        or MEMBERS["negative" if dataset == "positive" else "positive"] in members
+        or members.intersection(MEMBERS.values()) != {MEMBERS[dataset]}
+        or "provenance.json" not in members
     ):
         raise ValueError("exported research archive differs from its job")
+    if not recovering:
+        os.link(path, final)
+        path.unlink()
     return {
         "batch_id": entry["batch_id"],
         "training_status": metadata["training_status"],
@@ -95,7 +116,8 @@ def _export(root, entry, database, objects):
 
 def _dataset_counts(index):
     counts = Counter(record["dataset"] for record in index["jobs"].values())
-    return {"positive": counts["positive"], "negative": counts["negative"]}
+    return {"positive": counts["positive"], "negative": counts["negative"],
+            "unresolved": len(index["errors"])}
 
 
 def _recent_summary(index, every, clock):

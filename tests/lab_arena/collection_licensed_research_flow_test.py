@@ -944,6 +944,15 @@ def test_signed_research_run_both_apis_native_labels_and_private_export(pool, tm
                 with ZipFile(out) as direct, ZipFile(research / record["file"]) as automatic:
                     assert {n: direct.read(n) for n in direct.namelist()} == {
                         n: automatic.read(n) for n in automatic.namelist()}
+                # Interrupt after the link, before the index. Recovery reads the frozen evidence
+                # again without replacing the archive or asking either provider to run.
+                archive = research / record["file"]
+                original = archive.stat().st_ino
+                (research / "index.json").unlink()
+                recovered = sweep(tmp_path / f"collection-{count}", database, objects, limit=20)
+                assert jobs[0]["job_id"] in recovered["exported"] and archive.stat().st_ino == original
+                restored = json.loads((research / "index.json").read_text())["jobs"][jobs[0]["job_id"]]
+                assert restored["archive_sha256"] == record["archive_sha256"]
             else:
                 assert jobs[0]["status"] == "failed" and jobs[0]["price_microusd"] == 0
                 with pytest.raises(ValueError, match="incomplete"):

@@ -616,3 +616,37 @@ def test_approved_queue_reserve_warns_a_day_before_it_runs_out(tmp_path):
     for bad in ({**good, "draws": -1}, {**good, "ready": "3"}, {"windows": 1}, [], None):
         with pytest.raises(ValueError, match="invalid auto-refill runway readback"):
             watch.reserve_snapshot(SimpleNamespace(rpc=lambda name, params, bad=bad: bad))
+
+def test_unavailable_environment_still_records_the_outage(tmp_path, monkeypatch):
+    import sys
+    from scripts import collection_participation_watch as watch
+
+    monkeypatch.setattr(sys, "argv", ["watch", "--environment-file", "unused", "--state-directory", str(tmp_path)])
+    monkeypatch.setattr(watch, "_read_scoped_environment", lambda _: (_ for _ in ()).throw(OSError("private")))
+    monkeypatch.setattr(watch, "worker_snapshot", lambda: {})
+    monkeypatch.setattr(watch, "edge_snapshot", lambda *_: {})
+    assert watch.main()
+    status = json.loads((tmp_path / "status.json").read_text())
+    assert status["read_errors"]["collection"] == "OSError"
+    assert status["signals"]["collection read unavailable"] and "private" not in str(status["read_errors"])
+
+
+def test_advisory_failures_reach_saved_signals_until_recovery(tmp_path):
+    def signals():
+        return json.loads((tmp_path / "status.json").read_bytes())["signals"]
+
+    save(tmp_path, {"read_errors": {"settled_usage_sweep": "TimeoutError", "research_exports": "ValueError"}})
+    assert signals()["settled_usage_sweep read unavailable"] == 1
+    assert signals()["research_exports read unavailable"] == 1
+    save(tmp_path, {"research_exports": {"skipped": "no time left in this tick"}})
+    assert signals()["research_exports read unavailable"] == 1
+    save(tmp_path, {"settled_usage_sweep": {"credited_calls": 0, "jobs": 0},
+                    "research_exports": {"unresolved": 1, "failed": {"private-job": "ValueError"}}})
+    alert = "research training exports awaiting successful retry"
+    assert signals()[alert] == 1 and "private-job" not in str(signals())
+    assert "settled_usage_sweep read unavailable" not in signals()
+    for skipped in ({"skipped": "another research export is running"}, {"skipped": "no time left in this tick"}):
+        save(tmp_path, {"research_exports": skipped})
+        assert signals()[alert] == 1 and "research_exports read unavailable" not in signals()
+    save(tmp_path, {"research_exports": {"unresolved": 0}})
+    assert alert not in signals() and "research_exports read unavailable" not in signals()

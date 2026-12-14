@@ -266,21 +266,32 @@ def entry(job, status):
 def fake_export(monkeypatch):
     made, broken = [], set()
 
-    def export(batch, database, objects, output):
+    def write(batch, database, objects, write_member, *, pack=None):
         job = batch.removeprefix("pool-")
         if job in broken:
             raise ValueError("research manifest differs from funded outcome")
-        made.append(job)
         status = "code_rejected" if job.startswith("neg") else "accepted"
-        with ZipFile(output, "x") as z:
-            z.writestr("metadata.json", json.dumps({
-                "run_id": job, "batch_id": batch, "training_status": status, "rows": 3,
-                "agent_revision": "c" * 40, "cost_microusd": 1, "price_microusd": 2}))
-            z.writestr("negative.jsonl" if status == "code_rejected" else "positive.jsonl", "{}\n")
-        output.chmod(0o600)
-        return {}
+        metadata = {
+            "run_id": job, "batch_id": batch, "training_status": status, "rows": 3,
+            "source_manifest_sha256": "sha256:" + "d" * 64, "grant_sha256": "sha256:" + "e" * 64,
+            "agent_revision": "c" * 40, "cost_microusd": 1, "price_microusd": 2}
+        write_member("metadata.json", json.dumps(metadata))
+        row = json.dumps({"run_id": job, "source_manifest_sha256": metadata["source_manifest_sha256"]})
+        write_member("negative.jsonl" if status == "code_rejected" else "positive.jsonl", (row + "\n") * 3)
+        write_member("provenance.json", json.dumps({
+            "schema": "collection.research-index.v1", "complete": True,
+            "grant_sha256": metadata["grant_sha256"], "event_hashes": ["sha256:" + "f" * 64]}))
+        return metadata
 
-    monkeypatch.setattr(exports, "export_research_job", export)
+    publish = pool.export_research_job
+
+    def export(batch, database, objects, output):
+        result = publish(batch, database, objects, output)
+        made.append(result["run_id"])
+        return result
+
+    monkeypatch.setattr(pool, "write_verified_research_job", write)
+    monkeypatch.setattr(pool, "export_research_job", export)
     return SimpleNamespace(made=made, broken=broken)
 
 
@@ -320,6 +331,55 @@ def test_sweep_indexes_an_archive_left_by_a_crash_and_refuses_a_mislabelled_one(
     assert exports.sweep(tmp_path, mislabelled, None)["failed"] == {"pos1": "ValueError"}
 
 
+@pytest.mark.parametrize("damage", ["crc", "row_count", "row_identity", "missing_provenance", "grant", "incomplete",
+                                     "changed_content", "extra_member"])
+def test_corrupt_unindexed_archive_is_preserved_but_never_certified(tmp_path, fake_export, damage):
+    db = Roster([entry("pos1", "accepted")])
+    exports.sweep(tmp_path, db, None)
+    root = tmp_path / "poet-training" / "research"
+    path = root / "positive/pos1.zip"
+    (root / "index.json").unlink()
+    if damage == "crc":
+        with ZipFile(path) as archive:
+            info = archive.getinfo("provenance.json")
+        data = bytearray(path.read_bytes())
+        start = info.header_offset + 30 + len(info.filename) + len(info.extra)
+        data[start + info.compress_size // 2] ^= 1
+        path.write_bytes(data)
+    else:
+        with ZipFile(path) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        if damage == "row_count":
+            files["positive.jsonl"] = files["positive.jsonl"].splitlines(keepends=True)[0]
+        elif damage == "row_identity":
+            files["positive.jsonl"] = files["positive.jsonl"].replace(b"pos1", b"other")
+        elif damage == "changed_content":
+            files["positive.jsonl"] = files["positive.jsonl"].replace(b'{', b'{"changed": true, ')
+        elif damage == "extra_member":
+            files["unverified.json"] = b"{}"
+        elif damage == "grant":
+            files["provenance.json"] = files["provenance.json"].replace(b"e" * 64, b"b" * 64)
+        elif damage == "incomplete":
+            files["provenance.json"] = files["provenance.json"].replace(b"true", b"false")
+        else:
+            del files["provenance.json"]
+        with ZipFile(path, "w") as archive:
+            for name, content in files.items():
+                archive.writestr(name, content)
+    original = path.read_bytes()
+    outcome = exports.sweep(tmp_path, db, None)
+    assert not outcome["exported"] and "pos1" in outcome["failed"]
+    assert not json.loads((root / "index.json").read_bytes())["jobs"]
+    assert path.read_bytes() == original and fake_export.made == ["pos1"]
+
+
+def test_wrong_label_is_rejected_before_linking_a_training_file(tmp_path, fake_export):
+    outcome = exports.sweep(tmp_path, Roster([entry("pos1", "code_rejected")]), None)
+    assert outcome["failed"] == {"pos1": "ValueError"}
+    root = tmp_path / "poet-training" / "research"
+    assert not (root / "negative/pos1.zip").exists()
+
+
 def test_watch_tick_reads_the_roster_only_when_due_or_ready(tmp_path, fake_export, monkeypatch):
     monkeypatch.setattr("lab_arena.service.S3ObjectStore", lambda *a, **k: None)
     clock, env = Clock(), {"LAB_ARENA_BUCKET": "bucket"}
@@ -330,9 +390,9 @@ def test_watch_tick_reads_the_roster_only_when_due_or_ready(tmp_path, fake_expor
     assert tick()["exported"] == ["neg1"]  # Ready: next tick.
     assert tick()["failed"] == {"bad1": "ValueError"}
     # A job in its back-off does not make every tick read the roster.
-    assert tick() == {"skipped": "checked recently", "positive": 1, "negative": 1}
+    assert tick() == {"skipped": "checked recently", "positive": 1, "negative": 1, "unresolved": 1}
     assert exports.tick(tmp_path, db, env, budget=14, clock=clock) == {
-        "skipped": "checked recently", "positive": 1, "negative": 1}
+        "skipped": "checked recently", "positive": 1, "negative": 1, "unresolved": 1}
     assert db.calls == 3
     clock.sleep(300)
     assert tick()["exported"] == [] and db.calls == 4
@@ -366,7 +426,7 @@ def test_an_export_that_overruns_its_budget_backs_off_and_leaves_nothing_publish
         output.write_bytes(b"partial")  # A half-written private archive in staging.
         time.sleep(5)
 
-    monkeypatch.setattr(exports, "export_research_job", slow)
+    monkeypatch.setattr(pool, "export_research_job", slow)
     clock = Clock()
     result = exports.tick(tmp_path, Roster([entry("pos1", "accepted")]), {"LAB_ARENA_BUCKET": "b"}, budget=0.2, clock=clock)
     # A budget under 15 s skips; run the sweep itself under a short alarm instead.
@@ -388,7 +448,7 @@ def test_an_export_that_overruns_its_budget_backs_off_and_leaves_nothing_publish
     assert not (research / "positive").exists() or not any((research / "positive").iterdir())
     # The next sweep clears what the interrupted attempt staged.
     clock.sleep(exports.RETRY_SECONDS)
-    monkeypatch.setattr(exports, "export_research_job", lambda *a: (_ for _ in ()).throw(ValueError("x")))
+    monkeypatch.setattr(pool, "export_research_job", lambda *a: (_ for _ in ()).throw(ValueError("x")))
     exports.sweep(tmp_path, Roster([entry("pos1", "accepted")]), None, clock=clock)
     assert list((research / "staging").iterdir()) == []
     assert sorted(p.name for p in research.iterdir()) == [".lock", "index.json", "positive", "staging"]

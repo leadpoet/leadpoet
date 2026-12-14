@@ -310,7 +310,19 @@ def export_research_pack(spec, database, objects, output):
 
 
 def export_research_job(batch, database, objects, output, *, pack=None):
-    """Export one finished research job from its own frozen record, never from today's pins.
+    if output.exists():
+        raise FileExistsError(output)
+    with tempfile.TemporaryDirectory(dir=output.parent) as td:
+        stage = Path(td) / "research.zip"
+        with ZipFile(stage, "x", compression=ZIP_DEFLATED) as z:
+            metadata = write_verified_research_job(batch, database, objects, z.writestr, pack=pack)
+        os.chmod(stage, 0o600)
+        os.link(stage, output)
+    return metadata
+
+
+def write_verified_research_job(batch, database, objects, write_member, *, pack=None):
+    """Emit canonical archive members from the frozen job, for publication or recovery.
 
     The trust anchor is the job's database row. The governed claim froze the agent revision
     (harness_commit, then the gateway's approved pin) and the run's manifest hash, and neither
@@ -419,46 +431,39 @@ def export_research_job(batch, database, objects, output, *, pack=None):
             for provider,original,amount in (("openrouter", auth, auth["miner_cost_microusd"]-tool_cost),
                                              ("deepline", tool, tool_cost))
         }
-    if output.exists():
-        raise FileExistsError(output)
-    with tempfile.TemporaryDirectory(dir=output.parent) as td:
-        stage = Path(td) / "research.zip"
-        with ZipFile(stage, "x", compression=ZIP_DEFLATED) as z:
-            z.writestr("metadata.json", contracts.canonical_json(metadata))
-            z.writestr(
-                "positive.jsonl" if label == "accepted" else "negative.jsonl",
-                "".join(
-                    contracts.canonical_json({
-                        **segment, "scenario_id": job["scenario_id"], "run_id": rid,
-                        "source_manifest_sha256": job["artifact_sha256"],
-                    }) + "\n"
-                    for segment in segments
-                ),
-            )
-            for idx, digest in enumerate(evidence["event_hashes"]):
-                key = f"collection/{batch}/{rid}/research-events/{idx:05d}.json"
-                data = objects.get_bounded(key, 128 << 20)
-                if contracts.hash_bytes(data) != digest:
-                    raise ValueError("research event differs from frozen manifest")
-                event = json.loads(data)
-                if (event["batch_id"], event["job_id"], event["index"], event["grant_sha256"]) != (
-                    batch,
-                    rid,
-                    idx,
-                    evidence["grant_sha256"],
-                ):
-                    raise ValueError("research journal order or identity changed")
-                # The complete journal contains private sources. Raw events remain
-                # in their rights-scoped store; only original hashes leave this gate.
-            z.writestr("provenance.json", contracts.canonical_json(evidence))
-            grade = {}
-            for name, link in sorted((manifest.get("native_grade") or {}).items()):
-                if not isinstance(link, dict) or not re.fullmatch(r"[a-z]{1,16}", name):
-                    raise ValueError("invalid native grade artifact reference")
-                grade[name] = load("research-grade-" + name, link, 128 << 20)
-            # Full grade artifacts stay in the private store; export the filtered copy.
-            for name, value in exportable_grade(grade).items():
-                z.writestr(f"native-grade/{name}.json", contracts.canonical_json(value))
-        os.chmod(stage, 0o600)
-        os.link(stage, output)
+    write_member("metadata.json", contracts.canonical_json(metadata))
+    write_member(
+        "positive.jsonl" if label == "accepted" else "negative.jsonl",
+        "".join(
+            contracts.canonical_json({
+                **segment, "scenario_id": job["scenario_id"], "run_id": rid,
+                "source_manifest_sha256": job["artifact_sha256"],
+            }) + "\n"
+            for segment in segments
+        ),
+    )
+    for idx, digest in enumerate(evidence["event_hashes"]):
+        key = f"collection/{batch}/{rid}/research-events/{idx:05d}.json"
+        data = objects.get_bounded(key, 128 << 20)
+        if contracts.hash_bytes(data) != digest:
+            raise ValueError("research event differs from frozen manifest")
+        event = json.loads(data)
+        if (event["batch_id"], event["job_id"], event["index"], event["grant_sha256"]) != (
+            batch,
+            rid,
+            idx,
+            evidence["grant_sha256"],
+        ):
+            raise ValueError("research journal order or identity changed")
+        # The complete journal contains private sources. Raw events remain
+        # in their rights-scoped store; only original hashes leave this gate.
+    write_member("provenance.json", contracts.canonical_json(evidence))
+    grade = {}
+    for name, link in sorted((manifest.get("native_grade") or {}).items()):
+        if not isinstance(link, dict) or not re.fullmatch(r"[a-z]{1,16}", name):
+            raise ValueError("invalid native grade artifact reference")
+        grade[name] = load("research-grade-" + name, link, 128 << 20)
+    # Full grade artifacts stay in the private store; export the filtered copy.
+    for name, value in exportable_grade(grade).items():
+        write_member(f"native-grade/{name}.json", contracts.canonical_json(value))
     return metadata

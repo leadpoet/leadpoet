@@ -347,6 +347,39 @@ def test_participation_timeout_does_not_block_an_independently_provable_receipt(
         assert "inspect burn-only retirement weights" not in alerts
 
 
+@pytest.mark.parametrize("old_epoch, live_epoch", [(7, None), (None, 11), (20, 11), (7, 20)])
+def test_saved_payment_signals_use_only_the_current_schedule(tmp_path, old_epoch, live_epoch):
+    verified = "post-cutover collection basis and zero champion component verified on all three validators"
+    burn = "retired champion weights verified at the designated burn hotkey on all three validators"
+    weights = {"signed_state": True, "signed_burn_only": True, "epoch": 14, "weight_start_epoch": 6,
+               "validators": dict.fromkeys(watch.VALIDATORS, "matches"),
+               "quoted_jobs_match": True, "basis_schema": COLLECTION_BASIS_SCHEMA,
+               "unweighted_funders": 0, "champion_ppb": 0}
+    old = {"first_epoch": old_epoch, "billing": [{"mode": "live", "arm": "pool", "funded_runs": 1, "unresolved": 3}]}
+    watch.save(tmp_path, {"collection": old, "weights": weights})
+    outage = {"weights": weights, "read_errors": {"collection": "TimeoutError"}}
+    if live_epoch is not None:
+        outage["settlement_first_epoch"] = live_epoch
+    watch.save(tmp_path, outage)
+    saved = json.loads((tmp_path / "status.json").read_bytes())
+    signals = saved["signals"]
+    assert signals["collection read unavailable"]
+    assert signals["live pool bills unresolved after two hours"] == 3
+    assert saved["last_read"]["collection"] == old and "collection" not in saved
+    assert ("collection payment schedule unavailable" in signals) == (live_epoch is None)
+    assert (verified in signals) == (live_epoch == 11)
+    assert (burn in signals) == (live_epoch == 20)
+    watch.save(tmp_path, {"collection": {"first_epoch": 11}, "weights": weights})
+    restored = json.loads((tmp_path / "status.json").read_bytes())["signals"]
+    assert restored[verified] and "collection read unavailable" not in restored
+    assert "collection payment schedule unavailable" not in restored
+
+    watch.save(tmp_path, {"collection": {"first_epoch": 20}, "read_errors": {"weights": "TimeoutError"}})
+    stale = json.loads((tmp_path / "status.json").read_bytes())
+    assert stale["last_read"]["weights"] == weights and stale["signals"]["weights read unavailable"]
+    assert burn not in stale["signals"] and verified not in stale["signals"]
+
+
 def test_schedule_fallback_still_verifies_deferred_distribution(tmp_path):
     prior = {"distribution": {"epoch": 102, "boundary": 36720, "receipt_sha256": "0" * 64},
              "settlement": {"through": 100}}

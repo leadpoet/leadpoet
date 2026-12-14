@@ -1005,3 +1005,36 @@ def test_966_chains_onto_965_and_registers_only_the_six_crusoe_flash_rosters():
         assert f"('{summary['scope_sha256']}',1,150000::bigint)" in sql
         digests.append(summary["scope_sha256"])
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+
+
+KIMI_BATCHES = SCRIPTS / "967-approve-p-panel-kimi-open-teacher-batches.sql"
+# 967: the rest of each 965 Kimi roster after its two-slot canary (slots 0-1).
+KIMI_RECEIPTS = [
+    ("kimi_p10_off", "slots:2-200", "a0c283884aaa952d222789202ab79339272cd11f946413a704125dcc3d201915"),
+    ("kimi_p9_off", "slots:2-200", "e111457d4587d9748b1a88a7a4fd551880e838cc6fa86915aa8ecb15709fdb5f"),
+]
+
+
+@pytest.mark.parametrize("stage,scope,digest_hex", KIMI_RECEIPTS)
+def test_967_approves_the_planned_rest_of_each_kimi_roster(stage, scope, digest_hex):
+    from scripts.collection_p_panel import preview
+
+    sql = _sql(KIMI_BATCHES)
+    receipt, summary = preview(stage, scope)
+    slots = [row[1] for row in receipt["slots"]]
+    assert summary["batch"] == spec.batch_id(stage) and f"'{summary['batch']}'" in sql
+    assert slots == list(range(2, 200)) and len(slots) <= 200
+    assert (summary["scope_sha256"], summary["selected_slots"], summary["maximum_inference_microusd"]) == (
+        digest_hex, 198, 150_000 * 198)
+    assert sql.count(f"'{digest_hex}'") == 2 and f"('{digest_hex}',198,{150_000 * 198}::bigint)" in sql
+    assert [row[2] for row in receipt["slots"]] == [slot[2] for slot in spec.plan(stage)[2]][2:200]
+
+
+def test_967_approves_only_those_receipts_and_changes_nothing_else():
+    sql = _sql(KIMI_BATCHES)
+    assert _numbers().count(967) == 1
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(d for _, _, d in KIMI_RECEIPTS)
+    assert {stage for stage, _, _ in KIMI_RECEIPTS} == set(SOLO_965[6:])
+    assert "<> 2 THEN" in sql and "approved 967 evaluation scopes differ" in sql
+    assert "'migration 967 requires migration 965'" in sql and sql.count("SN71 P-panel") == 2
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "DELETE " not in sql.upper() and "UPDATE " not in sql.upper()

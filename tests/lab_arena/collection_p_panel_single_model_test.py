@@ -280,3 +280,16 @@ def test_flash_1214_is_priced_only_under_the_strict_filter(monkeypatch):
     with pytest.raises(ValueError, match="structured output"):
         ranked_campaign.validate_catalog(FLASH, {**endpoint, "supported_parameters": ["max_tokens"]})
     assert ranked_campaign.REVISIONS[FLASH] == "deepseek/deepseek-v4.1-flash-20261214"
+
+
+def test_the_runner_never_claims_a_roster_whose_frozen_route_no_request_names():
+    from lab_arena import collection_p_panel_worker as worker
+
+    unrunnable = set(RETIRED) | {"pro_kimi_p9p10_off"}
+    assert {stage for stage in spec.ALL_STAGES if not worker.stage_runnable(stage)} == unrunnable
+    claims = []
+    intake = SimpleNamespace(claim_pool=lambda *args, **kwargs: claims.append(args) or None)
+    for stage in sorted(unrunnable):
+        raw = SimpleNamespace(raw={"stage": stage})
+        assert worker.execute(raw, None, intake, None, None, None, None, None, 0) == 0
+    assert claims == []

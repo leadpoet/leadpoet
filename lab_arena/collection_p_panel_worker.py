@@ -200,6 +200,14 @@ def report_jobs(harness, jobs, objects, stage):
     return report
 
 
+def stage_runnable(stage):
+    """Whether every model of a stage still sends its requests on the route the stage froze."""
+    if stage in p_spec.RETIRED_STAGES:
+        return False
+    off = p_spec.stage_reasoning_off(stage)
+    return all(campaign.route(model, off) == route for model, route in p_spec.stage_routes(stage).items())
+
+
 def _verified_draw(spec, job, owner_lookup):
     """Bind the loaded experiment and claimed lease to the same frozen slot."""
     stage = spec.raw["stage"]
@@ -226,6 +234,10 @@ def _verified_draw(spec, job, owner_lookup):
 
 def execute(spec, harness, intake, database, objects, transport, pricing, owner_lookup, epoch,
             before_claim=None, on_settled=None):
+    if not stage_runnable(spec.raw.get("stage")):
+        # A retired roster (Flash 1214 on Cloudflare) or one with a route no request names any more
+        # (pro_kimi_p9p10_off's Kimi on baseten/fp8) is never claimed: the gateway would refuse its runs.
+        return 0
     if spec.raw.get("stage") in p_spec.SOL_STAGES and callable(pricing):
         # A Sol roster is priced under its own named safety-retention allowance, and only it.
         pricing = partial(pricing, roster=spec.raw["stage"])

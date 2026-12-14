@@ -51,7 +51,33 @@ def _catalog(url, open_url):
         ) from exc
 
 
-def _true_zdr_routes(open_url):
+# Strict zero-data-retention stays the default for every roster, model and lane. This is the one
+# named exception to it, not a relaxation: GPT-6.2 Sol may be priced on an endpoint whose tier
+# reports safety retention (explicitly True; an unknown tier is still refused) only on these three
+# P-panel rosters. They are evaluation-only, their inputs are made-up cases, and they are quarantined
+# from every training store (Poet-26B docs/component-gap-read.md, "Opus 5.5 and Sol arms on
+# heldout-P8, contact-P9 and contact-P10", amended by Poet PR 569; pending Gavin's explicit approval).
+# Every new exemption needs its own named decision and its own test; never widen this mapping in place.
+SAFETY_RETENTION_ROSTERS = {
+    "sol_p10": "openai/gpt-6.2-sol",
+    "sol_p9": "openai/gpt-6.2-sol",
+    "sol_p8": "openai/gpt-6.2-sol",
+}
+
+
+def safety_retention_allowed(roster, routes, model, *, correction=False):
+    """Whether `model` on `routes` falls under the named allowance for `roster`; False for anything else."""
+    if correction or not isinstance(roster, str) or SAFETY_RETENTION_ROSTERS.get(roster) != model:
+        return False
+    from lab_arena import collection_p_panel_spec as p_spec
+    manifest = p_spec.plan(roster)[0]
+    fields = {key: manifest.get(key) for key in p_spec.SOL_MANIFEST_FIELDS}
+    return (roster in p_spec.SOL_STAGES and p_spec.stage_models(roster) == (model,)
+            and dict(routes) == p_spec.stage_routes(roster) and manifest.get("use") == "evaluation_only"
+            and manifest.get("mode") == "live" and fields == p_spec.SOL_MANIFEST_FIELDS)
+
+
+def _true_zdr_routes(open_url, allowed=()):
     data = _catalog("https://openrouter.ai/api/v1/endpoints/zdr", open_url)
     # Request-level zdr also honors a payer's optional safety-retention setting.
     # Distinguish that tier using the public inventory before leasing a funded job.
@@ -59,7 +85,9 @@ def _true_zdr_routes(open_url):
     for row in data:
         key = (row.get("model_id"), row.get("tag"), row.get("name"))
         strict = row.get("safety_retention") is False and row.get("status") == 0
-        matches[key] = matches.get(key, True) and strict
+        # Only a model the named roster allowance already admitted may use an explicit safety-retention tier.
+        allowance = key[0] in allowed and row.get("safety_retention") is True and row.get("status") == 0
+        matches[key] = matches.get(key, True) and (strict or allowance)
     return matches
 
 
@@ -131,7 +159,7 @@ def check_teacher_catalog(model, route, revision, *, open_url=None):
     _teacher_permission(model, route, revision, endpoint, open_url)
 
 
-def endpoint_prices(routes, *, open_url=None, models=None, correction=False):
+def endpoint_prices(routes, *, open_url=None, models=None, correction=False, roster=None):
     from lead_order_vault import icp_fit
     from lab_arena import ranked_campaign
     open_url = open_url or broker._DIRECT_URLOPEN
@@ -142,7 +170,9 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False):
     if not selected:
         raise ValueError("no collection endpoint selected")
     ranked_eval_routes = routes in ranked_campaign.EVALUATION_ROUTE_SETS
-    strict = _true_zdr_routes(open_url)
+    allowed = tuple(model for model in selected
+                    if safety_retention_allowed(roster, routes, model, correction=correction))
+    strict = _true_zdr_routes(open_url, allowed)
     for model, route in selected.items():
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)
         if not ranked_eval_routes and (correction or model in CORRECTION_TEACHERS):
@@ -209,6 +239,9 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False):
         fetched_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
     table["endpoint_providers"] = providers
+    if allowed:
+        # Reported, never hidden: the named allowance was in effect for these models.
+        table["safety_retention"] = {"roster": roster, "models": sorted(allowed)}
     return table
 
 

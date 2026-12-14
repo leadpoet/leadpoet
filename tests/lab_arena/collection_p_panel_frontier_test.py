@@ -2,9 +2,8 @@
 
 Poet-26B docs/component-gap-read.md (2026-12-14), amended by Poet PR 569: Opus once on each of the
 200 units of each panel with Stage 1's settings and 0.50 USD per slot, heldout-P8 under action
-protocol v2 and the contact panels under v1. GPT-6.2 Sol runs only on a strict zero-retention
-endpoint; every Sol endpoint reports safety retention, so it is skipped and the gateway refuses it.
-One stage per panel. The gateway binds each request to its own panel's batch by name; the job-row
+protocol v2 and the contact panels under v1. GPT-6.2 Sol runs only on its own three rosters, under
+the named safety-retention allowance (collection_safety_retention_allowance_test.py). One stage per panel. The gateway binds each request to its own panel's batch by name; the job-row
 path never lists them.
 """
 
@@ -63,14 +62,17 @@ def test_each_frontier_stage_runs_its_panel_once_per_model_at_stage_1_settings(s
         preview(stage, "slots:1-51")
 
 
-def test_sol_is_skipped_because_no_endpoint_passes_strict_zero_retention():
-    assert campaign.FRONTIER_MODELS == (OPUS,) and SOL not in campaign.DEFAULT_MODELS
-    assert all(SOL not in spec.stage_models(stage) for stage in spec.ALL_STAGES)
+def test_sol_runs_only_on_its_own_three_stages():
+    assert campaign.FRONTIER_MODELS == (OPUS,) and campaign.SOL_MODELS == (SOL,)
+    assert [stage for stage in spec.ALL_STAGES if SOL in spec.stage_models(stage)] == list(spec.SOL_STAGES)
+    assert spec.SOL_STAGES == ("sol_p10", "sol_p9", "sol_p8")
 
 
 def test_frontier_requests_name_exactly_one_stage():
     assert spec.protocol_stage("v1", OPUS, P10) == "opus_p10"
-    assert spec.protocol_stage("v1", OPUS, P9) == "opus_p9" and spec.protocol_stage("v1", SOL, P9) is None
+    assert spec.protocol_stage("v1", OPUS, P9) == "opus_p9" and spec.protocol_stage("v1", SOL, P9) == "sol_p9"
+    assert spec.protocol_stage("v1", SOL, P10) == "sol_p10" and spec.protocol_stage("v2", SOL, P8) == "sol_p8"
+    assert spec.protocol_stage("v1", SOL, P8) is None and spec.protocol_stage("v1", SOL, BRIEF) is None
     assert spec.protocol_stage("v2", OPUS, P8) == "opus_p8"
     assert spec.protocol_stage("v2", SONNET, P8) == "rerun"
     assert spec.protocol_stage("v1", OPUS, P8) is None and spec.protocol_stage("v2", OPUS, P9) is None
@@ -136,6 +138,21 @@ def test_a_frontier_request_is_bound_to_its_panel_batch(gate, model, unit, proto
     assert (args["p_scenario"], args["p_model"]) == (cases.scenario_id(unit), model)
 
 
+@pytest.mark.parametrize("model,unit,protocol,stage", [
+    (SOL, P10, "v1", "sol_p10"), (SOL, P9, "v1", "sol_p9"), (SOL, P8, "v2", "sol_p8"),
+    (OPUS, P10, "v1", None), (OPUS, P8, "v2", None)])
+def test_only_a_sol_request_is_priced_under_its_rosters_safety_retention_allowance(
+        gate, monkeypatch, model, unit, protocol, stage):
+    seen = []
+    monkeypatch.setattr(gateway, "route_prices",
+                        lambda *args, **kwargs: seen.append(kwargs) or {"internal_reasoning": "0"})
+    calls = []
+    _consume(_doc(model, unit, protocol), calls)
+    assert [kwargs.get("roster") for kwargs in seen] == [stage]
+    if stage:
+        assert calls[0][1]["p_batch"] == spec.batch_id(stage)
+
+
 def test_the_rerun_keeps_its_batch(gate):
     calls = []
     _consume(_doc(SONNET, P8, "v2"), calls)
@@ -146,8 +163,9 @@ REFUSALS = {
     "opus_brief_unit": (lambda: _doc(OPUS, BRIEF, "v1"), "policy"),
     "opus_v1_on_p8": (lambda: _doc(OPUS, P8, "v1"), "policy"),
     "opus_v2_on_p9": (lambda: _doc(OPUS, P9, "v2"), "policy"),
-    "sol_skipped_on_p9": (lambda: _doc(SOL, P9, "v1"), "policy"),
-    "sol_skipped_on_p8": (lambda: _doc(SOL, P8, "v2"), "policy"),
+    "sol_brief_unit": (lambda: _doc(SOL, BRIEF, "v1"), "policy"),
+    "sol_v1_on_p8": (lambda: _doc(SOL, P8, "v1"), "policy"),
+    "sol_on_the_opus_route": (lambda: {**_doc(SOL, P9, "v1"), "route": "google-vertex/global"}, "policy"),
     "opus_on_the_sol_route": (lambda: {**_doc(OPUS, P9, "v1"), "route": "azure"}, "policy"),
     "opus_wrong_request": (lambda: _doc(OPUS, P9, "v1", request_hash=_fake_hash(P9, OPUS, [], "v2")), "wire"),
 }

@@ -34,6 +34,7 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 WITHDRAW = SCRIPTS / "939-withdraw-p-panel-remainder-brief-sonnet-draws.sql"
 RERUN = SCRIPTS / "940-p-panel-rerun-evaluation-roster.sql"
 NAMED_ROSTERS = SCRIPTS / "953-p-panel-frontier-and-reasoning-off-rosters.sql"
+SOL_ROSTERS = SCRIPTS / "954-p-panel-sol-safety-retention-rosters.sql"
 HARNESS = os.environ.get("P_PANEL_TEST_HARNESS")
 requires_harness = pytest.mark.skipif(not HARNESS or not Path(HARNESS).is_dir(),
                                       reason="set P_PANEL_TEST_HARNESS to a staged P-panel Poet tree")
@@ -92,7 +93,7 @@ def test_the_v1_engine_and_manifest_files_are_unchanged():
     assert sha256(cases.CASES.read_bytes()).hexdigest() == cases.CASES_SHA256 == V1_CASES_FILE
     assert cases.pins() == cases.pins("v1") == (V1_CASES_FILE, V1_ENGINE_FILE)
     assert spec.TEACHER_STAGES == tuple(f"{pair}_{stage}" for stage in spec.STAGES for pair in campaign.TEACHER_PAIRS)
-    assert spec.ALL_STAGES == spec.STAGES + spec.TEACHER_STAGES + spec.V2_STAGES + spec.OFF_STAGES + spec.FRONTIER_STAGES
+    assert spec.ALL_STAGES == spec.STAGES + spec.TEACHER_STAGES + spec.V2_STAGES + spec.OFF_STAGES + spec.FRONTIER_STAGES + spec.SOL_STAGES
     assert spec.V2_STAGES == ("rerun",)
     # The v1 protocol text and schema shape are v1's own; v2 never changes them.
     assert '"name"' in json.dumps(engine_v1.response_format(TOOLS)) and engine_v2.v1 is not engine_v1
@@ -690,3 +691,37 @@ def test_953_chains_onto_940_and_registers_only_named_batch_rosters():
     # Only the four canaries are approved: 10 slots, 3,600,000 micro-USD of caps.
     assert "<> 4 THEN" in sql and "approved 953 evaluation scopes differ" in sql
     assert sql.count("SN71 P-panel") == 4 and "remainder" not in sql.split("approved_scopes(", 1)[1]
+
+
+def test_954_chains_onto_953_and_registers_only_the_three_sol_rosters():
+    from lab_arena import collection_p_panel_spec as spec
+
+    sql = _sql(SOL_ROSTERS)
+    assert _numbers().count(954) == 1 and _numbers()[-1] == 954
+    names = _constants(sql)
+    marker, extended = (_concat(re.search(rf"^\s*{which} text:=(.*);$", sql, re.M)[1], names)
+                        for which in ("marker", "extended"))
+    # 954's marker is the tail of 953's predicate list; it appends exactly the three Sol batches.
+    assert _predicates(_sql(NAMED_ROSTERS))[1].endswith(marker)
+    assert marker.startswith("'" + spec.batch_id("opus_p10") + "'")
+    assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in spec.SOL_STAGES) + ")"
+    assert {names["pp_" + stage] for stage in spec.SOL_STAGES} == {spec.batch_id(stage) for stage in spec.SOL_STAGES}
+    assert all(names["pp_" + stage] == spec.batch_id(stage)
+               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + spec.SOL_STAGES)
+    # Sol on azure at 300,000 micro-USD per job; multi-turn by name like the Opus rosters.
+    assert "pp_caps:=jsonb_build_object(sol,300000);" in sql and "pp_routes:=jsonb_build_object(sol,'azure');" in sql
+    assert names["sol"] == "openai/gpt-6.2-sol"
+    assert ("multi_turn:=format('CASE WHEN total IN (96,160,200,600) AND b.batch_id NOT IN (%L,%L,%L,%L,%L,%L) THEN 1',"
+            in sql)
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    assert "THEN RAISE EXCEPTION 'migration 954 requires migration 953'; END IF;" in sql
+    # Only one canary per panel: 3 scopes, 6 slots, each saying safety retention was in effect.
+    approvals = sql.split("approved_scopes(", 1)[1]
+    assert "<> 3 THEN" in sql and "approved 954 evaluation scopes differ" in sql
+    assert approvals.count("SN71 P-panel GPT-6.2-Sol") == 3 == approvals.count("safety retention in effect")
+    from scripts.collection_p_panel import preview
+    for stage in spec.SOL_STAGES:
+        receipt, summary = preview(stage, "canary")
+        assert (summary["selected_slots"], summary["maximum_inference_microusd"]) == (2, 600_000)
+        assert f"('{summary['scope_sha256']}',2,600000::bigint)" in sql
+    assert "SAFETY RETENTION IS IN EFFECT" in sql and "every new exemption needs its own named decision" in sql

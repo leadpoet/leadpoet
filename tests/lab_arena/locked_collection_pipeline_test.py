@@ -186,10 +186,10 @@ def test_workflow_preserves_only_provider_exposed_reasoning_text(transport):
     assert response["choices"][0]["message"]["reasoning"] == "Read the source.\nCompare the dates."
 
 
-def test_provider_receipt_must_match_the_admitted_endpoint(transport):
+def test_provider_receipt_must_match_the_admitted_endpoint(transport, tmp_path):
     enrolled = registered(transport, "Z")
     job = claim(enrolled, "wrong-provider-receipt", "B1-s2027")
-    adapter = setup_broker(enrolled, transport, job, StandIn())
+    adapter = setup_broker(enrolled, transport, job, StandIn(), objects=LocalObjectStore(tmp_path))
     adapter.pricing["endpoint_providers"][job["model"]] = "Other Service"
     with pytest.raises(CollectionCallError, match="assigned model"):
         adapter.model_call("wrong-provider", {

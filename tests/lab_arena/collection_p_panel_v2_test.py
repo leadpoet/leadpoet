@@ -754,3 +754,34 @@ def test_956_approves_the_same_50_contact_p10_units_for_opus_and_sol():
         "a114c2e1f7b34d0207d710545c9e90bfd4f8e5bae2d3f24729a6c0cc53a19580"])
     assert "<> 2 THEN" in sql and "approved 956 evaluation scopes differ" in sql
     assert "CREATE OR REPLACE FUNCTION" not in sql and "DELETE" not in sql.upper().replace("DELETES", "")
+
+
+FRONTIER_BATCHES = {
+    "957-approve-p-panel-frontier-batches-p10-rest-p9-p8-first.sql": [
+        (stage, scope) for scope in ("slots:52-102", "slots:102-152", "slots:152-200")
+        for stage in ("opus_p10", "sol_p10")
+    ] + [(stage, "slots:2-52") for stage in ("opus_p9", "sol_p9", "opus_p8", "sol_p8")],
+}
+
+
+@pytest.mark.parametrize("name", sorted(FRONTIER_BATCHES))
+def test_frontier_batch_migrations_approve_exactly_their_planned_receipts(name):
+    from scripts.collection_p_panel import preview
+
+    sql = _sql(SCRIPTS / name)
+    number = int(name.split("-", 1)[0])
+    assert _numbers().count(number) == 1
+    digests, by_scope = [], {}
+    for stage, scope in FRONTIER_BATCHES[name]:
+        receipt, summary = preview(stage, scope)
+        cap = {"opus": 500_000, "sol": 300_000}[stage.split("_")[0]]
+        assert summary["maximum_inference_microusd"] == cap * summary["selected_slots"]
+        row = f"('{summary['scope_sha256']}',{summary['selected_slots']},{summary['maximum_inference_microusd']}::bigint)"
+        assert sql.count(f"'{summary['scope_sha256']}'") == 2 and row in sql
+        digests.append(summary["scope_sha256"])
+        by_scope.setdefault((stage.split("_")[1], scope), []).append([r[2] for r in receipt["slots"]])
+    # Opus and Sol always get the same units, and nothing beyond these receipts is approved.
+    assert all(len(units) == 2 and units[0] == units[1] for units in by_scope.values())
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+    assert f"<> {len(digests)} THEN" in sql and f"approved {number} evaluation scopes differ" in sql
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "DELETE " not in sql.upper()

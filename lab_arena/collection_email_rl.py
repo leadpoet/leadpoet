@@ -454,7 +454,7 @@ def run(
         body = request_for(cell, installed_prompt(inputs, cell, job["slot"]))
         if request_hash(body) != expected:
             raise ValueError("email RL request differs from its frozen hash")
-        adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
+        adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
 
         def record(request_id_, req_hash, resp_hash, status, charge, generation_id, wire, response):
             if (

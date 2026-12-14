@@ -62,7 +62,7 @@ def claim(enrolled, batch, scenario):
     )
 
 
-def setup_broker(enrolled, db, job, transport):
+def setup_broker(enrolled, db, job, transport, *, objects=None):
     models = (*MODELS, "anthropic/claude-fable-5.2", "openai/gpt-6.2-astra")
     pricing = broker.price_table_from_models_response(
         {
@@ -80,6 +80,7 @@ def setup_broker(enrolled, db, job, transport):
         transport,
         job,
         pricing,
+        objects=objects,
         routes={
             **dict.fromkeys(models, "test"),
             **{m: r.tag for m, r in GENERATOR_ROUTES.items()},
@@ -519,7 +520,7 @@ def test_hard_stop_retains_an_unsealed_private_prefix_without_a_payable_manifest
 )
 @pytest.mark.parametrize("header_id", ["gen-original", None, "test-secret"])
 def test_incomplete_model_response_keeps_only_its_safe_generation_id(
-    mode, batch, model, timeout, header_id, monkeypatch
+    mode, batch, model, timeout, header_id, monkeypatch, tmp_path
 ):
     from unittest.mock import Mock
 
@@ -528,7 +529,8 @@ def test_incomplete_model_response_keeps_only_its_safe_generation_id(
     transport.send.side_effect = broker.ProviderTransportError(
         "ReadTimeout", openrouter_generation_id=header_id, observed_body=b"partial"
     )
-    meter = setup_broker(None, None, {"model": model, "mode": mode, "batch_id": batch}, transport)
+    meter = setup_broker(None, None, {"model": model, "mode": mode, "batch_id": batch, "job_id": "run"}, transport,
+                         objects=LocalObjectStore(tmp_path))
     monkeypatch.setattr(meter, "_credential", lambda provider: key)
     record = Mock(side_effect=[{"status": "reserved"}, None])
     monkeypatch.setattr(meter, "_rpc", record)
@@ -601,13 +603,14 @@ def test_research_call_keeps_one_unambiguous_deepline_receipt(body_ids, headers,
 
 
 @pytest.mark.parametrize(("provider", "observed_id"), [("deepline", "dl-interrupted"), ("judge", "gen-judge")])
-def test_interrupted_provider_call_retains_receipt_identity_without_settling(provider, observed_id):
+def test_interrupted_provider_call_retains_receipt_identity_without_settling(provider, observed_id, tmp_path):
     from unittest.mock import Mock
 
     transport = Mock()
     transport.send.side_effect = broker.ProviderTransportError(
         "ReadTimeout", deepline_job_id="dl-interrupted", openrouter_generation_id="gen-judge", observed_body=b"partial")
-    meter = setup_broker(None, None, {}, transport)
+    meter = setup_broker(None, None, {"batch_id": "batch", "job_id": "run"}, transport,
+                         objects=LocalObjectStore(tmp_path))
     meter._credential = Mock(return_value="test-secret")
     meter._rpc = Mock(side_effect=[{"status": "reserved"}, None])
     with pytest.raises((CollectionCallError, judge.JudgeUnavailable)):

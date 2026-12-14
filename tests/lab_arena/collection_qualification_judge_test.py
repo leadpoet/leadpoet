@@ -154,6 +154,7 @@ def test_metered_judges_use_owner_funding_and_strict_routes(
         LocalTransport(),
         job,
         prices,
+        objects=None,
         routes=routes,
         judge_key="test-judge-account",
     )

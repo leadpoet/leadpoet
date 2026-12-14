@@ -691,12 +691,14 @@ def test_unbound_success_is_counted_but_never_reported(fault):
     assert events[:2] == ["reserve", "receipt"]
 
 
-def test_interrupted_generation_is_checked_after_billing_receipt():
+def test_interrupted_generation_is_checked_after_billing_receipt(tmp_path):
+    from lab_arena.service import LocalObjectStore
     from lab_arena.broker import ProviderTransportError
     from lab_arena.collection_broker import CollectionCallError
 
     events = []
     held, clock, reported = broker(STORED, events)
+    held.objects = LocalObjectStore(tmp_path)
     original_send = held.transport.send
     generation = "gen-interrupted"
     def interrupted(**request):

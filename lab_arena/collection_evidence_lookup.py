@@ -308,7 +308,7 @@ def run_evidence_pack(spec, lookup, intake, database, objects, transport, prices
                 raise ValueError("research payer owner changed")
         job = {**job, "task_scope": LIVE_RESEARCH_POOL_SCOPE, "terms_sha256": spec.raw["terms_sha256"],
                "deepline_funder": {k: tool_funder[k] for k in ("registration_id", "miner_hotkey", "owner_coldkey")}}
-        evidence = lookup(job, CollectionBroker(intake, database, transport, job, pricing, routes=spec.routes))
+        evidence = lookup(job, CollectionBroker(intake, database, transport, job, pricing, routes=spec.routes, objects=objects))
         if evidence["run"] != rid or evidence["scenario_id"] != job["scenario_id"] or evidence["grant_sha256"] != grant.sha256:
             raise ValueError("evidence differs from governed assignment")
         save = partial(store_artifact, objects, batch, rid)

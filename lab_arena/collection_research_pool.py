@@ -258,7 +258,7 @@ def run_research_pack(spec, research, intake, database, objects, transport, pric
             job = {**job, "required_research_tariff": public_tariff, "task_scope": LIVE_RESEARCH_POOL_SCOPE}
         row, packet = research(
             dict(job, task_scope=LIVE_RESEARCH_POOL_SCOPE, terms_sha256=spec.raw["terms_sha256"]),
-            CollectionBroker(intake, database, transport, dict(job, task_scope=LIVE_RESEARCH_POOL_SCOPE), pricing, routes=spec.routes),
+            CollectionBroker(intake, database, transport, dict(job, task_scope=LIVE_RESEARCH_POOL_SCOPE), pricing, routes=spec.routes, objects=objects),
         )
         if (
             row["run"] != rid

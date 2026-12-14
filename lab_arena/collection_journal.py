@@ -6,6 +6,7 @@ from itertools import islice
 from pathlib import Path
 from threading import get_ident, local
 from datetime import date, timedelta
+import base64
 import hashlib
 import json
 import os
@@ -259,6 +260,35 @@ class WorkflowJournal:
         if self.objects.get_bounded(key, len(data)) != data:
             raise ValueError("private recovery pointer failed readback")
         return ref
+
+    @staticmethod
+    def _interrupted_kind(request_id):
+        # Launch reviews use the ledger's attempt-qualified ID, which contains ":".
+        return "interrupted-" + hashlib.sha256(request_id.encode()).hexdigest()
+
+    def save_interrupted_call(self, doc):
+        return self.save(self._interrupted_kind(doc["request_id"]), doc)
+
+    def read_interrupted_call(self, request_id, request_sha256):
+        """Recover private evidence against its reservation, even without a receipt."""
+        from lab_arena.collection_workflow import read_artifact
+
+        kind = self._interrupted_kind(request_id)
+        key = f"collection/{self.batch}/{self.run_id}/saved/{kind}.json"
+        pointer = json.loads(self.objects.get_bounded(key, 8192))
+        doc = read_artifact(self.objects, self.batch, self.run_id, kind, pointer, MAX_EVENT_BYTES)
+        if (
+            doc["run_id"] != self.run_id or doc["request_id"] != request_id
+            or doc["request_sha256"] != request_sha256 or doc["complete"] is not False
+            or (doc["body_state"] == "partial") != (doc["body_b64"] is not None)
+        ):
+            raise ValueError("interrupted call differs from reservation")
+        for field, sha in (("request_b64", "request_sha256"), ("body_b64", "response_sha256")):
+            if doc[field] is not None:
+                data = base64.b64decode(doc[field], validate=True)
+                if hashlib.sha256(data).hexdigest() != doc[sha]:
+                    raise ValueError("interrupted call bytes differ from recorded hash")
+        return doc
 
     def append(self, event):
         index = len(self.hashes)

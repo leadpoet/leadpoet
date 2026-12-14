@@ -846,6 +846,7 @@ def test_witnessed_price_binds_original_routes_to_paid_dispatch(pilot, monkeypat
             assert name == "collection_reward_schedule_v1" and params == {}
             return {"pilot_evidence": proof}
     meter = CollectionBroker(None, Schedule(), None, {"mode":"live", "batch_id":policy.batch_id}, {},
+                             objects=None,
                              routes=live["routes"])
     assert not meter._approved_generator_route(REFERENCE_MODEL, REFERENCE_ROUTE)
     meter.panel_qualification = live["panel_qualification_sha256"]

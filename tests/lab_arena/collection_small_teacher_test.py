@@ -130,7 +130,7 @@ def test_only_reviewed_small_chat_can_omit_optional_catalog_filter(monkeypatch, 
         collection_vault.route_prices(SMALL, PIN.tag, 2)
     collection_vault.route_prices.cache_clear()
     job = {"batch_id": spec.batch_id, "mode": "live", "model": SMALL}
-    adapter = collection_broker.CollectionBroker(None, None, None, job, pricing, routes=spec.routes)
+    adapter = collection_broker.CollectionBroker(None, None, None, job, pricing, objects=None, routes=spec.routes)
     seen = []
     def capture(request_id, provider, url, content, reserve, **kwargs):
         seen.append(json.loads(content)["provider"])

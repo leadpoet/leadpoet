@@ -202,7 +202,7 @@ def run(spec, intake, database, objects, transport, pricing, owner_lookup, epoch
             raise ValueError("frontier ICP evaluation requires the signed 1.30x reward rate")
         if job["price_microusd"] != 0 or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]:
             raise ValueError("unexpected ICP funding owner or quote")
-        adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
+        adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
         model, cid = job["model"], job["scenario_id"]
         saved = {}
         def record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response):

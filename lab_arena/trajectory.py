@@ -178,6 +178,13 @@ def redact_text(value: str, secrets: Sequence[str] = (), *, escape_nul: bool = T
         reverse=True,
     ):
         text = text.replace(secret, "[REDACTED]")
+    if (text.isascii() and ":" not in text and "=" not in text
+            and "sk-" not in text):
+        # ASCII prose without structural delimiters cannot match a credential
+        # field. Basic and Bearer are checked case-insensitively before return.
+        lowered = text.lower()
+        if "basic" not in lowered and "bearer" not in lowered:
+            return text
     text = _redact_quoted_sensitive_values(text)
     text = _QUOTED_KEY_VALUE_RE.sub(
         lambda match: "%s%s[REDACTED]%s" % (

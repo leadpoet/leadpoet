@@ -1533,9 +1533,22 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                  "WHERE enabled AND (purpose LIKE %s OR purpose LIKE %s)",
                  ("SN71 P-panel DeepSeek-V4.1-Flash-1214 parasail/fp8 %", "SN71 P-panel Kimi-K3.1-Pro %"),
                  owner=True) == [8, 10, 1_500_000]
-    assert collection_p_panel_spec.SOLO_STAGES[8:] == (
+    assert collection_p_panel_spec.SOLO_STAGES[8:16] == (
         "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
         "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8", "kimi_p10_off", "kimi_p9_off")
-    run_solo_canaries(collection_p_panel_spec.SOLO_STAGES[8:])
+    run_solo_canaries(collection_p_panel_spec.SOLO_STAGES[8:16])
     # Kimi's pair-stage slots stay unapproved and unclaimed beside roster B.
     assert claim_named("pro_kimi_p9p10_off", ranked_campaign.KIMI_K31_PRO) is None
+
+    # 31. Migration 966: parasail/fp8 returned 429 at concurrency 1, so Flash 1214 moves to its backup
+    # crusoe/fp8 (six rosters, one canary unit each). The parasail and Kimi rosters are unchanged.
+    install(p, 966)
+    install(p, 966)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 139
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s",
+                 ("SN71 P-panel DeepSeek-V4.1-Flash-1214 crusoe/fp8 %",), owner=True) == [6, 6, 900_000]
+    assert collection_p_panel_spec.SOLO_STAGES[16:] == (
+        "flash1214_crusoe_p10_off", "flash1214_crusoe_p9_off", "flash1214_crusoe_p8_off",
+        "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8")
+    run_solo_canaries(collection_p_panel_spec.SOLO_STAGES[16:])

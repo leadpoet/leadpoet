@@ -48,8 +48,8 @@ ROSTER_CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in
 # Every model a default-reasoning P-panel request may name: the roster models, the frontier arm and
 # Sol. Opus and Sol run only on their own named stages (the gateway checks the stage).
 # DeepSeek V4.1 Flash 1214 (Poet PR 688) runs on its own named stages only, in two settings: provider
-# default and reasoning off (effort "none", REASONING_OFF_OPTIONS). Its route is parasail/fp8 since Poet
-# PR 704; the Cloudflare stages before it are retired (collection_p_panel_spec.RETIRED_STAGES).
+# default and reasoning off (effort "none", REASONING_OFF_OPTIONS). Its route is crusoe/fp8, the backup of
+# Poet PR 704; the Cloudflare and parasail/fp8 stages before it are retired (collection_p_panel_spec.RETIRED_STAGES).
 FLASH_1214_MODELS = (ranked_campaign.DEEPSEEK_V41_FLASH_1214,)
 DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS + SOL_MODELS + FLASH_1214_MODELS
 DEFAULT_ROUTES = {model: ranked_campaign.provider_policy(model)["only"][0] for model in DEFAULT_MODELS}
@@ -69,8 +69,8 @@ OFF_ROUTES = (dict(ranked_campaign.P_PANEL_OFF_ROUTES) | ranked_campaign.P_PANEL
 # Routes earlier rosters froze and no request names any more, by (model, reasoning off). A report
 # replays those rosters' stored rows on them; the gateway never pays a request on them.
 RETIRED_ROUTES = {
-    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, False): ("cloudflare",),
-    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, True): ("cloudflare",),
+    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, False): ("cloudflare", "parasail/fp8"),
+    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, True): ("cloudflare", "parasail/fp8"),
     (ranked_campaign.KIMI_K31_PRO, True): ("baseten/fp8",),
 }
 # The off switch each model's frozen requests carry. Flash 1214's card switches it off with effort "none".

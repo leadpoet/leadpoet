@@ -55,6 +55,9 @@ slot per unit, each bound to its batch by name:
   fresh on six new rosters (`flash1214_parasail_<panel>[_off]`), the same panels, settings, caps and
   one-unit canary. The six Cloudflare stages are retired (`RETIRED_STAGES`): they keep their batches and
   report their rows apart, and the gateway binds no request to them any more.
+* Flash 1214 on crusoe/fp8, the backup route of Poet PR 704: parasail/fp8 returned 429 on the first
+  canary at concurrency 1, so the arm moves once more (`flash1214_crusoe_<panel>[_off]`), the same
+  panels, settings, caps and one-unit canary. The six parasail stages retire as the Cloudflare ones did.
 * Wave 1, roster B (Poet PR 687): Kimi K3.1 Pro alone on deepinfra/bf16 with reasoning off, on contact-P10
   and contact-P9 (`kimi_p10_off`, `kimi_p9_off`), as roster A. Kimi's reasoning-off requests bind to these
   stages now, never again to pro_kimi_p9p10_off.
@@ -104,6 +107,7 @@ SOL_MANIFEST_FIELDS = {"inputs": "synthetic", "endpoint_retention": "safety_rete
 # run order. The route is frozen into each stage's manifest, so it is part of the batch ID.
 _PRO_ROUTE = route.P_PANEL_PRO_ROUTES[route.DEEPSEEK_V4_PRO]
 _FLASH_CLOUDFLARE = route.P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES[route.DEEPSEEK_V41_FLASH_1214]
+_FLASH_PARASAIL = route.P_PANEL_FLASH_1214_PARASAIL_ROUTES[route.DEEPSEEK_V41_FLASH_1214]
 _FLASH_ROUTE = route.P_PANEL_FLASH_1214_ROUTES[route.DEEPSEEK_V41_FLASH_1214]
 _KIMI_ROUTE = route.P_PANEL_KIMI_ROUTES[route.KIMI_K31_PRO]
 SOLO_STAGES_TABLE = {
@@ -115,21 +119,29 @@ SOLO_STAGES_TABLE = {
     "flash1214_p10": ("contact-P10", "v1", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_CLOUDFLARE),
     "flash1214_p9": ("contact-P9", "v1", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_CLOUDFLARE),
     "flash1214_p8": ("heldout-P8", "v2", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_CLOUDFLARE),
-    "flash1214_parasail_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V41_FLASH_1214, True, _FLASH_ROUTE),
-    "flash1214_parasail_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V41_FLASH_1214, True, _FLASH_ROUTE),
-    "flash1214_parasail_p8_off": ("heldout-P8", "v2", route.DEEPSEEK_V41_FLASH_1214, True, _FLASH_ROUTE),
-    "flash1214_parasail_p10": ("contact-P10", "v1", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_ROUTE),
-    "flash1214_parasail_p9": ("contact-P9", "v1", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_ROUTE),
-    "flash1214_parasail_p8": ("heldout-P8", "v2", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_ROUTE),
+    "flash1214_parasail_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V41_FLASH_1214, True, _FLASH_PARASAIL),
+    "flash1214_parasail_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V41_FLASH_1214, True, _FLASH_PARASAIL),
+    "flash1214_parasail_p8_off": ("heldout-P8", "v2", route.DEEPSEEK_V41_FLASH_1214, True, _FLASH_PARASAIL),
+    "flash1214_parasail_p10": ("contact-P10", "v1", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_PARASAIL),
+    "flash1214_parasail_p9": ("contact-P9", "v1", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_PARASAIL),
+    "flash1214_parasail_p8": ("heldout-P8", "v2", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_PARASAIL),
     "kimi_p10_off": ("contact-P10", "v1", route.KIMI_K31_PRO, True, _KIMI_ROUTE),
     "kimi_p9_off": ("contact-P9", "v1", route.KIMI_K31_PRO, True, _KIMI_ROUTE),
+    "flash1214_crusoe_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V41_FLASH_1214, True, _FLASH_ROUTE),
+    "flash1214_crusoe_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V41_FLASH_1214, True, _FLASH_ROUTE),
+    "flash1214_crusoe_p8_off": ("heldout-P8", "v2", route.DEEPSEEK_V41_FLASH_1214, True, _FLASH_ROUTE),
+    "flash1214_crusoe_p10": ("contact-P10", "v1", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_ROUTE),
+    "flash1214_crusoe_p9": ("contact-P9", "v1", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_ROUTE),
+    "flash1214_crusoe_p8": ("heldout-P8", "v2", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_ROUTE),
 }
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
 SOLO_OFF_STAGES = tuple(stage for stage, row in SOLO_STAGES_TABLE.items() if row[3])
-# Stages whose route no request names any more (Flash 1214 on Cloudflare, Poet PR 704). They keep their
-# manifests, batches and reports; the gateway binds nothing to them, so their slots can never be paid.
+# Stages whose route no request names any more (Flash 1214 on Cloudflare, then on parasail/fp8). They keep
+# their manifests, batches and reports; the gateway binds nothing to them, so their slots can never be paid.
 RETIRED_STAGES = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off",
-                  "flash1214_p10", "flash1214_p9", "flash1214_p8")
+                  "flash1214_p10", "flash1214_p9", "flash1214_p8",
+                  "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
+                  "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8")
 SOLO_CAP_MICROUSD = 150_000
 # One unit per stage for Flash 1214 (its card's 6-slot canary); the first two units otherwise.
 SOLO_CANARY_SLOTS = {stage: 1 if row[2] == route.DEEPSEEK_V41_FLASH_1214 else 2

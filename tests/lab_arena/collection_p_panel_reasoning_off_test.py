@@ -88,7 +88,7 @@ def test_each_teacher_is_in_one_off_stage_and_only_flash_1214_leaves_its_ranked_
     # baseten/fp8 frozen in its manifest.
     assert {model: route for model, route in campaign.OFF_ROUTES.items()
             if route != ranked_campaign.ALL_ROUTES.get(model)} == {
-        ranked_campaign.DEEPSEEK_V41_FLASH_1214: "parasail/fp8"}
+        ranked_campaign.DEEPSEEK_V41_FLASH_1214: "crusoe/fp8"}
     for stage, pair in PAIRS.items():
         for model, _ in pair:
             if model in (DEEPSEEK_V4_PRO, KIMI_K31_PRO):

@@ -35,6 +35,7 @@ WITHDRAW = SCRIPTS / "939-withdraw-p-panel-remainder-brief-sonnet-draws.sql"
 RERUN = SCRIPTS / "940-p-panel-rerun-evaluation-roster.sql"
 NAMED_ROSTERS = SCRIPTS / "953-p-panel-frontier-and-reasoning-off-rosters.sql"
 SOL_ROSTERS = SCRIPTS / "954-p-panel-sol-safety-retention-rosters.sql"
+FRONTIER_P10_BATCH_1 = SCRIPTS / "956-approve-p-panel-frontier-contact-p10-batch-1.sql"
 HARNESS = os.environ.get("P_PANEL_TEST_HARNESS")
 requires_harness = pytest.mark.skipif(not HARNESS or not Path(HARNESS).is_dir(),
                                       reason="set P_PANEL_TEST_HARNESS to a staged P-panel Poet tree")
@@ -728,3 +729,28 @@ def test_954_chains_onto_953_and_registers_only_the_three_sol_rosters():
         assert (summary["selected_slots"], summary["maximum_inference_microusd"]) == (2, 600_000)
         assert f"('{summary['scope_sha256']}',2,600000::bigint)" in sql
     assert "SAFETY RETENTION IS IN EFFECT" in sql and "every new exemption needs its own named decision" in sql
+
+
+def test_956_approves_the_same_50_contact_p10_units_for_opus_and_sol():
+    from lab_arena import collection_p_panel_spec as spec
+    from scripts.collection_p_panel import preview
+
+    sql = _sql(FRONTIER_P10_BATCH_1)
+    assert _numbers().count(956) == 1
+    units = []
+    for stage, cap, digest_hex in (
+            ("opus_p10", 25_000_000, "a114c2e1f7b34d0207d710545c9e90bfd4f8e5bae2d3f24729a6c0cc53a19580"),
+            ("sol_p10", 15_000_000, "09d0e4b43bd74d396f079d460068c067a3bf1268dc54d5d0548bf71e43f0b47f")):
+        receipt, summary = preview(stage, "slots:2-52")
+        assert summary["batch"] == spec.batch_id(stage) and f"'{spec.batch_id(stage)}'" in sql
+        assert (summary["scope_sha256"], summary["selected_slots"], summary["maximum_inference_microusd"]) == (
+            digest_hex, 50, cap)
+        assert sql.count(f"'{digest_hex}'") == 2 and f"('{digest_hex}',50,{cap}::bigint)" in sql
+        assert [row[1] for row in receipt["slots"]] == list(range(2, 52))
+        units.append([row[2] for row in receipt["slots"]])
+    assert units[0] == units[1] and units[0][0] == "PC10-s40000002" and units[0][-1] == "PC10-s40000051"
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted([
+        "09d0e4b43bd74d396f079d460068c067a3bf1268dc54d5d0548bf71e43f0b47f",
+        "a114c2e1f7b34d0207d710545c9e90bfd4f8e5bae2d3f24729a6c0cc53a19580"])
+    assert "<> 2 THEN" in sql and "approved 956 evaluation scopes differ" in sql
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "DELETE" not in sql.upper().replace("DELETES", "")

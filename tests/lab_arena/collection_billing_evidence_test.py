@@ -40,9 +40,10 @@ def test_aged_billing_separates_missing_receipts_and_missing_lookup_ids(db):
         call("identified", "gen-123")
         call("recent", age=1, receipt=False)
         call("priced", "gen-456", 17)
+        call("second-priced", "gen-457", 9)
         call("free", cost=0)
         before = billing()
-        assert (before["unresolved"], before["funded_runs"], before["miner_microusd"]) == (4, 1, 17)
+        assert (before["unresolved"], before["funded_runs"], before["miner_microusd"]) == (4, 1, 26)
 
         migration = (Path(__file__).resolve().parents[2] / "scripts/955-collection-billing-evidence.sql").read_text()
         connection.commit()
@@ -57,8 +58,24 @@ def test_aged_billing_separates_missing_receipts_and_missing_lookup_ids(db):
         q.execute("INSERT INTO public.collection_call_receipts VALUES (%s,'absent',%s,'gen-late',7,200)",
                   (job, "d" * 64))
         updated = billing()
-        assert (updated["unresolved"], updated["miner_microusd"]) == (3, 24)
+        assert (updated["unresolved"], updated["miner_microusd"]) == (3, 33)
         assert updated["unresolved_evidence"] == {
             "no_receipt": 0, "no_lookup_id": 2, "with_lookup_id": 1}
         q.execute("SELECT has_function_privilege('anon', 'public.collection_participation_v1()', 'EXECUTE')")
         assert q.fetchone() == (False,)
+
+        rollup = (Path(__file__).resolve().parents[2] / "scripts/958-aggregate-collection-billing-by-job.sql").read_text()
+        connection.commit()
+        q.execute(rollup)
+        q.execute(rollup)
+        assert billing() == updated
+
+        # Keep individual calls out of the global per-arm distinct-job sort.
+        q.execute("SELECT prosrc FROM pg_proc WHERE oid='public.collection_participation_v1()'::regprocedure")
+        q.execute("EXPLAIN (FORMAT JSON, COSTS OFF) " + q.fetchone()[0])
+
+        def groups_by_job(plan):
+            return plan.get("Group Key") == ["c.job_id"] or any(
+                groups_by_job(child) for child in plan.get("Plans", []))
+
+        assert groups_by_job(q.fetchone()[0][0]["Plan"])

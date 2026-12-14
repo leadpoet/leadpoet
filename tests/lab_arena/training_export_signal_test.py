@@ -520,6 +520,46 @@ def test_export_entrypoint_validates_historical_company_authority_without_signal
     assert "signal_authority_evidence" not in result["judgment"]
 
 
+def test_export_batches_exact_signal_authorities_without_changing_evidence(monkeypatch):
+    from lab_arena import training_reader
+    from lab_arena.store import ArenaStore, ArenaStoreUnavailable
+
+    values = _company_cache_fixture()
+    store = _CompanyExportStore(values)
+    use = values["signal_judgment_uses"][0]
+    authority = values["signal_judgment_rows"][0]
+    # Preserve the first use of each variant, even across a page boundary.
+    uses = [dict(use, authority_slot=i, signal_index=i) for i in reversed(range(27))]
+    values["signal_judgment_uses"] = uses + [use]
+    values["signal_judgment_rows"] = [dict(authority, authority_slot=i) for i in range(27) if i != 7]
+    monkeypatch.setattr(training_reader, "assemble_example", lambda **kwargs: (
+        kwargs["signal_judgment_uses"], kwargs["signal_judgment_rows"], kwargs["signal_source_ledger_rows"],
+    ))
+    expected = export_run(store, values["objects"], values["run_id"])
+    calls = []
+
+    class Transport:
+        def select(self, table, *, authority_pairs, columns, limit):
+            assert table == "lab_arena_signal_judgments"
+            assert set(columns.split(",")) == set(authority)
+            calls.append(authority_pairs)
+            return [row for row in values["signal_judgment_rows"]
+                    if (row["cache_key"], row["authority_slot"]) in authority_pairs]
+
+    store.get_signal_judgments_for_export = ArenaStore(Transport()).get_signal_judgments_for_export
+    actual = export_run(store, values["objects"], values["run_id"])
+    assert actual == expected
+    assert [len(page) for page in calls] == [25, 2]
+    assert [row["authority_slot"] for row in actual[1]] == [i for i in reversed(range(27)) if i != 7]
+
+    def unavailable(_pairs):
+        raise ArenaStoreUnavailable("offline")
+
+    store.get_signal_judgments_for_export = unavailable
+    with pytest.raises(ArenaStoreUnavailable):
+        export_run(store, values["objects"], values["run_id"])
+
+
 def _add_frozen_catalog(values):
     from lab_arena.training_input import read_input
     from tests.lab_arena.test_deepline_catalog import frozen

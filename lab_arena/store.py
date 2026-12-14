@@ -609,6 +609,12 @@ def _check_filter_value(value: Any) -> str:
     return text
 
 
+_SIGNAL_JUDGMENT_COLUMNS = (
+    "cache_key,authority_slot,signal_input_hash,scope_doc,judgment_hash,"
+    "judgment_doc,source_score_run_id,source_scored_run_id,"
+    "source_runner_hotkey,source_claim_request_hash,"
+    "source_lease_generation,runner_authority_exclusions"
+)
 _AUTHORITY_TABLES = frozenset({"lab_arena_company_judgments", "lab_arena_signal_judgments"})
 
 
@@ -2950,14 +2956,14 @@ class ArenaStore:
                 found[key] = row
         return found
 
-    def _get_authority_batch(self, table, identities):
+    def _get_authority_batch(self, table, identities, *, columns="*"):
         """Read exact requested variants; missing rows remain missing authorities."""
         found = {}
         pairs = sorted({pair for identity in identities
                         for pair in _authority_pairs(table, [identity])})
         for first in range(0, len(pairs), 25):
             batch = _authority_pairs(table, pairs[first:first + 25])
-            rows = self._transport.select(table, authority_pairs=batch, limit=26)
+            rows = self._transport.select(table, authority_pairs=batch, limit=26, columns=columns)
             if len(rows) > len(batch):
                 raise ArenaStoreError("authority bulk read exceeds requested identities")
             for row in rows:
@@ -2975,6 +2981,12 @@ class ArenaStore:
 
     def get_signal_judgment_batch(self, identities):
         return self._get_authority_batch("lab_arena_signal_judgments", identities)
+
+    def get_signal_judgments_for_export(self, identities):
+        """Keep export hashes independent of extra columns in the authority table."""
+        return self._get_authority_batch(
+            "lab_arena_signal_judgments", identities, columns=_SIGNAL_JUDGMENT_COLUMNS,
+        )
 
     def get_signal_judgment_uses_batch(self, run_ids, *, evidence=False):
         """Read complete selected-run uses, bounded by five companies and 101 evidence slots."""
@@ -3070,10 +3082,7 @@ class ArenaStore:
             "lab_arena_signal_judgments",
             filters={"cache_key": cache_key, "authority_slot": authority_slot},
             limit=2,
-            columns=("cache_key,authority_slot,signal_input_hash,scope_doc,judgment_hash,"
-                     "judgment_doc,source_score_run_id,source_scored_run_id,"
-                     "source_runner_hotkey,source_claim_request_hash,"
-                     "source_lease_generation,runner_authority_exclusions"),
+            columns=_SIGNAL_JUDGMENT_COLUMNS,
         )
         if len(rows) > 1:
             raise ArenaStoreError("signal judgment authority is not unique")

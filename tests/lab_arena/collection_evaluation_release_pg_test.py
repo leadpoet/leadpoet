@@ -1451,3 +1451,35 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
         settle_eval(job, route, f"p-panel-off-{slot}", extra_turn_allowed=True,
                     roster=off_batch, other_roster=named_rosters["opus_p10"][0], plain_refused=True)
     assert claim_named("pro_kimi_p9p10_off", ranked_campaign.DEEPSEEK_V4_PRO) is None
+
+    # 28. Migration 954: the three GPT-6.2 Sol rosters (sol_p10, sol_p9, sol_p8), one slot per unit on
+    # the Opus rosters' units, 300,000 micro-USD per job on Sol's azure route, multi-turn by name,
+    # reached only through the named-batch check. Only one canary per panel is approved (first two
+    # units), and each approved scope says safety retention was in effect.
+    install(p, 954)
+    install(p, 954)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 117
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s AND purpose LIKE %s",
+                 ("SN71 P-panel GPT-6.2-Sol %", "%safety retention in effect%"), owner=True) == [3, 6, 1_800_000]
+    for stage in collection_p_panel_spec.SOL_STAGES:
+        _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+        nb_routes = collection_p_panel_spec.stage_routes(stage)
+        assert nb_routes == {ranked_campaign.SOL: "azure"} and nb_routes in ranked_campaign.EVALUATION_ROUTE_SETS
+        named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                                collection_p_panel_spec.stage_caps(stage), nb_routes)
+        assert named_rosters[stage][1] == named_rosters["opus_" + stage.removeprefix("sol_")][1]
+        assert claim_named(stage, ranked_campaign.SOL) is None
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "slots:2-52", True)
+        canary = prioritize(stage, "canary", True)
+        assert (canary["applied"], canary["slot_count"]) == (True, 2)
+        nb_cases = named_rosters[stage][1]
+        for slot in (0, 1):
+            job = claim_named(stage, ranked_campaign.SOL)
+            assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                nb_batch, slot, nb_cases[slot], 300_000)
+            settle_eval(job, "azure", f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                        roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+        assert p.sql(canary_sql, (nb_batch,), owner=True) is True
+        assert claim_named(stage, ranked_campaign.SOL) is None

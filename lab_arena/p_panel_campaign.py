@@ -47,8 +47,9 @@ ROSTER_ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in ROSTER_MO
 ROSTER_CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in ROSTER_MODELS}
 # Every model a default-reasoning P-panel request may name: the roster models, the frontier arm and
 # Sol. Opus and Sol run only on their own named stages (the gateway checks the stage).
-# DeepSeek V4.1 Flash 1214 (Poet PR 688) runs on its own named stages only, on Cloudflare, in two
-# settings: provider default and reasoning off (effort "none", REASONING_OFF_OPTIONS).
+# DeepSeek V4.1 Flash 1214 (Poet PR 688) runs on its own named stages only, in two settings: provider
+# default and reasoning off (effort "none", REASONING_OFF_OPTIONS). Its route is parasail/fp8 since Poet
+# PR 704; the Cloudflare stages before it are retired (collection_p_panel_spec.RETIRED_STAGES).
 FLASH_1214_MODELS = (ranked_campaign.DEEPSEEK_V41_FLASH_1214,)
 DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS + SOL_MODELS + FLASH_1214_MODELS
 DEFAULT_ROUTES = {model: ranked_campaign.provider_policy(model)["only"][0] for model in DEFAULT_MODELS}
@@ -60,7 +61,18 @@ DEFAULT_ROUTES = {model: ranked_campaign.provider_policy(model)["only"][0] for m
 # 8,192 tokens at its 10 USD/M ceiling); a run the cap ends is unfunded and counts as a failure.
 OFF_TEACHER_PAIRS = dict(zip(("pro_kimi", "qwen_flash", "mistral_nemotron"), ranked_campaign.P_PANEL_OFF_PAIRS))
 OFF_MODELS = tuple(model for pair in OFF_TEACHER_PAIRS.values() for model in pair) + FLASH_1214_MODELS
-OFF_ROUTES = dict(ranked_campaign.P_PANEL_OFF_ROUTES) | ranked_campaign.P_PANEL_FLASH_1214_ROUTES
+# The one route each model's reasoning-off requests name now. Kimi K3.1 Pro runs reasoning off alone on
+# deepinfra/bf16 (wave 1, roster B, Poet PR 687): the pair stage's baseten/fp8 lacks structured output, so
+# pro_kimi_p9p10_off keeps that frozen route in its manifest and its Kimi slots are no longer bound.
+OFF_ROUTES = (dict(ranked_campaign.P_PANEL_OFF_ROUTES) | ranked_campaign.P_PANEL_KIMI_ROUTES
+              | ranked_campaign.P_PANEL_FLASH_1214_ROUTES)
+# Routes earlier rosters froze and no request names any more, by (model, reasoning off). A report
+# replays those rosters' stored rows on them; the gateway never pays a request on them.
+RETIRED_ROUTES = {
+    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, False): ("cloudflare",),
+    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, True): ("cloudflare",),
+    (ranked_campaign.KIMI_K31_PRO, True): ("baseten/fp8",),
+}
 # The off switch each model's frozen requests carry. Flash 1214's card switches it off with effort "none".
 REASONING_OFF_OPTIONS = {ranked_campaign.DEEPSEEK_V41_FLASH_1214: {"reasoning": {"effort": "none"}}}
 OFF_CAP_MICROUSD = 150_000
@@ -73,12 +85,17 @@ class PPanelCampaignError(RuntimeError):
     pass
 
 
-def provider_policy(model: str, reasoning_off: bool = False) -> dict[str, Any]:
+def provider_policy(model: str, reasoning_off: bool = False, frozen_route: str | None = None) -> dict[str, Any]:
+    """The provider block of a request. `frozen_route` replays a retired roster's rows on its own route."""
     if model not in (OFF_MODELS if reasoning_off else DEFAULT_MODELS):
         raise PPanelCampaignError("model outside the P-panel roster")
     policy = ranked_campaign.provider_policy(model)
     if reasoning_off:
         policy["only"] = [OFF_ROUTES[model]]
+    if frozen_route is not None and frozen_route != policy["only"][0]:
+        if frozen_route not in RETIRED_ROUTES.get((model, reasoning_off), ()):
+            raise PPanelCampaignError("route outside the P-panel roster")
+        policy["only"] = [frozen_route]
     return policy
 
 
@@ -91,7 +108,7 @@ def route(model: str, reasoning_off: bool = False) -> str:
 
 
 def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: str = "v1",
-                  reasoning_off: bool = False) -> dict[str, Any]:
+                  reasoning_off: bool = False, frozen_route: str | None = None) -> dict[str, Any]:
     registered = cases.case(unit, protocol)
     messages, response_format = opening.get("messages"), opening.get("response_format")
     # Reasoning off runs under action protocol v1, except Flash 1214's heldout-P8 stage (v2). The gateway
@@ -110,7 +127,7 @@ def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: s
         if set(message) != {"role", "content"} or message["role"] != expected or not isinstance(message["content"], str):
             raise PPanelCampaignError("invalid P-panel turn")
     request = {"model": model, "messages": messages, "response_format": response_format,
-               "max_tokens": MAX_OUTPUT_TOKENS, "provider": provider_policy(model, reasoning_off),
+               "max_tokens": MAX_OUTPUT_TOKENS, "provider": provider_policy(model, reasoning_off, frozen_route),
                "usage": {"include": True}}
     if not reasoning_off:
         return request
@@ -154,7 +171,8 @@ def reasoning_trace(reply: Mapping[str, Any]) -> dict[str, Any]:
 
 def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
              *, seconds: float = SECONDS_PER_UNIT, clock: Callable[[], float] = time.monotonic,
-             protocol: str = "v1", reasoning_off: bool = False) -> dict[str, Any]:
+             protocol: str = "v1", reasoning_off: bool = False,
+             frozen_route: str | None = None) -> dict[str, Any]:
     """The worker loop. Operational failures raise; every model-caused end is graded."""
     if model not in (OFF_MODELS if reasoning_off else DEFAULT_MODELS) or not callable(provider_call):
         raise PPanelCampaignError("unsupported model or provider callback")
@@ -170,7 +188,7 @@ def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, 
         if clock() - started >= seconds:
             end = "time_limit"
             break
-        request = build_request(unit, model, opening, protocol, reasoning_off)
+        request = build_request(unit, model, opening, protocol, reasoning_off, frozen_route)
         wire_sha256.append(digest(request))
         reply = provider_call(json.loads(json.dumps(request)))
         if not isinstance(reply, Mapping) or reply.get("model") not in (model, ranked_campaign.REVISIONS[model]):
@@ -205,7 +223,7 @@ def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, 
             "hard_fail": opening["hard_fail"], "verdict": opening["verdict"],
             "tool_call_counts": opening["tool_call_counts"], "counts": counts, "wire_sha256": wire_sha256,
             "seconds": round(clock() - started, 6), "evaluation_only": True, "training_export": False,
-            "provider": provider_policy(model, reasoning_off),
+            "provider": provider_policy(model, reasoning_off, frozen_route),
             "settings": {"max_turns": cases.MAX_TURNS, "max_output_tokens": MAX_OUTPUT_TOKENS,
                          "seconds_per_unit": seconds, "temperature": "provider default",
                          "reasoning": "off" if reasoning_off else "provider default"},
@@ -217,7 +235,7 @@ def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, 
 
 def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, seconds: float = SECONDS_PER_UNIT,
            recorded_finish: str | None = None, protocol: str = "v1",
-           reasoning_off: bool = False) -> dict[str, Any]:
+           reasoning_off: bool = False, frozen_route: str | None = None) -> dict[str, Any]:
     """Re-run the unit from its stored exchanges; the stored grade is never trusted.
 
     `recorded_finish` carries a time limit, the one end that depends on the clock rather than the
@@ -245,13 +263,13 @@ def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, s
     else:
         clock = lambda: 0.0  # noqa: E731
     grade = run_case(root, unit, model, original, seconds=seconds, clock=clock, protocol=protocol,
-                     reasoning_off=reasoning_off)
+                     reasoning_off=reasoning_off, frozen_route=frozen_route)
     if next(remaining, None) is not None or grade["counts"]["requests"] != len(exchanges):
         raise PPanelCampaignError("replay did not consume every stored exchange")
     return grade
 
 
 __all__ = ["CAPS_MICROUSD", "DEFAULT_MODELS", "DEFAULT_ROUTES", "FLASH_1214_MODELS", "FRONTIER_MODELS", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "OFF_CAP_MICROUSD", "OFF_MODELS",
-           "OFF_ROUTES", "OFF_TEACHER_PAIRS", "PPanelCampaignError", "REASONING_OFF_OPTIONS", "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS",
+           "OFF_ROUTES", "OFF_TEACHER_PAIRS", "PPanelCampaignError", "REASONING_OFF_OPTIONS", "RETIRED_ROUTES", "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS",
            "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT", "SOL_MODELS", "TEACHER_PAIRS", "build_request",
            "provider_policy", "reasoning_trace", "replay", "route", "run_case", "wire_hash"]

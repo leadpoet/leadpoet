@@ -55,7 +55,8 @@ def stage_batches():
     return {p_spec.batch_id(stage): stage for stage in p_spec.ALL_STAGES}
 
 
-def replay(root, unit, model, exchanges, recorded_finish=None, protocol="v1", reasoning_off=False):
+def replay(root, unit, model, exchanges, recorded_finish=None, protocol="v1", reasoning_off=False,
+           frozen_route=None):
     """Re-run one unit from its stored exchanges; each stored response must match its digest and bill."""
     if not isinstance(exchanges, list):
         raise ValueError("P-panel replay needs the stored exchanges")
@@ -65,7 +66,7 @@ def replay(root, unit, model, exchanges, recorded_finish=None, protocol="v1", re
                 or type(record.get("cost_microusd")) is not int or record["cost_microusd"] < 0):
             raise ValueError("P-panel replay differs from the original provider exchange")
     return campaign.replay(root, unit, model, exchanges, recorded_finish=recorded_finish, protocol=protocol,
-                           reasoning_off=reasoning_off)
+                           reasoning_off=reasoning_off, frozen_route=frozen_route)
 
 
 def reasoning_off_check(exchanges):
@@ -167,7 +168,10 @@ def report_jobs(harness, jobs, objects, stage):
             if (not isinstance(stored, dict)
                     or (artifact.get("slot"), artifact.get("job_id"), artifact.get("unit")) != (slot, job["job_id"], unit)):
                 raise ValueError("P-panel artifact differs from its lease")
-            grade = replay(harness, unit, model, artifact.get("exchanges"), stored.get("finish"), protocol, off)
+            # Rows replay on the route the stage's manifest froze, which a retired stage no longer serves
+            # (Flash 1214 on Cloudflare, Kimi on baseten/fp8).
+            grade = replay(harness, unit, model, artifact.get("exchanges"), stored.get("finish"), protocol, off,
+                           p_spec.stage_routes(stage)[model])
             settled = sum(row["cost_microusd"] for row in artifact["exchanges"])
             if not _same_grade(grade, stored) or settled != artifact.get("settled_microusd"):
                 raise ValueError("P-panel report differs from original exchanges or costs")

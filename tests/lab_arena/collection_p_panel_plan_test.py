@@ -43,6 +43,14 @@ BATCHES = {
     "flash1214_p10": "pool-8f887f6bc2387430a199412479199e39e05f3e649e55b6855cdb997591b03e23",
     "flash1214_p9": "pool-60822a4659eb71458041003014fab8b6358e8d86b14b973c1b5287971e23abc9",
     "flash1214_p8": "pool-dc4100cc5313f762ab3ee4708570200c298ef99416b5d69779b91714edc39e91",
+    "flash1214_parasail_p10_off": "pool-abb9e95389a9204baad5a89ca83e3a220c3518a898d6ae15430ad7f842eee09a",
+    "flash1214_parasail_p9_off": "pool-daa04adcad98bc83ab79ede57b71fa77fe01db22fbbbac152f44bd26584487aa",
+    "flash1214_parasail_p8_off": "pool-f7cf3a33eb2951ce3c1cc7ff5997d9b88d34eb51595153d4c20007223740d6f5",
+    "flash1214_parasail_p10": "pool-660559d719d7f6ab73e337dc951ab01f315d96cfbf84b37bfdc4cdbbd661df94",
+    "flash1214_parasail_p9": "pool-3bb0450c9b895b7c2d8e14f073c82a5c67314417e5926d336d3a9d47ea53435e",
+    "flash1214_parasail_p8": "pool-b4e992855f85d56d6c56cdcb5ef9375e59049c92e3b7da08e533cfded3eb136e",
+    "kimi_p10_off": "pool-4548bf4218c8d487074e2be487fa80da749d34debcd00bb78328312f5f7304d2",
+    "kimi_p9_off": "pool-a92d79d6db9b285aead2f4e5ef362deefd756df0b1277f7939d30ee3b35536e8",
 }
 # The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
 TEACHERS = {
@@ -66,16 +74,25 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     manifest, batch, _ = spec.plan(stage)
     assert batch == spec.batch_id(stage) == BATCHES[stage]
     off = spec.stage_reasoning_off(stage)
-    routes = {model: (campaign.OFF_ROUTES if off else campaign.DEFAULT_ROUTES)[model]
-              for model in spec.stage_models(stage)}
-    assert routes == spec.stage_routes(stage) == {arm["model"]: arm["route"] for arm in manifest["arms"]}
+    current = {model: (campaign.OFF_ROUTES if off else campaign.DEFAULT_ROUTES)[model]
+               for model in spec.stage_models(stage)}
+    routes = spec.stage_routes(stage)
+    assert routes == {arm["model"]: arm["route"] for arm in manifest["arms"]}
+    # A stage's frozen routes are the ones its requests name now, except where a later roster took over:
+    # Flash 1214 left Cloudflare (retired stages) and Kimi's reasoning-off requests left baseten/fp8.
+    if stage in spec.RETIRED_STAGES:
+        assert routes == {ranked_campaign.DEEPSEEK_V41_FLASH_1214: "cloudflare"} != current
+    elif stage == "pro_kimi_p9p10_off":
+        assert routes == {**current, ranked_campaign.KIMI_K31_PRO: "baseten/fp8"} != current
+    else:
+        assert routes == current
     assert (routes == campaign.ROUTES) == (stage in spec.STAGES + spec.V2_STAGES)
     for raw in (manifest, json.loads(json.dumps(manifest))):
         loaded = load_experiment(raw, None)
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * len(manifest["arms"]) == len(spec.plan(stage)[2])
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 26
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 34
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

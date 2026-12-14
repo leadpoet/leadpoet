@@ -13,6 +13,50 @@ def test_paid_status_is_not_a_task_verdict_and_diagnostics_stay_visible(monkeypa
     assert result[k] == {"pass": 1, "fail": 1, "incomplete": 1, "excluded": 1}
 
 
+def test_report_only_compares_potential_matches_and_reads_reasoning_once(monkeypatch):
+    from collections import Counter, defaultdict
+    from scripts import freeze_sales_sandbox as training
+    from tests.lab_arena.collection_hosted_inkling_c3_test import _hosted_inkling_row
+
+    teacher = row("teacher", FAR, 1, True)
+    teacher["tokens"]["reasoning_tokens"] = 10  # Still counts as a prospective teacher.
+    negative = _hosted_inkling_row("negative", 1, False)
+    positive = _hosted_inkling_row("positive", 2, True)
+    excluded = row("excluded", FAR, 3, True)
+    excluded["training_exclusion"] = "historical_fault"
+    second = row("second", FAR, 4, True)
+    second["experiment"]["program"]["collection"] = "C2"
+    rows = [teacher, negative, positive, excluded, second, row("failed", FAR, 5, False)]
+    teacher["messages"].append({"role": "assistant", "content": "done"})
+    teacher.update(label_turns=[2, 3], no_loss_turns=[2])
+    metrics = {"patterns": defaultdict(set), "capture": Counter()}
+    compared = []
+    reads = []
+    actions = training._assistant_actions
+    reasoning = training.reasoning
+
+    def track_actions(messages):
+        compared.append(next(r["run_id"] for r in rows if r["messages"] is messages))
+        return actions(messages)
+
+    def track_reasoning(message):
+        reads.append(id(message))
+        return reasoning(message)
+
+    monkeypatch.setattr(training, "_assistant_actions", track_actions)
+    monkeypatch.setattr(training, "reasoning", track_reasoning)
+    reasons = Counter()
+    _, recipes, sources = report._count_released(
+        ((record, None, "archive") for record in rows), reasons, metrics
+    )
+    assert compared == ["teacher", "negative"]
+    assert recipes["A4"] == recipes["A7"] == 1
+    assert sources["P9", "base", FAR] == {"A4": 1, "A7": 1}
+    assert reasons == {"historical_fault": 1}
+    assert len(set(reads)) == len(reads) == metrics["capture"]["assistant_messages"] == 7
+    assert metrics["capture"]["messages_with_readable_reasoning"] == 6
+
+
 def test_unreleased_work_uses_frozen_snapshot_membership(tmp_path, monkeypatch):
     from collections import Counter, defaultdict
     import json

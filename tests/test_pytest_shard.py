@@ -123,13 +123,30 @@ def test_malformed_timings_fail_closed(use_timings, timings):
         assign(["a.py::test_case"], 8)
 
 
-def test_committed_timings_fill_all_shards_evenly():
+def _assert_shared_loads_balanced(count, exclusive):
     timings = load_timings()
+    alone = pytest_shard.load_exclusive() if exclusive else set()
     nodes = [f"{module}::test_{case:02}" for module in timings for case in range(40)]
-    loads = [0.0] * 64
-    for node, index in assign(nodes, 64).items():
-        loads[index] += timings[node.split("::")[0]] / 40
+    loads = [0.0] * (count - exclusive)
+    for node, index in assign(nodes, count, exclusive).items():
+        module = module_for(node)
+        if module in alone:
+            assert len(loads) <= index < count
+        else:
+            loads[index] += timings[module] / 40
     assert max(loads) - min(loads) <= 0.05 * max(loads)
+
+
+def test_committed_timings_fill_all_shards_evenly():
+    _assert_shared_loads_balanced(64, 0)
+
+
+def test_committed_timings_balance_the_deployed_ci_partitions():
+    import yaml
+
+    workflow = ROOT / ".github/workflows/deploy-checks.yml"
+    env = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["env"]
+    _assert_shared_loads_balanced(int(env["SHARD_COUNT"]), int(env["EXCLUSIVE_JOBS"]))
 
 
 def test_timing_refresh_takes_medians_of_verified_runs(tmp_path, monkeypatch):

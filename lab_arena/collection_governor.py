@@ -209,10 +209,14 @@ class GovernedIntake(CollectionIntake):
                     pass
         return dict(job, lease_token=token) if job else job
 
-    def prices(self, model):
+    def prices(self, model, *, roster=None):
         pair = correction_pair(self.routes)
         if not pair:
-            return self._route_prices(model)
+            # `roster` names a safety-retention roster (collection_prices.SAFETY_RETENTION_ROSTERS);
+            # endpoint_prices still refuses it unless the roster, routes and model all match.
+            return self._route_prices(model, roster=roster)
+        if roster is not None:
+            raise ValueError("a correction pair has no safety-retention roster")
         # Don't buy half of a comparison. Keep a failed check scoped to its route.
         if model not in pair:
             raise ValueError("unexpected correction assignment")
@@ -251,10 +255,12 @@ class GovernedIntake(CollectionIntake):
                     raise HeldRoute(model, exc, whole_pack=True) from exc
         return super().claim_pool(experiment, harness_commit, expected_model=expected_model)
 
-    def _route_prices(self, model, *, training=False):
+    def _route_prices(self, model, *, training=False, roster=None):
         try:
             if training:
                 return endpoint_prices(self.routes, models=[model], correction=True)
+            if roster is not None:
+                return endpoint_prices(self.routes, models=[model], roster=roster)
             return endpoint_prices(self.routes, models=[model])
         except CatalogError as exc:
             # With no preflight, there is no provider POST or ambiguous lease.

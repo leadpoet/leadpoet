@@ -104,7 +104,7 @@ def client():
 
 
 @lru_cache(maxsize=48)
-def route_prices(model, route, minute, *, correction=False, standing=False):
+def route_prices(model, route, minute, *, correction=False, standing=False, roster=None):
     # Only a bounded roster of approved models may reach this public catalog lookup.
     # A standing (or research) call is priced as standing collection even when an
     # evaluation roster pins the same model on the same route: the evaluation
@@ -112,6 +112,14 @@ def route_prices(model, route, minute, *, correction=False, standing=False):
     from lab_arena.collection_broker import VERSIONS
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
     from lead_order_vault import icp_fit
+    if roster is not None:
+        # Only a named safety-retention roster (collection_prices.SAFETY_RETENTION_ROSTERS) is priced on
+        # its own routes; endpoint_prices refuses any roster, route or model outside that allowance.
+        from lab_arena import collection_p_panel_spec
+        if correction or standing or collection_p_panel_spec.stage_routes(roster).get(model) != route:
+            raise ValueError("standing_vault_invalid_route")
+        return endpoint_prices(collection_p_panel_spec.stage_routes(roster), models=[model],
+                               roster=roster)["models"][model]
     if not correction and not standing and icp_fit.ROUTES.get(model) == route:
         return endpoint_prices(icp_fit.ROUTES, models=[model])["models"][model]
     from lab_arena import ranked_campaign
@@ -358,6 +366,8 @@ def consume(database, document, caller):
     }:
         raise ValueError("standing_vault_invalid")
     model, route = document["model"], document["route"]
+    # Set only for a P-panel Sol request bound to its own roster (below).
+    safety_retention_roster = None
     if evaluation:
         from lab_arena import collection_gtm_workflows, collection_icp_fit, ranked_campaign, ranked_cases
         turn = int(document["request"][5:])
@@ -474,7 +484,7 @@ def consume(database, document, caller):
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or unit is None
                     or (protocol != "v1" and stage is None)
-                    or (model in p_panel_campaign.FRONTIER_MODELS and stage is None)
+                    or (model in p_panel_campaign.FRONTIER_MODELS + p_panel_campaign.SOL_MODELS and stage is None)
                     or "sha256:" + p_panel_cases.case(unit, protocol)["action_schema_sha256"]
                     != document["response_schema_sha256"]
                     or (stage is not None and (model not in collection_p_panel_spec.stage_models(stage)
@@ -508,6 +518,9 @@ def consume(database, document, caller):
             if matched_off:
                 stage = off_stage
             p_panel_batch = collection_p_panel_spec.batch_id(stage) if stage is not None else None
+            # Sol is priced only through its own roster's named safety-retention allowance.
+            if stage in collection_p_panel_spec.SOL_STAGES:
+                safety_retention_roster = stage
             matched = []
             strict_ranked = False
         else:
@@ -574,7 +587,8 @@ def consume(database, document, caller):
 
         if model != REFERENCE_MODEL or route != REFERENCE_ROUTE:
             raise ValueError("standing_vault_invalid_route")
-    price = route_prices(model, route, int(time.time() // 60), standing=not (measurement or evaluation)).copy()
+    price = route_prices(model, route, int(time.time() // 60), standing=not (measurement or evaluation),
+                         **({"roster": safety_retention_roster} if safety_retention_roster else {})).copy()
     limits = document["limits"]
     if not isinstance(limits, dict) or set(limits) != {
         "prompt",

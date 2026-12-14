@@ -124,6 +124,8 @@ def blinded_summary(report):
     summary = {"batch": report["batch"], "stage": report["stage"], "use": report["use"], "arms": arms}
     if "reasoning_off" in report:
         summary["reasoning_off"] = report["reasoning_off"]
+    if "safety_retention" in report:
+        summary["safety_retention"] = report["safety_retention"]
     return summary
 
 
@@ -137,6 +139,7 @@ def report_jobs(harness, jobs, objects, stage):
     batch, slots = roster.batch_id, roster.slots
     protocol = p_spec.stage_protocol(stage)
     off = p_spec.stage_reasoning_off(stage)
+    retention = stage in p_spec.SOL_STAGES
     by_slot = {}
     for job in jobs:
         slot = job.get("slot")
@@ -152,6 +155,9 @@ def report_jobs(harness, jobs, objects, stage):
                **dict.fromkeys(_GRADE_FIELDS)}
         if off:
             row.update(dict.fromkeys(_REASONING_FIELDS))
+        if retention:
+            # Every Sol row ran (or would run) on an endpoint whose tier keeps safety retention.
+            row["safety_retention"] = "in_effect"
         job = by_slot.get(slot)
         status = job["status"] if job else "running"
         if status == "accepted":
@@ -176,6 +182,8 @@ def report_jobs(harness, jobs, objects, stage):
         rows.append(row)
     report = {"schema": REPORT_SCHEMA, "batch": batch, "stage": stage, "use": "evaluation_only",
               "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.pins(protocol)[0], "rows": rows}
+    if retention:
+        report["safety_retention"] = {"in_effect": True, "inputs": "synthetic", "training": "quarantined"}
     if off:
         # A teacher whose route ignored the off switch is reported on its own line: those rows show its
         # strength with thinking on and never answer the reasoning-off question. No reply text is kept.
@@ -214,6 +222,9 @@ def _verified_draw(spec, job, owner_lookup):
 
 def execute(spec, harness, intake, database, objects, transport, pricing, owner_lookup, epoch,
             before_claim=None, on_settled=None):
+    if spec.raw.get("stage") in p_spec.SOL_STAGES and callable(pricing):
+        # A Sol roster is priced under its own named safety-retention allowance, and only it.
+        pricing = partial(pricing, roster=spec.raw["stage"])
     job, prices = claim_at_current_price(partial(intake.claim_pool, spec, cases.HARNESS_COMMIT),
                                          pricing, before_claim=before_claim)
     if not job:

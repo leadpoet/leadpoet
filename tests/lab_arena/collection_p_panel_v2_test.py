@@ -847,3 +847,44 @@ def test_963_chains_onto_954_and_registers_only_the_eight_single_model_rosters()
         assert f"('{summary['scope_sha256']}',{size},{150_000 * size}::bigint)" in sql
         total = [total[0] + size, total[1] + 150_000 * size]
     assert total == [10, 1_500_000]
+
+
+OPEN_TEACHER_BATCHES = SCRIPTS / "964-approve-p-panel-open-teacher-batches.sql"
+# 964: the rest of each 963 roster after its canary. Pro canaries are slots 0-1 and Flash canaries slot 0;
+# the canary gate checks slots 0 and 1, so each Flash receipt starts at slot 1.
+OPEN_TEACHER_RECEIPTS = [
+    ("pro_p10_off", "slots:2-200", "b67dfb90d3fd1ea6a638dda7a961c34e803157155e35908c2ca473769caaa9dd"),
+    ("pro_p9_off", "slots:2-200", "20d05702deafe44b22970f3b69d68679fbb0f7944e4780b3ba69b7df5befb2b8"),
+    ("flash1214_p10_off", "slots:1-200", "a2dc4779e9a4a868a837698aa2fd259ee031cacf346f9c356544b88a6c8bb99e"),
+    ("flash1214_p9_off", "slots:1-200", "070c0a29113a43a4dfdf2abbe69a02725d7e0e2f7bd5c214266f764d97ffa2bc"),
+    ("flash1214_p8_off", "slots:1-200", "6558fcb4d7271cdefe329fe668f2554a22938c38cef398143c651390bb622037"),
+    ("flash1214_p10", "slots:1-200", "9bef6abae102fbc70532006515e59122a32a043c68f05e8748de2be09d304483"),
+    ("flash1214_p9", "slots:1-200", "14956ea95d855f129b0a26f582697ffa6e781d9c5d098572c955d501d141be18"),
+    ("flash1214_p8", "slots:1-200", "05d9e5bc2d1a39a2b7042ebce776cf130fae936cf65966f6a827bdafe6d25171"),
+]
+
+
+@pytest.mark.parametrize("stage,scope,digest_hex", OPEN_TEACHER_RECEIPTS)
+def test_964_approves_the_planned_rest_of_each_single_model_roster(stage, scope, digest_hex):
+    from scripts.collection_p_panel import preview
+
+    sql = _sql(OPEN_TEACHER_BATCHES)
+    receipt, summary = preview(stage, scope)
+    first = 2 if stage.startswith("pro_") else 1
+    slots = [row[1] for row in receipt["slots"]]
+    assert summary["batch"] == spec.batch_id(stage) and f"'{summary['batch']}'" in sql
+    assert slots == list(range(first, 200)) and len(slots) <= 200
+    assert (summary["scope_sha256"], summary["selected_slots"], summary["maximum_inference_microusd"]) == (
+        digest_hex, 200 - first, 150_000 * (200 - first))
+    assert sql.count(f"'{digest_hex}'") == 2 and f"('{digest_hex}',{200 - first},{150_000 * (200 - first)}::bigint)" in sql
+    assert [row[2] for row in receipt["slots"]] == [slot[2] for slot in spec.plan(stage)[2]][first:200]
+
+
+def test_964_approves_only_those_receipts_and_changes_nothing_else():
+    sql = _sql(OPEN_TEACHER_BATCHES)
+    assert _numbers().count(964) == 1
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(d for _, _, d in OPEN_TEACHER_RECEIPTS)
+    assert {stage for stage, _, _ in OPEN_TEACHER_RECEIPTS} == set(spec.SOLO_STAGES)
+    assert "<> 8 THEN" in sql and "approved 964 evaluation scopes differ" in sql
+    assert "'migration 964 requires migration 963'" in sql and sql.count("SN71 P-panel") == 8
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "DELETE " not in sql.upper() and "UPDATE " not in sql.upper()

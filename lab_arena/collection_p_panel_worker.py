@@ -55,7 +55,8 @@ def stage_batches():
     return {p_spec.batch_id(stage): stage for stage in p_spec.ALL_STAGES}
 
 
-def replay(root, unit, model, exchanges, recorded_finish=None, protocol="v1", reasoning_off=False):
+def replay(root, unit, model, exchanges, recorded_finish=None, protocol="v1", reasoning_off=False,
+           frozen_route=None):
     """Re-run one unit from its stored exchanges; each stored response must match its digest and bill."""
     if not isinstance(exchanges, list):
         raise ValueError("P-panel replay needs the stored exchanges")
@@ -65,7 +66,7 @@ def replay(root, unit, model, exchanges, recorded_finish=None, protocol="v1", re
                 or type(record.get("cost_microusd")) is not int or record["cost_microusd"] < 0):
             raise ValueError("P-panel replay differs from the original provider exchange")
     return campaign.replay(root, unit, model, exchanges, recorded_finish=recorded_finish, protocol=protocol,
-                           reasoning_off=reasoning_off)
+                           reasoning_off=reasoning_off, frozen_route=frozen_route)
 
 
 def reasoning_off_check(exchanges):
@@ -167,7 +168,10 @@ def report_jobs(harness, jobs, objects, stage):
             if (not isinstance(stored, dict)
                     or (artifact.get("slot"), artifact.get("job_id"), artifact.get("unit")) != (slot, job["job_id"], unit)):
                 raise ValueError("P-panel artifact differs from its lease")
-            grade = replay(harness, unit, model, artifact.get("exchanges"), stored.get("finish"), protocol, off)
+            # Rows replay on the route the stage's manifest froze, which a retired stage no longer serves
+            # (Flash 1214 on Cloudflare, Kimi on baseten/fp8).
+            grade = replay(harness, unit, model, artifact.get("exchanges"), stored.get("finish"), protocol, off,
+                           p_spec.stage_routes(stage)[model])
             settled = sum(row["cost_microusd"] for row in artifact["exchanges"])
             if not _same_grade(grade, stored) or settled != artifact.get("settled_microusd"):
                 raise ValueError("P-panel report differs from original exchanges or costs")
@@ -196,6 +200,14 @@ def report_jobs(harness, jobs, objects, stage):
     return report
 
 
+def stage_runnable(stage):
+    """Whether every model of a stage still sends its requests on the route the stage froze."""
+    if stage in p_spec.RETIRED_STAGES:
+        return False
+    off = p_spec.stage_reasoning_off(stage)
+    return all(campaign.route(model, off) == route for model, route in p_spec.stage_routes(stage).items())
+
+
 def _verified_draw(spec, job, owner_lookup):
     """Bind the loaded experiment and claimed lease to the same frozen slot."""
     stage = spec.raw["stage"]
@@ -222,6 +234,10 @@ def _verified_draw(spec, job, owner_lookup):
 
 def execute(spec, harness, intake, database, objects, transport, pricing, owner_lookup, epoch,
             before_claim=None, on_settled=None):
+    if not stage_runnable(spec.raw.get("stage")):
+        # A retired roster (Flash 1214 on Cloudflare) or one with a route no request names any more
+        # (pro_kimi_p9p10_off's Kimi on baseten/fp8) is never claimed: the gateway would refuse its runs.
+        return 0
     if spec.raw.get("stage") in p_spec.SOL_STAGES and callable(pricing):
         # A Sol roster is priced under its own named safety-retention allowance, and only it.
         pricing = partial(pricing, roster=spec.raw["stage"])

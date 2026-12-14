@@ -81,18 +81,21 @@ def test_an_off_stage_canary_is_one_unit_of_each_panel(stage):
     assert preview("price_check", "canary")[1]["selected_slots"] == 2
 
 
-def test_each_teacher_is_in_one_off_stage_and_kimi_alone_changes_route():
+def test_each_teacher_is_in_one_off_stage_and_only_flash_1214_leaves_its_ranked_route():
     # The six pair teachers, and Flash 1214 on its own stages (collection_p_panel_single_model_test.py).
     assert len(campaign.OFF_MODELS) == len(set(campaign.OFF_MODELS)) == 7
+    # Kimi's reasoning-off requests run on its ranked route again (roster B, 965); the pair stage keeps
+    # baseten/fp8 frozen in its manifest.
     assert {model: route for model, route in campaign.OFF_ROUTES.items()
             if route != ranked_campaign.ALL_ROUTES.get(model)} == {
-        KIMI_K31_PRO: "baseten/fp8", ranked_campaign.DEEPSEEK_V41_FLASH_1214: "cloudflare"}
+        ranked_campaign.DEEPSEEK_V41_FLASH_1214: "parasail/fp8"}
     for stage, pair in PAIRS.items():
         for model, _ in pair:
-            if model == DEEPSEEK_V4_PRO:
-                # Roster A (963) supersedes pro_kimi_p9p10_off for DeepSeek V4 Pro.
+            if model in (DEEPSEEK_V4_PRO, KIMI_K31_PRO):
+                # Rosters A (963) and B (965) supersede pro_kimi_p9p10_off for both its teachers.
+                prefix = "pro" if model == DEEPSEEK_V4_PRO else "kimi"
                 assert (spec.reasoning_off_stage(model, P9), spec.reasoning_off_stage(model, P10)) == (
-                    "pro_p9_off", "pro_p10_off")
+                    f"{prefix}_p9_off", f"{prefix}_p10_off")
             else:
                 assert spec.reasoning_off_stage(model, P9) == spec.reasoning_off_stage(model, P10) == stage
             assert spec.reasoning_off_stage(model, P8) is None
@@ -119,7 +122,7 @@ def test_an_off_request_switches_reasoning_off_on_its_own_route(monkeypatch):
     on = campaign.build_request(P9, KIMI_K31_PRO, opening)
     off = campaign.build_request(P9, KIMI_K31_PRO, opening, "v1", True)
     assert "reasoning" not in on and on["provider"]["only"] == ["deepinfra/bf16"]
-    assert off["reasoning"] == {"enabled": False} and off["provider"]["only"] == ["baseten/fp8"]
+    assert off["reasoning"] == {"enabled": False} and off["provider"] == on["provider"]
     assert {k: v for k, v in off.items() if k not in ("reasoning", "provider")} == {
         k: v for k, v in on.items() if k != "provider"}
     assert off["provider"]["max_price"] == on["provider"]["max_price"]
@@ -186,8 +189,10 @@ def test_an_off_request_is_bound_to_its_own_stage_batch(gate, stage, unit, turn)
         doc = _doc(model, unit, turn=turn)
         _consume(doc, calls)
         [(name, args)] = calls
-        # DeepSeek V4 Pro's reasoning-off requests bind to roster A (963), one stage per panel.
-        expected = (("pro_p9_off" if unit == P9 else "pro_p10_off") if model == DEEPSEEK_V4_PRO else stage)
+        # DeepSeek V4 Pro's reasoning-off requests bind to roster A (963) and Kimi's to roster B (965),
+        # one stage per panel.
+        panel = "p9" if unit == P9 else "p10"
+        expected = {DEEPSEEK_V4_PRO: f"pro_{panel}_off", KIMI_K31_PRO: f"kimi_{panel}_off"}.get(model, stage)
         assert name == "collection_consume_evaluation_request_v1" and args["p_batch"] == spec.batch_id(expected)
         assert (args["p_scenario"], args["p_model"], args["p_hash"]) == (cases.scenario_id(unit), model,
                                                                          doc["request_hash"])
@@ -203,10 +208,11 @@ def test_a_default_request_on_a_shared_route_keeps_the_job_row_path(gate):
 
 
 OFF_REFUSALS = {
-    # Kimi's default request on its off route matches no request that route may carry.
-    "kimi_default_on_baseten": (lambda: _doc(KIMI_K31_PRO, off=False, route="baseten/fp8"), "wire"),
-    # Kimi's off request on its default route matches no request that route may carry.
-    "kimi_off_on_deepinfra": (lambda: _doc(KIMI_K31_PRO, route="deepinfra/bf16"), "wire"),
+    # No Kimi request may name the pair stage's baseten/fp8 any more (roster B, 965).
+    "kimi_default_on_baseten": (lambda: _doc(KIMI_K31_PRO, off=False, route="baseten/fp8"), "policy"),
+    "kimi_off_on_baseten": (lambda: _doc(KIMI_K31_PRO, route="baseten/fp8"), "policy"),
+    # A request whose hash is neither setting's matches no request the route may carry.
+    "kimi_unknown_wire": (lambda: _doc(KIMI_K31_PRO, request_hash="e" * 64), "wire"),
     # Off stages run contact-P9 and contact-P10 only, and only the six teachers.
     "off_on_heldout_p8": (lambda: _doc(KIMI_K31_PRO, P8, route="baseten/fp8"), "policy"),
     "off_sonnet": (lambda: _doc(ranked_campaign.SONNET, off=False, route="baseten/fp8"), "policy"),

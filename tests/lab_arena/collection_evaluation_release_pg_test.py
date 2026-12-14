@@ -1495,26 +1495,47 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                  "WHERE enabled AND (purpose LIKE %s OR purpose LIKE %s)",
                  ("SN71 P-panel DeepSeek-V4-Pro reasoning-off %", "SN71 P-panel DeepSeek-V4.1-Flash-1214 %"),
                  owner=True) == [8, 10, 1_500_000]
-    for stage in collection_p_panel_spec.SOLO_STAGES:
-        _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
-        nb_routes = collection_p_panel_spec.stage_routes(stage)
-        (model, route), = nb_routes.items()
-        assert nb_routes in ranked_campaign.EVALUATION_ROUTE_SETS
-        named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
-                                collection_p_panel_spec.stage_caps(stage), nb_routes)
-        assert claim_named(stage, model) is None
-        size = collection_p_panel_spec.canary_size(stage)
-        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
-            prioritize(stage, f"slots:{size}-52", True)
-        canary = prioritize(stage, "canary", True)
-        assert (canary["applied"], canary["slot_count"]) == (True, size)
-        nb_cases = named_rosters[stage][1]
-        for slot in range(size):
-            job = claim_named(stage, model)
-            assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
-                nb_batch, slot, nb_cases[slot], 150_000)
-            settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
-                        roster=nb_batch, other_roster=rr_batch, plain_refused=True)
-        assert claim_named(stage, model) is None
+
+    def run_solo_canaries(stages):
+        for stage in stages:
+            _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+            nb_routes = collection_p_panel_spec.stage_routes(stage)
+            (model, route), = nb_routes.items()
+            assert nb_routes in ranked_campaign.EVALUATION_ROUTE_SETS
+            named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                                    collection_p_panel_spec.stage_caps(stage), nb_routes)
+            assert claim_named(stage, model) is None
+            size = collection_p_panel_spec.canary_size(stage)
+            with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                prioritize(stage, f"slots:{size}-52", True)
+            canary = prioritize(stage, "canary", True)
+            assert (canary["applied"], canary["slot_count"]) == (True, size)
+            nb_cases = named_rosters[stage][1]
+            for slot in range(size):
+                job = claim_named(stage, model)
+                assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                    nb_batch, slot, nb_cases[slot], 150_000)
+                settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                            roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+            assert claim_named(stage, model) is None
+
+    run_solo_canaries(collection_p_panel_spec.SOLO_STAGES[:8])
     # Roster A runs beside pro_kimi_p9p10_off, whose remaining DeepSeek V4 Pro slots stay unapproved.
     assert claim_named("pro_kimi_p9p10_off", ranked_campaign.DEEPSEEK_V4_PRO) is None
+
+    # 30. Migration 965: Flash 1214 reruns on parasail/fp8 (six rosters, one canary unit each, Poet PR 704)
+    # and wave 1, roster B runs Kimi K3.1 Pro alone on deepinfra/bf16 with reasoning off (two rosters, two
+    # canary units each, Poet PR 687). The Cloudflare rosters and their approvals are unchanged.
+    install(p, 965)
+    install(p, 965)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 133
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND (purpose LIKE %s OR purpose LIKE %s)",
+                 ("SN71 P-panel DeepSeek-V4.1-Flash-1214 parasail/fp8 %", "SN71 P-panel Kimi-K3.1-Pro %"),
+                 owner=True) == [8, 10, 1_500_000]
+    assert collection_p_panel_spec.SOLO_STAGES[8:] == (
+        "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
+        "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8", "kimi_p10_off", "kimi_p9_off")
+    run_solo_canaries(collection_p_panel_spec.SOLO_STAGES[8:])
+    # Kimi's pair-stage slots stay unapproved and unclaimed beside roster B.
+    assert claim_named("pro_kimi_p9p10_off", ranked_campaign.KIMI_K31_PRO) is None

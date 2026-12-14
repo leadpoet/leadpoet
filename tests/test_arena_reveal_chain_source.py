@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from leadpoet_canonical.chain_source_v2 import (
+    ChainSourceV2Error,
     last_update_storage_key,
     system_event_count_storage_key,
     system_events_storage_key,
@@ -434,6 +435,30 @@ def _measured_source(fixture: MeasuredArchiveFixture):
         kwargs["method"], kwargs["params"]
     )
     return source
+
+
+def test_finalized_block_hashes_are_reused_only_within_one_proof(monkeypatch):
+    fixture = ArchiveFixture()
+    source = _source(monkeypatch, fixture)
+    read = source._archive_call
+    heights = []
+
+    def counted(**kwargs):
+        if kwargs["method"] == "chain_getBlockHash":
+            heights.append(kwargs["params"][0])
+        return read(**kwargs)
+
+    source._archive_call = counted
+    result = _prove(source)
+    assert result["reveal_block"] == 105
+    assert {100, 104, 105} <= set(heights)
+    assert len(heights) == len(set(heights))
+
+    # A new proof must read and validate its own archive response.
+    fixture.hashes[100] = "invalid"
+    with pytest.raises(ChainSourceV2Error, match="reveal proof block hash"):
+        _prove(source)
+    assert heights.count(100) == 2
 
 
 def test_historical_reveal_succeeds_after_latest_head_passed_deadline(monkeypatch):

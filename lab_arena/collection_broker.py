@@ -134,6 +134,10 @@ class OpenRouterBudgetRefusal(CollectionCallError):
         }
 
 
+class BudgetRefusalCaptureError(OpenRouterBudgetRefusal, RawCaptureError):
+    """Capture failed, but the funding stop must still reach pool settlement."""
+
+
 class OpenRouterPolicyRefusal(CollectionCallError):
     """OpenRouter identified moderation or a guardrail in its structured 403 response."""
 
@@ -524,7 +528,7 @@ class CollectionBroker:
         return request_id
 
     def _save_interruption(
-        self, request_id, provider, content, exc, generation, secret, started_ms, ended_ms, outcome,
+        self, request_id, provider, content, reply, generation, secret, started_ms, ended_ms, outcome,
     ):
         """Private evidence only. Never publish an incomplete turn to a wire or replay pointer."""
         from lab_arena.collection_journal import WorkflowJournal
@@ -539,27 +543,33 @@ class CollectionBroker:
                 return broker._response_contains_credential(broker.ProviderResponse(0, {}, unescaped), secret)
             return False
 
-        body = exc.observed_body
+        interrupted = isinstance(reply, broker.ProviderTransportError)
+        body = reply.observed_body if interrupted else reply.body
+        status = reply.observed_status if interrupted else reply.status
+        receipt = getattr(reply, "vault_receipt", None)
         if body is None:
             state = "unavailable"
-        elif len(body) > broker._UPSTREAM_RESPONSE_CAPTURE_MAX_BYTES:
+        elif interrupted and len(body) > broker._UPSTREAM_RESPONSE_CAPTURE_MAX_BYTES:
             state = "over_limit"  # Transport sentinel, never an original body.
+        elif not interrupted and (reply.internal_provenance is not None or (
+                receipt is not None and receipt["document"]["outcome"] != "response")):
+            state = "synthetic"  # Includes a vault refusal in place of a key echo.
         elif contains_key(body):
             state = "credential_withheld"
         else:
-            state = "partial"
+            state = "partial" if interrupted else "received"
         run = self.job["job_id"]
         request = self._ledger_request_id(request_id)
         journal = WorkflowJournal(self.objects, self.job["batch_id"], run)
         journal.save_interrupted_call({
-            "outcome": outcome, "vault_receipt": getattr(exc, "vault_receipt", None),
+            "outcome": outcome, "vault_receipt": receipt,
             "run_id": run, "request_id": request, "provider": provider,
             "started_ms": started_ms, "ended_ms": ended_ms,
             "request_sha256": digest(content), "response_sha256": digest(body or b""),
-            "provider_generation_id": generation, "observed_status": exc.observed_status,
+            "provider_generation_id": generation, "observed_status": status,
             "complete": False, "body_state": state,
             "request_b64": None if contains_key(content) else base64.b64encode(content).decode(),
-            "body_b64": base64.b64encode(body).decode() if state == "partial" else None,
+            "body_b64": base64.b64encode(body).decode() if state in ("partial", "received") else None,
         })
 
     def _capture_raw(self, provider, request_id, status, body):
@@ -643,6 +653,17 @@ class CollectionBroker:
                 ended_ms=ended_ms, status=status, outcome=outcome, **fields,
             )
 
+        def capture_failed(reply, generation, outcome, ended_ms):
+            try:
+                self._save_interruption(
+                    request_id, provider, content, reply, generation, secret,
+                    started_ms if scoped is None else scoped.post_started_ms, ended_ms, outcome,
+                )
+            except Exception:
+                # A storage outage must still allow the original receipt and privacy checks.
+                return True
+            return False
+
         try:
             response = transport.send(
                 method="POST",
@@ -659,19 +680,11 @@ class CollectionBroker:
             # Keep the header ID for exact billing, never infer it from a partial body.
             receipt_id = exc.deepline_job_id if provider == "deepline" else exc.openrouter_generation_id
             provider_id = receipt_id if receipt_id and secret not in receipt_id else None
-            raw_capture_failed = False
             if openrouter_post:
                 ended_ms = time.time_ns() // 1_000_000
                 outcome = "not_forwarded" if getattr(exc, "forwarded", None) is False else "transport_error"
                 record_post(ended_ms, exc.observed_status, outcome)
-                try:
-                    # The vault may return a signed failure without a response body.
-                    self._save_interruption(
-                        request_id, provider, content, exc, provider_id, secret,
-                        started_ms if scoped is None else scoped.post_started_ms, ended_ms, outcome,
-                    )
-                except Exception:
-                    raw_capture_failed = True  # Still record the original reservation below.
+                raw_capture_failed = capture_failed(exc, provider_id, outcome, ended_ms)
             else:
                 raw_capture_failed = self._capture_raw(
                     provider, request_id, exc.observed_status or 0, exc.observed_body or b""
@@ -706,15 +719,19 @@ class CollectionBroker:
                 body = {}
         except (ValueError, UnicodeError, RecursionError):
             body = {}
+        if openrouter_post:
+            _, upstream_id = broker._openrouter_generation_identity(body, dict(response.headers))
+            if upstream_id and secret in upstream_id:
+                upstream_id = None
+            if response.status != 200:
+                # Preserve the original before diagnostics, cost readback or receipt I/O.
+                raw_capture_failed = capture_failed(response, upstream_id, "http_error", ended_ms)
         contains_credential = broker._response_contains_credential(response, secret)
         if openrouter_post:
             outcome = "withheld" if contains_credential or response.internal_provenance is not None else "response"
             record_post(ended_ms, response.status, outcome, body=body, headers=response.headers)
             cost = provider_costs.openrouter_cost(body)
             cost = None if cost is None else cost.microusd
-            _, upstream_id = broker._openrouter_generation_identity(
-                body, dict(response.headers)
-            )
             if cost is None and upstream_id is not None:
                 # Read back the exact original generation through the same account. No second paid POST.
                 try:
@@ -794,12 +811,13 @@ class CollectionBroker:
             except Exception:
                 # Record the charge even if private response storage is unavailable.
                 exchange_error = True
+        if (openrouter_post and response.status == 200 and not exchange_saved
+                and (identity_mismatch or contains_credential or cost is None)):
+            raw_capture_failed = capture_failed(response, upstream_id, "unverified_response", ended_ms)
         self._record_call(
             request_id, scoped, p_hash=digest(response.body), p_cost=cost,
             p_status=response.status, p_provider_id=upstream_id,
         )
-        if raw_capture_failed:
-            raise RawCaptureError("provider response capture failed after billing was recorded") from None
         if provider == "openrouter":
             if response.status == 200:
                 trusted = response.internal_provenance is None and not identity_mismatch and not contains_credential
@@ -817,6 +835,23 @@ class CollectionBroker:
             self._record_usage(request_id, body)
         if exchange_error:
             raise CollectionCallError("provider response capture failed after billing was recorded") from None
+        if provider == "openrouter" and response.status == 429 and hasattr(self.intake, "respect_retry_after"):
+            # The receipt trigger already applied the default cooldown. Honor a
+            # longer provider delay without touching the unresolved cost.
+            header = next((v for k, v in response.headers.items() if k.lower() == "retry-after"), None)
+            self.intake.respect_retry_after(model, header)
+        # Never convert missing evidence into an ordinary judge abstention or
+        # a training-eligible refusal. A typed funding stop still applies.
+        failure = CollectionCallError
+        if (provider == "openrouter" and response.status == 403
+                and response.internal_provenance is None and not contains_credential):
+            failure = _forbidden_response_type(body)
+        if raw_capture_failed:
+            if failure is OpenRouterBudgetRefusal:
+                raise BudgetRefusalCaptureError(
+                    request_id, digest(response.body), body["error"]["metadata"]["limit_source"]
+                )
+            raise RawCaptureError("provider response capture failed after billing was recorded") from None
         # A vendor usage/generation cost, including a nonzero one, always wins.
         # Only attest an authenticated pre-generation HTTP
         # refusal with a proved zero auxiliary-service ceiling. A failed lookup
@@ -848,11 +883,6 @@ class CollectionBroker:
                     None,
                     policy_attestation=policy_proof,
                 )
-        if provider == "openrouter" and response.status == 429 and hasattr(self.intake, "respect_retry_after"):
-            # The receipt trigger already applied the default cooldown. Honor a
-            # longer provider delay without touching the unresolved cost.
-            header = next((v for k, v in response.headers.items() if k.lower() == "retry-after"), None)
-            self.intake.respect_retry_after(model, header)
         if policy_proof and policy_ref and self.job["mode"] == "pilot" and self.job.get("attempt", 1) == 1:
             self._rpc(
                 "collection_record_throttle_hold_v1",
@@ -880,14 +910,8 @@ class CollectionBroker:
                     upstream_id,
                     None,
                 )
-            # The interruption journal stores the exception class. Never retain a
-            # provider's free-form moderation excerpt or change accounting on a 403.
-            failure = CollectionCallError
-            if (provider == "openrouter" and response.status == 403
-                    and response.internal_provenance is None and not contains_credential):
-                failure = _forbidden_response_type(body)
-                if failure is OpenRouterBudgetRefusal:
-                    raise OpenRouterBudgetRefusal(request_id, digest(response.body), body["error"]["metadata"]["limit_source"])
+            if failure is OpenRouterBudgetRefusal:
+                raise OpenRouterBudgetRefusal(request_id, digest(response.body), body["error"]["metadata"]["limit_source"])
             raise failure("provider reply unavailable or unverified")
         if model:
             if identity_mismatch:

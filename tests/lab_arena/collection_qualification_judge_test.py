@@ -74,7 +74,7 @@ def test_candidate_pair_cannot_enter_live_or_change_route_or_grade_own_model():
 
 @pytest.mark.parametrize("qualification", [True, False])
 def test_metered_judges_use_owner_funding_and_strict_routes(
-    transport, database, qualification
+    transport, database, qualification, tmp_path
 ):
     import json
     from lab_arena import broker
@@ -148,13 +148,16 @@ def test_metered_judges_use_owner_funding_and_strict_routes(
                 ).encode(),
             )
 
+    from lab_arena.collection_journal import WorkflowJournal
+    from lab_arena.service import LocalObjectStore
+
     channel = CollectionBroker(
         intake,
         transport,
         LocalTransport(),
         job,
         prices,
-        objects=None,
+        objects=LocalObjectStore(tmp_path),
         routes=routes,
         judge_key="test-judge-account",
     )
@@ -225,11 +228,18 @@ def test_metered_judges_use_owner_funding_and_strict_routes(
         assert gap["verifier_unavailable"]["reason"] == expected and not gap["records"]
         with driver.connect(**dsn) as connection, connection.cursor() as cursor:
             cursor.execute(
-                "SELECT http_status, cost_microusd FROM public.collection_call_receipts "
+                "SELECT http_status, cost_microusd, request_hash FROM public.collection_call_receipts "
+                "JOIN public.collection_calls USING (job_id, request_id) "
                 "WHERE job_id=%s AND request_id=%s",
                 (job["job_id"], gap["verifier_unavailable"]["request_id"]),
             )
-            assert cursor.fetchone() == (status, 10 if status == 200 else None)
+            http, cost, request_hash = cursor.fetchone()
+            assert (http, cost) == (status, 10 if status == 200 else None)
+        doc = WorkflowJournal(channel.objects, job["batch_id"], job["job_id"]).read_interrupted_call(
+            gap["verifier_unavailable"]["request_id"], request_hash,
+        )
+        assert doc["provider"] == "judge" and doc["observed_status"] == status
+        assert doc["body_state"] == "received" and doc["body_b64"]
         assert channel.usage()["settled_microusd"] == 0
 
 

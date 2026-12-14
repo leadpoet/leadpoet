@@ -280,7 +280,7 @@ class WorkflowJournal:
         if (
             doc["run_id"] != self.run_id or doc["request_id"] != request_id
             or doc["request_sha256"] != request_sha256 or doc["complete"] is not False
-            or (doc["body_state"] == "partial") != (doc["body_b64"] is not None)
+            or (doc["body_state"] in ("partial", "received")) != (doc["body_b64"] is not None)
         ):
             raise ValueError("interrupted call differs from reservation")
         for field, sha in (("request_b64", "request_sha256"), ("body_b64", "response_sha256")):

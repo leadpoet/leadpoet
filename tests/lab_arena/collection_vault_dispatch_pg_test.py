@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 from types import SimpleNamespace
+import base64
 import json
 
 import httpx
@@ -166,6 +167,8 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path)
         gateway.post("/arena/v1/collection/vault/consume", json={}).status_code == 403
     )
 
+    rejection = b' {"error":{"code":429,"message":"private refusal"}} '
+
     def upstream(method, host, path, headers, body, timeout, max_bytes):
         if host == "gateway.subnet71.com":
             assert (
@@ -178,6 +181,8 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path)
             return UpstreamResponse(reply.status_code, [], reply.content)
         if path == "/api/v1/chat/completions":
             wires.append(json.loads(body))
+            if wires[-1]["messages"][0]["content"] == "throttled":
+                return UpstreamResponse(429, [], rejection)
             if wires[-1]["messages"][0]["content"] == "interrupted":
                 raise UpstreamError("provider_interrupted",observed_headers=[("x-generation-id","gen-standing-interrupted")])
             assert headers["authorization"] == "Bearer " + OPENROUTER_KEY
@@ -623,5 +628,24 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path)
             )
             == 13
         )
+        limited = claim(
+            pool, "standing-vault-throttle", models=(model,) * 4,
+            cost=10000, token=lease, routes={model: tag},
+        )
+        m.job = dict(limited, lease_token=token)
+        with pytest.raises(CollectionCallError, match="unavailable or unverified"):
+            m.model_call("limited", dict(params, messages=[{"role": "user", "content": "throttled"}]))
+        row = pool.sql(
+            "select jsonb_build_object('hash',c.request_hash,'receipt',d.receipt,'bill',r.cost_microusd) "
+            "from public.collection_calls c join public.collection_vault_dispatches d using(job_id,request_id) "
+            "join public.collection_call_receipts r using(job_id,request_id) "
+            "where c.job_id=%s and c.request_id='limited' and r.http_status=429",
+            (limited["job_id"],), owner=True,
+        )
+        journal = WorkflowJournal(m.objects, limited["batch_id"], limited["job_id"])
+        private = journal.read_interrupted_call("limited", row["hash"])
+        assert row["bill"] is None and private["vault_receipt"] == row["receipt"]
+        assert private["response_sha256"] == row["receipt"]["document"]["response_sha256"]
+        assert base64.b64decode(private["body_b64"]) == rejection
     gateway.close()
     database.close()

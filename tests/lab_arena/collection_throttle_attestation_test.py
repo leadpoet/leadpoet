@@ -255,10 +255,12 @@ def test_one_replacement_preserves_unknown_first_charge_and_uses_only_residual_s
 
 
 @pytest.mark.parametrize("archive_available", [True, False])
-def test_final_replacement_throttle_retains_the_native_failure_and_never_requests_another_retry(archive_available):
+def test_final_replacement_throttle_retains_the_native_failure_and_never_requests_another_retry(archive_available, tmp_path):
     from types import SimpleNamespace
     from lab_arena.collection_broker import CollectionBroker, CollectionCallError, VERSIONS
     from lab_arena import contracts
+
+    from lab_arena.service import LocalObjectStore
 
     req = approved()
     calls = []
@@ -286,13 +288,15 @@ def test_final_replacement_throttle_retains_the_native_failure_and_never_request
     job = {
         "mode": "pilot",
         "attempt": 2,
+        "batch_id": "pilot",
         "job_id": "00000000-0000-0000-0000-000000000001",
         "lease_token": "t" * 64,
     }
     routes = dict.fromkeys(VERSIONS, "fixture")
     routes[req["model"]] = req["provider"]["only"][0]
     client = CollectionBroker(
-        SimpleNamespace(credential=lambda *_: "test-only-token"), Db(), Http(), job, {}, objects=None, routes=routes,
+        SimpleNamespace(credential=lambda *_: "test-only-token"), Db(), Http(), job, {},
+        objects=LocalObjectStore(tmp_path), routes=routes,
     )
     evidence = []
 

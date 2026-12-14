@@ -44,7 +44,7 @@ def test_aged_billing_separates_missing_receipts_and_missing_lookup_ids(db):
         before = billing()
         assert (before["unresolved"], before["funded_runs"], before["miner_microusd"]) == (4, 1, 17)
 
-        migration = (Path(__file__).resolve().parents[2] / "scripts/954-collection-billing-evidence.sql").read_text()
+        migration = (Path(__file__).resolve().parents[2] / "scripts/955-collection-billing-evidence.sql").read_text()
         connection.commit()
         q.execute(migration)
         q.execute(migration)  # A restart after commit must be harmless.

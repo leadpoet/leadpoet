@@ -86,9 +86,11 @@ P_PANEL_OFF_PAIRS = (
 P_PANEL_OFF_ROUTES = {model: ALL_ROUTES[model] for pair in P_PANEL_OFF_PAIRS for model in pair} | {
     KIMI_K31_PRO: "baseten/fp8"}
 P_PANEL_OFF_ROUTE_SETS = tuple({model: P_PANEL_OFF_ROUTES[model] for model in pair} for pair in P_PANEL_OFF_PAIRS)
-# The P-panel frontier arm runs Opus alone: no GPT-6.2 Sol endpoint passes the lane's strict
-# zero-retention filter (every one reports safety retention), so Sol is skipped.
+# The P-panel frontier arm runs Opus on its own rosters. GPT-6.2 Sol runs on three rosters of its
+# own (sol_p10, sol_p9, sol_p8): no Sol endpoint passes the lane's strict zero-retention filter, so
+# only those rosters may price its safety-retention endpoint (collection_prices.SAFETY_RETENTION_ROSTERS).
 P_PANEL_OPUS_ROUTES = {OPUS: ALL_ROUTES[OPUS]}
+P_PANEL_SOL_ROUTES = {SOL: ALL_ROUTES[SOL]}
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
 EVALUATION_ROUTE_SETS = (
@@ -98,7 +100,7 @@ EVALUATION_ROUTE_SETS = (
     ICP_SMALL_FLASH_ROUTES, ICP_MINI_LUNA_ROUTES, GTM_SONNET_ROUTES,
     GTM_SOL_SONNET_ROUTES, GTM_OPUS_SOL_ROUTES, GTM_OPEN27B_ROUTES, GTM_KIMI_MISTRAL_ROUTES,
     GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, *EMAIL_RL_ROUTE_SETS,
-    *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, ALL_ROUTES,
+    *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",

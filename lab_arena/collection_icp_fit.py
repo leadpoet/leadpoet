@@ -205,14 +205,15 @@ def run(spec, intake, database, objects, transport, pricing, owner_lookup, epoch
         exchange = DecisionExchange(objects, job, "eval-0" if frontier else "icp-" + cid, hashes[model, cid])
         action = None
 
-        def record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response):
+        def record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response, *, vault_receipt=None):
             nonlocal action
             if not frontier:
                 icp.check_wire(model, cid, icp.DECISIONS if model == icp.JEV else icp.CHAT, wire)
             # Reject malformed choices while the broker can still journal the exact reply.
             decoded = json.loads(response.decode("utf-8"))
             action = frontier_choice(decoded) if frontier else icp.choice(model, decoded)
-            exchange.record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response)
+            exchange.record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response,
+                            vault_receipt=vault_receipt)
 
         adapter.record_exchange = record
         start = monotonic_ns()

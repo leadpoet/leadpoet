@@ -455,7 +455,7 @@ class DecisionExchange:
         self.saved = None
         self.write_ns = 0
 
-    def record(self, request_id, req_hash, resp_hash, status, charge, generation_id, wire, response):
+    def record(self, request_id, req_hash, resp_hash, status, charge, generation_id, wire, response, *, vault_receipt=None):
         if (
             request_id != self.request_id or req_hash != self.request_sha256
             or req_hash != hashlib.sha256(wire).hexdigest()
@@ -469,7 +469,7 @@ class DecisionExchange:
         start = monotonic_ns()
         self.journal.save("decision-exchange", dict(
             saved, run_id=self.journal.run_id, request_id=request_id,
-            request_utf8=wire.decode("utf-8"), http_status=status,
+            request_utf8=wire.decode("utf-8"), http_status=status, vault_receipt=vault_receipt,
         ))
         self.write_ns = monotonic_ns() - start
         self.saved = saved

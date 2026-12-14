@@ -156,6 +156,62 @@ def test_valid_provider_response_is_durable_before_billing_write_fails():
     assert json.loads(saved[0][0][7])["id"] == "gen-exact-capture-test"
 
 
+def test_vault_signature_survives_receipt_outage_without_entering_transcript(monkeypatch, tmp_path):
+    import re
+    from lab_arena import collection_vault
+    from lab_arena.collection_generation import GenerationCapture
+    from lab_arena.collection_workflow import read_artifact
+    from lab_arena.lead_orders.vault_client import VaultResponse
+
+    objects = LocalObjectStore(tmp_path)
+    events = []
+    db = Database(events=events)
+    meter = make_broker(db, events=events, objects=objects)
+    job = meter.job
+    journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
+    capture = GenerationCapture(job["job_id"], SimpleNamespace(KEYS=re.compile(r"(?!)")), journal.save)
+    meter.record_exchange = capture.exchange
+    meter.intake = SimpleNamespace(credential=lambda *_: "lov1.fixture")
+    signed = {"signature": "fixture-signature", "document": {
+        "outcome": "response", "standing_job": "run", "standing_request": "generate-2",
+        "provider": "openrouter", "response_status": 200,
+        "response_sha256": hashlib.sha256(response().body).hexdigest(),
+    }}
+
+    def transport(scoped):
+        def send(**kwargs):
+            signed["document"]["request_sha256"] = hashlib.sha256(kwargs["body"]).hexdigest()
+            scoped.receipt = signed
+            events.append("post")
+            return VaultResponse(status=200, headers={}, body=response().body, vault_receipt=signed)
+        return SimpleNamespace(send=send)
+
+    def rpc(name, params):
+        if name == "collection_reserve_call_v1":
+            return db.rpc(name, params)
+        assert name == "collection_record_vault_call_v1" and params["p_receipt"] == signed
+        events.append("receipt")
+        raise RuntimeError("simulated database outage")
+
+    meter.database = SimpleNamespace(rpc=rpc)
+    monkeypatch.setattr(collection_vault, "client", lambda: object())
+    monkeypatch.setattr(collection_vault, "VaultTransport", transport)
+    with pytest.raises(RuntimeError, match="simulated database outage"):
+        call(meter)
+    assert events == ["reserve", "post", "receipt"]
+
+    def read(kind):
+        pointer = objects.get_bounded(f"collection/{job['batch_id']}/run/saved/{kind}.json", 8192)
+        return read_artifact(objects, job["batch_id"], "run", kind, json.loads(pointer), 128 * 1024 * 1024)
+
+    wire = read("wire-generate-2")
+    assert wire["request_sha256"] == db.reservation["p_hash"]
+    assert wire["body_utf8"].encode() == response().body
+    assert wire.get("vault_receipt") == signed
+    assert "fixture-signature" not in json.dumps(read("provider-0002"))
+    assert "lov1.fixture" not in json.dumps(wire)
+
+
 @pytest.mark.parametrize("status, observed", [(200, None), (429, None), (0, None), (0, 200), (0, 429)])
 @pytest.mark.parametrize("storage_down", [False, True])
 def test_deepline_private_capture_and_billing_are_independent(status, observed, storage_down):

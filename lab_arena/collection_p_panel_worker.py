@@ -238,7 +238,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         unit, model, protocol, off = _verified_draw(spec, job, owner_lookup)
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
 
-        def capture(req, req_hash, resp_hash, status, cost, generation, wire, response):
+        def capture(req, req_hash, resp_hash, status, cost, generation, wire, response, *, vault_receipt=None):
             if (req != f"eval-{len(exchanges)}" or status != 200
                     or (cost is not None and (type(cost) is not int or cost < 0))
                     or not generation or sha256(wire).hexdigest() != req_hash
@@ -255,6 +255,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                     "run_id": job["job_id"], "request_id": req, "request_sha256": req_hash,
                     "response_sha256": resp_hash, "http_status": status, "miner_cost_microusd": None,
                     "provider_generation_id": generation, "request_utf8": wire.decode(), "body_utf8": response.decode(),
+                    "vault_receipt": vault_receipt,
                 })
                 return
             exchanges.append({"id": req, "request_sha256": req_hash, "response_sha256": resp_hash,

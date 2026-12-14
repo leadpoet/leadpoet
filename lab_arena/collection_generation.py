@@ -151,6 +151,7 @@ class GenerationCapture:
         *,
         policy_attestation=None,
         request_body=None,
+        vault_receipt=None,
     ):
         """Write the broker-verified original bytes before any provider normalization."""
         doc = {
@@ -175,6 +176,9 @@ class GenerationCapture:
             doc.update(opaque_fields_withheld=True, permitted_response=permitted)
         else:
             doc["body_utf8"] = body.decode()
+        if vault_receipt is not None:
+            # Keep signed billing provenance on the private wire object only.
+            doc["vault_receipt"] = vault_receipt
         wire_ref = self.save(f"wire-{request_id}", doc)
         self.wire_refs[request_id] = wire_ref
         if request_body is not None:
@@ -215,11 +219,11 @@ class GenerationCapture:
         return wire_ref
 
     def exchange(self, request_id, request_hash, response_hash, status, cost,
-                 generation, request_body, response_body):
+                 generation, request_body, response_body, *, vault_receipt=None):
         """Persist the provider exchange before the billing receipt transaction."""
         return self.wire_response(
             request_id, request_hash, response_hash, status, cost, generation,
-            response_body, request_body=request_body,
+            response_body, request_body=request_body, vault_receipt=vault_receipt,
         )
 
     def returned(self, request_id, request, reply, allowance):

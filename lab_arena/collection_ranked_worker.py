@@ -326,7 +326,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         fixture = native.load_case(harness, case["market"], case["seed"], bounded_actions=bounded, strict_schema=strict_schema)
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
 
-        def capture(req, req_hash, resp_hash, status, cost, generation, wire, response):
+        def capture(req, req_hash, resp_hash, status, cost, generation, wire, response, *, vault_receipt=None):
             if (req != f"eval-{len(exchanges)}" or status != 200 or type(cost) is not int or cost < 0
                     or not generation or sha256(wire).hexdigest() != req_hash
                     or sha256(response).hexdigest() != resp_hash):

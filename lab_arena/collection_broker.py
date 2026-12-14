@@ -803,9 +803,13 @@ class CollectionBroker:
         if (provider == "openrouter" and response.status == 200
                 and not contains_credential and not identity_mismatch and self.record_exchange):
             try:
+                # The standing POST receipt is already verified. A failed ledger write
+                # would otherwise lose its signature even when the body survives.
+                receipt = getattr(response, "vault_receipt", None) if scoped is not None else None
                 self.record_exchange(
                     request_id, digest(content), digest(response.body), response.status,
                     cost, upstream_id, content, response.body,
+                    **({"vault_receipt": receipt} if receipt is not None else {}),
                 )
                 exchange_saved = True
             except Exception:

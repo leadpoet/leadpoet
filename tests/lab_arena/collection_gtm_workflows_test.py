@@ -559,11 +559,22 @@ def test_original_gtm_exchange_survives_failed_settlement(monkeypatch, tmp_path,
                 "not json" if fault == "canary" else json.dumps(_oracle_answer(cid))}}]}
     original = b" " + json.dumps(body).encode() + b"\n"
     seen = []
+    signed = {"signature": "fixture-signature", "document": {
+        "outcome": "response", "standing_job": job["job_id"], "standing_request": "eval-0",
+        "provider": "openrouter", "response_status": 200, "request_sha256": sha256(wire).hexdigest(),
+        "response_sha256": sha256(original).hexdigest(),
+    }}
 
-    def send(**kwargs):
-        assert kwargs["method"] == "POST" and kwargs["body"] == wire
-        seen.append("post")
-        return broker.ProviderResponse(200, {"x-private": "not for storage"}, original)
+    def transport(scoped):
+        from lab_arena.lead_orders.vault_client import VaultResponse
+
+        def send(**kwargs):
+            assert kwargs["method"] == "POST" and kwargs["body"] == wire
+            seen.append("post")
+            scoped.receipt = signed
+            return VaultResponse(status=200, headers={"x-private": "not for storage"}, body=original,
+                                 vault_receipt=signed)
+        return SimpleNamespace(send=send)
 
     def rpc(name, params):
         if name == "collection_reserve_call_v1":
@@ -577,12 +588,13 @@ def test_original_gtm_exchange_survives_failed_settlement(monkeypatch, tmp_path,
         # The durable pointer must already be readable even if receipt I/O never returns.
         checkpoint = journal.read_decision_exchange("eval-0", sha256(wire).hexdigest())
         assert checkpoint["response_sha256"] == fields["p_hash"]
+        assert checkpoint.get("vault_receipt") == signed
         seen.append("receipt")
         if fault == "receipt":
             raise RuntimeError("receipt unavailable")
 
     monkeypatch.setattr(gateway, "client", lambda: object())
-    monkeypatch.setattr(gateway, "VaultTransport", lambda scoped: SimpleNamespace(send=send))
+    monkeypatch.setattr(gateway, "VaultTransport", transport)
     monkeypatch.setattr(broker, "max_openrouter_cost_microusd", lambda *a, **kw: 100)
     monkeypatch.setattr(CollectionBroker, "_record_call", record)
     args = (spec, intake, SimpleNamespace(rpc=rpc), objects, None, prices,
@@ -595,6 +607,8 @@ def test_original_gtm_exchange_survives_failed_settlement(monkeypatch, tmp_path,
     else:
         assert gtm.run(*args) == 1
         assert intake.complete.call_args.args[2] == "accepted"
+        [decision] = tmp_path.rglob(gtm.ARTIFACT_KIND + "-*")
+        assert "fixture-signature" not in decision.read_text()
     assert seen == ["post", "receipt"]
     doc = journal.read_decision_exchange("eval-0", sha256(wire).hexdigest())
     assert doc["response"].encode() == original and doc["request_utf8"].encode() == wire

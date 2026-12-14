@@ -456,7 +456,7 @@ def run(
             raise ValueError("email RL request differs from its frozen hash")
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
 
-        def record(request_id_, req_hash, resp_hash, status, charge, generation_id, wire, response):
+        def record(request_id_, req_hash, resp_hash, status, charge, generation_id, wire, response, *, vault_receipt=None):
             if (
                 request_id_ != "eval-0"
                 or req_hash != expected

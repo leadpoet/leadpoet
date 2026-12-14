@@ -9,18 +9,16 @@ import os
 from pathlib import Path
 import tempfile
 
-from lab_arena.collection_training_eligibility import row_training_exclusion
 from scripts.collection_review import read_file
 from scripts.freeze_sales_sandbox import (
     MATCHED_ARMS,
     correction_fingerprint,
     distinct_corrections,
     make_arms,
-    observation,
     packs,
     packs_from_index,
     read_export_index,
-    reasoning,
+    report_observation,
     validate_pair,
 )
 
@@ -33,21 +31,25 @@ def released_counts(root, snapshot, exclusion_reasons=None, metrics=None):
 def _count_released(rows, exclusion_reasons, metrics):
     counts = defaultdict(Counter)
     seen = set()
-    eligible = {}
+    candidates = {}
     corrections = {}
     fingerprints = {}
+    capture = metrics["capture"] if metrics is not None else None
     for row, pair, _ in rows:
-        o = observation(row, 256, for_archive=True)
+        o, reason = report_observation(row, capture=capture)
         if o.run in seen:
             raise ValueError("duplicate trajectory in daily snapshot")
         seen.add(o.run)
         outcome = {True: "pass", False: "fail", None: "incomplete"}[o.passed]
-        if reason := row_training_exclusion(row):
+        if reason:
             if exclusion_reasons is not None:
                 exclusion_reasons[reason] += 1
             outcome = "excluded"
         else:
-            eligible[o.run] = o
+            # Keep every C3 repeat for group validation, even if it has no loss targets.
+            # Other A1–A14 inputs are base C1 teacher passes and correction pairs.
+            if o.collection == "C3" or pair is not None or o.is_base_teacher:
+                candidates[o.run] = o
             if pair is not None:
                 corrections[o.run] = validate_pair(row, pair)
                 fingerprints[o.run] = correction_fingerprint(pair, 0, row["tools"])
@@ -55,19 +57,12 @@ def _count_released(rows, exclusion_reasons, metrics):
             key = (o.family, o.variant, o.model)
             if outcome in ("pass", "fail") and o.origin == "v3":
                 metrics["patterns"][key].add(o.pattern)
-            capture = metrics["capture"]
-            for message in row["messages"]:
-                if message["role"] == "assistant":
-                    capture["assistant_messages"] += 1
-                    capture["messages_with_readable_reasoning"] += bool(reasoning(message))
-                elif message["role"] == "tool":
-                    capture["tool_results"] += 1
             tokens = row.get("tokens") or {}
             capture["known_reasoning_tokens"] += tokens.get("known_reasoning_tokens", 0)
             capture["unknown_reasoning_usage_calls"] += tokens.get("unknown_reasoning_tokens_calls", 0)
             capture["rows_without_usage_summary"] += "known_reasoning_tokens" not in tokens
         counts[o.family, o.variant, o.collection, o.case, o.model][outcome] += 1
-    arms = make_arms(eligible.values(), corrections, (), "P9", "P10")
+    arms = make_arms(candidates.values(), corrections, (), "P9", "P10")
     for arm in ("A8", "A9"):
         arms[arm] = distinct_corrections(arms[arm], fingerprints)
     by_source = defaultdict(Counter)
@@ -79,7 +74,7 @@ def _count_released(rows, exclusion_reasons, metrics):
                 run = example["group"][0][0]
             else:
                 run = example.get("run") or example.get("chosen") or example["pair"]
-            o = eligible[run]
+            o = candidates[run]
             by_source[o.family, o.variant, o.model][arm] += 1
     return counts, {arm: len(examples) for arm, examples in arms.items()}, by_source
 

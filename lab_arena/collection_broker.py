@@ -805,7 +805,7 @@ class CollectionBroker:
             try:
                 # The standing POST receipt is already verified. A failed ledger write
                 # would otherwise lose its signature even when the body survives.
-                receipt = getattr(response, "vault_receipt", None) if scoped is not None else None
+                receipt = getattr(scoped, "receipt", None)
                 self.record_exchange(
                     request_id, digest(content), digest(response.body), response.status,
                     cost, upstream_id, content, response.body,

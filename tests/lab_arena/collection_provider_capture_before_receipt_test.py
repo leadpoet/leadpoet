@@ -156,7 +156,8 @@ def test_valid_provider_response_is_durable_before_billing_write_fails():
     assert json.loads(saved[0][0][7])["id"] == "gen-exact-capture-test"
 
 
-def test_vault_signature_survives_receipt_outage_without_entering_transcript(monkeypatch, tmp_path):
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_vault_signature_survives_receipt_outage_without_entering_transcript(monkeypatch, tmp_path, wrapped):
     import re
     from lab_arena import collection_vault
     from lab_arena.collection_generation import GenerationCapture
@@ -183,6 +184,8 @@ def test_vault_signature_survives_receipt_outage_without_entering_transcript(mon
             signed["document"]["request_sha256"] = hashlib.sha256(kwargs["body"]).hexdigest()
             scoped.receipt = signed
             events.append("post")
+            if wrapped:
+                return response()  # A transport wrapper can expose just the provider fields.
             return VaultResponse(status=200, headers={}, body=response().body, vault_receipt=signed)
         return SimpleNamespace(send=send)
 

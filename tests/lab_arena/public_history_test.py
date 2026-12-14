@@ -63,6 +63,22 @@ def test_sparse_search_has_bounded_queries_and_continuation():
     assert len(page['submissions']) == 1 and page['next_cursor'] is None
 
 
+def test_history_end_cursor_reuses_last_round_recovery_history():
+    service, calls, rows = fixture(100)
+    policy_reads = []
+    for row in rows:
+        row['stage_generation'] = 1
+
+    def scoring_policy_history(round_id):
+        policy_reads.append(round_id)
+        return {'round_id': round_id, 'revisions': []}
+
+    service._store.scoring_policy_history = scoring_policy_history
+    page = history_snapshot(service, hotkey='NeverMatches')
+    assert len(calls) == 4 and not page['submissions'] and page['next_cursor']
+    assert len(policy_reads) == 100
+
+
 def test_newer_publication_does_not_shift_continuation():
     service, calls, rows = fixture()
     page = history_snapshot(service)

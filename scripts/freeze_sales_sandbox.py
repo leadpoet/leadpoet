@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import file_digest, sha256
 from itertools import zip_longest
 import json
@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from typing import NamedTuple
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from lab_arena.collection_intake import HOSTED_STUDENT_ROUTES
@@ -892,46 +893,97 @@ def _file_sha256(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def _write_case_map(path, observations, diagnostic):
-    """Keep diagnostic and eligible repeats separate, including incomplete attempts."""
-    groups = defaultdict(list)
-    patterns = defaultdict(set)
-    for o in observations:
-        exclusion = diagnostic.get(o.run, "")
-        groups[o.origin, o.collection, o.family, o.variant, o.case, o.model, o.role, o.group, exclusion].append(o)
-        family_patterns = patterns[o.family]
-        if o.pattern is not None:
-            family_patterns.add(o.pattern)
+class _CaseKey(NamedTuple):
+    # Field order is also the canonical sort order of case-map.jsonl.
+    origin: str
+    collection: str
+    sandbox: str
+    variant: str
+    scenario: str
+    model: str
+    role: str
+    repeat_group_id: str
+    training_exclusion: str
 
-    with path.open("xb") as stream:
-        for key in sorted(groups):
-            group = groups[key]
-            first = group[0]
-            exclusion = key[-1]
-            record = dict(
-                origin=first.origin,
-                collection=first.collection,
-                sandbox=first.family,
-                variant=first.variant,
-                scenario=first.case,
-                model=first.model,
-                role=first.role,
-                pattern=first.pattern,
-                repeat_group_id=first.group,
-                repeats=sorted(o.repeat for o in group),
-                reasoning_effort=first.effort,
-                route=first.route,
-                model_revision=first.revision,
-                source_state=first.checkpoint,
-                attempts=len(group),
-                passes=sum(o.passed is True for o in group),
-                failures=sum(o.passed is False for o in group),
-                incomplete=sum(o.passed is None for o in group),
-            )
-            if exclusion:
-                record["training_exclusion"] = exclusion
-            stream.write(encoded(record))
-    return {family: sorted(values) for family, values in sorted(patterns.items())}
+
+@dataclass(slots=True)
+class _CaseRepeats:
+    pattern: int | None
+    effort: str
+    route: str | None
+    revision: str
+    checkpoint: str | None
+    repeats: list[int] = field(default_factory=list)
+    passes: int = 0
+    failures: int = 0
+    incomplete: int = 0
+
+    def add(self, observation):
+        self.repeats.append(observation.repeat)
+        self.passes += observation.passed is True
+        self.failures += observation.passed is False
+        self.incomplete += observation.passed is None
+
+    def record(self, key):
+        record = key._asdict()
+        if not key.training_exclusion:
+            del record["training_exclusion"]
+        record.update(
+            pattern=self.pattern,
+            repeats=sorted(self.repeats),
+            reasoning_effort=self.effort,
+            route=self.route,
+            model_revision=self.revision,
+            source_state=self.checkpoint,
+            attempts=len(self.repeats),
+            passes=self.passes,
+            failures=self.failures,
+            incomplete=self.incomplete,
+        )
+        return record
+
+
+class _CaseMap:
+    """Aggregate diagnostic attempts without retaining their selection metadata."""
+
+    def __init__(self):
+        self.groups = {}
+        self.patterns = defaultdict(set)
+
+    def add(self, o, exclusion):
+        key = _CaseKey(o.origin, o.collection, o.family, o.variant, o.case, o.model, o.role, o.group, exclusion)
+        group = self.groups.get(key)
+        if group is None:
+            # Use the first attempt's metadata even if repeats arrive out of order.
+            group = self.groups[key] = _CaseRepeats(o.pattern, o.effort, o.route, o.revision, o.checkpoint)
+        group.add(o)
+        patterns = self.patterns[o.family]
+        if o.pattern is not None:
+            patterns.add(o.pattern)
+
+    def write(self, path):
+        """Derive manifest totals from the same groups written to the case map."""
+        sandboxes, collections, sources = Counter(), Counter(), Counter()
+        outcomes = {"pass": 0, "fail": 0, "incomplete": 0}
+        with path.open("xb") as stream:
+            for key in sorted(self.groups):
+                group = self.groups[key]
+                attempts = len(group.repeats)
+                sandboxes[key.sandbox] += attempts
+                collections[key.collection] += attempts
+                sources[key.origin] += attempts
+                outcomes["pass"] += group.passes
+                outcomes["fail"] += group.failures
+                outcomes["incomplete"] += group.incomplete
+                stream.write(encoded(group.record(key)))
+        return {
+            "runs": sum(outcomes.values()),
+            "verified_outcomes": outcomes,
+            "sandbox_counts": dict(sandboxes),
+            "collection_counts": dict(collections),
+            "source_counts": dict(sources),
+            "case_patterns_by_sandbox": {k: sorted(v) for k, v in sorted(self.patterns.items())},
+        }
 
 
 def _write_jsonl(stream, rows):
@@ -996,7 +1048,7 @@ def freeze(
     selected_student = student_model.lower() if student_model is not None else None
     if snapshot is None:
         snapshot = json.loads(read_file(root / "current.json"))["snapshot"]
-    observations = []
+    case_map = _CaseMap()
     eligible = []
     corrections = {}
     plain_forks, bounded_forks = {}, {}
@@ -1028,10 +1080,10 @@ def freeze(
                     o = _RunFacts(**fields)
                     _validate_unmatched(row, o)
                     diagnostic[o.run] = reason
+                    case_map.add(o, reason)
                 else:
                     o = _selection_observation(row, fields)
                     eligible.append(o)
-                observations.append(o)
                 blob = encoded(row)
                 row_hash = sha256(blob).hexdigest()
                 prefix = "diagnostics/" if reason else ""
@@ -1139,7 +1191,12 @@ def freeze(
             stream.writelines(_JSON.iterencode(provenance))
             stream.write("\n")
         del provenance
-        patterns = _write_case_map(bundle / "case-map.jsonl", observations, diagnostic)
+        # Selection already retains these runs. Group them only after releasing the ZIP
+        # and provenance indexes. Exclusions keep the two sets of groups disjoint.
+        for o in eligible:
+            case_map.add(o, "")
+        case_counts = case_map.write(bundle / "case-map.jsonl")
+        del case_map
 
         present_students = (
             {
@@ -1192,7 +1249,7 @@ def freeze(
             "short_reasoning_words": short_words,
             "student_model": selected_student,
             **({"student_revisions": list(allowed_revisions)} if allowed_revisions else {}),
-            "runs": len(observations),
+            **case_counts,
             "training_eligible_runs": sum(o.passed is not None for o in eligible),
             "retained_incomplete_runs": sum(o.passed is None for o in eligible),
             "diagnostic_runs": dict(Counter(diagnostic.values())),
@@ -1200,17 +1257,8 @@ def freeze(
                if diagnostic_restatements else {}),
             "diagnostic_correction_pairs": dict(diagnostic_pairs),
             "subnet_arm_counts": subnet_counts,
-            "case_patterns_by_sandbox": patterns,
-            "verified_outcomes": {
-                "pass": sum(o.passed is True for o in observations),
-                "fail": sum(o.passed is False for o in observations),
-                "incomplete": sum(o.passed is None for o in observations),
-            },
             "positive_corrections": dict(Counter(corrections.values())),
             "verified_restatements": len(restatement_models),
-            "sandbox_counts": dict(Counter(o.family for o in observations)),
-            "collection_counts": dict(Counter(o.collection for o in observations)),
-            "source_counts": dict(Counter(o.origin for o in observations)),
         }
         for index, (family, second) in enumerate(families):
             directory = _comparison_dir(bundle, index)

@@ -166,6 +166,14 @@ def redact_auth_schemes(text: str) -> str:
     return _BASIC_RE.sub(basic, text)
 
 
+def _no_credential_markers(text: str) -> bool:
+    """Rule out credential patterns on ASCII text, never exact known secrets."""
+    if not text.isascii() or ":" in text or "=" in text or "sk-" in text:
+        return False
+    lowered = text.lower()
+    return "basic" not in lowered and "bearer" not in lowered
+
+
 def redact_text(value: str, secrets: Sequence[str] = (), *, escape_nul: bool = True) -> str:
     """Redact exact known secrets and common credential forms from one stream."""
 
@@ -178,13 +186,8 @@ def redact_text(value: str, secrets: Sequence[str] = (), *, escape_nul: bool = T
         reverse=True,
     ):
         text = text.replace(secret, "[REDACTED]")
-    if (text.isascii() and ":" not in text and "=" not in text
-            and "sk-" not in text):
-        # ASCII prose without structural delimiters cannot match a credential
-        # field. Basic and Bearer are checked case-insensitively before return.
-        lowered = text.lower()
-        if "basic" not in lowered and "bearer" not in lowered:
-            return text
+    if _no_credential_markers(text):
+        return text
     text = _redact_quoted_sensitive_values(text)
     text = _QUOTED_KEY_VALUE_RE.sub(
         lambda match: "%s%s[REDACTED]%s" % (

@@ -71,11 +71,21 @@ _SERVICE_ONLY_PATTERNS: tuple[tuple[str, str], ...] = (
 
 _STRONG_SOFTWARE_SIGNALS = {"api", "application", "operating_system", "saas", "software"}
 
+_COMPILED_B2B_CUSTOMER_PATTERNS = tuple(
+    (name, re.compile(pattern)) for name, pattern in _B2B_CUSTOMER_PATTERNS
+)
+_COMPILED_SOFTWARE_PRODUCT_PATTERNS = tuple(
+    (name, re.compile(pattern)) for name, pattern in _SOFTWARE_PRODUCT_PATTERNS
+)
+_COMPILED_SERVICE_ONLY_PATTERNS = tuple(
+    (name, re.compile(pattern)) for name, pattern in _SERVICE_ONLY_PATTERNS
+)
+
 
 def _matched_pattern_names(
-    text: str, patterns: tuple[tuple[str, str], ...]
+    text: str, patterns: tuple[tuple[str, re.Pattern[str]], ...]
 ) -> set[str]:
-    return {name for name, pattern in patterns if re.search(pattern, text)}
+    return {name for name, pattern in patterns if pattern.search(text)}
 
 
 def _collect_source_signals(
@@ -120,9 +130,9 @@ def b2b_saas_evidence(
     }
     signals_by_source = {
         name: {
-            "customer": _matched_pattern_names(value, _B2B_CUSTOMER_PATTERNS),
-            "product": _matched_pattern_names(value, _SOFTWARE_PRODUCT_PATTERNS),
-            "service": _matched_pattern_names(value, _SERVICE_ONLY_PATTERNS),
+            "customer": _matched_pattern_names(value, _COMPILED_B2B_CUSTOMER_PATTERNS),
+            "product": _matched_pattern_names(value, _COMPILED_SOFTWARE_PRODUCT_PATTERNS),
+            "service": _matched_pattern_names(value, _COMPILED_SERVICE_ONLY_PATTERNS),
         }
         for name, value in sources.items()
         if value

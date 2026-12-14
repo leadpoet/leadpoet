@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
@@ -335,14 +336,34 @@ GENERIC_INDUSTRY_TOKENS = {
     "software", "solutions", "systems", "tech", "technology",
 }
 
+_INDUSTRY_CONCEPT_CACHE_MAX_TEXT_LENGTH = 512
+
+_COMPILED_INDUSTRY_CONCEPT_PATTERNS = {
+    concept: tuple(re.compile(pattern) for pattern in patterns)
+    for concept, patterns in INDUSTRY_CONCEPT_PATTERNS.items()
+}
+
+
+def _compute_industry_concepts(text: str) -> frozenset[str]:
+    return frozenset(
+        concept
+        for concept, patterns in _COMPILED_INDUSTRY_CONCEPT_PATTERNS.items()
+        if any(pattern.search(text) for pattern in patterns)
+    )
+
+
+@lru_cache(maxsize=4096)
+def _cached_industry_concepts(text: str) -> frozenset[str]:
+    return _compute_industry_concepts(text)
+
 
 def industry_concepts(*values: Any) -> set[str]:
     text = " ".join(normalized_industry_text(value) for value in values if value)
-    return {
-        concept
-        for concept, patterns in INDUSTRY_CONCEPT_PATTERNS.items()
-        if any(re.search(pattern, text) for pattern in patterns)
-    }
+    # Return a fresh set because callers add transient concepts such as the
+    # evidence-backed B2B SaaS marker to their local result.
+    if len(text) > _INDUSTRY_CONCEPT_CACHE_MAX_TEXT_LENGTH:
+        return set(_compute_industry_concepts(text))
+    return set(_cached_industry_concepts(text))
 
 
 def _is_standalone_broad_option(value: Any, concept: str) -> bool:

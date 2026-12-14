@@ -14,6 +14,9 @@ KIMI_K31_PRO = "moonshotai/kimi-k3.1-pro"
 MISTRAL_LARGE_4 = "mistralai/mistral-large-4-0"
 NEMOTRON_SUPER = "nvidia/nemotron-3.5-super-vl"
 DEEPSEEK_V41_FLASH = "deepseek/deepseek-v4.1-flash-1017"
+# Released December 14 (MIT). It runs only on its own P-panel rosters, on Cloudflare, so it is not in
+# ALL_ROUTES: every route map that equals ALL_ROUTES keeps its exact keys.
+DEEPSEEK_V41_FLASH_1214 = "deepseek/deepseek-v4.1-flash-1214"
 INKLING_SMALL = "thinkingmachines/inkling-2-small"
 LUNA = "openai/gpt-6-luna"
 MODELS = (SONNET, OPUS)
@@ -91,6 +94,12 @@ P_PANEL_OFF_ROUTE_SETS = tuple({model: P_PANEL_OFF_ROUTES[model] for model in pa
 # only those rosters may price its safety-retention endpoint (collection_prices.SAFETY_RETENTION_ROSTERS).
 P_PANEL_OPUS_ROUTES = {OPUS: ALL_ROUTES[OPUS]}
 P_PANEL_SOL_ROUTES = {SOL: ALL_ROUTES[SOL]}
+# The open-teacher read's wave 1, roster A (Poet-26B docs/component-gap-read.md, amended by Poet PR 687):
+# DeepSeek V4 Pro alone, reasoning off, on its standing route, one roster per panel.
+P_PANEL_PRO_ROUTES = {DEEPSEEK_V4_PRO: ALL_ROUTES[DEEPSEEK_V4_PRO]}
+# DeepSeek V4.1 Flash 1214 (Poet PR 688): Cloudflare only, its one strict zero-retention endpoint
+# without safety retention that also has structured output.
+P_PANEL_FLASH_1214_ROUTES = {DEEPSEEK_V41_FLASH_1214: "cloudflare"}
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
 EVALUATION_ROUTE_SETS = (
@@ -100,7 +109,8 @@ EVALUATION_ROUTE_SETS = (
     ICP_SMALL_FLASH_ROUTES, ICP_MINI_LUNA_ROUTES, GTM_SONNET_ROUTES,
     GTM_SOL_SONNET_ROUTES, GTM_OPUS_SOL_ROUTES, GTM_OPEN27B_ROUTES, GTM_KIMI_MISTRAL_ROUTES,
     GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, *EMAIL_RL_ROUTE_SETS,
-    *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, ALL_ROUTES,
+    *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, P_PANEL_PRO_ROUTES,
+    P_PANEL_FLASH_1214_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -113,6 +123,7 @@ REVISIONS = {
     MISTRAL_LARGE_4: "mistralai/mistral-large-4-0-20261006",
     NEMOTRON_SUPER: "nvidia/nemotron-3.5-super-vl-20261015",
     DEEPSEEK_V41_FLASH: "deepseek/deepseek-v4.1-flash-20261017",
+    DEEPSEEK_V41_FLASH_1214: "deepseek/deepseek-v4.1-flash-20261214",
     INKLING_SMALL: "thinkingmachines/inkling-2-small-20261107",
     LUNA: LUNA + "-20260922",
 }
@@ -182,6 +193,8 @@ PRICE_LIMITS = {
     MISTRAL_LARGE_4: (1.0, 3.0),
     NEMOTRON_SUPER: (0.3, 1.0),
     DEEPSEEK_V41_FLASH: (0.3, 1.2),
+    # Cloudflare lists 0.15/0.60 on December 14; the ceiling is the 1017 release's.
+    DEEPSEEK_V41_FLASH_1214: (0.3, 1.2),
     INKLING_SMALL: (0.5, 1.5),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.
     LUNA: (0.2, 0.75),
@@ -191,7 +204,8 @@ REQUIRED_PARAMETERS = {"response_format", "structured_outputs", "max_tokens"}
 
 def provider_policy(model):
     prompt, completion = PRICE_LIMITS[model]
-    return {"only": [ALL_ROUTES[model]], "zdr": True, "data_collection": "deny", "allow_fallbacks": False,
+    route = ALL_ROUTES[model] if model in ALL_ROUTES else P_PANEL_FLASH_1214_ROUTES[model]
+    return {"only": [route], "zdr": True, "data_collection": "deny", "allow_fallbacks": False,
             "require_parameters": True, "max_price": {"prompt": prompt, "completion": completion, "request": 0}}
 
 

@@ -106,7 +106,14 @@ def test_every_roster_model_keeps_the_reviewed_ranked_policy_and_no_other_model_
     assert {model: campaign.ROSTER_CAPS_MICROUSD[model] for model in campaign.MODELS} == campaign.CAPS_MICROUSD
     # Opus and Sol run only as the frontier arms, on their own named stages.
     assert campaign.FRONTIER_MODELS == (ranked_campaign.OPUS,) and campaign.SOL_MODELS == (ranked_campaign.SOL,)
-    assert campaign.DEFAULT_MODELS == campaign.ROSTER_MODELS + campaign.FRONTIER_MODELS + campaign.SOL_MODELS
+    assert campaign.DEFAULT_MODELS == (campaign.ROSTER_MODELS + campaign.FRONTIER_MODELS + campaign.SOL_MODELS
+                                       + campaign.FLASH_1214_MODELS)
+    # Flash 1214 runs on Cloudflare only, with the same zero-retention, no-fallback policy as every arm.
+    flash = campaign.provider_policy(ranked_campaign.DEEPSEEK_V41_FLASH_1214)
+    assert flash == campaign.provider_policy(ranked_campaign.DEEPSEEK_V41_FLASH_1214, True)
+    assert (flash["only"], flash["zdr"], flash["data_collection"], flash["allow_fallbacks"]) == (
+        ["cloudflare"], True, "deny", False)
+    assert ranked_campaign.DEEPSEEK_V41_FLASH_1214 not in ranked_campaign.ALL_ROUTES
     assert campaign.provider_policy(ranked_campaign.SOL) == ranked_campaign.provider_policy(ranked_campaign.SOL)
     assert campaign.provider_policy(ranked_campaign.SOL)["zdr"] is True
     for outside in (ranked_campaign.SOL, ranked_campaign.OPUS, ranked_campaign.LUNA):

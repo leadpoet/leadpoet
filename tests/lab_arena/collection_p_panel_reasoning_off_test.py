@@ -59,7 +59,8 @@ def test_each_off_stage_runs_every_p9_and_p10_unit_once_per_teacher_at_the_cappe
     assert (manifest["experiment"], manifest["split"], manifest["use"], manifest["reward_rate_bps"]) == (
         spec.OFF_EXPERIMENT, "open_teacher_reasoning_off_read", "evaluation_only", 13000)
     assert spec.stage_reasoning_off(stage) and spec.stage_protocol(stage) == "v1"
-    assert not any(spec.stage_reasoning_off(other) for other in spec.ALL_STAGES if other not in PAIRS)
+    assert not any(spec.stage_reasoning_off(other) for other in spec.ALL_STAGES
+                   if other not in PAIRS and other not in spec.SOLO_OFF_STAGES)
 
 
 @pytest.mark.parametrize("stage", sorted(PAIRS))
@@ -81,13 +82,21 @@ def test_an_off_stage_canary_is_one_unit_of_each_panel(stage):
 
 
 def test_each_teacher_is_in_one_off_stage_and_kimi_alone_changes_route():
-    assert len(campaign.OFF_MODELS) == len(set(campaign.OFF_MODELS)) == 6
-    assert {model: route for model, route in campaign.OFF_ROUTES.items() if route != ranked_campaign.ALL_ROUTES[model]} == {
-        KIMI_K31_PRO: "baseten/fp8"}
+    # The six pair teachers, and Flash 1214 on its own stages (collection_p_panel_single_model_test.py).
+    assert len(campaign.OFF_MODELS) == len(set(campaign.OFF_MODELS)) == 7
+    assert {model: route for model, route in campaign.OFF_ROUTES.items()
+            if route != ranked_campaign.ALL_ROUTES.get(model)} == {
+        KIMI_K31_PRO: "baseten/fp8", ranked_campaign.DEEPSEEK_V41_FLASH_1214: "cloudflare"}
     for stage, pair in PAIRS.items():
         for model, _ in pair:
-            assert spec.reasoning_off_stage(model, P9) == spec.reasoning_off_stage(model, P10) == stage
+            if model == DEEPSEEK_V4_PRO:
+                # Roster A (963) supersedes pro_kimi_p9p10_off for DeepSeek V4 Pro.
+                assert (spec.reasoning_off_stage(model, P9), spec.reasoning_off_stage(model, P10)) == (
+                    "pro_p9_off", "pro_p10_off")
+            else:
+                assert spec.reasoning_off_stage(model, P9) == spec.reasoning_off_stage(model, P10) == stage
             assert spec.reasoning_off_stage(model, P8) is None
+            assert spec.reasoning_off_stage(model, P8, "v2") is None
     assert spec.reasoning_off_stage(ranked_campaign.SONNET, P9) is None
     # Every off route map is priced as a frozen evaluation route map.
     for stage in PAIRS:
@@ -177,7 +186,9 @@ def test_an_off_request_is_bound_to_its_own_stage_batch(gate, stage, unit, turn)
         doc = _doc(model, unit, turn=turn)
         _consume(doc, calls)
         [(name, args)] = calls
-        assert name == "collection_consume_evaluation_request_v1" and args["p_batch"] == spec.batch_id(stage)
+        # DeepSeek V4 Pro's reasoning-off requests bind to roster A (963), one stage per panel.
+        expected = (("pro_p9_off" if unit == P9 else "pro_p10_off") if model == DEEPSEEK_V4_PRO else stage)
+        assert name == "collection_consume_evaluation_request_v1" and args["p_batch"] == spec.batch_id(expected)
         assert (args["p_scenario"], args["p_model"], args["p_hash"]) == (cases.scenario_id(unit), model,
                                                                          doc["request_hash"])
 

@@ -1483,3 +1483,38 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                         roster=nb_batch, other_roster=rr_batch, plain_refused=True)
         assert p.sql(canary_sql, (nb_batch,), owner=True) is True
         assert claim_named(stage, ranked_campaign.SOL) is None
+
+    # 29. Migration 963: eight single-model open-teacher rosters, one slot per unit, 150,000 micro-USD per
+    # job, multi-turn by name, reached only through the named-batch check. Roster A (DeepSeek V4 Pro
+    # reasoning off, contact-P10 and contact-P9) approves its first two units per roster; DeepSeek V4.1
+    # Flash 1214 (Cloudflare; reasoning off and provider default; P10, P9, P8) approves one unit per roster.
+    install(p, 963)
+    install(p, 963)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 125
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND (purpose LIKE %s OR purpose LIKE %s)",
+                 ("SN71 P-panel DeepSeek-V4-Pro reasoning-off %", "SN71 P-panel DeepSeek-V4.1-Flash-1214 %"),
+                 owner=True) == [8, 10, 1_500_000]
+    for stage in collection_p_panel_spec.SOLO_STAGES:
+        _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+        nb_routes = collection_p_panel_spec.stage_routes(stage)
+        (model, route), = nb_routes.items()
+        assert nb_routes in ranked_campaign.EVALUATION_ROUTE_SETS
+        named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                                collection_p_panel_spec.stage_caps(stage), nb_routes)
+        assert claim_named(stage, model) is None
+        size = collection_p_panel_spec.canary_size(stage)
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, f"slots:{size}-52", True)
+        canary = prioritize(stage, "canary", True)
+        assert (canary["applied"], canary["slot_count"]) == (True, size)
+        nb_cases = named_rosters[stage][1]
+        for slot in range(size):
+            job = claim_named(stage, model)
+            assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                nb_batch, slot, nb_cases[slot], 150_000)
+            settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                        roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+        assert claim_named(stage, model) is None
+    # Roster A runs beside pro_kimi_p9p10_off, whose remaining DeepSeek V4 Pro slots stay unapproved.
+    assert claim_named("pro_kimi_p9p10_off", ranked_campaign.DEEPSEEK_V4_PRO) is None

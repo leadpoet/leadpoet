@@ -472,10 +472,11 @@ def consume(database, document, caller):
             # A v2 request runs only on the v2 stage, with its arms and its units.
             # A frontier-arm request (Opus) likewise runs only on its own panel's stage.
             stage = collection_p_panel_spec.protocol_stage(protocol, model, unit) if unit is not None else None
-            # A v1 request may instead be a reasoning-off stage's: that stage alone runs this model on
-            # this unit, on its own route. It is tried only when the default request does not match.
-            off_stage = (collection_p_panel_spec.reasoning_off_stage(model, unit)
-                         if unit is not None and protocol == "v1" else None)
+            # A request may instead be a reasoning-off stage's: that stage alone runs this model on this
+            # unit under this protocol, on its own route. It is tried only when the default request
+            # does not match. Only Flash 1214's heldout-P8 stage runs reasoning off under v2.
+            off_stage = (collection_p_panel_spec.reasoning_off_stage(model, unit, protocol)
+                         if unit is not None else None)
             policies = []
             if model in p_panel_campaign.DEFAULT_ROUTES and p_panel_campaign.DEFAULT_ROUTES[model] == route:
                 policies.append(False)
@@ -484,7 +485,8 @@ def consume(database, document, caller):
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or unit is None
                     or (protocol != "v1" and stage is None)
-                    or (model in p_panel_campaign.FRONTIER_MODELS + p_panel_campaign.SOL_MODELS and stage is None)
+                    or (model in p_panel_campaign.FRONTIER_MODELS + p_panel_campaign.SOL_MODELS
+                        + p_panel_campaign.FLASH_1214_MODELS and stage is None and off_stage is None)
                     or "sha256:" + p_panel_cases.case(unit, protocol)["action_schema_sha256"]
                     != document["response_schema_sha256"]
                     or (stage is not None and (model not in collection_p_panel_spec.stage_models(stage)
@@ -518,8 +520,12 @@ def consume(database, document, caller):
             if matched_off:
                 stage = off_stage
             p_panel_batch = collection_p_panel_spec.batch_id(stage) if stage is not None else None
-            # Sol is priced only through its own roster's named safety-retention allowance.
-            if stage in collection_p_panel_spec.SOL_STAGES:
+            # Sol is priced only through its own roster's named safety-retention allowance. A model off
+            # its ranked route (Flash 1214 on Cloudflare) is priced on its own roster's routes, under
+            # the strict zero-retention filter (no allowance names those rosters).
+            if (stage in collection_p_panel_spec.SOL_STAGES
+                    or (stage in collection_p_panel_spec.SOLO_STAGES
+                        and ranked_campaign.ALL_ROUTES.get(model) != route)):
                 safety_retention_roster = stage
             matched = []
             strict_ranked = False

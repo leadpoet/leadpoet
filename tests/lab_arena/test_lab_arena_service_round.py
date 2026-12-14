@@ -13,6 +13,7 @@ import hashlib
 import gzip
 import io
 import json
+import socketserver
 import subprocess
 import tarfile
 import threading
@@ -580,6 +581,41 @@ class FixtureObjectStore(svc.LocalObjectStore):
             },
             "expires_in_seconds": expires_seconds,
         }
+
+
+@pytest.fixture(autouse=True)
+def local_worker_socket_polling(monkeypatch):
+    """Avoid a half-second shutdown wait per in-process fixture assignment."""
+    serve_forever = socketserver.ThreadingUnixStreamServer.serve_forever
+
+    def serve_local(server, poll_interval=0.01):
+        return serve_forever(server, poll_interval=poll_interval)
+
+    monkeypatch.setattr(socketserver.ThreadingUnixStreamServer, "serve_forever", serve_local)
+
+
+def test_round_worker_poll_interval(monkeypatch):
+    # Observe the timeout sent to the selector without a wall-clock assertion.
+    import selectors
+    import tempfile
+
+    class PollObserved(Exception):
+        pass
+
+    def observe(selector, timeout=None):
+        raise PollObserved(timeout)
+
+    for selector in (selectors.PollSelector, selectors.SelectSelector):
+        monkeypatch.setattr(selector, "select", observe)
+    with tempfile.TemporaryDirectory(dir="/tmp") as root, socketserver.ThreadingUnixStreamServer(
+        str(Path(root) / "worker.sock"), None
+    ) as server:
+        with pytest.raises(PollObserved) as default:
+            server.serve_forever()
+        assert 0 < default.value.args[0] <= 0.01
+        with pytest.raises(PollObserved) as explicit:
+            server.serve_forever(poll_interval=0.25)
+        assert explicit.value.args == (0.25,)
 
 
 @pytest.fixture(scope="module")

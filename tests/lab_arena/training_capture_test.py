@@ -20,6 +20,28 @@ from tests.lab_arena.test_lab_arena_broker import (
 )
 
 
+def test_plain_capture_uses_one_credential_check(monkeypatch):
+    text = "Public company history. " * 740
+    document = {"messages": [{"role": "user", "content": text}]}
+
+    def unexpected_scan(_text):
+        raise AssertionError("plain capture should skip the authorization pre-scan")
+
+    monkeypatch.setattr(trajectory, "redact_auth_schemes", unexpected_scan)
+    assert capture.sanitize_training_value(document) == (document, [])
+
+
+@pytest.mark.parametrize("value,secrets,expected", [
+    ("prefix private-value suffix", ("private-value",), "prefix [REDACTED] suffix"),
+    ("basıc dTpw", (), "[REDACTED]"),
+    ("BeArEr abcdefgh", (), "[REDACTED]"),
+    ("before\x00after", (), "before\x00after"),
+])
+def test_capture_preserves_plain_text_and_secret_boundaries(value, secrets, expected):
+    reasons = ["credential"] if value != expected else []
+    assert capture.sanitize_training_value(value, secrets) == (expected, reasons)
+
+
 def _document():
     parameters = {
         "model": "openai/gpt-4o-mini",

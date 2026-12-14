@@ -501,6 +501,11 @@ def sanitize_training_value(value: Any, secrets: Sequence[str] = (), *,
         return cleaned
 
     def scan_text(text: str) -> tuple[str, bool]:
+        # The shared guard also rules out URL schemes ("://"). Preserve the
+        # full replacement order for known secrets and custom string types.
+        if not variants and type(text) is str and trajectory._no_credential_markers(text):
+            return trajectory.redact_text(text, escape_nul=False), False
+
         url_redacted = False
         # A known secret can span URL component or URL/text boundaries.
         for secret in sorted(variants, key=len, reverse=True):

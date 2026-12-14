@@ -18,8 +18,8 @@ from dataclasses import replace
 
 import pytest
 
-from lab_arena import contracts
-from lab_arena.store import ArenaStore, ArenaStoreError, FUNCTION_SIGNATURES, PsycopgTransport
+from lab_arena import contracts, decisionmodels_store, store
+from lab_arena.store import ArenaStore, ArenaStoreError, PsycopgTransport
 from tests.lab_arena import test_lab_arena_service_round as rt
 from tests.lab_arena.test_integrity_round import IntegrityHarness
 from tests.lab_arena.test_lab_arena_postgrest_route import make_transport, stack as compatibility_stack
@@ -32,6 +32,8 @@ psycopg2 = pytest.importorskip("psycopg2")
 LATER_THAN_STACK = frozenset({"collection_auto_refill_v1", "collection_auto_refill_runway_v1",
                               "collection_cap_increases_v1", "collection_increase_cap_v1",
                               "collection_credit_settled_usage_sweep_v1", "collection_epoch_chain_values_v1",
+                              "collection_decisionmodels_register_v1", "collection_decisionmodels_revoke_v1",
+                              "collection_decisionmodels_statement_v1",
                               "collection_export_rosters_v2",
                               "collection_participation_work_v1"})
 ROUTING_OR_COERCION_MARKERS = ("code=42883", "code=42P01", "code=22P02", "code=22003", "code=22007", "PGRST", "HTTP 404", "HTTP 400 code=None")
@@ -223,10 +225,13 @@ def test_full_round_through_postgrest_reaches_every_service_function(stack, tmp_
     # Compare every remaining registered RPC against the same native SQL
     # signature/role. Current capability reads and missing-item predicates may
     # return normal JSON/booleans instead of a domain error; both are valid.
+    # Probe migration 864 even if no enrollment test ran in this partition.
+    monkeypatch.setattr(store, "FUNCTION_SIGNATURES", store.FUNCTION_SIGNATURES.copy())
+    decisionmodels_store.register_rpc_signatures()
     native = PsycopgTransport(harness.connect, pool_size=1)
     try:
-        for function in sorted(set(FUNCTION_SIGNATURES) - reached):
-            params = {name: placeholder(name, sql_type) for name, sql_type in FUNCTION_SIGNATURES[function]}
+        for function in sorted(set(store.FUNCTION_SIGNATURES) - reached):
+            params = {name: placeholder(name, sql_type) for name, sql_type in store.FUNCTION_SIGNATURES[function]}
             if function in LATER_THAN_STACK:
                 with pytest.raises(ArenaStoreError) as missing:
                     native.rpc(function, params)

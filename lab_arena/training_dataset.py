@@ -140,19 +140,29 @@ def label_scorer_configuration(example: Mapping[str, Any]) -> Mapping[str, Any]:
 def example_exclusion(example: Mapping[str, Any], rules: Rules) -> Optional[str]:
     """Why an exported execution cannot supply labels, or ``None``."""
 
+    return _export_exclusion(example) or _label_exclusion(example, rules)
+
+
+def _export_exclusion(example: Mapping[str, Any]) -> Optional[str]:
     if example.get("schema_version") != EXAMPLE_SCHEMA_VERSION:
         return "example_schema_unsupported"
     # The exporter hashes every other field; an edited file no longer matches.
     if example.get("example_hash") != _hash({key: value for key, value in example.items() if key != "example_hash"}):
         return "example_hash_mismatch"
+    return None
+
+
+def _published_round(example: Mapping[str, Any]) -> bool:
+    return bool(_PRODUCTION_ROUND_RE.fullmatch(str(example.get("round_id") or ""))
+                and example.get("round_status") == "published")
+
+
+def _label_exclusion(example: Mapping[str, Any], rules: Rules) -> Optional[str]:
     try:
         configuration = label_scorer_configuration(example)
     except ValueError:
         return "preserved_judgment_policy_invalid"
-    if rules.production_rounds_only and (
-        not _PRODUCTION_ROUND_RE.fullmatch(str(example.get("round_id") or ""))
-        or example.get("round_status") != "published"
-    ):
+    if rules.production_rounds_only and not _published_round(example):
         return "not_a_published_production_round"
     adapter = (configuration.get("scorer_policy") or {}).get("scoring_adapter_version")
     if adapter not in INTEGRITY_ADAPTERS:
@@ -598,18 +608,6 @@ def _source_episode_key(meta: Mapping[str, Any]) -> Optional[str]:
         "round_id", "submission_id", "stage", "icp_position")})
 
 
-def _split_source_valid(example: Mapping[str, Any], *, production_rounds_only: bool) -> bool:
-    return bool(
-        isinstance(example, Mapping)
-        and example.get("schema_version") == EXAMPLE_SCHEMA_VERSION
-        and example.get("example_hash") == _hash({key: value for key, value in example.items()
-                                                    if key != "example_hash"})
-        and (not production_rounds_only or (
-            _PRODUCTION_ROUND_RE.fullmatch(str(example.get("round_id") or ""))
-            and example.get("round_status") == "published"))
-    )
-
-
 def _split_company_rows(example: Mapping[str, Any]) -> Optional[List[Mapping[str, Any]]]:
     rows = example.get("companies")
     if isinstance(rows, list) and rows:
@@ -672,7 +670,13 @@ class _SourceSplitGroups:
 
     def add(self, example: Mapping[str, Any], *, production_rounds_only: bool,
             eval_mode: str) -> Optional[str]:
-        if not _split_source_valid(example, production_rounds_only=production_rounds_only):
+        if not isinstance(example, Mapping) or _export_exclusion(example) is not None:
+            return None
+        return self._add_verified(example, production_rounds_only=production_rounds_only, eval_mode=eval_mode)
+
+    def _add_verified(self, example: Mapping[str, Any], *, production_rounds_only: bool,
+                      eval_mode: str) -> Optional[str]:
+        if production_rounds_only and not _published_round(example):
             return None
         episode = _source_episode_key(example)
         rows = _split_company_rows(example)
@@ -738,12 +742,14 @@ def build(examples: Iterable[Mapping[str, Any]], rules: Rules = Rules(), *,
             # Release each raw export before the source iterator parses the next.
             del source
     for example in examples:
-        # Link every verified source before label, cohort, privacy and dedup
-        # gates can remove the only bridge between two original episodes.
-        if split_sources is None:
-            source_groups.add(example, production_rounds_only=rules.production_rounds_only,
-                              eval_mode=rules.eval_mode)
-        reason = example_exclusion(example, rules)
+        reason = _export_exclusion(example)
+        if reason is None:
+            # Share this export check only within one iteration. Link sources
+            # before label filters can remove the only bridge between episodes.
+            if split_sources is None:
+                source_groups._add_verified(example, production_rounds_only=rules.production_rounds_only,
+                                            eval_mode=rules.eval_mode)
+            reason = _label_exclusion(example, rules)
         sources.append({"example_id": example.get("example_id"), "example_hash": example.get("example_hash"),
                         "run_id": example.get("run_id"), "round_id": example.get("round_id"),
                         "used": reason is None, "exclusion": reason})

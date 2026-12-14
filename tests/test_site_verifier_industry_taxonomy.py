@@ -5,6 +5,7 @@ import re
 import unittest
 from pathlib import Path
 
+import leadpoet_verifier.industry_taxonomy as taxonomy
 from leadpoet_verifier.industry_taxonomy import (
     CONTEXTUAL_BROAD_CONCEPTS,
     INDUSTRY_CONCEPT_PATTERNS,
@@ -29,6 +30,25 @@ def repository_industry_taxonomy():
 
 
 class IndustryTaxonomyTests(unittest.TestCase):
+    def test_industry_concepts_cache_does_not_share_mutable_results(self):
+        taxonomy._cached_industry_concepts.cache_clear()
+        first = industry_concepts("Software Development", "SaaS")
+        first.add("transient_evidence_marker")
+
+        after_first = taxonomy._cached_industry_concepts.cache_info()
+        second = industry_concepts("Software Development", "SaaS")
+        after_second = taxonomy._cached_industry_concepts.cache_info()
+
+        self.assertNotIn("transient_evidence_marker", second)
+        self.assertIn("software", second)
+        self.assertEqual(after_second.hits, after_first.hits + 1)
+
+        long_label = "software " + ("x" * taxonomy._INDUSTRY_CONCEPT_CACHE_MAX_TEXT_LENGTH)
+        before_long = taxonomy._cached_industry_concepts.cache_info()
+        self.assertIn("software", industry_concepts(long_label))
+        after_long = taxonomy._cached_industry_concepts.cache_info()
+        self.assertEqual(after_long.currsize, before_long.currsize)
+
     def assert_canonical_match(
         self,
         requested: str,

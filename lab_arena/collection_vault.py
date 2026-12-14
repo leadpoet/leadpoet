@@ -460,7 +460,7 @@ def consume(database, document, caller):
             unit, protocol = (p_panel_cases.by_initial_hash().get(initial[7:], (None, None))
                               if isinstance(initial, str) and initial.startswith("sha256:") else (None, None))
             # A v2 request runs only on the v2 stage, with its arms and its units.
-            # A frontier-arm request (Opus or Sol) likewise runs only on its own panel's stage.
+            # A frontier-arm request (Opus) likewise runs only on its own panel's stage.
             stage = collection_p_panel_spec.protocol_stage(protocol, model, unit) if unit is not None else None
             # A v1 request may instead be a reasoning-off stage's: that stage alone runs this model on
             # this unit, on its own route. It is tried only when the default request does not match.

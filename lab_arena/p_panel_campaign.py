@@ -32,10 +32,12 @@ TEACHER_PAIRS = {
     "kimi_mistral": ranked_campaign.GTM_KIMI_MISTRAL_MODELS,
     "nemotron_flash": ranked_campaign.GTM_NEMOTRON_FLASH_MODELS,
 }
-# Claude Opus 5.5 and GPT-6.2 Sol on heldout-P8, contact-P9 and contact-P10 (Poet-26B
-# docs/component-gap-read.md, December 14, amended by Poet PR 569): Stage 1 settings, on the GTM
-# Opus+Sol route map. Each stage sets its own slot caps (collection_p_panel_spec.FRONTIER_CAPS_MICROUSD).
-FRONTIER_MODELS = (ranked_campaign.OPUS, ranked_campaign.SOL)
+# Claude Opus 5.5 on heldout-P8, contact-P9 and contact-P10 (Poet-26B docs/component-gap-read.md,
+# December 14, amended by Poet PR 569): Stage 1 settings, on Opus's ranked route. The spec runs
+# GPT-6.2 Sol only on an endpoint that passes the lane's strict zero-retention filter; on
+# 2026-12-13 every Sol endpoint reported safety retention, so Sol is skipped. Each stage sets its own
+# slot cap (collection_p_panel_spec.FRONTIER_CAPS_MICROUSD).
+FRONTIER_MODELS = (ranked_campaign.OPUS,)
 # Every model a P-panel roster may run. One request shape and one loop serve them all.
 ROSTER_MODELS = MODELS + tuple(model for pair in TEACHER_PAIRS.values() for model in pair)
 ROSTER_ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in ROSTER_MODELS}

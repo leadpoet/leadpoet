@@ -1,12 +1,16 @@
 -- Register six P-panel evaluation rosters and approve their first canaries. Evaluation only;
 -- outputs never enter a training store. Poet commit 72ed44fa, Stage 1 unit IDs, 64 requests per job.
 --
--- Frontier arms (Poet-26B docs/component-gap-read.md, December 14, amended by Poet PR 569): Claude
--- Opus 5.5 (google-vertex/global, 500,000 micro-USD per job) on even slots and GPT-6.2 Sol (azure,
--- 300,000) on odd slots, once on each of the 200 units of one panel per roster, Stage 1 settings:
---   * opus_sol_p10: contact-P10, action protocol v1;
---   * opus_sol_p9: contact-P9, action protocol v1;
---   * opus_sol_p8: heldout-P8, action protocol v2 (its requests bind to it as the rerun's do).
+-- Frontier arm (Poet-26B docs/component-gap-read.md, December 14, amended by Poet PR 569): Claude
+-- Opus 5.5 (google-vertex/global, 500,000 micro-USD per job) once on each of the 200 units of one
+-- panel per roster, Stage 1 settings:
+--   * opus_p10: contact-P10, action protocol v1;
+--   * opus_p9: contact-P9, action protocol v1;
+--   * opus_p8: heldout-P8, action protocol v2 (its requests bind to it as the rerun's do).
+-- GPT-6.2 Sol is skipped: the spec runs it only on an endpoint that passes the lane's strict
+-- zero-retention filter, and every Sol endpoint reports safety retention. A 200-slot roster is
+-- otherwise single-turn in collection_consume_evaluation_request_v1; these three keep the roster's
+-- 64 requests by name, and every other roster keeps its turn limit.
 -- Reasoning-off open teachers (same document, December 13, amended by Poet PRs 563 and 569): the
 -- six open teachers with reasoning switched off in every frozen request, 150,000 micro-USD per
 -- job, on all 400 contact-P9 and contact-P10 units with the panels alternating:
@@ -16,12 +20,12 @@
 -- The gateway reaches all six only through the named-batch check (v1 consume with p_batch); the
 -- job-row list (v2 consume) names none of them. The slot caps only let a run finish: the money
 -- bounds are on settled spend and each later batch migration is sized against them ($63.08 of
--- charges for the frontier arms, $100 of subnet emissions for the open-teacher read).
+-- charges for the frontier arm, $100 of subnet emissions for the open-teacher read).
 --
--- Admits four canary queue-priority scope digests: the first unit pair of each frontier roster
--- (2 slots each, 800,000 micro-USD of caps each) and the first unit of each panel on
--- pro_kimi_p9p10_off (4 slots, 600,000). 10 slots and 3,000,000 micro-USD of original caps in all,
--- at most 3.90 USD of SN71 subnet emissions at the 1.30x reward rate. Every other slot stays
+-- Admits four canary queue-priority scope digests: the first two units of each frontier roster
+-- (2 slots, 1,000,000 micro-USD of caps each) and the first unit of each panel on
+-- pro_kimi_p9p10_off (4 slots, 600,000). 10 slots and 3,600,000 micro-USD of original caps in all,
+-- at most 4.68 USD of SN71 subnet emissions at the 1.30x reward rate. Every other slot stays
 -- unapproved until a later migration approves it. Requires 940.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
@@ -90,24 +94,23 @@ DECLARE
  pp_open_kimi_mistral constant text:='pool-907e0816645f1e0ce19ddcfad15ef4034c786d4041cf2f941d1147fa550b3578';
  pp_open_nemotron_flash constant text:='pool-5f542f2c86f65184b0488c2f3c0981e71babfffa8c11f86530e7345f51b2eca6';
  p_panel_rerun constant text:='pool-482694d46c8644059ac316ebd0bb564489380791ff4ef0f6d01d5353c4b763e7';
- pp_opus_sol_p10 constant text:='pool-2032ee70877c6190efb10c4bb363d74c2c4a0a4e4202ae0233fdecbad2998afc';
- pp_opus_sol_p9 constant text:='pool-751aee4cd369da58bb940dd9aa82b710732363a448467db3b154170e6e28e2e1';
- pp_opus_sol_p8 constant text:='pool-3ac23befb5e27b8449d63f939732c7f93d522c4a2b8b16611b7d16ec10c4b968';
+ pp_opus_p10 constant text:='pool-adf8fdcbbc023017bf02ba7833da9dc72eb4534f0c93f34885b162600a541af0';
+ pp_opus_p9 constant text:='pool-f9dd28043f3c83148989514df24fc07d75fbe0d34fe7ac1de3782b454042f581';
+ pp_opus_p8 constant text:='pool-e263ab42a8c936d5b581ebc73f67d91dcc6fcfbe2adac1ec0d0232b23624683a';
  pp_pro_kimi_p9p10_off constant text:='pool-31e0dbb9839e216de5299f6282190fa93d97f735d53e5dd66ca2b40b861a03e8';
  pp_qwen_flash_p9p10_off constant text:='pool-63ecf2e71846f346e704d17c16f126e4cc6e35a655013b6a1be2a8379066d5e4';
  pp_mistral_nemotron_p9p10_off constant text:='pool-f987bbd42c4a391ba00f4bb2aebec70cbc948f55850abff81b93bb0fd201175d';
  poet_commit constant text:='72ed44fa16d32900b12ee345972a1f7391830255';
  terms constant text:='sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1';
  opus constant text:='anthropic/claude-opus-5.5';
- sol constant text:='openai/gpt-6.2-sol';
  deepseek_pro constant text:='deepseek/deepseek-v4-pro-0813';
  kimi constant text:='moonshotai/kimi-k3.1-pro';
  qwen27b constant text:='qwen/qwen3.8-27b';
  flash constant text:='deepseek/deepseek-v4.1-flash-1017';
  mistral constant text:='mistralai/mistral-large-4-0';
  nemotron constant text:='nvidia/nemotron-3.5-super-vl';
- -- One scenario per unit, in slot-pair order: collection_p_panel_spec.plan("opus_sol_p10").
- u_opus_sol_p10 constant jsonb:='["PC10-s40000000","PC10-s40000001","PC10-s40000002","PC10-s40000003","PC10-s40000004","PC10-s40000005","PC10-s40000006","PC10-s40000007",
+ -- One scenario per unit, in slot order: collection_p_panel_spec.plan("opus_p10").
+ u_opus_p10 constant jsonb:='["PC10-s40000000","PC10-s40000001","PC10-s40000002","PC10-s40000003","PC10-s40000004","PC10-s40000005","PC10-s40000006","PC10-s40000007",
   "PC10-s40000008","PC10-s40000009","PC10-s40000010","PC10-s40000011","PC10-s40000012","PC10-s40000013","PC10-s40000014","PC10-s40000015",
   "PC10-s40000016","PC10-s40000017","PC10-s40000018","PC10-s40000019","PC10-s40000020","PC10-s40000021","PC10-s40000022","PC10-s40000023",
   "PC10-s40000024","PC10-s40000025","PC10-s40000026","PC10-s40000027","PC10-s40000028","PC10-s40000029","PC10-s40000030","PC10-s40000031",
@@ -132,8 +135,8 @@ DECLARE
   "PC10-s40000176","PC10-s40000177","PC10-s40000178","PC10-s40000179","PC10-s40000180","PC10-s40000181","PC10-s40000182","PC10-s40000183",
   "PC10-s40000184","PC10-s40000185","PC10-s40000186","PC10-s40000187","PC10-s40000188","PC10-s40000189","PC10-s40000190","PC10-s40000191",
   "PC10-s40000192","PC10-s40000193","PC10-s40000194","PC10-s40000195","PC10-s40000196","PC10-s40000197","PC10-s40000198","PC10-s40000199"]'::jsonb;
- -- One scenario per unit, in slot-pair order: collection_p_panel_spec.plan("opus_sol_p9").
- u_opus_sol_p9 constant jsonb:='["PC9-s40000000","PC9-s40000001","PC9-s40000002","PC9-s40000003","PC9-s40000004","PC9-s40000005","PC9-s40000006","PC9-s40000007",
+ -- One scenario per unit, in slot order: collection_p_panel_spec.plan("opus_p9").
+ u_opus_p9 constant jsonb:='["PC9-s40000000","PC9-s40000001","PC9-s40000002","PC9-s40000003","PC9-s40000004","PC9-s40000005","PC9-s40000006","PC9-s40000007",
   "PC9-s40000008","PC9-s40000009","PC9-s40000010","PC9-s40000011","PC9-s40000012","PC9-s40000013","PC9-s40000014","PC9-s40000015",
   "PC9-s40000016","PC9-s40000017","PC9-s40000018","PC9-s40000019","PC9-s40000020","PC9-s40000021","PC9-s40000022","PC9-s40000023",
   "PC9-s40000024","PC9-s40000025","PC9-s40000026","PC9-s40000027","PC9-s40000028","PC9-s40000029","PC9-s40000030","PC9-s40000031",
@@ -158,8 +161,8 @@ DECLARE
   "PC9-s40000176","PC9-s40000177","PC9-s40000178","PC9-s40000179","PC9-s40000180","PC9-s40000181","PC9-s40000182","PC9-s40000183",
   "PC9-s40000184","PC9-s40000185","PC9-s40000186","PC9-s40000187","PC9-s40000188","PC9-s40000189","PC9-s40000190","PC9-s40000191",
   "PC9-s40000192","PC9-s40000193","PC9-s40000194","PC9-s40000195","PC9-s40000196","PC9-s40000197","PC9-s40000198","PC9-s40000199"]'::jsonb;
- -- One scenario per unit, in slot-pair order: collection_p_panel_spec.plan("opus_sol_p8").
- u_opus_sol_p8 constant jsonb:='["PH8-s40000000","PH8-s40000001","PH8-s40000002","PH8-s40000003","PH8-s40000004","PH8-s40000005","PH8-s40000006","PH8-s40000007",
+ -- One scenario per unit, in slot order: collection_p_panel_spec.plan("opus_p8").
+ u_opus_p8 constant jsonb:='["PH8-s40000000","PH8-s40000001","PH8-s40000002","PH8-s40000003","PH8-s40000004","PH8-s40000005","PH8-s40000006","PH8-s40000007",
   "PH8-s40000008","PH8-s40000009","PH8-s40000010","PH8-s40000011","PH8-s40000012","PH8-s40000013","PH8-s40000014","PH8-s40000015",
   "PH8-s40000016","PH8-s40000017","PH8-s40000018","PH8-s40000019","PH8-s40000020","PH8-s40000021","PH8-s40000022","PH8-s40000023",
   "PH8-s40000024","PH8-s40000025","PH8-s40000026","PH8-s40000027","PH8-s40000028","PH8-s40000029","PH8-s40000030","PH8-s40000031",
@@ -184,7 +187,7 @@ DECLARE
   "PH8-s40000176","PH8-s40000177","PH8-s40000178","PH8-s40000179","PH8-s40000180","PH8-s40000181","PH8-s40000182","PH8-s40000183",
   "PH8-s40000184","PH8-s40000185","PH8-s40000186","PH8-s40000187","PH8-s40000188","PH8-s40000189","PH8-s40000190","PH8-s40000191",
   "PH8-s40000192","PH8-s40000193","PH8-s40000194","PH8-s40000195","PH8-s40000196","PH8-s40000197","PH8-s40000198","PH8-s40000199"]'::jsonb;
- -- One scenario per unit, in slot-pair order: collection_p_panel_spec.plan("pro_kimi_p9p10_off").
+ -- One scenario per unit, in slot order: collection_p_panel_spec.plan("pro_kimi_p9p10_off").
  u_pro_kimi_p9p10_off constant jsonb:='["PC9-s40000000","PC10-s40000000","PC9-s40000001","PC10-s40000001","PC9-s40000002","PC10-s40000002","PC9-s40000003","PC10-s40000003",
   "PC9-s40000004","PC10-s40000004","PC9-s40000005","PC10-s40000005","PC9-s40000006","PC10-s40000006","PC9-s40000007","PC10-s40000007",
   "PC9-s40000008","PC10-s40000008","PC9-s40000009","PC10-s40000009","PC9-s40000010","PC10-s40000010","PC9-s40000011","PC10-s40000011",
@@ -235,7 +238,7 @@ DECLARE
   "PC9-s40000188","PC10-s40000188","PC9-s40000189","PC10-s40000189","PC9-s40000190","PC10-s40000190","PC9-s40000191","PC10-s40000191",
   "PC9-s40000192","PC10-s40000192","PC9-s40000193","PC10-s40000193","PC9-s40000194","PC10-s40000194","PC9-s40000195","PC10-s40000195",
   "PC9-s40000196","PC10-s40000196","PC9-s40000197","PC10-s40000197","PC9-s40000198","PC10-s40000198","PC9-s40000199","PC10-s40000199"]'::jsonb;
- -- One scenario per unit, in slot-pair order: collection_p_panel_spec.plan("qwen_flash_p9p10_off").
+ -- One scenario per unit, in slot order: collection_p_panel_spec.plan("qwen_flash_p9p10_off").
  u_qwen_flash_p9p10_off constant jsonb:='["PC9-s40000000","PC10-s40000000","PC9-s40000001","PC10-s40000001","PC9-s40000002","PC10-s40000002","PC9-s40000003","PC10-s40000003",
   "PC9-s40000004","PC10-s40000004","PC9-s40000005","PC10-s40000005","PC9-s40000006","PC10-s40000006","PC9-s40000007","PC10-s40000007",
   "PC9-s40000008","PC10-s40000008","PC9-s40000009","PC10-s40000009","PC9-s40000010","PC10-s40000010","PC9-s40000011","PC10-s40000011",
@@ -286,7 +289,7 @@ DECLARE
   "PC9-s40000188","PC10-s40000188","PC9-s40000189","PC10-s40000189","PC9-s40000190","PC10-s40000190","PC9-s40000191","PC10-s40000191",
   "PC9-s40000192","PC10-s40000192","PC9-s40000193","PC10-s40000193","PC9-s40000194","PC10-s40000194","PC9-s40000195","PC10-s40000195",
   "PC9-s40000196","PC10-s40000196","PC9-s40000197","PC10-s40000197","PC9-s40000198","PC10-s40000198","PC9-s40000199","PC10-s40000199"]'::jsonb;
- -- One scenario per unit, in slot-pair order: collection_p_panel_spec.plan("mistral_nemotron_p9p10_off").
+ -- One scenario per unit, in slot order: collection_p_panel_spec.plan("mistral_nemotron_p9p10_off").
  u_mistral_nemotron_p9p10_off constant jsonb:='["PC9-s40000000","PC10-s40000000","PC9-s40000001","PC10-s40000001","PC9-s40000002","PC10-s40000002","PC9-s40000003","PC10-s40000003",
   "PC9-s40000004","PC10-s40000004","PC9-s40000005","PC10-s40000005","PC9-s40000006","PC10-s40000006","PC9-s40000007","PC10-s40000007",
   "PC9-s40000008","PC10-s40000008","PC9-s40000009","PC10-s40000009","PC9-s40000010","PC10-s40000010","PC9-s40000011","PC10-s40000011",
@@ -337,36 +340,44 @@ DECLARE
   "PC9-s40000188","PC10-s40000188","PC9-s40000189","PC10-s40000189","PC9-s40000190","PC10-s40000190","PC9-s40000191","PC10-s40000191",
   "PC9-s40000192","PC10-s40000192","PC9-s40000193","PC10-s40000193","PC9-s40000194","PC10-s40000194","PC9-s40000195","PC10-s40000195",
   "PC9-s40000196","PC10-s40000196","PC9-s40000197","PC10-s40000197","PC9-s40000198","PC10-s40000198","PC9-s40000199","PC10-s40000199"]'::jsonb;
- r record; pp_units jsonb; pp_scenarios jsonb; pp_models jsonb; pp_routes jsonb; pp_caps jsonb; pp_prices jsonb; n integer;
+ r record; width integer; pp_scenarios jsonb; pp_models jsonb; pp_routes jsonb; pp_caps jsonb; pp_prices jsonb;
  known text:=quote_literal(original)||','||quote_literal(public_v2)||','||quote_literal(bounded_v3)||','||quote_literal(gate0)||','||quote_literal(icp_frontier)||','||quote_literal(gtm_gate0)||','||quote_literal(gtm_sonnet_full)||','||quote_literal(gate0_v2)||','||quote_literal(gtm_gate0_v2)||','||quote_literal(gtm_sonnet_v2)||','||quote_literal(gate0_v3)||','||quote_literal(ranked_sol_sonnet)||','||quote_literal(gtm_sol_sonnet)||','||quote_literal(gtm_open27b)||','||quote_literal(submit_checks)||','||quote_literal(gate0_v4)||','||quote_literal(ranked_open27b)||','||quote_literal(gtm_kimi_mistral)||','||quote_literal(gate0_v5)||','||quote_literal(ranked_qwen_sol)||','||quote_literal(gtm_opus_sol)||','||quote_literal(ranked_mini_qwen)||','||quote_literal(gtm_nemotron_flash)||','||quote_literal(gtm_small_mini)||','||quote_literal(ranked_mini_qwen_v2)||','||quote_literal(ranked_kimi_flash)||','||quote_literal(ranked_small_nemotron)||','||quote_literal(icp_open_qk)||','||quote_literal(icp_small_flash)||','||quote_literal(ranked_mini_qwen_v3)||','||quote_literal(ranked_kimi_flash_v2)||','||quote_literal(ranked_small_nemotron_v2)||','||quote_literal(submit_checks_v2)||','||quote_literal(ranked_mini_qwen_v4)||','||quote_literal(ranked_kimi_flash_v3)||','||quote_literal(ranked_small_nemotron_v3)||','||quote_literal(gtm_mini_luna)||','||quote_literal(gtm_mini_off_luna)||','||quote_literal(submit_checks_v3)||','||quote_literal(ranked_mini_qwen_v5)||','||quote_literal(icp_mini_luna)||','||quote_literal(ranked_mini_luna)||','||quote_literal(qwen_submit_checks)||','||quote_literal(p_panel_price_check)||','||quote_literal(email_mini)||','||quote_literal(email_kimi)||','||quote_literal(email_mistral)||','||quote_literal(email_flash)||','||quote_literal(email_luna)||','||quote_literal(email_sol);
  marker text:=known||','||quote_literal(p_panel_remainder)||','||quote_literal(email_kimi_off)||','||quote_literal(email_mistral_off)||','||quote_literal(email_mistral_low)||','||quote_literal(pp_open_qwen_deepseek)||','||quote_literal(pp_open_kimi_mistral)||','||quote_literal(pp_open_nemotron_flash)||','||quote_literal(p_panel_rerun)||')';
- extended text:=known||','||quote_literal(p_panel_remainder)||','||quote_literal(email_kimi_off)||','||quote_literal(email_mistral_off)||','||quote_literal(email_mistral_low)||','||quote_literal(pp_open_qwen_deepseek)||','||quote_literal(pp_open_kimi_mistral)||','||quote_literal(pp_open_nemotron_flash)||','||quote_literal(p_panel_rerun)||','||quote_literal(pp_opus_sol_p10)||','||quote_literal(pp_opus_sol_p9)||','||quote_literal(pp_opus_sol_p8)||','||quote_literal(pp_pro_kimi_p9p10_off)||','||quote_literal(pp_qwen_flash_p9p10_off)||','||quote_literal(pp_mistral_nemotron_p9p10_off)||')';
+ extended text:=known||','||quote_literal(p_panel_remainder)||','||quote_literal(email_kimi_off)||','||quote_literal(email_mistral_off)||','||quote_literal(email_mistral_low)||','||quote_literal(pp_open_qwen_deepseek)||','||quote_literal(pp_open_kimi_mistral)||','||quote_literal(pp_open_nemotron_flash)||','||quote_literal(p_panel_rerun)||','||quote_literal(pp_opus_p10)||','||quote_literal(pp_opus_p9)||','||quote_literal(pp_opus_p8)||','||quote_literal(pp_pro_kimi_p9p10_off)||','||quote_literal(pp_qwen_flash_p9p10_off)||','||quote_literal(pp_mistral_nemotron_p9p10_off)||')';
  consume_fn regprocedure:='public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure;
- guard_fn regprocedure:='public.collection_evaluation_job_guard_v1()'::regprocedure;
  v2_fn regprocedure:='public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)'::regprocedure;
- f regprocedure; body text; attrs jsonb; expected integer; old_text text; new_text text; scope text;
+ single_turn constant text:='CASE WHEN total IN (96,160,200,600) THEN 1';
+ multi_turn text;
+ f regprocedure; body text; attrs jsonb; expected integer; scope text;
 BEGIN
  IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters WHERE batch_id=p_panel_rerun)
  THEN RAISE EXCEPTION 'migration 953 requires migration 940'; END IF;
+ multi_turn:=format('CASE WHEN total IN (96,160,200,600) AND b.batch_id NOT IN (%L,%L,%L) THEN 1',pp_opus_p10,pp_opus_p9,pp_opus_p8);
 
+ -- An odd model of NULL is a one-model roster: one slot per unit.
  FOR r IN SELECT * FROM (VALUES
-  (pp_opus_sol_p10,u_opus_sol_p10,200,'^PC10-s[1-9][0-9]{0,7}$',opus,'google-vertex/global',500000,sol,'azure',300000),
-  (pp_opus_sol_p9,u_opus_sol_p9,200,'^PC9-s[1-9][0-9]{0,7}$',opus,'google-vertex/global',500000,sol,'azure',300000),
-  (pp_opus_sol_p8,u_opus_sol_p8,200,'^PH8-s[1-9][0-9]{0,7}$',opus,'google-vertex/global',500000,sol,'azure',300000),
-  (pp_pro_kimi_p9p10_off,u_pro_kimi_p9p10_off,400,'^(PC9|PC10)-s[1-9][0-9]{0,7}$',deepseek_pro,'deepinfra/fp8',150000,kimi,'baseten/fp8',150000),
-  (pp_qwen_flash_p9p10_off,u_qwen_flash_p9p10_off,400,'^(PC9|PC10)-s[1-9][0-9]{0,7}$',qwen27b,'deepinfra/fp8',150000,flash,'particle-ai/us/flex',150000),
-  (pp_mistral_nemotron_p9p10_off,u_mistral_nemotron_p9p10_off,400,'^(PC9|PC10)-s[1-9][0-9]{0,7}$',mistral,'mistral/zdr',150000,nemotron,'deepinfra/fp4',150000)
- ) AS v(batch,units,unit_count,pattern,even_model,even_route,even_cap,odd_model,odd_route,odd_cap) LOOP
-  n:=2*r.unit_count;
-  IF jsonb_array_length(r.units)<>r.unit_count
+  (pp_opus_p10,u_opus_p10,200,200,'^PC10-s[1-9][0-9]{0,7}$',opus,'google-vertex/global',500000,NULL,NULL,NULL),
+  (pp_opus_p9,u_opus_p9,200,200,'^PC9-s[1-9][0-9]{0,7}$',opus,'google-vertex/global',500000,NULL,NULL,NULL),
+  (pp_opus_p8,u_opus_p8,200,200,'^PH8-s[1-9][0-9]{0,7}$',opus,'google-vertex/global',500000,NULL,NULL,NULL),
+  (pp_pro_kimi_p9p10_off,u_pro_kimi_p9p10_off,400,800,'^(PC9|PC10)-s[1-9][0-9]{0,7}$',deepseek_pro,'deepinfra/fp8',150000,kimi,'baseten/fp8',150000),
+  (pp_qwen_flash_p9p10_off,u_qwen_flash_p9p10_off,400,800,'^(PC9|PC10)-s[1-9][0-9]{0,7}$',qwen27b,'deepinfra/fp8',150000,flash,'particle-ai/us/flex',150000),
+  (pp_mistral_nemotron_p9p10_off,u_mistral_nemotron_p9p10_off,400,800,'^(PC9|PC10)-s[1-9][0-9]{0,7}$',mistral,'mistral/zdr',150000,nemotron,'deepinfra/fp4',150000)
+ ) AS v(batch,units,unit_count,slot_count,pattern,even_model,even_route,even_cap,odd_model,odd_route,odd_cap) LOOP
+  width:=CASE WHEN r.odd_model IS NULL THEN 1 ELSE 2 END;
+  IF jsonb_array_length(r.units)<>r.unit_count OR r.slot_count<>width*r.unit_count
      OR (SELECT count(DISTINCT u) FROM jsonb_array_elements_text(r.units) u WHERE u ~ r.pattern)<>r.unit_count
   THEN RAISE EXCEPTION 'p-panel units differ from the plan for %',r.batch; END IF;
-  SELECT jsonb_agg(r.units->(slot/2) ORDER BY slot),
-         jsonb_agg(CASE WHEN slot%2=0 THEN r.even_model ELSE r.odd_model END ORDER BY slot)
-  INTO pp_scenarios,pp_models FROM generate_series(0,n-1) slots(slot);
-  pp_routes:=jsonb_build_object(r.even_model,r.even_route,r.odd_model,r.odd_route);
-  pp_caps:=jsonb_build_object(r.even_model,r.even_cap,r.odd_model,r.odd_cap);
-  pp_prices:=jsonb_build_object(r.even_model,0,r.odd_model,0);
+  SELECT jsonb_agg(r.units->(slot/width) ORDER BY slot),
+         jsonb_agg(CASE WHEN width=1 OR slot%2=0 THEN r.even_model ELSE r.odd_model END ORDER BY slot)
+  INTO pp_scenarios,pp_models FROM generate_series(0,r.slot_count-1) slots(slot);
+  pp_routes:=jsonb_build_object(r.even_model,r.even_route);
+  pp_caps:=jsonb_build_object(r.even_model,r.even_cap);
+  pp_prices:=jsonb_build_object(r.even_model,0);
+  IF width=2 THEN
+   pp_routes:=pp_routes||jsonb_build_object(r.odd_model,r.odd_route);
+   pp_caps:=pp_caps||jsonb_build_object(r.odd_model,r.odd_cap);
+   pp_prices:=pp_prices||jsonb_build_object(r.odd_model,0);
+  END IF;
 
   INSERT INTO public.collection_evaluation_rosters(batch_id,namespace,purpose,route_map,slot_caps,canary_slots,max_unique_requests)
   VALUES(r.batch,'evaluation','evaluation_chat_v1',pp_routes,pp_caps,ARRAY[0,1],64) ON CONFLICT (batch_id) DO NOTHING;
@@ -395,9 +406,9 @@ BEGIN
   IF cardinality(string_to_array(body,extended))=expected+1 AND strpos(body,marker)=0 THEN CONTINUE; END IF;
   IF cardinality(string_to_array(body,marker))<>expected+1
 
-     OR strpos(body,pp_opus_sol_p10)>0
-     OR strpos(body,pp_opus_sol_p9)>0
-     OR strpos(body,pp_opus_sol_p8)>0
+     OR strpos(body,pp_opus_p10)>0
+     OR strpos(body,pp_opus_p9)>0
+     OR strpos(body,pp_opus_p8)>0
      OR strpos(body,pp_pro_kimi_p9p10_off)>0
      OR strpos(body,pp_qwen_flash_p9p10_off)>0
      OR strpos(body,pp_mistral_nemotron_p9p10_off)>0
@@ -407,34 +418,30 @@ BEGIN
    THEN RAISE EXCEPTION 'evaluation function privileges changed in %',f; END IF;
  END LOOP;
 
- -- The frontier rosters hold 400 multi-turn slots; they keep the roster's 64 requests.
- FOR f,old_text,new_text,expected IN SELECT * FROM (VALUES
-  (guard_fn,'total NOT IN (72,80,96,160,200,600,800,1520)','total NOT IN (72,80,96,160,200,400,600,800,1520)',1),
-  (consume_fn,'total NOT IN (72,80,96,160,200,600,800,1520)','total NOT IN (72,80,96,160,200,400,600,800,1520)',1)
- ) AS sizes(fn,o,n,c) LOOP
-  SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs
-  FROM pg_proc p WHERE p.oid=f AND p.proowner='lab_arena_owner'::regrole;
-  IF strpos(body,new_text)>0 AND strpos(body,old_text)=0 THEN CONTINUE; END IF;
-  IF cardinality(string_to_array(body,old_text))<>expected+1 OR strpos(body,new_text)>0
-     OR (f=consume_fn AND strpos(body,'CASE WHEN total IN (96,160,200,600) THEN 1')=0) THEN
-   RAISE EXCEPTION 'unexpected evaluation roster sizes in %',f;
+ -- The frontier rosters hold 200 multi-turn slots, a size every other roster runs single-turn.
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs
+ FROM pg_proc p WHERE p.oid=consume_fn AND p.proowner='lab_arena_owner'::regrole;
+ IF strpos(body,multi_turn)=0 THEN
+  IF cardinality(string_to_array(body,single_turn))<>2 OR strpos(body,'b.batch_id NOT IN')>0
+     OR strpos(body,'total NOT IN (72,80,96,160,200,600,800,1520)')=0 THEN
+   RAISE EXCEPTION 'unexpected evaluation turn limit in %',consume_fn;
   END IF;
-  EXECUTE replace(body,old_text,new_text);
-  IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM attrs
-   THEN RAISE EXCEPTION 'evaluation function privileges changed in %',f; END IF;
- END LOOP;
+  EXECUTE replace(body,single_turn,multi_turn);
+  IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=consume_fn) IS DISTINCT FROM attrs
+   THEN RAISE EXCEPTION 'evaluation function privileges changed in %',consume_fn; END IF;
+ END IF;
 
  SELECT pg_get_expr(conbin,conrelid) INTO STRICT body FROM pg_constraint
  WHERE conrelid='public.collection_jobs'::regclass AND conname='collection_synthetic_key_scope' AND contype='c';
- IF strpos(body,pp_opus_sol_p10)=0 THEN
+ IF strpos(body,pp_opus_p10)=0 THEN
   IF strpos(body,p_panel_rerun)=0
- OR strpos(body,pp_opus_sol_p9)>0 OR strpos(body,pp_opus_sol_p8)>0 OR strpos(body,pp_pro_kimi_p9p10_off)>0 OR strpos(body,pp_qwen_flash_p9p10_off)>0 OR strpos(body,pp_mistral_nemotron_p9p10_off)>0
+ OR strpos(body,pp_opus_p9)>0 OR strpos(body,pp_opus_p8)>0 OR strpos(body,pp_pro_kimi_p9p10_off)>0 OR strpos(body,pp_qwen_flash_p9p10_off)>0 OR strpos(body,pp_mistral_nemotron_p9p10_off)>0
  THEN RAISE EXCEPTION 'unexpected synthetic key scope predecessor'; END IF;
   scope:=body;
   FOR r IN SELECT * FROM (VALUES
-   (pp_opus_sol_p10,399,'^PC10-s[1-9][0-9]{0,7}$',opus,500000,sol,300000),
-   (pp_opus_sol_p9,399,'^PC9-s[1-9][0-9]{0,7}$',opus,500000,sol,300000),
-   (pp_opus_sol_p8,399,'^PH8-s[1-9][0-9]{0,7}$',opus,500000,sol,300000),
+   (pp_opus_p10,199,'^PC10-s[1-9][0-9]{0,7}$',opus,500000,opus,500000),
+   (pp_opus_p9,199,'^PC9-s[1-9][0-9]{0,7}$',opus,500000,opus,500000),
+   (pp_opus_p8,199,'^PH8-s[1-9][0-9]{0,7}$',opus,500000,opus,500000),
    (pp_pro_kimi_p9p10_off,799,'^(PC9|PC10)-s[1-9][0-9]{0,7}$',deepseek_pro,150000,kimi,150000),
    (pp_qwen_flash_p9p10_off,799,'^(PC9|PC10)-s[1-9][0-9]{0,7}$',qwen27b,150000,flash,150000),
    (pp_mistral_nemotron_p9p10_off,799,'^(PC9|PC10)-s[1-9][0-9]{0,7}$',mistral,150000,nemotron,150000)
@@ -451,27 +458,27 @@ BEGIN
 
  -- No change to collection_consume_evaluation_request_v2: its job-row list must name none of these.
  SELECT pg_get_functiondef(v2_fn) INTO STRICT body;
- IF strpos(body,pp_opus_sol_p10)>0 OR strpos(body,pp_opus_sol_p9)>0 OR strpos(body,pp_opus_sol_p8)>0 OR strpos(body,pp_pro_kimi_p9p10_off)>0 OR strpos(body,pp_qwen_flash_p9p10_off)>0 OR strpos(body,pp_mistral_nemotron_p9p10_off)>0 THEN
+ IF strpos(body,pp_opus_p10)>0 OR strpos(body,pp_opus_p9)>0 OR strpos(body,pp_opus_p8)>0 OR strpos(body,pp_pro_kimi_p9p10_off)>0 OR strpos(body,pp_qwen_flash_p9p10_off)>0 OR strpos(body,pp_mistral_nemotron_p9p10_off)>0 THEN
   RAISE EXCEPTION 'the job-row path names a named-batch P-panel roster';
  END IF;
 
  IF to_regclass('arena_ops.approved_scopes') IS NOT NULL THEN
   INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd) VALUES
-   ('5c2ed8f730a04c9318813718bca8a7ec8c986ae141d9fc8f580a7d34f68f4262',
-    'SN71 P-panel Opus-5.5+Sol contact-P10 canary (2 slots, PC10-s40000000)',2,800000),
-   ('36ed7371904ee52b6bd5db893f69c9b68015f75c91636e3808502249974ffd47',
-    'SN71 P-panel Opus-5.5+Sol contact-P9 canary (2 slots, PC9-s40000000)',2,800000),
-   ('b88526c40d5f2da725464b9f5ee3db02d432d823b6aa613425772c86b9391d9f',
-    'SN71 P-panel Opus-5.5+Sol heldout-P8 (action protocol v2) canary (2 slots, PH8-s40000000)',2,800000),
+   ('7a0657cadb9e7358eae840e46173a6eba46cb16319abdb07d356019a105dfd22',
+    'SN71 P-panel Opus-5.5 contact-P10 canary (2 slots, PC10-s40000000, PC10-s40000001)',2,1000000),
+   ('936d70cc12a3e022d0605191d24a894a110df63178926db6b8ba59f8dd2bdc8a',
+    'SN71 P-panel Opus-5.5 contact-P9 canary (2 slots, PC9-s40000000, PC9-s40000001)',2,1000000),
+   ('a8365a0c5d13b687b2ad4bde1b8809812f76050452e77cbf36fa176ce4f5bb6b',
+    'SN71 P-panel Opus-5.5 heldout-P8 (action protocol v2) canary (2 slots, PH8-s40000000, PH8-s40000001)',2,1000000),
    ('5ba0ef34f995c0c9428a47e9512b8983b87e7c2e42601935f799c340c9c6916d',
     'SN71 P-panel reasoning-off DeepSeek-V4-Pro+Kimi-K3.1-Pro contact-P9/P10 canary (4 slots, PC9-s40000000, PC10-s40000000)',4,600000)
   ON CONFLICT (scope_sha256) DO NOTHING;
 
   IF (SELECT count(*) FROM arena_ops.approved_scopes
       WHERE enabled AND (scope_sha256,slot_count,max_spend_microusd) IN (
-        ('5c2ed8f730a04c9318813718bca8a7ec8c986ae141d9fc8f580a7d34f68f4262',2,800000::bigint),
-        ('36ed7371904ee52b6bd5db893f69c9b68015f75c91636e3808502249974ffd47',2,800000::bigint),
-        ('b88526c40d5f2da725464b9f5ee3db02d432d823b6aa613425772c86b9391d9f',2,800000::bigint),
+        ('7a0657cadb9e7358eae840e46173a6eba46cb16319abdb07d356019a105dfd22',2,1000000::bigint),
+        ('936d70cc12a3e022d0605191d24a894a110df63178926db6b8ba59f8dd2bdc8a',2,1000000::bigint),
+        ('a8365a0c5d13b687b2ad4bde1b8809812f76050452e77cbf36fa176ce4f5bb6b',2,1000000::bigint),
         ('5ba0ef34f995c0c9428a47e9512b8983b87e7c2e42601935f799c340c9c6916d',4,600000::bigint)))
      <> 4 THEN
    RAISE EXCEPTION 'approved 953 evaluation scopes differ';

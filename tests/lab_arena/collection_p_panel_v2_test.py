@@ -673,10 +673,12 @@ def test_953_chains_onto_940_and_registers_only_named_batch_rosters():
     names_940, names = _constants(before), _constants(sql)
     assert all(names[name] == value for name, value in names_940.items() if value.startswith("pool-"))
     assert {names["pp_" + stage] for stage in added} == {spec.batch_id(stage) for stage in added}
-    # 940 last wrote the roster sizes; 953 adds 400 (one frontier panel, both arms).
-    assert before.count("total NOT IN (72,80,96,160,200,600,800,1520)") == 2
-    assert sql.count("'total NOT IN (72,80,96,160,200,600,800,1520)'") == 2
-    assert sql.count("'total NOT IN (72,80,96,160,200,400,600,800,1520)'") == 2
+    # 953 keeps every roster size; its three 200-slot Opus rosters alone stay multi-turn, by name.
+    assert "total NOT IN (" not in sql.replace("strpos(body,'total NOT IN (72,80,96,160,200,600,800,1520)')=0", "")
+    assert "single_turn constant text:='CASE WHEN total IN (96,160,200,600) THEN 1';" in sql
+    assert ("multi_turn:=format('CASE WHEN total IN (96,160,200,600) AND b.batch_id NOT IN (%L,%L,%L) THEN 1',"
+            "pp_opus_p10,pp_opus_p9,pp_opus_p8);") in sql
+    assert "'CASE WHEN total IN (96,160,200,600) THEN 1'" in _sql(SCRIPTS / "911-email-rl-evaluation-rosters.sql")
     for path in SCRIPTS.glob("[0-9]*-*.sql"):
         if 940 < int(path.name.split("-", 1)[0]) < 953:
             text = _sql(path)
@@ -685,6 +687,6 @@ def test_953_chains_onto_940_and_registers_only_named_batch_rosters():
     # No function is created; the job-row path (v2 consume) is only read, never rewritten.
     assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
     assert "THEN RAISE EXCEPTION 'migration 953 requires migration 940'; END IF;" in sql
-    # Only the four canaries are approved: 10 slots, 3,000,000 micro-USD of caps.
+    # Only the four canaries are approved: 10 slots, 3,600,000 micro-USD of caps.
     assert "<> 4 THEN" in sql and "approved 953 evaluation scopes differ" in sql
     assert sql.count("SN71 P-panel") == 4 and "remainder" not in sql.split("approved_scopes(", 1)[1]

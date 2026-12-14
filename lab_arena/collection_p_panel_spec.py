@@ -25,11 +25,13 @@ panels, so slots 0 to 3 are one unit of each panel: the per-teacher canary. The 
 reasoning-off request to its stage's batch by name; the job-row path never lists these batches,
 so a request with reasoning left on is never paid on one of their jobs.
 
-The frontier arms (`opus_sol_<panel>`, December 14, amended by Poet PR 569) run Claude Opus 5.5
-and GPT-6.2 Sol once on each of the 200 units of contact-P10, contact-P9 (action protocol v1) and
-heldout-P8 (v2), with Stage 1's settings and caps of 0.50 USD per Opus slot and 0.30 USD per Sol
-slot. One stage per panel, so each panel's canary is its first unit pair. The gateway binds their
-requests to their stage's batch by name, like the rerun's.
+The frontier arm (`opus_<panel>`, December 14, amended by Poet PR 569) runs Claude Opus 5.5 once
+on each of the 200 units of contact-P10, contact-P9 (action protocol v1) and heldout-P8 (v2), with
+Stage 1's settings and a 0.50 USD cap per slot. GPT-6.2 Sol is skipped: the spec runs it only on an
+endpoint that passes the lane's strict zero-retention filter, and every Sol endpoint reports safety
+retention. One stage per panel, one slot per unit, so each panel's canary is its first two units
+(the roster table fixes canary slots at 0 and 1). The gateway binds their requests to their stage's
+batch by name, like the rerun's.
 """
 
 from __future__ import annotations
@@ -60,16 +62,16 @@ OFF_STAGES = tuple(f"{pair}_p9p10_off" for pair in campaign.OFF_TEACHER_PAIRS)
 OFF_CANARY_SLOTS = 4
 FRONTIER_EXPERIMENT = "prospecting-frontier-arms-v1"
 # Stage -> (panel, action protocol), in the spec's batch order.
-FRONTIER_PANELS = {"opus_sol_p10": ("contact-P10", "v1"), "opus_sol_p9": ("contact-P9", "v1"),
-                   "opus_sol_p8": ("heldout-P8", "v2")}
+FRONTIER_PANELS = {"opus_p10": ("contact-P10", "v1"), "opus_p9": ("contact-P9", "v1"),
+                   "opus_p8": ("heldout-P8", "v2")}
 FRONTIER_STAGES = tuple(FRONTIER_PANELS)
-FRONTIER_CAPS_MICROUSD = {route.OPUS: 500_000, route.SOL: 300_000}
+FRONTIER_CAPS_MICROUSD = {route.OPUS: 500_000}
 # Stages the gateway binds to their batch by name from the request alone (v1 consume with p_batch).
 NAMED_STAGES = V2_STAGES + FRONTIER_STAGES
 ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES + OFF_STAGES + FRONTIER_STAGES
 ACTION_PROTOCOL = bank.ACTION_PROTOCOLS["v1"]
 _SLOTS = {"price_check": 80, "remainder": 1520, "rerun": 800, "p9p10": 800,
-          "contact-P10": 400, "contact-P9": 400, "heldout-P8": 400}
+          "contact-P10": 200, "contact-P9": 200, "heldout-P8": 200}
 # RESEARCH LAB, 2026-12-11, within the 60 USD Gavin approved for the read: every slot of an
 # open-teacher price check after its canary pair (slots 2 to 79) may spend at most 0.15 USD of
 # provider charges, about 5x the largest settled canary. The batch keeps its manifest, batch ID and
@@ -152,7 +154,7 @@ def stage_arms(stage: str):
     raise ValueError("unknown P-panel stage")
 
 
-def stage_models(stage: str) -> tuple[str, str]:
+def stage_models(stage: str) -> tuple[str, ...]:
     return stage_arms(stage)[3]
 
 
@@ -242,7 +244,8 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
                    slot_cap(stage, index * len(models) + arm, model))
                   for index, unit in enumerate(units) for arm, model in enumerate(models))
     pair = sum(caps[model] for model in models)
-    if (len(models) != 2 or len(slots) != _SLOTS[units_of] or sum(slot[-1] for slot in slots[:2]) > pair
+    if (len(models) != (1 if stage in FRONTIER_STAGES else 2) or len(slots) != _SLOTS[units_of]
+            or sum(slot[-1] for slot in slots[:len(models)]) > pair
             or sum(slot[-1] for slot in slots) > pair * len(units)):
         raise ValueError("P-panel plan exceeds the authorized scope")
     # Only immutable data crosses the cache boundary. The exact bytes used to

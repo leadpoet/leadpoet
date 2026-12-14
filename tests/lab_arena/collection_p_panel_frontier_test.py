@@ -1,9 +1,11 @@
-"""Claude Opus 5.5 and GPT-6.2 Sol on heldout-P8, contact-P9 and contact-P10 (evaluation only).
+"""Claude Opus 5.5 on heldout-P8, contact-P9 and contact-P10 (evaluation only).
 
-Poet-26B docs/component-gap-read.md (2026-12-14), amended by Poet PR 569: both models once on each
-of the 200 units of each panel with Stage 1's settings, 0.50 USD per Opus slot and 0.30 USD per Sol
-slot, heldout-P8 under action protocol v2 and the contact panels under v1. One stage per panel. The
-gateway binds each request to its own panel's batch by name; the job-row path never lists them.
+Poet-26B docs/component-gap-read.md (2026-12-14), amended by Poet PR 569: Opus once on each of the
+200 units of each panel with Stage 1's settings and 0.50 USD per slot, heldout-P8 under action
+protocol v2 and the contact panels under v1. GPT-6.2 Sol runs only on a strict zero-retention
+endpoint; every Sol endpoint reports safety retention, so it is skipped and the gateway refuses it.
+One stage per panel. The gateway binds each request to its own panel's batch by name; the job-row
+path never lists them.
 """
 
 from hashlib import sha256
@@ -24,9 +26,9 @@ from scripts.collection_p_panel import preview
 
 TOKEN = "unit-test-only-gateway-authentication"
 STAGES = {
-    "opus_sol_p10": ("contact-P10", "v1", "2a6e3680e2a7a341af52faf07c4f9855d79cb21d94bae71acd7a5eb20e8a1493"),
-    "opus_sol_p9": ("contact-P9", "v1", "2a6e3680e2a7a341af52faf07c4f9855d79cb21d94bae71acd7a5eb20e8a1493"),
-    "opus_sol_p8": ("heldout-P8", "v2", "f11a1510506bfdad140bbbde0532ffbb6382eebff121e8348c7c4fd6187ea947"),
+    "opus_p10": ("contact-P10", "v1", "2a6e3680e2a7a341af52faf07c4f9855d79cb21d94bae71acd7a5eb20e8a1493"),
+    "opus_p9": ("contact-P9", "v1", "2a6e3680e2a7a341af52faf07c4f9855d79cb21d94bae71acd7a5eb20e8a1493"),
+    "opus_p8": ("heldout-P8", "v2", "f11a1510506bfdad140bbbde0532ffbb6382eebff121e8348c7c4fd6187ea947"),
 }
 P8, P9, P10, BRIEF = "heldout-P8:40000003", "contact-P9:40000003", "contact-P10:40000003", "V3-BRIEF-REVIEW-DEV:1"
 
@@ -38,12 +40,12 @@ def test_each_frontier_stage_runs_its_panel_once_per_model_at_stage_1_settings(s
     units = spec.stage_units(stage)
     assert spec.FRONTIER_STAGES == tuple(STAGES) and spec.stage_protocol(stage) == protocol
     assert units == [unit for unit in cases.units() if cases.parse_unit(unit)[0] == panel] and len(units) == 200
-    assert len(slots) == 400 and [row[3] for row in slots] == [OPUS, SOL] * 200
-    assert [row[2] for row in slots] == [cases.scenario_id(unit) for unit in units for _ in (OPUS, SOL)]
-    assert [row[5] for row in slots] == [500_000, 300_000] * 200
+    assert len(slots) == 200 and [row[3] for row in slots] == [OPUS] * 200
+    assert [row[2] for row in slots] == [cases.scenario_id(unit) for unit in units]
+    assert [row[5] for row in slots] == [500_000] * 200 and [row[1] for row in slots] == list(range(200))
     assert [(arm["model"], arm["route"], arm["budget_microusd"]) for arm in manifest["arms"]] == [
-        (OPUS, "google-vertex/global", 500_000), (SOL, "azure", 300_000)]
-    assert spec.stage_routes(stage) == ranked_campaign.GTM_OPUS_SOL_ROUTES
+        (OPUS, "google-vertex/global", 500_000)]
+    assert spec.stage_routes(stage) == ranked_campaign.P_PANEL_OPUS_ROUTES
     assert spec.stage_routes(stage) in ranked_campaign.EVALUATION_ROUTE_SETS
     assert manifest["cases_sha256"] == cases_sha and manifest["harness_commit"] == cases.HARNESS_COMMIT
     assert manifest["settings"]["provider_reasoning"] == "provider_default"
@@ -52,16 +54,24 @@ def test_each_frontier_stage_runs_its_panel_once_per_model_at_stage_1_settings(s
     assert (manifest["experiment"], manifest["split"], manifest["use"]) == (
         spec.FRONTIER_EXPERIMENT, "frontier_arms_read", "evaluation_only")
     canary, summary = preview(stage, "canary")
-    assert [row[1] for row in canary["slots"]] == [0, 1] and summary["maximum_inference_microusd"] == 800_000
-    first, first_summary = preview(stage, "slots:2-102")
-    assert first_summary["selected_slots"] == 100 and {row[2] for row in first["slots"]} == {
-        cases.scenario_id(unit) for unit in units[1:51]}
+    assert [row[1] for row in canary["slots"]] == [0, 1] and summary["maximum_inference_microusd"] == 1_000_000
+    first, first_summary = preview(stage, "slots:2-52")
+    assert first_summary["selected_slots"] == 50 and [row[2] for row in first["slots"]] == [
+        cases.scenario_id(unit) for unit in units[2:52]]
+    assert preview(stage, "slots:152-200")[1]["selected_slots"] == 48
+    with pytest.raises(ValueError):
+        preview(stage, "slots:1-51")
+
+
+def test_sol_is_skipped_because_no_endpoint_passes_strict_zero_retention():
+    assert campaign.FRONTIER_MODELS == (OPUS,) and SOL not in campaign.DEFAULT_MODELS
+    assert all(SOL not in spec.stage_models(stage) for stage in spec.ALL_STAGES)
 
 
 def test_frontier_requests_name_exactly_one_stage():
-    assert spec.protocol_stage("v1", OPUS, P10) == "opus_sol_p10"
-    assert spec.protocol_stage("v1", SOL, P9) == "opus_sol_p9"
-    assert spec.protocol_stage("v2", OPUS, P8) == "opus_sol_p8"
+    assert spec.protocol_stage("v1", OPUS, P10) == "opus_p10"
+    assert spec.protocol_stage("v1", OPUS, P9) == "opus_p9" and spec.protocol_stage("v1", SOL, P9) is None
+    assert spec.protocol_stage("v2", OPUS, P8) == "opus_p8"
     assert spec.protocol_stage("v2", SONNET, P8) == "rerun"
     assert spec.protocol_stage("v1", OPUS, P8) is None and spec.protocol_stage("v2", OPUS, P9) is None
     assert spec.protocol_stage("v1", OPUS, BRIEF) is None and spec.protocol_stage("v1", SONNET, P9) is None
@@ -94,7 +104,7 @@ def _doc(model, unit, protocol, *, turn=0, request_hash=None):
     doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request=f"eval-{turn}", job="job",
                lease="lease", boot="boot", envelope_hash="b" * 64, hotkey="miner",
                request_hash=request_hash or _fake_hash(unit, model, history, protocol), model=model,
-               route=campaign.DEFAULT_ROUTES[model], limits=ranked_campaign.provider_policy(model)["max_price"],
+               route=ranked_campaign.ALL_ROUTES[model], limits=ranked_campaign.provider_policy(model)["max_price"],
                tokens=campaign.MAX_OUTPUT_TOKENS, wire_bytes=4096,
                initial_messages_sha256="sha256:" + cases.case(unit, protocol)["initial_messages_sha256"],
                response_schema_sha256="sha256:" + cases.case(unit, protocol)["action_schema_sha256"],
@@ -113,9 +123,9 @@ def _consume(doc, calls):
     return gateway.consume(SimpleNamespace(rpc=rpc), doc, envelope.reservation_mac(TOKEN.encode(), doc))
 
 
-@pytest.mark.parametrize("model", [OPUS, SOL])
-@pytest.mark.parametrize("unit,protocol,stage", [(P10, "v1", "opus_sol_p10"), (P9, "v1", "opus_sol_p9"),
-                                                 (P8, "v2", "opus_sol_p8")])
+@pytest.mark.parametrize("model", [OPUS])
+@pytest.mark.parametrize("unit,protocol,stage", [(P10, "v1", "opus_p10"), (P9, "v1", "opus_p9"),
+                                                 (P8, "v2", "opus_p8")])
 @pytest.mark.parametrize("turn", [0, 3])
 def test_a_frontier_request_is_bound_to_its_panel_batch(gate, model, unit, protocol, stage, turn):
     calls = []
@@ -135,8 +145,10 @@ def test_the_rerun_keeps_its_batch(gate):
 REFUSALS = {
     "opus_brief_unit": (lambda: _doc(OPUS, BRIEF, "v1"), "policy"),
     "opus_v1_on_p8": (lambda: _doc(OPUS, P8, "v1"), "policy"),
-    "sol_v2_on_p9": (lambda: _doc(SOL, P9, "v2"), "policy"),
-    "sol_on_the_opus_route": (lambda: {**_doc(SOL, P9, "v1"), "route": "google-vertex/global"}, "policy"),
+    "opus_v2_on_p9": (lambda: _doc(OPUS, P9, "v2"), "policy"),
+    "sol_skipped_on_p9": (lambda: _doc(SOL, P9, "v1"), "policy"),
+    "sol_skipped_on_p8": (lambda: _doc(SOL, P8, "v2"), "policy"),
+    "opus_on_the_sol_route": (lambda: {**_doc(OPUS, P9, "v1"), "route": "azure"}, "policy"),
     "opus_wrong_request": (lambda: _doc(OPUS, P9, "v1", request_hash=_fake_hash(P9, OPUS, [], "v2")), "wire"),
 }
 

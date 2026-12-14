@@ -219,7 +219,7 @@ class _RunFacts:
     role: str
     repeat: int
     group: str
-    context: str
+    context: str | None
     builder: str
     split: str
     passed: bool | None
@@ -239,6 +239,8 @@ class _RunFacts:
     @property
     def matched_case(self):
         # Different tools, initial evidence or pinned builders cannot be direct preferences.
+        if self.context is None:
+            raise ValueError("case matching requires an initial context digest")
         return self.case, self.builder, self.split, self.variant, self.context
 
 
@@ -253,16 +255,17 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
     fields = _run_fields(
         row, short_words, node=node, student_revisions=student_revisions, for_archive=for_archive
     )
-    return _selection_observation(row, fields)
+    return _selection_observation(row, fields, initial_context(row))
 
 
 def report_observation(row, *, capture=None):
     """Validate a released row and build only the keys used by the daily A1–A14 counts."""
     fields = _run_fields(row, 256, for_archive=True, capture=capture)
-    facts = _RunFacts(**fields)
+    # Even repeats without loss targets need a context for group validation.
+    facts = _RunFacts(**fields, context=initial_context(row))
     reason = row_training_exclusion(row)
     if not reason and _needs_report_comparison(facts):
-        return _selection_observation(row, fields), None
+        return _selection_observation(row, fields, facts.context), None
     _validate_unmatched(row, facts)
     return facts, reason
 
@@ -290,9 +293,10 @@ def _validate_unmatched(row, facts):
                 raise ValueError("invalid assistant tool calls")
 
 
-def _selection_observation(row, fields):
+def _selection_observation(row, fields, context):
     return Observation(
         **fields,
+        context=context,
         action_digest=digest(list(_assistant_actions(row["messages"]))),
         protocol=student_protocol(row) if fields["collection"] == "C3" else "",
     )
@@ -402,7 +406,10 @@ def _run_fields(row, short_words, *, node=False, student_revisions=(), for_archi
     if passed is not None and type(passed) is not bool:
         raise ValueError("invalid native task label")
     turns = set(row.get("label_turns", ())) - set(row.get("no_loss_turns", ()))
-    short = _has_short_reasoning(row["messages"], turns, short_words, capture)
+    messages = row["messages"]
+    if not isinstance(messages, (list, tuple)):
+        raise TypeError("expected a sequence of messages")
+    short = _has_short_reasoning(messages, turns, short_words, capture)
     if row.get("verified_complete") is True and (
         row.get("partial") or not row.get("final_turn_present", True)
     ):
@@ -410,6 +417,10 @@ def _run_fields(row, short_words, *, node=False, student_revisions=(), for_archi
     score = (row.get("native_grade") or {}).get("score")
     if score is not None and (type(score) not in (int, float) or not 0 <= score <= 1):
         raise ValueError("invalid native score")
+    # Even runs outside matching must carry tools. The archive encoder checks
+    # the entire row for valid JSON, including the prompt and tool definitions.
+    if "tools" not in row:
+        raise KeyError("tools")
     if node:
         origin = "verified_node_mixed_checkpoint" if original_native_inkling(row["model"], row["model_revision"]) else "verified_node"
     elif is_hosted_student:
@@ -428,7 +439,6 @@ def _run_fields(row, short_words, *, node=False, student_revisions=(), for_archi
         role=experiment.get("role", "expert"),
         repeat=experiment.get("repeat", 1),
         group=row["repeat_group_id"],
-        context=initial_context(row),
         builder=row["builder_commit"],
         split=split["manifest_sha256"],
         passed=passed,
@@ -1112,15 +1122,14 @@ def freeze(
                 if fields["run"] in provenance:
                     raise ValueError("duplicate source ID")
 
-                # All rows contribute to the case map. Only training candidates need
-                # normalized actions and a student protocol for preference matching.
+                # Diagnostics contribute to the case map but never enter preference matching.
                 reason = training_export_exclusion(row)
                 if reason:
-                    o = _RunFacts(**fields)
+                    o = _RunFacts(**fields, context=None)
                     _validate_unmatched(row, o)
                     case_map.add(o, reason)
                 else:
-                    o = _selection_observation(row, fields)
+                    o = _selection_observation(row, fields, initial_context(row))
                     eligible.append(o)
                 blob = encoded(row)
                 row_hash = sha256(blob).hexdigest()
@@ -1171,7 +1180,7 @@ def freeze(
                     # Still a valid teacher; its restatements are kept out of training below.
                     prefix = "diagnostics/"
                 teacher = read_member(z, f"{prefix}runs/{run}.jsonl")
-                o = _RunFacts(**_run_fields(teacher, short_words))
+                o = _RunFacts(**_run_fields(teacher, short_words), context=None)
                 if (
                     o.collection not in ("C1", "C2", "C4")
                     or not o.passed
@@ -1522,7 +1531,8 @@ def _reward_group(arm, item, manifest, get, shape):
     for rid, score in item["group"]:
         row = get(rid)
         if arm == "S3":
-            facts.append(_RunFacts(**_run_fields(row, manifest["short_reasoning_words"])))
+            fields = _run_fields(row, manifest["short_reasoning_words"])
+            facts.append(_RunFacts(**fields, context=initial_context(row)))
         if arm == "A14":
             models.add((row["model"].lower(), row["model_revision"]))
             scenarios.add(row["scenario_id"])

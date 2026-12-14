@@ -465,6 +465,12 @@ def test_diagnostics_keep_evidence_without_computing_preference_keys(tmp_path, m
         pytest.fail("diagnostic entered preference matching")
 
     actions = f._assistant_actions
+    initial_context = f.initial_context
+    compared = []
+
+    def checked_context(record):
+        compared.append(record["run_id"])
+        return initial_context(record)
 
     def checked_actions(messages):
         if messages is held["messages"]:
@@ -472,9 +478,11 @@ def test_diagnostics_keep_evidence_without_computing_preference_keys(tmp_path, m
         return actions(messages)
 
     monkeypatch.setattr(f, "_assistant_actions", checked_actions)
+    monkeypatch.setattr(f, "initial_context", checked_context)
     monkeypatch.setattr(f, "student_protocol", unexpected)
     dest = tmp_path / "frozen"
     manifest = f.freeze(tmp_path, dest, snapshot="a" * 64)
+    assert compared == ["teacher"]
     assert manifest["diagnostic_runs"] == {REASONING_ON_OUTPUT: 1}
     assert manifest["verified_outcomes"] == {"pass": 1, "fail": 1, "incomplete": 0}
     assert manifest["arm_counts"]["A5"]["examples"] == 1
@@ -485,6 +493,28 @@ def test_diagnostics_keep_evidence_without_computing_preference_keys(tmp_path, m
     with pytest.raises(ValueError, match="invalid native score"):
         f.freeze(tmp_path, tmp_path / "invalid", snapshot="a" * 64)
     assert not (tmp_path / "invalid").exists()
+
+
+@pytest.mark.parametrize("field, value, error, message", [
+    ("tools", None, KeyError, "tools"),
+    ("tools", [{"value": float("nan")}], ValueError, "JSON"),
+    ("messages", {}, TypeError, "messages"),
+    ("run_id", "../invalid", ValueError, "invalid or quarantined"),
+])
+def test_diagnostic_teacher_still_validates_archive_inputs(
+    tmp_path, monkeypatch, field, value, error, message
+):
+    record = row("diagnostic", f.CLOSE, 1, True)
+    record["tokens"]["reasoning_tokens"] = 12
+    if value is None:
+        del record[field]
+    else:
+        record[field] = value
+    monkeypatch.setattr(f, "packs", lambda *_: iter([(record, None, "archive")]))
+    dest = tmp_path / "invalid"
+    with pytest.raises(error, match=message):
+        f.freeze(tmp_path, dest, snapshot="a" * 64)
+    assert not dest.exists()
 
 
 @pytest.mark.parametrize("malformed, error, message", [

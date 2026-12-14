@@ -761,6 +761,10 @@ FRONTIER_BATCHES = {
         (stage, scope) for scope in ("slots:52-102", "slots:102-152", "slots:152-200")
         for stage in ("opus_p10", "sol_p10")
     ] + [(stage, "slots:2-52") for stage in ("opus_p9", "sol_p9", "opus_p8", "sol_p8")],
+    "958-approve-p-panel-frontier-batches-p9-p8-rest.sql": [
+        (f"{model}_{panel}", scope) for panel in ("p9", "p8")
+        for scope in ("slots:52-102", "slots:102-152", "slots:152-200") for model in ("opus", "sol")
+    ],
 }
 
 
@@ -774,6 +778,7 @@ def test_frontier_batch_migrations_approve_exactly_their_planned_receipts(name):
     digests, by_scope = [], {}
     for stage, scope in FRONTIER_BATCHES[name]:
         receipt, summary = preview(stage, scope)
+        assert f"'{summary['batch']}'" in sql
         cap = {"opus": 500_000, "sol": 300_000}[stage.split("_")[0]]
         assert summary["maximum_inference_microusd"] == cap * summary["selected_slots"]
         row = f"('{summary['scope_sha256']}',{summary['selected_slots']},{summary['maximum_inference_microusd']}::bigint)"

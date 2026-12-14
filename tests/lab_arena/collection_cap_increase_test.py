@@ -291,6 +291,24 @@ def drive(monkeypatch, capsys, answers, gateway, args=()):
     return code, output.out + output.err
 
 
+def test_increase_reports_confirmation_before_reading_the_balance(monkeypatch, capsys):
+    gateway = Gateway()
+    read = miner_menu.Menu.submissions
+    messages = []
+    monkeypatch.setattr(miner_menu, "_say", lambda text="": messages.append(text))
+
+    def read_after_increase(menu):
+        if gateway.applied:
+            assert "Done. Your spending limit is now" in messages[-1]
+            raise miner_menu.MinerSubmissionError("collection_statement_unavailable")
+        return read(menu)
+
+    monkeypatch.setattr(miner_menu.Menu, "submissions", read_after_increase)
+    code, _ = drive(monkeypatch, capsys, ["", "", "4", "1", "50", "y", "6"], gateway)
+    assert code == 0 and len(gateway.applied) == 1
+    assert any("balance" in line.lower() and "unavailable" in line.lower() for line in messages)
+
+
 def test_menu_raises_a_submission_by_a_dollar_amount(monkeypatch, capsys):
     gateway = Gateway()
     code, screen = drive(monkeypatch, capsys, ["", "", "4", "1", "fifty", "$50", "y", "6"], gateway)
@@ -301,7 +319,7 @@ def test_menu_raises_a_submission_by_a_dollar_amount(monkeypatch, capsys):
     assert "2026-11-30" not in screen and "$6.50" not in screen  # stopped submissions are not offered
     assert "Enter a dollar amount, like $50." in screen
     assert "Your spending limit will go from $3.00 to $53.00." in screen
-    assert "Done. Your spending limit is now $53.00, with $50.09 left to spend." in screen
+    assert "Done. Your spending limit is now $53.00.\n$50.09 left to spend." in screen
     assert "runtime key" not in screen and "API key" not in screen and "management key" not in screen
 
 

@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import re
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError, wait
 import secrets
 import sys
 import threading
@@ -490,6 +490,10 @@ HOT_ROUND_TTL_SECONDS = 2.0
 COLLECTION_STATUS_TTL = 30.0
 COLLECTION_STATUS_STALE_CEILING = 600.0
 COLLECTION_STATUS_RETRY_FLOOR = 10.0
+# A cold status read should have one owner per collection mode; concurrent callers
+# wait for that read instead of multiplying a slow store request. A bounded wait
+# keeps a stuck owner from blocking the public route indefinitely.
+COLLECTION_STATUS_WAIT = 30.0
 # collection_public_miners_v1 re-reads every funded job's calls and takes seconds
 # (INC-1307), so the miners page keeps the rows per cursor. A fresh reading is
 # served as is; an older one is served while one background refresh runs.
@@ -1309,6 +1313,7 @@ class ArenaService:
         # reading is served it rather than waiting on the store. The lock guards this
         # flag and the cache, never the store call.
         self._collection_status_refreshing = False
+        self._collection_status_flights: Dict[str, Future[Dict[str, Any]]] = {}
         # Miners page rows by cursor, least recently used first: (read_at, rows).
         # The lock only guards these maps; it is never held across the store call.
         self._collection_miners_lock = threading.Lock()
@@ -2964,6 +2969,8 @@ class ArenaService:
         mode = self.collection_mode()
         if mode == "off":
             raise ServiceError("collection_inactive", 404)
+        cold_flight: Optional[Future[Dict[str, Any]]] = None
+        cold_owner = False
         with self._collection_status_lock:
             cached = self._collection_status_cache
             if cached is not None and time.monotonic() < cached[0] and cached[1] == mode:
@@ -2974,10 +2981,15 @@ class ArenaService:
             start_refresh = usable and not self._collection_status_refreshing
             if start_refresh:
                 self._collection_status_refreshing = True
+            elif not usable:
+                cold_flight = self._collection_status_flights.get(mode)
+                if cold_flight is None:
+                    cold_flight = Future()
+                    self._collection_status_flights[mode] = cold_flight
+                    cold_owner = True
         if not usable:
-            # Nothing servable in hand (a restart, a mode change, or past the ceiling):
-            # this caller reads inline and refuses as before if the store cannot answer.
-            return self._refresh_collection_status(mode, reusable)
+            assert cold_flight is not None
+            return self._read_collection_status_cold(mode, reusable, cold_flight, cold_owner)
         if start_refresh:
             try:
                 threading.Thread(target=self._refresh_collection_status_in_background,
@@ -2992,6 +3004,31 @@ class ArenaService:
         # The store read takes longer than a caller should wait, so serve the reading in
         # hand and say its counts are not a fresh reading.
         return dict(reusable[2], run_counts_stale=True)
+
+    def _read_collection_status_cold(
+        self, mode: str, reusable: Optional[Tuple[float, str, Dict[str, Any], float]],
+        flight: Future[Dict[str, Any]], owner: bool,
+    ) -> Dict[str, Any]:
+        """Share a cold status read with callers for this mode, without holding a lock."""
+        from lab_arena.store import ArenaStoreUnavailable
+
+        if not owner:
+            try:
+                return flight.result(timeout=COLLECTION_STATUS_WAIT)
+            except FutureTimeoutError:
+                raise ArenaStoreUnavailable("collection status read did not finish")
+
+        try:
+            result = self._refresh_collection_status(mode, reusable)
+        except BaseException as exc:  # noqa: BLE001 - unblock every waiting caller
+            flight.set_exception(exc)
+            raise
+        else:
+            flight.set_result(result)
+            return result
+        finally:
+            with self._collection_status_lock:
+                del self._collection_status_flights[mode]
 
     def _refresh_collection_status_in_background(
         self, mode: str, reusable: Tuple[float, str, Dict[str, Any], float],

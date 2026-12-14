@@ -132,13 +132,16 @@ class Menu:
         except KeyboardInterrupt:
             _say("\nInterrupted. Check View my submissions to see whether the increase went through.")
             raise
+        _say(f"\nDone. Your spending limit is now {collection_cli.dollars(current + added)}.")
         try:
             left = next((e["available_microusd"] for e in self.submissions()
                          if e["registration_id"] == entry["registration_id"]), None)
         except (MinerSubmissionError, requests.RequestException, ValueError, KeyError, TypeError):
             left = None
-        message = f"\nDone. Your spending limit is now {collection_cli.dollars(current + added)}"
-        _say(message + (f", with {collection_cli.dollars(left)} left to spend." if left is not None else "."))
+        if left is not None:
+            _say(f"{collection_cli.dollars(left)} left to spend.")
+        else:
+            _say("Remaining balance unavailable. Check View my submissions.")
 
     def stop(self):
         entry = self._pick("do you want to stop")

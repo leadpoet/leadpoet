@@ -8,7 +8,7 @@ import os
 import sys
 
 from lab_arena import collection_cli
-from lab_arena import decisionmodels_cli, decisionmodels_keys
+from lab_arena import decisionmodels_keys
 from lab_arena.miner_submit import (
     MinerSubmissionError,
     read_submission_review,
@@ -186,10 +186,13 @@ def main(argv=None) -> int:
             return 2
         print(json.dumps(dict(result), sort_keys=True))
         return 0
-    if args.command == "decisionmodels-register":
-        return decisionmodels_cli.register(args, _keypair(args))
-    if args.command == "decisionmodels-revoke":
-        return decisionmodels_cli.revoke(args, _keypair(args))
-    if args.command == "decisionmodels-statement":
-        return decisionmodels_cli.statement(args, _keypair(args))
+    if args.command.startswith("decisionmodels-"):
+        from lab_arena import decisionmodels_cli
+
+        if args.command == "decisionmodels-register":
+            return decisionmodels_cli.register(args, _keypair(args))
+        if args.command == "decisionmodels-revoke":
+            return decisionmodels_cli.revoke(args, _keypair(args))
+        if args.command == "decisionmodels-statement":
+            return decisionmodels_cli.statement(args, _keypair(args))
     return 2

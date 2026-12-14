@@ -91,7 +91,8 @@ def test_the_v1_engine_and_manifest_files_are_unchanged():
     assert sha256(cases.CASES.read_bytes()).hexdigest() == cases.CASES_SHA256 == V1_CASES_FILE
     assert cases.pins() == cases.pins("v1") == (V1_CASES_FILE, V1_ENGINE_FILE)
     assert spec.TEACHER_STAGES == tuple(f"{pair}_{stage}" for stage in spec.STAGES for pair in campaign.TEACHER_PAIRS)
-    assert spec.ALL_STAGES == spec.STAGES + spec.TEACHER_STAGES + spec.V2_STAGES and spec.V2_STAGES == ("rerun",)
+    assert spec.ALL_STAGES == spec.STAGES + spec.TEACHER_STAGES + spec.V2_STAGES + spec.OFF_STAGES
+    assert spec.V2_STAGES == ("rerun",)
     # The v1 protocol text and schema shape are v1's own; v2 never changes them.
     assert '"name"' in json.dumps(engine_v1.response_format(TOOLS)) and engine_v2.v1 is not engine_v1
     assert engine_v1.PROTOCOL != engine_v2.PROTOCOL

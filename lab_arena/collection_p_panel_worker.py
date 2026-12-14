@@ -27,6 +27,9 @@ ARTIFACT_LIMIT = 128 << 20
 CALL_TIMEOUT_SECONDS = 300
 _GRADE_FIELDS = ("finish", "passed", "score", "hard_fail", "turns", "requests", "input_tokens",
                  "output_tokens", "settled_microusd")
+# Reasoning-off stages only: the per-row check that no reply reasoned (`reasoning_off_check`).
+_REASONING_FIELDS = ("reasoning_off_verified", "replies_with_reasoning_text", "reasoning_tokens_reported",
+                     "reasoning_tokens")
 
 
 def verify_tree(root):
@@ -52,7 +55,7 @@ def stage_batches():
     return {p_spec.batch_id(stage): stage for stage in p_spec.ALL_STAGES}
 
 
-def replay(root, unit, model, exchanges, recorded_finish=None, protocol="v1"):
+def replay(root, unit, model, exchanges, recorded_finish=None, protocol="v1", reasoning_off=False):
     """Re-run one unit from its stored exchanges; each stored response must match its digest and bill."""
     if not isinstance(exchanges, list):
         raise ValueError("P-panel replay needs the stored exchanges")
@@ -61,7 +64,19 @@ def replay(root, unit, model, exchanges, recorded_finish=None, protocol="v1"):
                 or record.get("response_sha256") != sha256(record["response"].encode()).hexdigest()
                 or type(record.get("cost_microusd")) is not int or record["cost_microusd"] < 0):
             raise ValueError("P-panel replay differs from the original provider exchange")
-    return campaign.replay(root, unit, model, exchanges, recorded_finish=recorded_finish, protocol=protocol)
+    return campaign.replay(root, unit, model, exchanges, recorded_finish=recorded_finish, protocol=protocol,
+                           reasoning_off=reasoning_off)
+
+
+def reasoning_off_check(exchanges):
+    """The per-row reasoning-off check: no reply carries reasoning text, and every reported
+    `reasoning_tokens` is 0. Keeps only counts, never reply text."""
+    traces = [campaign.reasoning_trace(json.loads(record["response"])) for record in exchanges]
+    reported = [trace["reasoning_tokens"] for trace in traces if trace["reasoning_tokens"] is not None]
+    with_text = sum(trace["reasoning_text"] for trace in traces)
+    return {"reasoning_off_verified": bool(traces) and not with_text and not any(reported),
+            "replies_with_reasoning_text": with_text, "reasoning_tokens_reported": len(reported),
+            "reasoning_tokens": sum(reported)}
 
 
 def _same_grade(checked, grade):
@@ -106,7 +121,10 @@ def blinded_summary(report):
             arm["finish"][row["finish"]] = arm["finish"].get(row["finish"], 0) + 1
         for key in ("settled_microusd", "requests", "input_tokens", "output_tokens"):
             arm[key] += row[key] or 0
-    return {"batch": report["batch"], "stage": report["stage"], "use": report["use"], "arms": arms}
+    summary = {"batch": report["batch"], "stage": report["stage"], "use": report["use"], "arms": arms}
+    if "reasoning_off" in report:
+        summary["reasoning_off"] = report["reasoning_off"]
+    return summary
 
 
 def report_jobs(harness, jobs, objects, stage):
@@ -118,6 +136,7 @@ def report_jobs(harness, jobs, objects, stage):
     roster = p_spec.stage_roster(stage)
     batch, slots = roster.batch_id, roster.slots
     protocol = p_spec.stage_protocol(stage)
+    off = p_spec.stage_reasoning_off(stage)
     by_slot = {}
     for job in jobs:
         slot = job.get("slot")
@@ -131,6 +150,8 @@ def report_jobs(harness, jobs, objects, stage):
         unit = roster.unit_for_slot(slot)
         row = {"slot": slot, "unit": unit, "scenario_id": scenario, "model": model, "status": "not_run",
                **dict.fromkeys(_GRADE_FIELDS)}
+        if off:
+            row.update(dict.fromkeys(_REASONING_FIELDS))
         job = by_slot.get(slot)
         status = job["status"] if job else "running"
         if status == "accepted":
@@ -140,7 +161,7 @@ def report_jobs(harness, jobs, objects, stage):
             if (not isinstance(stored, dict)
                     or (artifact.get("slot"), artifact.get("job_id"), artifact.get("unit")) != (slot, job["job_id"], unit)):
                 raise ValueError("P-panel artifact differs from its lease")
-            grade = replay(harness, unit, model, artifact.get("exchanges"), stored.get("finish"), protocol)
+            grade = replay(harness, unit, model, artifact.get("exchanges"), stored.get("finish"), protocol, off)
             settled = sum(row["cost_microusd"] for row in artifact["exchanges"])
             if not _same_grade(grade, stored) or settled != artifact.get("settled_microusd"):
                 raise ValueError("P-panel report differs from original exchanges or costs")
@@ -148,11 +169,23 @@ def report_jobs(harness, jobs, objects, stage):
                        hard_fail=grade["hard_fail"], turns=grade["turns"], requests=grade["counts"]["requests"],
                        input_tokens=grade["counts"]["input_tokens"], output_tokens=grade["counts"]["output_tokens"],
                        settled_microusd=settled)
+            if off:
+                row.update(reasoning_off_check(artifact["exchanges"]))
         elif status != "running":
             row.update(status="failed", settled_microusd=_failed_bill(objects, batch, job))
         rows.append(row)
-    return {"schema": REPORT_SCHEMA, "batch": batch, "stage": stage, "use": "evaluation_only",
-            "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.pins(protocol)[0], "rows": rows}
+    report = {"schema": REPORT_SCHEMA, "batch": batch, "stage": stage, "use": "evaluation_only",
+              "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.pins(protocol)[0], "rows": rows}
+    if off:
+        # A teacher whose route ignored the off switch is reported on its own line: those rows show its
+        # strength with thinking on and never answer the reasoning-off question. No reply text is kept.
+        report["reasoning_off"] = {
+            model: {"accepted": sum(1 for row in rows if row["model"] == model and row["status"] == "accepted"),
+                    "verified": sum(1 for row in rows if row["model"] == model and row.get("reasoning_off_verified")),
+                    "reasoning_kept": sum(1 for row in rows if row["model"] == model
+                                          and row["status"] == "accepted" and not row.get("reasoning_off_verified"))}
+            for model in roster.models}
+    return report
 
 
 def _verified_draw(spec, job, owner_lookup):
@@ -172,11 +205,11 @@ def _verified_draw(spec, job, owner_lookup):
     lease = (job["batch_id"], job["scenario_id"], job["model"], job["mode"], job["harness_commit"],
              job["budget_microusd"], job["price_microusd"])
     if (draw != (batch, unit, scenario, model, repeat)
-            or model not in campaign.ROSTER_MODELS
+            or model not in (campaign.OFF_MODELS if p_spec.stage_reasoning_off(stage) else campaign.ROSTER_MODELS)
             or lease != (batch, scenario, model, "live", cases.HARNESS_COMMIT, cap, 0)
             or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
         raise ValueError("P-panel job differs from its original lease")
-    return unit, model, p_spec.stage_protocol(stage)
+    return unit, model, p_spec.stage_protocol(stage), p_spec.stage_reasoning_off(stage)
 
 
 def execute(spec, harness, intake, database, objects, transport, pricing, owner_lookup, epoch,
@@ -191,7 +224,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     adapter = None
     try:
         slot = job["slot"]
-        unit, model, protocol = _verified_draw(spec, job, owner_lookup)
+        unit, model, protocol, off = _verified_draw(spec, job, owner_lookup)
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
 
         def capture(req, req_hash, resp_hash, status, cost, generation, wire, response):
@@ -221,8 +254,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         def generate(body):
             return adapter.p_panel_evaluation_call(len(exchanges), body, CALL_TIMEOUT_SECONDS)
 
-        grade = campaign.run_case(harness, unit, model, generate, protocol=protocol)
-        checked = replay(harness, unit, model, exchanges, grade["finish"], protocol)
+        grade = campaign.run_case(harness, unit, model, generate, protocol=protocol, reasoning_off=off)
+        checked = replay(harness, unit, model, exchanges, grade["finish"], protocol, off)
         if not _same_grade(checked, grade):
             raise ValueError("P-panel grade differs from replay")
         total = sum(row["cost_microusd"] for row in exchanges)
@@ -267,4 +300,5 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
 
 
 __all__ = ["CALL_TIMEOUT_SECONDS", "EVALUATION_KIND", "INTERRUPTION_KIND", "REPORT_SCHEMA", "execute",
-           "blinded_summary", "installed_root", "replay", "report_jobs", "stage_batches", "verify_tree"]
+           "blinded_summary", "installed_root", "reasoning_off_check", "replay", "report_jobs", "stage_batches",
+           "verify_tree"]

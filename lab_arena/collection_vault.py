@@ -461,32 +461,49 @@ def consume(database, document, caller):
                               if isinstance(initial, str) and initial.startswith("sha256:") else (None, None))
             # A v2 request runs only on the v2 stage, with its arms and its units.
             stage = collection_p_panel_spec.protocol_stage(protocol) if unit is not None else None
+            # A v1 request may instead be a reasoning-off stage's: that stage alone runs this model on
+            # this unit, on its own route. It is tried only when the default request does not match.
+            off_stage = (collection_p_panel_spec.reasoning_off_stage(model, unit)
+                         if unit is not None and protocol == "v1" else None)
+            policies = []
+            if model in p_panel_campaign.ROSTER_ROUTES and p_panel_campaign.ROSTER_ROUTES[model] == route:
+                policies.append(False)
+            if off_stage is not None and p_panel_campaign.OFF_ROUTES[model] == route:
+                policies.append(True)
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or unit is None
                     or "sha256:" + p_panel_cases.case(unit, protocol)["action_schema_sha256"]
                     != document["response_schema_sha256"]
                     or (stage is not None and (model not in collection_p_panel_spec.stage_models(stage)
                                                or unit not in collection_p_panel_spec.stage_units(stage)))
-                    or model not in p_panel_campaign.ROSTER_ROUTES
-                    or p_panel_campaign.ROSTER_ROUTES[model] != route
+                    or not policies
                     or document["tokens"] != p_panel_campaign.MAX_OUTPUT_TOKENS
-                    or document["limits"] != p_panel_campaign.provider_policy(model)["max_price"]):
+                    or any(document["limits"] != p_panel_campaign.provider_policy(model, off)["max_price"]
+                           for off in policies)):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             if (not isinstance(history, list) or len(history) != turn
                     or any(not isinstance(content, str) for content in history)):
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             # The pinned engine rebuilds the only request allowed after this history. A unit that has
             # already ended raises ValueError("p_panel_evaluation_already_terminal") and is refused.
+            matched_off = None
             try:
-                expected = p_panel_campaign.wire_hash(p_panel_cases.harness_root(), unit, model, history,
-                                                      protocol=protocol)
+                for off in policies:
+                    expected = p_panel_campaign.wire_hash(p_panel_cases.harness_root(), unit, model, history,
+                                                          protocol=protocol, **({"reasoning_off": True} if off else {}))
+                    if expected == document["request_hash"]:
+                        matched_off = off
+                        break
             except (p_panel_cases.PPanelError, p_panel_campaign.PPanelCampaignError) as exc:
                 raise ValueError(str(exc)) from None
-            if expected != document["request_hash"]:
+            if matched_off is None:
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             scenario = p_panel_cases.scenario_id(unit)
-            # The database binds a v2 request to its stage's batch (v1 consume with p_batch). The job-row
-            # path (v2 consume) does not list that batch, so a v1 request is never paid on one of its jobs.
+            # The database binds a v2 request, and a reasoning-off request, to its stage's batch (v1
+            # consume with p_batch). The job-row path (v2 consume) lists neither kind of batch, so a
+            # default v1 request is never paid on one of their jobs.
+            if matched_off:
+                stage = off_stage
             p_panel_batch = collection_p_panel_spec.batch_id(stage) if stage is not None else None
             matched = []
             strict_ranked = False

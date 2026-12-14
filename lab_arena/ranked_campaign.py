@@ -78,6 +78,14 @@ GTM_MINI_LUNA_ROUTES = {model: ALL_ROUTES[model] for model in GTM_MINI_LUNA_MODE
 # Email RL drafts run one model per roster (lab_arena/collection_email_rl.py).
 EMAIL_RL_MODELS = (MINI, KIMI_K31_PRO, MISTRAL_LARGE_4, DEEPSEEK_V41_FLASH, LUNA, SOL)
 EMAIL_RL_ROUTE_SETS = tuple({model: ALL_ROUTES[model]} for model in EMAIL_RL_MODELS)
+# The P-panel reasoning-off open-teacher pairs (lab_arena/p_panel_campaign.py). Kimi runs on
+# baseten/fp8, its standing route since migration 947; the others keep their ALL_ROUTES route.
+P_PANEL_OFF_PAIRS = (
+    (DEEPSEEK_V4_PRO, KIMI_K31_PRO), (QWEN27B, DEEPSEEK_V41_FLASH), (MISTRAL_LARGE_4, NEMOTRON_SUPER),
+)
+P_PANEL_OFF_ROUTES = {model: ALL_ROUTES[model] for pair in P_PANEL_OFF_PAIRS for model in pair} | {
+    KIMI_K31_PRO: "baseten/fp8"}
+P_PANEL_OFF_ROUTE_SETS = tuple({model: P_PANEL_OFF_ROUTES[model] for model in pair} for pair in P_PANEL_OFF_PAIRS)
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
 EVALUATION_ROUTE_SETS = (
@@ -86,7 +94,8 @@ EVALUATION_ROUTE_SETS = (
     RANKED_SMALL_NEMOTRON_ROUTES, RANKED_MINI_LUNA_ROUTES, ICP_FRONTIER_ROUTES, ICP_OPEN_QWEN_KIMI_ROUTES,
     ICP_SMALL_FLASH_ROUTES, ICP_MINI_LUNA_ROUTES, GTM_SONNET_ROUTES,
     GTM_SOL_SONNET_ROUTES, GTM_OPUS_SOL_ROUTES, GTM_OPEN27B_ROUTES, GTM_KIMI_MISTRAL_ROUTES,
-    GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, *EMAIL_RL_ROUTE_SETS, ALL_ROUTES,
+    GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, *EMAIL_RL_ROUTE_SETS,
+    *P_PANEL_OFF_ROUTE_SETS, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",

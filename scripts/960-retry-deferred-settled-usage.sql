@@ -34,9 +34,11 @@ DECLARE
  old_source text;
  definition text;
  attrs jsonb;
+ args text;
 BEGIN
- SELECT p.prosrc,pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc'
- INTO STRICT old_source,definition,attrs FROM pg_proc p
+ -- As in 907, compare declared defaults, not parser offsets in proargdefaults.
+ SELECT p.prosrc,pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc'-'proargdefaults',pg_get_function_arguments(p.oid)
+ INTO STRICT old_source,definition,attrs,args FROM pg_proc p
  WHERE p.oid=f AND p.proowner='lab_arena_owner'::regrole AND p.prosecdef AND p.provolatile='v';
  IF strpos(old_source,candidate)>0 THEN RETURN; END IF;
  -- Change only the candidate query of the original 907 sweep. The function
@@ -45,7 +47,8 @@ BEGIN
   RAISE EXCEPTION 'unexpected settled usage sweep';
  END IF;
  EXECUTE replace(definition,substring(old_source FROM 'SELECT j[.]job_id.*LIMIT p_limit'),candidate);
- IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM attrs
+ IF (SELECT to_jsonb(p)-'prosrc'-'proargdefaults' FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM attrs
+    OR pg_get_function_arguments(f) IS DISTINCT FROM args
     OR strpos((SELECT prosrc FROM pg_proc WHERE oid=f),candidate)=0 THEN
   RAISE EXCEPTION 'settled usage sweep replacement failed';
  END IF;

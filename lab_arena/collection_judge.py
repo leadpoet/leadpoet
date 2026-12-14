@@ -288,6 +288,10 @@ def assign_judges(policy, assignments):
     )
     counts = Counter()
     out = {}
+    # Eligibility only depends on the generator model family. Cache the
+    # existing policy helper's result for a batch so large quality reports do
+    # not repeatedly split the same roles.
+    eligible_by_generator = {}
     for r in ordered:
         fields = ["generator", "harness", "miner"]
         _require(
@@ -302,25 +306,41 @@ def assign_judges(policy, assignments):
             return (
                 counts["all", "", j],
                 sum(counts[k, v, j] for k, v in factors),
-                digest([policy.seed, r["run_id"], j]),
             )
 
-        eligible = independent_roles(policy, r["generator"])
+        generator = r["generator"]
+        eligible = eligible_by_generator.get(generator)
+        if eligible is None:
+            eligible = independent_roles(policy, generator)
+            eligible_by_generator[generator] = eligible
         _require(eligible, "no independent verifier family")
-        judge = min(eligible, key=imbalance)
+        # Only compute the seeded digest when balance scores tie. The digest
+        # cannot affect the winner when either preceding score differs.
+        balance = {role: imbalance(role) for role in eligible}
+        best_balance = min(balance.values())
+        tied = [role for role in eligible if balance[role] == best_balance]
+        if len(tied) == 1:
+            judge = tied[0]
+        else:
+            judge = min(
+                tied, key=lambda role: digest([policy.seed, r["run_id"], role])
+            )
         for k, v in factors:
             counts[k, v, judge] += 1
         out[r["run_id"]] = {
             "run_id": r["run_id"],
-            "generator": r["generator"],
+            "generator": generator,
             "primary": judge,
             "overlap": False,
         }
-    sampled = sorted(out, key=lambda k: digest([policy.seed, "agreement", k]))[
-        : (len(out) + 9) // 10
-    ]
-    for k in out if policy.pilot else sampled:
-        out[k]["overlap"] = len(independent_roles(policy, out[k]["generator"])) > 1
+    if policy.pilot:
+        overlap_runs = out
+    else:
+        overlap_runs = sorted(
+            out, key=lambda k: digest([policy.seed, "agreement", k])
+        )[: (len(out) + 9) // 10]
+    for k in overlap_runs:
+        out[k]["overlap"] = len(eligible_by_generator[out[k]["generator"]]) > 1
     return out
 
 

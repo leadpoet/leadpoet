@@ -119,6 +119,33 @@ def test_assignment_is_order_independent_balanced_and_reproducible():
         j.assign_judges(POLICY, [*rows, rows[0]])
 
 
+@pytest.mark.parametrize("pilot, expected_digest", [
+    (False, "7e425913d348895a6c433349a1f6d74d04798bd28efdf34d68dc1d34f342c139"),
+    (True, "f56173e4765dff0d2b0ebbfdba062cff37fb436e9d186c270f59dab90fc166c8"),
+])
+def test_assignment_hashes_only_needed_for_balance_ties_and_sampling(
+    monkeypatch, pilot, expected_digest
+):
+    from unittest.mock import Mock
+
+    rows = [
+        dict(run_id=str(i), generator=f"g{i % 6}", harness=f"h{i % 3}", miner=f"m{i % 10}")
+        for i in range(100)
+    ]
+    digest = j.digest
+    measured = Mock(wraps=digest)
+    monkeypatch.setattr(j, "digest", measured)
+    assignments = j.assign_judges(replace(POLICY, pilot=pilot), rows)
+
+    # Frozen outputs from the original seeded ordering in both modes.
+    assert digest(assignments) == expected_digest
+    # Pilot runs overlap every eligible job and need no agreement sample.
+    assert sum(call.args[0][1] == "agreement" for call in measured.call_args_list) == (
+        0 if pilot else len(rows)
+    )
+    assert measured.call_count < len(rows) * (2 if pilot else 3)
+
+
 def test_code_fail_cannot_spend_and_untrusted_inputs_are_excluded():
     c = Caller()
     p = packet()

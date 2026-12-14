@@ -52,7 +52,7 @@ class LaunchReviewBroker(CollectionBroker):
     """Use the locked judge adapter while granting only owner-funded requests."""
 
     def __init__(
-        self, database, transport, pending, pricing, *, routes, judge_key, attempt_id
+        self, database, transport, pending, pricing, *, routes, judge_key, attempt_id, objects
     ):
         super().__init__(
             None,
@@ -61,10 +61,14 @@ class LaunchReviewBroker(CollectionBroker):
             {**pending, "mode": pending.get("mode", "live")},
             pricing,
             routes=routes,
+            objects=objects,
             judge_key=judge_key,
         )
         self._scope = _scope(pending, attempt_id)
         self.completed_requests = []
+
+    def _ledger_request_id(self, request_id):
+        return self._scope["p_attempt"] + ":" + request_id
 
     def _call(self, request_id, provider, url, content, reserve, **kwargs):
         if provider != "judge":

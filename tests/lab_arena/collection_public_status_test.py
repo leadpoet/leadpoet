@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from lab_arena.api import create_app
@@ -267,6 +268,49 @@ def test_concurrent_expired_reads_start_a_single_refresh():
         release.set()
     wait_for_refresh(svc)
     assert calls == ["collection_participation_work_v1"]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_concurrent_cold_reads_share_one_store_read_and_retry_after_error(monkeypatch, fail):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from lab_arena import service as service_module
+    from lab_arena.store import ArenaStoreUnavailable
+
+    work = [{"mode": "live", "arm": "comparison", "assigned": 2, "accepted": 1,
+             "failed": 0, "rejected": 0, "ready": 0, "expired": 0}]
+    svc = make_service(work)
+    readers = 8
+    # Release the store read only once all other callers are waiting on it.
+    ready = threading.Barrier(readers, timeout=10)
+
+    class SharedRead(service_module.Future):
+        def result(self, timeout=None):
+            ready.wait()
+            return super().result(timeout)
+
+    def read_work(function, params):
+        ready.wait()
+        if fail:
+            raise ArenaStoreUnavailable("rpc read timeout")
+        return {"work": work}
+
+    monkeypatch.setattr(service_module, "Future", SharedRead)
+    rpc = svc.store._transport.rpc
+    rpc.side_effect = read_work
+    with ThreadPoolExecutor(max_workers=readers) as pool:
+        requests = [pool.submit(svc.public_collection_status) for _ in range(readers)]
+        for request in requests:
+            if fail:
+                with pytest.raises(ArenaStoreUnavailable, match="rpc read timeout"):
+                    request.result(timeout=15)
+            else:
+                assert request.result(timeout=15)["running_runs"] == 1
+    assert rpc.call_count == 1
+    rpc.side_effect = None
+    rpc.return_value = {"work": work}
+    assert svc.public_collection_status()["running_runs"] == 1
+    assert rpc.call_count == (2 if fail else 1)
 
 
 def test_past_the_ceiling_the_read_is_inline_and_refuses_as_before():

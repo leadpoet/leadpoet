@@ -987,6 +987,15 @@ def decode_system_events_v2(
     """Decode all EventRecords and reject any unconsumed or unknown bytes."""
 
     normalized = _validate_profile_structure(profile)
+    return _decode_validated_events(events_raw, normalized, event_count_raw)
+
+
+def _decode_validated_events(
+    events_raw: bytes,
+    normalized: Mapping[str, Any],
+    event_count_raw: bytes,
+) -> Sequence[Dict[str, Any]]:
+    """Decode with the profile normalized by the calling proof or decoder."""
     if (
         type(events_raw) is not bytes
         or not events_raw
@@ -1072,9 +1081,7 @@ def prove_timelocked_weights_reveal_v2(
     netuid = _integer(expected_netuid, "expected netuid", maximum=0xFFFF)
     uid = _integer(expected_uid, "expected UID", maximum=0xFFFF)
     account_id = _account_id_hex(expected_account_id_hex, "expected account ID")
-    records = decode_system_events_v2(
-        events_raw, profile=normalized, event_count_raw=event_count_raw
-    )
+    records = _decode_validated_events(events_raw, normalized, event_count_raw)
     layout = normalized["event_layout"]
     matches: List[Tuple[Mapping[str, Any], Mapping[str, Any]]] = []
     for index in range(len(records) - 1):
@@ -1246,7 +1253,7 @@ def prove_timelocked_weights_queue_reveal_v2(
     selected = identities.index(target)
     if any(x["hotkey_public_key"] == account_id for x in before[selected + 1:]):
         _fail("later queue commitment overwrites the expected account readback")
-    records = decode_system_events_v2(events_raw, profile=normalized, event_count_raw=event_count_raw)
+    records = _decode_validated_events(events_raw, normalized, event_count_raw)
     relevant = [r for r in records if r["phase"] == "Initialization"
                 and r["runtime_event"] == "SubtensorModule"
                 and r["pallet_event"] in ("WeightsSet", "TimelockedWeightsRevealed")

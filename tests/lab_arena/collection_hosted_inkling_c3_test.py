@@ -113,6 +113,7 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
         transport=None,
         job={"batch_id": "pool-" + "a" * 64, "mode": "live"},
         pricing={"models": {}, "endpoint_providers": {}},
+        objects=None,
         routes=standing_routes,
     )
     assert pool_broker._approved_generator_route(
@@ -128,6 +129,7 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
         transport=None,
         job={"batch_id": "dv-" + "a" * 64, "mode": "live"},
         pricing={"models": {}, "endpoint_providers": {}},
+        objects=None,
         routes=standing_routes,
     )
     assert not non_pool_broker._approved_generator_route(
@@ -162,6 +164,7 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
         transport=None,
         job={"batch_id": "pool-" + "b" * 64, "mode": "live", "model": programs.INKLING_STUDENT},
         pricing=pricing,
+        objects=None,
         routes=standing_routes,
     )
     student_broker._call = fake_call
@@ -187,6 +190,7 @@ def test_batch_versions_and_broker_route_guard_for_standing_c3():
         transport=None,
         job={"batch_id": "pool-" + "b" * 64, "mode": "live", "model": programs.FAR},
         pricing=pricing,
+        objects=None,
         routes=standing_routes,
     )
     teacher_broker._call = fake_call

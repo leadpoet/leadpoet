@@ -1508,6 +1508,8 @@ def history_snapshot(service: Any, *, cursor: Optional[str] = None, limit: int =
     before = None
     resume = None
     resume_round = None
+    last_processed_row = None
+
     if cursor:
         try:
             state = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
@@ -1573,6 +1575,7 @@ def history_snapshot(service: Any, *, cursor: Optional[str] = None, limit: int =
             champion_id = _champion_submission_id(row)
             exclusions = _recovery_exclusions(service, row)
             evaluation_floors[str(row["round_id"])] = int(row.get("scoring_generation_floor") or 0)
+            last_processed_row = row
             participants = _history_participants(row, rankings, exclusions)
             # A cursor resumes only its own round, just after its last entrant.
             last_submission = after_submission if str(row["round_id"]) == resume_round else ""
@@ -1613,6 +1616,8 @@ def history_snapshot(service: Any, *, cursor: Optional[str] = None, limit: int =
             return page()
         last = rows[-1]
         before = (str(last["created_at"]), str(last["round_id"]))
-    participants = _history_participants(last, _rankings(last, "final_ranking"),
-                                         _recovery_exclusions(service, last))
+    # A skipped administrative round has no participants from this iteration.
+    if last_processed_row is not last:
+        participants = _history_participants(last, _rankings(last, "final_ranking"),
+                                             _recovery_exclusions(service, last))
     return page(last, str(participants[-1]["submission_id"]) if participants else "")

@@ -56,7 +56,7 @@ def setup_worker(model, monkeypatch):
 
     database = SimpleNamespace(rpc=rpc)
     intake = SimpleNamespace(training_credential=lambda *args: (signed["envelope"], signed["registration"]))
-    worker = CollectionBroker(intake, database, None, job, pricing, routes=spec.routes)
+    worker = CollectionBroker(intake, database, None, job, pricing, objects=None, routes=spec.routes)
     service = object.__new__(ArenaService)
     service._store = SimpleNamespace(_transport=database)
     return worker, vault, client, service, signed, calls

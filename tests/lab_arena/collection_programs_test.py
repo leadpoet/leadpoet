@@ -107,7 +107,7 @@ def test_small_correction_replays_mini_checkpoint_and_exports_verified_pair(pool
     monkeypatch.setattr(OriginalReply, "reasoning_off", True)
     recovery = simulation(env, raw, [correct[-2:]])
     tariff = endpoint_prices(recovery.routes, models=[v3.INKLING_SMALL], open_url=catalog())
-    adapter = CollectionBroker(None, None, None, env.jobs[-1], tariff, routes=recovery.routes)
+    adapter = CollectionBroker(None, None, None, env.jobs[-1], tariff, objects=None, routes=recovery.routes)
     validated = []
 
     def validate(request, provider, url, wire, reserve, **kwargs):

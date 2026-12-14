@@ -243,7 +243,7 @@ def test_broker_turn_binds_lease_route_budget_and_request_shape(monkeypatch, slo
             "provider": campaign.provider_policy(model), "usage": {"include": True}}
 
     def broker(**changes):
-        return _Broker(None, None, None, dict(job, **changes), {}, routes=campaign.ROUTES)
+        return _Broker(None, None, None, dict(job, **changes), {}, objects=Objects(), routes=campaign.ROUTES)
 
     adapter = broker()
     assert adapter.p_panel_evaluation_call(3, body, 300) == {"ok": True}
@@ -322,7 +322,7 @@ def test_broker_turn_binds_a_teacher_lease_to_its_own_pair_routes_and_caps(monke
             "provider": ranked_campaign.provider_policy(model), "usage": {"include": True}}
 
     def broker(routes=experiment.routes, **changes):
-        return _Broker(None, None, None, dict(job, **changes), {}, routes=routes)
+        return _Broker(None, None, None, dict(job, **changes), {}, objects=Objects(), routes=routes)
 
     adapter = broker()
     assert adapter.p_panel_evaluation_call(0, body, 300) == {"ok": True}
@@ -356,9 +356,9 @@ def test_broker_turn_binds_a_teacher_lease_to_its_own_pair_routes_and_caps(monke
     # A gap-read lease never runs a teacher model or a teacher route map.
     gap = lease(slot)
     for adapter, request in [
-        (_Broker(None, None, None, gap, {}, routes=experiment.routes),
+        (_Broker(None, None, None, gap, {}, objects=Objects(), routes=experiment.routes),
          dict(body, model=gap["model"], provider=campaign.provider_policy(gap["model"]))),
-        (_Broker(None, None, None, dict(gap, model=model, budget_microusd=job["budget_microusd"]), {},
+        (_Broker(None, None, None, dict(gap, model=model, budget_microusd=job["budget_microusd"]), {}, objects=Objects(),
                  routes=campaign.ROUTES), body),
     ]:
         with pytest.raises(collection_broker.CollectionCallError, match="P-panel evaluation lease"):

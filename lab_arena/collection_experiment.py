@@ -986,6 +986,7 @@ def run_experiment(
                 job,
                 job_prices,
                 routes=spec.routes,
+                objects=objects,
                 judge_key=judge_key,
             )
             if tariff:

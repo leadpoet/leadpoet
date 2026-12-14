@@ -42,7 +42,7 @@ def test_paid_offer_is_immutable_and_binds_generator_route():
             assert name == "collection_offer_schedule_v1" and params == {"p_offer": policy.batch_id}
             return {"pilot_evidence": proof}
     meter = CollectionBroker(None, Schedule(), None, {"mode":"live", "batch_id":policy.batch_id},
-                             {}, routes=raw["routes"])
+                             {}, objects=None, routes=raw["routes"])
     assert meter._approved_generator_route(REFERENCE_MODEL, REFERENCE_ROUTE)
     assert not meter._approved_generator_route(REFERENCE_MODEL, GENERATOR_ROUTES[REFERENCE_MODEL].tag)
     quoted = deepcopy(raw)

@@ -90,6 +90,12 @@ To reopen this exact route, check the pinned revision, training permission, stri
 
 Each original funding key has private totals for settled provider charges and unresolved reservations. Its request and receipt transactions update these totals, including when a late invoice arrives. The signed-cap check can use them to prove that a draw fits. It replays the original ledger when the totals are unavailable or inconclusive. After a selective database restore, rebuild these totals from the original records with migration 831 before reopening funded claims.
 
+### Recovering interrupted model calls
+
+After an OpenRouter transport failure the collection worker writes private evidence before recording the billing result. From the private worker environment, use `WorkflowJournal(objects, batch_id, job_id).read_interrupted_call(request_id, request_hash)` with the ID and hash from `collection_calls`. Launch review IDs include the attempt UUID and colon. The reader verifies the write-once `saved/interrupted-<sha256 of request ID>.json` pointer's target, the reservation and any stored bytes. This works even if the receipt write failed. Keep the result in private storage.
+
+`request_b64` holds the original request body unless it echoed the credential. A direct connection can also preserve observed response bytes as `body_b64`. Even valid JSON marked `partial` is incomplete. A body can instead be `unavailable`, `credential_withheld` or `over_limit`. A sealed call can include the vault's signed failure receipt but the vault does not return interrupted body bytes. The recorded response hash follows the worker ledger, including its empty-body or overflow sentinel convention. Use the original receipt rules for billing. These records never enter replay, grading or training. Missing evidence cannot establish that the call was free.
+
 ### Private participation watch
 
 The gateway’s `leadpoet-collection-export.timer` runs the same private archive reader independently of billing and validator checks. It resumes the existing publication cursor, verifies original evidence and atomically advances the export index. The participation watcher reads its last successful result and flags stale exports after ten minutes. The publisher shares the gateway release lock during each pass. Install both the export service/timer and the matching watch service from one reviewed checkout. To roll back, first stop and drain the export timer/service, then restore the inline watcher.
@@ -170,7 +176,7 @@ existing LabOperator sign-ins after the [queue priority access setup](collection
 
 ### Cooldown reimbursement
 
-Settled usage on failed or rejected standing jobs is credited by `scripts/907-pay-settled-usage-on-unfinished-jobs.sql`.
+Settled usage on failed or rejected standing jobs is credited by `scripts/907-pay-settled-usage-on-unfinished-jobs.sql`. Migration 960 keeps eligible calls in the retry sweep even when their jobs finished more than seven days ago. The original cutover still applies. If signing or capacity delayed a credit, a later sweep checks it against an open epoch. Signed quotes stay unchanged.
 
 ### Replenish a restricted queue
 

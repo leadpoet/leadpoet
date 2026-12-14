@@ -422,9 +422,10 @@ def rejudge_ready(
     channel = LaunchReviewBroker(
         database,
         transport,
-        pending,
+        dict(pending, batch_id=policy.batch_id),
         prices,
         routes=raw["routes"],
+        objects=objects,
         judge_key=judge_key,
         attempt_id=attempt_id,
     )
@@ -673,6 +674,7 @@ def run_cohort(
                 job,
                 job_prices,
                 routes=raw["routes"],
+                objects=objects,
                 judge_key=judge_key,
             )
             model_broker.panel_qualification = raw.get("panel_qualification_sha256")

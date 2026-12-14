@@ -271,6 +271,31 @@ def test_redaction_drops_only_records_whose_own_input_carries_it():
     assert not any(splits.values()) and manifest["counts"]["records_privacy_filtered"] == 1
 
 
+def test_build_verifies_each_export_once_before_grouping_and_label_selection(monkeypatch):
+    valid = example(rows=[row(0, claim(), "qualified")])
+    edited = copy.deepcopy(valid)
+    edited["submission_id"] = "edited"
+    excluded = example("other", rows=[row(0, claim(), "qualified")], submission_id="other")
+    excluded["completeness"]["dimensions"]["input_output_label"] = False
+    seal(excluded)
+    sources = [valid, edited, excluded]
+    expected = dataset.build(sources, split_sources=sources)
+    hashed = []
+    original = dataset._hash
+
+    def measure(value):
+        if isinstance(value, dict) and value.get("schema_version") == dataset.EXAMPLE_SCHEMA_VERSION:
+            hashed.append(value["submission_id"])
+        return original(value)
+
+    monkeypatch.setattr(dataset, "_hash", measure)
+    splits, manifest = dataset.build(iter(sources))
+    assert hashed == ["sub-1", "edited", "other"]
+    assert (splits, manifest) == expected
+    assert manifest["split_source_hashes"] == sorted([valid["example_hash"], excluded["example_hash"]])
+    assert manifest["counts"]["examples_excluded"] == {"example_hash_mismatch": 1, "label_unverified": 1}
+
+
 def test_an_edited_example_no_longer_matches_its_hash():
     document = example(rows=[row(0, claim(), "wrong_fit")])
     document["companies"][0]["judgment"] = copy.deepcopy(JUDGMENTS["qualified"])

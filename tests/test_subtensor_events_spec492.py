@@ -2,7 +2,6 @@
 
 import copy
 import hashlib
-import json
 from pathlib import Path
 
 import pytest
@@ -14,7 +13,7 @@ from leadpoet_canonical.subtensor_events_v2 import (
     prove_timelocked_weights_reveal_v2, validate_subtensor_events_profile_v2,
     supports_timelocked_queue_reveal_v2,
 )
-from scripts.measure_subtensor_events_profile import profile_from_fixture
+from subtensor_events_fixtures import measured_fixture
 
 
 ROOT = Path(__file__).resolve().parent / "fixtures"
@@ -31,7 +30,7 @@ BLOCKS = {
 
 
 def _measured(block=9547602):
-    fixture = json.loads((ROOT / f"subtensor_events_spec492_block{block}.json").read_text())
+    fixture, derived = measured_fixture(ROOT / f"subtensor_events_spec492_block{block}.json")
     profile = load_subtensor_events_profile_v2(spec_version=492)
     metadata = bytes.fromhex(fixture["metadata_hex"][2:])
     events = bytes.fromhex(fixture["system_events"][2:])
@@ -48,7 +47,6 @@ def _measured(block=9547602):
     assert fixture["runtime_code_storage_hash"] == CODE_HASH
     assert hashlib.sha256(events).hexdigest() == events_hash
     assert int.from_bytes(count, "little") == event_count
-    derived = profile_from_fixture(fixture)
     if block == 9547602:
         assert derived == profile
     else:

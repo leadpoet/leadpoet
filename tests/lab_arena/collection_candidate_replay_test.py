@@ -131,7 +131,7 @@ def test_governed_tick_skips_git_and_private_objects_for_accepted_but_unfundable
         assert expected_model is None and experiment.batch_id == spec.batch_id
         job = dict(established(spec), job_id="test-job")
         broker = CollectionBroker(self, None, None, job,
-                                  {"endpoint_providers": {job["model"]: "endpoint"}}, routes=spec.routes)
+                                  {"endpoint_providers": {job["model"]: "endpoint"}}, objects=None, routes=spec.routes)
         audit = broker._audit_for("openrouter", job["model"], object(), object(), "lov1.test")
         assert (audit is not None) == (synthetic and hasattr(os, "geteuid"))
         seen.append("preview")

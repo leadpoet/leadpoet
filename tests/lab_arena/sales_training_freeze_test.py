@@ -353,10 +353,39 @@ def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path, monkey
         list(f.packs(root, ident))
 
 
+@pytest.mark.parametrize("diagnostic_first", [True, False])
+def test_restatement_id_cannot_cross_training_and_diagnostic_archives(tmp_path, monkeypatch, diagnostic_first):
+    teacher = row("teacher", f.CLOSE, 1, True)
+    monkeypatch.setattr(f, "packs", lambda *_: iter([(teacher, None, "archive")]))
+    student = row("same-id", f.STUDENT, 1, True, student=True)
+    student["teacher_run_id"] = teacher["run_id"]
+    held = dict(student, tokens={"reasoning_tokens": 10})
+    records = [held, student] if diagnostic_first else [student, held]
+
+    dest = tmp_path / "frozen"
+    with pytest.raises(ValueError, match="duplicate or invalid restatement ID"):
+        f.freeze(tmp_path, dest, snapshot="a" * 64, restated=records)
+    assert not dest.exists()
+
+
+def test_empty_freeze_has_canonical_provenance(tmp_path, monkeypatch):
+    monkeypatch.setattr(f, "packs", lambda *_: iter(()))
+    bundle = tmp_path / "empty"
+    manifest = f.freeze(tmp_path, bundle, snapshot="1" * 64)
+    assert (bundle / "provenance.json").read_bytes() == b"{}\n"
+    assert manifest["diagnostic_runs"] == {}
+
+
 def test_freeze_streams_canonical_metadata_without_whole_file_reads(tmp_path, monkeypatch):
     from hashlib import sha256
 
+    from lab_arena.collection_training_eligibility import REASONING_ON_OUTPUT
+
+    monkeypatch.setattr(f, "_PROVENANCE_BATCH_SIZE", 2)
     rows = [row("z-last", f.CLOSE, 1, True), row("a-first", f.FAR, 2, False)]
+    held = row("m-held", f.INKLING_STUDENT, 1, False, student=True)
+    held["model_revision"] = f.INKLING_REV
+    held["tokens"]["reasoning_tokens"] = 5
     source = 'archive "α"'
     monkeypatch.setattr(f, "packs", lambda *_: ((r, None, source) for r in rows))
     read_bytes = Path.read_bytes
@@ -368,12 +397,20 @@ def test_freeze_streams_canonical_metadata_without_whole_file_reads(tmp_path, mo
     bundle = tmp_path / "bundle"
     with monkeypatch.context() as guard:
         guard.setattr(Path, "read_bytes", bounded_read)
-        manifest = f.freeze(tmp_path, bundle, snapshot="1" * 64)
+        manifest = f.freeze(tmp_path, bundle, snapshot="1" * 64, node_rows=[(held, "signed")])
 
     provenance = {
         r["run_id"]: {"archive": source, "trajectory": sha256(f.encoded(r)).hexdigest()}
         for r in rows
     }
+    provenance["m-held"] = {
+        "archive": "signed",
+        "trajectory": sha256(f.encoded(held)).hexdigest(),
+        "checkpoint_weight_encoding": "mixed_nvfp4_mxfp8",
+        "checkpoint_weight_file_sha256": f.INKLING_NATIVE_WEIGHT_SHA256,
+        "training_exclusion": REASONING_ON_OUTPUT,
+    }
+    assert manifest["diagnostic_runs"] == {REASONING_ON_OUTPUT: 1}
     assert (bundle / "provenance.json").read_bytes() == f.encoded(provenance)
     for name, field in (("provenance.json", "provenance_sha256"), ("case-map.jsonl", "case_map_sha256")):
         assert sha256((bundle / name).read_bytes()).hexdigest() == manifest[field]

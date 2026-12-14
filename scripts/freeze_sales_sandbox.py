@@ -893,6 +893,42 @@ def _file_sha256(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
+class _RunSource(NamedTuple):
+    archive: str
+    trajectory: str
+    exclusion: str | None
+    mixed_checkpoint: bool
+
+    def record(self):
+        record = {"archive": self.archive, "trajectory": self.trajectory}
+        if self.mixed_checkpoint:
+            record.update(
+                checkpoint_weight_encoding="mixed_nvfp4_mxfp8",
+                checkpoint_weight_file_sha256=INKLING_NATIVE_WEIGHT_SHA256,
+            )
+        if self.exclusion:
+            record["training_exclusion"] = self.exclusion
+        return record
+
+
+_PROVENANCE_BATCH_SIZE = 1024
+
+
+def _write_provenance(path, sources):
+    """Write one canonical JSON object without building all its records at once."""
+    runs = sorted(sources)
+    with path.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write("{")
+        for start in range(0, len(runs), _PROVENANCE_BATCH_SIZE):
+            if start:
+                stream.write(",")
+            batch = {run: sources[run].record() for run in runs[start : start + _PROVENANCE_BATCH_SIZE]}
+            # Keys are globally sorted. Join the object interiors so batch boundaries
+            # never change the bytes covered by the provenance hash.
+            stream.write(_JSON.encode(batch)[1:-1])
+        stream.write("}\n")
+
+
 class _CaseKey(NamedTuple):
     # Field order is also the canonical sort order of case-map.jsonl.
     origin: str
@@ -964,6 +1000,7 @@ class _CaseMap:
     def write(self, path):
         """Derive manifest totals from the same groups written to the case map."""
         sandboxes, collections, sources = Counter(), Counter(), Counter()
+        exclusions = Counter()
         outcomes = {"pass": 0, "fail": 0, "incomplete": 0}
         with path.open("xb") as stream:
             for key in sorted(self.groups):
@@ -972,6 +1009,8 @@ class _CaseMap:
                 sandboxes[key.sandbox] += attempts
                 collections[key.collection] += attempts
                 sources[key.origin] += attempts
+                if key.training_exclusion:
+                    exclusions[key.training_exclusion] += attempts
                 outcomes["pass"] += group.passes
                 outcomes["fail"] += group.failures
                 outcomes["incomplete"] += group.incomplete
@@ -979,6 +1018,7 @@ class _CaseMap:
         return {
             "runs": sum(outcomes.values()),
             "verified_outcomes": outcomes,
+            "diagnostic_runs": dict(exclusions),
             "sandbox_counts": dict(sandboxes),
             "collection_counts": dict(collections),
             "source_counts": dict(sources),
@@ -1056,7 +1096,6 @@ def freeze(
     pair_revisions = {}
     distinct_pair_runs = set()
     provenance = {}
-    diagnostic = {}
     diagnostic_pairs = Counter()
     restatement_models = {}
     lineage = sha256()
@@ -1079,7 +1118,6 @@ def freeze(
                 if reason:
                     o = _RunFacts(**fields)
                     _validate_unmatched(row, o)
-                    diagnostic[o.run] = reason
                     case_map.add(o, reason)
                 else:
                     o = _selection_observation(row, fields)
@@ -1112,14 +1150,9 @@ def freeze(
                             pair_revisions[o.run] = pair.get("student_model_revision")
                     archive_entry(z, prefix + "pairs/" + o.run + ".jsonl", encoded(pair))
                 lineage.update(encoded([o.run, source, row_hash]))
-                provenance[o.run] = {"archive": source, "trajectory": row_hash}
-                if o.origin == "verified_node_mixed_checkpoint":
-                    provenance[o.run].update(
-                        checkpoint_weight_encoding="mixed_nvfp4_mxfp8",
-                        checkpoint_weight_file_sha256=INKLING_NATIVE_WEIGHT_SHA256,
-                    )
-                if reason:
-                    provenance[o.run]["training_exclusion"] = reason
+                provenance[o.run] = _RunSource(
+                    source, row_hash, reason, mixed_checkpoint=o.origin == "verified_node_mixed_checkpoint"
+                )
 
             for row, pair, source in packs(root, snapshot):
                 add(row, pair, source, False)
@@ -1128,11 +1161,12 @@ def freeze(
                     add(row, None, source, True)
 
             def teacher_by_id(run):
-                if run not in provenance:
+                source = provenance.get(run)
+                if source is None:
                     raise ValueError("unknown teacher in frozen snapshot")
                 prefix = ""
-                if run in diagnostic:
-                    if diagnostic[run] not in EXPORT_EXCLUSIONS:
+                if source.exclusion:
+                    if source.exclusion not in EXPORT_EXCLUSIONS:
                         raise ValueError("diagnostic teacher is ineligible for restatement")
                     # Still a valid teacher; its restatements are kept out of training below.
                     prefix = "diagnostics/"
@@ -1155,6 +1189,7 @@ def freeze(
                 if (
                     key in provenance
                     or key in restatement_models
+                    or key in diagnostic_restatements
                     or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
                 ):
                     raise ValueError("duplicate or invalid restatement ID")
@@ -1171,12 +1206,11 @@ def freeze(
                     continue
                 # A restatement trains on the student's own action and its teacher's target. Either
                 # written with reasoning, or a teacher excluded only for that, keeps it out of training.
-                teacher_reason = diagnostic.get(rec["teacher_run_id"])
-                reason = reasoning_extraction_exclusion(dict(rec, model=rec.get("student_model") or rec.get("model"))) or (
-                    teacher_reason if teacher_reason in EXPORT_EXCLUSIONS else None)
+                teacher = provenance.get(rec["teacher_run_id"])
+                reason = reasoning_extraction_exclusion(dict(rec, model=rec_model))
+                if not reason and teacher is not None and teacher.exclusion in EXPORT_EXCLUSIONS:
+                    reason = teacher.exclusion
                 if reason:
-                    if key in diagnostic_restatements:
-                        raise ValueError("duplicate or invalid restatement ID")
                     diagnostic_restatements[key] = reason
                     archive_entry(z, "diagnostics/restatements/" + key + ".jsonl", encoded(rec))
                     continue
@@ -1187,9 +1221,7 @@ def freeze(
 
         # A closed ZipFile still owns its full member index. Release it before writing metadata.
         del z
-        with (bundle / "provenance.json").open("x", encoding="utf-8", newline="\n") as stream:
-            stream.writelines(_JSON.iterencode(provenance))
-            stream.write("\n")
+        _write_provenance(bundle / "provenance.json", provenance)
         del provenance
         # Selection already retains these runs. Group them only after releasing the ZIP
         # and provenance indexes. Exclusions keep the two sets of groups disjoint.
@@ -1252,7 +1284,6 @@ def freeze(
             **case_counts,
             "training_eligible_runs": sum(o.passed is not None for o in eligible),
             "retained_incomplete_runs": sum(o.passed is None for o in eligible),
-            "diagnostic_runs": dict(Counter(diagnostic.values())),
             **({"diagnostic_restatements": dict(Counter(diagnostic_restatements.values()))}
                if diagnostic_restatements else {}),
             "diagnostic_correction_pairs": dict(diagnostic_pairs),

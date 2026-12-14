@@ -14,7 +14,7 @@ from leadpoet_canonical.subtensor_events_v2 import (
     prove_timelocked_weights_reveal_v2, validate_subtensor_events_profile_v2,
     supports_timelocked_queue_reveal_v2,
 )
-from scripts.measure_subtensor_events_profile import profile_from_fixture
+from subtensor_events_fixtures import measured_fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +25,7 @@ CODE_HASH = "0x4201278656a17aff924ca24123c8e5866d569a84a7150bb0372bc7078fc6173c"
 
 
 def _measured():
-    fixture = json.loads(FIXTURE.read_text())
+    fixture, derived = measured_fixture(FIXTURE)
     profile = load_subtensor_events_profile_v2(spec_version=491)
     metadata = bytes.fromhex(fixture["metadata_hex"][2:])
     events = bytes.fromhex(fixture["system_events"][2:])
@@ -43,7 +43,7 @@ def _measured():
     assert hashlib.sha256(events).hexdigest() == "1afc4459983d40118792718a2e0bf52c9622ee889fbec7722c4fee1e87f9c455"
     assert hashlib.sha256(count).hexdigest() == "3588f8328fc3447802d7d6cbd1ff995536be64263ebdc03880c3e88ab3a7b238"
     assert int.from_bytes(count, "little") == 215
-    assert profile_from_fixture(fixture) == profile
+    assert derived == profile
     assert not supports_timelocked_queue_reveal_v2(profile)
     validated = validate_subtensor_events_profile_v2(
         profile, genesis_hash=fixture["genesis_hash"], spec_version=491,

@@ -13,6 +13,7 @@ from leadpoet_canonical.subtensor_events_v2 import (
     supports_timelocked_queue_reveal_v2,
 )
 from scripts.measure_subtensor_events_profile import profile_from_fixture
+from subtensor_events_fixtures import measured_fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +29,7 @@ def test_offline_measurer_recreates_prior_reviewed_profile():
 
 
 def _measured():
-    fixture = json.loads(FIXTURE.read_text())
+    fixture, derived = measured_fixture(FIXTURE)
     profile = load_subtensor_events_profile_v2(spec_version=490)
     metadata = bytes.fromhex(fixture["metadata_hex"][2:])
     events = bytes.fromhex(fixture["system_events"][2:])
@@ -39,7 +40,7 @@ def _measured():
     assert fixture["runtime_version"]["specVersion"] == 490
     assert fixture["runtime_version"]["transactionVersion"] == 1
     assert hashlib.sha256(metadata).hexdigest() == profile["metadata_raw_sha256"]
-    assert profile_from_fixture(fixture) == profile
+    assert derived == profile
     assert not supports_timelocked_queue_reveal_v2(profile)
     validated = validate_subtensor_events_profile_v2(
         profile, genesis_hash=fixture["genesis_hash"], spec_version=490,

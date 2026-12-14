@@ -16,6 +16,22 @@ which reaches the provider with "arguments" first, so a strictly decoding Sonnet
 its first argument key and never wrote a file on heldout-P8. v2 keys each call by the tool's name.
 contact-P9 and contact-P10 have one tool each, so their v1 results stand. Every other stage, and
 every v1 manifest and batch ID, is unchanged.
+
+The reasoning-off open-teacher read (`<pair>_p9p10_off`, Poet-26B docs/component-gap-read.md of
+2026-12-13, amended by Poet PR 563) runs the six open teachers once on each of the 400 contact-P9
+and contact-P10 units under action protocol v1, with reasoning switched off in every frozen
+request, Kimi on baseten/fp8 and a 0.15 USD cap on every slot (Poet PR 569). Units alternate between the two
+panels, so slots 0 to 3 are one unit of each panel: the per-teacher canary. The gateway binds a
+reasoning-off request to its stage's batch by name; the job-row path never lists these batches,
+so a request with reasoning left on is never paid on one of their jobs.
+
+The frontier arm (`opus_<panel>`, December 14, amended by Poet PR 569) runs Claude Opus 5.5 once
+on each of the 200 units of contact-P10, contact-P9 (action protocol v1) and heldout-P8 (v2), with
+Stage 1's settings and a 0.50 USD cap per slot. GPT-6.2 Sol is skipped: the spec runs it only on an
+endpoint that passes the lane's strict zero-retention filter, and every Sol endpoint reports safety
+retention. One stage per panel, one slot per unit, so each panel's canary is its first two units
+(the roster table fixes canary slots at 0 and 1). The gateway binds their requests to their stage's
+batch by name, like the rerun's.
 """
 
 from __future__ import annotations
@@ -39,9 +55,23 @@ TEACHER_STAGES = tuple(f"{pair}_{stage}" for stage in STAGES for pair in campaig
 # Action protocol v2 stages. None is a teacher stage, so TEACHER_STAGES and its rosters are unchanged.
 V2_STAGES = ("rerun",)
 RERUN_PANELS = ("heldout-P8", "V3-BRIEF-REVIEW-DEV")
-ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES
+OFF_EXPERIMENT = "prospecting-open-teacher-reasoning-off-v1"
+OFF_PANELS = ("contact-P9", "contact-P10")
+OFF_STAGES = tuple(f"{pair}_p9p10_off" for pair in campaign.OFF_TEACHER_PAIRS)
+# One unit of each panel on both arms: the queue-priority canary receipt of an off stage.
+OFF_CANARY_SLOTS = 4
+FRONTIER_EXPERIMENT = "prospecting-frontier-arms-v1"
+# Stage -> (panel, action protocol), in the spec's batch order.
+FRONTIER_PANELS = {"opus_p10": ("contact-P10", "v1"), "opus_p9": ("contact-P9", "v1"),
+                   "opus_p8": ("heldout-P8", "v2")}
+FRONTIER_STAGES = tuple(FRONTIER_PANELS)
+FRONTIER_CAPS_MICROUSD = {route.OPUS: 500_000}
+# Stages the gateway binds to their batch by name from the request alone (v1 consume with p_batch).
+NAMED_STAGES = V2_STAGES + FRONTIER_STAGES
+ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES + OFF_STAGES + FRONTIER_STAGES
 ACTION_PROTOCOL = bank.ACTION_PROTOCOLS["v1"]
-_SLOTS = {"price_check": 80, "remainder": 1520, "rerun": 800}
+_SLOTS = {"price_check": 80, "remainder": 1520, "rerun": 800, "p9p10": 800,
+          "contact-P10": 200, "contact-P9": 200, "heldout-P8": 200}
 # RESEARCH LAB, 2026-12-11, within the 60 USD Gavin approved for the read: every slot of an
 # open-teacher price check after its canary pair (slots 2 to 79) may spend at most 0.15 USD of
 # provider charges, about 5x the largest settled canary. The batch keeps its manifest, batch ID and
@@ -67,13 +97,56 @@ def slot_cap(stage: str, slot: int, model: str) -> int:
     """A slot's spend cap: the model's ranked cap, or the capped price-check remainder's 0.15 USD."""
     if stage in CAPPED_STAGES and type(slot) is int and 2 <= slot < _SLOTS["price_check"]:
         return CAPPED_SLOT_MICROUSD
+    if stage in OFF_STAGES:
+        return campaign.OFF_CAP_MICROUSD
+    if stage in FRONTIER_STAGES:
+        return FRONTIER_CAPS_MICROUSD[model]
     return campaign.ROSTER_CAPS_MICROUSD[model]
+
+
+def stage_reasoning_off(stage: str) -> bool:
+    """Whether a stage's frozen requests switch reasoning off."""
+    stage_arms(stage)
+    return stage in OFF_STAGES
+
+
+def stage_routes(stage: str) -> dict[str, str]:
+    """The route of each of a stage's two models."""
+    off = stage_reasoning_off(stage)
+    return {model: campaign.route(model, off) for model in stage_models(stage)}
+
+
+def stage_caps(stage: str) -> dict[str, int]:
+    """Each model's per-run cap on a stage's roster (the capped price-check slots are set per slot)."""
+    if stage_reasoning_off(stage):
+        return {model: campaign.OFF_CAP_MICROUSD for model in stage_models(stage)}
+    if stage in FRONTIER_STAGES:
+        return {model: FRONTIER_CAPS_MICROUSD[model] for model in stage_models(stage)}
+    return {model: campaign.ROSTER_CAPS_MICROUSD[model] for model in stage_models(stage)}
+
+
+def canary_size(stage: str) -> int:
+    """How many leading slots a stage's canary receipt holds."""
+    return OFF_CANARY_SLOTS if stage_reasoning_off(stage) else 2
+
+
+def reasoning_off_stage(model: str, unit: str) -> str | None:
+    """The one reasoning-off stage that runs `model` on `unit`, if any. Each model is in one pair."""
+    found = [stage for stage in OFF_STAGES if model in stage_models(stage) and unit in _units_for_scope("p9p10")]
+    if len(found) > 1:
+        raise ValueError("P-panel reasoning-off model is in more than one stage")
+    return found[0] if found else None
 
 
 def stage_arms(stage: str):
     """A stage's experiment, split, the gap-read stage whose units it runs, and its two models."""
     if stage in STAGES or stage in V2_STAGES:
         return EXPERIMENT, "component_gap_read", stage, campaign.MODELS
+    if stage in FRONTIER_STAGES:
+        return FRONTIER_EXPERIMENT, "frontier_arms_read", FRONTIER_PANELS[stage][0], campaign.FRONTIER_MODELS
+    for pair, models in campaign.OFF_TEACHER_PAIRS.items():
+        if stage == f"{pair}_p9p10_off":
+            return OFF_EXPERIMENT, "open_teacher_reasoning_off_read", "p9p10", models
     for pair, models in campaign.TEACHER_PAIRS.items():
         for units_of in STAGES:
             if stage == f"{pair}_{units_of}":
@@ -81,24 +154,29 @@ def stage_arms(stage: str):
     raise ValueError("unknown P-panel stage")
 
 
-def stage_models(stage: str) -> tuple[str, str]:
+def stage_models(stage: str) -> tuple[str, ...]:
     return stage_arms(stage)[3]
 
 
 def stage_protocol(stage: str) -> str:
     """The action protocol a stage's engine, manifest, requests and replays use."""
     stage_arms(stage)
+    if stage in FRONTIER_STAGES:
+        return FRONTIER_PANELS[stage][1]
     return "v2" if stage in V2_STAGES else "v1"
 
 
-def protocol_stage(protocol: str) -> str | None:
-    """The one stage a request of this protocol may run on; None for v1, whose job row names its batch."""
-    if protocol == "v1":
+def protocol_stage(protocol: str, model: str | None = None, unit: str | None = None) -> str | None:
+    """The one named stage that runs this protocol (and model and unit, when given); None when there is
+    none. A v1 request with no named stage keeps the job-row path; a v2 request always needs one."""
+    if protocol == "v1" and model is None:
         return None
-    stages = [stage for stage in ALL_STAGES if stage_protocol(stage) == protocol]
-    if len(stages) != 1:
+    stages = [stage for stage in NAMED_STAGES if stage_protocol(stage) == protocol
+              and (model is None or model in stage_models(stage))
+              and (unit is None or unit in _units_for_scope(stage_arms(stage)[2]))]
+    if len(stages) > 1:
         raise ValueError("P-panel protocol names no single stage")
-    return stages[0]
+    return stages[0] if stages else None
 
 
 @lru_cache(maxsize=len(_SLOTS))
@@ -106,6 +184,14 @@ def _units_for_scope(units_of: str) -> tuple[str, ...]:
     """Teacher stages share the same frozen unit order as the matching gap-read stage."""
     if units_of == "rerun":
         return tuple(unit for unit in bank.units() if bank.parse_unit(unit)[0] in RERUN_PANELS)
+    if units_of in bank.PANELS:
+        return tuple(unit for unit in bank.units() if bank.parse_unit(unit)[0] == units_of)
+    if units_of == "p9p10":
+        # Alternate the panels in bank order, so every unit pair holds one unit of each panel.
+        by_panel = [[unit for unit in bank.units() if bank.parse_unit(unit)[0] == panel] for panel in OFF_PANELS]
+        if len({len(units) for units in by_panel}) != 1:
+            raise ValueError("P-panel reasoning-off panels differ in size")
+        return tuple(unit for pair in zip(*by_panel) for unit in pair)
     if units_of not in ("price_check", "remainder"):
         raise ValueError("unknown P-panel unit scope")
     checked = bank.price_check_units()
@@ -126,7 +212,13 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
     units = _units_for_scope(units_of)
     protocol = stage_protocol(stage)
     cases_sha256, engine_sha256 = bank.pins(protocol)
-    routes, caps = campaign.ROSTER_ROUTES, campaign.ROSTER_CAPS_MICROUSD
+    routes, caps = stage_routes(stage), stage_caps(stage)
+    settings = {"action_protocol": bank.ACTION_PROTOCOLS[protocol], "max_turns": bank.MAX_TURNS,
+                "max_output_tokens": campaign.MAX_OUTPUT_TOKENS,
+                "seconds_per_unit": campaign.SECONDS_PER_UNIT,
+                "provider_temperature": "provider_default", "provider_reasoning": "provider_default"}
+    if stage in OFF_STAGES:
+        settings["provider_reasoning"] = "off"
     manifest = {
         "schema": SCHEMA,
         "experiment": experiment,
@@ -140,10 +232,7 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
         "harness_commit": bank.HARNESS_COMMIT,
         "cases_sha256": cases_sha256,
         "engine_sha256": engine_sha256,
-        "settings": {"action_protocol": bank.ACTION_PROTOCOLS[protocol], "max_turns": bank.MAX_TURNS,
-                     "max_output_tokens": campaign.MAX_OUTPUT_TOKENS,
-                     "seconds_per_unit": campaign.SECONDS_PER_UNIT,
-                     "provider_temperature": "provider_default", "provider_reasoning": "provider_default"},
+        "settings": settings,
         "arms": [{"model": model, "revision": route.REVISIONS[model], "route": routes[model],
                   "repeats": 1, "budget_microusd": caps[model]} for model in models],
         "cases": [dict(bank.case(unit, protocol)) for unit in units],
@@ -155,7 +244,8 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
                    slot_cap(stage, index * len(models) + arm, model))
                   for index, unit in enumerate(units) for arm, model in enumerate(models))
     pair = sum(caps[model] for model in models)
-    if (len(models) != 2 or len(slots) != _SLOTS[units_of] or sum(slot[-1] for slot in slots[:2]) > pair
+    if (len(models) != (1 if stage in FRONTIER_STAGES else 2) or len(slots) != _SLOTS[units_of]
+            or sum(slot[-1] for slot in slots[:len(models)]) > pair
             or sum(slot[-1] for slot in slots) > pair * len(units)):
         raise ValueError("P-panel plan exceeds the authorized scope")
     # Only immutable data crosses the cache boundary. The exact bytes used to
@@ -190,12 +280,13 @@ def load(raw):
     batch = roster.batch_id
     identity = batch.removeprefix("pool-")
     slots = tuple((case, arm, 1) for case in manifest["cases"] for arm in manifest["arms"])
-    return Experiment(manifest, "sha256:" + identity, batch,
-                      {model: campaign.ROSTER_ROUTES[model] for model in roster.models}, slots,
+    return Experiment(manifest, "sha256:" + identity, batch, stage_routes(stage), slots,
                       BatchPolicy(batch, identity, bank.pins(stage_protocol(stage))[0]))
 
 
-__all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "RERUN_PANELS", "SCHEMA", "STAGES", "TEACHER_EXPERIMENT",
-           "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "load", "plan",
-           "protocol_stage", "slot_cap", "stage_arms", "stage_models", "stage_protocol", "stage_roster",
-           "stage_units"]
+__all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
+           "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
+           "OFF_PANELS", "OFF_STAGES", "RERUN_PANELS", "SCHEMA", "STAGES", "TEACHER_EXPERIMENT",
+           "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",
+           "plan", "protocol_stage", "reasoning_off_stage", "slot_cap", "stage_arms", "stage_caps", "stage_models",
+           "stage_protocol", "stage_reasoning_off", "stage_roster", "stage_routes", "stage_units"]

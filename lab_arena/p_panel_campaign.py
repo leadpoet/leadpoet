@@ -32,10 +32,30 @@ TEACHER_PAIRS = {
     "kimi_mistral": ranked_campaign.GTM_KIMI_MISTRAL_MODELS,
     "nemotron_flash": ranked_campaign.GTM_NEMOTRON_FLASH_MODELS,
 }
+# Claude Opus 5.5 on heldout-P8, contact-P9 and contact-P10 (Poet-26B docs/component-gap-read.md,
+# December 14, amended by Poet PR 569): Stage 1 settings, on Opus's ranked route. The spec runs
+# GPT-6.2 Sol only on an endpoint that passes the lane's strict zero-retention filter; on
+# 2026-12-13 every Sol endpoint reported safety retention, so Sol is skipped. Each stage sets its own
+# slot cap (collection_p_panel_spec.FRONTIER_CAPS_MICROUSD).
+FRONTIER_MODELS = (ranked_campaign.OPUS,)
 # Every model a P-panel roster may run. One request shape and one loop serve them all.
 ROSTER_MODELS = MODELS + tuple(model for pair in TEACHER_PAIRS.values() for model in pair)
 ROSTER_ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in ROSTER_MODELS}
 ROSTER_CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in ROSTER_MODELS}
+# Every model a default-reasoning P-panel request may name: the roster models and the frontier arms.
+# Frontier arms run only on their own named stages (the gateway checks the stage).
+DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS
+DEFAULT_ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in DEFAULT_MODELS}
+# The reasoning-off open-teacher read on contact-P9 and contact-P10 (Poet-26B docs/component-gap-read.md,
+# December 13, amended by Poet PR 563). Each pair's frozen requests switch reasoning off explicitly
+# (evaluation_request_options.REASONING_OFF). Kimi runs on baseten/fp8, its standing route since
+# migration 947; every other teacher keeps its migration 929 route. Each slot may spend at most
+# 0.15 USD of provider charges (Poet PR 569; it was 0.05, below Kimi's one-call reservation of
+# 8,192 tokens at its 10 USD/M ceiling); a run the cap ends is unfunded and counts as a failure.
+OFF_TEACHER_PAIRS = dict(zip(("pro_kimi", "qwen_flash", "mistral_nemotron"), ranked_campaign.P_PANEL_OFF_PAIRS))
+OFF_MODELS = tuple(model for pair in OFF_TEACHER_PAIRS.values() for model in pair)
+OFF_ROUTES = dict(ranked_campaign.P_PANEL_OFF_ROUTES)
+OFF_CAP_MICROUSD = 150_000
 SECONDS_PER_UNIT = 1800
 # A run that stops for any of these is graded on the world as it stands, with no final answer.
 GRADED_ENDS = ("answered", "invalid_actions", "step_limit", "output_limit", "time_limit")
@@ -45,16 +65,31 @@ class PPanelCampaignError(RuntimeError):
     pass
 
 
-def provider_policy(model: str) -> dict[str, Any]:
-    if model not in ROSTER_MODELS:
+def provider_policy(model: str, reasoning_off: bool = False) -> dict[str, Any]:
+    if model not in (OFF_MODELS if reasoning_off else DEFAULT_MODELS):
         raise PPanelCampaignError("model outside the P-panel roster")
-    return ranked_campaign.provider_policy(model)
+    policy = ranked_campaign.provider_policy(model)
+    if reasoning_off:
+        policy["only"] = [OFF_ROUTES[model]]
+    return policy
 
 
-def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: str = "v1") -> dict[str, Any]:
+def route(model: str, reasoning_off: bool = False) -> str:
+    """The one route a P-panel request of this model may use."""
+    routes = OFF_ROUTES if reasoning_off else DEFAULT_ROUTES
+    if model not in routes:
+        raise PPanelCampaignError("model outside the P-panel roster")
+    return routes[model]
+
+
+def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: str = "v1",
+                  reasoning_off: bool = False) -> dict[str, Any]:
     registered = cases.case(unit, protocol)
     messages, response_format = opening.get("messages"), opening.get("response_format")
-    if (model not in ROSTER_MODELS or opening.get("state") != "open" or not isinstance(messages, list)
+    if (reasoning_off and protocol != "v1") or type(reasoning_off) is not bool:
+        raise PPanelCampaignError("reasoning-off P-panel requests use action protocol v1")
+    if (model not in (OFF_MODELS if reasoning_off else DEFAULT_MODELS)
+            or opening.get("state") != "open" or not isinstance(messages, list)
             or len(messages) % 2 or not 2 <= len(messages) <= 2 * cases.MAX_TURNS
             or digest(messages[:2]) != registered["initial_messages_sha256"]
             or digest(response_format) != registered["action_schema_sha256"]):
@@ -63,23 +98,54 @@ def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: s
         expected = ("system", "user")[index] if index < 2 else ("assistant" if index % 2 == 0 else "user")
         if set(message) != {"role", "content"} or message["role"] != expected or not isinstance(message["content"], str):
             raise PPanelCampaignError("invalid P-panel turn")
-    return {"model": model, "messages": messages, "response_format": response_format,
-            "max_tokens": MAX_OUTPUT_TOKENS, "provider": provider_policy(model), "usage": {"include": True}}
+    request = {"model": model, "messages": messages, "response_format": response_format,
+               "max_tokens": MAX_OUTPUT_TOKENS, "provider": provider_policy(model, reasoning_off),
+               "usage": {"include": True}}
+    if not reasoning_off:
+        return request
+    from lab_arena.evaluation_request_options import REASONING_OFF, with_options
+    return with_options(request, REASONING_OFF)
 
 
-def wire_hash(root, unit: str, model: str, history: list[str], protocol: str = "v1") -> str:
+def wire_hash(root, unit: str, model: str, history: list[str], protocol: str = "v1",
+              reasoning_off: bool = False) -> str:
     """The digest of the only request that may follow `history`; refuses once the unit has ended."""
     opening = cases.advance(root, unit, history, protocol=protocol)
     if opening["state"] != "open":
         raise ValueError("p_panel_evaluation_already_terminal")
-    return digest(build_request(unit, model, opening, protocol))
+    return digest(build_request(unit, model, opening, protocol, reasoning_off))
+
+
+def reasoning_trace(reply: Mapping[str, Any]) -> dict[str, Any]:
+    """Whether one provider reply shows reasoning: any reasoning text, and its reported reasoning tokens.
+
+    Only the fact is kept, never the text. `reasoning_tokens` is None when the provider reports none.
+    """
+    text = False
+    choices = reply.get("choices") if isinstance(reply, Mapping) else None
+    for choice in choices if isinstance(choices, list) else ():
+        message = choice.get("message") if isinstance(choice, Mapping) else None
+        if not isinstance(message, Mapping):
+            continue
+        for key in ("reasoning", "reasoning_content"):
+            value = message.get(key)
+            if isinstance(value, str) and value.strip():
+                text = True
+        for detail in message.get("reasoning_details") or ():
+            if isinstance(detail, Mapping) and any(
+                    isinstance(detail.get(key), str) and detail[key].strip() for key in ("text", "summary", "data")):
+                text = True
+    usage = reply.get("usage") if isinstance(reply, Mapping) else None
+    details = usage.get("completion_tokens_details") if isinstance(usage, Mapping) else None
+    tokens = details.get("reasoning_tokens") if isinstance(details, Mapping) else None
+    return {"reasoning_text": text, "reasoning_tokens": tokens if type(tokens) is int else None}
 
 
 def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
              *, seconds: float = SECONDS_PER_UNIT, clock: Callable[[], float] = time.monotonic,
-             protocol: str = "v1") -> dict[str, Any]:
+             protocol: str = "v1", reasoning_off: bool = False) -> dict[str, Any]:
     """The worker loop. Operational failures raise; every model-caused end is graded."""
-    if model not in ROSTER_MODELS or not callable(provider_call):
+    if model not in (OFF_MODELS if reasoning_off else DEFAULT_MODELS) or not callable(provider_call):
         raise PPanelCampaignError("unsupported model or provider callback")
     started = clock()
     contents: list[str] = []
@@ -93,7 +159,7 @@ def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, 
         if clock() - started >= seconds:
             end = "time_limit"
             break
-        request = build_request(unit, model, opening, protocol)
+        request = build_request(unit, model, opening, protocol, reasoning_off)
         wire_sha256.append(digest(request))
         reply = provider_call(json.loads(json.dumps(request)))
         if not isinstance(reply, Mapping) or reply.get("model") not in (model, ranked_campaign.REVISIONS[model]):
@@ -128,10 +194,10 @@ def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, 
             "hard_fail": opening["hard_fail"], "verdict": opening["verdict"],
             "tool_call_counts": opening["tool_call_counts"], "counts": counts, "wire_sha256": wire_sha256,
             "seconds": round(clock() - started, 6), "evaluation_only": True, "training_export": False,
-            "provider": provider_policy(model),
+            "provider": provider_policy(model, reasoning_off),
             "settings": {"max_turns": cases.MAX_TURNS, "max_output_tokens": MAX_OUTPUT_TOKENS,
                          "seconds_per_unit": seconds, "temperature": "provider default",
-                         "reasoning": "provider default"},
+                         "reasoning": "off" if reasoning_off else "provider default"},
             "provenance": {"harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases_sha256,
                            "engine_sha256": engine_sha256, "task_sha256": registered["task_sha256"],
                            "initial_messages_sha256": registered["initial_messages_sha256"],
@@ -139,7 +205,8 @@ def run_case(root, unit: str, model: str, provider_call: Callable[[Mapping[str, 
 
 
 def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, seconds: float = SECONDS_PER_UNIT,
-           recorded_finish: str | None = None, protocol: str = "v1") -> dict[str, Any]:
+           recorded_finish: str | None = None, protocol: str = "v1",
+           reasoning_off: bool = False) -> dict[str, Any]:
     """Re-run the unit from its stored exchanges; the stored grade is never trusted.
 
     `recorded_finish` carries a time limit, the one end that depends on the clock rather than the
@@ -166,12 +233,14 @@ def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, s
         clock = lambda: next(ticks)  # noqa: E731
     else:
         clock = lambda: 0.0  # noqa: E731
-    grade = run_case(root, unit, model, original, seconds=seconds, clock=clock, protocol=protocol)
+    grade = run_case(root, unit, model, original, seconds=seconds, clock=clock, protocol=protocol,
+                     reasoning_off=reasoning_off)
     if next(remaining, None) is not None or grade["counts"]["requests"] != len(exchanges):
         raise PPanelCampaignError("replay did not consume every stored exchange")
     return grade
 
 
-__all__ = ["CAPS_MICROUSD", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "PPanelCampaignError",
-           "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS", "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT",
-           "TEACHER_PAIRS", "build_request", "provider_policy", "replay", "run_case", "wire_hash"]
+__all__ = ["CAPS_MICROUSD", "DEFAULT_MODELS", "DEFAULT_ROUTES", "FRONTIER_MODELS", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "OFF_CAP_MICROUSD", "OFF_MODELS",
+           "OFF_ROUTES", "OFF_TEACHER_PAIRS", "PPanelCampaignError", "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS",
+           "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT", "TEACHER_PAIRS", "build_request",
+           "provider_policy", "reasoning_trace", "replay", "route", "run_case", "wire_hash"]

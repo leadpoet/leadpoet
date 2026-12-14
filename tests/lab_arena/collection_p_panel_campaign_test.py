@@ -104,8 +104,12 @@ def test_every_roster_model_keeps_the_reviewed_ranked_policy_and_no_other_model_
         assert campaign.ROSTER_CAPS_MICROUSD[model] == ranked_campaign.CAPS_MICROUSD[model]
     assert {model: campaign.ROSTER_ROUTES[model] for model in campaign.MODELS} == campaign.ROUTES
     assert {model: campaign.ROSTER_CAPS_MICROUSD[model] for model in campaign.MODELS} == campaign.CAPS_MICROUSD
+    # Opus and Sol run only as the frontier arms, on their own named stages.
+    assert campaign.FRONTIER_MODELS == (ranked_campaign.OPUS,)
+    assert campaign.DEFAULT_MODELS == campaign.ROSTER_MODELS + campaign.FRONTIER_MODELS
     for outside in (ranked_campaign.SOL, ranked_campaign.OPUS, ranked_campaign.LUNA):
         assert outside not in campaign.ROSTER_MODELS
+    for outside in (ranked_campaign.SOL, ranked_campaign.LUNA):
         with pytest.raises(campaign.PPanelCampaignError, match="outside the P-panel roster"):
             campaign.provider_policy(outside)
         with pytest.raises(campaign.PPanelCampaignError):

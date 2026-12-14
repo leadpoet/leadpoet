@@ -26,6 +26,12 @@ BATCHES = {
     "kimi_mistral_remainder": "pool-2aef08f42928b224ad1afdc0a8dac887a4245ffc3a2e77d06875c51e08770197",
     "nemotron_flash_remainder": "pool-d5279b853c3a8b202fbb17ea702630fa918f69c09e41904d373606be1703fad8",
     "rerun": "pool-482694d46c8644059ac316ebd0bb564489380791ff4ef0f6d01d5353c4b763e7",
+    "pro_kimi_p9p10_off": "pool-31e0dbb9839e216de5299f6282190fa93d97f735d53e5dd66ca2b40b861a03e8",
+    "qwen_flash_p9p10_off": "pool-63ecf2e71846f346e704d17c16f126e4cc6e35a655013b6a1be2a8379066d5e4",
+    "mistral_nemotron_p9p10_off": "pool-f987bbd42c4a391ba00f4bb2aebec70cbc948f55850abff81b93bb0fd201175d",
+    "opus_p10": "pool-adf8fdcbbc023017bf02ba7833da9dc72eb4534f0c93f34885b162600a541af0",
+    "opus_p9": "pool-f9dd28043f3c83148989514df24fc07d75fbe0d34fe7ac1de3782b454042f581",
+    "opus_p8": "pool-e263ab42a8c936d5b581ebc73f67d91dcc6fcfbe2adac1ec0d0232b23624683a",
 }
 # The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
 TEACHERS = {
@@ -48,15 +54,17 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     from lab_arena.collection_experiment import load_experiment
     manifest, batch, _ = spec.plan(stage)
     assert batch == spec.batch_id(stage) == BATCHES[stage]
-    routes = {model: campaign.ROSTER_ROUTES[model] for model in spec.stage_models(stage)}
-    assert routes == {arm["model"]: arm["route"] for arm in manifest["arms"]}
+    off = stage in spec.OFF_STAGES
+    routes = {model: (campaign.OFF_ROUTES if off else campaign.DEFAULT_ROUTES)[model]
+              for model in spec.stage_models(stage)}
+    assert routes == spec.stage_routes(stage) == {arm["model"]: arm["route"] for arm in manifest["arms"]}
     assert (routes == campaign.ROUTES) == (stage in spec.STAGES + spec.V2_STAGES)
     for raw in (manifest, json.loads(json.dumps(manifest))):
         loaded = load_experiment(raw, None)
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
-        assert len(loaded.slots) == len(manifest["cases"]) * 2
+        assert len(loaded.slots) == len(manifest["cases"]) * len(manifest["arms"]) == len(spec.plan(stage)[2])
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 9
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 15
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

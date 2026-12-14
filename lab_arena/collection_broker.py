@@ -1034,11 +1034,13 @@ class CollectionBroker:
         stage = {collection_p_panel_spec.batch_id(name): name
                  for name in collection_p_panel_spec.ALL_STAGES}.get(self.job.get("batch_id"))
         arms = collection_p_panel_spec.stage_models(stage) if stage else ()
+        off = collection_p_panel_spec.stage_reasoning_off(stage) if stage else False
         if (self.job.get("mode") != "live" or model not in arms
-                or self.routes != {arm: p_panel_campaign.ROSTER_ROUTES[arm] for arm in arms}
+                or self.routes != collection_p_panel_spec.stage_routes(stage)
                 or type(turn) is not int or not 0 <= turn < p_panel_cases.MAX_TURNS
                 or not isinstance(body, dict)
-                or body.get("model") != model or body.get("provider") != p_panel_campaign.provider_policy(model)
+                or body.get("model") != model or body.get("provider") != p_panel_campaign.provider_policy(model, off)
+                or ("reasoning" in body) != off
                 or body.get("max_tokens") != p_panel_campaign.MAX_OUTPUT_TOKENS
                 or self.job["budget_microusd"] != collection_p_panel_spec.slot_cap(stage, self.job.get("slot"), model)):
             raise CollectionCallError("request differs from the P-panel evaluation lease")

@@ -3,7 +3,12 @@
 The component gap read is Sonnet against untuned Mini (`price_check`, `remainder`). The open-teacher
 ceiling read is the six open teachers in three pairs on the same units (`<pair>_price_check`,
 `<pair>_remainder`). `rerun` runs the gap read's arms on heldout-P8 and V3-BRIEF-REVIEW-DEV under
-action protocol v2; staging it checks the v2 engine's openings on the installed tree.
+action protocol v2; staging it checks the v2 engine's openings on the installed tree. The
+reasoning-off open-teacher read (`<pair>_p9p10_off`) runs on contact-P9 and contact-P10 only; its
+canary is one unit of each panel (four slots), and its report adds a per-row
+`reasoning_off_verified` check and a per-model line for rows whose route kept reasoning. The
+frontier arm (`opus_<panel>`) runs Opus 5.5 alone on one panel per stage. Both reads register
+in batches after their canaries: `plan --scope slots:<first>-<end>` prints one batch's receipt.
 """
 import argparse
 import json
@@ -15,7 +20,7 @@ import tempfile
 
 from lab_arena import p_panel_cases as cases
 from lab_arena.collection_p_panel_spec import (
-    ALL_STAGES, batch_id, plan, stage_arms, stage_protocol, stage_roster, stage_units,
+    ALL_STAGES, batch_id, canary_size, plan, stage_arms, stage_protocol, stage_roster, stage_units,
 )
 from scripts.collection_queue_receipts import prepare
 
@@ -23,15 +28,26 @@ OPENINGS_PER_ENGINE_RUN = 40
 
 
 def preview(stage, scope=None, *, path=None):
-    """Slots of one stage; `canary` is its first matched pair and `remainder` the rest."""
-    if scope not in (None, "canary", "remainder"):
-        raise ValueError("unknown P-panel scope")
+    """Slots of one stage; `canary` is its first matched pair (two pairs on a reasoning-off stage)
+    and `remainder` the rest."""
     roster = stage_roster(stage)
     selected = roster.slots
-    if scope == "canary":
-        selected = selected[:2]
+    if isinstance(scope, str) and scope.startswith("slots:"):
+        # A batch receipt: whole units after the canary, `slots:<first>-<end>` with `end` exclusive.
+        first, _, end = scope[6:].partition("-")
+        if not (first.isdigit() and end.isdigit()):
+            raise ValueError("unknown P-panel scope")
+        first, end = int(first), int(end)
+        width = len(roster.models)
+        if not canary_size(stage) <= first < end <= len(selected) or first % width or end % width:
+            raise ValueError("P-panel batch must be whole units after the canary")
+        selected = selected[first:end]
+    elif scope not in (None, "canary", "remainder"):
+        raise ValueError("unknown P-panel scope")
+    elif scope == "canary":
+        selected = selected[:canary_size(stage)]
     elif scope == "remainder":
-        selected = selected[2:]
+        selected = selected[canary_size(stage):]
     # A caller may edit the receipt. Copy just the selected rows.
     label = f"{stage_arms(stage)[0]}-{stage}" + (f"-{scope}" if scope else "")
     receipt, summary = prepare(label, [list(slot) for slot in selected], path)
@@ -117,7 +133,7 @@ def cli(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     preview_cmd = commands.add_parser("plan")
     preview_cmd.add_argument("--stage", choices=ALL_STAGES, required=True)
-    preview_cmd.add_argument("--scope", choices=["canary", "remainder"])
+    preview_cmd.add_argument("--scope", help="canary, remainder, or a batch as slots:<first>-<end> (end exclusive)")
     preview_cmd.add_argument("--receipt", type=Path, help="save the native priority receipt to a new path")
     stage = commands.add_parser("stage")
     stage.add_argument("--batch", required=True)

@@ -90,7 +90,7 @@ def test_vault_and_gateway_accept_exact_wire_only(monkeypatch, model, path):
     assert db.rpc.call_count == 1
 
 
-@pytest.mark.parametrize("fault", [None,"provider","revision","choice","missing_cost","raw_key"])
+@pytest.mark.parametrize("fault", [None,"provider","revision","choice","missing_cost","raw_key","usage","receipt","publish","checkpoint"])
 def test_real_decisions_broker_settles_only_verified_evidence(monkeypatch, fault):
     job = job_for(1)
     gen = "gen-dec-example"
@@ -107,7 +107,11 @@ def test_real_decisions_broker_settles_only_verified_evidence(monkeypatch, fault
     prices = {"models":{study.JEV:{**costs,"prompt":"0.000000042"}}, "endpoint_providers":{study.JEV:"TypeSafe"}}
     from lab_arena import collection_broker
     monkeypatch.setattr(gateway,"client",lambda:object())
-    monkeypatch.setattr(collection_broker.CollectionBroker,"_record_call",lambda self,*a,**kw: ledger.append(kw))
+    def record_bill(self, *args, **fields):
+        ledger.append(fields)
+        if fault == "receipt":
+            raise RuntimeError("receipt unavailable")
+    monkeypatch.setattr(collection_broker.CollectionBroker, "_record_call", record_bill)
     sends,ledger = [],[]
     def send(**kwargs):
         sends.append(kwargs)
@@ -121,13 +125,36 @@ def test_real_decisions_broker_settles_only_verified_evidence(monkeypatch, fault
             assert params["p_request"] == "icp-ICP-s1" and 0 < params["p_amount"] <= 500
             return {"status":"reserved"}
         assert name == "collection_job_usage_v1"
-        return {"settled_microusd":9,"inflight_calls":0,"reserved_or_uncertain_microusd":0,
+        return {"settled_microusd":8 if fault == "usage" else 9,"inflight_calls":0,"reserved_or_uncertain_microusd":0,
                 "providers":{"openrouter":{"used":1,"inflight":0}}}
     storage = {}
-    objects = SimpleNamespace(put=storage.__setitem__, get_bounded=lambda key, limit:storage[key])
+    def put(key, value):
+        if fault == "checkpoint" and "/decision-exchange-" in key:
+            raise RuntimeError("checkpoint unavailable")
+        if fault == "publish" and "/icp-decision-" in key:
+            raise RuntimeError("publication failed")
+        storage[key] = value
+
+    objects = SimpleNamespace(put=put, get_bounded=lambda key, limit:storage[key])
     args = (measure.load(study.manifest()),intake,SimpleNamespace(rpc=rpc),objects,None,lambda model:prices,
             lambda hk:SimpleNamespace(coldkey="owner"),lambda:201)
-    if fault:
+    if fault in ("receipt", "usage", "publish"):
+        with pytest.raises((ValueError, RuntimeError), match="unavailable|differs|publication"):
+            measure.run(*args)
+        assert intake.complete.call_args.args[2:5] == ("failed", {}, None)
+        [post] = sends
+        [bill] = ledger
+        assert bill["p_cost"] == 9 and not any("/icp-decision-" in k for k in storage)
+        assert any(k.endswith("/saved/decision-exchange.json") for k in storage)
+        doc = WorkflowJournal(objects, job["batch_id"], job["job_id"]).read_decision_exchange(
+            "icp-ICP-s1", sha256(post["body"]).hexdigest()
+        )
+        assert doc["request_utf8"].encode() == post["body"]
+        assert doc["response"].encode() == study.encoded(result)
+        assert doc["response_sha256"] == bill["p_hash"]
+        assert doc["generation_id"] == gen and doc["cost_microusd"] == bill["p_cost"]
+        assert "action" not in doc and "lov1.test" not in json.dumps(doc)
+    elif fault:
         with pytest.raises((ValueError,CollectionCallError)):
             measure.run(*args)
         assert intake.complete.call_args.args[2:5] == ("failed", {}, None)
@@ -144,6 +171,8 @@ def test_real_decisions_broker_settles_only_verified_evidence(monkeypatch, fault
         assert doc["response_sha256"] == receipt["p_hash"]
         # Only the raw failure and its recovery pointer, never a decision.
         assert len(storage) == 2 and all("/interrupted-" in key for key in storage)
+        if fault == "checkpoint":
+            assert receipt["p_cost"] == 9
         if fault=="missing_cost": assert ledger[0]["p_cost"] is None
     else:
         assert measure.run(*args) == 1
@@ -152,7 +181,7 @@ def test_real_decisions_broker_settles_only_verified_evidence(monkeypatch, fault
         summary = measure.report([dict(job, status=status,artifact_sha256=artifact)],objects)["models"][study.JEV]
         assert (summary["verified"],summary["correct"],summary["missed_submits_on_verified"]) == (1,0,1)
         assert summary["verified_call_cost_microusd"] == 9 and summary["total_microusd_per_correct"] is None
-        key = next(iter(storage))
+        key = next(k for k in storage if "/icp-decision-" in k)
         storage[key] += b" "
         with pytest.raises(ValueError,match="did not match"):
             measure.report([dict(job,status=status,artifact_sha256=artifact)],objects)

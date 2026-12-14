@@ -90,6 +90,10 @@ To reopen this exact route, check the pinned revision, training permission, stri
 
 Each original funding key has private totals for settled provider charges and unresolved reservations. Its request and receipt transactions update these totals, including when a late invoice arrives. The signed-cap check can use them to prove that a draw fits. It replays the original ledger when the totals are unavailable or inconclusive. After a selective database restore, rebuild these totals from the original records with migration 831 before reopening funded claims.
 
+### Recovering single-turn evaluations
+
+The ICP and GTM workers save verified HTTP 200 exchanges privately before writing the receipt. If settlement, grading or publication fails, use `WorkflowJournal(objects, batch_id, job_id).read_decision_exchange(request_id, request_hash)` with the original reservation from `collection_calls`. It checks the write-once `saved/decision-exchange.json` pointer, the job and request identity, and the original UTF-8 request and response hashes. Compare the response hash, generation ID and reported cost with the ledger when a receipt exists. Only the ledger establishes payment. Only the final decision artifact can supply a grade. For an unverified or interrupted response use the failure reader below.
+
 ### Recovering interrupted model calls
 
 The collection worker stores failures from OpenRouter model and judge calls in the private workflow journal before recording the billing result. Use `WorkflowJournal(objects, batch_id, job_id).read_interrupted_call(request_id, request_hash)` from the private worker environment. Take both arguments from the original reservation in `collection_calls`. Launch review IDs include the attempt UUID and colon. The reader checks the write-once `saved/interrupted-<sha256 of request ID>.json` pointer's target, the reservation and the hashes of any retained bytes. A failed receipt write does not prevent recovery. Keep these records private.

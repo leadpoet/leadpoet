@@ -528,3 +528,99 @@ def test_mini_off_luna_report_reads_its_own_frozen_requests():
                           request_sha256=gtm.request_hashes()[ranked_campaign.MINI, "GTM-s21"])
     with pytest.raises(ValueError):
         gtm.report([plain, jobs[1]], objects, roster="mini_off_luna")
+
+
+@pytest.mark.parametrize("fault", ["receipt", "usage", "canary", None])
+def test_original_gtm_exchange_survives_failed_settlement(monkeypatch, tmp_path, fault):
+    from lab_arena.collection_broker import CollectionBroker
+    from lab_arena.collection_journal import WorkflowJournal
+    from lab_arena.service import LocalObjectStore
+
+    spec = gtm.load(gtm.manifest("gate0"))
+    case, arm, _ = spec.slots[0]
+    model, cid = arm["model"], case["scenario_id"]
+    job = dict(job_id="gtm-test", slot=0, mode="live", lease_token="fixture", batch_id=spec.batch_id,
+               model=model, scenario_id=cid, harness_commit=gtm.SOURCE, miner_hotkey="miner",
+               owner_coldkey="owner", budget_microusd=ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD,
+               price_microusd=0, reward_rate_bps=13000)
+    intake = Mock(spec=["claim_pool", "credential", "complete"])
+    intake.claim_pool.return_value = job
+    intake.credential.return_value = "lov1.test"
+    objects = LocalObjectStore(tmp_path)
+    journal = WorkflowJournal(objects, spec.batch_id, job["job_id"])
+    tag = spec.routes[model]
+    revision = ranked_campaign.REVISIONS[model]
+    prices = {"endpoint_providers": {model: "Fixture"}}
+    wire = ranked_campaign.wire_bytes(gtm.request_for(model, cid, "gate0"))
+    body = {"id": "gen-gtm", "model": model, "provider": "Fixture", "usage": {"cost": "0.000009"},
+            "openrouter_metadata": {"endpoints": {"available": [
+                {"selected": True, "model": revision, "provider": "Fixture", "tag": tag}]}},
+            "choices": [{"finish_reason": "stop", "message": {"content":
+                "not json" if fault == "canary" else json.dumps(_oracle_answer(cid))}}]}
+    original = b" " + json.dumps(body).encode() + b"\n"
+    seen = []
+
+    def send(**kwargs):
+        assert kwargs["method"] == "POST" and kwargs["body"] == wire
+        seen.append("post")
+        return broker.ProviderResponse(200, {"x-private": "not for storage"}, original)
+
+    def rpc(name, params):
+        if name == "collection_reserve_call_v1":
+            return {"status": "reserved"}
+        assert name == "collection_job_usage_v1"
+        return {"settled_microusd": 8 if fault == "usage" else 9, "inflight_calls": 0,
+                "reserved_or_uncertain_microusd": 0, "providers": {"openrouter": {"used": 1, "inflight": 0}}}
+
+    def record(self, *args, **fields):
+        assert fields["p_hash"] == sha256(original).hexdigest() and fields["p_cost"] == 9
+        # The durable pointer must already be readable even if receipt I/O never returns.
+        checkpoint = journal.read_decision_exchange("eval-0", sha256(wire).hexdigest())
+        assert checkpoint["response_sha256"] == fields["p_hash"]
+        seen.append("receipt")
+        if fault == "receipt":
+            raise RuntimeError("receipt unavailable")
+
+    monkeypatch.setattr(gateway, "client", lambda: object())
+    monkeypatch.setattr(gateway, "VaultTransport", lambda scoped: SimpleNamespace(send=send))
+    monkeypatch.setattr(broker, "max_openrouter_cost_microusd", lambda *a, **kw: 100)
+    monkeypatch.setattr(CollectionBroker, "_record_call", record)
+    args = (spec, intake, SimpleNamespace(rpc=rpc), objects, None, prices,
+            lambda _: SimpleNamespace(coldkey="owner"), lambda: 201)
+    if fault:
+        with pytest.raises((ValueError, RuntimeError)):
+            gtm.run(*args)
+        assert intake.complete.call_args.args[2:5] == ("failed", {}, None)
+        assert not list(tmp_path.rglob(gtm.ARTIFACT_KIND + "-*"))
+    else:
+        assert gtm.run(*args) == 1
+        assert intake.complete.call_args.args[2] == "accepted"
+    assert seen == ["post", "receipt"]
+    doc = journal.read_decision_exchange("eval-0", sha256(wire).hexdigest())
+    assert doc["response"].encode() == original and doc["request_utf8"].encode() == wire
+    assert doc["generation_id"] == "gen-gtm" and doc["cost_microusd"] == 9
+    assert "passed" not in doc and "not for storage" not in json.dumps(doc)
+
+
+def test_decision_checkpoint_binds_reservation_and_excludes_storage_time(monkeypatch, tmp_path):
+    from lab_arena import collection_journal
+    from lab_arena.service import LocalObjectStore
+
+    ticks = iter((3_000_000, 53_000_000, 58_000_000))
+    monkeypatch.setattr(collection_journal, "monotonic_ns", lambda: next(ticks))
+    objects = LocalObjectStore(tmp_path)
+    job = dict(batch_id="test", job_id="case", budget_microusd=10)
+    wire, reply = b"{}", b'{"text":"ok"}'
+    request_hash, response_hash = sha256(wire).hexdigest(), sha256(reply).hexdigest()
+    exchange = collection_journal.DecisionExchange(objects, job, "eval-0", request_hash)
+    exchange.record("eval-0", request_hash, response_hash, 200, 9, "gen-test", wire, reply)
+    assert exchange.elapsed_ms(1_000_000) == 7
+    read = exchange.journal.read_decision_exchange
+    with pytest.raises(ValueError, match="reservation"):
+        read("eval-1", request_hash)
+    with pytest.raises(ValueError, match="reservation"):
+        read("eval-0", "a" * 64)
+    [target] = tmp_path.rglob("decision-exchange-*.json")
+    target.write_bytes(target.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="did not match"):
+        read("eval-0", request_hash)

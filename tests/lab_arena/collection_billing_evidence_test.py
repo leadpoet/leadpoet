@@ -64,7 +64,7 @@ def test_aged_billing_separates_missing_receipts_and_missing_lookup_ids(db):
         q.execute("SELECT has_function_privilege('anon', 'public.collection_participation_v1()', 'EXECUTE')")
         assert q.fetchone() == (False,)
 
-        rollup = (Path(__file__).resolve().parents[2] / "scripts/958-aggregate-collection-billing-by-job.sql").read_text()
+        rollup = (Path(__file__).resolve().parents[2] / "scripts/959-aggregate-collection-billing-by-job.sql").read_text()
         connection.commit()
         q.execute(rollup)
         q.execute(rollup)

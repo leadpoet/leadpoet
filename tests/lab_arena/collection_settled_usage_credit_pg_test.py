@@ -35,6 +35,8 @@ def settled(current):
     install(p, 866)
     install(p, 907)
     install(p, 907)  # A second apply is a no-op.
+    install(p, 960)
+    install(p, 960)  # A retry must preserve the function and its permissions.
     return p, before
 
 
@@ -128,3 +130,40 @@ def test_sweep_pays_a_credit_deferred_while_epochs_were_being_signed(settled):
     assert p.sql("select public.collection_credit_settled_usage_sweep_v1(10)", owner=True) == {"jobs": 1, "credited_calls": 1}
     assert credits(p, job) == [["generate-1", 201, 4, 6]]
     assert p.sql("select public.collection_credit_settled_usage_sweep_v1(10)", owner=True)["credited_calls"] == 0
+
+
+def test_deferred_late_bill_can_retry_after_seven_days_without_reopening_signed_quotes(settled):
+    from contextlib import closing
+
+    p, before = settled
+    job, token = draw(p, "late-retry")
+    for request in ("generate-1", "generate-2"):
+        assert p.reserve(job, token, request, 40) == "reserved"
+    p.record(job, token, "generate-1", 4, "gen-early", status=200)
+    p.record(job, token, "generate-2", None, "gen-pending", status=200)
+    p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 201)
+
+    # Advance the disposable fixture clock eight days, preserving the cutover order.
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("set local session_replication_role=replica")
+        cur.execute("update collection_settled_usage_cutover set cutover_at=cutover_at-interval '8 days'")
+        cur.execute("update collection_jobs set finished_at=finished_at-interval '8 days' where job_id in (%s,%s)",
+                    (before["job_id"], job["job_id"]))
+
+    assert capacity(p, 202)
+    publish(p, 202)
+    signed = p.rpc("reward_quotes", 202)
+    with closing(p.driver.connect(**p.dsn)) as signer, signer.cursor() as cur:
+        for epoch in range(203, 207):
+            cur.execute("select pg_advisory_xact_lock(hashtextextended(%s,0))", (f"collection_reward_epoch:{epoch}",))
+        p.rpc("settle_generation", job["job_id"], "generate-2", "gen-pending",
+              digest("generate-2response"), digest("billing-read"), 5)
+        assert credits(p, job) == [["generate-1", 201, 4, 6]]
+        signer.rollback()
+
+    assert p.rpc("credit_settled_usage_sweep", 1) == {"jobs": 1, "credited_calls": 1}
+    assert credits(p, job) == [["generate-1", 201, 4, 6], ["generate-2", 202, 5, 8]]
+    assert p.rpc("credit_settled_usage_sweep", 1) == {"jobs": 0, "credited_calls": 0}
+    assert credits(p, before) == []
+    assert p.rpc("reward_quotes", 202) == signed
+    assert p.rpc("reward_quotes", 203)["quotes_microusd"] == {job["miner_hotkey"]: 8}

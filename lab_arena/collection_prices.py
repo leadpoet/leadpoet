@@ -85,8 +85,9 @@ def _true_zdr_routes(open_url, allowed=()):
     for row in data:
         key = (row.get("model_id"), row.get("tag"), row.get("name"))
         strict = row.get("safety_retention") is False and row.get("status") == 0
-        # Only a model the named roster allowance already admitted may use an explicit safety-retention tier.
-        allowance = key[0] in allowed and row.get("safety_retention") is True and row.get("status") == 0
+        # Only a (model, route) the named roster allowance already admitted may use an explicit
+        # safety-retention tier.
+        allowance = key[:2] in allowed and row.get("safety_retention") is True and row.get("status") == 0
         matches[key] = matches.get(key, True) and (strict or allowance)
     return matches
 
@@ -172,7 +173,7 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False, ros
     ranked_eval_routes = routes in ranked_campaign.EVALUATION_ROUTE_SETS
     allowed = tuple(model for model in selected
                     if safety_retention_allowed(roster, routes, model, correction=correction))
-    strict = _true_zdr_routes(open_url, allowed)
+    strict = _true_zdr_routes(open_url, tuple((model, routes[model]) for model in allowed))
     for model, route in selected.items():
         endpoint = _pinned_endpoint(model, route, revisions[model], strict, open_url)
         if not ranked_eval_routes and (correction or model in CORRECTION_TEACHERS):

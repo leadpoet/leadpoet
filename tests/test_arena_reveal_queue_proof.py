@@ -121,7 +121,10 @@ def mutate_events(args, control):
     args["event_count_raw"] = count.to_bytes(4, "little")
 
 
-def test_exact_historical_source_proof_and_normal_unique_witness():
+def test_exact_historical_source_proof_and_normal_unique_witness(monkeypatch):
+    from unittest.mock import Mock
+    from leadpoet_canonical import subtensor_events_v2 as events
+
     data = fixture()
     result = production_proof(data)
     assert json.loads(json.dumps(result)) == data["proof"]
@@ -136,11 +139,24 @@ def test_exact_historical_source_proof_and_normal_unique_witness():
     assert queue["queue_after_storage_present"] is False
     assert queue["queue_after_sha256"] is None
     args = queue_args(data)
+    validate = Mock(wraps=events._validate_profile_structure)
+    monkeypatch.setattr(events, "_validate_profile_structure", validate)
+    assert prove_timelocked_weights_queue_reveal_v2(**args) == result["event_witness"]
+    assert validate.call_count == 1
+    validate.reset_mock()
     unique = prove_timelocked_weights_reveal_v2(args["events_raw"], profile=args["profile"],
         event_count_raw=args["event_count_raw"], expected_netuid=71, expected_uid=0,
         expected_account_id_hex="924620afb270acb1ee27bd034aa9e97108ef276da5079db982883cd70294741a")
     assert unique["weights_set_record_index"] == 71
     assert "queue_transition" not in unique
+    assert validate.call_count == 1
+
+    # A new call must still validate a previously accepted, mutable profile.
+    del args["profile"]["types"]
+    with pytest.raises(SubtensorEventsV2Error):
+        events.decode_system_events_v2(
+            args["events_raw"], profile=args["profile"], event_count_raw=args["event_count_raw"]
+        )
 
 
 def test_actual_primary_unique_control_uses_unchanged_source_path():

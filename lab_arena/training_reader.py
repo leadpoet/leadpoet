@@ -143,10 +143,15 @@ def export_run(store, objects, run_id):
             evidence_v2 = ((round_row.get("configuration_doc") or {}).get("scorer_policy") or {}).get("evidence_judgment_policy") == "evidence_judgment_v2"
             for score_id in sorted({judge["run_id"]} | origin_ids):
                 signal_uses.extend(store.get_signal_judgment_uses(score_id, **({"evidence": True} if evidence_v2 else {})))
-            for use in signal_uses:
-                identity = (use["cache_key"], use["authority_slot"])
-                if identity not in signal_rows:
-                    signal_rows[identity] = store.get_signal_judgment(*identity)
+            identities = dict.fromkeys((use["cache_key"], use["authority_slot"]) for use in signal_uses)
+            batch = getattr(store, "get_signal_judgments_for_export", None)
+            if len(identities) > 1 and batch is not None:
+                # The database can return rows in any order. Export authorities
+                # in first-use order and leave absent rows for assembly to flag.
+                found = batch(identities)
+                signal_rows = {identity: found.get(identity) for identity in identities}
+            else:
+                signal_rows = {identity: store.get_signal_judgment(*identity) for identity in identities}
             source_ids = {row["source_score_run_id"] for row in signal_rows.values() if row is not None}
             related_ids = {row["run_id"] for row in related}
             signal_source_ledger = [entry for source_id in sorted(source_ids - related_ids)

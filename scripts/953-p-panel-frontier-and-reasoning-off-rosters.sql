@@ -472,7 +472,7 @@ BEGIN
         ('5c2ed8f730a04c9318813718bca8a7ec8c986ae141d9fc8f580a7d34f68f4262',2,800000::bigint),
         ('36ed7371904ee52b6bd5db893f69c9b68015f75c91636e3808502249974ffd47',2,800000::bigint),
         ('b88526c40d5f2da725464b9f5ee3db02d432d823b6aa613425772c86b9391d9f',2,800000::bigint),
-        ('5ba0ef34f995c0c9428a47e9512b8983b87e7c2e42601935f799c340c9c6916d',4,600000::bigint))))
+        ('5ba0ef34f995c0c9428a47e9512b8983b87e7c2e42601935f799c340c9c6916d',4,600000::bigint)))
      <> 4 THEN
    RAISE EXCEPTION 'approved 953 evaluation scopes differ';
   END IF;

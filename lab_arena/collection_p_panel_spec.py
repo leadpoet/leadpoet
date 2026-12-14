@@ -20,7 +20,7 @@ every v1 manifest and batch ID, is unchanged.
 The reasoning-off open-teacher read (`<pair>_p9p10_off`, Poet-26B docs/component-gap-read.md of
 2026-12-13, amended by Poet PR 563) runs the six open teachers once on each of the 400 contact-P9
 and contact-P10 units under action protocol v1, with reasoning switched off in every frozen
-request, Kimi on baseten/fp8 and a 0.05 USD cap on every slot. Units alternate between the two
+request, Kimi on baseten/fp8 and a 0.15 USD cap on every slot (Poet PR 569). Units alternate between the two
 panels, so slots 0 to 3 are one unit of each panel: the per-teacher canary. The gateway binds a
 reasoning-off request to its stage's batch by name; the job-row path never lists these batches,
 so a request with reasoning left on is never paid on one of their jobs.

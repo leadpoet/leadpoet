@@ -465,8 +465,11 @@ def _local_database(migrations):
     env = {"PATH": "%s:/usr/bin:/bin" % bindir, "HOME": str(datadir), "LC_ALL": "C", "LANG": "C", "PGTZ": "UTC", "TZ": "UTC"}
     started = False
     try:
+        # The test server runs with fsync off. Skip the initial disk flush
+        # for this temporary directory, which we discard even on failure.
         subprocess.run(
-            [str(bindir / "initdb"), "-D", str(datadir), "-U", "postgres", "--auth=trust", "--encoding=UTF8"],
+            [str(bindir / "initdb"), "-D", str(datadir), "-U", "postgres",
+             "--auth=trust", "--encoding=UTF8", "--no-sync"],
             check=True, capture_output=True, text=True, env=env, timeout=120,
         )
         subprocess.run(

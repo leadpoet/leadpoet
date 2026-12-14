@@ -113,8 +113,9 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
     from lead_order_vault import icp_fit
     if roster is not None:
-        # Only a named safety-retention roster (collection_prices.SAFETY_RETENTION_ROSTERS) is priced on
-        # its own routes; endpoint_prices refuses any roster, route or model outside that allowance.
+        # A P-panel roster priced on its own routes: a named safety-retention roster
+        # (collection_prices.SAFETY_RETENTION_ROSTERS), or a model off its ranked route (Flash 1214).
+        # endpoint_prices applies the allowance only to the named rosters; every other one is strict.
         from lab_arena import collection_p_panel_spec
         if correction or standing or collection_p_panel_spec.stage_routes(roster).get(model) != route:
             raise ValueError("standing_vault_invalid_route")
@@ -367,7 +368,7 @@ def consume(database, document, caller):
         raise ValueError("standing_vault_invalid")
     model, route = document["model"], document["route"]
     # Set only for a P-panel Sol request bound to its own roster (below).
-    safety_retention_roster = None
+    priced_roster = None
     if evaluation:
         from lab_arena import collection_gtm_workflows, collection_icp_fit, ranked_campaign, ranked_cases
         turn = int(document["request"][5:])
@@ -520,13 +521,17 @@ def consume(database, document, caller):
             if matched_off:
                 stage = off_stage
             p_panel_batch = collection_p_panel_spec.batch_id(stage) if stage is not None else None
+            if p_panel_batch is None and model in (p_panel_campaign.FRONTIER_MODELS + p_panel_campaign.SOL_MODELS
+                                                   + p_panel_campaign.FLASH_1214_MODELS):
+                # These models run only on their own named stages, never on the job-row path.
+                raise ValueError("standing_vault_invalid_evaluation_policy")
             # Sol is priced only through its own roster's named safety-retention allowance. A model off
             # its ranked route (Flash 1214 on Cloudflare) is priced on its own roster's routes, under
             # the strict zero-retention filter (no allowance names those rosters).
             if (stage in collection_p_panel_spec.SOL_STAGES
                     or (stage in collection_p_panel_spec.SOLO_STAGES
                         and ranked_campaign.ALL_ROUTES.get(model) != route)):
-                safety_retention_roster = stage
+                priced_roster = stage
             matched = []
             strict_ranked = False
         else:
@@ -594,7 +599,7 @@ def consume(database, document, caller):
         if model != REFERENCE_MODEL or route != REFERENCE_ROUTE:
             raise ValueError("standing_vault_invalid_route")
     price = route_prices(model, route, int(time.time() // 60), standing=not (measurement or evaluation),
-                         **({"roster": safety_retention_roster} if safety_retention_roster else {})).copy()
+                         **({"roster": priced_roster} if priced_roster else {})).copy()
     limits = document["limits"]
     if not isinstance(limits, dict) or set(limits) != {
         "prompt",

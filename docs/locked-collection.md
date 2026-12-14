@@ -170,7 +170,7 @@ existing LabOperator sign-ins after the [queue priority access setup](collection
 
 ### Cooldown reimbursement
 
-Settled usage on failed or rejected standing jobs is credited by `scripts/907-pay-settled-usage-on-unfinished-jobs.sql`.
+Settled usage on failed or rejected standing jobs is credited by `scripts/907-pay-settled-usage-on-unfinished-jobs.sql`. Migration 960 keeps eligible calls in the retry sweep even when their jobs finished more than seven days ago. The original cutover still applies. If signing or capacity delayed a credit, a later sweep checks it against an open epoch. Signed quotes stay unchanged.
 
 ### Replenish a restricted queue
 

@@ -226,9 +226,6 @@ def test_render_skips_discarded_reasoning_and_recursive_message_copies(tmp_path,
         seen.append(message["content"])
         return extract(message)
 
-    def unexpected_copy(*args, **kwargs):
-        pytest.fail("rendering an owned archive record should not copy its nested payloads")
-
     monkeypatch.setattr(f, "reasoning", record)
     monkeypatch.setattr(f, "deepcopy", unexpected_copy)
     for arm, wanted in (("A5", expected), ("A6", bounded)):
@@ -242,6 +239,10 @@ def test_render_skips_discarded_reasoning_and_recursive_message_copies(tmp_path,
     # A standalone caller can edit nested messages independently of its input.
     expected["messages"][2]["tool_calls"][0]["function"]["name"] = "other"
     assert f.encoded(teacher) == original
+
+
+def unexpected_copy(*args, **kwargs):
+    pytest.fail("rendering an owned archive record should not copy its nested payloads")
 
 
 def test_existing_destination_fails_before_reading_the_bundle(tmp_path):
@@ -379,6 +380,64 @@ def test_freeze_streams_canonical_metadata_without_whole_file_reads(tmp_path, mo
     assert manifest["case_patterns_by_sandbox"] == {"P9": [145]}
 
 
+def test_diagnostics_keep_evidence_without_computing_preference_keys(tmp_path, monkeypatch):
+    from lab_arena.collection_training_eligibility import REASONING_ON_OUTPUT
+
+    teacher = row("teacher", f.CLOSE, 1, True)
+    held = row("diagnostic", f.STUDENT, 1, False, student=True)
+    held["tokens"]["reasoning_tokens"] = 12
+    rows = [(teacher, None, "archive"), (held, None, "archive")]
+    monkeypatch.setattr(f, "packs", lambda *_: iter(rows))
+
+    def unexpected(*_):
+        pytest.fail("diagnostic entered preference matching")
+
+    actions = f._assistant_actions
+
+    def checked_actions(messages):
+        if messages is held["messages"]:
+            unexpected()
+        return actions(messages)
+
+    monkeypatch.setattr(f, "_assistant_actions", checked_actions)
+    monkeypatch.setattr(f, "student_protocol", unexpected)
+    dest = tmp_path / "frozen"
+    manifest = f.freeze(tmp_path, dest, snapshot="a" * 64)
+    assert manifest["diagnostic_runs"] == {REASONING_ON_OUTPUT: 1}
+    assert manifest["verified_outcomes"] == {"pass": 1, "fail": 1, "incomplete": 0}
+    assert manifest["arm_counts"]["A5"]["examples"] == 1
+    with ZipFile(dest / "sources.zip") as archive:
+        assert archive.read("diagnostics/runs/diagnostic.jsonl") == f.encoded(held)
+
+    held["native_grade"]["score"] = 2
+    with pytest.raises(ValueError, match="invalid native score"):
+        f.freeze(tmp_path, tmp_path / "invalid", snapshot="a" * 64)
+    assert not (tmp_path / "invalid").exists()
+
+
+@pytest.mark.parametrize("malformed, error, message", [
+    ("tools", KeyError, "function"),
+    ("native_decoding", KeyError, "temperature"),
+    ("tool_calls", ValueError, "invalid assistant tool calls"),
+])
+def test_diagnostic_student_still_checks_message_and_protocol_structure(
+    tmp_path, monkeypatch, malformed, error, message
+):
+    record = row("invalid", f.STUDENT, 1, False, student=True)
+    record["tokens"]["reasoning_tokens"] = 12
+    if malformed == "tool_calls":
+        record["messages"][-1]["tool_calls"] = 1
+    elif malformed == "tools":
+        record["tools"] = [{}]
+    else:
+        record["native_decoding"] = {}
+    monkeypatch.setattr(f, "packs", lambda *_: iter([(record, None, "archive")]))
+    dest = tmp_path / "invalid"
+    with pytest.raises(error, match=message):
+        f.freeze(tmp_path, dest, snapshot="a" * 64)
+    assert not dest.exists()
+
+
 def test_retired_policy_preserves_diagnostics_and_removes_all_training_uses(tmp_path, monkeypatch):
     from lab_arena.collection_programs import program_entry
     from lab_arena.collection_training_eligibility import DESK_CONFLICT, ORIGINAL_DESKS
@@ -476,10 +535,14 @@ def correction_rows(prior, source_kind):
     ("A9", f.CLOSE, "funded_failure"),
 ])
 def test_correction_recipes_count_distinct_supervised_forks(tmp_path, monkeypatch, arm, prior, source_kind):
+    rows = list(correction_rows(prior, source_kind))
+    originals = f.encoded(rows)
+
     def stream(*_):
-        return correction_rows(prior, source_kind)
+        return iter(rows)
 
     monkeypatch.setattr(f, "packs", stream)
+    monkeypatch.setattr(f, "deepcopy", unexpected_copy)
     bundle = tmp_path / "freeze"
     m = f.freeze(tmp_path, bundle, snapshot="1" * 64)
     assert m["arm_counts"][arm]["examples"] == 2
@@ -497,6 +560,7 @@ def test_correction_recipes_count_distinct_supervised_forks(tmp_path, monkeypatc
     assert {b["chosen"]["messages"][-1]["reasoning_content"] for b in bounded} == {
         "Grant was revoked.", "Consent has expired.",
     }
+    assert f.encoded(rows) == originals
     with ZipFile(bundle / "sources.zip") as source:
         assert sum(name.startswith("pairs/") for name in source.namelist()) == 4
         assert sum(name.startswith("runs/") for name in source.namelist()) == 4

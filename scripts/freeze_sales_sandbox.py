@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -185,6 +186,11 @@ def initial_context(row):
 
 def student_protocol(row):
     """Compare the same agent instructions while allowing the advertised tool names to vary."""
+    inputs = _student_protocol_inputs(row)
+    return digest(inputs) if inputs is not None else None
+
+
+def _student_protocol_inputs(row):
     names = ", ".join(tool["function"]["name"] for tool in row["tools"])
     system = [message.get("content") for message in row["messages"] if message["role"] == "system"]
     if names:
@@ -195,8 +201,8 @@ def student_protocol(row):
         if (settings["temperature"] is None or settings["max_tokens"] is None
                 or settings["max_tokens_lowered"]):
             return None
-        return digest([row.get("harness_commit"), system, row.get("producer"), settings])
-    return digest([row.get("harness_commit"), system])
+        return [row.get("harness_commit"), system, row.get("producer"), settings]
+    return [row.get("harness_commit"), system]
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,6 +248,22 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
     fields = _run_fields(
         row, short_words, node=node, student_revisions=student_revisions, for_archive=for_archive
     )
+    return _selection_observation(row, fields)
+
+
+def _diagnostic_facts(row, fields):
+    """Check the same input structure without parsing tool arguments or hashing comparisons."""
+    if fields["collection"] == "C3":
+        _student_protocol_inputs(row)
+    for message in row["messages"]:
+        if message.get("role") == "assistant":
+            calls = message.get("tool_calls")
+            if calls and not isinstance(calls, Iterable):
+                raise ValueError("invalid assistant tool calls")
+    return _RunFacts(**fields)
+
+
+def _selection_observation(row, fields):
     return Observation(
         **fields,
         action_digest=digest(list(_assistant_actions(row["messages"]))),
@@ -773,18 +795,24 @@ def _trainer_view(row, short_words):
     )
 
 
-def correction_branch(pair, action, short_words, run_id, native_tools):
-    return trainer_row(
-        {"messages": [*pair["context"], pair[action]], "tools": pair.get("tools", native_tools),
-         "label_turns": [len(pair["context"])], "run_id": run_id},
-        short_words=short_words,
-    )
+def _correction_views(pair, short_words, run_id, native_tools):
+    """Project the two actions in the same context for hashing or immediate serialization."""
+    context = pair["context"]
+    tools = pair.get("tools", native_tools)
+
+    def branch(action):
+        return _trainer_view(
+            {"messages": [*context, action], "tools": tools,
+             "label_turns": [len(context)], "run_id": run_id},
+            short_words,
+        )
+
+    return branch(pair["chosen"]), branch(pair["rejected"])
 
 
 def correction_fingerprint(pair, short_words, native_tools):
     # IDs, receipts and grades remain in the source archive. The learner sees these two branches.
-    return digest([correction_branch(pair, side, short_words, "", native_tools)
-                   for side in ("chosen", "rejected")])
+    return digest(_correction_views(pair, short_words, "", native_tools))
 
 
 def distinct_corrections(entries, fingerprints):
@@ -933,6 +961,7 @@ def freeze(
     if snapshot is None:
         snapshot = json.loads(read_file(root / "current.json"))["snapshot"]
     observations = []
+    eligible = []
     corrections = {}
     plain_forks, bounded_forks = {}, {}
     pair_student_models = {}
@@ -950,19 +979,25 @@ def freeze(
         with ZipFile(bundle / "sources.zip", "x", compression=ZIP_DEFLATED) as z:
 
             def add(row, pair, source, node):
-                o = observation(
+                fields = _run_fields(
                     row, short_words, node=node, student_revisions=allowed_revisions, for_archive=not node
                 )
-                if o.run in provenance:
+                if fields["run"] in provenance:
                     raise ValueError("duplicate source ID")
+
+                # All rows contribute to the case map. Only training candidates need
+                # normalized actions and a student protocol for preference matching.
+                reason = training_export_exclusion(row)
+                if reason:
+                    o = _diagnostic_facts(row, fields)
+                    diagnostic[o.run] = reason
+                else:
+                    o = _selection_observation(row, fields)
+                    eligible.append(o)
                 observations.append(o)
                 blob = encoded(row)
                 row_hash = sha256(blob).hexdigest()
-                reason = training_export_exclusion(row)
-                prefix = ""
-                if reason:
-                    diagnostic[o.run] = reason
-                    prefix = "diagnostics/"
+                prefix = "diagnostics/" if reason else ""
                 archive_entry(z, prefix + "runs/" + o.run + ".jsonl", blob)
                 if pair is not None:
                     pair = strip_pair_reasoning(pair)
@@ -1013,7 +1048,7 @@ def freeze(
                     # Still a valid teacher; its restatements are kept out of training below.
                     prefix = "diagnostics/"
                 teacher = read_member(z, f"{prefix}runs/{run}.jsonl")
-                o = observation(teacher, short_words)
+                o = _RunFacts(**_run_fields(teacher, short_words))
                 if (
                     o.collection not in ("C1", "C2", "C4")
                     or not o.passed
@@ -1069,7 +1104,6 @@ def freeze(
         del provenance
         patterns = _write_case_map(bundle / "case-map.jsonl", observations, diagnostic)
 
-        eligible = [o for o in observations if o.run not in diagnostic]
         present_students = (
             {
                 o.model.lower()
@@ -1311,10 +1345,10 @@ class FrozenBundle:
             elif "pair" in item:
                 origin = get(item["pair"])
                 pair = strip_pair_reasoning(read_member(z, f"pairs/{item['pair']}.jsonl"))
-
+                chosen, rejected = _correction_views(pair, keep_words, pair["run_id"], origin["tools"])
                 example = {
-                    "chosen": correction_branch(pair, "chosen", keep_words, pair["run_id"], origin["tools"]),
-                    "rejected": correction_branch(pair, "rejected", keep_words, pair["run_id"], origin["tools"]),
+                    "chosen": chosen,
+                    "rejected": rejected,
                     "checkpoint_sha256": pair["checkpoint_sha256"],
                     "source_sha256": pair["source_sha256"],
                 }

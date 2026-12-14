@@ -340,9 +340,11 @@ def test_submission_costs_extends_only_its_read_deadline():
 def test_scoped_rpc_waits_for_slow_read_and_does_not_replay_timeout(monkeypatch, function, timeout_setting, closing_stage):
     # Shortened deadlines exercise the real HTTP read clock without a long test.
     requests = []
+    handlers = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            handlers.append(threading.current_thread())
             requests.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
             time.sleep(0.25)
             body = b'{"status":"none"}'
@@ -360,7 +362,10 @@ def test_scoped_rpc_waits_for_slow_read_and_does_not_replay_timeout(monkeypatch,
 
     monkeypatch.setattr(arena_store, timeout_setting, 0.6)
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        # Poll for shutdown promptly. The context still joins slow responses
+        # after the client times out, independent of the polling interval.
+        server.daemon_threads = False
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         transport = PostgrestTransport(
             "http://127.0.0.1:%d" % server.server_port,
@@ -390,6 +395,8 @@ def test_scoped_rpc_waits_for_slow_read_and_does_not_replay_timeout(monkeypatch,
             server.shutdown()
             thread.join(timeout=2)
 
+    assert not thread.is_alive()
+    assert not any(handler.is_alive() for handler in handlers)
     assert len(requests) == 3
     if function in {"lab_arena_close_stage", "lab_arena_close_scoring"}:
         expected = ("/rest/v1/rpc/" + function,

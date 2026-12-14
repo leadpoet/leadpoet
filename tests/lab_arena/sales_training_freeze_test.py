@@ -380,6 +380,41 @@ def test_freeze_streams_canonical_metadata_without_whole_file_reads(tmp_path, mo
     assert manifest["case_patterns_by_sandbox"] == {"P9": [145]}
 
 
+def test_freeze_groups_interleaved_repeats_by_exclusion_without_losing_attempts(tmp_path, monkeypatch):
+    from lab_arena.collection_training_eligibility import REASONING_ON_OUTPUT
+
+    records = [
+        row("first", f.CLOSE, 5, True),
+        row("eligible", f.CLOSE, 3, True),
+        row("failed", f.CLOSE, 2, False),
+        row("private", f.CLOSE, 2, True),
+        row("partial", f.CLOSE, 4, False),
+    ]
+    first, eligible, failed, private, partial = records
+    for record in (first, failed, partial):
+        record["tokens"]["reasoning_tokens"] = 12
+    private["sampled_privacy"] = True
+    partial.update(verified_complete=False, verified_task_pass=None, partial=True, final_turn_present=False)
+    first["provider_route"] = "first-route"
+    failed["provider_route"] = "later-route"
+    monkeypatch.setattr(f, "packs", lambda *_: ((r, None, "archive") for r in records))
+
+    dest = tmp_path / "freeze"
+    manifest = f.freeze(tmp_path, dest, snapshot="1" * 64)
+    groups = [json.loads(line) for line in (dest / "case-map.jsonl").read_bytes().splitlines()]
+    assert [g.get("training_exclusion") for g in groups] == [None, REASONING_ON_OUTPUT, "sampled_privacy"]
+    assert [g["repeats"] for g in groups] == [[3], [2, 4, 5], [2]]
+    held = groups[1]
+    assert held["route"] == "first-route"
+    assert (held["attempts"], held["passes"], held["failures"], held["incomplete"]) == (3, 1, 1, 1)
+    assert manifest["verified_outcomes"] == {"pass": 3, "fail": 1, "incomplete": 1}
+    assert manifest["source_counts"] == {"v3": 5}
+    assert manifest["collection_counts"] == {"C1": 5}
+    assert manifest["sandbox_counts"] == {"P9": 5}
+    assert manifest["training_eligible_runs"] == 1
+    assert json.loads((dest / "arms/A5.jsonl").read_bytes()) == {"run": eligible["run_id"]}
+
+
 def test_diagnostics_keep_evidence_without_computing_preference_keys(tmp_path, monkeypatch):
     from lab_arena.collection_training_eligibility import REASONING_ON_OUTPUT
 

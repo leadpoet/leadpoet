@@ -232,6 +232,10 @@ class _RunFacts:
     has_targets: bool = True
 
     @property
+    def is_base_teacher(self):
+        return self.collection == "C1" and self.role == "expert" and self.variant == "base" and self.passed is True
+
+    @property
     def matched_case(self):
         # Different tools, initial evidence or pinned builders cannot be direct preferences.
         return self.case, self.builder, self.split, self.variant, self.context
@@ -251,16 +255,38 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
     return _selection_observation(row, fields)
 
 
-def _diagnostic_facts(row, fields):
+def report_observation(row, *, capture=None):
+    """Validate a released row and build only the keys used by the daily A1–A14 counts."""
+    fields = _run_fields(row, 256, for_archive=True, capture=capture)
+    facts = _RunFacts(**fields)
+    reason = row_training_exclusion(row)
+    if not reason and _needs_report_comparison(facts):
+        return _selection_observation(row, fields), None
+    _validate_unmatched(row, facts)
+    return facts, reason
+
+
+def _needs_report_comparison(facts):
+    # A4 compares passing base teachers with failed quantized students.
+    # Only non-quantized student passes can enter the A12/A13 protocol comparison.
+    if facts.is_base_teacher:
+        return True
+    if facts.collection != "C3" or facts.role != "student" or not facts.has_targets:
+        return False
+    if facts.origin in QUANTIZED_STUDENT_ORIGINS:
+        return facts.passed is False
+    return facts.passed is True
+
+
+def _validate_unmatched(row, facts):
     """Check the same input structure without parsing tool arguments or hashing comparisons."""
-    if fields["collection"] == "C3":
+    if facts.collection == "C3":
         _student_protocol_inputs(row)
     for message in row["messages"]:
         if message.get("role") == "assistant":
             calls = message.get("tool_calls")
             if calls and not isinstance(calls, Iterable):
                 raise ValueError("invalid assistant tool calls")
-    return _RunFacts(**fields)
 
 
 def _selection_observation(row, fields):
@@ -271,7 +297,27 @@ def _selection_observation(row, fields):
     )
 
 
-def _run_fields(row, short_words, *, node=False, student_revisions=(), for_archive=False):
+def _has_short_reasoning(messages, turns, short_words, capture):
+    """Count all captured messages when reporting, but only labeled turns qualify as short."""
+    short = False
+    for i, message in enumerate(messages):
+        role = message["role"]
+        if role == "tool" and capture is not None:
+            capture["tool_results"] += 1
+        if role != "assistant" or (capture is None and i not in turns):
+            continue
+        text = reasoning(message)
+        if capture is not None:
+            capture["assistant_messages"] += 1
+            capture["messages_with_readable_reasoning"] += bool(text)
+        if not short and i in turns and text and len(text.split(None, short_words)) <= short_words:
+            if capture is None:
+                return True
+            short = True
+    return short
+
+
+def _run_fields(row, short_words, *, node=False, student_revisions=(), for_archive=False, capture=None):
     """Validate source identity, completion and scores for both selection and reward replay."""
     run = row["run_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run) or row.get("capture_hold"):
@@ -355,12 +401,7 @@ def _run_fields(row, short_words, *, node=False, student_revisions=(), for_archi
     if passed is not None and type(passed) is not bool:
         raise ValueError("invalid native task label")
     turns = set(row.get("label_turns", ())) - set(row.get("no_loss_turns", ()))
-    short = any(
-        m["role"] == "assistant"
-        and i in turns
-        and 0 < len(reasoning(m).split()) <= short_words
-        for i, m in enumerate(row["messages"])
-    )
+    short = _has_short_reasoning(row["messages"], turns, short_words, capture)
     if row.get("verified_complete") is True and (
         row.get("partial") or not row.get("final_turn_present", True)
     ):
@@ -545,12 +586,7 @@ def _common_arms(
                     arms["A1"].append({"run": o.run})
                 if not o.passed and o.first_failure and o.variant == "base":
                     arms["A10"].append({"run": o.run, "task": "diagnose_failure"})
-        if (
-            o.role == "expert"
-            and o.collection == "C1"
-            and o.passed
-            and o.variant == "base"
-        ):
+        if o.is_base_teacher:
             teachers[o.matched_case].append(o)
             if o.model == CLOSE and o.short:
                 arms["A5"].append({"run": o.run})
@@ -989,7 +1025,8 @@ def freeze(
                 # normalized actions and a student protocol for preference matching.
                 reason = training_export_exclusion(row)
                 if reason:
-                    o = _diagnostic_facts(row, fields)
+                    o = _RunFacts(**fields)
+                    _validate_unmatched(row, o)
                     diagnostic[o.run] = reason
                 else:
                     o = _selection_observation(row, fields)

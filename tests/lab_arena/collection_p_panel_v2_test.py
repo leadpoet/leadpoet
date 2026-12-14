@@ -33,6 +33,7 @@ SONNET, MINI = campaign.MODELS
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 WITHDRAW = SCRIPTS / "939-withdraw-p-panel-remainder-brief-sonnet-draws.sql"
 RERUN = SCRIPTS / "940-p-panel-rerun-evaluation-roster.sql"
+NAMED_ROSTERS = SCRIPTS / "953-p-panel-frontier-and-reasoning-off-rosters.sql"
 HARNESS = os.environ.get("P_PANEL_TEST_HARNESS")
 requires_harness = pytest.mark.skipif(not HARNESS or not Path(HARNESS).is_dir(),
                                       reason="set P_PANEL_TEST_HARNESS to a staged P-panel Poet tree")
@@ -647,8 +648,8 @@ def test_940_chains_onto_929_922_and_leaves_the_v1_job_row_list_alone():
     assert "CREATE OR REPLACE FUNCTION" not in sql and "EXECUTE replace(body,v2_marker" not in sql
     for path in SCRIPTS.glob("[0-9]*-*.sql"):
         text = _sql(path)
-        if RERUN_BATCH in text:
-            assert path == RERUN, path.name
+        if RERUN_BATCH in text:  # 953 carries it forward only as a predecessor in its predicate lists
+            assert path in (RERUN, NAMED_ROSTERS), path.name
     assert "the v1 job-row path names the v2 rerun batch" in sql
     # The single-turn size list is checked only where it lives (consume), never in the job guard.
     assert "OR (f=consume_fn AND strpos(body,'CASE WHEN total IN (96,160,200,600) THEN 1')=0) THEN" in sql
@@ -657,3 +658,33 @@ def test_940_chains_onto_929_922_and_leaves_the_v1_job_row_list_alone():
     assert "THEN RAISE EXCEPTION 'migration 940 requires migration 939'; END IF;" in sql
     assert sql.count("t.slot BETWEEN 380 AND 758 AND t.slot%2=0") == 1
     assert "<> 2 THEN" in sql and "approved 940 evaluation scopes differ" in sql
+
+
+def test_953_chains_onto_940_and_registers_only_named_batch_rosters():
+    from lab_arena import collection_p_panel_spec as spec
+
+    sql, before = _sql(NAMED_ROSTERS), _sql(RERUN)
+    assert _numbers().count(953) == 1
+    marker_940, extended_940 = _predicates(before)
+    marker, extended = _predicates(sql)
+    added = spec.FRONTIER_STAGES + spec.OFF_STAGES
+    assert marker == extended_940
+    assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in added) + ")"
+    names_940, names = _constants(before), _constants(sql)
+    assert all(names[name] == value for name, value in names_940.items() if value.startswith("pool-"))
+    assert {names["pp_" + stage] for stage in added} == {spec.batch_id(stage) for stage in added}
+    # 940 last wrote the roster sizes; 953 adds 400 (one frontier panel, both arms).
+    assert before.count("total NOT IN (72,80,96,160,200,600,800,1520)") == 2
+    assert sql.count("'total NOT IN (72,80,96,160,200,600,800,1520)'") == 2
+    assert sql.count("'total NOT IN (72,80,96,160,200,400,600,800,1520)'") == 2
+    for path in SCRIPTS.glob("[0-9]*-*.sql"):
+        if 940 < int(path.name.split("-", 1)[0]) < 953:
+            text = _sql(path)
+            assert "total NOT IN" not in text and "collection_synthetic_key_scope" not in text, path.name
+            assert not any(spec.batch_id(stage) in text for stage in added), path.name
+    # No function is created; the job-row path (v2 consume) is only read, never rewritten.
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    assert "THEN RAISE EXCEPTION 'migration 953 requires migration 940'; END IF;" in sql
+    # Only the four canaries are approved: 10 slots, 3,000,000 micro-USD of caps.
+    assert "<> 4 THEN" in sql and "approved 953 evaluation scopes differ" in sql
+    assert sql.count("SN71 P-panel") == 4 and "remainder" not in sql.split("approved_scopes(", 1)[1]

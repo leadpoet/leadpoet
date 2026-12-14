@@ -9,6 +9,7 @@ This file routes agents to the rules of the Subnet 71 (SN71) repository. `CLAUDE
 - The owning task tests, pushes, merges and, where it applies, deploys and verifies live. Use the canonical controllers and shared release locks: `gw_restart.sh` on the gateway host for the gateway, `scripts/restart_arena_pair.py` with `--deployment-lock` for the Arena pair. Wait for a held lock, then check what is already live.
 - Branch from the latest `origin/main` or continue the PR's branch. Never force-push or rewrite shared history. Report overlapping work to the task that owns it.
 - Never track plans, audits, handoffs, dated reports or per-PR summaries. The PR description and GitHub issues are the record; git history is the archive. `tests/test_agent_docs_policy.py` blocks plan and archive folders, dated and unlinked docs, and caps this file.
+- A collection choice made to test the model (teacher, grade floor, refill rule, dose) needs a [Poet-26B card](https://github.com/leadpoet/Poet-26B/blob/main/docs/experiment-method-2026-12-10.md#what-needs-a-card) first; name it in the PR.
 
 ## Verification
 

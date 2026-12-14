@@ -26,9 +26,12 @@ BATCHES = {
     "kimi_mistral_remainder": "pool-2aef08f42928b224ad1afdc0a8dac887a4245ffc3a2e77d06875c51e08770197",
     "nemotron_flash_remainder": "pool-d5279b853c3a8b202fbb17ea702630fa918f69c09e41904d373606be1703fad8",
     "rerun": "pool-482694d46c8644059ac316ebd0bb564489380791ff4ef0f6d01d5353c4b763e7",
-    "pro_kimi_p9p10_off": "pool-a922d693b5d2dc11983c3ebd10342a84583d43bf1fc43ba7ec1152a7f7bce476",
-    "qwen_flash_p9p10_off": "pool-c394335b255e75205a94e008cb5dda8b88905ca0b26e0cc165cc8d8c463f5f5d",
-    "mistral_nemotron_p9p10_off": "pool-604b968c5f492d208033492da9adfcc216d6b727ea4e9be500edb78cd2ddccb4",
+    "pro_kimi_p9p10_off": "pool-31e0dbb9839e216de5299f6282190fa93d97f735d53e5dd66ca2b40b861a03e8",
+    "qwen_flash_p9p10_off": "pool-63ecf2e71846f346e704d17c16f126e4cc6e35a655013b6a1be2a8379066d5e4",
+    "mistral_nemotron_p9p10_off": "pool-f987bbd42c4a391ba00f4bb2aebec70cbc948f55850abff81b93bb0fd201175d",
+    "opus_sol_p10": "pool-2032ee70877c6190efb10c4bb363d74c2c4a0a4e4202ae0233fdecbad2998afc",
+    "opus_sol_p9": "pool-751aee4cd369da58bb940dd9aa82b710732363a448467db3b154170e6e28e2e1",
+    "opus_sol_p8": "pool-3ac23befb5e27b8449d63f939732c7f93d522c4a2b8b16611b7d16ec10c4b968",
 }
 # The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
 TEACHERS = {
@@ -52,7 +55,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     manifest, batch, _ = spec.plan(stage)
     assert batch == spec.batch_id(stage) == BATCHES[stage]
     off = stage in spec.OFF_STAGES
-    routes = {model: (campaign.OFF_ROUTES if off else campaign.ROSTER_ROUTES)[model]
+    routes = {model: (campaign.OFF_ROUTES if off else campaign.DEFAULT_ROUTES)[model]
               for model in spec.stage_models(stage)}
     assert routes == spec.stage_routes(stage) == {arm["model"]: arm["route"] for arm in manifest["arms"]}
     assert (routes == campaign.ROUTES) == (stage in spec.STAGES + spec.V2_STAGES)
@@ -61,7 +64,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * 2
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 12
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 15
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

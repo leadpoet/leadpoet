@@ -91,7 +91,7 @@ def test_the_v1_engine_and_manifest_files_are_unchanged():
     assert sha256(cases.CASES.read_bytes()).hexdigest() == cases.CASES_SHA256 == V1_CASES_FILE
     assert cases.pins() == cases.pins("v1") == (V1_CASES_FILE, V1_ENGINE_FILE)
     assert spec.TEACHER_STAGES == tuple(f"{pair}_{stage}" for stage in spec.STAGES for pair in campaign.TEACHER_PAIRS)
-    assert spec.ALL_STAGES == spec.STAGES + spec.TEACHER_STAGES + spec.V2_STAGES + spec.OFF_STAGES
+    assert spec.ALL_STAGES == spec.STAGES + spec.TEACHER_STAGES + spec.V2_STAGES + spec.OFF_STAGES + spec.FRONTIER_STAGES
     assert spec.V2_STAGES == ("rerun",)
     # The v1 protocol text and schema shape are v1's own; v2 never changes them.
     assert '"name"' in json.dumps(engine_v1.response_format(TOOLS)) and engine_v2.v1 is not engine_v1
@@ -226,7 +226,7 @@ def test_the_v2_engine_loads_v1_from_its_sibling_source_without_touching_v1():
 
 def test_the_rerun_runs_both_gap_read_arms_on_heldout_p8_and_brief_under_v2():
     manifest, batch, slots = spec.plan("rerun")
-    assert batch == spec.batch_id("rerun") == RERUN_BATCH and spec.protocol_stage("v2") == "rerun"
+    assert batch == spec.batch_id("rerun") == RERUN_BATCH and spec.protocol_stage("v2", SONNET, P8) == "rerun"
     assert spec.stage_protocol("rerun") == "v2" and spec.protocol_stage("v1") is None
     units = spec.stage_units("rerun")
     assert units == [unit for unit in cases.units() if unit.startswith(("heldout-P8:", "V3-BRIEF-REVIEW-DEV:"))]

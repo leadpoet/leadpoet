@@ -205,7 +205,7 @@ def _verified_draw(spec, job, owner_lookup):
     lease = (job["batch_id"], job["scenario_id"], job["model"], job["mode"], job["harness_commit"],
              job["budget_microusd"], job["price_microusd"])
     if (draw != (batch, unit, scenario, model, repeat)
-            or model not in (campaign.OFF_MODELS if p_spec.stage_reasoning_off(stage) else campaign.ROSTER_MODELS)
+            or model not in (campaign.OFF_MODELS if p_spec.stage_reasoning_off(stage) else campaign.DEFAULT_MODELS)
             or lease != (batch, scenario, model, "live", cases.HARNESS_COMMIT, cap, 0)
             or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
         raise ValueError("P-panel job differs from its original lease")

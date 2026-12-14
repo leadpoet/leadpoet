@@ -460,18 +460,21 @@ def consume(database, document, caller):
             unit, protocol = (p_panel_cases.by_initial_hash().get(initial[7:], (None, None))
                               if isinstance(initial, str) and initial.startswith("sha256:") else (None, None))
             # A v2 request runs only on the v2 stage, with its arms and its units.
-            stage = collection_p_panel_spec.protocol_stage(protocol) if unit is not None else None
+            # A frontier-arm request (Opus or Sol) likewise runs only on its own panel's stage.
+            stage = collection_p_panel_spec.protocol_stage(protocol, model, unit) if unit is not None else None
             # A v1 request may instead be a reasoning-off stage's: that stage alone runs this model on
             # this unit, on its own route. It is tried only when the default request does not match.
             off_stage = (collection_p_panel_spec.reasoning_off_stage(model, unit)
                          if unit is not None and protocol == "v1" else None)
             policies = []
-            if model in p_panel_campaign.ROSTER_ROUTES and p_panel_campaign.ROSTER_ROUTES[model] == route:
+            if model in p_panel_campaign.DEFAULT_ROUTES and p_panel_campaign.DEFAULT_ROUTES[model] == route:
                 policies.append(False)
             if off_stage is not None and p_panel_campaign.OFF_ROUTES[model] == route:
                 policies.append(True)
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or unit is None
+                    or (protocol != "v1" and stage is None)
+                    or (model in p_panel_campaign.FRONTIER_MODELS and stage is None)
                     or "sha256:" + p_panel_cases.case(unit, protocol)["action_schema_sha256"]
                     != document["response_schema_sha256"]
                     or (stage is not None and (model not in collection_p_panel_spec.stage_models(stage)

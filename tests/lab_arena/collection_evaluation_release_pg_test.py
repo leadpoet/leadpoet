@@ -1394,3 +1394,59 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.sql(unpriced_receipts, (pr_batch,), owner=True) == [4, 4]
     # Mini's arm of the same roster never had an unpriced call and stays open.
     assert state(p, pr_batch, ranked_campaign.MINI)["reason"] == "wave_open"
+
+    # 27. Migration 953: six named-batch P-panel rosters. The frontier arms (Opus 5.5 and Sol, one
+    # panel per roster, contact-P10 and contact-P9 under v1 and heldout-P8 under v2) and the three
+    # reasoning-off open-teacher pairs on all contact-P9 and contact-P10 units. Only four canary
+    # receipts are approved: each frontier roster's first unit pair, and the first unit of each panel
+    # on the DeepSeek-V4-Pro+Kimi roster. All claim and settle through the named-batch check only.
+    install(p, 953)
+    install(p, 953)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 114
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND (purpose LIKE %s OR purpose LIKE %s)",
+                 ("SN71 P-panel Opus-5.5+Sol %", "SN71 P-panel reasoning-off %"), owner=True) == [4, 10, 3_000_000]
+    named_rosters = {}
+    for stage in collection_p_panel_spec.FRONTIER_STAGES + collection_p_panel_spec.OFF_STAGES:
+        _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+        nb_routes = collection_p_panel_spec.stage_routes(stage)
+        assert nb_routes in ranked_campaign.EVALUATION_ROUTE_SETS
+        named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                                collection_p_panel_spec.stage_caps(stage), nb_routes)
+
+    def claim_named(stage, model):
+        nb_batch, nb_cases, nb_models, nb_caps, nb_routes = named_rosters[stage]
+        return claim_eval(nb_batch, p_panel_cases.HARNESS_COMMIT, nb_cases, nb_models, nb_caps, nb_routes, model)
+
+    for stage in named_rosters:
+        assert claim_named(stage, collection_p_panel_spec.stage_models(stage)[0]) is None
+    # Wave 2 of the open-teacher read has no approved receipt yet.
+    for stage in ("qwen_flash_p9p10_off", "mistral_nemotron_p9p10_off"):
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "canary", True)
+    for stage in collection_p_panel_spec.FRONTIER_STAGES:
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "slots:2-102", True)
+        canary = prioritize(stage, "canary", True)
+        assert (canary["applied"], canary["slot_count"]) == (True, 2)
+        nb_batch, nb_cases = named_rosters[stage][:2]
+        for slot, (model, route, cap) in enumerate(((ranked_campaign.OPUS, "google-vertex/global", 500_000),
+                                                    (ranked_campaign.SOL, "azure", 300_000))):
+            job = claim_named(stage, model)
+            assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                nb_batch, slot, nb_cases[0], cap)
+            settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                        roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+        assert p.sql(canary_sql, (nb_batch,), owner=True) is True
+    off_batch, off_cases = named_rosters["pro_kimi_p9p10_off"][:2]
+    canary = prioritize("pro_kimi_p9p10_off", "canary", True)
+    assert (canary["applied"], canary["slot_count"]) == (True, 4)
+    assert off_cases[0].startswith("PC9-") and off_cases[2].startswith("PC10-")
+    for slot, (model, route) in enumerate(((ranked_campaign.DEEPSEEK_V4_PRO, "deepinfra/fp8"),
+                                           (ranked_campaign.KIMI_K31_PRO, "baseten/fp8")) * 2):
+        job = claim_named("pro_kimi_p9p10_off", model)
+        assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+            off_batch, slot, off_cases[slot], 150_000)
+        settle_eval(job, route, f"p-panel-off-{slot}", extra_turn_allowed=True,
+                    roster=off_batch, other_roster=named_rosters["opus_sol_p10"][0], plain_refused=True)
+    assert claim_named("pro_kimi_p9p10_off", ranked_campaign.DEEPSEEK_V4_PRO) is None

@@ -2,7 +2,7 @@
 
 Poet-26B docs/component-gap-read.md (2026-12-13), amended by Poet PR 563: the six open teachers run
 once on each of the 400 contact-P9 and contact-P10 units with reasoning switched off, Kimi on
-baseten/fp8, and a 0.05 USD cap on every slot. The gateway binds a reasoning-off request to its
+baseten/fp8, and a 0.15 USD cap on every slot (Poet PR 569). The gateway binds a reasoning-off request to its
 stage's batch by name, so a request with reasoning left on is never paid on one of its jobs, and a
 reasoning-off request is never paid on any other roster's job.
 """
@@ -50,10 +50,10 @@ def test_each_off_stage_runs_every_p9_and_p10_unit_once_per_teacher_at_the_cappe
     assert spec.stage_models(stage) == models
     assert [row[3] for row in slots] == list(models) * 400
     assert [row[2] for row in slots] == [cases.scenario_id(unit) for unit in units for _ in models]
-    assert {row[5] for row in slots} == {50_000} and sum(row[5] for row in slots) == 40_000_000
+    assert {row[5] for row in slots} == {150_000} and sum(row[5] for row in slots) == 120_000_000
     assert spec.stage_routes(stage) == dict(PAIRS[stage])
     assert [(arm["model"], arm["route"], arm["budget_microusd"], arm["repeats"]) for arm in manifest["arms"]] == [
-        (model, route, 50_000, 1) for model, route in PAIRS[stage]]
+        (model, route, 150_000, 1) for model, route in PAIRS[stage]]
     assert manifest["settings"]["provider_reasoning"] == "off" and manifest["settings"]["action_protocol"] == (
         cases.ACTION_PROTOCOLS["v1"])
     assert (manifest["experiment"], manifest["split"], manifest["use"], manifest["reward_rate_bps"]) == (
@@ -68,8 +68,14 @@ def test_an_off_stage_canary_is_one_unit_of_each_panel(stage):
     rest, rest_summary = preview(stage, "remainder")
     assert [row[1] for row in canary["slots"]] == [0, 1, 2, 3]
     assert [row[2][:4] for row in canary["slots"]] == ["PC9-", "PC9-", "PC10", "PC10"]
-    assert (summary["selected_slots"], summary["maximum_inference_microusd"]) == (4, 200_000)
-    assert (rest_summary["selected_slots"], rest_summary["maximum_inference_microusd"]) == (796, 39_800_000)
+    assert (summary["selected_slots"], summary["maximum_inference_microusd"]) == (4, 600_000)
+    assert (rest_summary["selected_slots"], rest_summary["maximum_inference_microusd"]) == (796, 119_400_000)
+    # Batches of at most 200 slots after the canary, whole unit pairs only.
+    batch, batch_summary = preview(stage, "slots:4-204")
+    assert [row[1] for row in batch["slots"]] == list(range(4, 204)) and batch_summary["selected_slots"] == 200
+    for bad in ("slots:2-10", "slots:5-11", "slots:4-801", "slots:x-9"):
+        with pytest.raises(ValueError):
+            preview(stage, bad)
     # The gap read's canary stays its first slot pair.
     assert preview("price_check", "canary")[1]["selected_slots"] == 2
 

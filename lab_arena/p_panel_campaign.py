@@ -35,16 +35,19 @@ TEACHER_PAIRS = {
 # Claude Opus 5.5 on heldout-P8, contact-P9 and contact-P10 (Poet-26B docs/component-gap-read.md,
 # December 14, amended by Poet PR 569): Stage 1 settings, on Opus's ranked route. The spec runs
 # GPT-6.2 Sol only on an endpoint that passes the lane's strict zero-retention filter; on
-# 2026-12-13 every Sol endpoint reported safety retention, so Sol is skipped. Each stage sets its own
-# slot cap (collection_p_panel_spec.FRONTIER_CAPS_MICROUSD).
+# 2026-12-13 every Sol endpoint reported safety retention. Each stage sets its own slot cap
+# (collection_p_panel_spec.FRONTIER_CAPS_MICROUSD).
 FRONTIER_MODELS = (ranked_campaign.OPUS,)
+# GPT-6.2 Sol on its own three evaluation-only rosters (collection_p_panel_spec.SOL_STAGES), on its
+# ranked route, under the named safety-retention allowance (collection_prices.SAFETY_RETENTION_ROSTERS).
+SOL_MODELS = (ranked_campaign.SOL,)
 # Every model a P-panel roster may run. One request shape and one loop serve them all.
 ROSTER_MODELS = MODELS + tuple(model for pair in TEACHER_PAIRS.values() for model in pair)
 ROSTER_ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in ROSTER_MODELS}
 ROSTER_CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in ROSTER_MODELS}
-# Every model a default-reasoning P-panel request may name: the roster models and the frontier arms.
-# Frontier arms run only on their own named stages (the gateway checks the stage).
-DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS
+# Every model a default-reasoning P-panel request may name: the roster models, the frontier arm and
+# Sol. Opus and Sol run only on their own named stages (the gateway checks the stage).
+DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS + SOL_MODELS
 DEFAULT_ROUTES = {model: ranked_campaign.ALL_ROUTES[model] for model in DEFAULT_MODELS}
 # The reasoning-off open-teacher read on contact-P9 and contact-P10 (Poet-26B docs/component-gap-read.md,
 # December 13, amended by Poet PR 563). Each pair's frozen requests switch reasoning off explicitly
@@ -242,5 +245,5 @@ def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, s
 
 __all__ = ["CAPS_MICROUSD", "DEFAULT_MODELS", "DEFAULT_ROUTES", "FRONTIER_MODELS", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "OFF_CAP_MICROUSD", "OFF_MODELS",
            "OFF_ROUTES", "OFF_TEACHER_PAIRS", "PPanelCampaignError", "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS",
-           "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT", "TEACHER_PAIRS", "build_request",
+           "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT", "SOL_MODELS", "TEACHER_PAIRS", "build_request",
            "provider_policy", "reasoning_trace", "replay", "route", "run_case", "wire_hash"]

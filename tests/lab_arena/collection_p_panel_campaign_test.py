@@ -105,11 +105,13 @@ def test_every_roster_model_keeps_the_reviewed_ranked_policy_and_no_other_model_
     assert {model: campaign.ROSTER_ROUTES[model] for model in campaign.MODELS} == campaign.ROUTES
     assert {model: campaign.ROSTER_CAPS_MICROUSD[model] for model in campaign.MODELS} == campaign.CAPS_MICROUSD
     # Opus and Sol run only as the frontier arms, on their own named stages.
-    assert campaign.FRONTIER_MODELS == (ranked_campaign.OPUS,)
-    assert campaign.DEFAULT_MODELS == campaign.ROSTER_MODELS + campaign.FRONTIER_MODELS
+    assert campaign.FRONTIER_MODELS == (ranked_campaign.OPUS,) and campaign.SOL_MODELS == (ranked_campaign.SOL,)
+    assert campaign.DEFAULT_MODELS == campaign.ROSTER_MODELS + campaign.FRONTIER_MODELS + campaign.SOL_MODELS
+    assert campaign.provider_policy(ranked_campaign.SOL) == ranked_campaign.provider_policy(ranked_campaign.SOL)
+    assert campaign.provider_policy(ranked_campaign.SOL)["zdr"] is True
     for outside in (ranked_campaign.SOL, ranked_campaign.OPUS, ranked_campaign.LUNA):
         assert outside not in campaign.ROSTER_MODELS
-    for outside in (ranked_campaign.SOL, ranked_campaign.LUNA):
+    for outside in (ranked_campaign.LUNA,):
         with pytest.raises(campaign.PPanelCampaignError, match="outside the P-panel roster"):
             campaign.provider_policy(outside)
         with pytest.raises(campaign.PPanelCampaignError):
@@ -194,7 +196,7 @@ def test_fallback_model_missing_usage_and_unknown_arm_are_operational_failures(m
     with pytest.raises(campaign.PPanelCampaignError, match="usage"):
         campaign.run_case("root", UNIT, MINI, lambda body: {"model": MINI, "choices": [{}]})
     with pytest.raises(campaign.PPanelCampaignError, match="unsupported"):
-        campaign.run_case("root", UNIT, "openai/gpt-6.2-sol", scripted(SONNET, [LOOKUP])[0])
+        campaign.run_case("root", UNIT, "openai/gpt-6-luna", scripted(SONNET, [LOOKUP])[0])
 
 
 def test_an_opening_that_differs_from_the_registered_unit_is_refused(monkeypatch):

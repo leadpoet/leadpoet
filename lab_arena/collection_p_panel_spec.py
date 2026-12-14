@@ -32,6 +32,13 @@ endpoint that passes the lane's strict zero-retention filter, and every Sol endp
 retention. One stage per panel, one slot per unit, so each panel's canary is its first two units
 (the roster table fixes canary slots at 0 and 1). The gateway binds their requests to their stage's
 batch by name, like the rerun's.
+
+The Sol arm (`sol_<panel>`, same section, amended by Poet PR 569) runs GPT-6.2 Sol once on the same
+units in the same order, at 0.30 USD per slot, under the one named exception to the strict
+zero-retention filter (collection_prices.SAFETY_RETENTION_ROSTERS): these three rosters alone may
+price Sol's safety-retention endpoint, because their inputs are made-up cases and they are
+evaluation-only. Each manifest says so (`inputs`, `endpoint_retention`, `training`), every report row
+says safety retention was in effect, and no Sol output may enter a training store.
 """
 
 from __future__ import annotations
@@ -66,9 +73,17 @@ FRONTIER_PANELS = {"opus_p10": ("contact-P10", "v1"), "opus_p9": ("contact-P9", 
                    "opus_p8": ("heldout-P8", "v2")}
 FRONTIER_STAGES = tuple(FRONTIER_PANELS)
 FRONTIER_CAPS_MICROUSD = {route.OPUS: 500_000}
+# The Sol arm: stage -> (panel, action protocol), in the spec's batch order, on the Opus arm's units.
+SOL_PANELS = {"sol_p10": ("contact-P10", "v1"), "sol_p9": ("contact-P9", "v1"),
+              "sol_p8": ("heldout-P8", "v2")}
+SOL_STAGES = tuple(SOL_PANELS)
+SOL_CAPS_MICROUSD = {route.SOL: 300_000}
+# What a Sol stage's manifest declares; collection_prices checks every field before its allowance.
+SOL_MANIFEST_FIELDS = {"inputs": "synthetic", "endpoint_retention": "safety_retention",
+                       "training": "quarantined"}
 # Stages the gateway binds to their batch by name from the request alone (v1 consume with p_batch).
-NAMED_STAGES = V2_STAGES + FRONTIER_STAGES
-ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES + OFF_STAGES + FRONTIER_STAGES
+NAMED_STAGES = V2_STAGES + FRONTIER_STAGES + SOL_STAGES
+ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES + OFF_STAGES + FRONTIER_STAGES + SOL_STAGES
 ACTION_PROTOCOL = bank.ACTION_PROTOCOLS["v1"]
 _SLOTS = {"price_check": 80, "remainder": 1520, "rerun": 800, "p9p10": 800,
           "contact-P10": 200, "contact-P9": 200, "heldout-P8": 200}
@@ -101,6 +116,8 @@ def slot_cap(stage: str, slot: int, model: str) -> int:
         return campaign.OFF_CAP_MICROUSD
     if stage in FRONTIER_STAGES:
         return FRONTIER_CAPS_MICROUSD[model]
+    if stage in SOL_STAGES:
+        return SOL_CAPS_MICROUSD[model]
     return campaign.ROSTER_CAPS_MICROUSD[model]
 
 
@@ -122,6 +139,8 @@ def stage_caps(stage: str) -> dict[str, int]:
         return {model: campaign.OFF_CAP_MICROUSD for model in stage_models(stage)}
     if stage in FRONTIER_STAGES:
         return {model: FRONTIER_CAPS_MICROUSD[model] for model in stage_models(stage)}
+    if stage in SOL_STAGES:
+        return {model: SOL_CAPS_MICROUSD[model] for model in stage_models(stage)}
     return {model: campaign.ROSTER_CAPS_MICROUSD[model] for model in stage_models(stage)}
 
 
@@ -144,6 +163,8 @@ def stage_arms(stage: str):
         return EXPERIMENT, "component_gap_read", stage, campaign.MODELS
     if stage in FRONTIER_STAGES:
         return FRONTIER_EXPERIMENT, "frontier_arms_read", FRONTIER_PANELS[stage][0], campaign.FRONTIER_MODELS
+    if stage in SOL_STAGES:
+        return FRONTIER_EXPERIMENT, "frontier_arms_read", SOL_PANELS[stage][0], campaign.SOL_MODELS
     for pair, models in campaign.OFF_TEACHER_PAIRS.items():
         if stage == f"{pair}_p9p10_off":
             return OFF_EXPERIMENT, "open_teacher_reasoning_off_read", "p9p10", models
@@ -163,6 +184,8 @@ def stage_protocol(stage: str) -> str:
     stage_arms(stage)
     if stage in FRONTIER_STAGES:
         return FRONTIER_PANELS[stage][1]
+    if stage in SOL_STAGES:
+        return SOL_PANELS[stage][1]
     return "v2" if stage in V2_STAGES else "v1"
 
 
@@ -237,6 +260,8 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
                   "repeats": 1, "budget_microusd": caps[model]} for model in models],
         "cases": [dict(bank.case(unit, protocol)) for unit in units],
     }
+    if stage in SOL_STAGES:
+        manifest.update(SOL_MANIFEST_FIELDS)
     blob = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
                       allow_nan=False).encode()
     batch = "pool-" + sha256(blob).hexdigest()
@@ -244,7 +269,7 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
                    slot_cap(stage, index * len(models) + arm, model))
                   for index, unit in enumerate(units) for arm, model in enumerate(models))
     pair = sum(caps[model] for model in models)
-    if (len(models) != (1 if stage in FRONTIER_STAGES else 2) or len(slots) != _SLOTS[units_of]
+    if (len(models) != (1 if stage in FRONTIER_STAGES + SOL_STAGES else 2) or len(slots) != _SLOTS[units_of]
             or sum(slot[-1] for slot in slots[:len(models)]) > pair
             or sum(slot[-1] for slot in slots) > pair * len(units)):
         raise ValueError("P-panel plan exceeds the authorized scope")
@@ -286,7 +311,8 @@ def load(raw):
 
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
-           "OFF_PANELS", "OFF_STAGES", "RERUN_PANELS", "SCHEMA", "STAGES", "TEACHER_EXPERIMENT",
+           "OFF_PANELS", "OFF_STAGES", "RERUN_PANELS", "SCHEMA", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
+           "SOL_PANELS", "SOL_STAGES", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",
            "plan", "protocol_stage", "reasoning_off_stage", "slot_cap", "stage_arms", "stage_caps", "stage_models",
            "stage_protocol", "stage_reasoning_off", "stage_roster", "stage_routes", "stage_units"]

@@ -92,9 +92,15 @@ Each original funding key has private totals for settled provider charges and un
 
 ### Recovering interrupted model calls
 
-After an OpenRouter transport failure the collection worker writes private evidence before recording the billing result. From the private worker environment, use `WorkflowJournal(objects, batch_id, job_id).read_interrupted_call(request_id, request_hash)` with the ID and hash from `collection_calls`. Launch review IDs include the attempt UUID and colon. The reader verifies the write-once `saved/interrupted-<sha256 of request ID>.json` pointer's target, the reservation and any stored bytes. This works even if the receipt write failed. Keep the result in private storage.
+The collection worker stores failures from OpenRouter model and judge calls in the private workflow journal before recording the billing result. Use `WorkflowJournal(objects, batch_id, job_id).read_interrupted_call(request_id, request_hash)` from the private worker environment. Take both arguments from the original reservation in `collection_calls`. Launch review IDs include the attempt UUID and colon. The reader checks the write-once `saved/interrupted-<sha256 of request ID>.json` pointer's target, the reservation and the hashes of any retained bytes. A failed receipt write does not prevent recovery. Keep these records private.
 
-`request_b64` holds the original request body unless it echoed the credential. A direct connection can also preserve observed response bytes as `body_b64`. Even valid JSON marked `partial` is incomplete. A body can instead be `unavailable`, `credential_withheld` or `over_limit`. A sealed call can include the vault's signed failure receipt but the vault does not return interrupted body bytes. The recorded response hash follows the worker ledger, including its empty-body or overflow sentinel convention. Use the original receipt rules for billing. These records never enter replay, grading or training. Missing evidence cannot establish that the call was free.
+`complete: false` means the attempt did not produce a verified turn. The original request is in `request_b64` unless it echoed a credential. Interpret `body_b64` using `body_state`.
+
+- `received` preserves a complete HTTP body, including an empty one. This covers failed HTTP responses and rejected 200 responses without a saved exchange.
+- `partial` preserves bytes observed before a direct transport failure. Even valid JSON here is incomplete.
+- `unavailable`, `credential_withheld`, `over_limit` and `synthetic` have no recoverable original body. The vault can return a signed transport failure without partial bytes or substitute a refusal for a key echo.
+
+The response hash follows the worker ledger, including empty-body and overflow sentinels. The reader does not authenticate signatures or settle charges. Use the existing receipt checks for billing. Never use a failed attempt for replay, grading or training. A missing record cannot prove that a call was free.
 
 ### Private participation watch
 

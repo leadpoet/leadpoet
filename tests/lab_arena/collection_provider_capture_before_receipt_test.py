@@ -189,7 +189,7 @@ def test_deepline_private_capture_and_billing_are_independent(status, observed, 
     assert db.receipt["p_status"] == status
 
 
-def test_invalid_provider_identity_is_not_captured_as_training_reply():
+def test_invalid_provider_identity_is_not_captured_as_training_reply(tmp_path):
     events = []
     db = Database(events=events)
     saved = []
@@ -197,7 +197,7 @@ def test_invalid_provider_identity_is_not_captured_as_training_reply():
     bad = response()
     body = json.loads(bad.body)
     body["openrouter_metadata"]["endpoints"]["available"][0]["model"] = "wrong-revision"
-    broker = make_broker(db, events=events)
+    broker = make_broker(db, events=events, objects=LocalObjectStore(tmp_path))
     broker.transport.response = ProviderResponse(200, {}, encoded(body))
     broker.record_exchange = lambda *args, **kwargs: exchange.append((args, kwargs))
     broker.record_generation = lambda *args, **kwargs: saved.append((args, kwargs))
@@ -205,6 +205,11 @@ def test_invalid_provider_identity_is_not_captured_as_training_reply():
     with pytest.raises(Exception, match="assigned model revision"):
         call(broker)
 
+    doc = WorkflowJournal(broker.objects, broker.job["batch_id"], "run").read_interrupted_call(
+        "generate-2", db.reservation["p_hash"]
+    )
+    assert doc["outcome"] == "unverified_response" and doc["body_state"] == "received"
+    assert base64.b64decode(doc["body_b64"]) == encoded(body)
     assert not exchange
     assert saved and saved[0][0][6] is None
     assert events == ["reserve", "receipt"]
@@ -536,9 +541,9 @@ def test_normal_workflow_binds_broker_exchange_before_receipt_and_restores_hooks
     ({"patterns": ["private pattern"]}, "OpenRouterPolicyRefusal"),
     ({"raw": "private provider error"}, "CollectionCallError"),
 ])
-def test_forbidden_reply_retains_only_a_fixed_reason_and_the_original_bill(metadata, cause):
+def test_forbidden_reply_keeps_raw_body_private_and_reports_only_fixed_reason_and_bill(metadata, cause, tmp_path):
     events = []
-    b = make_broker(Database(events=events), events=events)
+    b = make_broker(Database(events=events), events=events, objects=LocalObjectStore(tmp_path))
     body = {"error": {"code": 403, "message": "private account details", "metadata": metadata}}
     b.transport.response = ProviderResponse(403, {}, encoded(body))
     saved = []
@@ -558,6 +563,8 @@ def test_forbidden_reply_retains_only_a_fixed_reason_and_the_original_bill(metad
         assert not hasattr(err.value, "funding_refusal")
     assert events == ["reserve", "receipt"]
     assert len(saved) == 1 and saved[0][3:] == (403, None, None, None)
+    doc = WorkflowJournal(b.objects, b.job["batch_id"], "run").read_interrupted_call("generate-2", saved[0][1])
+    assert base64.b64decode(doc["body_b64"]) == encoded(body)
 
 
 @pytest.mark.parametrize("status, partial", [
@@ -711,3 +718,100 @@ def test_interrupted_http_stream_never_archives_a_clipped_body(tmp_path, extra):
         assert doc["body_state"] == "over_limit" and doc["body_b64"] is None
     else:
         assert doc["body_state"] == "partial" and base64.b64decode(doc["body_b64"]) == payload
+
+
+@pytest.mark.parametrize("status, raw", [
+    (429, b' { "id": "gen-exact", "error": {"message": "private detail"} }\n'),
+    (502, b"\x00\xff"),
+    (503, b""),
+])
+def test_http_error_is_private_before_readback_and_receipt(tmp_path, status, raw, capsys):
+    events = []
+    db = Database(fail_receipt=True, events=events)
+    meter = make_broker(db, events=events, objects=LocalObjectStore(tmp_path))
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    meter.record_exchange = meter.record_generation = lambda *a, **kw: pytest.fail("published a failure")
+
+    def send(**request):
+        events.append(request["method"])
+        if request["method"] == "GET":
+            assert journal.read_interrupted_call("generate-2", db.reservation["p_hash"])["body_state"] == "received"
+            return ProviderResponse(404, {}, b"{}")
+        return ProviderResponse(status, {"x-internal": "private header"}, raw)
+
+    meter.transport.send = send
+    with pytest.raises(RuntimeError, match="simulated receipt database outage"):
+        call(meter)
+    doc = journal.read_interrupted_call("generate-2", db.reservation["p_hash"])
+    assert doc["observed_status"] == db.receipt["p_status"] == status
+    assert doc["outcome"] == "http_error" and doc["complete"] is False
+    assert doc["body_state"] == "received" and base64.b64decode(doc["body_b64"], validate=True) == raw
+    assert doc["response_sha256"] == db.receipt["p_hash"] == hashlib.sha256(raw).hexdigest()
+    assert doc["provider_generation_id"] == db.receipt["p_provider_id"] == ("gen-exact" if status == 429 else None)
+    assert doc["request_b64"] and doc["vault_receipt"] is db.receipt["p_cost"] is None
+    assert "private header" not in json.dumps(doc)
+    assert "private" not in capsys.readouterr().err
+    assert events == (["reserve", "POST", "GET", "receipt"] if status == 429 else ["reserve", "POST", "receipt"])
+
+
+@pytest.mark.parametrize("reply, expected", [
+    (ProviderResponse(500, {}, b'{"error":"test%2Dkey"}'), "credential_withheld"),
+    (ProviderResponse(502, {}, b"generic", internal_provenance="local"), "synthetic"),
+])
+def test_http_evidence_never_presents_secrets_or_placeholders_as_originals(tmp_path, reply, expected):
+    db = Database()
+    meter = make_broker(db, events=db.events, objects=LocalObjectStore(tmp_path))
+    meter.transport.response = reply
+    with pytest.raises(CollectionCallError, match="unavailable"):
+        call(meter)
+    doc = WorkflowJournal(meter.objects, meter.job["batch_id"], "run").read_interrupted_call(
+        "generate-2", db.reservation["p_hash"]
+    )
+    assert doc["body_state"] == expected and doc["body_b64"] is None
+    assert doc["response_sha256"] == db.receipt["p_hash"]
+
+
+def offline(*args):
+    raise OSError("private path")
+
+
+def test_failed_http_capture_preserves_charge_watch_and_cooldown(tmp_path):
+    db = Database()
+    events = db.events
+    meter = make_broker(db, events=events, objects=LocalObjectStore(tmp_path))
+    meter.objects.put = offline
+    meter.intake.logging_watch = lambda _: SimpleNamespace(
+        sweep=lambda: None, add=lambda *args: events.append("watch")
+    )
+    meter.intake.respect_retry_after = lambda model, value: events.append(value)
+    meter.transport.response = ProviderResponse(429, {"Retry-After": "65"}, b'{"id":"gen-exact","usage":{"cost":"0.003"}}')
+    with pytest.raises(RawCaptureError, match="capture failed"):
+        call(meter)
+    assert events == ["reserve", "receipt", "watch", "65"]
+    assert db.receipt["p_status"] == 429 and db.receipt["p_cost"] == 3000
+
+
+@pytest.mark.parametrize("provider, status, body", [
+    ("judge", 429, {}),
+    ("judge", 502, {}),
+    ("judge", 200, {"usage": {"cost": "0.001"}}),
+    ("judge", 200, {}),
+    ("openrouter", 403, {"error": {"code": 403, "metadata": {"limit_source": "openrouter_key_limit"}}}),
+    ("openrouter", 403, {"error": {"code": 403, "metadata": {"patterns": ["private"]}}}),
+])
+def test_archive_outage_cannot_become_a_verdict_or_hide_a_funding_stop(tmp_path, provider, status, body):
+    from lab_arena.collection_broker import OpenRouterBudgetRefusal
+
+    db = Database()
+    meter = make_broker(db, events=db.events, objects=LocalObjectStore(tmp_path))
+    meter.judge_key = "fixture-judge"
+    meter.transport.response = ProviderResponse(status, {}, encoded(body))
+
+    meter.objects.put = offline
+    with pytest.raises(RawCaptureError) as caught:
+        meter._call("check", provider, "https://openrouter.ai/api/v1/chat/completions", b"{}", 10_000, model=MODEL)
+    assert db.events == ["reserve", "receipt"] and db.receipt["p_status"] == status
+    assert "private" not in str(caught.value)
+    if "limit_source" in body.get("error", {}).get("metadata", {}):
+        assert isinstance(caught.value, OpenRouterBudgetRefusal)
+        assert caught.value.funding_refusal["response_hash"] == db.receipt["p_hash"]

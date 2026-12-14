@@ -47,6 +47,33 @@ def test_redact_text_replaces_exact_secret_before_chunking():
     assert redacted == "prefix [REDACTED] suffix"
 
 
+def test_redact_text_skips_credential_regexes_for_plain_large_text(monkeypatch):
+    def unexpected_scan(_text):
+        raise AssertionError("plain text should use the marker fast path")
+
+    monkeypatch.setattr(trajectory, "_redact_quoted_sensitive_values", unexpected_scan)
+    text = "Public company history. " * 740
+
+    assert trajectory.redact_text(text) == text
+
+
+@pytest.mark.parametrize("text,expected", [
+    ('{"passwd":"example"}', '{"passwd":"[REDACTED]"}'),
+    ("basıc dTpw", "[REDACTED]"),
+    ("apı-key=example", "apı-key=[REDACTED]"),
+])
+def test_redact_text_preserves_ambiguous_credential_redaction(text, expected):
+    assert trajectory.redact_text(text) == expected
+
+
+def test_redact_text_materializes_exact_secret_iterable_once():
+    secret = "ordinary-value-1234"
+    source = "prefix " + secret + " suffix"
+    assert trajectory.redact_text(source, (item for item in (secret,))) == (
+        "prefix [REDACTED] suffix"
+    )
+
+
 def test_redact_text_scrubs_structured_and_url_credentials_but_keeps_models():
     text = (
         'json={"api_key":"actual-secret-value","Authorization":'

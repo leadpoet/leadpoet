@@ -94,7 +94,7 @@ def test_native_route_hold_returns_delay_without_reserving(gov):
 def test_a_deferred_local_reservation_dispatches_once(monkeypatch, request_id, holds):
     broker = cb.CollectionBroker(
         None, None, Mock(), {"mode": "live", "batch_id": "pool-" + "a" * 64},
-        {}, routes=dict.fromkeys(cb.VERSIONS, "fixture"),
+        {}, objects=None, routes=dict.fromkeys(cb.VERSIONS, "fixture"),
     )
     broker._rpc = Mock(
         side_effect=[{"status": "route_backoff", "retry_after_seconds": 1}] * holds

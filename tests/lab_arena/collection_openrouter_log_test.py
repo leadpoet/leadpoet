@@ -73,8 +73,10 @@ def test_sealed_post_timing_excludes_local_gate_wait(monkeypatch):
     assert seen == [51, 51]
 
 
-def test_transport_interruption_records_observed_status_once_without_retry(capsys):
-    meter = make_broker(Database(), events=[])
+def test_transport_interruption_records_observed_status_once_without_retry(capsys, tmp_path):
+    from lab_arena.service import LocalObjectStore
+
+    meter = make_broker(Database(), events=[], objects=LocalObjectStore(tmp_path))
     sent = []
     def send(**kwargs):
         sent.append(kwargs["method"])

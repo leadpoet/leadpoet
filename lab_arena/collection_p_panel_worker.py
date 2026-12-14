@@ -236,7 +236,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     try:
         slot = job["slot"]
         unit, model, protocol, off = _verified_draw(spec, job, owner_lookup)
-        adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
+        adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
 
         def capture(req, req_hash, resp_hash, status, cost, generation, wire, response):
             if (req != f"eval-{len(exchanges)}" or status != 200

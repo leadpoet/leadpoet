@@ -220,7 +220,7 @@ def pool_fixture(tmp_path, monkeypatch, request):
                 return [env.grants[j["job_id"]] for j in group]
             raise AssertionError(name)
 
-    def broker(_, db, transport, job, pricing, *, routes, judge_key):
+    def broker(_, db, transport, job, pricing, *, routes, judge_key, objects):
         rid = job["job_id"]
         ad = OriginalReply(env.scripts.pop(0), rid)
         ad.versions = {m: r.revision for m, r in STANDING_ROUTES.items()}
@@ -774,10 +774,15 @@ def test_standing_grounding_followup_requires_persistent_error(
         and not prior["verified_decision"]
     )
     assert pair["checkpoint_sha256"] == student["checkpoint_sha256"]
-    assert (
-        pair["context"] == student["checkpoint"]["messages"]
-        and pair["rejected"] != pair["chosen"]
-    )
+    # Keep the exact student actions in the pair and the original reasoning only in private evidence.
+    private = student["checkpoint"]["messages"]
+    assert any(m.get("reasoning") for m in private if m["role"] == "assistant")
+    expected = deepcopy(private)
+    for message in expected:
+        if message["role"] == "assistant":
+            message.pop("reasoning", None)
+    assert pair["context"] == expected
+    assert pair["rejected"] != pair["chosen"]
     assert (
         not pair["step_checks"]["student_action_fatal"]
         and pair["failure_kind"] == "unrepaired_grounding"

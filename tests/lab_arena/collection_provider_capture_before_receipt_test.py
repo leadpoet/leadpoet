@@ -1,12 +1,16 @@
 """Provider replies survive a transient billing-ledger write failure."""
 
+import base64
+import hashlib
 import json
 from types import SimpleNamespace
 
 import pytest
 
+from lab_arena.collection_journal import WorkflowJournal
+from lab_arena.service import LocalObjectStore
 from lab_arena.broker import ProviderResponse, ProviderTransportError
-from lab_arena.collection_broker import CollectionBroker, RawCaptureError, VERSIONS
+from lab_arena.collection_broker import CollectionBroker, CollectionCallError, RawCaptureError, VERSIONS
 from lab_arena.collection_intake import GENERATOR_ROUTES
 from lab_arena.collection_judge import QUALIFICATION_JUDGES
 from lab_arena.collection_generation import encoded
@@ -30,6 +34,7 @@ class Database:
 
     def rpc(self, name, params):
         if name == "collection_reserve_call_v1":
+            self.reservation = params
             self.events.append("reserve")
             return {"status": "reserved"}
         if name == "collection_record_call_v1":
@@ -87,7 +92,7 @@ def response():
     return ProviderResponse(200, {"content-type": "application/json"}, encoded(body))
 
 
-def make_broker(database, *, events):
+def make_broker(database, *, events, objects=None):
     routes = {model: route.tag for model, route in GENERATOR_ROUTES.items()}
     routes.update({model: route.route for model, route in QUALIFICATION_JUDGES.items()})
     return CollectionBroker(
@@ -107,6 +112,7 @@ def make_broker(database, *, events):
             "zdr": True,
         },
         routes=routes,
+        objects=objects,
     )
 
 
@@ -224,11 +230,9 @@ def test_receipt_failure_exports_the_exact_durable_reply_as_ungraded_partial(
     from hashlib import sha256
     import re
 
-    from lab_arena.collection_journal import WorkflowJournal
     from lab_arena.collection_generation import GenerationCapture
     from lab_arena.collection_trajectories import partial_generator, trajectory_row
     from lab_arena.collection_workflow import store_artifact
-    from lab_arena.service import LocalObjectStore
 
     objects = LocalObjectStore(tmp_path / "store")
     job = examples()["job"]
@@ -554,3 +558,156 @@ def test_forbidden_reply_retains_only_a_fixed_reason_and_the_original_bill(metad
         assert not hasattr(err.value, "funding_refusal")
     assert events == ["reserve", "receipt"]
     assert len(saved) == 1 and saved[0][3:] == (403, None, None, None)
+
+
+@pytest.mark.parametrize("status, partial", [
+    (200, b'{"choices":[{"message":"incomplete \xe2\x82'),
+    (429, b'{"error":"rate limited"}'),
+    (None, b"\x00\xff"),
+    (200, None),
+])
+def test_interrupted_openrouter_survives_receipt_outage(tmp_path, status, partial, capsys):
+    events, sent = [], []
+    db = Database(fail_receipt=True, events=events)
+    meter = make_broker(db, events=events, objects=LocalObjectStore(tmp_path))
+
+    def send(**request):
+        sent.append(request["body"])
+        raise ProviderTransportError("private-detail", observed_status=status,
+                                     observed_body=partial, openrouter_generation_id="gen-exact")
+
+    meter.transport.send = send
+    meter.record_exchange = lambda *a, **kw: events.append("exchange")
+    meter.record_generation = lambda *a, **kw: events.append("generation")
+    with pytest.raises(RuntimeError, match="simulated receipt database outage"):
+        call(meter)
+    assert events == ["reserve", "receipt"] and len(sent) == 1
+    assert db.receipt["p_status"] == 0 and db.receipt["p_cost"] is None
+    # Recover through the published reference using a fresh reader after the failure.
+    journal = WorkflowJournal(LocalObjectStore(tmp_path), meter.job["batch_id"], "run")
+    doc = journal.read_interrupted_call("generate-2", db.reservation["p_hash"])
+    with pytest.raises(ValueError, match="differs from reservation"):
+        journal.read_interrupted_call("generate-2", "f" * 64)
+    assert doc["request_id"] == db.receipt["p_request"]
+    assert doc["provider_generation_id"] == db.receipt["p_provider_id"] == "gen-exact"
+    assert doc["observed_status"] == status and doc["complete"] is False
+    assert doc["response_sha256"] == db.receipt["p_hash"] == hashlib.sha256(partial or b"").hexdigest()
+    assert doc["request_sha256"] == hashlib.sha256(sent[0]).hexdigest()
+    assert base64.b64decode(doc["request_b64"], validate=True) == sent[0]
+    if partial is None:
+        assert doc["body_state"] == "unavailable" and doc["body_b64"] is None
+    else:
+        assert doc["body_state"] == "partial"
+        assert base64.b64decode(doc["body_b64"], validate=True) == partial
+    assert not any(p.name.startswith(("wire-", "provider-")) for p in tmp_path.rglob("*.json"))
+    assert "private-detail" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("body", [
+    b'{"error":"test-key', b'{"private":"test%2Dkey',
+    br'{"error":"test\u002dkey', br'{"error":"\u0074est%2Dkey',
+])
+def test_interruption_withholds_credential_even_in_unfinished_strings(tmp_path, body):
+    events = []
+    db = Database(events=events)
+    meter = make_broker(db, events=events, objects=LocalObjectStore(tmp_path))
+
+    def send(**request):
+        raise ProviderTransportError("lost", observed_body=body, openrouter_generation_id="test-key")
+
+    meter.transport.send = send
+    with pytest.raises(CollectionCallError, match="reservation retained"):
+        call(meter)
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    doc = journal.read_interrupted_call("generate-2", db.reservation["p_hash"])
+    assert doc["body_b64"] is None and doc["body_state"] == "credential_withheld"
+    assert doc["response_sha256"] == hashlib.sha256(body).hexdigest()
+    assert doc["provider_generation_id"] is db.receipt["p_provider_id"] is None
+
+
+@pytest.mark.parametrize("failure", ["artifact", "pointer"])
+def test_interruption_storage_error_preserves_receipt_and_privacy_watch(tmp_path, failure):
+    events = []
+    db = Database(events=events)
+
+    class Corrupt(LocalObjectStore):
+        def get_bounded(self, key, limit):
+            if ("/saved/" in key) == (failure == "pointer"):
+                return b"private storage detail"
+            return super().get_bounded(key, limit)
+
+    meter = make_broker(db, events=events, objects=Corrupt(tmp_path))
+    watch = SimpleNamespace(sweep=lambda: None, add=lambda *a, **kw: events.append("watch"))
+    meter.intake.logging_watch = lambda _: watch
+
+    def send(**request):
+        events.append("send")
+        raise ProviderTransportError("lost", observed_status=200, observed_body=b"partial",
+                                     openrouter_generation_id="gen-123")
+
+    meter.transport.send = send
+    with pytest.raises(RawCaptureError, match="capture failed") as caught:
+        call(meter)
+    assert "private" not in str(caught.value)
+    assert events == ["reserve", "send", "receipt", "watch"]
+    assert db.receipt["p_status"] == 0 and db.receipt["p_cost"] is None
+
+
+def test_launch_judge_interruption_preserves_each_attempt(tmp_path):
+    from uuid import uuid4
+
+    from lab_arena.collection_judge import JudgeUnavailable
+    from lab_arena.collection_launch_review import LaunchReviewBroker
+
+    objects = LocalObjectStore(tmp_path)
+    job = dict(job_id="run", batch_id="batch", artifact_sha256="a" * 64)
+    receipts, attempts = [], [str(uuid4()), str(uuid4())]
+
+    def rpc(name, fields):
+        if name == "collection_reserve_launch_judge_v1":
+            return {"status": "reserved"}
+        assert name == "collection_record_launch_judge_v1"
+        receipts.append(fields)
+        return {"status": "recorded"}
+
+    def send(**request):
+        raise ProviderTransportError("interrupted", observed_status=200, observed_body=request["body"])
+
+    for attempt in attempts:
+        meter = LaunchReviewBroker(
+            SimpleNamespace(rpc=rpc), SimpleNamespace(send=send), job, {},
+            routes=dict.fromkeys(VERSIONS, "fixture"), objects=objects,
+            judge_key="fixture-judge", attempt_id=attempt,
+        )
+        with pytest.raises(JudgeUnavailable):
+            meter._call("review", "judge", "https://offline.invalid", attempt.encode(), 1, model=MODEL)
+    assert [r["p_attempt"] for r in receipts] == attempts
+    for attempt in attempts:
+        doc = WorkflowJournal(objects, "batch", "run").read_interrupted_call(
+            attempt + ":review", hashlib.sha256(attempt.encode()).hexdigest(),
+        )
+        assert doc["request_id"] == attempt + ":review"
+        assert base64.b64decode(doc["body_b64"], validate=True) == attempt.encode()
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_interrupted_http_stream_never_archives_a_clipped_body(tmp_path, extra):
+    from lab_arena import broker
+    from tests.lab_arena.transport_failure_body_capture_test import transport_fixture
+
+    payload = b"x" * (broker._UPSTREAM_RESPONSE_CAPTURE_MAX_BYTES + extra)
+    db = Database()
+    meter = make_broker(db, events=db.events, objects=LocalObjectStore(tmp_path))
+    meter.transport, stream, sent = transport_fixture(payload, generation=True)
+    try:
+        with pytest.raises(CollectionCallError, match="reservation retained"):
+            call(meter)
+    finally:
+        meter.transport.close()
+    assert stream.closed and len(sent) == 1 and db.events == ["reserve", "receipt"]
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    doc = journal.read_interrupted_call("generate-2", db.reservation["p_hash"])
+    if extra:
+        assert doc["body_state"] == "over_limit" and doc["body_b64"] is None
+    else:
+        assert doc["body_state"] == "partial" and base64.b64decode(doc["body_b64"]) == payload

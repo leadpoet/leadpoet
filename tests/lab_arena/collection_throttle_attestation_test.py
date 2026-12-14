@@ -292,7 +292,7 @@ def test_final_replacement_throttle_retains_the_native_failure_and_never_request
     routes = dict.fromkeys(VERSIONS, "fixture")
     routes[req["model"]] = req["provider"]["only"][0]
     client = CollectionBroker(
-        SimpleNamespace(credential=lambda *_: "test-only-token"), Db(), Http(), job, {}, routes=routes,
+        SimpleNamespace(credential=lambda *_: "test-only-token"), Db(), Http(), job, {}, objects=None, routes=routes,
     )
     evidence = []
 

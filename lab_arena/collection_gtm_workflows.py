@@ -1578,7 +1578,7 @@ def run(
             raise ValueError("GTM workflow evaluation requires the signed 1.30x reward rate")
         if job["price_microusd"] != 0 or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]:
             raise ValueError("unexpected GTM workflow funding owner or quote")
-        adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes)
+        adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
         model, cid = job["model"], job["scenario_id"]
         saved: Dict[str, Any] = {}
 

@@ -11,7 +11,7 @@ import pytest
 from psycopg2.extras import Json
 from fastapi.testclient import TestClient
 from lab_arena.api import create_app
-from lab_arena.service import ArenaService
+from lab_arena.service import ArenaService, LocalObjectStore
 from bittensor_wallet import Keypair
 
 from lab_arena import (
@@ -310,6 +310,7 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path)
             job,
             {"models": {model: price}, "endpoint_providers": {model: "DeepInfra"}},
             routes={**dict.fromkeys(VERSIONS, ""), model: tag},
+            objects=LocalObjectStore(tmp_path / "private"),
         )
         params = {
             "model": model,
@@ -344,6 +345,21 @@ def test_native_vault_reservation_and_verified_cost(pool, monkeypatch, tmp_path)
                 "lost-provider",
                 dict(params, messages=[{"role": "user", "content": "interrupted"}]),
             )
+        from lab_arena.collection_journal import WorkflowJournal
+
+        # A transport failure exposes the signed receipt but no provider body.
+        row = pool.sql(
+            "select jsonb_build_object('hash',c.request_hash,'receipt',d.receipt) from public.collection_calls c "
+            "join public.collection_vault_dispatches d using(job_id,request_id) "
+            "where c.job_id=%s and c.request_id='lost-provider'",
+            (job["job_id"],), owner=True,
+        )
+        journal = WorkflowJournal(m.objects, job["batch_id"], job["job_id"])
+        private = journal.read_interrupted_call("lost-provider", row["hash"])
+        assert private["vault_receipt"] == row["receipt"]
+        assert private["body_state"] == "unavailable" and private["body_b64"] is None
+        assert private["provider_generation_id"] == "gen-standing-interrupted"
+        assert private["request_b64"] and OPENROUTER_KEY not in json.dumps(private)
         assert len(wires) == 2
         auth = authorizations[0]
         assert (

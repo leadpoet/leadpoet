@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -332,6 +333,7 @@ class CollectionBroker:
         pricing,
         *,
         routes,
+        objects,
         catalog=None,
         judge_key=None,
     ):
@@ -339,6 +341,7 @@ class CollectionBroker:
         self.database = database
         self.transport = transport
         self.job = job
+        self.objects = objects
         self.pricing = pricing
         self.routes = routes
         self.versions = batch_versions(routes)
@@ -517,6 +520,48 @@ class CollectionBroker:
             else:
                 watch.add(request_id, generation_id, read, audit=audit, eligible=eligible)
 
+    def _ledger_request_id(self, request_id):
+        return request_id
+
+    def _save_interruption(
+        self, request_id, provider, content, exc, generation, secret, started_ms, ended_ms, outcome,
+    ):
+        """Private evidence only. Never publish an incomplete turn to a wire or replay pointer."""
+        from lab_arena.collection_journal import WorkflowJournal
+
+        def contains_key(raw):
+            if broker._response_contains_credential(broker.ProviderResponse(0, {}, raw), secret):
+                return True
+            # An interrupted JSON string may never reach a closing quote. Inspect
+            # escaped ASCII even when a parser cannot walk the complete document.
+            if b"\\u" in raw:
+                unescaped = re.sub(rb"\\u00([0-9a-fA-F]{2})", lambda m: bytes([int(m[1], 16)]), raw)
+                return broker._response_contains_credential(broker.ProviderResponse(0, {}, unescaped), secret)
+            return False
+
+        body = exc.observed_body
+        if body is None:
+            state = "unavailable"
+        elif len(body) > broker._UPSTREAM_RESPONSE_CAPTURE_MAX_BYTES:
+            state = "over_limit"  # Transport sentinel, never an original body.
+        elif contains_key(body):
+            state = "credential_withheld"
+        else:
+            state = "partial"
+        run = self.job["job_id"]
+        request = self._ledger_request_id(request_id)
+        journal = WorkflowJournal(self.objects, self.job["batch_id"], run)
+        journal.save_interrupted_call({
+            "outcome": outcome, "vault_receipt": getattr(exc, "vault_receipt", None),
+            "run_id": run, "request_id": request, "provider": provider,
+            "started_ms": started_ms, "ended_ms": ended_ms,
+            "request_sha256": digest(content), "response_sha256": digest(body or b""),
+            "provider_generation_id": generation, "observed_status": exc.observed_status,
+            "complete": False, "body_state": state,
+            "request_b64": None if contains_key(content) else base64.b64encode(content).decode(),
+            "body_b64": base64.b64encode(body).decode() if state == "partial" else None,
+        })
+
     def _capture_raw(self, provider, request_id, status, body):
         """Hand a raw Deepline reply to the optional private sink. True means the capture failed."""
         if self.raw_response_sink is None or provider != "deepline":
@@ -611,19 +656,27 @@ class CollectionBroker:
                 timeout_seconds=timeout,
             )
         except broker.ProviderTransportError as exc:
-            if openrouter_post:
-                outcome = "not_forwarded" if getattr(exc, "forwarded", None) is False else "transport_error"
-                record_post(time.time_ns() // 1_000_000, exc.observed_status, outcome)
-            # Preserve any status seen on the wire. The incomplete call still
-            # settles with status 0, even when the provider sent a 200 header.
-            raw_capture_failed = self._capture_raw(
-                provider, request_id, exc.observed_status or 0, exc.observed_body or b""
-            )
-            # A provider can send the generation ID before interrupting the body.
-            # Keep it for an exact billing lookup without treating the run as complete.
+            # Keep the header ID for exact billing, never infer it from a partial body.
             receipt_id = exc.deepline_job_id if provider == "deepline" else exc.openrouter_generation_id
-            cost = self._deepline_readback(receipt_id, deepline_entry, secret, transport) if provider == "deepline" else None
             provider_id = receipt_id if receipt_id and secret not in receipt_id else None
+            raw_capture_failed = False
+            if openrouter_post:
+                ended_ms = time.time_ns() // 1_000_000
+                outcome = "not_forwarded" if getattr(exc, "forwarded", None) is False else "transport_error"
+                record_post(ended_ms, exc.observed_status, outcome)
+                try:
+                    # The vault may return a signed failure without a response body.
+                    self._save_interruption(
+                        request_id, provider, content, exc, provider_id, secret,
+                        started_ms if scoped is None else scoped.post_started_ms, ended_ms, outcome,
+                    )
+                except Exception:
+                    raw_capture_failed = True  # Still record the original reservation below.
+            else:
+                raw_capture_failed = self._capture_raw(
+                    provider, request_id, exc.observed_status or 0, exc.observed_body or b""
+                )
+            cost = self._deepline_readback(receipt_id, deepline_entry, secret, transport) if provider == "deepline" else None
             self._record_call(
                 request_id,
                 scoped,
@@ -632,12 +685,12 @@ class CollectionBroker:
                 p_provider_id=provider_id,
                 p_hash=digest(exc.observed_body or b""),
             )
-            if raw_capture_failed:
-                raise RawCaptureError("interrupted provider response capture failed after receipt") from None
             if provider == "openrouter":
                 trusted = exc.observed_status == 200 and secret.encode() not in (exc.observed_body or b"")
                 generation = provider_id if trusted else None
                 self._queue_logging_read(watch, request_id, generation, transport, secret, scoped, audit=audit)
+            if raw_capture_failed:
+                raise RawCaptureError("interrupted provider response capture failed after receipt") from None
             if provider == "judge":
                 raise JudgeUnavailable(model, request_id, "transport_error") from None
             raise CollectionCallError(

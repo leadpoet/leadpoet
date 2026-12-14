@@ -38,7 +38,7 @@ def test_broker_verifies_the_offer_signed_for_this_job():
             assert (name,args)==("collection_offer_schedule_v1",{"p_offer":bid})
             return {"pilot_evidence":{"schema":"leadpoet.collection.verified_task_prices.v1",
                                      "live_batch_id":bid,"routes":{REFERENCE_MODEL:REFERENCE_ROUTE}}}
-    b=CollectionBroker(None,Registry(),None,{"batch_id":bid,"mode":"live"}, {},routes=raw["routes"])
+    b=CollectionBroker(None,Registry(),None,{"batch_id":bid,"mode":"live"}, {},objects=None, routes=raw["routes"])
     assert b._approved_generator_route(REFERENCE_MODEL,REFERENCE_ROUTE)
     assert not b._approved_generator_route(REFERENCE_MODEL,"not-approved")
 

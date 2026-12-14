@@ -697,7 +697,10 @@ def test_954_chains_onto_953_and_registers_only_the_three_sol_rosters():
     from lab_arena import collection_p_panel_spec as spec
 
     sql = _sql(SOL_ROSTERS)
-    assert _numbers().count(954) == 1 and _numbers()[-1] == 954
+    assert _numbers().count(954) == 1
+    # Only a later P-panel roster migration supersedes this roster.
+    rosters = SCRIPTS.glob("[0-9]*-p-panel-*-rosters.sql")
+    assert max(rosters, key=lambda path: int(path.name.split("-", 1)[0])) == SOL_ROSTERS
     names = _constants(sql)
     marker, extended = (_concat(re.search(rf"^\s*{which} text:=(.*);$", sql, re.M)[1], names)
                         for which in ("marker", "extended"))

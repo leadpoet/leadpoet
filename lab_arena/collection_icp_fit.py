@@ -217,13 +217,16 @@ def run(spec, intake, database, objects, transport, pricing, owner_lookup, epoch
                     or resp_hash != sha256(response).hexdigest() or status != 200 or not generation_id
                     or type(charge) is not int or not 0 < charge <= cap or saved):
                 raise ValueError("unverified original ICP exchange")
+            # Reject malformed choices while the broker can still journal the exact reply.
+            decoded = response.decode("utf-8")
+            result = json.loads(decoded)
+            action = frontier_choice(result) if frontier else icp.choice(model, result)
             saved.update(request_sha256=req_hash, response_sha256=resp_hash, cost_microusd=charge,
-                         generation_id=generation_id, response=response.decode("utf-8"))
+                         generation_id=generation_id, response=decoded, action=action)
         adapter.record_exchange = record
         start = monotonic_ns()
         result = adapter.icp_frontier_decision() if frontier else adapter.icp_decision()
         elapsed_ms = (monotonic_ns() - start) // 1_000_000
-        action = frontier_choice(result) if frontier else icp.choice(model, result)
         usage = adapter.usage()
         if (not saved or json.loads(saved["response"]) != result or usage["settled_microusd"] != saved["cost_microusd"]
                 or usage["inflight_calls"] or usage["reserved_or_uncertain_microusd"]
@@ -231,7 +234,7 @@ def run(spec, intake, database, objects, transport, pricing, owner_lookup, epoch
             raise ValueError("ICP exchange differs from original settled calls")
         record_ref = store_artifact(objects, spec.batch_id, job["job_id"], "icp-decision",
             dict(saved, job_id=job["job_id"], batch_id=spec.batch_id, slot=job["slot"], case_id=cid,
-                 model=model, action=action, elapsed_ms=elapsed_ms))
+                 model=model, elapsed_ms=elapsed_ms))
     except Exception:
         finish_pool_job(intake, database, job, "failed", {}, None, epoch)
         if on_settled:

@@ -1,3 +1,4 @@
+import base64
 import copy
 from hashlib import sha256
 import json
@@ -9,6 +10,7 @@ import pytest
 
 from lab_arena import broker, collection_icp_fit as measure, collection_vault as gateway
 from lab_arena.collection_broker import CollectionCallError
+from lab_arena.collection_journal import WorkflowJournal
 from lead_order_vault import envelope, icp_fit as study
 from lead_order_vault.vault import Vault, VaultError
 
@@ -128,8 +130,20 @@ def test_real_decisions_broker_settles_only_verified_evidence(monkeypatch, fault
     if fault:
         with pytest.raises((ValueError,CollectionCallError)):
             measure.run(*args)
-        assert intake.complete.call_args.args[2] == "failed" and not storage
-        assert len([s for s in sends if s["method"]=="POST"]) == (0 if fault=="raw_key" else 1)
+        assert intake.complete.call_args.args[2:5] == ("failed", {}, None)
+        posts = [s for s in sends if s["method"] == "POST"]
+        if fault == "raw_key":
+            assert not posts and not ledger and not storage
+            return
+        [post] = posts
+        [receipt] = ledger
+        journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
+        doc = journal.read_interrupted_call("icp-ICP-s1", sha256(post["body"]).hexdigest())
+        assert doc["outcome"] == "unverified_response" and doc["complete"] is False
+        assert base64.b64decode(doc["body_b64"]) == study.encoded(result)
+        assert doc["response_sha256"] == receipt["p_hash"]
+        # Only the raw failure and its recovery pointer, never a decision.
+        assert len(storage) == 2 and all("/interrupted-" in key for key in storage)
         if fault=="missing_cost": assert ledger[0]["p_cost"] is None
     else:
         assert measure.run(*args) == 1

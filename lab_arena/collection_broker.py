@@ -812,7 +812,7 @@ class CollectionBroker:
                 # Record the charge even if private response storage is unavailable.
                 exchange_error = True
         if (openrouter_post and response.status == 200 and not exchange_saved
-                and (identity_mismatch or contains_credential or cost is None)):
+                and (identity_mismatch or contains_credential or cost is None or exchange_error)):
             raw_capture_failed = capture_failed(response, upstream_id, "unverified_response", ended_ms)
         self._record_call(
             request_id, scoped, p_hash=digest(response.body), p_cost=cost,
@@ -833,8 +833,6 @@ class CollectionBroker:
                 watch.add(request_id, None, None)
         if provider == "openrouter" and response.status == 200 and not contains_credential and not identity_mismatch:
             self._record_usage(request_id, body)
-        if exchange_error:
-            raise CollectionCallError("provider response capture failed after billing was recorded") from None
         if provider == "openrouter" and response.status == 429 and hasattr(self.intake, "respect_retry_after"):
             # The receipt trigger already applied the default cooldown. Honor a
             # longer provider delay without touching the unresolved cost.
@@ -852,6 +850,8 @@ class CollectionBroker:
                     request_id, digest(response.body), body["error"]["metadata"]["limit_source"]
                 )
             raise RawCaptureError("provider response capture failed after billing was recorded") from None
+        if exchange_error:
+            raise CollectionCallError("provider response capture failed after billing was recorded") from None
         # A vendor usage/generation cost, including a nonzero one, always wins.
         # Only attest an authenticated pre-generation HTTP
         # refusal with a proved zero auxiliary-service ceiling. A failed lookup

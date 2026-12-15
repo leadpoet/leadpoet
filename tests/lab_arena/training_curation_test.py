@@ -74,6 +74,33 @@ def test_structural_verdict_cases_flag_required_primary_and_semantic_review():
         "generated_thinking_quality_unreviewed"]
 
 
+def test_flag_manifest_hashes_each_row_once_in_source_order(monkeypatch):
+    projected = {"record_id": "z", "label": {"class": "other"}}
+    flagged = {"candidate_id": "a", "schema_version": training_steps.RECORD_SCHEMA_VERSION}
+    plain = {"record_id": "b"}
+    splits = {"train": [projected, plain], "eval": [flagged], "analysis": []}
+    projection = {"signals": []}
+    digest = contracts.document_hash
+    expected = {name: [digest(row) for row in rows] for name, rows in splits.items()}
+    calls = []
+
+    def count(value):
+        if any(value is row for row in (projected, flagged, plain)):
+            calls.append(value)
+        return digest(value)
+
+    monkeypatch.setattr(contracts, "document_hash", count)
+    result = training_curation.flag_manifest(splits, "source", {"z": projection})
+    assert result["source_record_hashes"] == expected
+    first, second = result["flagged_records"]
+    assert first["record_hash"] == expected["eval"][0]
+    assert first["reasons"] == ["observed_action_quality_unreviewed"]
+    assert second["record_hash"] == expected["train"][0]
+    assert second["retained_verdict"] == projection and second["reasons"] == []
+    assert result.pop("curation_version") == digest(result)
+    assert calls == [projected, plain, flagged]
+
+
 def test_raw_identity_and_reviewed_selection_fail_closed():
     source, splits, manifest, curation, split = _qual()
     plain, plain_manifest = training_dataset.build([source])

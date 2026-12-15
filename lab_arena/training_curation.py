@@ -99,20 +99,24 @@ def qualification_flags(record, projection=None):
 
 def flag_manifest(splits, source_version, projections=None):
     entries = []
+    source_hashes = {}
     for split in ("train", "eval", "analysis"):
+        source_hashes[split] = []
         for record in splits[split]:
-            projection = (projections or {}).get(_identity(record))
+            identity = _identity(record)
+            projection = (projections or {}).get(identity)
             reasons = qualification_flags(record, projection)
+            record_hash = contracts.document_hash(record)
+            source_hashes[split].append(record_hash)
             if reasons or projection is not None:
-                entries.append({"record_id": _identity(record),
-                                "record_hash": contracts.document_hash(record),
+                entries.append({"record_id": identity,
+                                "record_hash": record_hash,
                                 "source_example_hash": (record.get("meta") or {}).get("example_hash"),
                                 "split": split, "reasons": reasons,
                                 "retained_verdict": projection})
     result = {"schema_version": SCHEMA_VERSION, "source_dataset_version": source_version,
               "training_permission": copy.deepcopy(training_dataset.TRAINING_PERMISSION),
-              "source_record_hashes": {name: [contracts.document_hash(row) for row in splits[name]]
-                                       for name in ("train", "eval", "analysis")},
+              "source_record_hashes": source_hashes,
               "flagged_records": sorted(entries, key=lambda item: (item["split"], item["record_id"]))}
     result["curation_version"] = contracts.document_hash(result)
     return result

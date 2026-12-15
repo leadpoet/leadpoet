@@ -896,6 +896,14 @@ def _build(examples: Iterable[Mapping[str, Any]], rules: Rules, split_groups: Op
     return splits, manifest
 
 
+def _evidence_hash(fields: Dict[str, str]) -> str:
+    # Standalone checks can receive unbounded fields. Use an upper bound
+    # on raw UTF-8 bytes without first encoding a potentially huge string.
+    if sum(len(s) if s.isascii() else 4 * len(s) for s in fields.values()) > _MAX_SOURCE_BYTES:
+        return _hash(fields)
+    return contracts.hash_bytes(contracts.canonical_json(fields).encode("utf-8"))
+
+
 def _retained_evidence_keys(record: Mapping[str, Any]) -> Dict[str, set[str]]:
     """Exact decision-input content and source, independent of verdict metadata.
 
@@ -911,12 +919,12 @@ def _retained_evidence_keys(record: Mapping[str, Any]) -> Dict[str, set[str]]:
         if kind in {"verifier_source_quote", "retained_page_excerpt"}:
             text, url = item.get("text"), item.get("url")
             if _source_url(url) and isinstance(text, str) and text.strip():
-                keys["text_source"].add(_hash({"url": url, "text": text}))
+                keys["text_source"].add(_evidence_hash({"url": url, "text": text}))
         elif kind == "structured_provider_fact":
             fields = ("provider", "source_field", "employee_count", "url", "website")
             if (all(isinstance(item.get(key), str) and item[key].strip() for key in fields)
                     and _source_url(item["url"]) and _source_url(item["website"])):
-                keys["provider_fact_source"].add(_hash({key: item[key] for key in fields}))
+                keys["provider_fact_source"].add(_evidence_hash({key: item[key] for key in fields}))
     return keys
 
 
@@ -927,9 +935,9 @@ def evaluation_checks(splits, rules):
                 if record["group_keys"].get(key)}
     overlaps = {key: len(values("train", key) & values("eval", key))
                 for key in ("company_cluster", "icp_fingerprint", "source_family")}
-    episodes = {name: {_episode_key(record) for record in splits[name]} - {None}
+    episodes = {name: {_episode_key(record) for record in splits[name]}
                 for name in ("train", "eval")}
-    overlaps["episode"] = len(episodes["train"] & episodes["eval"])
+    overlaps["episode"] = len((episodes["train"] & episodes["eval"]) - {None})
     evidence = {name: {"text_source": set(), "provider_fact_source": set()}
                 for name in ("train", "eval")}
     for name in evidence:
@@ -944,7 +952,7 @@ def evaluation_checks(splits, rules):
         ranges[name] = {"min": dates[0] if dates else None, "max": dates[-1] if dates else None,
                         "missing_or_invalid": len(records) - len(dates)}
     reasons = ["empty_" + name for name in ("train", "eval") if not splits[name]]
-    if any(_episode_key(record) is None for name in ("train", "eval") for record in splits[name]):
+    if any(None in keys for keys in episodes.values()):
         reasons.append("episode_identity_unverified")
     if overlaps["company_cluster"] or overlaps["episode"] or (
             rules.eval_mode == "company_and_icp" and overlaps["icp_fingerprint"]):

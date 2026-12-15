@@ -1462,7 +1462,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
                  "WHERE enabled AND purpose LIKE %s AND purpose LIKE %s",
                  ("SN71 P-panel GPT-6.2-Sol %", "%safety retention in effect%"), owner=True) == [3, 6, 1_800_000]
-    for stage in collection_p_panel_spec.SOL_STAGES:
+    for stage in ("sol_p10", "sol_p9", "sol_p8"):
         _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
         nb_routes = collection_p_panel_spec.stage_routes(stage)
         assert nb_routes == {ranked_campaign.SOL: "azure"} and nb_routes in ranked_campaign.EVALUATION_ROUTE_SETS
@@ -1581,3 +1581,41 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
               for stages in collection_p_panel_spec.PICK_STAGES.values() for stage in stages[1:]]
     assert p.sql("SELECT count(*) FROM public.collection_evaluation_rosters WHERE batch_id = ANY(%s)",
                  (others,), owner=True) == 0
+
+    # 34. Migration 972: Sol's azure route stalled, so its P-panel arm moves to Sol's openai route under the same
+    # named allowance (Gavin, December 15). Three Sol rosters on "openai", the same units as the azure ones, one
+    # canary per panel (slots 0 and 1, which the canary gate fixes); every azure Sol approval is disabled, none
+    # deleted, so no azure Sol receipt can be selected again.
+    install(p, 972)
+    install(p, 972)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 148
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s AND purpose LIKE %s",
+                 ("SN71 P-panel GPT-6.2-Sol openai route %", "%safety retention in effect%"), owner=True) == [3, 6, 1_800_000]
+    assert p.sql("SELECT jsonb_build_array(count(*) FILTER (WHERE enabled),count(*)) FROM arena_ops.approved_scopes "
+                 "WHERE purpose LIKE %s AND purpose NOT LIKE %s",
+                 ("SN71 P-panel GPT-6.2-Sol %", "SN71 P-panel GPT-6.2-Sol openai route %"), owner=True) == [0, 3]
+    for stage in ("sol_openai_p10", "sol_openai_p9", "sol_openai_p8"):
+        azure = "sol_" + stage.removeprefix("sol_openai_")
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(azure, "canary", True)
+        _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+        nb_routes = collection_p_panel_spec.stage_routes(stage)
+        assert nb_routes == {ranked_campaign.SOL: "openai"} and nb_routes in ranked_campaign.EVALUATION_ROUTE_SETS
+        named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                                collection_p_panel_spec.stage_caps(stage), nb_routes)
+        assert named_rosters[stage][1] == named_rosters[azure][1]
+        assert claim_named(stage, ranked_campaign.SOL) is None
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "slots:2-52", True)
+        canary = prioritize(stage, "canary", True)
+        assert (canary["applied"], canary["slot_count"]) == (True, 2)
+        nb_cases = named_rosters[stage][1]
+        for slot in (0, 1):
+            job = claim_named(stage, ranked_campaign.SOL)
+            assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                nb_batch, slot, nb_cases[slot], 300_000)
+            settle_eval(job, "openai", f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                        roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+        assert p.sql(canary_sql, (nb_batch,), owner=True) is True
+        assert claim_named(stage, ranked_campaign.SOL) is None

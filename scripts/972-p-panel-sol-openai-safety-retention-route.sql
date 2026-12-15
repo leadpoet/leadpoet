@@ -312,7 +312,8 @@ BEGIN
     '7dd1d25689b55b10f6b799508ecaeb23f5e6b107c3dc37fd58b0e8fef9877ad5',
     '06b93d5eba23ed3427bf63f6d6f85dc06c93bc80ac2b43900e187c9be539f4d5',
     '221abeb5bb09c0b7405892621759a2beccdbd5f934773988d9dd10bcc79c3671');
-  IF disabled<>15 OR EXISTS (SELECT FROM arena_ops.approved_scopes
+  -- Production holds all 15 (954 and 956-958); a database without 956-958 holds the three canaries.
+  IF disabled NOT IN (3,15) OR EXISTS (SELECT FROM arena_ops.approved_scopes
       WHERE enabled AND purpose LIKE 'SN71 P-panel GPT-6.2-Sol %' AND purpose NOT LIKE 'SN71 P-panel GPT-6.2-Sol openai route %')
   THEN RAISE EXCEPTION 'azure Sol approvals differ: % disabled',disabled; END IF;
  END IF;

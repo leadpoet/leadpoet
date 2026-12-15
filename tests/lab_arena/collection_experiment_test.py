@@ -71,6 +71,28 @@ def pub(key):
     )
 
 
+@pytest.mark.parametrize(("status", "unresolved"), [("failed", 2), ("running", 0)])
+def test_private_audit_does_not_present_unresolved_charges_as_final(tmp_path, status, unresolved):
+    spec = xp.load_experiment(settings(), {})
+    case, arm, _ = spec.slots[0]
+    row = dict(job_id=str(uuid4()), batch_id=spec.batch_id, status=status, slot=0, attempt=1,
+               model=arm["model"], scenario_id=case["scenario_id"], harness_commit=xp.source_revisions(spec.raw)[0],
+               artifact_sha256=None, unresolved=unresolved, miner_cost_microusd=7, generator_calls=1)
+    db = SimpleNamespace(rpc=lambda name, args: [row.copy()])
+    objects = LocalObjectStore(tmp_path / "store")
+    pending = tmp_path / "pending.zip"
+    metadata = exports.write_dataset(spec, db, objects, pending)
+    assert metadata["miner_cost_microusd"] is None and metadata["unknown_miner_bills"] == unresolved
+    assert metadata["settled_miner_cost_microusd"] == 7
+    row.update(status="failed", unresolved=0, miner_cost_microusd=11)
+    final = exports.write_dataset(spec, db, objects, tmp_path / "settled.zip")
+    assert final["miner_cost_microusd"] == 11 and final["unknown_miner_bills"] == 0
+    with ZipFile(pending) as archive:
+        assert json.loads(archive.read("metadata.json")) == metadata
+        original = json.loads(archive.read(f"{row['job_id']}/job.json"))
+        assert original["unresolved"] == unresolved and original["status"] == status
+
+
 def test_budget_settings_and_routing_bind_every_arm_and_repeat():
     raw = settings()
     alt = dict(raw["arms"][0], id="fresh", role="expert", repeats=1)
@@ -630,6 +652,9 @@ def test_real_harness_checkpoint_and_archive_under_funded_job_contract(
             full_trajectories=True,
         )
         assert metadata["pending_runs"] == [{"run_id": pending_id, "slot": j["slot"], "reason": "billing_pending"}]
+        assert metadata["unknown_miner_bills"] == 1
+        assert metadata["miner_cost_microusd"] is None and metadata["cost_per_kept_row_microusd"] is None
+        assert metadata["settled_miner_cost_microusd"] == 2 * j["miner_cost_microusd"]
         assert (
             metadata["trajectory_rows"] == metadata["verified_failures"] == 1
             and metadata.get("correction_pairs", 0) == 0

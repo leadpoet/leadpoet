@@ -1090,16 +1090,23 @@ def _build(examples, rules=None, *, host_observed=False, full_thinking_candidate
     record_groups = {}
     counts = Counter()
     for example in examples:
-        episode = source_groups.add(example, production_rounds_only=rules.production_rounds_only,
-                                    eval_mode=rules.eval_mode)
+        # Source linking and step selection each require their own schema.
+        # Verify the bytes once if either recognizes this export.
+        schema = example.get('schema_version')
         source = example.get('example_hash')
+        hash_matches = (schema in (training_dataset.EXAMPLE_SCHEMA_VERSION, training_export.SCHEMA_VERSION)
+                        and source == contracts.document_hash({k: v for k, v in example.items() if k != 'example_hash'}))
+        episode = None
+        if hash_matches and schema == training_dataset.EXAMPLE_SCHEMA_VERSION and isinstance(example, Mapping):
+            episode = source_groups._add_verified(example, production_rounds_only=rules.production_rounds_only,
+                                                  eval_mode=rules.eval_mode)
         sources.add(source if isinstance(source, str) and contracts.SHA256_RE.fullmatch(source) else 'invalid_example_hash')
         reason = None
-        if example.get('schema_version') != training_export.SCHEMA_VERSION:
+        if schema != training_export.SCHEMA_VERSION:
             reason = 'example_schema_unsupported'
-        elif source != contracts.document_hash({k: v for k, v in example.items() if k != 'example_hash'}):
+        elif not hash_matches:
             reason = 'example_hash_mismatch'
-        elif rules.production_rounds_only and (not training_dataset._PRODUCTION_ROUND_RE.fullmatch(str(example.get('round_id', ''))) or example.get('round_status') != 'published'):
+        elif rules.production_rounds_only and not training_dataset._published_round(example):
             reason = 'not_a_published_production_round'
         elif episode is None:
             reason = 'episode_identity_unverified'

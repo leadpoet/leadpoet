@@ -85,6 +85,37 @@ def records(example):
     return splits['train'] + splits['eval'], manifest
 
 
+def test_each_export_is_verified_once_before_linking_or_selecting(monkeypatch):
+    valid = fixture()
+    edited = copy.deepcopy(valid)
+    edited['submission_id'] = 'edited-without-resealing'
+    hashed = []
+    original = c.document_hash
+
+    def count(document):
+        if isinstance(document, dict) and document.get('schema_version') == valid['schema_version']:
+            hashed.append(document['submission_id'])
+        return original(document)
+
+    monkeypatch.setattr(c, 'document_hash', count)
+    splits, manifest = steps.build(iter([edited, valid]))
+    assert len(splits['train'] + splits['eval']) == 1
+    assert splits['analysis'] == [{'source_example_hash': valid['example_hash'], 'reason': 'example_hash_mismatch'}]
+    assert manifest['split_source_hashes'] == [valid['example_hash']]
+    assert hashed == [edited['submission_id'], valid['submission_id']]
+
+
+def test_step_and_link_schema_checks_are_independent(monkeypatch):
+    step = fixture()
+    source = seal(dict(step, schema_version='other-schema'))
+    monkeypatch.setattr(steps.training_dataset, 'EXAMPLE_SCHEMA_VERSION', source['schema_version'])
+    splits, manifest = steps.build([step, dict(step, submission_id='edited'), source])
+    assert manifest['split_source_hashes'] == [source['example_hash']]
+    assert sorted(row['reason'] for row in splits['analysis']) == [
+        'episode_identity_unverified', 'example_hash_mismatch', 'example_schema_unsupported',
+    ]
+
+
 def test_observed_not_correct_and_no_future_labels():
     rows, manifest = records(fixture())
     assert len(rows) == 1

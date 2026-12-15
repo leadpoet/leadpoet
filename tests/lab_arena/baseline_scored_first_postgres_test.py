@@ -13,6 +13,7 @@ from lab_arena import capacity, contracts, public_dashboard, verify
 from leadpoet_canonical import arena_weights
 from qualification.scoring.arena_integrity import canonical_company_identity
 from tests.lab_arena import test_lab_arena_service_round as fixtures
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.lab_arena.baseline_cost_zero_round_test import _accepted_state
 from tests.lab_arena.lab_arena_pg_harness import (
     CURRENT_SERVICE_MIGRATIONS, CURRENT_REWARD_SERVICE_MIGRATIONS,

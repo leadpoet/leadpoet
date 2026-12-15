@@ -25,6 +25,7 @@ from lab_arena.promotion import GitPromoter
 from lab_arena.store import ArenaStoreError
 from qualification.scoring.competition import apply_company_judgment_context, _merge_contact_breakdown
 from tests.lab_arena import test_lab_arena_service_round as fixtures
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.lab_arena.company_quality_round_test import QualityHarness
 from tests.lab_arena.contact_round_test import _claim, _contact_icps, _contact_result
 from tests.lab_arena.lab_arena_pg_harness import current_service_database

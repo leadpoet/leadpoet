@@ -130,3 +130,32 @@ def test_offline_price_check_rejects_contradictory_provider_usage(tmp_path, prov
     job = {"slot": 0, "artifact_sha256": ref["sha256"], "job_id": "job"}
     with pytest.raises(ValueError, match="invalid recorded bill"):
         worker._failed_bill(objects, "batch", job)
+
+
+@pytest.mark.parametrize("roster", ["open27b", "submit_checks", "qwen_submit_checks"])
+def test_ranked_report_keeps_failed_spend_with_its_own_arm(roster, monkeypatch, capsys, tmp_path):
+    from lab_arena import collection_ranked_spec as ranked, collection_ranked_worker, ranked_cases
+    from scripts import collection_ranked_prospecting
+
+    spec = ranked.load(ranked.plan(**{roster: True})[0])
+    arm = spec.slots[1][1]
+    job = failed(spec, ranked_cases.HARNESS_COMMIT, arm["budget_microusd"], slot=1)
+    bill = dict(job, miner_cost_microusd=0, unresolved=1)
+    install(monkeypatch, job, [bill])
+    monkeypatch.setattr(collection_ranked_worker, "installed_harness", lambda _: None)
+    for cost, pending in [(0, 1), (13, 1), (21, 0)]:
+        bill.update(miner_cost_microusd=cost, unresolved=pending)
+        assert collection_ranked_prospecting.cli([
+            "report", "--experiment-inputs", str(tmp_path), "--" + roster.replace("_", "-")
+        ]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["matched_cases_verified"] == 0
+        assert report["both_canary_submissions_and_bills_verified"] is False
+        rows = report["models"] if roster == "open27b" else report["arms"]
+        row = rows[arm.get("arm", arm["model"])]
+        assert row["outcomes"] == {"failed": 1} and row["failed"] == 1
+        assert row["failed_settled_microusd"] == (cost or None)
+        assert row["failed_billing_incomplete"] == pending
+        assert row["settled_microusd_on_verified"] == row["finished_verified"] == row["lead_slots_graded"] == 0
+        assert sum(r["failed"] for r in rows.values()) == 1
+        assert sum(r["failed_settled_microusd"] or 0 for r in rows.values()) == cost

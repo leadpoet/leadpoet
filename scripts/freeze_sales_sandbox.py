@@ -1134,19 +1134,20 @@ class _CaseMap:
 
 
 def _write_jsonl(stream, rows):
-    """Hash the exact bytes written, including the newline on each record."""
+    """Count records and hash the exact bytes written, including each newline."""
     digest = sha256()
-    for row in rows:
+    count = 0
+    for count, row in enumerate(rows, 1):
         line = encoded(row)
         stream.write(line)
         digest.update(line)
-    return digest.hexdigest()
+    return count, digest.hexdigest()
 
 
 def _write_recipe(directory, name, rows):
     with (directory / "arms" / f"{name}.jsonl").open("xb") as stream:
-        checksum = _write_jsonl(stream, rows)
-    return {"examples": len(rows), "sha256": checksum}
+        count, checksum = _write_jsonl(stream, rows)
+    return {"examples": count, "sha256": checksum}
 
 
 def _write_arms(directory, arms, *, plain_forks=None, bounded_forks=None):
@@ -1568,7 +1569,9 @@ class FrozenBundle:
         recipe, count = self._recipe(arm, control, keep_short_reasoning)
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=output.parent) as temp:
-            checksum = _write_jsonl(temp, self._examples(arm, recipe, keep_short_reasoning))
+            written, checksum = _write_jsonl(temp, self._examples(arm, recipe, keep_short_reasoning))
+            if type(count) is not int or written != count:
+                raise ValueError("materialized example count differs from training recipe")
             temp.flush()
             os.fsync(temp.fileno())
             # The private freeze must stay immutable until each output is linked.

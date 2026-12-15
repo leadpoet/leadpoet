@@ -413,9 +413,8 @@ def build(path, digest, agent, poet, output, *, pilot=False, batches=(), coverag
                                ("same-case.jsonl", [r[1] for r in rows]),
                                ("without-control.jsonl", uncontrolled)):
             with (root / name).open("xb") as stream:
-                for example in examples:
-                    stream.write(freeze.encoded(example))
-            result["files"][name] = freeze._file_sha256(root / name)
+                _, checksum = freeze._write_jsonl(stream, examples)
+            result["files"][name] = checksum
         manifest = freeze.encoded(result)
         (root / "manifest.json").write_bytes(manifest)
         if coverage:

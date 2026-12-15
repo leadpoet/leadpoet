@@ -951,18 +951,27 @@ def evaluation_checks(splits, rules):
             "source_family_counts": {name: len(values(name, "source_family")) for name in splits}}
 
 
-def review_sample(splits, size, seed="leadpoet-arena-review-v1"):
+_REVIEW_SEED = "leadpoet-arena-review-v1"
+
+
+def review_sample(splits, size, seed=_REVIEW_SEED):
     """Deterministic round-robin strata; originals are referenced, never edited."""
+    return _review_sample(splits, size, seed=seed)
+
+
+def _review_sample(splits, size, *, seed=_REVIEW_SEED, verified_hashes=None):
     if type(size) is not int or size < 0:
         raise ValueError("review sample size must be nonnegative")
     strata = {}
     for split, records in splits.items():
-        for record in records:
+        for index, record in enumerate(records):
             kinds = tuple(sorted({item["content_kind"] for item in record["input"]["source_evidence"]}))
             key = (split, record["label"]["class"], kinds)
-            strata.setdefault(key, []).append(record)
+            digest = verified_hashes[split][index] if verified_hashes is not None else _hash(record)
+            strata.setdefault(key, []).append((record, digest))
     for records in strata.values():
-        records.sort(key=lambda record: _hash([seed, record["record_id"], _hash(record)]))
+        records.sort(key=lambda pair: _hash([seed, pair[0]["record_id"], pair[1]]))
+        records.reverse()  # Pop from the end in stable rank order, including ties.
     selected = []
     keys = sorted(strata)
     while keys and len(selected) < size:
@@ -970,8 +979,8 @@ def review_sample(splits, size, seed="leadpoet-arena-review-v1"):
         for key in keys:
             if len(selected) >= size:
                 break
-            record = strata[key].pop(0)
-            selected.append({"record_id": record["record_id"], "record_hash": _hash(record),
+            record, digest = strata[key].pop()
+            selected.append({"record_id": record["record_id"], "record_hash": digest,
                              "record_file": key[0] + ".jsonl", "original_label": copy.deepcopy(record["label"]),
                              "label_provenance": copy.deepcopy(record["label_provenance"]), "input_provenance": copy.deepcopy(record["meta"]),
                              "evidence_kinds": list(key[2]), "human_review_status": "unreviewed",

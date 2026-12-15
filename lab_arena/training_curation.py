@@ -125,11 +125,11 @@ def flag_manifest(splits, source_version, projections=None):
 def review_sample(splits, size, source_manifest, curation_manifest):
     """Use the established qualification strata; adapt other candidate types."""
     _check_manifest_binding(source_manifest, curation_manifest)
-    _check_split_binding(splits, source_manifest, curation_manifest)
+    hashes = _check_split_binding(splits, source_manifest, curation_manifest)
     first = next((row for name in ("train", "eval", "analysis") for row in splits[name]
                   if "record_id" in row or "candidate_id" in row), None)
     if first is not None and "record_id" in first:
-        result, summary = training_dataset.review_sample(splits, size)
+        result, summary = training_dataset._review_sample(splits, size, verified_hashes=hashes)
         for row in result:
             row["source_dataset_version"] = source_manifest["dataset_version"]
             row["curation_version"] = curation_manifest["curation_version"]
@@ -195,6 +195,7 @@ def _check_split_binding(splits, source_manifest, curation_manifest):
         if source_manifest.get("split_hashes") != {
                 name: contracts.document_hash(splits[name]) for name in names}:
             raise ValueError("curation_split_mismatch")
+    return hashes
 
 
 def apply_review(splits, source_manifest, decisions, curation_manifest):

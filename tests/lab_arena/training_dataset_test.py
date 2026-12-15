@@ -917,6 +917,44 @@ def test_review_is_deterministic_stratified_and_does_not_edit_originals():
     assert manifest["rules"] == dataset.build(docs, dataset.Rules())[1]["rules"]
 
 
+def test_review_uses_freshly_verified_hashes_and_rejects_subsequent_edits(monkeypatch):
+    from lab_arena import training_curation
+
+    docs = [example(str(i), [row(0, claim(f"C{i}", f"c{i}.com", f"c{i}"), "qualified")])
+            for i in range(6)]
+    splits, manifest = dataset.build(docs)
+    curation = training_curation.flag_manifest(splits, manifest["dataset_version"])
+    rows = [item for records in splits.values() for item in records]
+    digest = dataset.contracts.document_hash
+    calls = []
+
+    def count(value):
+        if any(value is record for record in rows):
+            calls.append(value["record_id"])
+        return digest(value)
+
+    monkeypatch.setattr(dataset.contracts, "document_hash", count)
+    review, _ = training_curation.review_sample(splits, 3, manifest, curation)
+    assert len(review) == 3
+    assert sorted(calls) == sorted(record["record_id"] for record in rows)
+    expected = {record["record_id"]: digest(record) for record in rows}
+    assert all(item["record_hash"] == expected[item["record_id"]] for item in review)
+    rows[0]["input"]["company"]["company_name"] = "changed"
+    with pytest.raises(ValueError, match="curation_split_mismatch"):
+        training_curation.review_sample(splits, 3, manifest, curation)
+
+
+def test_review_preserves_stable_order_when_ranks_tie(monkeypatch):
+    rows = [row(i, claim(f"C{i}", f"c{i}.com", f"c{i}"), "qualified") for i in range(4)]
+    records = dataset.records_from_example(example(rows=rows))
+    records[1]["record_id"] = records[0]["record_id"]
+    digest = dataset._hash
+    monkeypatch.setattr(dataset, "_hash", lambda value: "tied" if isinstance(value, list) else digest(value))
+    review, _ = dataset.review_sample({"train": records}, len(records))
+    assert [item["record_hash"] for item in review] == [digest(record) for record in records]
+    assert dataset.review_sample({"train": records}, 0)[0] == []
+
+
 def test_review_cli_private_and_cleanup(tmp_path, monkeypatch, capsys):
     source = tmp_path / "source.json"
     source.write_text(json.dumps(example(rows=[row(0, claim(), "qualified")])))

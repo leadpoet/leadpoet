@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 from types import SimpleNamespace
@@ -280,6 +281,24 @@ def test_provider_error_or_uncertain_cost_leaves_the_job_incomplete_without_furt
     assert index["status"] == "completed" and index["complete"] is False
 
 
+def test_replies_remain_recoverable_when_the_journal_cannot_be_sealed(block):
+    class FailedIndex(Objects):
+        def put(self, key, value):
+            if key.endswith("/research-events/index.json"):
+                raise OSError("journal seal failed")
+            super().put(key, value)
+
+    objects, job = FailedIndex(), job_for(block)
+    lookup = ev.EvidenceLookup(ev.EvidenceCases(block.index), grant=block.grant, objects=objects)
+    with pytest.raises(OSError, match="journal seal failed"):
+        lookup(job, Broker())
+    for step in ev.STEPS:
+        key = f"collection/{job['batch_id']}/{job['job_id']}/saved/evidence-raw-{step}.json"
+        pointer = json.loads(objects.data[key])
+        raw = ev.read_artifact(objects, job["batch_id"], job["job_id"], "evidence-raw-" + step, pointer, 1 << 20)
+        assert json.loads(base64.b64decode(raw["body_b64"])) == REPLIES[step][0]
+
+
 def test_interruption_saves_the_journal_and_recovery_pointer(block):
     broker = Broker({**REPLIES, "news": RuntimeError("worker stopped")})
     objects = Objects()
@@ -368,6 +387,13 @@ def test_governed_run_and_export_shape(block, tmp_path, monkeypatch):
     assert info["raw_sha256"].startswith("sha256:")
     assert provenance[0]["cost_microusd"] == 268_000 and len(provenance[0]["event_hashes"]) == 9
 
+    key, = [k for k in objects.data if k.endswith("evidence-raw-info-" + info["raw_sha256"][7:] + ".json")]
+    objects.data[key] = b"{}"
+    retry = tmp_path / "corrupt.zip"
+    with pytest.raises(ValueError, match="stored evidence"):
+        ev.export_evidence_pack(block.spec, database, objects, retry)
+    assert not retry.exists()
+
 
 def test_incomplete_run_is_unpaid_and_never_exported(block, tmp_path, monkeypatch):
     job = job_for(block)
@@ -411,7 +437,6 @@ def test_a_credential_shaped_reply_is_kept_raw_but_never_trained_on_or_exported(
     assert evidence["parts"]["news"] == {"status": "error", "error": "privacy_refused", "result": None}
     # The paid reply is persisted byte for byte in the private store before the privacy check.
     raw = raw_reply(objects, evidence["provenance"]["news"]["raw_sha256"])
-    import base64
     assert json.loads(base64.b64decode(raw["body_b64"])) == leaked and raw["http_status"] == 200
     assert evidence["provenance"]["news"]["cost_microusd"] == 56_000
     journal = b"".join(v for k, v in objects.data.items() if "/research-events/" in k)
@@ -462,6 +487,73 @@ def test_inner_provider_status_inside_a_200_reply(block, body, status, error):
     evidence, _ = run(block, Broker({**REPLIES, "info": (body, 0 if status == "miss" else 100_000)}))
     assert (evidence["parts"]["info"]["status"], evidence["parts"]["info"]["error"]) == (status, error)
     assert ev.accepted(evidence) is (error is None)
+
+
+@pytest.mark.parametrize("reply", [
+    {"status": "failed", "result": {"data": None}},
+    {"status": "queued", "result": {"data": []}},
+    {"status": "completed", "result": {"status": "cancelled", "data": None}},
+    {"status": "completed", "result": {"data": None, "meta": {"status": 429}}},
+    {"status": "completed", "result": {"error": {"type": "server_error"}}},
+    {"status": "completed", "result": {"status": 500, "error": {"type": "not_found"}}},
+    {"status": "no_result", "result": {"data": [{"id": "conflict"}]}},
+    {"status": "completed", "result": {"data": [], "meta": {"message_type": "error"}}},
+    {"status": "completed", "result": {"data": [], "errors": [{"message": "try again"}]}},
+    {"status": "completed", "result": {"data": [{"error": "bad request"}]}},
+    {"status": "no_result", "result": {"data": False}},
+    {"status": "completed", "meta": {"resultFound": False}},
+    {"status": "completed", "billing": {"pricing_status": "final"}},
+    {},
+])
+def test_settled_provider_failure_is_not_company_evidence(block, reply):
+    broker = Broker({**REPLIES, "news": (reply, 56_000)})
+    evidence, objects = run(block, broker)
+    assert len(broker.sent) == 2 and not ev.accepted(evidence)
+    assert evidence["parts"]["news"] == {"status": "error", "error": "provider_inner_status", "result": None}
+    proof = evidence["provenance"]["news"]
+    assert proof["cost_microusd"] == 56_000
+    assert json.loads(base64.b64decode(raw_reply(objects, proof["raw_sha256"])["body_b64"])) == reply
+
+
+@pytest.mark.parametrize("contact", [None, {}, [], {"name": "Private fixture"}])
+def test_job_openings_keep_recruiter_details_only_in_private_capture(block, contact):
+    body = {"status": "completed", "result": {"data": [{"attributes": {"recruiter_data": contact}}]}}
+    broker = Broker({**REPLIES, "jobs": (body, 56_000)})
+    evidence, objects = run(block, broker)
+    assert ev.accepted(evidence) is (not contact)
+    if contact:
+        assert len(broker.sent) == 3 and evidence["checks"]["privacy"] is False
+        assert evidence["parts"]["jobs"]["error"] == "privacy_refused"
+        raw = raw_reply(objects, evidence["provenance"]["jobs"]["raw_sha256"])
+        assert json.loads(base64.b64decode(raw["body_b64"])) == body
+        assert all(b"Private fixture" not in v for k, v in objects.data.items() if "/research-events/" in k)
+
+
+@pytest.mark.parametrize("step, data", [("info", []), ("info", {}), ("news", {}), ("news", None)])
+def test_wrong_payload_type_is_not_a_verified_miss(block, step, data):
+    broker = Broker({**REPLIES, step: ({"status": 200, "data": data}, 0)})
+    evidence, _ = run(block, broker)
+    assert evidence["parts"][step]["error"] == "provider_inner_status"
+    assert not ev.accepted(evidence)
+
+
+def test_empty_feed_and_row_status_are_valid(block):
+    broker = Broker({**REPLIES, "news": ({"status": "completed", "result": {"data": []}}, 0),
+                     "jobs": ({"data": [{"id": "one", "status": "open"}]}, 56_000)})
+    evidence, _ = run(block, broker)
+    assert ev.accepted(evidence)
+    assert evidence["parts"]["news"]["status"] == "miss"
+
+
+def test_accepted_requires_complete_originals_and_explicit_checks(block):
+    evidence, _ = run(block, Broker())
+    assert ev.accepted(evidence)
+    assert not ev.accepted(dict(evidence, schema="other"))
+    assert not ev.accepted(dict(evidence, checks={}))
+    assert not ev.accepted(dict(evidence, event_hashes=[]))
+    assert not ev.accepted(dict(evidence, parts={}))
+    evidence["provenance"]["jobs"]["raw_sha256"] = None
+    assert not ev.accepted(evidence)
 
 
 def test_a_full_page_is_flagged_as_truncated(block):

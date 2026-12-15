@@ -4,7 +4,7 @@ A miner's signed Deepline grant pays for each call. The block grant names every 
 request a job may make. The vault admits only those requests, each bound to its own
 scenario. Every request, response and settled cost is journalled privately. A verified
 "no result" reply is a terminal answer; a provider error or an uncertain cost leaves the
-job incomplete and unpaid.
+job incomplete. Settled calls retain their receipts.
 """
 
 from __future__ import annotations
@@ -28,12 +28,14 @@ from lab_arena.collection_evidence_grant import (  # noqa: F401 (the plan and gr
 from lab_arena.collection_experiment import Experiment, finish_pool_job
 from lab_arena.collection_intake import GENERATOR_ROUTES, MAX_MICROUSD
 from lab_arena.collection_pool import LIVE_RESEARCH_POOL_SCOPE, POOL_PAYMENT_RULE, RESEARCH_BATCH_RATE, pool_target_microusd
+from lab_arena.collection_journal import WorkflowJournal
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_research_capture import INDEPENDENT_PAYERS
 from lab_arena.collection_trajectories import verified_grants
 from lab_arena.collection_workflow import read_artifact, store_artifact
 
 SCHEMA = "collection.company-evidence-pool.v1"
+RESULT_SCHEMA = "collection.company-evidence-result.v1"
 INDEX_SCHEMA = "collection.company-evidence-index.v1"
 PACK_VERSION = "poet-evidence-pack-v1"
 GUARD_REFUSAL = "missing verified collection funding"
@@ -84,33 +86,75 @@ def _unwrap(body):
     return body
 
 
-def _missing(body):
-    """A verified reply that carries no record at all: a terminal "no result"."""
-    body = _unwrap(body)
-    return body is None or body == [] or body == {}
-
-
-def _inner_status(body):
-    """Classify a status carried inside a verified HTTP 200 Deepline reply.
-
-    Checked against real raw-intent replies on 2026-12-09: a found record arrives as
-    status "completed" with result.data; a People Data Labs miss as status "no_result",
-    result.data null and a zero bill (classified a miss by _missing); an empty PredictLeads
-    list as result.data []. An inner 404 or a "not_found" error is a terminal miss. Any
-    other inner numeric status except 200 is an error, which leaves the job incomplete
-    and unpaid. Deepline's own text statuses are not numeric and are ignored.
-    """
-    for level in (body, body.get("result") if isinstance(body, dict) else None):
-        if not isinstance(level, dict):
+def _part_status(step, body):
+    """A settled bill doesn't prove a terminal result. Check provider envelopes, not billing status."""
+    if not isinstance(body, dict) or not body:
+        return "error"
+    result = body.get("result", body)
+    missing = False
+    found = None
+    for envelope in (body, body.get("result")):
+        if not isinstance(envelope, dict):
             continue
-        status, error = level.get("status"), level.get("error")
-        if isinstance(status, str) and status.isdigit():
-            status = int(status)
-        if status == 404 or (isinstance(error, dict) and error.get("type") == "not_found"):
-            return "miss"
-        if type(status) is int and status != 200:
+        for level in (envelope, envelope.get("meta")):
+            if not isinstance(level, dict):
+                continue
+            status, error = level.get("status"), level.get("error")
+            if status in (404, "404", "no_result", "not_found"):
+                missing = True
+            elif "status" in level and status not in (200, "200", "completed"):
+                return "error"
+            if isinstance(error, dict) and error.get("type") == "not_found":
+                missing = True
+            elif error:
+                return "error"
+            if (level.get("errors") or level.get("isError") or level.get("success") is False
+                    or level.get("message_type") in ("error", "failed")):
+                return "error"
+            if "resultFound" in level:
+                if type(level["resultFound"]) is not bool or found is not None and found != level["resultFound"]:
+                    return "error"
+                found = level["resultFound"]
+
+    payload = _unwrap(body)
+    has_data = isinstance(result, dict) and "data" in result
+    if missing:
+        if found is True:
             return "error"
-    return None
+        if has_data or not isinstance(payload, dict):
+            return "miss" if payload in (None, [], {}) else "error"
+        # A bare 404 or not_found can omit data entirely.
+        return "error" if any(k in payload for k in ("name", "website", "id")) else "miss"
+    if step == "info" and has_data and payload is None:
+        return "error" if found is True else "miss"
+    if step != "info" and payload == []:
+        return "miss"
+    if found is False:
+        return "error"
+    if step == "info":
+        valid = isinstance(payload, dict) and any(isinstance(payload.get(k), str) and payload[k].strip()
+                                                  for k in ("name", "website", "id"))
+    else:
+        valid = isinstance(payload, list) and all(isinstance(row, dict) and row and not row.get("error")
+                                                  and not row.get("errors") for row in payload)
+    return "ok" if valid else "error"
+
+
+def _privacy_refused(body):
+    # The credential filter alone does not recognize names and contact details.
+    _, redactions = training_capture.sanitize_training_value({"response": body})
+    if redactions:
+        return True
+    pending = [body]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if value.get("recruiter_data"):
+                return True
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return False
 
 
 def _records(body):
@@ -130,12 +174,13 @@ class EvidenceLookup:
         case = self.cases.load(job)
         journal = self.grant.bind(job, case, self.objects)
         trace, raw = {}, {}
+        recovery = WorkflowJournal(self.objects, job["batch_id"], job["job_id"])
 
         def keep_raw(request_id, http_status, data):
             # Every raw reply, refused and non-200 ones included, is stored privately before
             # any privacy check. The refusal later only gates training eligibility and export.
             step = request_id.removeprefix("evidence-")
-            raw[step] = store_artifact(self.objects, job["batch_id"], job["job_id"], "evidence-raw-" + step, {
+            raw[step] = recovery.save("evidence-raw-" + step, {
                 "request_id": request_id, "http_status": http_status, "body_b64": base64.b64encode(data).decode()})
 
         broker.raw_response_sink = keep_raw
@@ -187,22 +232,21 @@ class EvidenceLookup:
                 # and refused reservations end the plan here. No further spend.
                 settle("error", "budget_exhausted" if isinstance(exc, ReservationExceedsBudget) else "provider_unverified", None)
                 break
-            trace[sequence] = {"op": "deepline.execute", "request": params, "response": body}
             if type(actual) is not int or actual < 0:
                 settle("error", "cost_unverified", None, body=body)
                 break
-            _, redactions = training_capture.sanitize_training_value({"response": body})
-            if redactions:
+            if _privacy_refused(body):
                 privacy = False
                 settle("error", "privacy_refused", None, actual, body)
                 break
+            trace[sequence] = {"op": "deepline.execute", "request": params, "response": body}
             journal.append("gateway_result", sequence, {"step": step, "request_id": request_id,
                                                         "response": body, "actual_microusd": actual})
-            inner = _inner_status(body)
+            inner = _part_status(step, body)
             if inner == "error":
                 settle("error", "provider_inner_status", None, actual, body)
                 break
-            settle(inner or ("miss" if _missing(body) else "ok"), None, body, actual, body)
+            settle(inner, None, body, actual, body)
             records = _records(body)
             limit = params["payload"].get("limit")
             if step != "info" and parts[step]["status"] == "ok" and records is not None and limit and len(records) >= limit:
@@ -216,7 +260,7 @@ class EvidenceLookup:
         }
         index = journal.finish("completed")
         return {
-            "schema": "collection.company-evidence-result.v1",
+            "schema": RESULT_SCHEMA,
             "run": job["job_id"],
             "scenario_id": job["scenario_id"],
             "domain": case["domain"],
@@ -231,7 +275,29 @@ class EvidenceLookup:
 
 
 def accepted(evidence):
-    return evidence["complete"] is True and all(v is True for v in evidence["checks"].values())
+    """Require the complete fixed plan, including the original response links."""
+    checks = evidence.get("checks")
+    parts, proofs = evidence.get("parts"), evidence.get("provenance")
+    events = evidence.get("event_hashes")
+    if (evidence.get("schema") != RESULT_SCHEMA or evidence.get("complete") is not True
+            or not isinstance(checks, dict)
+            or set(checks) != {"complete_plan", "receipts", "privacy", "catalog_match"}
+            or not all(value is True for value in checks.values())
+            or not isinstance(events, list) or len(events) != 1 + 2 * len(STEPS)
+            or not all(isinstance(h, str) and contracts.SHA256_RE.fullmatch(h) for h in events)
+            or not all(isinstance(d, dict) and set(d) == set(STEPS) for d in (parts, proofs))):
+        return False
+    for step in STEPS:
+        part, proof = parts[step], proofs[step]
+        if not isinstance(part, dict) or not isinstance(proof, dict):
+            return False
+        body, cost, raw = part.get("result"), proof.get("cost_microusd"), proof.get("raw_sha256")
+        if (part.get("status") not in ("ok", "miss") or part.get("error") is not None
+                or type(cost) is not int or cost < 0 or not isinstance(raw, str) or not contracts.SHA256_RE.fullmatch(raw)
+                or _part_status(step, body) != part["status"] or _privacy_refused(body)
+                or contracts.document_hash(body) != proof.get("response_sha256")):
+            return False
+    return True
 
 
 def settled_microusd(evidence):
@@ -309,7 +375,8 @@ def run_evidence_pack(spec, lookup, intake, database, objects, transport, prices
         job = {**job, "task_scope": LIVE_RESEARCH_POOL_SCOPE, "terms_sha256": spec.raw["terms_sha256"],
                "deepline_funder": {k: tool_funder[k] for k in ("registration_id", "miner_hotkey", "owner_coldkey")}}
         evidence = lookup(job, CollectionBroker(intake, database, transport, job, pricing, routes=spec.routes, objects=objects))
-        if evidence["run"] != rid or evidence["scenario_id"] != job["scenario_id"] or evidence["grant_sha256"] != grant.sha256:
+        if (evidence["run"] != rid or evidence["scenario_id"] != job["scenario_id"]
+                or evidence["domain"] != grant.slots[job["scenario_id"]]["domain"] or evidence["grant_sha256"] != grant.sha256):
             raise ValueError("evidence differs from governed assignment")
         save = partial(store_artifact, objects, batch, rid)
         ok = accepted(evidence)
@@ -372,12 +439,15 @@ def export_evidence_pack(spec, database, objects, output):
         manifest = load("manifest", {"sha256": job["artifact_sha256"]}, 2 << 20)
         evidence = load("evidence", manifest["evidence"], 64 << 20)
         license_doc = load("license", manifest["license"], 1 << 20)
+        grant = EvidenceGrant(license_doc, evidence["grant_sha256"])
+        slot = grant.slots.get(job["scenario_id"])
         settled = settled_microusd(evidence) if accepted(evidence) else None
         if (manifest["job_id"] != rid or manifest["batch_id"] != batch
                 or manifest["settings_sha256"] != spec.settings_hash
-                or manifest["training_status"] != "accepted" or not accepted(evidence)
+                or manifest["training_status"] != "accepted"
                 or evidence["run"] != rid or evidence["scenario_id"] != job["scenario_id"]
-                or contracts.document_hash(license_doc) != evidence["grant_sha256"]
+                or not slot or slot["domain"] != evidence["domain"]
+                or license_doc["terms_sha256"] != spec.raw["terms_sha256"] or license_doc["model"] != job["model"]
                 or license_doc["batch_id"] != batch
                 or not settled or settled != tool["settled_microusd"] or settled != grant_auth["miner_cost_microusd"]):
             raise ValueError("evidence manifest differs from funded outcome")
@@ -390,6 +460,13 @@ def export_evidence_pack(spec, database, objects, output):
                   "fetched_at": evidence["fetched_at"]}
         for step in STEPS:
             part = evidence["parts"][step]
+            proof = evidence["provenance"][step]
+            raw = load("evidence-raw-" + step, {"sha256": proof["raw_sha256"]}, 4 << 20)
+            if (proof["parameters_hash"] != slot["request_hashes"][step]
+                    or raw["request_id"] != "evidence-" + step or raw["http_status"] != 200
+                    or contracts.document_hash(json.loads(base64.b64decode(raw["body_b64"], validate=True)))
+                    != proof["response_sha256"]):
+                raise ValueError("original reply or request differs from evidence manifest")
             record[step] = {"status": part["status"], "error": part["error"], "result": part["result"]}
         record["provenance"] = {step: evidence["provenance"][step] for step in STEPS}
         records.append(record)

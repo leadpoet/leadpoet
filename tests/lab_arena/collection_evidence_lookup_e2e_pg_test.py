@@ -46,7 +46,7 @@ from tests.lead_order_vault.vault_test import (
 
 MODEL = "qwen/qwen3.8-27b"
 DL = "dl_" + "e" * 40
-DOMAINS = ["acme.com", "globex.com", "initech.com", "zerocost.com"]
+DOMAINS = ["acme.com", "globex.com", "initech.com", "zerocost.com", "providererror.com"]
 COST = {"info": 0.1, "news": 0.056, "jobs": 0.056, "tech": 0.056}
 
 
@@ -85,6 +85,8 @@ def provider_reply(tool, payload, ident):
         result = {"data": [{"id": f"{step}-{domain}-1", "type": step, "attributes": {}}],
                   "meta": {"schema_version": "3.3", "record_state": "active", "count": 1, "message_type": "ok",
                            "redirects_to_domain": None, "parent_company_domain": None}}
+    if domain == "providererror.com" and step == "news":
+        result = {"data": [], "meta": {"status": 429}}
     cost = 0 if domain == "zerocost.com" else COST[step]
     return {"job_id": ident, "status": "completed", "result": result,
             "billing": {"credits_charged": round(cost * 10, 2), "cost_usd": cost, "pricing_status": "final",
@@ -201,15 +203,20 @@ def test_company_evidence_block_end_to_end(pool, tmp_path, monkeypatch):
                                                          lambda: 201))
                 except OSError:
                     outcomes.append("interrupted")
-        assert sorted(map(str, outcomes)) == ["1", "1", "1", "interrupted"]
+        assert sorted(map(str, outcomes)) == ["1", "1", "1", "1", "interrupted"]
         assert ev.run_evidence_pack(spec, lookup, governed, database, objects, None, lambda _: pricing,
                                     lambda hk: SimpleNamespace(coldkey=hk), lambda: 201) == 0  # block drained
 
     jobs = {ev.EvidenceGrant.deployed().slots[j["scenario_id"]]["domain"]: j for j in p.rpc("batch_jobs", spec.batch_id)}
     assert {d: j["status"] for d, j in jobs.items()} == {
-        "acme.com": "accepted", "globex.com": "accepted", "initech.com": "failed", "zerocost.com": "failed"}
-    # The vault saw exactly the compiled plan: 4 + 4 + 2 (interrupted before jobs) + 4 requests.
-    assert len(executed) == 14
+        "acme.com": "accepted", "globex.com": "accepted", "initech.com": "failed", "zerocost.com": "failed",
+        "providererror.com": "failed"}
+    # A billed provider error stops the plan after news. Keep both calls in the ledger.
+    assert p.sql("select count(*) from collection_calls where job_id=%s",
+                 (jobs["providererror.com"]["job_id"],), owner=True) == 2
+    assert p.sql("select jsonb_object_agg(request_id, cost_microusd) from collection_call_receipts where job_id=%s",
+                 (jobs["providererror.com"]["job_id"],), owner=True) == {"evidence-info": 100_000, "evidence-news": 56_000}
+    assert len(executed) == 16
     assert all(ev.request_hash({"tool": t, "payload": pl}) in ev.EvidenceGrant.deployed().by_hash for t, pl in executed)
     acme_cost = 100_000 + 3 * 56_000
     assert jobs["acme.com"]["price_microusd"] == -(-acme_cost * 15000 // 10000)

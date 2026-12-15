@@ -46,14 +46,18 @@ and a target on verified provider costs. No new miner terms, profile or vault im
   database consume refuses another scenario or batch. Ordinary research grants behave as before. The
   evidence module is imported only for an evidence grant.
 - **Runner** (`collection_evidence_lookup.py`): runs the four calls in order through the broker and
-  journals each one. A verified 200 reply with no result is `miss` and is paid. A non-200 reply, an
-  inner error, an uncertain cost, a budget refusal or a privacy-refused reply ends the plan. The job is
+  journals each one. A verified empty result or explicit provider miss inside HTTP 200 is `miss`.
+  Pending, failed, malformed or conflicting replies stop the plan, even with a final bill.
+  A non-200 reply, an uncertain cost, a budget refusal or a privacy refusal also stops it. The job is
   then incomplete and stays out of the export, but every settled call is still paid to its key owner
   (migration 907). A plan that settles at 0 closes as failed.
+- **Privacy:** a populated `recruiter_data` field keeps the reply in private capture only.
+  This includes a name without an email address. The exporter also checks older results.
 - **Capture:** each raw Deepline reply, non-200 and refused replies included, is stored as a private
-  artifact before any privacy check (`raw_response_sink` on the broker, off by default). Interruption
-  records list every raw reply by hash.
-- **Export:** accepted jobs export in Poet's `poet-evidence-pack-v1` shape, with parts
+  artifact and linked under `saved/evidence-raw-<step>.json` before privacy checks and settlement.
+  These links survive even if the research journal cannot be sealed.
+- **Export:** the exporter rechecks each part against its approved request, private original,
+  status, privacy checks and response hash. Accepted jobs export in Poet's `poet-evidence-pack-v1` shape, with parts
   `{status, error, result}` and costs, hashes and truncation flags under `provenance`.
 - **Tools:** the two missing operations are registered with price hints of 1.0 and 0.56 credits.
   The frozen catalog price still comes first, and an unpriced call is still refused.
@@ -104,8 +108,6 @@ in place is safe.
 - The shared privacy filter refuses any reply it would redact, and the job then stays out of the
   export (its settled calls are still paid). In the shadow run it fired on 1 of 20 replies: HubSpot's stock job text
   "let you in on a secret: there's…" reads as a `secret:` credential.
-- PredictLeads job rows carry `recruiter_data` (name, title, contact). It was empty in all 217 rows
-  sampled; a non-empty value would reach the export unless the privacy filter catches it.
 - PredictLeads lists only roles open today. Pages are capped at 100, and a full page is flagged
   `truncated`.
 - A job proves Deepline answered, not that the answer is right.

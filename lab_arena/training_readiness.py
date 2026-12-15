@@ -111,18 +111,18 @@ def build(examples: Iterable[Mapping[str, Any]], *, production_rounds_only: bool
         cohorts[(config.get("scorer_image_digest"), contracts.document_hash(config.get("scorer_policy") or {}))].append(example)
 
     qualification, qualification_totals = [], Counter()
+    rules = training_dataset.Rules(production_rounds_only=production_rounds_only)
+    # Cohorts have separate labels but share the same full source corpus and split rules.
+    groups = training_dataset._split_sources(valid, rules)
     for (image, policy), records in sorted(cohorts.items(), key=lambda item: str(item[0])):
-        # Keep the complete verified source graph even when labels are selected
-        # from one scorer cohort. Steps and thinking use this same corpus.
-        splits, manifest = training_dataset.build(
-            records, training_dataset.Rules(production_rounds_only=production_rounds_only),
-            split_sources=valid)
+        splits, manifest = training_dataset._build(records, rules, groups)
         counts = {name: len(items) for name, items in splits.items()}
         qualification_totals.update(counts)
         qualification.append({"scorer_image_digest": image, "scorer_policy_hash": policy,
                               "dataset_version": manifest["dataset_version"], "records": counts,
                               "selection": manifest["counts"],
                               "evaluation_checks": manifest.get("evaluation_checks", {})})
+    del groups  # Release the qualification graph before building the other datasets.
     steps, step_manifest = training_steps.build(valid, training_steps.Rules(production_rounds_only=production_rounds_only))
     thinking_splits, thinking_manifest = training_thinking.build(
         valid, training_steps.Rules(production_rounds_only=production_rounds_only))

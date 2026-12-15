@@ -742,21 +742,31 @@ def build(examples: Iterable[Mapping[str, Any]], rules: Rules = Rules(), *,
           split_sources: Optional[Iterable[Mapping[str, Any]]] = None) -> Tuple[Dict[str, List[dict]], Dict[str, Any]]:
     """Return ({train, eval, analysis}: records) and the dataset manifest."""
 
+    groups = _split_sources(split_sources, rules) if split_sources is not None else None
+    return _build(examples, rules, groups, curation_metadata=curation_metadata)
+
+
+def _split_sources(sources: Iterable[Mapping[str, Any]], rules: Rules) -> _SourceSplitGroups:
+    groups = _SourceSplitGroups()
+    for source in sources:
+        groups.add(source, production_rounds_only=rules.production_rounds_only, eval_mode=rules.eval_mode)
+        # Release each raw export before the source iterator parses the next.
+        del source
+    return groups
+
+
+def _build(examples: Iterable[Mapping[str, Any]], rules: Rules, split_groups: Optional[_SourceSplitGroups], *,
+           curation_metadata: Optional[dict] = None) -> Tuple[Dict[str, List[dict]], Dict[str, Any]]:
     sources, records, privacy_filtered = [], [], 0
-    clusters, source_groups = _Clusters(), _SourceSplitGroups()
-    if split_sources is not None:
-        for source in split_sources:
-            source_groups.add(source, production_rounds_only=rules.production_rounds_only,
-                              eval_mode=rules.eval_mode)
-            # Release each raw export before the source iterator parses the next.
-            del source
+    clusters = _Clusters()
+    source_groups = split_groups if split_groups is not None else _SourceSplitGroups()
     for example in examples:
         source_keys = {}
         reason = _export_exclusion(example)
         if reason is None:
             # Share this export check only within one iteration. Link sources
             # before label filters can remove the only bridge between episodes.
-            if split_sources is None:
+            if split_groups is None:
                 source_groups._add_verified(example, production_rounds_only=rules.production_rounds_only,
                                             eval_mode=rules.eval_mode, source_keys=source_keys)
             reason = _label_exclusion(example, rules)

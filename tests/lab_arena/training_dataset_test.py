@@ -296,6 +296,26 @@ def test_build_verifies_each_export_once_before_grouping_and_label_selection(mon
     assert manifest["counts"]["examples_excluded"] == {"example_hash_mismatch": 1, "label_unverified": 1}
 
 
+def test_source_and_records_share_company_keys_only_within_one_export(monkeypatch):
+    first = row(0, claim("First", "first.com", "first"), "qualified")
+    second = row(1, claim("Second", "second.com", "second"), "qualified")
+    first["judgment"]["company_identity_alias_keys"] = ["alias:verified"]
+    second["judgment"]["company_identity_key"] = "verified:second"
+    unjudged = example("b", output={"companies": [claim()]})
+    documents = [example("a", [first, second]), unjudged]
+    expected = dataset.build(documents, split_sources=documents)
+    original = dataset.company_keys
+    seen = []
+
+    def track(company):
+        seen.append(company["company_name"])
+        return original(company)
+
+    monkeypatch.setattr(dataset, "company_keys", track)
+    assert dataset.build(iter(documents)) == expected
+    assert seen == ["First", "Second", "Acme Robotics"]
+
+
 def test_an_edited_example_no_longer_matches_its_hash():
     document = example(rows=[row(0, claim(), "wrong_fit")])
     document["companies"][0]["judgment"] = copy.deepcopy(JUDGMENTS["qualified"])

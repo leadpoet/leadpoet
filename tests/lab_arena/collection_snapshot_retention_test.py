@@ -234,6 +234,102 @@ def test_private_reads_allocate_for_the_observed_size_and_reject_growth(tmp_path
         review.read_file(path)
 
 
+def test_restore_round_trip_is_private_and_does_not_publish_or_prune(lab, tmp_path, monkeypatch, capsys):
+    from scripts.freeze_sales_sandbox import read_export_index
+
+    _, exports, snapshots, d = lab
+    objects = LocalObjectStore(tmp_path / "objects")
+    digest = d["proof"]
+    target = snapshots / (digest + ".json")
+    original = target.read_bytes()
+    pointer = (exports / "current.json").read_bytes()
+    state = (exports / retention.STATE_FILE).read_bytes()
+    retention.archive(objects, target, digest)
+    target.unlink()
+    env = tmp_path / "gateway.env"
+    env.write_text("LAB_ARENA_BUCKET=offline\n")
+    monkeypatch.setattr(retention, "object_store_factory", lambda env: lambda: objects)
+    monkeypatch.setattr(retention, "prune", lambda *a, **kw: pytest.fail("restore ran cleanup"))
+    args = ["--state-directory", str(exports.parent), "--environment-file", str(env), "--restore", digest]
+    old_mask = os.umask(0o077)
+    try:
+        assert retention.main(args) == 0
+        assert json.loads(capsys.readouterr().out)["restored"] is True
+        assert target.read_bytes() == original
+        assert target.stat().st_mode & 0o777 == 0o600
+        assert read_export_index(exports, digest) == json.loads(original)
+        before = target.stat()
+        assert retention.main(args) == 0
+        assert json.loads(capsys.readouterr().out)["restored"] is False
+        assert target.stat().st_ino == before.st_ino and target.stat().st_mtime_ns == before.st_mtime_ns
+        with pytest.raises(SystemExit) as error:
+            retention.main(args + ["--apply"])
+        assert error.value.code == 2
+    finally:
+        os.umask(old_mask)
+    assert (exports / "current.json").read_bytes() == pointer
+    assert (exports / retention.STATE_FILE).read_bytes() == state
+    assert present(snapshots) == set(d.values())
+
+
+@pytest.mark.parametrize("damage", ["missing", "truncated", "wrong", "oversized", "empty"])
+def test_restore_never_exposes_invalid_bytes(lab, tmp_path, monkeypatch, damage):
+    _, exports, snapshots, d = lab
+    objects = LocalObjectStore(tmp_path / "objects")
+    digest = d["current"]
+    target = snapshots / (digest + ".json")
+    original = target.read_bytes()
+    monkeypatch.setattr(retention.export_index, "MAX_INDEX_BYTES", len(original))
+    monkeypatch.setattr(retention.export_index, "CHUNK_BYTES", 7)
+    packed = {
+        "truncated": gzip.compress(original)[:-1],
+        "wrong": gzip.compress(b"{}"),
+        "oversized": gzip.compress(original + b"!"),
+        "empty": gzip.compress(b""),
+    }
+    if damage != "missing":
+        objects.put(retention.ARCHIVE_PREFIX + digest + ".json.gz", packed[damage])
+    with pytest.raises(retention.RetentionError):
+        retention.restore(objects, exports, digest)
+    assert target.read_bytes() == original
+    target.unlink()
+    with pytest.raises(retention.RetentionError):
+        retention.restore(objects, exports, digest)
+    assert present(snapshots) == set(d.values()) - {digest}
+
+
+@pytest.mark.parametrize("conflict", ["other", "symlink", "nonprivate"])
+def test_restore_refuses_conflict_at_publication_and_invalid_paths(lab, tmp_path, monkeypatch, conflict):
+    _, exports, snapshots, d = lab
+    objects = LocalObjectStore(tmp_path / "objects")
+    digest = d["proof"]
+    target = snapshots / (digest + ".json")
+    original = target.read_bytes()
+    retention.archive(objects, target, digest)
+    target.unlink()
+    real = retention._publication_lock
+
+    def concurrent_writer(directory):
+        assert not target.exists()
+        if conflict == "symlink":
+            existing = tmp_path / "evidence"
+            existing.write_bytes(original)
+            existing.chmod(0o600)
+            target.symlink_to(existing)
+        else:
+            target.write_bytes(original if conflict == "nonprivate" else b"existing evidence")
+            target.chmod(0o644 if conflict == "nonprivate" else 0o600)
+        return real(directory)
+
+    monkeypatch.setattr(retention, "_publication_lock", concurrent_writer)
+    with pytest.raises(retention.RetentionError, match="existing"):
+        retention.restore(objects, exports, digest)
+    assert target.is_symlink() == (conflict == "symlink")
+    assert target.read_bytes() == (b"existing evidence" if conflict == "other" else original)
+    with pytest.raises(retention.RetentionError, match="digest"):
+        retention.restore(None, exports, "../" + digest)
+
+
 def test_republishing_an_unchanged_index_refreshes_its_time(tmp_path):
     from scripts import collection_export_snapshots as snapshots
 

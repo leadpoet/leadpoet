@@ -1,4 +1,4 @@
-"""Keep the private export index directory bounded.
+r"""Keep the private export index directory bounded.
 
 The exporter publishes a complete, content-addressed index on every tick (about 150 MB
 every few minutes) and never removed the older ones. Readers use the current pointer,
@@ -13,11 +13,10 @@ began, under the exporter's lock. It then archives each pinned index once, gzipp
 versioned, delete-denied Arena bucket at collection/export-snapshots/<digest>.json.gz.
 Pinned indexes also stay on disk, because workers verify selection proofs against them.
 
-Restore an index that was removed or lost, as ec2-user with the gateway environment loaded:
-
-    umask 077
-    aws s3 cp "s3://$LAB_ARENA_BUCKET/${LAB_ARENA_OBJECT_PREFIX:+$LAB_ARENA_OBJECT_PREFIX/}collection/export-snapshots/<digest>.json.gz" - \
-        | gunzip > ~/.local/share/leadpoet/collection/watch/exports/snapshots/<digest>.json
+To restore a missing archived index from the watch runner, add --restore SHA256 to
+the preview command below. Use the 64 lowercase hex digits from the original proof.
+Restore verifies the complete archive before installing the private file. It never
+replaces an existing index, changes current.json or runs cleanup.
 
 ``leadpoet-collection-snapshot-retention.timer`` starts one hour after the previous pass finishes. Preview a pass
 from the watch runner (the default changes nothing):
@@ -189,19 +188,26 @@ def referenced(root, candidates, skip, *, since=None):
     return hits, counts
 
 
-def _archived_digest(packed):
-    """Verify the complete gzip stream with a bounded uncompressed working set."""
+def _archived_digest(packed, output=None):
+    """Verify the complete gzip stream, optionally staging the bounded plaintext."""
     checksum = hashlib.sha256()
     total = 0
-    try:
-        with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
-            while chunk := stream.read(export_index.CHUNK_BYTES):
-                total += len(chunk)
-                if total > export_index.MAX_INDEX_BYTES:
-                    raise RetentionError("archived export index is incomplete or too large")
-                checksum.update(chunk)
-    except (EOFError, OSError, zlib.error) as exc:
-        raise RetentionError("archived export index is incomplete or too large") from exc
+    with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
+        while True:
+            try:
+                chunk = stream.read(min(export_index.CHUNK_BYTES, export_index.MAX_INDEX_BYTES - total + 1))
+            except (EOFError, OSError, zlib.error) as exc:
+                raise RetentionError("archived export index is incomplete or too large") from exc
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > export_index.MAX_INDEX_BYTES:
+                raise RetentionError("archived export index is incomplete or too large")
+            checksum.update(chunk)
+            if output is not None:
+                output.write(chunk)
+    if not total:
+        raise RetentionError("archived export index is empty")
     return checksum.hexdigest()
 
 
@@ -221,10 +227,16 @@ def _index_digest(path, output=None):
     return checksum.hexdigest()
 
 
+def _read_archive(objects, digest):
+    if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+        raise RetentionError("invalid export index digest")
+    key = ARCHIVE_PREFIX + digest + ".json.gz"
+    return key, objects.get_optional_bounded(key, export_index.MAX_INDEX_BYTES + _GZIP_OVERHEAD)
+
+
 def archive(objects, path, digest):
     """Store one pinned index once under its digest; return its object key."""
-    key = ARCHIVE_PREFIX + digest + ".json.gz"
-    existing = objects.get_optional_bounded(key, export_index.MAX_INDEX_BYTES + _GZIP_OVERHEAD)
+    key, existing = _read_archive(objects, digest)
     if existing is not None:
         if _archived_digest(existing) != digest:
             raise RetentionError("archived export index differs from its digest")
@@ -305,6 +317,42 @@ def _publication_lock(directory):
     with (directory / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def restore(objects, directory, digest):
+    """Install a verified missing index without replacing files or moving current.json."""
+    _, packed = _read_archive(objects, digest)
+    if packed is None:
+        raise RetentionError("export index archive not found")
+    snapshots = directory / "snapshots"
+    if directory.is_symlink() or snapshots.is_symlink():
+        raise RetentionError("invalid export snapshot directory")
+    snapshots.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = snapshots / (digest + ".json")
+    with tempfile.NamedTemporaryFile(dir=snapshots) as staged:
+        if _archived_digest(packed, staged) != digest:
+            raise RetentionError("archived export index differs from its digest")
+        staged.flush()
+        os.fsync(staged.fileno())
+        # Keep the network read and decompression outside the exporter's lock.
+        with _publication_lock(directory):
+            try:
+                os.link(staged.name, target)
+            except FileExistsError:
+                try:
+                    matches = export_index.matches_index_file(target, staged)
+                except (OSError, ValueError) as exc:
+                    raise RetentionError("could not verify existing export index") from exc
+                if not matches:
+                    raise RetentionError("existing export index differs from archive")
+                return False
+            # Persist the new name as well as the staged file's contents.
+            fd = os.open(snapshots, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    return True
 
 
 def prune(directory, scan_root, archive_store=None, *, now=None, dry_run=False, keep_seconds=KEEP_SECONDS):
@@ -388,12 +436,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--environment-file", type=Path, required=True)
     parser.add_argument("--state-directory", type=Path, required=True)
-    parser.add_argument("--apply", action="store_true", help="remove unpinned indexes and archive pinned ones")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--apply", action="store_true", help="remove unpinned indexes and archive pinned ones")
+    action.add_argument("--restore", metavar="SHA256", help="verify and restore one archived index without pruning")
     args = parser.parse_args(argv)
     os.umask(0o077)
     env = _read_scoped_environment(args.environment_file)
     state = args.state_directory
-    summary = prune(state / "exports", state.parent, object_store_factory(env), dry_run=not args.apply)
+    store = object_store_factory(env)
+    if args.restore is not None:
+        restored = restore(store(), state / "exports", args.restore)
+        print(json.dumps({"snapshot": args.restore, "restored": restored}), flush=True)
+        return 0
+    summary = prune(state / "exports", state.parent, store, dry_run=not args.apply)
     print(json.dumps({"snapshot_retention": summary}, sort_keys=True), flush=True)
     return 1 if summary.get("archive_errors") else 0
 

@@ -146,7 +146,8 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
         response = {"action": "verify"} if index == 0 else {"accepted": 3}
         wire, raw = ranked_campaign.wire_bytes(body), json.dumps(response).encode()
         broker.record_exchange(f"eval-{index}", sha256(wire).hexdigest(), sha256(raw).hexdigest(),
-                               200, 25, "gen-" + str(0 if failure == "duplicate_generation" else index), wire, raw)
+                               200, 25, "gen-" + str(0 if failure == "duplicate_generation" else index), wire, raw,
+                               vault_receipt={"signature": f"private-{index}"})
         return response
 
     def usage(adapter):
@@ -161,8 +162,14 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
         with pytest.raises(ValueError):
             worker.execute(*args)
         assert len(completed) == 1 and completed[0][2] == "failed"
+        if failure == "uncertain":
+            [artifact] = objects.values()
+            assert [turn.get("vault_receipt") for turn in json.loads(artifact)["exchanges"]] == [
+                {"signature": "private-0"}, {"signature": "private-1"}
+            ]
         return
     assert worker.execute(*args) == 1
+    assert all(b"private-" not in data for data in objects.values())
     assert len(completed) == 1 and completed[0][2] == "accepted"
     assert completed[0][3]["training_status"] == "evaluation_only"
     report = worker.report_jobs(None, [dict(job, status="accepted", artifact_sha256=completed[0][4])],

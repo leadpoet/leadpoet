@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
 from threading import get_ident, local
+from time import monotonic_ns
 from datetime import date, timedelta
 import base64
 import hashlib
@@ -269,14 +270,28 @@ class WorkflowJournal:
     def save_interrupted_call(self, doc):
         return self.save(self._interrupted_kind(doc["request_id"]), doc)
 
-    def read_interrupted_call(self, request_id, request_sha256):
-        """Recover private evidence against its reservation, even without a receipt."""
+    def _read_saved(self, kind):
         from lab_arena.collection_workflow import read_artifact
 
-        kind = self._interrupted_kind(request_id)
         key = f"collection/{self.batch}/{self.run_id}/saved/{kind}.json"
         pointer = json.loads(self.objects.get_bounded(key, 8192))
-        doc = read_artifact(self.objects, self.batch, self.run_id, kind, pointer, MAX_EVENT_BYTES)
+        return read_artifact(self.objects, self.batch, self.run_id, kind, pointer, MAX_EVENT_BYTES)
+
+    def read_decision_exchange(self, request_id, request_sha256):
+        """Recover a single-turn evaluation against its reservation, before settlement."""
+        doc = self._read_saved("decision-exchange")
+        if (
+            doc["run_id"] != self.run_id or doc["request_id"] != request_id
+            or doc["request_sha256"] != request_sha256 or doc["http_status"] != 200
+            or hashlib.sha256(doc["request_utf8"].encode()).hexdigest() != request_sha256
+            or hashlib.sha256(doc["response"].encode()).hexdigest() != doc["response_sha256"]
+        ):
+            raise ValueError("decision exchange differs from reservation or recorded hashes")
+        return doc
+
+    def read_interrupted_call(self, request_id, request_sha256):
+        """Recover private evidence against its reservation, even without a receipt."""
+        doc = self._read_saved(self._interrupted_kind(request_id))
         if (
             doc["run_id"] != self.run_id or doc["request_id"] != request_id
             or doc["request_sha256"] != request_sha256 or doc["complete"] is not False
@@ -427,3 +442,70 @@ class WorkflowJournal:
                     or event["files"] != {**evidence["initial_files"], **evidence["out"]["files"]}):
                 raise ValueError("terminal evidence differs from the original completed journal")
         return hashes
+
+
+class CampaignExchanges:
+    """Keep signatures on interrupted turns without exposing them to grading or replay."""
+
+    def __init__(self):
+        self.turns = []
+        self._receipts = {}
+
+    def append(self, request_id, req_hash, resp_hash, cost, generation, response, vault_receipt):
+        self.turns.append({
+            "id": request_id, "request_sha256": req_hash, "response_sha256": resp_hash,
+            "cost_microusd": cost, "generation_id": generation, "response": response.decode(),
+        })
+        if vault_receipt is not None:
+            self._receipts[request_id] = vault_receipt
+
+    def interrupted(self):
+        return [
+            dict(turn, vault_receipt=self._receipts[turn["id"]]) if turn["id"] in self._receipts else turn
+            for turn in self.turns
+        ]
+
+
+class DecisionExchange:
+    """Private evidence for one frozen evaluation request. The ledger still controls settlement."""
+
+    def __init__(self, objects, job, request_id, request_sha256):
+        self.journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
+        self.request_id = request_id
+        self.request_sha256 = request_sha256
+        self.cap = job["budget_microusd"]
+        self.saved = None
+        self.write_ns = 0
+
+    def record(self, request_id, req_hash, resp_hash, status, charge, generation_id, wire, response, *, vault_receipt=None):
+        if (
+            request_id != self.request_id or req_hash != self.request_sha256
+            or req_hash != hashlib.sha256(wire).hexdigest()
+            or resp_hash != hashlib.sha256(response).hexdigest()
+            or status != 200 or not generation_id or self.saved is not None
+            or type(charge) is not int or not 0 < charge <= self.cap
+        ):
+            raise ValueError("unverified original decision exchange")
+        saved = dict(request_sha256=req_hash, response_sha256=resp_hash, cost_microusd=charge,
+                     generation_id=generation_id, response=response.decode("utf-8"))
+        start = monotonic_ns()
+        self.journal.save("decision-exchange", dict(
+            saved, run_id=self.journal.run_id, request_id=request_id,
+            request_utf8=wire.decode("utf-8"), http_status=status, vault_receipt=vault_receipt,
+        ))
+        self.write_ns = monotonic_ns() - start
+        self.saved = saved
+
+    def elapsed_ms(self, start):
+        # Keep private storage latency out of the evaluation benchmark.
+        return (monotonic_ns() - start - self.write_ns) // 1_000_000
+
+    def settled(self, result, usage):
+        if (
+            self.saved is None or json.loads(self.saved["response"]) != result
+            or usage["settled_microusd"] != self.saved["cost_microusd"]
+            or usage["inflight_calls"] or usage["reserved_or_uncertain_microusd"]
+            or usage["providers"] != {"openrouter": {"used": 1, "inflight": 0}}
+        ):
+            raise ValueError("decision exchange differs from original settled calls")
+        return self.saved

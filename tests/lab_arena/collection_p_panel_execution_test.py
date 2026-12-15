@@ -91,7 +91,9 @@ def run_worker(monkeypatch, job, failure=None, experiment=EXPERIMENT):
         wire, raw = ranked_campaign.wire_bytes(body), json.dumps(recorded).encode()
         generation = "gen-0" if failure == "duplicate_generation" else recorded["id"]
         broker.record_exchange(f"eval-{turn}", sha256(wire).hexdigest(), sha256(raw).hexdigest(),
-                               200, 25, generation, wire, raw)
+                               200, 25, generation, wire, raw, vault_receipt={"signature": f"private-{turn}"})
+        if failure == "receipt" and turn == 1:
+            raise RuntimeError("receipt unavailable")
         return reply_for(body["model"], turn, content)
 
     def usage(adapter):
@@ -143,6 +145,7 @@ def test_worker_replays_and_settles_only_a_complete_original_bill(monkeypatch, s
     assert worker.CALL_TIMEOUT_SECONDS <= provider_inference.MAX_TIMEOUT_SECONDS
     [key] = objects
     assert key.startswith(f"collection/{EXPERIMENT.batch_id}/{job['job_id']}/p-panel-evaluation-")
+    assert b"private-" not in objects[key]
     stored = json.loads(objects[key])
     assert (stored["slot"], stored["unit"], stored["settled_microusd"]) == (slot, EXPERIMENT.slots[slot][0]["unit"], 50)
     assert [row["id"] for row in stored["exchanges"]] == ["eval-0", "eval-1"]
@@ -455,3 +458,21 @@ def test_unpriced_panel_response_keeps_only_verified_private_evidence(monkeypatc
     assert saved["response_sha256"] == sha256(sent["response"]).hexdigest() == ledger[0]["p_hash"]
     assert saved["request_utf8"].encode() == sent["wire"] and saved["body_utf8"].encode() == sent["response"]
     assert saved["miner_cost_microusd"] is None and saved["provider_generation_id"] == "gen-0"
+
+
+def test_panel_receipt_failure_keeps_each_signed_turn_private(monkeypatch):
+    job = lease(0)
+    args, completed, objects, _ = run_worker(monkeypatch, job, failure="receipt")
+    with pytest.raises(RuntimeError, match="receipt unavailable"):
+        worker.execute(*args)
+    assert completed[0][2:4] == ("failed", {})
+    [key] = objects
+    assert "/p-panel-interruption-" in key
+    artifact = json.loads(objects[key])
+    assert artifact["grade"] is None
+    assert [turn.get("vault_receipt") for turn in artifact["exchanges"]] == [
+        {"signature": "private-0"}, {"signature": "private-1"}
+    ]
+    report = worker.report_jobs("root", [dict(job, status="failed", artifact_sha256=completed[0][4])],
+                                objects, EXPERIMENT.raw["stage"])
+    assert "private-" not in json.dumps(report)

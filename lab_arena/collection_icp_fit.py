@@ -8,6 +8,7 @@ from lead_order_vault import icp_fit as icp
 from lab_arena import collection_judge as judge, ranked_campaign
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import Experiment, finish_pool_job
+from lab_arena.collection_journal import DecisionExchange
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH, job_reward_rate
 from lab_arena.collection_workflow import read_artifact, store_artifact
@@ -188,10 +189,6 @@ def assigned(spec, job):
 
 def run(spec, intake, database, objects, transport, pricing, owner_lookup, epoch, before_claim=None, on_settled=None):
     frontier = spec.raw.get("schema") == FRONTIER_SCHEMA
-    if frontier:
-        _, _, _, cap = frontier_roster_config(frontier_roster_for_batch(spec.batch_id))
-    else:
-        cap = icp.CAP
     job, prices = claim_at_current_price(partial(intake.claim_pool, spec, SOURCE), pricing, before_claim=before_claim)
     if not job:
         return 0
@@ -204,37 +201,28 @@ def run(spec, intake, database, objects, transport, pricing, owner_lookup, epoch
             raise ValueError("unexpected ICP funding owner or quote")
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
         model, cid = job["model"], job["scenario_id"]
-        saved = {}
-        def record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response):
-            if frontier:
-                expected_req = "eval-0"
-                if req_hash != frontier_request_hashes().get((model, cid)):
-                    raise ValueError("unrecognized frontier ICP request")
-            else:
-                expected_req = "icp-" + cid
+        hashes = frontier_request_hashes() if frontier else icp.request_hashes()
+        exchange = DecisionExchange(objects, job, "eval-0" if frontier else "icp-" + cid, hashes[model, cid])
+        action = None
+
+        def record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response, *, vault_receipt=None):
+            nonlocal action
+            if not frontier:
                 icp.check_wire(model, cid, icp.DECISIONS if model == icp.JEV else icp.CHAT, wire)
-            if (request_id != expected_req or req_hash != sha256(wire).hexdigest()
-                    or resp_hash != sha256(response).hexdigest() or status != 200 or not generation_id
-                    or type(charge) is not int or not 0 < charge <= cap or saved):
-                raise ValueError("unverified original ICP exchange")
             # Reject malformed choices while the broker can still journal the exact reply.
-            decoded = response.decode("utf-8")
-            result = json.loads(decoded)
-            action = frontier_choice(result) if frontier else icp.choice(model, result)
-            saved.update(request_sha256=req_hash, response_sha256=resp_hash, cost_microusd=charge,
-                         generation_id=generation_id, response=decoded, action=action)
+            decoded = json.loads(response.decode("utf-8"))
+            action = frontier_choice(decoded) if frontier else icp.choice(model, decoded)
+            exchange.record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response,
+                            vault_receipt=vault_receipt)
+
         adapter.record_exchange = record
         start = monotonic_ns()
         result = adapter.icp_frontier_decision() if frontier else adapter.icp_decision()
-        elapsed_ms = (monotonic_ns() - start) // 1_000_000
-        usage = adapter.usage()
-        if (not saved or json.loads(saved["response"]) != result or usage["settled_microusd"] != saved["cost_microusd"]
-                or usage["inflight_calls"] or usage["reserved_or_uncertain_microusd"]
-                or usage["providers"] != {"openrouter": {"used": 1, "inflight": 0}}):
-            raise ValueError("ICP exchange differs from original settled calls")
+        elapsed_ms = exchange.elapsed_ms(start)
+        saved = exchange.settled(result, adapter.usage())
         record_ref = store_artifact(objects, spec.batch_id, job["job_id"], "icp-decision",
             dict(saved, job_id=job["job_id"], batch_id=spec.batch_id, slot=job["slot"], case_id=cid,
-                 model=model, elapsed_ms=elapsed_ms))
+                 model=model, action=action, elapsed_ms=elapsed_ms))
     except Exception:
         finish_pool_job(intake, database, job, "failed", {}, None, epoch)
         if on_settled:

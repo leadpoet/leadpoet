@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from lab_arena import collection_judge as judge, ranked_campaign
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import Experiment, finish_pool_job
+from lab_arena.collection_journal import DecisionExchange
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH, job_reward_rate
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_workflow import read_artifact, store_artifact
@@ -1566,7 +1567,6 @@ def run(
     before_claim: Any = None,
     on_settled: Any = None,
 ) -> int:
-    cap = ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD
     job, prices = claim_at_current_price(
         partial(intake.claim_pool, spec, SOURCE), pricing, before_claim=before_claim
     )
@@ -1580,34 +1580,12 @@ def run(
             raise ValueError("unexpected GTM workflow funding owner or quote")
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
         model, cid = job["model"], job["scenario_id"]
-        saved: Dict[str, Any] = {}
-
-        def record(request_id, req_hash, resp_hash, status, charge, generation_id, wire, response):
-            if req_hash != roster_request_hashes(spec.raw["roster"]).get((model, cid)):
-                raise ValueError("unrecognized GTM workflow request")
-            if (
-                request_id != "eval-0"
-                or req_hash != sha256(wire).hexdigest()
-                or resp_hash != sha256(response).hexdigest()
-                or status != 200
-                or not generation_id
-                or type(charge) is not int
-                or not 0 < charge <= cap
-                or saved
-            ):
-                raise ValueError("unverified original GTM workflow exchange")
-            saved.update(
-                request_sha256=req_hash,
-                response_sha256=resp_hash,
-                cost_microusd=charge,
-                generation_id=generation_id,
-                response=response.decode("utf-8"),
-            )
-
-        adapter.record_exchange = record
+        expected = roster_request_hashes(spec.raw["roster"])[model, cid]
+        exchange = DecisionExchange(objects, job, "eval-0", expected)
+        adapter.record_exchange = exchange.record
         start = monotonic_ns()
         result = adapter.gtm_workflow_decision()
-        elapsed_ms = (monotonic_ns() - start) // 1_000_000
+        elapsed_ms = exchange.elapsed_ms(start)
         try:
             action: Any = choice(result)
             grade = grade_decision(cid, action)
@@ -1616,16 +1594,7 @@ def run(
                 raise
             action = None
             grade = {"family": cases()[cid][0], "passed": False, "contact_p9_hard_fail": False}
-        usage = adapter.usage()
-        if (
-            not saved
-            or json.loads(saved["response"]) != result
-            or usage["settled_microusd"] != saved["cost_microusd"]
-            or usage["inflight_calls"]
-            or usage["reserved_or_uncertain_microusd"]
-            or usage["providers"] != {"openrouter": {"used": 1, "inflight": 0}}
-        ):
-            raise ValueError("GTM workflow exchange differs from original settled calls")
+        saved = exchange.settled(result, adapter.usage())
         record_ref = store_artifact(
             objects,
             spec.batch_id,
@@ -1642,7 +1611,7 @@ def run(
                 action=action,
                 passed=grade["passed"],
                 contact_p9_hard_fail=grade["contact_p9_hard_fail"],
-                 elapsed_ms=elapsed_ms,
+                elapsed_ms=elapsed_ms,
             ),
         )
     except Exception:

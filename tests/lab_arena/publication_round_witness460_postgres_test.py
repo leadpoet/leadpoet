@@ -10,6 +10,7 @@ import pytest
 from tests.lab_arena.historical_service_harness import HistoricalStoreHarnessMixin, freeze_historical_intake_dates
 
 from tests.lab_arena import test_lab_arena_service_round as fixtures
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.lab_arena.historical_service import start_pre470_round
 from tests.lab_arena.baseline_scored_first_postgres_test import (
     _baseline_first_judge,

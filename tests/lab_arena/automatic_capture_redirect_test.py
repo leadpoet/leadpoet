@@ -2,7 +2,6 @@
 import asyncio
 import hashlib
 import json
-import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -10,7 +9,7 @@ import pytest
 
 from lab_arena import automatic_capture, lab_arena_checkpoint as checkpoint, runner
 from lab_arena import training_observations as observations
-from tests.lab_arena.automatic_capture_test import Checkpoint, endpoint, finish
+from tests.lab_arena.automatic_capture_test import Checkpoint, endpoint, finish, start_capture_server
 from tests.lab_arena.test_lab_arena_runner import FakeApi, lease
 from tests.lab_arena.training_input_test import CLAIM_HASH
 
@@ -36,8 +35,7 @@ def redirect_endpoint():
             self.wfile.write(data)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    thread = start_capture_server(server)
     try:
         yield "http://127.0.0.1:" + str(server.server_port)
     finally:

@@ -15,6 +15,7 @@ from lab_arena import code_review, contracts, training_reader
 from tests.lab_arena.lab_arena_pg_harness import current_service_database
 from tests.lab_arena.historical_service_harness import bind_historical_judge_models
 from tests.lab_arena import test_lab_arena_service_round as fixtures
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.lab_arena.baseline_scored_first_postgres_test import (
     _baseline_first_judge, _enable_verified_proxy_runtime,
 )

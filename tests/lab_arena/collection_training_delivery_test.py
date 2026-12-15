@@ -472,6 +472,55 @@ def test_hosted_delivery_requires_a_valid_published_snapshot(tmp_path):
         delivery.hosted_student_released(offers, tmp_path, snapshot, delivery.training.INKLING_STUDENT)
 
 
+def test_scheduled_downloads_use_the_published_case_map_snapshot(tmp_path, monkeypatch, freeze_bundle):
+    import os
+    import shlex
+    import sys
+    from lab_arena import service, store
+    from scripts import collection_daily_case_map as daily
+
+    exports = tmp_path / "watch" / "exports"
+    exports.mkdir(parents=True)
+    current = exports / "current.json"
+    before, after = "a" * 64, "b" * 64
+    current.write_text(json.dumps({"snapshot": before}))
+    current.chmod(0o600)
+    published = []
+    config = tmp_path / "gateway.env"
+    config.write_text("LAB_ARENA_SUPABASE_URL=https://example.invalid\nLAB_ARENA_SERVICE_KEY=test-value\n"
+                      "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE=test-key\nLAB_ARENA_BUCKET=test-bucket\n")
+    config.chmod(0o600)
+
+    def map_while_exporter_advances(root, manifest_dir, db, snapshot):
+        assert snapshot == before
+        current.write_text(json.dumps({"snapshot": after}))
+        return {"snapshot": snapshot, "observed_utc": "2026-12-15T00:04:00+00:00"}
+
+    class Storage:
+        def put(self, key, payload):
+            published.append(json.loads(payload)["snapshot"])
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(store, "PostgrestTransport", lambda *args, **kwargs: object())
+    monkeypatch.setattr(service, "S3ObjectStore", lambda *args, **kwargs: Storage())
+    monkeypatch.setattr(daily, "report", map_while_exporter_advances)
+    monkeypatch.setattr(delivery, "hosted_student_released", lambda *_: True)
+    unit = Path(__file__).parents[2] / "deploy/leadpoet-collection-case-map.service"
+    commands = {"scripts.collection_daily_case_map": daily.main, "scripts.collection_training_delivery": delivery.main}
+    for line in unit.read_text().splitlines():
+        if line.startswith(("ExecStart=", "ExecStartPost=")):
+            args = shlex.split(line.split("=", 1)[1])
+            args = args[args.index("-m") + 1:]
+            args[args.index("--environment-file") + 1] = str(config)
+            args[args.index("--collection-root") + 1] = str(tmp_path)
+            monkeypatch.setattr(sys, "argv", args)
+            commands[args[0]]()
+    assert published == [before]
+    for model in ("qwen", "inkling"):
+        with open_tar(tmp_path / "poet-training/current" / (model + "-training.tar.gz")) as archive:
+            assert json.load(archive.extractfile("delivery.json"))["inputs"]["snapshot"] == before
+
+
 def test_hourly_downloads_share_the_paid_snapshot_when_exports_advance(tmp_path, monkeypatch, freeze_bundle, request):
     import os
     import sys

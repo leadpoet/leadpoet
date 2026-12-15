@@ -196,6 +196,8 @@ def main():
     p.add_argument("--collection-root", type=Path, required=True)
     p.add_argument("--environment-file", type=Path, required=True)
     p.add_argument("--publish-private-map", action="store_true")
+    p.add_argument("--refresh-training-downloads", action="store_true",
+                   help="Refresh both student downloads from this report's exact snapshot")
     args = p.parse_args()
     env = _read_scoped_environment(args.environment_file)
     configure_registry_reader(env)
@@ -221,7 +223,12 @@ def main():
 
         objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
         summary["private_report_ref"] = publish_private_map(objects, result)
-    print(json.dumps(summary))
+    print(json.dumps(summary), flush=True)
+    if args.refresh_training_downloads:
+        # The export pointer can advance while the case map is built.
+        from scripts.collection_training_delivery import publish_downloads
+
+        publish_downloads(args.collection_root, env, snapshot=snapshot)
 
 
 if __name__ == "__main__":

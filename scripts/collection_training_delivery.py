@@ -426,10 +426,14 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     env = _read_scoped_environment(args.environment_file)
+    publish_downloads(args.collection_root, env)
+
+
+def publish_downloads(root, env, *, snapshot=None):
     key = "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
     os.environ[key] = env[key]
-    directory = args.collection_root / "poet-training" / "current"
-    for output, refreshed in refresh_models(args.collection_root, directory):
+    directory = root / "poet-training" / "current"
+    for output, refreshed in refresh_models(root, directory, snapshot=snapshot):
         result = {"refreshed": refreshed, "file": str(output)}
         if output.name == "inkling-training.tar.gz":
             result["available"] = output.is_file()

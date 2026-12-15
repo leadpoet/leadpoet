@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from lab_arena.collection_journal import WorkflowJournal
+from lab_arena.contracts import ArenaContractError
 from lab_arena.service import LocalObjectStore
 from lab_arena.broker import ProviderResponse, ProviderTransportError
 from lab_arena.collection_broker import CollectionBroker, CollectionCallError, RawCaptureError, VERSIONS
@@ -719,7 +720,121 @@ def test_interruption_storage_error_preserves_receipt_and_privacy_watch(tmp_path
     assert db.receipt["p_status"] == 0 and db.receipt["p_cost"] is None
 
 
-def test_launch_judge_interruption_preserves_each_attempt(tmp_path):
+@pytest.mark.parametrize("failure", ["receipt", "storage", None])
+def test_original_judge_reply_precedes_billing_and_grading(tmp_path, failure):
+    db = Database(fail_receipt=failure == "receipt")
+    objects = LocalObjectStore(tmp_path)
+    meter = make_broker(db, events=db.events, objects=objects)
+    meter.judge_key = "fixture-judge"
+    meter.record_exchange = lambda *args, **kw: pytest.fail("judge entered generator transcript")
+    wire = b'{"messages": []}'
+    original = response().body.replace(b'"stop"', b'"length"') + b"\n"
+    meter.transport.response = ProviderResponse(200, {}, original)
+    put = objects.put
+
+    def save(key, data):
+        if "/saved/" in key:
+            db.events.append("checkpoint")
+            if failure == "storage":
+                raise OSError("private storage unavailable")
+        put(key, data)
+
+    objects.put = save
+
+    def invoke():
+        return meter._call("review-1", "judge", "https://openrouter.ai/api/v1/chat/completions",
+                           wire, 10_000, model=MODEL)
+
+    if failure == "storage":
+        with pytest.raises(RawCaptureError):
+            invoke()
+    elif failure == "receipt":
+        with pytest.raises(RuntimeError, match="receipt database outage"):
+            invoke()
+    else:
+        assert invoke() == json.loads(original)
+    assert db.events == ["reserve", "checkpoint", "receipt"]
+    assert db.receipt["p_cost"] == 3183
+    if failure != "storage":
+        journal = WorkflowJournal(objects, meter.job["batch_id"], "run")
+        saved = journal.read_judge_response("review-1", db.reservation["p_hash"])
+        assert base64.b64decode(saved["request_b64"], validate=True) == wire
+        assert base64.b64decode(saved["body_b64"], validate=True) == original
+        assert saved["response_sha256"] == db.receipt["p_hash"]
+        assert saved["cost_microusd"] == db.receipt["p_cost"]
+        assert saved["provider_generation_id"] == "gen-exact-capture-test"
+        with pytest.raises(ValueError, match="reservation"):
+            journal.read_judge_response("review-1", "0" * 64)
+        with pytest.raises(ArenaContractError, match="object store has no object"):
+            journal.read_interrupted_call("review-1", db.reservation["p_hash"])
+
+
+@pytest.mark.parametrize("resolved", [False, True])
+def test_unpriced_judge_body_survives_cost_readback(tmp_path, resolved):
+    from lab_arena.collection_judge import JudgeUnavailable
+
+    db = Database()
+    objects = LocalObjectStore(tmp_path)
+    meter = make_broker(db, events=db.events, objects=objects)
+    meter.judge_key = "fixture-judge"
+    reply = json.loads(response().body)
+    del reply["usage"]["cost"]
+    original = encoded(reply)
+    observed = []
+    journal = WorkflowJournal(objects, meter.job["batch_id"], "run")
+
+    def send(**request):
+        if request["method"] == "POST":
+            return ProviderResponse(200, {}, original)
+        assert request["method"] == "GET"
+        pending = journal.read_interrupted_call("review", db.reservation["p_hash"])
+        observed.append(base64.b64decode(pending["body_b64"]))
+        if not resolved:
+            raise ProviderTransportError("lookup interrupted")
+        data = {"id": reply["id"], "total_cost": "0.003183"}
+        return ProviderResponse(200, {}, encoded({"data": data}))
+
+    meter.transport.send = send
+    args = ("review", "judge", "https://offline.invalid", b"{}", 10_000)
+    if resolved:
+        assert meter._call(*args, model=MODEL) == reply
+        assert journal.read_judge_response("review", db.reservation["p_hash"])["cost_microusd"] == 3183
+    else:
+        with pytest.raises(JudgeUnavailable):
+            meter._call(*args, model=MODEL)
+        assert db.receipt["p_cost"] is None
+        with pytest.raises(ArenaContractError, match="object store has no object"):
+            journal.read_judge_response("review", db.reservation["p_hash"])
+    assert observed == [original]
+
+
+@pytest.mark.parametrize("synthetic", [False, True])
+def test_judge_never_accepts_or_saves_a_substitute_as_an_original(tmp_path, synthetic):
+    from lab_arena.collection_judge import JudgeUnavailable
+
+    db = Database()
+    meter = make_broker(db, events=db.events, objects=LocalObjectStore(tmp_path))
+    meter.judge_key = "fixture-judge"
+    reply = response().body
+    if synthetic:
+        meter.transport.response = ProviderResponse(200, {}, reply, internal_provenance="local")
+    else:
+        reply = reply.replace(b"A bounded verifier result.", b"fixture\\u002djudge")
+        meter.transport.response = ProviderResponse(200, {}, reply)
+    with pytest.raises(RawCaptureError if synthetic else JudgeUnavailable):
+        meter._call("review-2", "judge", "https://openrouter.ai/api/v1/chat/completions",
+                    b"{}", 10_000, model=MODEL)
+    journal = WorkflowJournal(meter.objects, meter.job["batch_id"], "run")
+    saved = journal.read_interrupted_call("review-2", db.reservation["p_hash"])
+    assert saved["body_b64"] is None
+    assert saved["body_state"] == ("synthetic" if synthetic else "credential_withheld")
+    assert db.receipt["p_cost"] == 3183
+    with pytest.raises(ArenaContractError, match="object store has no object"):
+        journal.read_judge_response("review-2", db.reservation["p_hash"])
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_launch_judge_preserves_each_attempt(tmp_path, interrupted):
     from uuid import uuid4
 
     from lab_arena.collection_judge import JudgeUnavailable
@@ -737,23 +852,31 @@ def test_launch_judge_interruption_preserves_each_attempt(tmp_path):
         return {"status": "recorded"}
 
     def send(**request):
-        raise ProviderTransportError("interrupted", observed_status=200, observed_body=request["body"])
+        if interrupted:
+            raise ProviderTransportError("interrupted", observed_status=200, observed_body=request["body"])
+        return response()
 
     for attempt in attempts:
         meter = LaunchReviewBroker(
-            SimpleNamespace(rpc=rpc), SimpleNamespace(send=send), job, {},
+            SimpleNamespace(rpc=rpc), SimpleNamespace(send=send), job, {"endpoint_providers": {MODEL: PROVIDER}},
             routes=dict.fromkeys(VERSIONS, "fixture"), objects=objects,
             judge_key="fixture-judge", attempt_id=attempt,
         )
-        with pytest.raises(JudgeUnavailable):
-            meter._call("review", "judge", "https://offline.invalid", attempt.encode(), 1, model=MODEL)
+        args = ("review", "judge", "https://offline.invalid", attempt.encode(), 10_000)
+        if interrupted:
+            with pytest.raises(JudgeUnavailable):
+                meter._call(*args, model=MODEL)
+        else:
+            assert meter._call(*args, model=MODEL) == json.loads(response().body)
     assert [r["p_attempt"] for r in receipts] == attempts
+    journal = WorkflowJournal(objects, "batch", "run")
+    read = journal.read_interrupted_call if interrupted else journal.read_judge_response
     for attempt in attempts:
-        doc = WorkflowJournal(objects, "batch", "run").read_interrupted_call(
-            attempt + ":review", hashlib.sha256(attempt.encode()).hexdigest(),
-        )
+        doc = read(attempt + ":review", hashlib.sha256(attempt.encode()).hexdigest())
         assert doc["request_id"] == attempt + ":review"
-        assert base64.b64decode(doc["body_b64"], validate=True) == attempt.encode()
+        assert base64.b64decode(doc["request_b64"], validate=True) == attempt.encode()
+        expected = attempt.encode() if interrupted else response().body
+        assert base64.b64decode(doc["body_b64"], validate=True) == expected
 
 
 @pytest.mark.parametrize("extra", [0, 1])

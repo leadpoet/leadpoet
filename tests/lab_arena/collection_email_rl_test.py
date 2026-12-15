@@ -279,23 +279,37 @@ def test_migration_keeps_every_910_batch_on_the_job_row_consume_path():
 
 @pytest.mark.parametrize("slot,content,status,stored_draft", [
     (0, "not json", "failed", None),
+    (0, "charged", "failed", None),
+    (0, "zero", "failed", None),
+    (0, "missing", "failed", None),
+    (0, "held", "failed", None),
+    (0, "receipt", "failed", None),
     (2, "not json", "accepted", None),
     (2, json.dumps({"subject": "Hi", "body": "Short note.", "sources": []}), "accepted",
      {"subject": "Hi", "body": "Short note.", "sources": []}),
 ])
-def test_run_keeps_every_paid_reply_before_settling(monkeypatch, slot, content, status, stored_draft):
+def test_run_keeps_every_paid_reply_before_settling(tmp_path, monkeypatch, slot, content, status, stored_draft):
     from lab_arena import collection_broker, collection_experiment, collection_prices, collection_workflow
 
+    from lab_arena.collection_journal import WorkflowJournal
+    from lab_arena.service import LocalObjectStore
+
+    objects = LocalObjectStore(tmp_path)
+    no_reply = content in {"charged", "zero", "missing", "held"}
     cell = "kimi"
+    body = email_rl.request_for(cell, "Write to the fixture buyer.")
+    # Compute the synthetic manifest and its ID together, outside the live roster cache.
+    hashes = list(email_rl.slot_hashes(cell))
+    hashes[slot] = email_rl.request_hash(body)
+    monkeypatch.setattr(email_rl, "slot_hashes", lambda c: tuple(hashes))
+    monkeypatch.setattr(email_rl, "batch_id", email_rl.batch_id.__wrapped__)
     spec = email_rl.load(email_rl.manifest(cell))
     case, arm, _ = spec.slots[slot]
     job = {"job_id": "job-1", "lease_token": "lease", "batch_id": spec.batch_id, "mode": "live",
            "harness_commit": email_rl.SOURCE, "scenario_id": case["scenario_id"], "model": arm["model"],
            "budget_microusd": email_rl.CAP_MICROUSD, "slot": slot, "reward_rate_bps": 13000, "price_microusd": 0,
            "miner_hotkey": "hk", "owner_coldkey": "ck"}
-    body = email_rl.request_for(cell, "Write to the fixture buyer.")
     monkeypatch.setattr(email_rl, "installed_prompt", lambda *a: "Write to the fixture buyer.")
-    monkeypatch.setattr(email_rl, "slot_hashes", lambda c: (email_rl.request_hash(body),) * 3)
     monkeypatch.setattr(collection_prices, "claim_at_current_price", lambda *a, **k: (job, {}))
     reply = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
     raw = json.dumps(reply).encode()
@@ -306,27 +320,53 @@ def test_run_keeps_every_paid_reply_before_settling(monkeypatch, slot, content, 
 
         def email_rl_draft(self, sent):
             assert sent == body
+            if no_reply:
+                raise RuntimeError("private provider detail")
             wire = ranked_campaign.wire_bytes(sent)
             self.record_exchange("eval-0", sha256(wire).hexdigest(), sha256(raw).hexdigest(), 200, 1234, "gen-1",
-                                 wire, raw)
+                                 wire, raw, vault_receipt={"signature": "private"})
+            journal = WorkflowJournal(objects, job["batch_id"], job["job_id"])
+            original = journal.read_decision_exchange("eval-0", sha256(wire).hexdigest())
+            assert original["request_utf8"].encode() == wire and original["response"].encode() == raw
+            assert original["vault_receipt"] == {"signature": "private"}
+            if content == "receipt":
+                raise RuntimeError("private receipt failure")
             return reply
 
         def usage(self):
-            return {"settled_microusd": 1234, "inflight_calls": 0, "reserved_or_uncertain_microusd": 0,
-                    "providers": {"openrouter": {"used": 1, "inflight": 0}}}
+            if content == "missing":
+                raise RuntimeError("usage unavailable")
+            held = content in ("held", "receipt")
+            return {"settled_microusd": 0 if held or content == "zero" else 1234,
+                    "inflight_calls": int(held), "reserved_or_uncertain_microusd": 1500 if held else 0,
+                    "providers": {"openrouter": {"used": 1, "inflight": int(held)}}}
 
-    stored, finished = [], []
+    finished = []
     monkeypatch.setattr(collection_broker, "CollectionBroker", Broker)
-    monkeypatch.setattr(collection_workflow, "store_artifact",
-                        lambda objects, batch, run, kind, value: stored.append(value) or {"sha256": "a" * 64})
     monkeypatch.setattr(collection_experiment, "finish_pool_job",
                         lambda intake, db, j, st, quality, artifact, epoch: finished.append((st, artifact)))
     owner = lambda hotkey: SimpleNamespace(coldkey="ck")
+    args = (spec, None, SimpleNamespace(claim_pool=print), None, objects, None, {}, owner, None)
     if status == "failed":
-        with pytest.raises(ValueError):
-            email_rl.run(spec, None, SimpleNamespace(claim_pool=print), None, None, None, {}, owner, None)
+        with pytest.raises(RuntimeError if no_reply or content == "receipt" else ValueError):
+            email_rl.run(*args)
     else:
-        assert email_rl.run(spec, None, SimpleNamespace(claim_pool=print), None, None, None, {}, owner, None) == 1
-    assert finished == [(status, "a" * 64)]
-    assert len(stored) == 1 and stored[0]["response"] == raw.decode() and stored[0]["cost_microusd"] == 1234
-    assert stored[0]["draft"] == stored_draft and (stored[0]["error"] is None) == (status == "accepted")
+        assert email_rl.run(*args) == 1
+    [(recorded, digest)] = finished
+    assert recorded == status
+    stored = collection_workflow.read_artifact(objects, spec.batch_id, job["job_id"], email_rl.ARTIFACT_KIND,
+                                               {"sha256": digest}, 2_000_000)
+    assert stored["draft"] == stored_draft and (stored["error"] is None) == (status == "accepted")
+    assert "private" not in json.dumps(stored)
+    [row] = email_rl.attempts([dict(job, status=status, artifact_sha256=digest)], objects, cell)
+    assert row["status"] == status and row["training_ok"] is False
+    if no_reply:
+        assert "response" not in stored and "response" not in row
+        with pytest.raises(ValueError, match="interruption"):
+            email_rl.attempts([dict(job, status="accepted", artifact_sha256=digest)], objects, cell)
+    else:
+        assert stored["response"] == raw.decode() == row["response"] and stored["cost_microusd"] == 1234
+    if content in ("missing", "held", "receipt"):
+        assert row["billing_complete"] is False and "microusd" not in row
+    else:
+        assert row["billing_complete"] is True and row["microusd"] == (0 if content == "zero" else 1234)

@@ -14,7 +14,7 @@ from lab_arena import p_panel_campaign as campaign
 from lab_arena import p_panel_cases as cases
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import finish_pool_job
-from lab_arena.collection_journal import CampaignExchanges
+from lab_arena.collection_journal import CampaignExchanges, interrupted_usage
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, job_reward_rate
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_workflow import read_artifact, store_artifact
@@ -304,12 +304,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     except Exception:
         evidence = None
         try:
-            usage = None
-            if adapter is not None:
-                try:  # the lease is still open, so the database can say what the miner paid
-                    usage = adapter.usage()
-                except Exception:  # noqa: BLE001 - the exchanges still record what was captured
-                    usage = None
+            usage = interrupted_usage(adapter)
             if exchanges or usage:
                 evidence = store_artifact(objects, spec.batch_id, job["job_id"], INTERRUPTION_KIND,
                                           {"slot": job.get("slot"), "grade": grade,

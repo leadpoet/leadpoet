@@ -523,29 +523,35 @@ def _source_version(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def _pack_input(source, limit, error):
+    """Keep a snapshot of small packs and a version stamp for larger ones."""
+    info = os.fstat(source.fileno())
+    if info.st_size > limit:
+        return source, _source_version(info)
+    # Bound the read even if the file grows after fstat.
+    snapshot = BytesIO(source.read(info.st_size + 1))
+    if snapshot.getbuffer().nbytes != info.st_size:
+        raise ValueError(error)
+    return snapshot, None
+
+
 @contextmanager
 def _verified_zip(path, expected, error, *, buffer_limit=0):
-    """Hash before decoding. Small packs can reuse the verified bytes for every member."""
+    """Verify before decoding. Frozen bundles keep their own publication checks."""
     with path.open("rb") as source:
-        info = os.fstat(source.fileno())
-        stream = source
-        if 0 < info.st_size <= buffer_limit:
-            # Bound the read even if the file grows after fstat.
-            stream = BytesIO(source.read(info.st_size + 1))
-            if stream.getbuffer().nbytes != info.st_size:
+        stream, version = _pack_input(source, buffer_limit, error) if buffer_limit else (source, None)
+
+        def check_streamed_pack():
+            if version is not None and _source_version(os.fstat(source.fileno())) != version:
                 raise ValueError(error)
+
         if file_digest(stream, "sha256").hexdigest() != expected:
             raise ValueError(error)
-
-        def check_unchanged():
-            if stream is source and _source_version(os.fstat(source.fileno())) != _source_version(info):
-                raise ValueError(error)
-
-        check_unchanged()
+        check_streamed_pack()
         stream.seek(0)
         with ZipFile(stream) as archive:
             yield archive
-        check_unchanged()
+        check_streamed_pack()
 
 
 def packs(root, snapshot, *, batches=None):

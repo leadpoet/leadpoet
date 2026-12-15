@@ -394,7 +394,7 @@ def test_zip_buffer_limit_preserves_contents_and_checks_streamed_files(tmp_path,
 
     expected = sha256(path.read_bytes()).hexdigest()
     with pytest.raises(ValueError, match="changed"):
-        with f._verified_zip(path, expected, "changed") as archive:
+        with f._verified_zip(path, expected, "changed", buffer_limit=size - 1) as archive:
             assert archive.read("row") == b"original"
             path.write_bytes(b"changed during read")
 

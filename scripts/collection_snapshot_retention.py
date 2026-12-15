@@ -45,7 +45,7 @@ import time
 import zlib
 
 from scripts import collection_export_index as export_index
-from scripts.collection_review import open_bounded_file
+from scripts.collection_review import open_bounded_file, read_file
 from scripts.collection_training_delivery import published_snapshots
 
 ARCHIVE_PREFIX = "collection/export-snapshots/"
@@ -60,6 +60,7 @@ DELETE_BATCH = 256
 _SCAN_READERS = 8
 _SCAN_BATCH = 512
 STATE_FILE = "snapshot-retention.json"
+_RETENTION_LOCK = ".retention.lock"
 _CHUNK = 16 << 20
 # File change times use a coarse kernel clock; rescan anything this close to the scan start.
 _CLOCK_MARGIN = 2.0
@@ -253,20 +254,69 @@ def archive(objects, path, digest):
 
 
 def _read_state(directory):
-    # The state only caches which pins are archived; without it they are checked again.
+    """Legacy state contains only the archive cache. An unreadable file may hide retries."""
     try:
-        state = json.loads((directory / STATE_FILE).read_text())
-    except (OSError, ValueError):
+        state = json.loads(read_file(directory / STATE_FILE, private=False))
+    except FileNotFoundError:
         return {}
-    return state if isinstance(state, dict) else {}
+    except (OSError, ValueError) as exc:
+        raise RetentionError("could not read snapshot retention state") from exc
+    if not isinstance(state, dict) or not {"archived", "pending_archives"}.intersection(state):
+        raise RetentionError("invalid snapshot retention state")
+    for field in ("archived", "pending_archives"):
+        values = state.get(field, [])
+        if not isinstance(values, list) or any(not isinstance(v, str) or not _DIGEST.fullmatch(v) for v in values):
+            raise RetentionError("invalid snapshot retention digests")
+    if "summary" in state:
+        summary = state["summary"]
+        if (not isinstance(summary, dict) or type(summary.get("archive_errors")) is not int
+                or summary["archive_errors"] < 0):
+            raise RetentionError("invalid snapshot retention summary")
+        # A checkpoint can add obligations to the last completed pass, never drop them.
+        count = summary.get("pending_archives", 0)
+        if type(count) is not int or not 0 <= count <= len(set(state.get("pending_archives", ()))):
+            raise RetentionError("incomplete snapshot retention state")
+    return state
+
+
+def archive_status(directory):
+    """Return counts only. A checkpoint left by a stopped writer needs attention."""
+    state = _read_state(directory)
+    pending = len(state.get("pending_archives", ()))
+    if not pending and "summary" not in state:
+        return None
+    errors = state.get("summary", {}).get("archive_errors", 0)
+    if pending > errors:
+        with (directory / _RETENTION_LOCK).open("rb") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {"pending": pending, "errors": errors, "in_progress": True}
+            # The writer may have finished between the first read and the lock.
+            state = _read_state(directory)
+            pending = len(state["pending_archives"])
+            errors = max(pending, state.get("summary", {}).get("archive_errors", 0))
+    return {"pending": pending, "errors": errors}
+
+
+def _sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _write_state(directory, state):
     with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as stream:
-        json.dump(state, stream, sort_keys=True)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(stream.name, directory / STATE_FILE)
+        try:
+            json.dump(state, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(stream.name, directory / STATE_FILE)
+        finally:
+            Path(stream.name).unlink(missing_ok=True)
+    _sync_directory(directory)
 
 
 def _current(directory):
@@ -347,21 +397,29 @@ def restore(objects, directory, digest):
                     raise RetentionError("existing export index differs from archive")
                 return False
             # Persist the new name as well as the staged file's contents.
-            fd = os.open(snapshots, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            _sync_directory(snapshots)
     return True
 
 
 def prune(directory, scan_root, archive_store=None, *, now=None, dry_run=False, keep_seconds=KEEP_SECONDS):
     """One retention pass over directory/snapshots. archive_store is a zero-argument factory."""
-    started = time.monotonic()
     directory = Path(directory)
-    snapshots = directory / "snapshots"
     if not (directory / "current.json").is_file():
         return {"skipped": "no_current_index"}
+    # Serialize state writers without holding the exporter's lock during scans or uploads.
+    with nullcontext() if dry_run else (directory / _RETENTION_LOCK).open("a") as lock:
+        if lock is not None:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RetentionError("snapshot retention already running") from exc
+        return _prune(directory, scan_root, archive_store, now, dry_run, keep_seconds)
+
+
+def _prune(directory, scan_root, archive_store, now, dry_run, keep_seconds):
+    started = time.monotonic()
+    snapshots = directory / "snapshots"
+    state = _read_state(directory)
     now = time.time() if now is None else now
     skip = (snapshots, directory / STATE_FILE)
     current, _ = _current(directory)
@@ -369,7 +427,18 @@ def prune(directory, scan_root, archive_store=None, *, now=None, dry_run=False, 
     old = {d for d, info in listing.items() if d != current and now - info.st_mtime >= keep_seconds}
     scan_started = time.time() - _CLOCK_MARGIN
     pins, counts = referenced(scan_root, old, skip)
-    state = _read_state(directory)
+    pending = set(state.get("pending_archives", ()))
+    archived = (set(state.get("archived", ())) & listing.keys()) - pending
+    pins.update(pending & old)
+
+    def checkpoint(found):
+        # A later report or download can supersede the sole reference while
+        # storage is unavailable. Record the obligation before any delete or PUT.
+        if not dry_run and found - archived - pending:
+            pending.update(found - archived)
+            _write_state(directory, dict(state, pending_archives=sorted(pending)))
+
+    checkpoint(pins)
     summary = dict(counts, dry_run=dry_run, indexes=len(listing), kept_recent=len(listing) - len(old),
                    kept_pinned=len(pins), late_pins=0, removed=0, freed_bytes=0, archived_now=0,
                    archive_errors=0)
@@ -382,6 +451,7 @@ def prune(directory, scan_root, archive_store=None, *, now=None, dry_run=False, 
             current, _ = verified
             # A pin written since the scan began keeps its index.
             late, _ = referenced(scan_root, batch, skip, since=scan_started)
+            checkpoint(late)
             pins |= late
             summary["late_pins"] += len(late)
             if _current(directory) != verified:
@@ -401,24 +471,28 @@ def prune(directory, scan_root, archive_store=None, *, now=None, dry_run=False, 
                 summary["removed"] += 1
                 summary["freed_bytes"] += info.st_size
     summary["kept_pinned"] = len(pins)
-    archived = set(state.get("archived", ())) & (set(listing) - removed)
+    archived -= removed
     store = None
-    for digest in sorted(pins - archived):
+    for digest in sorted(pending):
         if dry_run or archive_store is None:
-            continue
+            break
         try:
             store = store or archive_store()
             archive(store, snapshots / (digest + ".json"), digest)
         except Exception as exc:  # The pinned index stays on disk; the next pass retries.
-            summary["archive_errors"] += 1
             summary["last_archive_error"] = type(exc).__name__
             continue
         archived.add(digest)
+        pending.remove(digest)
         summary["archived_now"] += 1
+    if not dry_run:
+        summary["archive_errors"] = len(pending)
+    summary["pending_archives"] = len(pending)
     summary["archived_total"] = len(archived)
     summary["seconds"] = round(time.monotonic() - started, 1)
     if not dry_run:
-        _write_state(directory, {"archived": sorted(archived), "last_run": now, "summary": summary})
+        _write_state(directory, {"archived": sorted(archived), "pending_archives": sorted(pending),
+                                 "last_run": now, "summary": summary})
     return summary
 
 

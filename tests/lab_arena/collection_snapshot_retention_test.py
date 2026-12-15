@@ -428,6 +428,181 @@ def test_failed_archive_keeps_the_pin_and_retries(lab, tmp_path):
     assert json.loads((exports / retention.STATE_FILE).read_text())["archived"] == [d["freeze"]]
 
 
+@pytest.mark.parametrize("failure", ["outage", "interrupt", "lost_ack"])
+def test_unfinished_archive_survives_superseded_proof(lab, tmp_path, failure):
+    root, exports, snapshots, d = lab
+    digest = d["proof"]
+    objects = LocalObjectStore(tmp_path / "objects")
+    path = snapshots / (digest + ".json")
+    original = path.read_bytes()
+    key = retention.ARCHIVE_PREFIX + digest + ".json.gz"
+
+    class Offline:
+        def get_optional_bounded(self, ref, limit):
+            if ref == key:
+                if failure == "interrupt":
+                    raise KeyboardInterrupt()
+                if failure == "outage":
+                    raise OSError("private details")
+            return objects.get_optional_bounded(ref, limit)
+
+        def put(self, ref, data):
+            objects.put(ref, data)
+            if ref == key:
+                raise TimeoutError("lost acknowledgement")
+
+        get_bounded = objects.get_bounded
+
+    if failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            retention.prune(exports, root, Offline)
+    else:
+        assert retention.prune(exports, root, Offline)["archive_errors"] == 1
+    proof = root / "pilot/paid/experiment-inputs/proof.json"
+    proof.write_text(json.dumps({"snapshot": d["current"]}))
+    state = exports / retention.STATE_FILE
+    before = state.read_bytes()
+    preview = retention.prune(exports, root, dry_run=True)
+    assert preview["removed"] == 0 and state.read_bytes() == before
+    result = retention.prune(exports, root, lambda: objects)
+    assert result["archive_errors"] == 0 and path.read_bytes() == original
+    assert gzip.decompress(objects.get(key)) == original
+    assert json.loads(state.read_bytes())["pending_archives"] == []
+    # A later pass can reclaim the superseded local copy after verified storage.
+    assert retention.prune(exports, root, lambda: objects)["removed"] == 1
+    assert not path.exists() and gzip.decompress(objects.get(key)) == original
+
+
+def test_checkpoint_failure_stops_deletion_and_overlapping_cleanup(lab, monkeypatch, tmp_path):
+    root, exports, snapshots, d = lab
+    objects = LocalObjectStore(tmp_path / "objects")
+
+    def fail(directory, state):
+        with pytest.raises(retention.RetentionError, match="running"):
+            retention.prune(exports, root, lambda: objects)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(retention, "_write_state", fail)
+    with pytest.raises(OSError, match="disk full"):
+        retention.prune(exports, root, lambda: objects)
+    assert present(snapshots) == set(d.values())
+
+
+@pytest.mark.parametrize("state", [
+    b"{", b"{}", b'{"pending_archives": "bad"}', b'{"pending_archives": ["../bad"]}',
+    b'{"archived": [], "summary": {"archive_errors": 1, "pending_archives": 1}}',
+])
+def test_unreadable_retry_state_blocks_deletion(lab, state):
+    root, exports, snapshots, d = lab
+    (exports / retention.STATE_FILE).write_bytes(state)
+    with pytest.raises(retention.RetentionError):
+        retention.prune(exports, root)
+    assert present(snapshots) == set(d.values())
+    assert (exports / retention.STATE_FILE).read_bytes() == state
+
+
+def test_watch_rechecks_a_backup_that_finished_during_observation(lab, tmp_path, monkeypatch):
+    root, exports, _, _ = lab
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        retention.prune(exports, root, interrupt)
+    read = retention._read_state
+
+    def finish(directory):
+        checkpoint = read(directory)
+        monkeypatch.setattr(retention, "_read_state", read)
+        retention.prune(exports, root, lambda: LocalObjectStore(tmp_path / "objects"))
+        return checkpoint
+
+    monkeypatch.setattr(retention, "_read_state", finish)
+    assert retention.archive_status(exports) == {"pending": 0, "errors": 0}
+
+
+@pytest.mark.parametrize("prior_success", [False, True])
+def test_interrupted_checkpoint_alerts_only_after_the_worker_stops(lab, tmp_path, prior_success):
+    from scripts import collection_participation_watch as watch
+
+    root, exports, snapshots, d = lab
+    state = exports / retention.STATE_FILE
+    if prior_success:
+        state.write_text(json.dumps({"archived": [], "summary": {"archive_errors": 0}}))
+    else:
+        state.unlink()
+    alert = "private export indexes awaiting successful backup"
+
+    def observe():
+        data = {"read_errors": {}}
+        watch.observe_retention(exports.parent, data)
+        watch.save(exports.parent, data)
+        status = json.loads((exports.parent / "status.json").read_bytes())
+        return status["signals"].get(alert, 0)
+
+    def interrupt():
+        assert observe() == 0  # New uploads are still running.
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        retention.prune(exports, root, interrupt)
+    assert observe() == 2
+
+    def retry():
+        assert observe() == 2  # Starting a retry is not evidence of recovery.
+        return LocalObjectStore(tmp_path / "objects")
+
+    assert retention.prune(exports, root, retry)["archived_now"] == 2
+    assert observe() == 0
+
+
+def test_backup_notice_survives_unreadable_state_and_clears_after_retry(lab, tmp_path, request):
+    from scripts import collection_participation_watch as watch
+    from scripts.collection_watch_desktop import deliver
+
+    root, exports, _, d = lab
+    directory = exports.parent
+    objects = LocalObjectStore(tmp_path / "objects")
+    previous_mask = os.umask(0o077)
+    request.addfinalizer(lambda: os.umask(previous_mask))
+    messages = []
+    alert = "private export indexes awaiting successful backup"
+
+    def observe():
+        data = {"read_errors": {}}
+        watch.observe_retention(directory, data)
+        watch.save(directory, data)
+        status = json.loads((directory / "status.json").read_bytes())
+        deliver(tmp_path / "desktop", lambda: status, messages.append)
+        return status
+
+    def outage():
+        raise OSError("private details")
+
+    observe()
+    retention.prune(exports, root, outage)
+    status = observe()
+    assert status["signals"][alert] == 2 and alert in messages[-1]
+    assert d["proof"] not in str(status) and "private details" not in str(messages)
+    assert observe()["event"] == status["event"] and len(messages) == 2
+    state = exports / retention.STATE_FILE
+    saved = state.read_bytes()
+    state.write_bytes(b"{")
+    unavailable = observe()
+    assert unavailable["signals"][alert] == 2
+    assert unavailable["signals"]["snapshot_archives read unavailable"] == 1
+    assert unavailable["retention"]["bytes"] > 0
+    state.write_text(json.dumps({"archived": [], "summary": {}}))
+    assert observe()["signals"][alert] == 2
+    state.write_bytes(saved)
+    retention.prune(exports, root)  # No store is available to establish recovery.
+    assert observe()["signals"][alert] == 2
+    retention.prune(exports, root, lambda: objects)
+    recovered = observe()
+    assert alert not in recovered["signals"] and recovered["event"]["changes"][alert] == 0
+    assert "snapshot_archives read unavailable" not in recovered["signals"]
+
+
 def publish_download(root, student, digest, *, name="delivery.json"):
     current = root / "poet-training" / "current"
     current.mkdir(mode=0o700, exist_ok=True)
@@ -461,6 +636,29 @@ def test_current_training_downloads_pin_independent_snapshots_until_replaced(lab
     result = retention.prune(exports, root, lambda: objects)
     assert result["removed"] == 1
     assert present(snapshots) == set(d.values()) - {d["stale"]}
+
+
+def test_late_download_survives_an_interrupted_pass_and_replacement(lab, monkeypatch, tmp_path):
+    root, exports, snapshots, d = lab
+    objects = LocalObjectStore(tmp_path / "objects")
+    real = retention._publication_lock
+
+    def lock(directory):
+        publish_download(root, "inkling", d["stale"])
+        return real(directory)
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(retention, "_publication_lock", lock)
+        with pytest.raises(KeyboardInterrupt):
+            retention.prune(exports, root, interrupt)
+    publish_download(root, "inkling", d["current"])
+    result = retention.prune(exports, root, lambda: objects)
+    assert result["removed"] == result["archive_errors"] == 0
+    packed = objects.get(retention.ARCHIVE_PREFIX + d["stale"] + ".json.gz")
+    assert gzip.decompress(packed) == (snapshots / (d["stale"] + ".json")).read_bytes()
 
 
 def test_download_replaced_during_pin_scan_protects_new_snapshot(lab, monkeypatch):

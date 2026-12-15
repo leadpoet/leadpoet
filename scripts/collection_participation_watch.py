@@ -316,6 +316,24 @@ def retention_snapshot(directory):
     return {"indexes": count, "bytes": size, "largest_index_bytes": largest}
 
 
+def observe_retention(directory, data):
+    """Disk pressure and archive failures remain visible independently."""
+    try:
+        retention = retention_snapshot(directory)
+        if retention is not None:
+            data["retention"] = retention
+    except Exception as exc:
+        data["read_errors"]["retention"] = type(exc).__name__
+    try:
+        from scripts.collection_snapshot_retention import archive_status
+
+        archives = archive_status(directory / "exports")
+        if archives is not None:
+            data["snapshot_archives"] = archives
+    except Exception as exc:
+        data["read_errors"]["snapshot_archives"] = type(exc).__name__
+
+
 def utilization_snapshot(directory):
     """Share of the emission limit used in the latest closed epochs, from the stored finalized receipts.
 
@@ -370,6 +388,7 @@ def notices(data, *, observed=None):
     signals[LOW_USE_ALERT] = len(recent) == LOW_USE_EPOCHS and all(v < LOW_USE_SHARE for v in recent.values())
     if "reserve" in data:
         signals[RESERVE_ALERT] = reserve_short(data["reserve"])
+    signals["private export indexes awaiting successful backup"] = data.get("snapshot_archives", {}).get("errors")
     if "retention" in data:
         signals[RETENTION_ALERT] = data["retention"]["bytes"] > RETENTION_BYTES
         signals[INDEX_SIZE_ALERT] = data["retention"].get("largest_index_bytes", 0) >= export_index.MAX_INDEX_BYTES * 3 // 4
@@ -458,9 +477,14 @@ def save(directory, data):
     previous_observations = previous.get("last_read", {})
     last_read = {name: data.get(name, previous_observations.get(name)) for name in ("collection", "worker", "weights", "edge", "distribution", "settlement")}
     for name in ("exports", "logging_enforcement", "utilization", "reserve", "retention",
-                 "settled_usage_sweep", "research_exports"):
+                 "snapshot_archives", "settled_usage_sweep", "research_exports"):
         if name in data or name in previous_observations or name in data.get("read_errors", {}):
             last_read[name] = data.get(name, previous_observations.get(name))
+    # A retry of an interrupted backup cannot clear its warning until readback.
+    archives = data.get("snapshot_archives", {})
+    if archives.get("in_progress"):
+        prior = previous_observations.get("snapshot_archives") or {}
+        last_read["snapshot_archives"] = dict(archives, errors=max(archives["errors"], prior.get("errors", 0)))
     # A busy or out-of-budget export tick has no new index observation.
     research = data.get("research_exports", {})
     skipped_index = "skipped" in research and "unresolved" not in research
@@ -656,12 +680,7 @@ def main():
             data["settled_usage_sweep"] = db.rpc("collection_credit_settled_usage_sweep_v1", {"p_limit": 20})
     except Exception as exc:
         data["read_errors"]["settled_usage_sweep"] = type(exc).__name__
-    try:
-        retention = retention_snapshot(args.state_directory)
-        if retention is not None:
-            data["retention"] = retention
-    except Exception as exc:
-        data["read_errors"]["retention"] = type(exc).__name__
+    observe_retention(args.state_directory, data)
     prior = {}
     previous = {}
     try:
@@ -716,7 +735,7 @@ def main():
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
     advisory = {"settlement", "exports", "logging_enforcement", "utilization", "reserve",
-                "retention", "settled_usage_sweep", "research_exports"}
+                "retention", "snapshot_archives", "settled_usage_sweep", "research_exports"}
     if "settlement_first_epoch" in data and "settlement" in data:
         # Keep the collection alert visible without suppressing ExecStartPost billing.
         advisory.add("collection")

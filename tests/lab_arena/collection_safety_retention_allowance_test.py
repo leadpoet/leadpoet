@@ -244,3 +244,42 @@ def test_no_sol_roster_can_be_exported_to_a_training_store(stage):
     for raw in (manifest, {**manifest, "use": "anything"}):
         with pytest.raises(ValueError, match="training dataset"):
             write_dataset(SimpleNamespace(raw=raw, batch_id=spec.batch_id(stage)), None, None, None)
+
+
+def _sol_openai_migration():
+    from pathlib import Path
+    found = sorted(Path(__file__).resolve().parents[2].glob("scripts/[0-9]*-p-panel-sol-openai-safety-retention-route.sql"))
+    assert len(found) == 1
+    return found[0].read_text(encoding="utf-8")
+
+
+def test_the_openai_migration_registers_only_the_three_sol_openai_rosters_and_disables_every_azure_approval():
+    import re
+    from scripts.collection_p_panel import preview
+
+    sql = _sol_openai_migration()
+    names = dict(re.findall(r"^ (\w+) constant text:='([^']*)';$", sql, re.M))
+    for stage in OPENAI_STAGES:
+        assert names["pp_" + stage] == spec.batch_id(stage)
+        units = re.search(rf"^ u_{stage} constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+        assert json.loads(units) == [slot[2] for slot in spec.plan(stage)[2]]
+        assert re.search(rf"^  \(pp_{stage},u_{stage},pp_sol_{stage[11:]},'[^']+'\)", sql, re.M)
+    # Sol alone, on openai, at the azure rosters' 300,000 micro-USD cap; nothing else is registered.
+    assert names["sol"] == SOL and sql.count("INSERT INTO public.collection_evaluation_rosters") == 1
+    assert "pp_routes:=jsonb_build_object(sol,'openai');" in sql and "pp_caps:=jsonb_build_object(sol,300000);" in sql
+    assert re.findall(r"^  \(pp_(\w+),u_", sql, re.M) == list(OPENAI_STAGES)
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "DELETE FROM" not in sql.upper() and "TRUNCATE" not in sql.upper()
+    # One canary per panel (slots 0 and 1, which the canary gate fixes), each saying safety retention.
+    approvals = sql.split("INSERT INTO arena_ops.approved_scopes", 1)[1].split("ON CONFLICT", 1)[0]
+    assert approvals.count("SN71 P-panel GPT-6.2-Sol openai route") == 3 == approvals.count("safety retention in effect")
+    for stage in OPENAI_STAGES:
+        _, summary = preview(stage, "canary")
+        assert (summary["selected_slots"], summary["maximum_inference_microusd"]) == (2, 600_000)
+        assert f"('{summary['scope_sha256']}',2,600000::bigint)" in sql
+    # Every azure Sol approval is disabled by exact digest, never deleted, and only those.
+    update = sql.split("UPDATE arena_ops.approved_scopes SET enabled=false", 1)[1].split(";", 1)[0]
+    assert sql.count("UPDATE ") == 1
+    digests = re.findall(r"'([0-9a-f]{64})'", update)
+    expected = [preview(stage, scope)[1]["scope_sha256"] for stage in AZURE_STAGES
+                for scope in ("canary", "slots:2-52", "slots:52-102", "slots:102-152", "slots:152-200")]
+    assert digests == expected and len(set(digests)) == 15

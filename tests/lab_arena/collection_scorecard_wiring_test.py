@@ -66,12 +66,12 @@ def test_broker_rejects_a_request_from_another_scorecard_slot(monkeypatch):
     client.pricing = {}
     monkeypatch.setattr(broker, "max_openrouter_cost_microusd", lambda *a, **k: 10_000)
     sent = []
-    client._call = lambda *args, **kwargs: sent.append(args) or {"ok": True}
+    client._call = lambda *args, **kwargs: sent.append((args[0], kwargs.get("timeout", 120))) or {"ok": True}
     assert client.scorecard_decision(body) == {"ok": True}
     client.job = dict(client.job, slot=1)
     with pytest.raises(CollectionCallError, match="scorecard lease"):
         client.scorecard_decision(body)
-    assert sent and sent[0][0] == "eval-0"
+    assert sent == [("eval-0", 600)]  # One window includes the shared vault wait. Never resend.
 
 
 def test_vault_binds_scorecard_schema_to_the_frozen_wire(monkeypatch):

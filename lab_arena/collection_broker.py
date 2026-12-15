@@ -1057,8 +1057,10 @@ class CollectionBroker:
         reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body, max_output_tokens=body["max_tokens"])
         if reserve > collection_scorecard.CAP_MICROUSD:
             raise CollectionCallError("scorecard reservation exceeds the frozen job cap")
+        # The shared vault queue and provider share one deadline. Two original
+        # leases timed out in that queue at 120s without forwarding a request.
         return self._call("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
-                          wire, reserve, model=model)
+                          wire, reserve, model=model, timeout=600)
 
     def ranked_evaluation_call(self, turn, body, timeout):
         from lab_arena import ranked_campaign, collection_ranked_spec

@@ -1681,6 +1681,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
 
     install(p, 974)
     install(p, 974)
+    install(p, 975)
+    install(p, 975)
     spec = cards.load(cards.manifest())
     cases = [case["scenario_id"] for case, _, _ in spec.slots]
 
@@ -1708,3 +1710,36 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                         other_roster=rr_batch, plain_refused=True)
         if start == 0:
             assert draw_card() is None
+
+    # Exercise the exact installed predicate at its boundary in this disposable database.
+    # Three settled bills of 40 each, then 17 possible leases at the full reservation.
+    ceiling = 3 * 52 + 17 * 195_000
+    fn = p.sql("SELECT pg_get_functiondef('public.collection_evaluation_release_v1(text)'::regprocedure)",
+               owner=True)
+    assert fn.count("<= 30000000") == 1
+
+    def fixture_limit(limit):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("SET ROLE rate_test_migrator")
+            cur.execute(fn.replace("<= 30000000", f"<= {limit}"))
+
+    try:
+        fixture_limit(ceiling - 1)
+        assert state(p, spec.batch_id, cards.MODEL)["reason"] == "scorecard_budget_or_bill"
+        assert draw_card() is None
+        fixture_limit(ceiling)
+        job = draw_card()
+        assert job["slot"] == 3
+        fixture_limit(ceiling - 1)
+        assert state(p, spec.batch_id, cards.MODEL)["eligible_slots"] == []
+    finally:
+        fixture_limit(30_000_000)
+    # Never forwarded. Keep the original slot used, preserve the failure and continue.
+    assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", digest("no-send"), 80)["status"] == "reserved"
+    assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", digest(""), None, None, 0, None)
+    assert p.rpc("finish", job["job_id"], token, "failed", Json({}), "sha256:" + digest("unsent"), 205)["status"] == "failed"
+    job = draw_card()
+    assert job["slot"] == 4
+    assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+    assert state(p, spec.batch_id, cards.MODEL)["reason"] == "receipt_review"
+    assert draw_card() is None

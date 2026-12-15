@@ -43,6 +43,8 @@ PARASAIL_KIMI_ROSTERS = SCRIPTS / "965-p-panel-parasail-flash-kimi-open-teacher-
 CRUSOE_ROSTERS = SCRIPTS / "966-p-panel-crusoe-flash-open-teacher-rosters.sql"
 PICK_ROSTERS = SCRIPTS / "970-p-panel-flash-route-pick-canary-rosters.sql"
 MORE_PICK_ROSTERS = SCRIPTS / "971-p-panel-flash-route-pick-more-canary-rosters.sql"
+SOL_OPENAI_ROSTERS = SCRIPTS / "972-p-panel-sol-openai-safety-retention-route.sql"
+PARASAIL_PICK_ROSTERS = SCRIPTS / "973-p-panel-flash-parasail-open-teacher-rosters.sql"
 # The single-model stages each migration registered, in plan order.
 SOLO_963 = ("pro_p10_off", "pro_p9_off", "flash1214_p10_off", "flash1214_p9_off",
             "flash1214_p8_off", "flash1214_p10", "flash1214_p9", "flash1214_p8")
@@ -56,6 +58,10 @@ SOLO_970 = ("flash1214_pick_parasail_p10_off", "flash1214_pick_cohere_p10_off", 
 # 971 adds Poet PR 725's five routes, fp4 included, in its order.
 SOLO_971 = ("flash1214_pick_featherless_p10_off", "flash1214_pick_inferencenet_p10_off", "flash1214_pick_pareto_p10_off",
             "flash1214_pick_relaceprime_p10_off", "flash1214_pick_relacefp4_p10_off")
+SOL_972 = ("sol_openai_p10", "sol_openai_p9", "sol_openai_p8")
+# 973 registers the picked route's (parasail/fp8) other five stages.
+SOLO_973 = ("flash1214_pick_parasail_p9_off", "flash1214_pick_parasail_p8_off", "flash1214_pick_parasail_p10",
+            "flash1214_pick_parasail_p9", "flash1214_pick_parasail_p8")
 FRONTIER_P10_BATCH_1 = SCRIPTS / "956-approve-p-panel-frontier-contact-p10-batch-1.sql"
 HARNESS = os.environ.get("P_PANEL_TEST_HARNESS")
 requires_harness = pytest.mark.skipif(not HARNESS or not Path(HARNESS).is_dir(),
@@ -721,10 +727,10 @@ def test_954_chains_onto_953_and_registers_only_the_three_sol_rosters():
 
     sql = _sql(SOL_ROSTERS)
     assert _numbers().count(954) == 1
-    # Only a later P-panel roster migration supersedes this roster: 963 chains onto it, then 965 and 966.
+    # Only a later P-panel roster migration supersedes this roster: 963 chains onto it, then 965 through 973.
     rosters = sorted(SCRIPTS.glob("[0-9]*-p-panel-*-rosters.sql"), key=lambda path: int(path.name.split("-", 1)[0]))
-    assert rosters[-6:] == [SOL_ROSTERS, SINGLE_ROSTERS, PARASAIL_KIMI_ROSTERS, CRUSOE_ROSTERS, PICK_ROSTERS,
-                            MORE_PICK_ROSTERS]
+    assert rosters[-7:] == [SOL_ROSTERS, SINGLE_ROSTERS, PARASAIL_KIMI_ROSTERS, CRUSOE_ROSTERS, PICK_ROSTERS,
+                            MORE_PICK_ROSTERS, PARASAIL_PICK_ROSTERS]
     names = _constants(sql)
     marker, extended = (_concat(re.search(rf"^\s*{which} text:=(.*);$", sql, re.M)[1], names)
                         for which in ("marker", "extended"))
@@ -822,7 +828,8 @@ def test_963_chains_onto_954_and_registers_only_the_eight_single_model_rosters()
     sql = _sql(SINGLE_ROSTERS)
     assert _numbers().count(963) == 1
     rosters = sorted(SCRIPTS.glob("[0-9]*-p-panel-*-rosters.sql"), key=lambda path: int(path.name.split("-", 1)[0]))
-    assert rosters[-5:] == [SINGLE_ROSTERS, PARASAIL_KIMI_ROSTERS, CRUSOE_ROSTERS, PICK_ROSTERS, MORE_PICK_ROSTERS]
+    assert rosters[-6:] == [SINGLE_ROSTERS, PARASAIL_KIMI_ROSTERS, CRUSOE_ROSTERS, PICK_ROSTERS, MORE_PICK_ROSTERS,
+                            PARASAIL_PICK_ROSTERS]
     names = _constants(sql)
     marker, extended = (_concat(re.search(rf"^\s*{which} text:=(.*);$", sql, re.M)[1], names)
                         for which in ("marker", "extended"))
@@ -1155,5 +1162,60 @@ def test_971_chains_onto_970_and_registers_only_the_five_more_route_canary_roste
         assert (summary["selected_slots"], summary["maximum_inference_microusd"]) == (1, 150_000)
         assert [row[1] for row in receipt["slots"]] == [0]
         assert f"('{summary['scope_sha256']}',1,150000::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+
+
+def test_973_chains_onto_972_and_runs_all_six_rosters_on_the_picked_route():
+    from scripts.collection_p_panel import preview
+
+    sql = _sql(PARASAIL_PICK_ROSTERS)
+    assert _numbers().count(973) == 1
+    names = _constants(sql)
+    marker, extended = (_concat(re.search(rf"^\s*{which} text:=(.*);$", sql, re.M)[1], names)
+                        for which in ("marker", "extended"))
+    # 973's marker is 972's extended list (Sol openai); it appends exactly the five parasail/fp8 batches.
+    assert marker == _concat(re.search(r"^\s*extended text:=(.*);$", _sql(SOL_OPENAI_ROSTERS), re.M)[1],
+                             _constants(_sql(SOL_OPENAI_ROSTERS)))
+    assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_973) + ")"
+    assert all(names["pp_" + stage] == spec.batch_id(stage)
+               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965
+               + SOLO_966 + SOLO_970 + SOLO_971 + SOL_972 + SOLO_973)
+    assert SOLO_973 == spec.PICK_STAGES["parasail"][1:]
+    for stage in SOLO_973:
+        _, batch, slots = spec.plan(stage)
+        units = re.search(rf"^ u_{stage} constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+        assert json.loads(units) == [slot[2] for slot in slots] and len(slots) == 200
+        assert spec.stage_routes(stage) == {ranked_campaign.DEEPSEEK_V41_FLASH_1214: "parasail/fp8"}
+        assert re.search(rf"\(pp_{stage},u_{stage},'[^']+',flash_1214,'parasail/fp8'\)", sql)
+    # No other route's stages are registered here.
+    for stage in SOLO_970 + SOLO_971 + tuple(st for name, sts in spec.PICK_STAGES.items() if name != "parasail" for st in sts):
+        assert f"(pp_{stage},u_{stage}," not in sql and f"u_{stage} constant" not in sql
+    multi = re.search(r"multi_turn:=format\('CASE WHEN total IN \(96,160,200,600\) AND b\.batch_id NOT IN \(((?:%L,?)+)\) THEN 1',"
+                      r"\s*([^;]+)\);", sql)
+    assert [name.strip() for name in multi[2].split(",")] == (
+        ["pp_opus_p10", "pp_opus_p9", "pp_opus_p8", "pp_sol_p10", "pp_sol_p9", "pp_sol_p8"]
+        + ["pp_" + stage for stage in SOLO_963 + SOLO_965 + SOLO_966 + SOLO_970 + SOLO_971 + SOL_972 + SOLO_973])
+    assert multi[1].count("%L") == 37 + 3 + 5
+    previous = re.search(r"multi_turn_972:=format\('(.*?)',\s*([^;]+)\);", sql, re.S)
+    assert previous[2].replace("\n", "").replace(" ", "").split(",") == re.search(
+        r"^ multi_turn:=format\('.*?',\s*([^;]+)\);", _sql(SOL_OPENAI_ROSTERS),
+        re.M | re.S)[1].replace("\n", "").replace(" ", "").split(",")
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    assert "THEN RAISE EXCEPTION 'migration 973 requires migration 972'; END IF;" in sql
+    assert "DELETE " not in sql.upper() and "UPDATE " not in sql.upper()
+    # Five one-unit canaries and six slots 1-199 batch receipts: 11 scopes.
+    approvals = sql.split("approved_scopes(", 1)[1]
+    assert "<> 11 THEN" in sql and "approved 973 evaluation scopes differ" in sql and approvals.count("SN71 P-panel") == 11
+    digests = []
+    for stage in SOLO_973:
+        receipt, summary = preview(stage, "canary")
+        assert (summary["selected_slots"], [row[1] for row in receipt["slots"]]) == (1, [0])
+        assert f"('{summary['scope_sha256']}',1,150000::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+    for stage in spec.PICK_STAGES["parasail"]:
+        receipt, summary = preview(stage, "slots:1-200")
+        assert [row[1] for row in receipt["slots"]] == list(range(1, 200))
+        assert f"('{summary['scope_sha256']}',199,29850000::bigint)" in sql
         digests.append(summary["scope_sha256"])
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)

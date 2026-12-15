@@ -1,5 +1,6 @@
 """Refresh the private trainer download from one export snapshot and the admitted node bundles."""
 import argparse
+from collections import deque
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -384,13 +386,67 @@ def _render_comparisons(bundle, temp, identity):
     return files, metadata
 
 
+# The two model builds package concurrently on the collection runner.
+# Each tar copy uses 1 MiB chunks. Bound both CPU and buffered results.
+_GZIP_WORKERS = 3
+_COPY_BYTES = 1 << 20
+
+
+def _deflate_block(data):
+    """Produce a byte-aligned, non-final DEFLATE block with no history dependency."""
+    compressor = zlib.compressobj(level=1, wbits=-zlib.MAX_WBITS)
+    return compressor.compress(data) + compressor.flush(zlib.Z_SYNC_FLUSH)
+
+
+class _GzipWriter:
+    """Compress tar writes in parallel and emit one standard gzip member in order."""
+
+    def __init__(self, stream, workers):
+        self.stream = stream
+        self.workers = workers
+        self.pending = deque()
+        self.crc = self.size = 0
+        # RFC 1952 header, DEFLATE, no filename or timestamp, fast compression.
+        stream.write(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x04\xff")
+
+    def tell(self):
+        return self.size
+
+    def write(self, data):
+        if len(self.pending) >= 2 * _GZIP_WORKERS:
+            self._drain_one()
+        self.pending.append(self.workers.submit(_deflate_block, data))
+        self.crc = zlib.crc32(data, self.crc)
+        self.size += len(data)
+        return len(data)
+
+    def _drain_one(self):
+        self.stream.write(self.pending.popleft().result())
+
+    def finish(self):
+        while self.pending:
+            self._drain_one()
+        # End the single DEFLATE stream, then record the CRC and size modulo 4 GiB.
+        self.stream.write(zlib.compress(b"", wbits=-zlib.MAX_WBITS))
+        self.stream.write(struct.pack("<II", self.crc, self.size & 0xffffffff))
+
+
+@contextmanager
+def _training_archive(path):
+    with path.open("xb") as stream, ThreadPoolExecutor(_GZIP_WORKERS) as workers:
+        writer = _GzipWriter(stream, workers)
+        with tarfile.open(path, "w", fileobj=writer, copybufsize=_COPY_BYTES) as archive:
+            yield archive
+        writer.finish()
+
+
 def _publish_download(output, temp, identity, files, metadata):
     """Write the header first, then verify every payload in the same pass that packages it."""
     sums = {name: payload.checksum for name, payload in files.items()}
     delivery = dict(inputs=identity, source_sha256=sums["sources.zip"], comparisons=metadata, files=sums)
     header = training.encoded(delivery)
     staged = temp / "ready.tar.gz"
-    with tarfile.open(staged, "w:gz", compresslevel=1, copybufsize=1 << 20) as archive:
+    with _training_archive(staged) as archive:
         archive.addfile(_private_member("delivery.json", len(header)), BytesIO(header))
         for name, payload in files.items():
             payload.add_to(archive, name)

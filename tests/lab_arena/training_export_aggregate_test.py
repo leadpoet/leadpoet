@@ -104,6 +104,29 @@ def test_aggregate_keeps_depth_limit_and_private_field_redaction():
     assert result["privacy"]["privacy_filtered"] and not result["privacy"]["exact_replay"]
 
 
+def test_aggregate_budget_checks_only_possible_call_roots(monkeypatch):
+    call = {"response": {"rows": [{"authorization": "private"} for _ in range(64)]}}
+    example = {
+        "provider_calls": [call],
+        "judgment": {"signal_source_provider_calls": [call]},
+        "input_snapshots": {"run": {"provider_calls": [call]}},
+        "configuration": {"provider_calls": [call]},
+    }
+    expected = training_capture.sanitize_training_value(example)
+    checked = []
+    resolve = training_capture._provider_call_path
+
+    def record(path, root):
+        checked.append(path)
+        return resolve(path, root)
+
+    monkeypatch.setattr(training_capture, "_provider_call_path", record)
+    actual = training_capture.sanitize_training_value(example, aggregate_parts=True)
+    assert actual == expected
+    assert actual[1] == ["credential"]
+    assert checked == [("provider_calls", "0"), ("judgment", "signal_source_provider_calls", "0")]
+
+
 def test_joined_calls_and_repeated_snapshots_have_separate_finite_budgets():
     value = {
         'configuration': {'public': [None] * 20},

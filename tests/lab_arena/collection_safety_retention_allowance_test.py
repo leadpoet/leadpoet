@@ -283,3 +283,30 @@ def test_the_openai_migration_registers_only_the_three_sol_openai_rosters_and_di
     expected = [preview(stage, scope)[1]["scope_sha256"] for stage in AZURE_STAGES
                 for scope in ("canary", "slots:2-52", "slots:52-102", "slots:102-152", "slots:152-200")]
     assert digests == expected and len(set(digests)) == 15
+
+
+def test_the_openai_migration_chains_onto_the_previous_roster_migration():
+    import re
+    from pathlib import Path
+
+    sql = _sol_openai_migration()
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    number = int(re.search(r"'migration (\d+) requires migration (\d+)'", sql)[2])
+    (pred,) = scripts.glob(f"{number}-*.sql")
+    pred = pred.read_text(encoding="utf-8")
+
+    def names(text, which):
+        return re.findall(r"quote_literal\(pp_(\w+)\)", re.search(rf"^ {which} text:=(.*);$", text, re.M)[1])
+
+    def multi(text, var):
+        found = re.search(rf"^ {var}:=format\('CASE WHEN total IN \(96,160,200,600\) AND b\.batch_id NOT IN "
+                          rf"\(((?:%L,?)+)\) THEN 1',\s*([^;]+)\);", text, re.M)
+        listed = [n.strip() for n in found[2].replace("\n", "").split(",")]
+        assert found[1].count("%L") == len(listed)
+        return listed
+
+    # 972's marker is its predecessor's extended list; it appends exactly the three openai rosters.
+    assert names(sql, "marker") == names(pred, "extended")
+    assert names(sql, "extended") == names(pred, "extended") + list(OPENAI_STAGES)
+    assert multi(sql, f"multi_turn_{number}") == multi(pred, "multi_turn")
+    assert multi(sql, "multi_turn") == multi(pred, "multi_turn") + ["pp_" + stage for stage in OPENAI_STAGES]

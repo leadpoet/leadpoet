@@ -326,9 +326,52 @@ def test_an_edited_example_no_longer_matches_its_hash():
     assert dataset.example_exclusion(seal(document), dataset.Rules()) is None
 
 
+def test_policy_digest_is_shared_only_within_one_nonempty_export(monkeypatch):
+    export = example(rows=[row(0, claim(), "qualified"), row(1, claim(), "duplicate")])
+    policy = export["configuration"]["scorer_policy"]
+    hash_value = dataset._hash
+    seen = []
+
+    def track(value):
+        digest = hash_value(value)
+        if value is policy:
+            seen.append(digest)
+        return digest
+
+    monkeypatch.setattr(dataset, "_hash", track)
+    for revision in (1, 2):
+        policy["revision"] = revision
+        records = dataset.records_from_example(seal(export))
+        assert [r["meta"]["scorer_policy_hash"] for r in records] == [hash_value(policy)] * 2
+    assert dataset.records_from_example(example(configuration={"scorer_policy": policy})) == []
+    assert len(seen) == 2 and seen[0] != seen[1]
+
+
+def test_equal_record_ids_still_break_ties_with_the_full_hash():
+    first, second = (row(0, claim(), "qualified") for _ in range(2))
+    second["judgment"]["failure_reason"] = "other"
+    export = example(rows=[first, second])
+    records = dataset.records_from_example(export)
+    splits, _ = dataset.build([export])
+    kept, = splits["train"] + splits["eval"]
+    for record in records:
+        record["group_keys"]["claim_key"] = kept["group_keys"]["claim_key"]
+    expected = min(records, key=dataset._hash)
+    assert kept["label"] == expected["label"]
+
+
 def test_unique_claims_hash_the_final_records_once(monkeypatch):
-    export = example("run-a", [row(0, claim(), "qualified")])
-    original = copy.deepcopy(export)
+    _check_final_hashes(monkeypatch, ["run-a"])
+
+
+def test_distinct_ids_hash_only_the_final_record(monkeypatch):
+    _check_final_hashes(monkeypatch, ["run-a", "run-b"])
+
+
+def _check_final_hashes(monkeypatch, runs):
+    exports = [example(run, [row(0, claim(), "qualified")]) for run in runs]
+    original = copy.deepcopy(exports)
+    winner = min(dataset.records_from_example(doc)[0]["record_id"] for doc in exports)
     record_hashes = []
     hash_value = dataset._hash
 
@@ -339,11 +382,12 @@ def test_unique_claims_hash_the_final_records_once(monkeypatch):
         return digest
 
     monkeypatch.setattr(dataset, "_hash", track)
-    splits, manifest = dataset.build([export])
+    splits, manifest = dataset.build(exports)
     split = "train" if splits["train"] else "eval"
     record, = splits[split]
     assert record_hashes == manifest["record_hashes"][split] == [hash_value(record)]
-    assert export == original
+    assert record["record_id"] == winner
+    assert exports == original
 
 
 def test_repeated_claims_count_once_and_conflicting_verdicts_are_left_out():

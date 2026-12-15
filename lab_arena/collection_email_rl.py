@@ -552,6 +552,13 @@ def attempts(jobs: List[Mapping[str, Any]], objects: Any, cell: str) -> List[Dic
         if job["status"] not in ("accepted", "running", "ready"):
             # Poet reads "failed"; the collection status stays alongside it.
             row.update(status="failed", collection_status=job["status"])
+            # A held reservation can settle after the immutable interruption was written.
+            if "unresolved" in job:
+                row["billing_complete"] = job["unresolved"] == 0
+                if row["billing_complete"]:
+                    row["microusd"] = job["miner_cost_microusd"]
+                else:
+                    row.pop("microusd", None)
             row.setdefault("billing_complete", False)
         rows.append(row)
     return rows

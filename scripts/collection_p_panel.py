@@ -160,10 +160,11 @@ def cli(argv=None):
         return 0
     if args.command == "report":
         from lab_arena.collection_p_panel_worker import blinded_summary, installed_root, report_jobs
+        from lab_arena.collection_evaluation_costs import evaluation_jobs
         from scripts.run_locked_collection import evidence_stores
         root = installed_root(args.experiment_inputs)
         database, objects = evidence_stores()
-        jobs = database.rpc("collection_batch_jobs_v1", {"p_batch": batch_id(args.stage)})
+        jobs = evaluation_jobs(database, batch_id(args.stage))
         report = report_jobs(root, jobs, objects, args.stage)
         # Grades go only to a private file for Poet's report, so the operator stays blinded.
         _write_private(args.out, report)

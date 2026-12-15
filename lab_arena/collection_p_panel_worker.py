@@ -86,29 +86,46 @@ def _same_grade(checked, grade):
 
 
 def _failed_bill(objects, batch, job):
-    """What the miner paid on a lease that ended without a verified result.
-
-    The database's settled usage, read on the lease before it closed, counts calls the exchanges
-    miss (billed transport failures and refused replies). Older artifacts fall back to the
-    captured exchanges, which can only undercount.
-    """
-    if not job.get("artifact_sha256"):
-        return None
-    link = {"sha256": job["artifact_sha256"]}
-    try:
-        artifact = read_artifact(objects, batch, job["job_id"], INTERRUPTION_KIND, link, ARTIFACT_LIMIT)
-    except Exception:  # noqa: BLE001 - a lease that failed after its result was stored keeps that result instead
-        artifact = read_artifact(objects, batch, job["job_id"], EVALUATION_KIND, link, ARTIFACT_LIMIT)
-    usage = artifact.get("usage")
-    if isinstance(usage, dict):
-        settled = usage.get("settled_microusd")
-        if type(settled) is not int or settled < 0:
-            raise ValueError("P-panel failed lease has an invalid recorded bill")
-        return settled
-    costs = [row.get("cost_microusd") if isinstance(row, dict) else None for row in artifact.get("exchanges") or ()]
-    if any(type(cost) is not int or cost < 0 for cost in costs):
+    """Prefer current receipts. Offline, only a recorded bill can establish spending."""
+    settled, complete = None, False
+    if job.get("artifact_sha256"):
+        link = {"sha256": job["artifact_sha256"]}
+        try:
+            artifact = read_artifact(objects, batch, job["job_id"], INTERRUPTION_KIND, link, ARTIFACT_LIMIT)
+        except Exception:  # A logging failure after publication retains the checked evaluation instead.
+            artifact = read_artifact(objects, batch, job["job_id"], EVALUATION_KIND, link, ARTIFACT_LIMIT)
+            settled, complete = artifact["settled_microusd"], True
+        else:
+            if artifact.get("usage") is not None:
+                settled, complete = _recorded_bill(artifact["usage"])
+        if artifact["slot"] != job["slot"]:
+            raise ValueError("P-panel artifact differs from its lease")
+    if "unresolved" in job:
+        settled, complete = job["miner_cost_microusd"], job["unresolved"] == 0
+    if settled is not None and (type(settled) is not int or settled < 0):
         raise ValueError("P-panel failed lease has an invalid recorded bill")
-    return sum(costs)
+    return (settled if settled or complete else None), complete
+
+
+def _recorded_bill(usage):
+    """Single-provider lease usage can include more calls than the captured replies."""
+    error = "P-panel failed lease has an invalid recorded bill"
+    if not isinstance(usage, dict):
+        raise ValueError(error)
+    cost, held, active = (usage.get(k) for k in ("settled_microusd", "reserved_or_uncertain_microusd", "inflight_calls"))
+    if any(type(n) is not int or n < 0 for n in (cost, held, active)):
+        raise ValueError(error)
+    if "providers" not in usage:
+        return cost, False  # Legacy subtotal without a complete provider breakdown.
+    providers = usage["providers"]
+    if providers == {} and not (cost or held or active):
+        return 0, True
+    calls = providers.get("openrouter") if isinstance(providers, dict) else None
+    if (not isinstance(calls, dict) or set(providers) != {"openrouter"}
+            or type(calls.get("used")) is not int or calls["used"] < max(1, active)
+            or type(calls.get("inflight")) is not int or calls["inflight"] != active):
+        raise ValueError(error)
+    return cost, not (held or active)
 
 
 def blinded_summary(report):
@@ -116,13 +133,19 @@ def blinded_summary(report):
     arms = {}
     for row in report["rows"]:
         arm = arms.setdefault(row["model"], {"slots": 0, "status": {}, "finish": {}, "settled_microusd": 0,
+                                             "incomplete_bills": 0,
                                              "requests": 0, "input_tokens": 0, "output_tokens": 0})
         arm["slots"] += 1
         arm["status"][row["status"]] = arm["status"].get(row["status"], 0) + 1
         if row["finish"] is not None:
             arm["finish"][row["finish"]] = arm["finish"].get(row["finish"], 0) + 1
+        if row["status"] == "failed" and not row.get("billing_complete", row["settled_microusd"] is not None):
+            arm["incomplete_bills"] += 1
         for key in ("settled_microusd", "requests", "input_tokens", "output_tokens"):
             arm[key] += row[key] or 0
+    for arm in arms.values():
+        if arm["incomplete_bills"] and not arm["settled_microusd"]:
+            arm["settled_microusd"] = None
     summary = {"batch": report["batch"], "stage": report["stage"], "use": report["use"], "arms": arms}
     if "reasoning_off" in report:
         summary["reasoning_off"] = report["reasoning_off"]
@@ -185,7 +208,8 @@ def report_jobs(harness, jobs, objects, stage):
             if off:
                 row.update(reasoning_off_check(artifact["exchanges"]))
         elif status != "running":
-            row.update(status="failed", settled_microusd=_failed_bill(objects, batch, job))
+            settled, complete = _failed_bill(objects, batch, job)
+            row.update(status="failed", settled_microusd=settled, billing_complete=complete)
         rows.append(row)
     report = {"schema": REPORT_SCHEMA, "batch": batch, "stage": stage, "use": "evaluation_only",
               "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.pins(protocol)[0], "rows": rows}

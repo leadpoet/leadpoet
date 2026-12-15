@@ -62,10 +62,11 @@ def cli(argv=None):
     spec = rosters.load(raw)
     cap = rosters.CAP_MICROUSD
     if args.command == "attempts":
+        from lab_arena.collection_evaluation_costs import evaluation_jobs
         from scripts.run_locked_collection import evidence_stores
 
         db, objects = evidence_stores()
-        jobs = db.rpc("collection_batch_jobs_v1", {"p_batch": spec.batch_id})
+        jobs = evaluation_jobs(db, spec.batch_id)
         rows = rosters.attempts(jobs, objects, args.roster)
         descriptor = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:

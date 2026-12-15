@@ -75,7 +75,7 @@ def compile_evidence_block(*, domains, catalog, prompt, approvals, expires_at, o
                            "plan_sha256": evidence.PLAN_SHA256, "deepline_catalog": catalog}
         slots.append({"scenario_id": scenario, "domain": domain,
                       "request_hashes": {s: evidence.request_hash(requests[s]) for s in evidence.STEPS}})
-    evidence.EvidenceCases(index)  # The worker validates the whole index the same way.
+    evidence.EvidenceCases.validate_index(index)
     pack = {
         "schema": evidence.SCHEMA,
         "mode": "live",

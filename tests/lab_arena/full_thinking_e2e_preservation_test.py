@@ -50,6 +50,47 @@ def test_dump_tools_select_matching_server_version(tmp_path, monkeypatch):
         e2e._local_pg_dump_tools(17, candidates=(matching,))
 
 
+def test_checkpoint_preserves_empty_and_multichunk_objects(tmp_path):
+    root = tmp_path / "objects"
+    root.mkdir()
+    data = {"empty": b"", "nested/blob": bytes(range(256)) * 4096 + b"tail"}
+    for ref, body in data.items():
+        source = root / ref
+        source.parent.mkdir(exist_ok=True)
+        source.write_bytes(body)
+    harness = SimpleNamespace(round_id="round-local", objects_root=root)
+    output = e2e._preserve_object_store(harness, tmp_path / "snapshot.json")
+    assert json.loads((output / "_manifest.json").read_text()) == [
+        {"ref": ref, "sha256": contracts.hash_bytes(body), "bytes": len(body)}
+        for ref, body in data.items()
+    ]
+    for ref, body in data.items():
+        assert (output / ref).read_bytes() == body
+        assert (output / ref).stat().st_mode & 0o077 == 0
+
+
+def test_interrupted_object_read_leaves_no_partial_copy_or_manifest(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    class Interrupted(BytesIO):
+        def read(self, size=-1):
+            if self.tell():
+                raise KeyboardInterrupt
+            return super().read(size)
+
+    root = tmp_path / "objects"
+    root.mkdir()
+    source = root / "receipt"
+    source.write_bytes(b"original")
+    harness = SimpleNamespace(round_id="local", objects_root=root)
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "open", lambda path, mode: Interrupted(b"partial"))
+        with pytest.raises(KeyboardInterrupt):
+            e2e._preserve_object_store(harness, tmp_path / "report.json")
+    assert source.read_bytes() == b"original"
+    assert not list((tmp_path / "report-objects-local").iterdir())
+
+
 def test_checkpoint_is_restorable_after_export_keyboard_interrupt(tmp_path, monkeypatch):
     monkeypatch.setenv("LAB_ARENA_PG_LOCAL", "1")
     database = database_with_lab_arena_migration(())
@@ -69,8 +110,9 @@ def test_checkpoint_is_restorable_after_export_keyboard_interrupt(tmp_path, monk
             server_major = int(cursor.fetchone()[0]) // 10000
         pg_tools = e2e._local_pg_dump_tools(server_major)
 
-        checkpoint = e2e._preserve_checkpoint(
-            harness, report, dsn, evidence, pg_tools)
+        with monkeypatch.context() as guard:
+            guard.setattr(Path, "read_bytes", lambda path: pytest.fail(f"whole-file read of {path.name}"))
+            checkpoint = e2e._preserve_checkpoint(harness, report, dsn, evidence, pg_tools)
         monkeypatch.setattr(e2e.training_reader, "export_run", lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
         with pytest.raises(KeyboardInterrupt):
             e2e.training_reader.export_run(None, None, "run-local")

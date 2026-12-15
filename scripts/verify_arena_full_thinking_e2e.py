@@ -95,12 +95,22 @@ def _preserve_object_store(harness: "FullThinkingHarness", report: Path) -> Path
             target.mkdir(mode=0o700, parents=True, exist_ok=True)
         elif source.is_file():
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            data = source.read_bytes()
-            descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(data)
+            digest = hashlib.sha256()
+            with source.open("rb") as reader:
+                descriptor = None
+                try:
+                    descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    with os.fdopen(descriptor, "wb") as stream:
+                        while chunk := reader.read(256 * 1024):
+                            stream.write(chunk)
+                            digest.update(chunk)
+                        size = stream.tell()
+                except BaseException:
+                    if descriptor is not None:
+                        target.unlink(missing_ok=True)
+                    raise
             manifest.append({"ref": str(source.relative_to(harness.objects_root)),
-                             "sha256": contracts.hash_bytes(data), "bytes": len(data)})
+                             "sha256": "sha256:" + digest.hexdigest(), "bytes": size})
     _private_file(destination / "_manifest.json", manifest)
     return destination
 
@@ -164,7 +174,9 @@ def _preserve_checkpoint(harness: "FullThinkingHarness", report: Path,
     ).returncode:
         raise RuntimeError("private E2E database dump is invalid")
     partial.replace(dump)
-    result = {"database_path": str(dump), "database_sha256": contracts.hash_bytes(dump.read_bytes()),
+    with dump.open("rb") as stream:
+        database_sha256 = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+    result = {"database_path": str(dump), "database_sha256": database_sha256,
               "object_path": str(objects), "object_count": len(json.loads(manifest.read_text()))}
     evidence.add("private_object_snapshot", path=str(objects))
     evidence.add("private_resume_checkpoint", **result)

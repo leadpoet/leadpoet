@@ -48,8 +48,10 @@ ROSTER_CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in
 # Every model a default-reasoning P-panel request may name: the roster models, the frontier arm and
 # Sol. Opus and Sol run only on their own named stages (the gateway checks the stage).
 # DeepSeek V4.1 Flash 1214 (Poet PR 688) runs on its own named stages only, in two settings: provider
-# default and reasoning off (effort "none", REASONING_OFF_OPTIONS). Its route is crusoe/fp8, the backup of
-# Poet PR 704; the Cloudflare and parasail/fp8 stages before it are retired (collection_p_panel_spec.RETIRED_STAGES).
+# default and reasoning off (effort "none", REASONING_OFF_OPTIONS). Poet PRs 724 and 725 pick its route by
+# parallel canaries on nine routes (ranked_campaign.P_PANEL_FLASH_1214_PICK_ROUTES); each stage names its own
+# route. The Cloudflare, parasail/fp8 and crusoe/fp8 stages before them are retired
+# (collection_p_panel_spec.RETIRED_STAGES).
 FLASH_1214_MODELS = (ranked_campaign.DEEPSEEK_V41_FLASH_1214,)
 DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS + SOL_MODELS + FLASH_1214_MODELS
 DEFAULT_ROUTES = {model: ranked_campaign.provider_policy(model)["only"][0] for model in DEFAULT_MODELS}
@@ -69,9 +71,17 @@ OFF_ROUTES = (dict(ranked_campaign.P_PANEL_OFF_ROUTES) | ranked_campaign.P_PANEL
 # Routes earlier rosters froze and no request names any more, by (model, reasoning off). A report
 # replays those rosters' stored rows on them; the gateway never pays a request on them.
 RETIRED_ROUTES = {
-    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, False): ("cloudflare", "parasail/fp8"),
-    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, True): ("cloudflare", "parasail/fp8"),
+    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, False): ("cloudflare", "crusoe/fp8"),
+    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, True): ("cloudflare", "crusoe/fp8"),
     (ranked_campaign.KIMI_K31_PRO, True): ("baseten/fp8",),
+}
+# Routes a request may name besides route(model, reasoning_off), each only on a stage that froze it, by
+# (model, reasoning off): Flash 1214's other eight candidates (Poet PRs 724 and 725). The gateway pays requests on these.
+_FLASH_PICK = tuple(routes[ranked_campaign.DEEPSEEK_V41_FLASH_1214]
+                    for routes in ranked_campaign.P_PANEL_FLASH_1214_PICK_ROUTES[1:])
+EXTRA_LIVE_ROUTES = {
+    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, False): _FLASH_PICK,
+    (ranked_campaign.DEEPSEEK_V41_FLASH_1214, True): _FLASH_PICK,
 }
 # The off switch each model's frozen requests carry. Flash 1214's card switches it off with effort "none".
 REASONING_OFF_OPTIONS = {ranked_campaign.DEEPSEEK_V41_FLASH_1214: {"reasoning": {"effort": "none"}}}
@@ -86,14 +96,16 @@ class PPanelCampaignError(RuntimeError):
 
 
 def provider_policy(model: str, reasoning_off: bool = False, frozen_route: str | None = None) -> dict[str, Any]:
-    """The provider block of a request. `frozen_route` replays a retired roster's rows on its own route."""
+    """The provider block of a request. `frozen_route` is the route the request's stage froze: a live
+    candidate (EXTRA_LIVE_ROUTES), or a retired roster's route when its rows replay."""
     if model not in (OFF_MODELS if reasoning_off else DEFAULT_MODELS):
         raise PPanelCampaignError("model outside the P-panel roster")
     policy = ranked_campaign.provider_policy(model)
     if reasoning_off:
         policy["only"] = [OFF_ROUTES[model]]
     if frozen_route is not None and frozen_route != policy["only"][0]:
-        if frozen_route not in RETIRED_ROUTES.get((model, reasoning_off), ()):
+        if frozen_route not in (EXTRA_LIVE_ROUTES.get((model, reasoning_off), ())
+                                + RETIRED_ROUTES.get((model, reasoning_off), ())):
             raise PPanelCampaignError("route outside the P-panel roster")
         policy["only"] = [frozen_route]
     return policy
@@ -105,6 +117,11 @@ def route(model: str, reasoning_off: bool = False) -> str:
     if model not in routes:
         raise PPanelCampaignError("model outside the P-panel roster")
     return routes[model]
+
+
+def live_routes(model: str, reasoning_off: bool = False) -> tuple[str, ...]:
+    """Every route the gateway pays a request of this model on, each only on a stage that froze it."""
+    return (route(model, reasoning_off),) + EXTRA_LIVE_ROUTES.get((model, reasoning_off), ())
 
 
 def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: str = "v1",
@@ -136,12 +153,12 @@ def build_request(unit: str, model: str, opening: Mapping[str, Any], protocol: s
 
 
 def wire_hash(root, unit: str, model: str, history: list[str], protocol: str = "v1",
-              reasoning_off: bool = False) -> str:
+              reasoning_off: bool = False, frozen_route: str | None = None) -> str:
     """The digest of the only request that may follow `history`; refuses once the unit has ended."""
     opening = cases.advance(root, unit, history, protocol=protocol)
     if opening["state"] != "open":
         raise ValueError("p_panel_evaluation_already_terminal")
-    return digest(build_request(unit, model, opening, protocol, reasoning_off))
+    return digest(build_request(unit, model, opening, protocol, reasoning_off, frozen_route))
 
 
 def reasoning_trace(reply: Mapping[str, Any]) -> dict[str, Any]:
@@ -269,7 +286,7 @@ def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, s
     return grade
 
 
-__all__ = ["CAPS_MICROUSD", "DEFAULT_MODELS", "DEFAULT_ROUTES", "FLASH_1214_MODELS", "FRONTIER_MODELS", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "OFF_CAP_MICROUSD", "OFF_MODELS",
+__all__ = ["CAPS_MICROUSD", "DEFAULT_MODELS", "DEFAULT_ROUTES", "EXTRA_LIVE_ROUTES", "FLASH_1214_MODELS", "FRONTIER_MODELS", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "OFF_CAP_MICROUSD", "OFF_MODELS",
            "OFF_ROUTES", "OFF_TEACHER_PAIRS", "PPanelCampaignError", "REASONING_OFF_OPTIONS", "RETIRED_ROUTES", "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS",
            "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT", "SOL_MODELS", "TEACHER_PAIRS", "build_request",
-           "provider_policy", "reasoning_trace", "replay", "route", "run_case", "wire_hash"]
+           "live_routes", "provider_policy", "reasoning_trace", "replay", "route", "run_case", "wire_hash"]

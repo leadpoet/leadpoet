@@ -202,11 +202,11 @@ def report_jobs(harness, jobs, objects, stage):
 
 
 def stage_runnable(stage):
-    """Whether every model of a stage still sends its requests on the route the stage froze."""
+    """Whether the gateway still pays every model of a stage on the route the stage froze."""
     if stage in p_spec.RETIRED_STAGES:
         return False
     off = p_spec.stage_reasoning_off(stage)
-    return all(campaign.route(model, off) == route for model, route in p_spec.stage_routes(stage).items())
+    return all(route in campaign.live_routes(model, off) for model, route in p_spec.stage_routes(stage).items())
 
 
 def _verified_draw(spec, job, owner_lookup):
@@ -283,8 +283,11 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         def generate(body):
             return adapter.p_panel_evaluation_call(len(exchanges), body, CALL_TIMEOUT_SECONDS)
 
-        grade = campaign.run_case(harness, unit, model, generate, protocol=protocol, reasoning_off=off)
-        checked = replay(harness, unit, model, exchanges, grade["finish"], protocol, off)
+        # Requests name the stage's frozen route (Flash 1214's candidate stages each froze their own).
+        frozen = p_spec.stage_routes(spec.raw["stage"])[model]
+        grade = campaign.run_case(harness, unit, model, generate, protocol=protocol, reasoning_off=off,
+                                  frozen_route=frozen)
+        checked = replay(harness, unit, model, exchanges, grade["finish"], protocol, off, frozen)
         if not _same_grade(checked, grade):
             raise ValueError("P-panel grade differs from replay")
         total = sum(row["cost_microusd"] for row in exchanges)

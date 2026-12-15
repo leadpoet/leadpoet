@@ -388,7 +388,7 @@ def gate(monkeypatch, tmp_path):
     monkeypatch.setattr(gateway, "route_prices", lambda *args, **kwargs: {"internal_reasoning": "0"})
     seen = []
 
-    def wire(root, unit, model, history, protocol="v1"):
+    def wire(root, unit, model, history, protocol="v1", frozen_route=None):
         assert Path(root) == tmp_path and protocol == "v1"
         seen.append((unit, model, list(history)))
         if TERMINAL in history:
@@ -508,7 +508,7 @@ def test_gateway_refuses_before_any_reservation(gate, case):
 
 
 def test_engine_failures_and_a_missing_tree_refuse_as_value_errors(gate, monkeypatch):
-    def broken(root, unit, model, history, protocol="v1"):
+    def broken(root, unit, model, history, protocol="v1", frozen_route=None):
         raise cases.PPanelError("p_panel_engine_refused: staged tree differs from the manifest")
 
     monkeypatch.setattr(campaign, "wire_hash", broken)

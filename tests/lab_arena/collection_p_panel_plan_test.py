@@ -57,6 +57,60 @@ BATCHES = {
     "flash1214_crusoe_p10": "pool-e78384c98b4dbd75eeee8fe50811aff22308b0669c83ed3033e62eb179eec605",
     "flash1214_crusoe_p9": "pool-038100f43542b526af4290e97f3c97d9b7dc1f8119602a2be2c11b1fbaa1a3d0",
     "flash1214_crusoe_p8": "pool-70f11540f14c6015ee0d416ff59f10f977d0e3080f2df94dedc41c6a0fa491ca",
+    "flash1214_pick_parasail_p10_off": "pool-45b08186dffdbee72b43fc0c5aa381518a126b0d208022710530a4bfaa8bcdc0",
+    "flash1214_pick_parasail_p9_off": "pool-78179a7c7f608d6631e1bab22092ea4b4b81c262e090b6954c99a1ba7d5c0e39",
+    "flash1214_pick_parasail_p8_off": "pool-8deb6b2e5a641b01f2fa7b5c6f34a8916ee3cb3312797fa4e8adfddd42b770c6",
+    "flash1214_pick_parasail_p10": "pool-dcb64b6c0543a2ffba3b7cdcdf52d5b2dbf972027aa390c805563719ef4e18bb",
+    "flash1214_pick_parasail_p9": "pool-534d3744da40f4f98b290e359ee96aadcd931773c4f6124558148b8176d12c0a",
+    "flash1214_pick_parasail_p8": "pool-fd7c1714db0a7f2fdc81ecbbaa4e0a78320b35205ad58234395d5fcd5543bceb",
+    "flash1214_pick_cohere_p10_off": "pool-297b02b7939606d239da4dedb0f4b4aad5e1b1ca654c8fbf27f5f95a354cb4af",
+    "flash1214_pick_cohere_p9_off": "pool-0efc1485e883ad6a60990deb916f39d20cba108be6e14b3cfb2088113436384b",
+    "flash1214_pick_cohere_p8_off": "pool-c878b7a10ff443508b88df017bf2c90f319f27bdae8b18251b178b2370c0b7c6",
+    "flash1214_pick_cohere_p10": "pool-35e903214be00c731ab3b97bc6d0c3b031126e717b0af9d3b1e6054827ca51e9",
+    "flash1214_pick_cohere_p9": "pool-751879eb7a1d6943110b01ffa7b3dd179a574b7f6b1a3a437332fcfa42b197a0",
+    "flash1214_pick_cohere_p8": "pool-edbbba1ac13c324fccb63662f953df67bbd988bd5a5708fb84ea13693c5df21f",
+    "flash1214_pick_makora_p10_off": "pool-e9dc55a841d60de6005736f329b2db9f3bfd4aaeb6c6782c6af8a82be9990cd8",
+    "flash1214_pick_makora_p9_off": "pool-5f891cfbf6d306f6870633877d07c3c8cd6252ca657ac38cfd9fd26d2d0c7df5",
+    "flash1214_pick_makora_p8_off": "pool-6357c045a58ee92fb719ed6538a9b2db6231f387d5415bff0767eb1b396c1741",
+    "flash1214_pick_makora_p10": "pool-b2d67aee18b6d318c9a1e72d7a8e70692e991ba3cc41416dd78a5187d9a49258",
+    "flash1214_pick_makora_p9": "pool-e9d1003593757d4ac2c4080c4de3e4714e6877ad24ef0e1c01cef8fa465babf7",
+    "flash1214_pick_makora_p8": "pool-fce6e6b90cc8e7b0076a228f20034b9c075cc9244eef7d67bd3686d11aea4bd5",
+    "flash1214_pick_inferencenetus_p10_off": "pool-3d52493c68e4a38524492bc9629fa102c520982d4d49724376d7f344406388d8",
+    "flash1214_pick_inferencenetus_p9_off": "pool-4327f7b874ec643edf3e667347354c5eb546305d8a7d829493a74fe2cca51f88",
+    "flash1214_pick_inferencenetus_p8_off": "pool-d550b519d95120576e872a26dbbe61030bfba269242c8af1958db65b7f6b2c9c",
+    "flash1214_pick_inferencenetus_p10": "pool-8746b0198c4e72fc97292bbd84d44f8dcb6989d70695e1ff8275119c26e5700f",
+    "flash1214_pick_inferencenetus_p9": "pool-7d27f12d05511a395a853e2d92c41257fc5e4b1edf254b7add11a79188e8dcc5",
+    "flash1214_pick_inferencenetus_p8": "pool-428b11262d636022cc9d20ee2f7a3b903a44ce769018de55faf78173c17a7dde",
+    "flash1214_pick_featherless_p10_off": "pool-6c8efc4cf2fb196f2bb5d70edc8920b05759791255788231583d26dfbb3a137d",
+    "flash1214_pick_featherless_p9_off": "pool-0a553cac8705a5e1cc6428332867a9103a8e43d5c32ec6cf74e4761e5b595b08",
+    "flash1214_pick_featherless_p8_off": "pool-acf6ce9af899b27c04787e1353392120bb1cf8c3ad8b973d6205a26d03701ab5",
+    "flash1214_pick_featherless_p10": "pool-26cb316ddcf245a499a4a7e82db60b6c4947737126d6ed771f3db9895e471fc0",
+    "flash1214_pick_featherless_p9": "pool-e6ab9ba0990327b96dd2ead74b5f1e88d2475a60c03d81b3428feaa92dae2c6f",
+    "flash1214_pick_featherless_p8": "pool-7020002e442e4d3e391e0482af0d7817b7e704815a49262f93b917f137248b89",
+    "flash1214_pick_inferencenet_p10_off": "pool-6821231bfe1cdc4d319b944fd883f1bc7d647adf60b902658915fd13da95ec05",
+    "flash1214_pick_inferencenet_p9_off": "pool-0b267df254cd454b0a95cf2f8a5aee971701afe53a13c46cac3320915e78df82",
+    "flash1214_pick_inferencenet_p8_off": "pool-46f25a48aaf6e2a296aeaed4f822e056c0e8de6fb19cccf60507a90af39b577f",
+    "flash1214_pick_inferencenet_p10": "pool-d56708cda0a98ab4a57a07b3efafd8f10b438aac162281b8f33a1ff581965326",
+    "flash1214_pick_inferencenet_p9": "pool-3b007a5f14fae4026af256d4f1e2ff92eb5f986714d037220a919784998aa9e7",
+    "flash1214_pick_inferencenet_p8": "pool-918e7522bd58135abe689057d53a9e8e479c1bd02104df6408440274a1e6f7e6",
+    "flash1214_pick_pareto_p10_off": "pool-428b31d379359e3037454da03e244b85bbdd9ef2df3e0b07da679ee42241214b",
+    "flash1214_pick_pareto_p9_off": "pool-59adf792e1d43846d6df5a666a98ae69c6b5709bb5e92858c68c3ac10201357a",
+    "flash1214_pick_pareto_p8_off": "pool-cc0760a61f60c84b47d069b1152dc6d9959a17910dce7d0ef8c695cc03b62d3f",
+    "flash1214_pick_pareto_p10": "pool-f9626a43d48ee1779d9cf77dbf651fed55409bb91165e338b47387138eefc180",
+    "flash1214_pick_pareto_p9": "pool-450410a4595b9650c2931afd1670406bff64a0039384d5077a4e3d7e809f26b1",
+    "flash1214_pick_pareto_p8": "pool-95dd3c46554ccb623b8133d6986a1d4363f019d414e4c24efd601146f0f268c8",
+    "flash1214_pick_relaceprime_p10_off": "pool-1a27a4eca2455db24187de3743eaa561153197518ed6b11637e3ab11c86a7dd4",
+    "flash1214_pick_relaceprime_p9_off": "pool-a268cec93c4edaf87017727851d2eb004f3fa7931f61cce0132de7f9edce9a24",
+    "flash1214_pick_relaceprime_p8_off": "pool-86ee00ed0ab758d35b1b1ed3c5e727110a83523bb5419042e8492d97d9a8ee04",
+    "flash1214_pick_relaceprime_p10": "pool-47713e50b02f28c7fe75aa3915f3dae21000157807f11f4792798db441a97f3d",
+    "flash1214_pick_relaceprime_p9": "pool-35e9e1b5d33b3a2625b9a983b7f456fa9284f1a23d8ca93c1af95bcee35cc913",
+    "flash1214_pick_relaceprime_p8": "pool-96ff481a1899b9fe1dffa20f92814935b90c6020b202529c3d68327389f1b6ca",
+    "flash1214_pick_relacefp4_p10_off": "pool-c3f6baf87cedc2ae991fb4659208982734e2e1c1614a4a00314c0a28e34865e4",
+    "flash1214_pick_relacefp4_p9_off": "pool-f84b8ec1862257ae7e6358514325bacfcf28293e68c3dd9711a5af6ff9acf0ba",
+    "flash1214_pick_relacefp4_p8_off": "pool-c24df33a771ab15cf63cf65a2c0e0b67b2d0795c432879a5451ba022485573f6",
+    "flash1214_pick_relacefp4_p10": "pool-3aa516ee5235f1b77dd52431858f6993cf2e49b7e0a020cc59a8458f6ec9797e",
+    "flash1214_pick_relacefp4_p9": "pool-7e1b1682a4d80623caf914d6eb8e0c8d9d0d13b12ce2cc9f2cd7a2b740371b8a",
+    "flash1214_pick_relacefp4_p8": "pool-644ad1f5e9a9085108d5b92fb533a2dad1677922c54f88899a538fc0ad91e670",
 }
 # The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
 TEACHERS = {
@@ -85,11 +139,16 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     routes = spec.stage_routes(stage)
     assert routes == {arm["model"]: arm["route"] for arm in manifest["arms"]}
     # A stage's frozen routes are the ones its requests name now, except where a later roster took over:
-    # Flash 1214 left Cloudflare and then parasail/fp8 (retired stages), and Kimi's reasoning-off requests
-    # left baseten/fp8.
+    # Flash 1214 left Cloudflare, parasail/fp8 and crusoe/fp8 (retired stages) and each Poet PR 724 stage names
+    # its own candidate route; Kimi's reasoning-off requests left baseten/fp8.
+    flash = ranked_campaign.DEEPSEEK_V41_FLASH_1214
     if stage in spec.RETIRED_STAGES:
-        assert routes == {ranked_campaign.DEEPSEEK_V41_FLASH_1214: (
-            "parasail/fp8" if "parasail" in stage else "cloudflare")} != current
+        assert routes == {flash: ("parasail/fp8" if "parasail" in stage
+                                  else "crusoe/fp8" if "crusoe" in stage else "cloudflare")}
+        assert routes[flash] not in campaign.live_routes(flash, off) or routes[flash] == "parasail/fp8"
+    elif stage.startswith("flash1214_pick_"):
+        assert routes == {flash: spec.PICK_ROUTES[stage.split("_")[2]]}
+        assert routes[flash] in campaign.live_routes(flash, off)
     elif stage == "pro_kimi_p9p10_off":
         assert routes == {**current, ranked_campaign.KIMI_K31_PRO: "baseten/fp8"} != current
     else:
@@ -100,7 +159,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * len(manifest["arms"]) == len(spec.plan(stage)[2])
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 40
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 94
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

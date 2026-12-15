@@ -472,16 +472,18 @@ def consume(database, document, caller):
                               if isinstance(initial, str) and initial.startswith("sha256:") else (None, None))
             # A v2 request runs only on the v2 stage, with its arms and its units.
             # A frontier-arm request (Opus) likewise runs only on its own panel's stage.
-            stage = collection_p_panel_spec.protocol_stage(protocol, model, unit) if unit is not None else None
+            # Flash 1214's candidate stages (Poet PR 724) share their units, so the route names the stage too.
+            stage = (collection_p_panel_spec.protocol_stage(protocol, model, unit, route)
+                     if unit is not None else None)
             # A request may instead be a reasoning-off stage's: that stage alone runs this model on this
             # unit under this protocol, on its own route. It is tried only when the default request
             # does not match. Only Flash 1214's heldout-P8 stage runs reasoning off under v2.
-            off_stage = (collection_p_panel_spec.reasoning_off_stage(model, unit, protocol)
+            off_stage = (collection_p_panel_spec.reasoning_off_stage(model, unit, protocol, route)
                          if unit is not None else None)
             policies = []
-            if model in p_panel_campaign.DEFAULT_ROUTES and p_panel_campaign.DEFAULT_ROUTES[model] == route:
+            if model in p_panel_campaign.DEFAULT_ROUTES and route in p_panel_campaign.live_routes(model):
                 policies.append(False)
-            if off_stage is not None and p_panel_campaign.OFF_ROUTES[model] == route:
+            if off_stage is not None and route in p_panel_campaign.live_routes(model, True):
                 policies.append(True)
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or unit is None
@@ -506,7 +508,8 @@ def consume(database, document, caller):
             try:
                 for off in policies:
                     expected = p_panel_campaign.wire_hash(p_panel_cases.harness_root(), unit, model, history,
-                                                          protocol=protocol, **({"reasoning_off": True} if off else {}))
+                                                          protocol=protocol, frozen_route=route,
+                                                          **({"reasoning_off": True} if off else {}))
                     if expected == document["request_hash"]:
                         matched_off = off
                         break
@@ -526,7 +529,7 @@ def consume(database, document, caller):
                 # These models run only on their own named stages, never on the job-row path.
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             # Sol is priced only through its own roster's named safety-retention allowance. A model off
-            # its ranked route (Flash 1214 on crusoe/fp8) is priced on its own roster's routes, under
+            # its ranked route (Flash 1214 on any of its routes) is priced on its own roster's routes, under
             # the strict zero-retention filter (no allowance names those rosters).
             if (stage in collection_p_panel_spec.SOL_STAGES
                     or (stage in collection_p_panel_spec.SOLO_STAGES

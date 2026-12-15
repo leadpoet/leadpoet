@@ -58,6 +58,14 @@ slot per unit, each bound to its batch by name:
 * Flash 1214 on crusoe/fp8, the backup route of Poet PR 704: parasail/fp8 returned 429 on the first
   canary at concurrency 1, so the arm moves once more (`flash1214_crusoe_<panel>[_off]`), the same
   panels, settings, caps and one-unit canary. The six parasail stages retire as the Cloudflare ones did.
+* Flash 1214 by parallel canaries (Poet PRs 724 and 725): crusoe/fp8 returned 429 too, so the arm picks
+  its route from nine routes with separate rate-limit pools, in order parasail/fp8, cohere/fp8, makora/fp8,
+  inference-net/fp8/us, featherless/fp8, inference-net/fp8, pareto-inference/fp8, relace/prime (fp4) and
+  relace/fp4 (`flash1214_pick_<provider>_<panel>[_off]`, `PICK_STAGES`). Each route's
+  contact-P10 reasoning-off stage runs a one-unit canary first; the arm then takes the first route in that
+  order whose canary is accepted with no 429 and passes the reasoning-off check, and runs all six of that
+  route's stages. Every stage names its own route, so the gateway binds a request by its route too. The
+  six crusoe stages retire.
 * Wave 1, roster B (Poet PR 687): Kimi K3.1 Pro alone on deepinfra/bf16 with reasoning off, on contact-P10
   and contact-P9 (`kimi_p10_off`, `kimi_p9_off`), as roster A. Kimi's reasoning-off requests bind to these
   stages now, never again to pro_kimi_p9p10_off.
@@ -108,7 +116,14 @@ SOL_MANIFEST_FIELDS = {"inputs": "synthetic", "endpoint_retention": "safety_rete
 _PRO_ROUTE = route.P_PANEL_PRO_ROUTES[route.DEEPSEEK_V4_PRO]
 _FLASH_CLOUDFLARE = route.P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES[route.DEEPSEEK_V41_FLASH_1214]
 _FLASH_PARASAIL = route.P_PANEL_FLASH_1214_PARASAIL_ROUTES[route.DEEPSEEK_V41_FLASH_1214]
-_FLASH_ROUTE = route.P_PANEL_FLASH_1214_ROUTES[route.DEEPSEEK_V41_FLASH_1214]
+_FLASH_ROUTE = route.P_PANEL_FLASH_1214_CRUSOE_ROUTES[route.DEEPSEEK_V41_FLASH_1214]
+# The nine candidate routes of Poet PRs 724 and 725, in their order, by the name each stage carries.
+PICK_ROUTES = dict(zip(("parasail", "cohere", "makora", "inferencenetus", "featherless", "inferencenet",
+                        "pareto", "relaceprime", "relacefp4"),
+                       (routes[route.DEEPSEEK_V41_FLASH_1214] for routes in route.P_PANEL_FLASH_1214_PICK_ROUTES)))
+_FLASH_PANELS = (("p10_off", "contact-P10", "v1", True), ("p9_off", "contact-P9", "v1", True),
+                 ("p8_off", "heldout-P8", "v2", True), ("p10", "contact-P10", "v1", False),
+                 ("p9", "contact-P9", "v1", False), ("p8", "heldout-P8", "v2", False))
 _KIMI_ROUTE = route.P_PANEL_KIMI_ROUTES[route.KIMI_K31_PRO]
 SOLO_STAGES_TABLE = {
     "pro_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
@@ -133,15 +148,22 @@ SOLO_STAGES_TABLE = {
     "flash1214_crusoe_p10": ("contact-P10", "v1", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_ROUTE),
     "flash1214_crusoe_p9": ("contact-P9", "v1", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_ROUTE),
     "flash1214_crusoe_p8": ("heldout-P8", "v2", route.DEEPSEEK_V41_FLASH_1214, False, _FLASH_ROUTE),
+} | {
+    f"flash1214_pick_{name}_{suffix}": (panel, protocol, route.DEEPSEEK_V41_FLASH_1214, off, tag)
+    for name, tag in PICK_ROUTES.items() for suffix, panel, protocol, off in _FLASH_PANELS
 }
+# Each route's six Poet PR 724 stages, contact-P10 reasoning off (its canary) first.
+PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _FLASH_PANELS) for name in PICK_ROUTES}
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
 SOLO_OFF_STAGES = tuple(stage for stage, row in SOLO_STAGES_TABLE.items() if row[3])
-# Stages whose route no request names any more (Flash 1214 on Cloudflare, then on parasail/fp8). They keep
-# their manifests, batches and reports; the gateway binds nothing to them, so their slots can never be paid.
+# Stages the gateway binds nothing to any more (Flash 1214 on Cloudflare, then on parasail/fp8 and on
+# crusoe/fp8). They keep their manifests, batches and reports; their slots can never be paid.
 RETIRED_STAGES = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off",
                   "flash1214_p10", "flash1214_p9", "flash1214_p8",
                   "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
-                  "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8")
+                  "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8",
+                  "flash1214_crusoe_p10_off", "flash1214_crusoe_p9_off", "flash1214_crusoe_p8_off",
+                  "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8")
 SOLO_CAP_MICROUSD = 150_000
 # One unit per stage for Flash 1214 (its card's 6-slot canary); the first two units otherwise.
 SOLO_CANARY_SLOTS = {stage: 1 if row[2] == route.DEEPSEEK_V41_FLASH_1214 else 2
@@ -227,14 +249,16 @@ def canary_size(stage: str) -> int:
     return OFF_CANARY_SLOTS if stage_reasoning_off(stage) else 2
 
 
-def reasoning_off_stage(model: str, unit: str, protocol: str = "v1") -> str | None:
-    """The one reasoning-off stage that runs `model` on `unit` under `protocol`, if any.
+def reasoning_off_stage(model: str, unit: str, protocol: str = "v1", on_route: str | None = None) -> str | None:
+    """The one reasoning-off stage that runs `model` on `unit` under `protocol` (on `on_route`, when
+    given: Flash 1214's candidate stages share their units and differ only by route), if any.
 
     A single-model stage supersedes a pair stage for its model: DeepSeek V4 Pro's and Kimi K3.1 Pro's
     reasoning-off requests bind to their own stages, never again to pro_kimi_p9p10_off. A retired stage
     binds nothing."""
     found = [stage for stage in SOLO_OFF_STAGES if model in stage_models(stage)
              and stage not in RETIRED_STAGES
+             and (on_route is None or stage_routes(stage)[model] == on_route)
              and stage_protocol(stage) == protocol and unit in stage_units(stage)]
     if not found and protocol == "v1" and not any(model in stage_models(stage) for stage in SOLO_OFF_STAGES):
         found = [stage for stage in OFF_STAGES
@@ -282,13 +306,16 @@ def stage_protocol(stage: str) -> str:
     return "v2" if stage in V2_STAGES else "v1"
 
 
-def protocol_stage(protocol: str, model: str | None = None, unit: str | None = None) -> str | None:
-    """The one named stage that runs this protocol (and model and unit, when given); None when there is
-    none. A v1 request with no named stage keeps the job-row path; a v2 request always needs one."""
+def protocol_stage(protocol: str, model: str | None = None, unit: str | None = None,
+                   on_route: str | None = None) -> str | None:
+    """The one named stage that runs this protocol (and model, unit and the model's route, when given);
+    None when there is none. A v1 request with no named stage keeps the job-row path; a v2 request always
+    needs one."""
     if protocol == "v1" and model is None:
         return None
     stages = [stage for stage in NAMED_STAGES if stage_protocol(stage) == protocol
               and (model is None or model in stage_models(stage))
+              and (on_route is None or model is None or stage_routes(stage)[model] == on_route)
               and (unit is None or unit in _units_for_scope(stage_arms(stage)[2]))]
     if len(stages) > 1:
         raise ValueError("P-panel protocol names no single stage")
@@ -406,7 +433,7 @@ def load(raw):
 
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
-           "OFF_PANELS", "OFF_STAGES", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
+           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
            "SOL_PANELS", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES",
            "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",

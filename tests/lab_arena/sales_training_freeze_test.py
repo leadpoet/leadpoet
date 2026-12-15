@@ -298,6 +298,43 @@ def test_no_heldout_high_effort_or_counterfactual_leakage():
         f.observation(r, 256, node=True)
 
 
+def test_training_reader_releases_finished_batches_and_preserves_shared_index(tmp_path, monkeypatch):
+    import weakref
+    from hashlib import sha256
+
+    class Cases(dict):
+        pass
+
+    offers = {}
+    for name in ("c", "b", "a"):
+        record = row(name, f.FAR, 1, True)
+        batch = record["batch_id"] = "pool-" + name * 64
+        (tmp_path / batch).mkdir()
+        archive = tmp_path / batch / ("f" * 64 + ".zip")
+        with ZipFile(archive, "x") as z:
+            z.writestr("metadata.json", f.encoded({"dataset_sha256": "dataset"}))
+            z.writestr(f"trajectories/{name}.jsonl", f.encoded(record))
+        offers[batch] = Cases({record["scenario_id"]: {
+            "file": archive.name, "archive_sha256": sha256(archive.read_bytes()).hexdigest(),
+            "dataset_sha256": "dataset", "released": [name],
+        }})
+
+    first, skipped, last = sorted(offers)
+    shared = {"offers": offers}
+    original = f.encoded(shared)
+    assert [r["run_id"] for r, _, _ in f.packs_from_index(tmp_path, shared)] == ["a", "b", "c"]
+    assert f.encoded(shared) == original
+
+    finished = weakref.ref(offers[first])
+    omitted = weakref.ref(offers[skipped])
+    monkeypatch.setattr(f, "read_export_index", lambda *_: shared)
+    rows = f.packs(tmp_path, "snapshot", batches={first, last})
+    assert next(rows)[0]["run_id"] == "a"
+    assert next(rows)[0]["run_id"] == "c"
+    assert finished() is None and omitted() is None
+    assert list(rows) == []
+
+
 def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path, monkeypatch):
     from hashlib import sha256
     from zipfile import ZipFile

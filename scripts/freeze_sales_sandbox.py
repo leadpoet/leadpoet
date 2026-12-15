@@ -477,12 +477,20 @@ def _verified_zip(path, expected, error):
 
 
 def packs(root, snapshot, *, batches=None):
-    yield from packs_from_index(root, read_export_index(root, snapshot), batches=batches)
+    """Stream a private snapshot, releasing its roster as the training archive grows."""
+    offers = read_export_index(root, snapshot)["offers"]
+    yield from _read_packs(root, offers, batches, consume=True)
 
 
 def packs_from_index(root, index, *, batches=None):
-    """Read the archives named by one already verified export index."""
-    for batch, cases in sorted(index["offers"].items()):
+    """Keep the caller's verified index intact for later membership checks."""
+    yield from _read_packs(root, index["offers"], batches, consume=False)
+
+
+def _read_packs(root, offers, batches, *, consume):
+    # Sorting items would pin every case until the last batch, even after pop().
+    for batch in sorted(offers.keys()):
+        cases = offers.pop(batch) if consume else offers[batch]
         if batches is not None and batch not in batches:
             continue
         if not POOL_ID.fullmatch(batch):

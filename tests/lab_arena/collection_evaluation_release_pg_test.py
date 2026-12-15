@@ -1619,3 +1619,26 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                         roster=nb_batch, other_roster=rr_batch, plain_refused=True)
         assert p.sql(canary_sql, (nb_batch,), owner=True) is True
         assert claim_named(stage, ranked_campaign.SOL) is None
+
+    # 35. Migration 973: parasail/fp8 is first in Poet PR 725's order and its canary passed, so the arm runs all
+    # six rosters there: the other five rosters with one canary unit each, and one receipt per roster for slots
+    # 1-199. The other routes' stages stay unregistered.
+    install(p, 973)
+    install(p, 973)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 159
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s AND purpose LIKE %s",
+                 ("SN71 P-panel DeepSeek-V4.1-Flash-1214 parasail/fp8 %", "% batch (slots 1-199, 199 slots)"),
+                 owner=True) == [6, 1194, 179_100_000]
+    parasail = collection_p_panel_spec.PICK_STAGES["parasail"]
+    assert parasail[0] == pick[0]
+    run_solo_canaries(parasail[1:])
+    # After its canary, each parasail/fp8 roster's batch receipt (slots 1-199) is selectable; the next claim is slot 1.
+    batch = prioritize(parasail[0], "slots:1-200", True)
+    assert (batch["applied"], batch["slot_count"]) == (True, 199)
+    job = claim_named(parasail[0], ranked_campaign.DEEPSEEK_V41_FLASH_1214)
+    assert (job["batch_id"], job["slot"], job["budget_microusd"]) == (named_rosters[parasail[0]][0], 1, 150_000)
+    others = [collection_p_panel_spec.batch_id(stage)
+              for name, stages in collection_p_panel_spec.PICK_STAGES.items() if name != "parasail" for stage in stages[1:]]
+    assert p.sql("SELECT count(*) FROM public.collection_evaluation_rosters WHERE batch_id = ANY(%s)",
+                 (others,), owner=True) == 0

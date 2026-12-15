@@ -7,6 +7,7 @@ from time import monotonic_ns
 from lead_order_vault import icp_fit as icp
 from lab_arena import collection_judge as judge, ranked_campaign
 from lab_arena.collection_broker import CollectionBroker
+from lab_arena.collection_evaluation_costs import failed_summary
 from lab_arena.collection_experiment import Experiment, finish_pool_job
 from lab_arena.collection_journal import DecisionExchange
 from lab_arena.collection_prices import claim_at_current_price
@@ -260,7 +261,7 @@ def report(jobs, objects, *, frontier=False, roster=None):
         observed.add((m, cid))
         if job["status"] != "accepted":
             if job["status"] in ("failed", "rejected"):
-                failed[m] = failed.get(m, 0) + 1
+                failed.setdefault(m, []).append(job)
             continue
         receipt = read_artifact(objects, spec.batch_id, job["job_id"], "icp-decision",
                                 {"sha256": job["artifact_sha256"]}, 2_000_000)
@@ -290,7 +291,8 @@ def report(jobs, objects, *, frontier=False, roster=None):
         missed_submits = sum(action != "submit" and bank[cid][1] == "submit" for (model, cid), action in actions.items() if model == m)
         result[m] = {"assigned": len(bank), "verified": complete, "correct": len(correct),
                      "false_submits_on_verified": false_submits, "missed_submits_on_verified": missed_submits,
-                     "failed": failed.get(m, 0), "unissued_or_running": len(bank)-complete-failed.get(m, 0),
+                     **failed_summary(failed.get(m, ())),
+                     "unissued_or_running": len(bank) - complete - len(failed.get(m, ())),
                      "pairs": pairs, "verified_call_cost_microusd": billed.get(m, 0),
                      "total_microusd_per_correct": billed[m] / len(correct) if complete == len(bank) and correct else None,
                      "p95_completed_ms": latency[(95*len(latency)+99)//100-1] if latency else None}

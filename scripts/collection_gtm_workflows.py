@@ -103,10 +103,11 @@ def cli(argv=None):
     cap = ranked_campaign.GTM_WORKFLOW_CAP_MICROUSD
     spec = measure.load(raw)
     if args.command == "report":
+        from lab_arena.collection_evaluation_costs import evaluation_jobs
         from scripts.run_locked_collection import evidence_stores
 
         db, objects = evidence_stores()
-        jobs = db.rpc("collection_batch_jobs_v1", {"p_batch": spec.batch_id})
+        jobs = evaluation_jobs(db, spec.batch_id)
         result = measure.report(jobs, objects, roster=roster, include_blind_drafts=args.blind_drafts)
     else:
         result = {

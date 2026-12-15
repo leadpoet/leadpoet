@@ -39,9 +39,10 @@ def cli(argv):
     cap = measure.frontier_roster_config(roster)[3] if is_frontier_schema else icp.CAP
     spec = measure.load_frontier(raw) if is_frontier_schema else measure.load(raw)
     if args.command == "report":
+        from lab_arena.collection_evaluation_costs import evaluation_jobs
         from scripts.run_locked_collection import evidence_stores
         db, objects = evidence_stores()
-        jobs = db.rpc("collection_batch_jobs_v1", {"p_batch": spec.batch_id})
+        jobs = evaluation_jobs(db, spec.batch_id)
         result = measure.report(jobs, objects, frontier=is_frontier_schema, roster=roster)
     else:
         result = {"batch": spec.batch_id, "pairs": len(raw["cases"]) // 2, "slots": len(spec.slots),

@@ -14,8 +14,9 @@ from tests.lab_arena.collection_ordered_fallback_pg_test import install, select
 from tests.lab_arena.collection_v3_governor_pg_test import A, capacity, claim as draw
 
 
-@pytest.mark.parametrize("after_rate_cutover", [False, True], ids=["enrollment-open", "full-epoch-funded"])
-def test_governed_icp_claim_dispatch_and_settlement(admitted, after_rate_cutover):
+@pytest.mark.parametrize("after_rate_cutover, fail_after_receipt", [(False, False), (True, False), (False, True)],
+                         ids=["enrollment-open", "full-epoch-funded", "paid-interruption"])
+def test_governed_icp_claim_dispatch_and_settlement(admitted, after_rate_cutover, fail_after_receipt, monkeypatch, capsys):
     p = admitted
     active_epoch = 205 if after_rate_cutover else 201
     rid, key, hk = str(uuid4()), str(uuid4()), "5" + "A"*47
@@ -92,6 +93,23 @@ def test_governed_icp_claim_dispatch_and_settlement(admitted, after_rate_cutover
         "response_status":200,"generation_id":gen}}
     # Receipt signature verification occurs in the attested transport before this RPC.
     rpc("record_vault_call", jid, token, req, response_hash, gen, 9, 200, Json(proof))
+    if fail_after_receipt:
+        import json
+        from types import SimpleNamespace
+        from scripts import collection_icp_fit, run_locked_collection
+
+        assert rpc("finish", jid, token, "failed", Json({}), None, active_epoch)["status"] == "failed"
+        assert rpc("experiment_costs", pack)[0]["miner_cost_microusd"] == 9
+        database = SimpleNamespace(rpc=lambda name, args: rpc(name.removeprefix("collection_").removesuffix("_v1"),
+                                                             args["p_batch"]))
+        monkeypatch.setattr(run_locked_collection, "evidence_stores", lambda: (database, None))
+        capsys.readouterr()
+        assert collection_icp_fit.cli(["report"]) == 0
+        arm = json.loads(capsys.readouterr().out)["models"][study.JEV]
+        assert arm["failed"] == 1 and arm["failed_settled_microusd"] == 9 and not arm["failed_billing_incomplete"]
+        assert arm["verified"] == arm["correct"] == arm["verified_call_cost_microusd"] == 0
+        assert arm["total_microusd_per_correct"] is None
+        return
     quality = {"training_status":"evaluation_only","payment_rule":"verified_actual_cost_v1"}
     with pytest.raises(p.driver.Error, match="verified complete pool work required"):
         rpc("finish", jid,token,"accepted",Json({**quality,"training_status":"accepted"}),"sha256:"+"a"*64,active_epoch)

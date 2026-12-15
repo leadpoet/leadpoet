@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from lab_arena import collection_judge as judge, ranked_campaign
 from lab_arena.collection_broker import CollectionBroker
+from lab_arena.collection_evaluation_costs import failed_summary
 from lab_arena.collection_experiment import Experiment, finish_pool_job
 from lab_arena.collection_journal import DecisionExchange
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH, job_reward_rate
@@ -1686,7 +1687,7 @@ def report(
         observed.add((m, cid))
         if job["status"] != "accepted":
             if job["status"] in ("failed", "rejected"):
-                failed[m] = failed.get(m, 0) + 1
+                failed.setdefault(m, []).append(job)
             continue
         receipt = read_artifact(
             objects, spec.batch_id, job["job_id"], ARTIFACT_KIND, {"sha256": job["artifact_sha256"]}, 2_000_000
@@ -1756,8 +1757,8 @@ def report(
             "verified": complete,
             "passed": len(passed_set),
             "contact_p9_hard_fails_on_verified": p9_fails,
-            "failed": failed.get(m, 0),
-            "unissued_or_running": len(bank) - complete - failed.get(m, 0),
+            **failed_summary(failed.get(m, ())),
+            "unissued_or_running": len(bank) - complete - len(failed.get(m, ())),
             "families": fam_stats,
             "verified_call_cost_microusd": billed.get(m, 0),
             "total_microusd_per_passed": (

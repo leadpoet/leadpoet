@@ -86,6 +86,7 @@ def report(root, manifest_dir, db, snapshot):
     counts, recipes, by_source = _count_released(packs_from_index(root, index), exclusion_reasons, metrics)
     registered = 0
     released = 0
+    pending_billing = Counter()
     for batch, cases in index["offers"].items():
         missing = {}
         for case, group in cases.items():
@@ -96,8 +97,12 @@ def report(root, manifest_dir, db, snapshot):
                 raise ValueError("case map membership mismatch")
             registered += len(ids)
             released += len(ready)
+            # Billing is independent of release. A partially captured run may
+            # have an outcome already, and a hold takes precedence in totals.
+            pending = group.get("pending_billing", {})
+            pending_billing.update(pending.values())
             for job in ids - ready:
-                missing[job] = (case, "held" if job in held else "pending_export")
+                missing[job] = (case, "held" if job in held else pending.get(job, "pending_export"))
         if not missing:
             continue
         jobs = db.rpc("collection_batch_jobs_v1", {"p_batch": batch})
@@ -154,6 +159,7 @@ def report(root, manifest_dir, db, snapshot):
         "snapshot": snapshot,
         "observed_utc": datetime.now(timezone.utc).isoformat(),
         "totals": dict(totals),
+        "pending_billing": dict(pending_billing),
         "training_exclusions": dict(exclusion_reasons),
         "registered": registered,
         "coverage": coverage,

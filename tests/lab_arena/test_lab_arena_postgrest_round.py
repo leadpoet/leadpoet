@@ -18,6 +18,7 @@ from dataclasses import replace
 
 import pytest
 
+from lab_arena import collection_vault  # noqa: F401  Register vault RPCs even when this test runs alone.
 from lab_arena import contracts, decisionmodels_store, store
 from lab_arena.store import ArenaStore, ArenaStoreError, PsycopgTransport
 from tests.lab_arena import test_lab_arena_service_round as rt
@@ -31,6 +32,8 @@ psycopg2 = pytest.importorskip("psycopg2")
 # stack installs it.
 LATER_THAN_STACK = frozenset({"collection_auto_refill_v1", "collection_auto_refill_runway_v1",
                               "collection_cap_increases_v1", "collection_increase_cap_v1",
+                              "collection_consume_evaluation_request_v1", "collection_consume_evaluation_request_v2",
+                              "collection_consume_provider_inference_v1",
                               "collection_credit_settled_usage_sweep_v1", "collection_epoch_chain_values_v1",
                               "collection_decisionmodels_register_v1", "collection_decisionmodels_revoke_v1",
                               "collection_decisionmodels_statement_v1",

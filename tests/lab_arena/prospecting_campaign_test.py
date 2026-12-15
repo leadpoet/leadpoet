@@ -66,6 +66,43 @@ def test_shards_are_disjoint_and_cover_the_requested_new_range():
             assert set(ranges[left]).isdisjoint(ranges[right])
 
 
+def test_full_band_plan_does_not_enumerate_ordinals(monkeypatch):
+    def unexpected_range(*args):
+        pytest.fail(f"enumerated the campaign window {args}")
+
+    monkeypatch.setattr("scripts.prepare_prospecting_campaign.range", unexpected_range, raising=False)
+    count = programs.BAND - 400
+    plan = plan_campaign(ordinal_count=count)
+    assert plan["ordinal_range"]["materialized_count"] == count
+    for family in plan["matrix"]:
+        assert family["case_patterns"]["covered"] == programs.sandbox(family["family"])["patterns"]
+    with pytest.raises(CampaignError, match="exceeds"):
+        plan_campaign(ordinal_count=count + 1)
+
+
+def test_whole_requested_range_must_avoid_the_registered_reservation(monkeypatch):
+    # A reserved interval inside the band must also block disjoint outer shards.
+    monkeypatch.setattr(programs, "A15_RESERVED_ORDINALS", range(500, 510))
+    for start, count in [(400, 100), (400, 101), (400, 200), (501, 2), (509, 2), (510, 90)]:
+        if all(programs.is_eligible_training_ordinal(n) for n in range(start, start + count)):
+            plan_campaign(ordinal_start=start, ordinal_count=count, shard_count=2)
+        else:
+            with pytest.raises(CampaignError, match="reserved development"):
+                plan_campaign(ordinal_start=start, ordinal_count=count, shard_count=2)
+
+
+@pytest.mark.parametrize("count, shards", [(3, 1), (200, 1), (401, 2), (605, 3)])
+def test_pattern_counts_match_each_shards_consecutive_residues(count, shards):
+    for index in range(shards):
+        plan = plan_campaign(ordinal_start=599, ordinal_count=count, shard_count=shards, shard_index=index)
+        window = plan["ordinal_range"]
+        start = window["materialized_start"]
+        ordinals = range(start, start + window["materialized_count"])
+        for family in plan["matrix"]:
+            patterns = family["case_patterns"]
+            assert patterns["covered"] == len({n % patterns["registered"] for n in ordinals})
+
+
 def test_reserved_development_ordinals_are_refused():
     with pytest.raises(CampaignError, match="reserved development"):
         plan_campaign(families=("P8",), ordinal_start=200, ordinal_count=200)

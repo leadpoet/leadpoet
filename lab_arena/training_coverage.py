@@ -41,9 +41,9 @@ def required_count(bank_size: int, percent: int) -> int:
     return (bank_size * percent + 99) // 100
 
 
-def uses_host_result_evidence(configuration: Mapping) -> bool:
+def uses_host_result_evidence(configuration: Mapping, *, worker_proofs=None) -> bool:
     """Only validated new frozen full-thinking rounds omit client callbacks."""
-    from lab_arena import reasoning_capture
+    from lab_arena import reasoning_capture, training_worker_proof
     try:
         if (not isinstance(configuration, Mapping)
                 or configuration.get("reasoning_capture_policy") != reasoning_capture.POLICY
@@ -51,7 +51,13 @@ def uses_host_result_evidence(configuration: Mapping) -> bool:
             return False
         missing_reasoning_percent_from_configuration(configuration)
         percent_from_configuration(configuration)
-        reasoning_capture.validate_registry(configuration.get("reasoning_route_registry"))
+        registry = configuration.get("reasoning_route_registry")
+        # Only the registry proof is reusable. Read policy and thresholds on
+        # every check, including after an in-place configuration change.
+        if type(worker_proofs) is training_worker_proof.WorkerProofs:
+            worker_proofs.reasoning_registry(registry, validate=reasoning_capture.validate_registry)
+        else:
+            reasoning_capture.validate_registry(registry)
         return True
     except (ValueError, TypeError, KeyError, AttributeError):
         return False

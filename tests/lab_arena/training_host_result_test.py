@@ -282,3 +282,50 @@ def test_local_diagnostics_compose_with_bounded_source_and_cost_availability(gap
     if not tamper:
         assert result['counts']['complete_runs'] == (10 if gap == 'cost' and not tamper else 9)
         assert result['counts']['incomplete_runs'] == (0 if gap == 'cost' and not tamper else 1)
+
+
+def test_host_policy_reuses_only_the_current_validated_registry(monkeypatch):
+    from lab_arena import training_worker_proof
+
+    class UntrustedProof(training_worker_proof.WorkerProofs):
+        def reasoning_registry(self, registry, *, validate):
+            pytest.fail('unexpected registry reuse')
+
+    example = without_client_callbacks()
+    original = reasoning_capture.validate_registry
+    checked = []
+
+    def validate(registry):
+        checked.append(registry)
+        return original(registry)
+
+    monkeypatch.setattr(reasoning_capture, 'validate_registry', validate)
+    proofs = training_worker_proof.WorkerProofs()
+    for call in example['provider_calls']:
+        training_steps._candidate(example, call, worker_proofs=proofs)
+    assert len(checked) == 1
+    call = example['provider_calls'][0]
+    training_steps._host_result(example, call)
+    training_steps._host_result(example, call, worker_proofs=UntrustedProof())
+    assert len(checked) == 3
+
+
+@pytest.mark.parametrize('damage', ['registry', 'percent', 'policy'])
+def test_reused_registry_never_waives_client_checks_after_policy_change(damage):
+    from lab_arena import training_worker_proof
+
+    example = without_client_callbacks()
+    call = example['provider_calls'][0]
+    proofs = training_worker_proof.WorkerProofs()
+    training_steps._candidate(example, call, worker_proofs=proofs)
+    config = example['configuration']
+    if damage == 'registry':
+        config['reasoning_route_registry']['approved_routes'][0]['status'] = 'invalid'
+    elif damage == 'percent':
+        config['training_maximum_missing_reasoning_percent'] = False
+    else:
+        config.pop('reasoning_capture_policy')
+    with pytest.raises(ValueError, match='agent_read_unverified'):
+        training_steps._candidate(example, call, worker_proofs=proofs)
+    with pytest.raises(ValueError, match='agent_read_unverified'):
+        training_steps._host_result(example, call, worker_proofs=proofs)

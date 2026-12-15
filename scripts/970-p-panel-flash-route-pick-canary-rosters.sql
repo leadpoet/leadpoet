@@ -9,7 +9,7 @@
 --   * flash1214_pick_parasail_p10_off on parasail/fp8;
 --   * flash1214_pick_cohere_p10_off on cohere/fp8;
 --   * flash1214_pick_makora_p10_off on makora/fp8;
---   * flash1214_pick_inferencenet_p10_off on inference-net/fp8/us.
+--   * flash1214_pick_inferencenetus_p10_off on inference-net/fp8/us.
 -- The arm takes the first route in that order whose canary is accepted with no 429 and passes the
 -- reasoning-off check; a later migration registers that route's other five rosters. Each route is in
 -- OpenRouter's strict zero-retention list without safety retention, status 0, with structured output and
@@ -64,7 +64,7 @@ DECLARE
  pp_flash1214_pick_parasail_p10_off constant text:='pool-45b08186dffdbee72b43fc0c5aa381518a126b0d208022710530a4bfaa8bcdc0';
  pp_flash1214_pick_cohere_p10_off constant text:='pool-297b02b7939606d239da4dedb0f4b4aad5e1b1ca654c8fbf27f5f95a354cb4af';
  pp_flash1214_pick_makora_p10_off constant text:='pool-e9dc55a841d60de6005736f329b2db9f3bfd4aaeb6c6782c6af8a82be9990cd8';
- pp_flash1214_pick_inferencenet_p10_off constant text:='pool-63bd96aac941692ab383a4d007f25085850d9eef034cfc30c4cca276129386a3';
+ pp_flash1214_pick_inferencenetus_p10_off constant text:='pool-3d52493c68e4a38524492bc9629fa102c520982d4d49724376d7f344406388d8';
  poet_commit constant text:='72ed44fa16d32900b12ee345972a1f7391830255';
  terms constant text:='sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1';
  flash_1214 constant text:='deepseek/deepseek-v4.1-flash-1214';
@@ -146,8 +146,8 @@ DECLARE
   "PC10-s40000176","PC10-s40000177","PC10-s40000178","PC10-s40000179","PC10-s40000180","PC10-s40000181","PC10-s40000182","PC10-s40000183",
   "PC10-s40000184","PC10-s40000185","PC10-s40000186","PC10-s40000187","PC10-s40000188","PC10-s40000189","PC10-s40000190","PC10-s40000191",
   "PC10-s40000192","PC10-s40000193","PC10-s40000194","PC10-s40000195","PC10-s40000196","PC10-s40000197","PC10-s40000198","PC10-s40000199"]'::jsonb;
- -- One scenario per unit, in slot order: collection_p_panel_spec.plan("flash1214_pick_inferencenet_p10_off").
- u_flash1214_pick_inferencenet_p10_off constant jsonb:='["PC10-s40000000","PC10-s40000001","PC10-s40000002","PC10-s40000003","PC10-s40000004","PC10-s40000005","PC10-s40000006","PC10-s40000007",
+ -- One scenario per unit, in slot order: collection_p_panel_spec.plan("flash1214_pick_inferencenetus_p10_off").
+ u_flash1214_pick_inferencenetus_p10_off constant jsonb:='["PC10-s40000000","PC10-s40000001","PC10-s40000002","PC10-s40000003","PC10-s40000004","PC10-s40000005","PC10-s40000006","PC10-s40000007",
   "PC10-s40000008","PC10-s40000009","PC10-s40000010","PC10-s40000011","PC10-s40000012","PC10-s40000013","PC10-s40000014","PC10-s40000015",
   "PC10-s40000016","PC10-s40000017","PC10-s40000018","PC10-s40000019","PC10-s40000020","PC10-s40000021","PC10-s40000022","PC10-s40000023",
   "PC10-s40000024","PC10-s40000025","PC10-s40000026","PC10-s40000027","PC10-s40000028","PC10-s40000029","PC10-s40000030","PC10-s40000031",
@@ -175,7 +175,7 @@ DECLARE
  r record; pp_scenarios jsonb; pp_models jsonb; pp_routes jsonb; pp_caps jsonb; pp_prices jsonb;
  -- 966 left this list closing each evaluation function's named-batch predicate; 970 appends its rosters.
  marker text:=quote_literal(pp_opus_p10)||','||quote_literal(pp_opus_p9)||','||quote_literal(pp_opus_p8)||','||quote_literal(pp_pro_kimi_p9p10_off)||','||quote_literal(pp_qwen_flash_p9p10_off)||','||quote_literal(pp_mistral_nemotron_p9p10_off)||','||quote_literal(pp_sol_p10)||','||quote_literal(pp_sol_p9)||','||quote_literal(pp_sol_p8)||','||quote_literal(pp_pro_p10_off)||','||quote_literal(pp_pro_p9_off)||','||quote_literal(pp_flash1214_p10_off)||','||quote_literal(pp_flash1214_p9_off)||','||quote_literal(pp_flash1214_p8_off)||','||quote_literal(pp_flash1214_p10)||','||quote_literal(pp_flash1214_p9)||','||quote_literal(pp_flash1214_p8)||','||quote_literal(pp_flash1214_parasail_p10_off)||','||quote_literal(pp_flash1214_parasail_p9_off)||','||quote_literal(pp_flash1214_parasail_p8_off)||','||quote_literal(pp_flash1214_parasail_p10)||','||quote_literal(pp_flash1214_parasail_p9)||','||quote_literal(pp_flash1214_parasail_p8)||','||quote_literal(pp_kimi_p10_off)||','||quote_literal(pp_kimi_p9_off)||','||quote_literal(pp_flash1214_crusoe_p10_off)||','||quote_literal(pp_flash1214_crusoe_p9_off)||','||quote_literal(pp_flash1214_crusoe_p8_off)||','||quote_literal(pp_flash1214_crusoe_p10)||','||quote_literal(pp_flash1214_crusoe_p9)||','||quote_literal(pp_flash1214_crusoe_p8)||')';
- extended text:=quote_literal(pp_opus_p10)||','||quote_literal(pp_opus_p9)||','||quote_literal(pp_opus_p8)||','||quote_literal(pp_pro_kimi_p9p10_off)||','||quote_literal(pp_qwen_flash_p9p10_off)||','||quote_literal(pp_mistral_nemotron_p9p10_off)||','||quote_literal(pp_sol_p10)||','||quote_literal(pp_sol_p9)||','||quote_literal(pp_sol_p8)||','||quote_literal(pp_pro_p10_off)||','||quote_literal(pp_pro_p9_off)||','||quote_literal(pp_flash1214_p10_off)||','||quote_literal(pp_flash1214_p9_off)||','||quote_literal(pp_flash1214_p8_off)||','||quote_literal(pp_flash1214_p10)||','||quote_literal(pp_flash1214_p9)||','||quote_literal(pp_flash1214_p8)||','||quote_literal(pp_flash1214_parasail_p10_off)||','||quote_literal(pp_flash1214_parasail_p9_off)||','||quote_literal(pp_flash1214_parasail_p8_off)||','||quote_literal(pp_flash1214_parasail_p10)||','||quote_literal(pp_flash1214_parasail_p9)||','||quote_literal(pp_flash1214_parasail_p8)||','||quote_literal(pp_kimi_p10_off)||','||quote_literal(pp_kimi_p9_off)||','||quote_literal(pp_flash1214_crusoe_p10_off)||','||quote_literal(pp_flash1214_crusoe_p9_off)||','||quote_literal(pp_flash1214_crusoe_p8_off)||','||quote_literal(pp_flash1214_crusoe_p10)||','||quote_literal(pp_flash1214_crusoe_p9)||','||quote_literal(pp_flash1214_crusoe_p8)||','||quote_literal(pp_flash1214_pick_parasail_p10_off)||','||quote_literal(pp_flash1214_pick_cohere_p10_off)||','||quote_literal(pp_flash1214_pick_makora_p10_off)||','||quote_literal(pp_flash1214_pick_inferencenet_p10_off)||')';
+ extended text:=quote_literal(pp_opus_p10)||','||quote_literal(pp_opus_p9)||','||quote_literal(pp_opus_p8)||','||quote_literal(pp_pro_kimi_p9p10_off)||','||quote_literal(pp_qwen_flash_p9p10_off)||','||quote_literal(pp_mistral_nemotron_p9p10_off)||','||quote_literal(pp_sol_p10)||','||quote_literal(pp_sol_p9)||','||quote_literal(pp_sol_p8)||','||quote_literal(pp_pro_p10_off)||','||quote_literal(pp_pro_p9_off)||','||quote_literal(pp_flash1214_p10_off)||','||quote_literal(pp_flash1214_p9_off)||','||quote_literal(pp_flash1214_p8_off)||','||quote_literal(pp_flash1214_p10)||','||quote_literal(pp_flash1214_p9)||','||quote_literal(pp_flash1214_p8)||','||quote_literal(pp_flash1214_parasail_p10_off)||','||quote_literal(pp_flash1214_parasail_p9_off)||','||quote_literal(pp_flash1214_parasail_p8_off)||','||quote_literal(pp_flash1214_parasail_p10)||','||quote_literal(pp_flash1214_parasail_p9)||','||quote_literal(pp_flash1214_parasail_p8)||','||quote_literal(pp_kimi_p10_off)||','||quote_literal(pp_kimi_p9_off)||','||quote_literal(pp_flash1214_crusoe_p10_off)||','||quote_literal(pp_flash1214_crusoe_p9_off)||','||quote_literal(pp_flash1214_crusoe_p8_off)||','||quote_literal(pp_flash1214_crusoe_p10)||','||quote_literal(pp_flash1214_crusoe_p9)||','||quote_literal(pp_flash1214_crusoe_p8)||','||quote_literal(pp_flash1214_pick_parasail_p10_off)||','||quote_literal(pp_flash1214_pick_cohere_p10_off)||','||quote_literal(pp_flash1214_pick_makora_p10_off)||','||quote_literal(pp_flash1214_pick_inferencenetus_p10_off)||')';
  consume_fn regprocedure:='public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure;
  v2_fn regprocedure:='public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)'::regprocedure;
  multi_turn_966 text;
@@ -187,14 +187,14 @@ BEGIN
  multi_turn_966:=format('CASE WHEN total IN (96,160,200,600) AND b.batch_id NOT IN (%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L) THEN 1',
                         pp_opus_p10,pp_opus_p9,pp_opus_p8,pp_sol_p10,pp_sol_p9,pp_sol_p8,pp_pro_p10_off,pp_pro_p9_off,pp_flash1214_p10_off,pp_flash1214_p9_off,pp_flash1214_p8_off,pp_flash1214_p10,pp_flash1214_p9,pp_flash1214_p8,pp_flash1214_parasail_p10_off,pp_flash1214_parasail_p9_off,pp_flash1214_parasail_p8_off,pp_flash1214_parasail_p10,pp_flash1214_parasail_p9,pp_flash1214_parasail_p8,pp_kimi_p10_off,pp_kimi_p9_off,pp_flash1214_crusoe_p10_off,pp_flash1214_crusoe_p9_off,pp_flash1214_crusoe_p8_off,pp_flash1214_crusoe_p10,pp_flash1214_crusoe_p9,pp_flash1214_crusoe_p8);
  multi_turn:=format('CASE WHEN total IN (96,160,200,600) AND b.batch_id NOT IN (%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L) THEN 1',
-                    pp_opus_p10,pp_opus_p9,pp_opus_p8,pp_sol_p10,pp_sol_p9,pp_sol_p8,pp_pro_p10_off,pp_pro_p9_off,pp_flash1214_p10_off,pp_flash1214_p9_off,pp_flash1214_p8_off,pp_flash1214_p10,pp_flash1214_p9,pp_flash1214_p8,pp_flash1214_parasail_p10_off,pp_flash1214_parasail_p9_off,pp_flash1214_parasail_p8_off,pp_flash1214_parasail_p10,pp_flash1214_parasail_p9,pp_flash1214_parasail_p8,pp_kimi_p10_off,pp_kimi_p9_off,pp_flash1214_crusoe_p10_off,pp_flash1214_crusoe_p9_off,pp_flash1214_crusoe_p8_off,pp_flash1214_crusoe_p10,pp_flash1214_crusoe_p9,pp_flash1214_crusoe_p8,pp_flash1214_pick_parasail_p10_off,pp_flash1214_pick_cohere_p10_off,pp_flash1214_pick_makora_p10_off,pp_flash1214_pick_inferencenet_p10_off);
+                    pp_opus_p10,pp_opus_p9,pp_opus_p8,pp_sol_p10,pp_sol_p9,pp_sol_p8,pp_pro_p10_off,pp_pro_p9_off,pp_flash1214_p10_off,pp_flash1214_p9_off,pp_flash1214_p8_off,pp_flash1214_p10,pp_flash1214_p9,pp_flash1214_p8,pp_flash1214_parasail_p10_off,pp_flash1214_parasail_p9_off,pp_flash1214_parasail_p8_off,pp_flash1214_parasail_p10,pp_flash1214_parasail_p9,pp_flash1214_parasail_p8,pp_kimi_p10_off,pp_kimi_p9_off,pp_flash1214_crusoe_p10_off,pp_flash1214_crusoe_p9_off,pp_flash1214_crusoe_p8_off,pp_flash1214_crusoe_p10,pp_flash1214_crusoe_p9,pp_flash1214_crusoe_p8,pp_flash1214_pick_parasail_p10_off,pp_flash1214_pick_cohere_p10_off,pp_flash1214_pick_makora_p10_off,pp_flash1214_pick_inferencenetus_p10_off);
 
  -- One model per roster: one slot per unit, in the plan's unit order.
  FOR r IN SELECT * FROM (VALUES
   (pp_flash1214_pick_parasail_p10_off,u_flash1214_pick_parasail_p10_off,'^PC10-s[1-9][0-9]{0,7}$',flash_1214,'parasail/fp8'),
   (pp_flash1214_pick_cohere_p10_off,u_flash1214_pick_cohere_p10_off,'^PC10-s[1-9][0-9]{0,7}$',flash_1214,'cohere/fp8'),
   (pp_flash1214_pick_makora_p10_off,u_flash1214_pick_makora_p10_off,'^PC10-s[1-9][0-9]{0,7}$',flash_1214,'makora/fp8'),
-  (pp_flash1214_pick_inferencenet_p10_off,u_flash1214_pick_inferencenet_p10_off,'^PC10-s[1-9][0-9]{0,7}$',flash_1214,'inference-net/fp8/us')
+  (pp_flash1214_pick_inferencenetus_p10_off,u_flash1214_pick_inferencenetus_p10_off,'^PC10-s[1-9][0-9]{0,7}$',flash_1214,'inference-net/fp8/us')
  ) AS v(batch,units,pattern,model,route) LOOP
   IF jsonb_array_length(r.units)<>200
      OR (SELECT count(DISTINCT u) FROM jsonb_array_elements_text(r.units) u WHERE u ~ r.pattern)<>200
@@ -231,7 +231,7 @@ BEGIN
   FROM pg_proc p WHERE p.oid=f AND p.proowner='lab_arena_owner'::regrole;
   IF cardinality(string_to_array(body,extended))=expected+1 THEN CONTINUE; END IF;
   IF cardinality(string_to_array(body,marker))<>expected+1
-     OR strpos(body,pp_flash1214_pick_parasail_p10_off)>0 OR strpos(body,pp_flash1214_pick_cohere_p10_off)>0 OR strpos(body,pp_flash1214_pick_makora_p10_off)>0 OR strpos(body,pp_flash1214_pick_inferencenet_p10_off)>0
+     OR strpos(body,pp_flash1214_pick_parasail_p10_off)>0 OR strpos(body,pp_flash1214_pick_cohere_p10_off)>0 OR strpos(body,pp_flash1214_pick_makora_p10_off)>0 OR strpos(body,pp_flash1214_pick_inferencenetus_p10_off)>0
    THEN RAISE EXCEPTION 'unexpected evaluation predicates in %',f; END IF;
   EXECUTE replace(body,marker,extended);
   IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM attrs
@@ -254,14 +254,14 @@ BEGIN
  WHERE conrelid='public.collection_jobs'::regclass AND conname='collection_synthetic_key_scope' AND contype='c';
  IF strpos(body,pp_flash1214_pick_parasail_p10_off)=0 THEN
   IF strpos(body,pp_flash1214_crusoe_p8)=0
-     OR strpos(body,pp_flash1214_pick_cohere_p10_off)>0 OR strpos(body,pp_flash1214_pick_makora_p10_off)>0 OR strpos(body,pp_flash1214_pick_inferencenet_p10_off)>0
+     OR strpos(body,pp_flash1214_pick_cohere_p10_off)>0 OR strpos(body,pp_flash1214_pick_makora_p10_off)>0 OR strpos(body,pp_flash1214_pick_inferencenetus_p10_off)>0
   THEN RAISE EXCEPTION 'unexpected synthetic key scope predecessor'; END IF;
   scope:=body;
   FOR r IN SELECT * FROM (VALUES
    (pp_flash1214_pick_parasail_p10_off,'^PC10-s[1-9][0-9]{0,7}$',flash_1214),
    (pp_flash1214_pick_cohere_p10_off,'^PC10-s[1-9][0-9]{0,7}$',flash_1214),
    (pp_flash1214_pick_makora_p10_off,'^PC10-s[1-9][0-9]{0,7}$',flash_1214),
-   (pp_flash1214_pick_inferencenet_p10_off,'^PC10-s[1-9][0-9]{0,7}$',flash_1214)
+   (pp_flash1214_pick_inferencenetus_p10_off,'^PC10-s[1-9][0-9]{0,7}$',flash_1214)
   ) AS v(batch,pattern,model) LOOP
    scope:=format($c$(%s)
     OR (batch_id=%L AND mode='live' AND slot BETWEEN 0 AND 199 AND scenario_id ~ %L
@@ -275,7 +275,7 @@ BEGIN
 
  -- No change to collection_consume_evaluation_request_v2: its job-row list must name none of these.
  SELECT pg_get_functiondef(v2_fn) INTO STRICT body;
-  IF strpos(body,pp_flash1214_pick_parasail_p10_off)>0 OR strpos(body,pp_flash1214_pick_cohere_p10_off)>0 OR strpos(body,pp_flash1214_pick_makora_p10_off)>0 OR strpos(body,pp_flash1214_pick_inferencenet_p10_off)>0 THEN
+  IF strpos(body,pp_flash1214_pick_parasail_p10_off)>0 OR strpos(body,pp_flash1214_pick_cohere_p10_off)>0 OR strpos(body,pp_flash1214_pick_makora_p10_off)>0 OR strpos(body,pp_flash1214_pick_inferencenetus_p10_off)>0 THEN
   RAISE EXCEPTION 'the job-row path names a named-batch P-panel roster';
  END IF;
 
@@ -287,7 +287,7 @@ BEGIN
     'SN71 P-panel DeepSeek-V4.1-Flash-1214 cohere/fp8 route-pick reasoning-off (effort none) contact-P10 canary (1 slot, PC10-s40000000)',1,150000),
    ('95f1f543a6a55597469bb7024400b986cad448b04f248bd73d0ed00e759b040d',
     'SN71 P-panel DeepSeek-V4.1-Flash-1214 makora/fp8 route-pick reasoning-off (effort none) contact-P10 canary (1 slot, PC10-s40000000)',1,150000),
-   ('63ab879085f661d6b43627ff08455d1b445ca54fbbac03f9bf776ac5e6b15246',
+   ('984da6ee454af5b52ff5114bddecc3bd9d62d88949564bcf0eb559c460b70cf0',
     'SN71 P-panel DeepSeek-V4.1-Flash-1214 inference-net/fp8/us route-pick reasoning-off (effort none) contact-P10 canary (1 slot, PC10-s40000000)',1,150000)
   ON CONFLICT (scope_sha256) DO NOTHING;
 
@@ -296,7 +296,7 @@ BEGIN
         ('147316a3273c6157d71796c778027b41ffb516869a817219ac235fd629d7bcd9',1,150000::bigint),
         ('d909b9986fb722dc19bad69c0cc16c7ac4000261be3cf06ea9a86af0c4d2f0b4',1,150000::bigint),
         ('95f1f543a6a55597469bb7024400b986cad448b04f248bd73d0ed00e759b040d',1,150000::bigint),
-        ('63ab879085f661d6b43627ff08455d1b445ca54fbbac03f9bf776ac5e6b15246',1,150000::bigint)))
+        ('984da6ee454af5b52ff5114bddecc3bd9d62d88949564bcf0eb559c460b70cf0',1,150000::bigint)))
      <> 4 THEN
    RAISE EXCEPTION 'approved 970 evaluation scopes differ';
   END IF;

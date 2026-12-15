@@ -58,9 +58,10 @@ slot per unit, each bound to its batch by name:
 * Flash 1214 on crusoe/fp8, the backup route of Poet PR 704: parasail/fp8 returned 429 on the first
   canary at concurrency 1, so the arm moves once more (`flash1214_crusoe_<panel>[_off]`), the same
   panels, settings, caps and one-unit canary. The six parasail stages retire as the Cloudflare ones did.
-* Flash 1214 by parallel canaries (Poet PR 724): crusoe/fp8 returned 429 too, so the arm picks its route
-  from four fp8 providers with separate rate-limit pools, in order parasail/fp8, cohere/fp8, makora/fp8,
-  inference-net/fp8/us (`flash1214_pick_<provider>_<panel>[_off]`, `PICK_STAGES`). Each route's
+* Flash 1214 by parallel canaries (Poet PRs 724 and 725): crusoe/fp8 returned 429 too, so the arm picks
+  its route from nine routes with separate rate-limit pools, in order parasail/fp8, cohere/fp8, makora/fp8,
+  inference-net/fp8/us, featherless/fp8, inference-net/fp8, pareto-inference/fp8, relace/prime (fp4) and
+  relace/fp4 (`flash1214_pick_<provider>_<panel>[_off]`, `PICK_STAGES`). Each route's
   contact-P10 reasoning-off stage runs a one-unit canary first; the arm then takes the first route in that
   order whose canary is accepted with no 429 and passes the reasoning-off check, and runs all six of that
   route's stages. Every stage names its own route, so the gateway binds a request by its route too. The
@@ -116,8 +117,9 @@ _PRO_ROUTE = route.P_PANEL_PRO_ROUTES[route.DEEPSEEK_V4_PRO]
 _FLASH_CLOUDFLARE = route.P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES[route.DEEPSEEK_V41_FLASH_1214]
 _FLASH_PARASAIL = route.P_PANEL_FLASH_1214_PARASAIL_ROUTES[route.DEEPSEEK_V41_FLASH_1214]
 _FLASH_ROUTE = route.P_PANEL_FLASH_1214_CRUSOE_ROUTES[route.DEEPSEEK_V41_FLASH_1214]
-# Poet PR 724's four candidate routes, in its order, by the provider name each stage carries.
-PICK_ROUTES = dict(zip(("parasail", "cohere", "makora", "inferencenet"),
+# The nine candidate routes of Poet PRs 724 and 725, in their order, by the name each stage carries.
+PICK_ROUTES = dict(zip(("parasail", "cohere", "makora", "inferencenetus", "featherless", "inferencenet",
+                        "pareto", "relaceprime", "relacefp4"),
                        (routes[route.DEEPSEEK_V41_FLASH_1214] for routes in route.P_PANEL_FLASH_1214_PICK_ROUTES)))
 _FLASH_PANELS = (("p10_off", "contact-P10", "v1", True), ("p9_off", "contact-P9", "v1", True),
                  ("p8_off", "heldout-P8", "v2", True), ("p10", "contact-P10", "v1", False),

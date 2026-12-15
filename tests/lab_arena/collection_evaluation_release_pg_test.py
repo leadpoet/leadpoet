@@ -1563,9 +1563,19 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
                  ("SN71 P-panel DeepSeek-V4.1-Flash-1214 %", "% reasoning-off (effort none) contact-P10 canary %"),
                  owner=True) == [7, 7, 1_050_000]
     pick = tuple(stages[0] for stages in collection_p_panel_spec.PICK_STAGES.values())
-    assert pick == ("flash1214_pick_parasail_p10_off", "flash1214_pick_cohere_p10_off",
-                    "flash1214_pick_makora_p10_off", "flash1214_pick_inferencenet_p10_off")
-    run_solo_canaries(pick)
+    assert pick[:4] == ("flash1214_pick_parasail_p10_off", "flash1214_pick_cohere_p10_off",
+                        "flash1214_pick_makora_p10_off", "flash1214_pick_inferencenetus_p10_off")
+    run_solo_canaries(pick[:4])
+
+    # 33. Migration 971: Poet PR 725 adds every other strict zero-retention route with structured output,
+    # fp4 included (five more one-unit canaries).
+    install(p, 971)
+    install(p, 971)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 148
+    assert pick[4:] == ("flash1214_pick_featherless_p10_off", "flash1214_pick_inferencenet_p10_off",
+                        "flash1214_pick_pareto_p10_off", "flash1214_pick_relaceprime_p10_off",
+                        "flash1214_pick_relacefp4_p10_off")
+    run_solo_canaries(pick[4:])
     # The candidate routes' other stages are not registered until the arm picks its route.
     others = [collection_p_panel_spec.batch_id(stage)
               for stages in collection_p_panel_spec.PICK_STAGES.values() for stage in stages[1:]]

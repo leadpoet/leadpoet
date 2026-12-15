@@ -104,14 +104,18 @@ P_PANEL_PRO_ROUTES = {DEEPSEEK_V4_PRO: ALL_ROUTES[DEEPSEEK_V4_PRO]}
 # parasail/fp8 then returned 429 on the first canary at concurrency 1 (December 14), so the arm moved
 # once more, to its backup route crusoe/fp8 (same filter, 0.21/0.876 USD per million tokens), which
 # returned 429 too. Poet PR 724 then picks the route by parallel one-unit canaries on four fp8 providers
-# with separate rate-limit pools, in this order; the arm takes the first whose canary is accepted with no
-# 429 and passes the reasoning-off check. Each is in the strict zero-retention list without safety
+# with separate rate-limit pools, and Poet PR 725 adds every other strict zero-retention route with
+# structured output (fp4 included), in this order; the arm takes the first whose canary is accepted with
+# no 429 and passes the reasoning-off check. Each is in the strict zero-retention list without safety
 # retention, status 0, with structured output, under the frozen 0.3/1.2 ceiling (December 14).
+# tenstorrent/fp8 and inferact-vllm lack structured output and are left out.
 P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES = {DEEPSEEK_V41_FLASH_1214: "cloudflare"}
 P_PANEL_FLASH_1214_PARASAIL_ROUTES = {DEEPSEEK_V41_FLASH_1214: "parasail/fp8"}
 P_PANEL_FLASH_1214_CRUSOE_ROUTES = {DEEPSEEK_V41_FLASH_1214: "crusoe/fp8"}
 P_PANEL_FLASH_1214_PICK_ROUTES = tuple(
-    {DEEPSEEK_V41_FLASH_1214: tag} for tag in ("parasail/fp8", "cohere/fp8", "makora/fp8", "inference-net/fp8/us"))
+    {DEEPSEEK_V41_FLASH_1214: tag} for tag in (
+        "parasail/fp8", "cohere/fp8", "makora/fp8", "inference-net/fp8/us",  # Poet PR 724
+        "featherless/fp8", "inference-net/fp8", "pareto-inference/fp8", "relace/prime", "relace/fp4"))  # Poet PR 725
 # The route a Flash 1214 request names by default: the first of Poet PR 724's order. A stage's frozen
 # route may be any of the four (p_panel_campaign.live_routes).
 P_PANEL_FLASH_1214_ROUTES = P_PANEL_FLASH_1214_PICK_ROUTES[0]
@@ -213,7 +217,9 @@ PRICE_LIMITS = {
     NEMOTRON_SUPER: (0.3, 1.0),
     DEEPSEEK_V41_FLASH: (0.3, 1.2),
     # Cloudflare and parasail/fp8 list 0.15/0.60, crusoe/fp8 0.21/0.876, cohere/fp8 0.10/0.50, makora/fp8
-    # 0.10/0.60 and inference-net/fp8/us 0.088/0.698 on December 14; the ceiling is the 1017 release's.
+    # 0.10/0.60, inference-net/fp8[/us] 0.088/0.698, featherless/fp8 0.10/0.60, pareto-inference/fp8
+    # 0.075/0.30, relace/prime 0.017/0.50 and relace/fp4 0.10/0.40 on December 14; the ceiling is the 1017
+    # release's.
     DEEPSEEK_V41_FLASH_1214: (0.3, 1.2),
     INKLING_SMALL: (0.5, 1.5),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.

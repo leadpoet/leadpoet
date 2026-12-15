@@ -857,9 +857,15 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         if cell == "sol":
             # Verify the earlier 429 created a real hold on this exact route.
             # Its 30 seconds can elapse across migrations, so renew it for the denial check.
-            assert p.sql("SELECT unavailable_until >= observed_at + interval '30 seconds' "
-                         "FROM collection_route_backoff WHERE model=%s AND route=%s",
-                         (er_model, er_routes[er_model]), owner=True)
+            assert p.sql(
+                "SELECT h.unavailable_until >= h.observed_at + interval '30 seconds' "
+                "FROM collection_jobs j JOIN collection_governed_jobs g USING(job_id) "
+                "JOIN collection_call_receipts r USING(job_id) "
+                "JOIN collection_route_backoff h ON (h.model,h.route)=(g.model,g.route) "
+                "WHERE j.job_id=%s AND r.request_id='eval-0' AND r.http_status=429 AND r.cost_microusd IS NULL "
+                "AND (h.model,h.route)=(%s,%s) AND h.observed_at BETWEEN j.created_at AND j.finished_at",
+                (j_429["job_id"], er_model, er_routes[er_model]), owner=True,
+            )
             p.rpc("route_backoff", er_model, er_routes[er_model], 300)
             assert claim_email() is None
             p.sql("UPDATE collection_route_backoff SET unavailable_until=clock_timestamp()-interval '1 hour' "

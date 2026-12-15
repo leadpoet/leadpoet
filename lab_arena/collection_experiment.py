@@ -146,6 +146,9 @@ def load_experiment(raw, prompt, *, for_archive=False):
     from lab_arena import collection_email_rl
     if raw.get("schema") == collection_email_rl.SCHEMA:
         return collection_email_rl.load(raw)
+    from lab_arena import collection_scorecard
+    if raw.get("schema") == collection_scorecard.SCHEMA:
+        return collection_scorecard.load(raw)
     from lab_arena.collection_claims import protocol_of
 
     protocol_of(raw)

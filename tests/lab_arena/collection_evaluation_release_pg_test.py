@@ -1,6 +1,8 @@
 """Drive the finite release policy through native governed claims on a disposable ledger."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import json
 from uuid import uuid4
 
@@ -1669,3 +1671,40 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
               for name, stages in collection_p_panel_spec.PICK_STAGES.items() if name != "parasail" for stage in stages[1:]]
     assert p.sql("SELECT count(*) FROM public.collection_evaluation_rosters WHERE batch_id = ANY(%s)",
                  (others,), owner=True) == 0
+
+    # The private scorecard arm must be idle until its exact receipt is selected.
+    # Close the last P-panel lease to return its lane to the shared governor.
+    settle_eval(job, named_rosters[parasail[0]][4][job["model"]], "parasail-batch-slot-1",
+                extra_turn_allowed=True, roster=job["batch_id"], other_roster=rr_batch, plain_refused=True)
+    from lab_arena import collection_scorecard as cards
+    from scripts import collection_scorecard as plan
+
+    install(p, 974)
+    install(p, 974)
+    spec = cards.load(cards.manifest())
+    cases = [case["scenario_id"] for case, _, _ in spec.slots]
+
+    def draw_card():
+        return claim_eval(spec.batch_id, cards.SOURCE, cases, [cards.MODEL] * cards.COUNT,
+                          {cards.MODEL: cards.CAP_MICROUSD}, cards.ROUTES, cards.MODEL)
+
+    assert draw_card() is None
+    approved = p.sql("SELECT jsonb_agg(scope_sha256) FROM arena_ops.approved_scopes "
+                     "WHERE enabled AND purpose LIKE %s", ("SN71 scorecard Opus 5.5 %",), owner=True)
+    assert set(approved) == {plan.plan(spec, a)["scope_sha256"] for a, b in plan.windows()}
+    for start in (0, 2):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipt.json"
+            plan.plan(spec, start, path)
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                           (path.read_text(),), owner=True)
+            assert result["applied"]
+        for slot in ([0, 1] if start == 0 else [2]):
+            job = draw_card()
+            assert job is not None, (slot, state(p, spec.batch_id, cards.MODEL))
+            assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                spec.batch_id, slot, cards.scenario_for(slot), cards.CAP_MICROUSD)
+            settle_eval(job, cards.ROUTES[cards.MODEL], f"scorecard-{slot}", roster=spec.batch_id,
+                        other_roster=rr_batch, plain_refused=True)
+        if start == 0:
+            assert draw_card() is None

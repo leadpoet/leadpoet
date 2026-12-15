@@ -20,7 +20,6 @@ from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
-from time import monotonic_ns
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from lab_arena import collection_judge as judge, ranked_campaign
@@ -399,100 +398,23 @@ def run(
     before_claim: Any = None,
     on_settled: Any = None,
 ) -> int:
-    from functools import partial
+    from lab_arena.collection_private_evaluation import run_private_evaluation
 
-    from lab_arena import collection_logging
-    from lab_arena.collection_broker import CollectionBroker
-    from lab_arena.collection_experiment import finish_pool_job
-    from lab_arena.collection_journal import DecisionExchange, interrupted_usage
-    from lab_arena.collection_pool import job_reward_rate
-    from lab_arena.collection_prices import claim_at_current_price
-    from lab_arena.collection_workflow import store_artifact
-
-    job, prices = claim_at_current_price(partial(intake.claim_pool, spec, SOURCE), pricing, before_claim=before_claim)
-    if not job:
-        return 0
-    exchange = None
-    record_ref: Optional[Mapping[str, Any]] = None
-
-    def keep(draft: Any, elapsed_ms: Optional[int], error: Optional[str]) -> Mapping[str, Any]:
+    def prepare(job):
         cell = spec.raw["roster"]
         brief = brief_for(job["scenario_id"])
         block, requested, model, _ = CELLS[cell]
-        return store_artifact(
-            objects,
-            spec.batch_id,
-            job["job_id"],
-            ARTIFACT_KIND,
-            dict(
-                exchange.saved or {"request_sha256": exchange.request_sha256},
-                **({"usage": interrupted_usage(adapter)} if error else {}),
-                job_id=job["job_id"],
-                batch_id=spec.batch_id,
-                slot=job["slot"],
-                cell=cell,
-                block=block,
-                poet_cell=poet_cell(cell),
-                request_id=request_id(cell, brief),
-                brief_id=brief,
-                requested_model=requested,
-                model=model,
-                draft=draft,
-                parsed=draft is not None,
-                elapsed_ms=elapsed_ms,
-                error=error,
-            ),
+        body = request_for(cell, installed_prompt(inputs, cell, job["slot"]))
+        return body, slot_hashes(cell)[job["slot"]], dict(
+            cell=cell, block=block, poet_cell=poet_cell(cell), request_id=request_id(cell, brief),
+            brief_id=brief, requested_model=requested, model=model,
         )
 
-    try:
-        assigned(spec, job)
-        if job_reward_rate(job) != 13000:
-            raise ValueError("email RL evaluation requires the signed 1.30x reward rate")
-        if job["price_microusd"] != 0 or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]:
-            raise ValueError("unexpected email RL funding owner or quote")
-        cell = spec.raw["roster"]
-        brief = brief_for(job["scenario_id"])
-        expected = slot_hashes(cell)[job["slot"]]
-        body = request_for(cell, installed_prompt(inputs, cell, job["slot"]))
-        if request_hash(body) != expected:
-            raise ValueError("email RL request differs from its frozen hash")
-        adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
-
-        exchange = DecisionExchange(objects, job, "eval-0", expected)
-        adapter.record_exchange = exchange.record
-        start = monotonic_ns()
-        result = adapter.email_rl_draft(body)
-        elapsed_ms = exchange.elapsed_ms(start)
-        try:
-            draft: Any = choice(result)
-        except (ValueError, KeyError, TypeError):
-            if job["slot"] < 2:
-                raise
-            draft = None
-        exchange.settled(result, adapter.usage())
-        record_ref = keep(draft, elapsed_ms, None)
-    except Exception as exc:
-        # A failed call can be billed even if it never delivered a usable exchange.
-        if exchange is not None and record_ref is None:
-            try:
-                record_ref = keep(None, None, type(exc).__name__)
-            except Exception:
-                record_ref = None
-        finish_pool_job(intake, database, job, "failed", {}, record_ref["sha256"] if record_ref else None, epoch)
-        if on_settled:
-            on_settled("failed")
-        raise
-    quality = {"training_status": "evaluation_only", "payment_rule": POOL_PAYMENT_RULE}
-    try:
-        finish_pool_job(intake, database, job, "accepted", quality, record_ref["sha256"], epoch)
-    except (collection_logging.PromptStored, collection_logging.PromptCheckUnavailable):
-        finish_pool_job(intake, database, job, "failed", {}, record_ref["sha256"], epoch)
-        if on_settled:
-            on_settled("failed")
-        raise
-    if on_settled:
-        on_settled("accepted")
-    return 1
+    return run_private_evaluation(
+        spec, intake, database, objects, transport, pricing, owner_lookup, epoch, before_claim, on_settled,
+        source=SOURCE, assigned=assigned, prepare=prepare, send=lambda adapter, body: adapter.email_rl_draft(body),
+        parse=choice, artifact_kind=ARTIFACT_KIND, answer_field="draft",
+    )
 
 
 def attempts(jobs: List[Mapping[str, Any]], objects: Any, cell: str) -> List[Dict[str, Any]]:

@@ -565,6 +565,9 @@ def main(argv=None):
     from lab_arena import collection_email_rl
     if raw.get("schema") == collection_email_rl.SCHEMA:
         p.error("email RL drafts are evaluation only; use prepare_collection_experiment email-rl attempts")
+    from lab_arena import collection_scorecard
+    if raw.get("schema") == collection_scorecard.SCHEMA:
+        p.error("scorecard decisions are evaluation only; use prepare_collection_experiment scorecard attempts")
     if raw.get("schema") == collection_research_pool.SCHEMA:
         if args.action != "export":
             p.error("licensed research supports export of independently verified completed jobs")

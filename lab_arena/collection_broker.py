@@ -1039,6 +1039,27 @@ class CollectionBroker:
         return self._call("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
                           wire, reserve, model=model)
 
+    def scorecard_decision(self, body):
+        from lab_arena import collection_scorecard, ranked_campaign
+        job = self.job
+        if (job.get("batch_id") != collection_scorecard.batch_id()
+                or job.get("mode") != "live"
+                or self.routes != collection_scorecard.ROUTES
+                or job.get("budget_microusd") != collection_scorecard.CAP_MICROUSD):
+            raise CollectionCallError("wrong scorecard assignment")
+        slot = job.get("slot")
+        if type(slot) is not int or not 0 <= slot < len(collection_scorecard.slot_hashes()):
+            raise CollectionCallError("wrong scorecard assignment")
+        wire = ranked_campaign.wire_bytes(body)
+        if hashlib.sha256(wire).hexdigest() != collection_scorecard.slot_hashes()[slot]:
+            raise CollectionCallError("request differs from the scorecard lease")
+        model = job["model"]
+        reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body, max_output_tokens=body["max_tokens"])
+        if reserve > collection_scorecard.CAP_MICROUSD:
+            raise CollectionCallError("scorecard reservation exceeds the frozen job cap")
+        return self._call("eval-0", "openrouter", "https://openrouter.ai/api/v1/chat/completions",
+                          wire, reserve, model=model)
+
     def ranked_evaluation_call(self, turn, body, timeout):
         from lab_arena import ranked_campaign, collection_ranked_spec
         model = self.job["model"]

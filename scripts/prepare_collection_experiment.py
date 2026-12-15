@@ -342,6 +342,9 @@ def main(argv=None):
     if argv and argv[0] == "gtm-workflows":
         from scripts.collection_gtm_workflows import cli
         return cli(argv[1:])
+    if argv and argv[0] == "scorecard":
+        from scripts.collection_scorecard import cli
+        return cli(argv[1:])
     if argv and argv[0] == "email-rl":
         from scripts.collection_email_rl import cli
         return cli(argv[1:])

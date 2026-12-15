@@ -117,7 +117,7 @@ def test_gateway_binds_model_case_schema_lease_and_bill(monkeypatch, bounded):
         consume(doc, lambda *args: dict(authorized=True, request_hash="wrong", boot="boot"))
 
 
-@pytest.mark.parametrize("failure", [None, "uncertain", "wrong_rate", "duplicate_generation"])
+@pytest.mark.parametrize("failure", [None, "uncertain", "wrong_rate", "duplicate_generation", "first_call"])
 @pytest.mark.parametrize("revised", [False, True])
 def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monkeypatch, failure, revised):
     experiment = spec.load(spec.plan(public_actions=revised)[0])
@@ -143,6 +143,8 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
 
     def routed(broker, index, body, timeout):
         assert 0 < timeout <= 100
+        if failure == "first_call" and index == 0:
+            raise RuntimeError("provider response must stay private")
         response = {"action": "verify"} if index == 0 else {"accepted": 3}
         wire, raw = ranked_campaign.wire_bytes(body), json.dumps(response).encode()
         broker.record_exchange(f"eval-{index}", sha256(wire).hexdigest(), sha256(raw).hexdigest(),
@@ -159,9 +161,16 @@ def test_worker_replays_each_turn_and_settles_only_a_complete_original_bill(monk
     monkeypatch.setattr(worker.CollectionBroker, "usage", usage)
     args = (experiment, None, intake, None, objects, None, {}, lambda _: SimpleNamespace(coldkey="owner"), lambda: 1)
     if failure:
-        with pytest.raises(ValueError):
+        with pytest.raises(RuntimeError if failure == "first_call" else ValueError):
             worker.execute(*args)
         assert len(completed) == 1 and completed[0][2] == "failed"
+        if failure == "first_call":
+            [artifact] = objects.values()
+            stored = json.loads(artifact)
+            assert stored["exchanges"] == []
+            assert stored["usage"]["settled_microusd"] == 50
+            assert b"provider response must stay private" not in artifact
+            assert completed[0][4] == "sha256:" + sha256(artifact).hexdigest()
         if failure == "uncertain":
             [artifact] = objects.values()
             assert [turn.get("vault_receipt") for turn in json.loads(artifact)["exchanges"]] == [

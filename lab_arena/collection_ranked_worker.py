@@ -10,7 +10,7 @@ from lab_arena import ranked_cases, ranked_campaign
 from lab_arena.collection_ranked_spec import batch_id
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import finish_pool_job
-from lab_arena.collection_journal import CampaignExchanges
+from lab_arena.collection_journal import CampaignExchanges, interrupted_usage
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, job_reward_rate
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_workflow import read_artifact, store_artifact
@@ -291,6 +291,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     exchanges = campaign_calls.turns
     grade = None
     ref = None
+    adapter = None
     try:
         slot = job["slot"]
         if type(slot) is not int or not 0 <= slot < len(spec.slots):
@@ -392,10 +393,12 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     except Exception:
         evidence = None
         try:
-            if exchanges:
+            usage = interrupted_usage(adapter)
+            if exchanges or usage:
                 evidence = store_artifact(objects, spec.batch_id, job["job_id"], "ranked-interruption",
                                           {"slot": job.get("slot"), "grade": grade,
-                                           "exchanges": campaign_calls.interrupted()})
+                                           "exchanges": campaign_calls.interrupted(),
+                                           "usage": usage})
         finally:
             finish_pool_job(intake, database, job, "failed", {}, evidence["sha256"] if evidence else None, epoch)
             if on_settled:

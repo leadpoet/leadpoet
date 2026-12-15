@@ -263,12 +263,13 @@ class WorkflowJournal:
         return ref
 
     @staticmethod
-    def _interrupted_kind(request_id):
+    def _call_kind(request_id, complete):
         # Launch reviews use the ledger's attempt-qualified ID, which contains ":".
-        return "interrupted-" + hashlib.sha256(request_id.encode()).hexdigest()
+        prefix = "judge-response-" if complete else "interrupted-"
+        return prefix + hashlib.sha256(request_id.encode()).hexdigest()
 
-    def save_interrupted_call(self, doc):
-        return self.save(self._interrupted_kind(doc["request_id"]), doc)
+    def save_provider_call(self, doc):
+        return self.save(self._call_kind(doc["request_id"], doc["complete"]), doc)
 
     def _read_saved(self, kind):
         from lab_arena.collection_workflow import read_artifact
@@ -291,18 +292,30 @@ class WorkflowJournal:
 
     def read_interrupted_call(self, request_id, request_sha256):
         """Recover private evidence against its reservation, even without a receipt."""
-        doc = self._read_saved(self._interrupted_kind(request_id))
+        return self._read_provider_call(request_id, request_sha256, complete=False)
+
+    def read_judge_response(self, request_id, request_sha256):
+        """Original HTTP response only. Verdict validation and settlement are independent."""
+        doc = self._read_provider_call(request_id, request_sha256, complete=True)
+        if (doc["provider"] != "judge" or doc["outcome"] != "judge_response"
+                or doc["observed_status"] != 200 or doc["body_state"] != "received"
+                or type(doc["cost_microusd"]) is not int or doc["cost_microusd"] < 0):
+            raise ValueError("invalid original judge response")
+        return doc
+
+    def _read_provider_call(self, request_id, request_sha256, *, complete):
+        doc = self._read_saved(self._call_kind(request_id, complete))
         if (
             doc["run_id"] != self.run_id or doc["request_id"] != request_id
-            or doc["request_sha256"] != request_sha256 or doc["complete"] is not False
+            or doc["request_sha256"] != request_sha256 or doc["complete"] is not complete
             or (doc["body_state"] in ("partial", "received")) != (doc["body_b64"] is not None)
         ):
-            raise ValueError("interrupted call differs from reservation")
+            raise ValueError("provider call differs from reservation")
         for field, sha in (("request_b64", "request_sha256"), ("body_b64", "response_sha256")):
             if doc[field] is not None:
                 data = base64.b64decode(doc[field], validate=True)
                 if hashlib.sha256(data).hexdigest() != doc[sha]:
-                    raise ValueError("interrupted call bytes differ from recorded hash")
+                    raise ValueError("provider call bytes differ from recorded hash")
         return doc
 
     def append(self, event):
@@ -444,6 +457,16 @@ class WorkflowJournal:
         return hashes
 
 
+def interrupted_usage(adapter):
+    """Read the bill while the lease is open. An unavailable bill is never a zero charge."""
+    if adapter is None:
+        return None
+    try:
+        return adapter.usage()
+    except Exception:
+        return None  # Preserve the original failure and any captured exchanges.
+
+
 class CampaignExchanges:
     """Keep signatures on interrupted turns without exposing them to grading or replay."""
 
@@ -500,12 +523,22 @@ class DecisionExchange:
         # Keep private storage latency out of the evaluation benchmark.
         return (monotonic_ns() - start - self.write_ns) // 1_000_000
 
+    @staticmethod
+    def settled_cost(usage):
+        """Only one fully settled provider call proves the cost of a single-turn attempt."""
+        if not isinstance(usage, dict):
+            return None
+        cost = usage.get("settled_microusd")
+        if (type(cost) is int and cost >= 0 and usage.get("inflight_calls") == 0
+                and usage.get("reserved_or_uncertain_microusd") == 0
+                and usage.get("providers") == {"openrouter": {"used": 1, "inflight": 0}}):
+            return cost
+        return None
+
     def settled(self, result, usage):
         if (
             self.saved is None or json.loads(self.saved["response"]) != result
-            or usage["settled_microusd"] != self.saved["cost_microusd"]
-            or usage["inflight_calls"] or usage["reserved_or_uncertain_microusd"]
-            or usage["providers"] != {"openrouter": {"used": 1, "inflight": 0}}
+            or self.settled_cost(usage) != self.saved["cost_microusd"]
         ):
             raise ValueError("decision exchange differs from original settled calls")
         return self.saved

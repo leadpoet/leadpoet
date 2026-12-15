@@ -179,12 +179,19 @@ def test_metered_judges_use_owner_funding_and_strict_routes(
     driver, dsn = database
     with driver.connect(**dsn) as connection, connection.cursor() as cursor:
         cursor.execute(
-            "SELECT c.provider,r.cost_microusd FROM public.collection_calls c "
+            "SELECT c.provider, r.cost_microusd, c.request_id, c.request_hash, r.response_hash "
+            "FROM public.collection_calls c "
             "JOIN public.collection_call_receipts r USING(job_id, request_id) "
             "WHERE c.job_id = %s",
             (job["job_id"],),
         )
-        assert cursor.fetchall() == [("judge", 10)] * (1 if qualification else 2)
+        rows = cursor.fetchall()
+    assert [row[:2] for row in rows] == [("judge", 10)] * (1 if qualification else 2)
+    journal = WorkflowJournal(channel.objects, job["batch_id"], job["job_id"])
+    for _, cost, request_id, request_hash, response_hash in rows:
+        original = journal.read_judge_response(request_id, request_hash)
+        assert original["response_sha256"] == response_hash
+        assert original["cost_microusd"] == cost
     for body in sent:
         settings = body["provider"]
         assert settings["zdr"] and settings["enforce_distillable_text"]

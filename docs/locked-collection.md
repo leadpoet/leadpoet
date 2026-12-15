@@ -110,6 +110,10 @@ The collection worker stores failures from OpenRouter model and judge calls in t
 
 The response hash follows the worker ledger, including empty-body and overflow sentinels. The reader does not authenticate signatures or settle charges. Use the existing receipt checks for billing. Never use a failed attempt for replay, grading or training. A missing record cannot prove that a call was free.
 
+When a judge response needs a separate price lookup, the interruption reader retains the original as `awaiting_cost` before that lookup. It stays available even if the price later resolves.
+
+For a priced, verified judge response, use the same reservation with `read_judge_response(request_id, request_hash)`. The private `saved/judge-response-<sha256 of request ID>.json` pointer retains the original request and response in `request_b64` and `body_b64`, including length-stopped and malformed verdicts. Here `complete: true` refers to the HTTP response. The recorded cost is the broker's observation. Check the ledger for settlement and the accepted judgment for the grade. Keep these originals out of replay and training.
+
 ### Private participation watch
 
 The gateway’s `leadpoet-collection-export.timer` runs the same private archive reader independently of billing and validator checks. It resumes the existing publication cursor, verifies original evidence and atomically advances the export index. The participation watcher reads its last successful result and flags stale exports after ten minutes. The publisher shares the gateway release lock during each pass. Install both the export service/timer and the matching watch service from one reviewed checkout. To roll back, first stop and drain the export timer/service, then restore the inline watcher.

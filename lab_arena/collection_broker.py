@@ -527,10 +527,10 @@ class CollectionBroker:
     def _ledger_request_id(self, request_id):
         return request_id
 
-    def _save_interruption(
-        self, request_id, provider, content, reply, generation, secret, started_ms, ended_ms, outcome,
+    def _save_call_evidence(
+        self, request_id, provider, content, reply, generation, secret, started_ms, ended_ms, outcome, cost,
     ):
-        """Private evidence only. Never publish an incomplete turn to a wire or replay pointer."""
+        """Private evidence only. Never publish a verdict or a replay input."""
         from lab_arena.collection_journal import WorkflowJournal
 
         def contains_key(raw):
@@ -558,19 +558,24 @@ class CollectionBroker:
             state = "credential_withheld"
         else:
             state = "partial" if interrupted else "received"
+        complete = outcome == "judge_response" and state == "received" and type(cost) is int and cost >= 0
         run = self.job["job_id"]
         request = self._ledger_request_id(request_id)
         journal = WorkflowJournal(self.objects, self.job["batch_id"], run)
-        journal.save_interrupted_call({
-            "outcome": outcome, "vault_receipt": receipt,
+        journal.save_provider_call({
+            "outcome": "unverified_response" if outcome == "judge_response" and not complete else outcome,
+            "vault_receipt": receipt,
             "run_id": run, "request_id": request, "provider": provider,
             "started_ms": started_ms, "ended_ms": ended_ms,
             "request_sha256": digest(content), "response_sha256": digest(body or b""),
             "provider_generation_id": generation, "observed_status": status,
-            "complete": False, "body_state": state,
+            "complete": complete, "body_state": state,
+            **({"cost_microusd": cost} if complete else {}),
             "request_b64": None if contains_key(content) else base64.b64encode(content).decode(),
             "body_b64": base64.b64encode(body).decode() if state in ("partial", "received") else None,
         })
+        if outcome == "judge_response" and not complete:
+            raise RawCaptureError("judge response withheld")
 
     def _capture_raw(self, provider, request_id, status, body):
         """Hand a raw Deepline reply to the optional private sink. True means the capture failed."""
@@ -653,11 +658,11 @@ class CollectionBroker:
                 ended_ms=ended_ms, status=status, outcome=outcome, **fields,
             )
 
-        def capture_failed(reply, generation, outcome, ended_ms):
+        def capture_failed(reply, generation, outcome, ended_ms, cost=None):
             try:
-                self._save_interruption(
+                self._save_call_evidence(
                     request_id, provider, content, reply, generation, secret,
-                    started_ms if scoped is None else scoped.post_started_ms, ended_ms, outcome,
+                    started_ms if scoped is None else scoped.post_started_ms, ended_ms, outcome, cost,
                 )
             except Exception:
                 # A storage outage must still allow the original receipt and privacy checks.
@@ -727,12 +732,17 @@ class CollectionBroker:
                 # Preserve the original before diagnostics, cost readback or receipt I/O.
                 raw_capture_failed = capture_failed(response, upstream_id, "http_error", ended_ms)
         contains_credential = broker._response_contains_credential(response, secret)
+        judge_pending = False
         if openrouter_post:
             outcome = "withheld" if contains_credential or response.internal_provenance is not None else "response"
             record_post(ended_ms, response.status, outcome, body=body, headers=response.headers)
             cost = provider_costs.openrouter_cost(body)
             cost = None if cost is None else cost.microusd
             if cost is None and upstream_id is not None:
+                if provider == "judge" and response.status == 200:
+                    # The lookup can itself be interrupted. Keep the unpriced POST first.
+                    judge_pending = True
+                    raw_capture_failed = capture_failed(response, upstream_id, "awaiting_cost", ended_ms)
                 # Read back the exact original generation through the same account. No second paid POST.
                 try:
                     lookup = transport.send(
@@ -817,7 +827,12 @@ class CollectionBroker:
                 exchange_error = True
         if (openrouter_post and response.status == 200 and not exchange_saved
                 and (identity_mismatch or contains_credential or cost is None or exchange_error)):
-            raw_capture_failed = capture_failed(response, upstream_id, "unverified_response", ended_ms)
+            if not judge_pending:
+                raw_capture_failed = capture_failed(response, upstream_id, "unverified_response", ended_ms)
+        elif provider == "judge" and response.status == 200:
+            # A billed reply can still be truncated or fail verdict parsing. Keep
+            # the original before either a receipt outage or retry can lose it.
+            raw_capture_failed = capture_failed(response, upstream_id, "judge_response", ended_ms, cost) or raw_capture_failed
         self._record_call(
             request_id, scoped, p_hash=digest(response.body), p_cost=cost,
             p_status=response.status, p_provider_id=upstream_id,

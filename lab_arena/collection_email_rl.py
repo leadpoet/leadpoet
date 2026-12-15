@@ -404,6 +404,7 @@ def run(
     from lab_arena import collection_logging
     from lab_arena.collection_broker import CollectionBroker
     from lab_arena.collection_experiment import finish_pool_job
+    from lab_arena.collection_journal import DecisionExchange, interrupted_usage
     from lab_arena.collection_pool import job_reward_rate
     from lab_arena.collection_prices import claim_at_current_price
     from lab_arena.collection_workflow import store_artifact
@@ -411,7 +412,7 @@ def run(
     job, prices = claim_at_current_price(partial(intake.claim_pool, spec, SOURCE), pricing, before_claim=before_claim)
     if not job:
         return 0
-    saved: Dict[str, Any] = {}
+    exchange = None
     record_ref: Optional[Mapping[str, Any]] = None
 
     def keep(draft: Any, elapsed_ms: Optional[int], error: Optional[str]) -> Mapping[str, Any]:
@@ -424,7 +425,8 @@ def run(
             job["job_id"],
             ARTIFACT_KIND,
             dict(
-                saved,
+                exchange.saved or {"request_sha256": exchange.request_sha256},
+                **({"usage": interrupted_usage(adapter)} if error else {}),
                 job_id=job["job_id"],
                 batch_id=spec.batch_id,
                 slot=job["slot"],
@@ -456,53 +458,24 @@ def run(
             raise ValueError("email RL request differs from its frozen hash")
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
 
-        def record(request_id_, req_hash, resp_hash, status, charge, generation_id, wire, response, *, vault_receipt=None):
-            if (
-                request_id_ != "eval-0"
-                or req_hash != expected
-                or req_hash != sha256(wire).hexdigest()
-                or resp_hash != sha256(response).hexdigest()
-                or status != 200
-                or not generation_id
-                or type(charge) is not int
-                or not 0 < charge <= CAP_MICROUSD
-                or saved
-            ):
-                raise ValueError("unverified original email RL exchange")
-            saved.update(
-                request_sha256=req_hash,
-                response_sha256=resp_hash,
-                cost_microusd=charge,
-                generation_id=generation_id,
-                response=response.decode("utf-8"),
-            )
-
-        adapter.record_exchange = record
+        exchange = DecisionExchange(objects, job, "eval-0", expected)
+        adapter.record_exchange = exchange.record
         start = monotonic_ns()
         result = adapter.email_rl_draft(body)
-        elapsed_ms = (monotonic_ns() - start) // 1_000_000
+        elapsed_ms = exchange.elapsed_ms(start)
         try:
             draft: Any = choice(result)
         except (ValueError, KeyError, TypeError):
             if job["slot"] < 2:
                 raise
             draft = None
-        usage = adapter.usage()
-        if (
-            not saved
-            or json.loads(saved["response"]) != result
-            or usage["settled_microusd"] != saved["cost_microusd"]
-            or usage["inflight_calls"]
-            or usage["reserved_or_uncertain_microusd"]
-            or usage["providers"] != {"openrouter": {"used": 1, "inflight": 0}}
-        ):
-            raise ValueError("email RL exchange differs from original settled calls")
+        exchange.settled(result, adapter.usage())
         record_ref = keep(draft, elapsed_ms, None)
     except Exception as exc:
-        # Keep every paid reply, including a canary that failed to parse or settle, before failing the job.
-        if saved and record_ref is None:
+        # A failed call can be billed even if it never delivered a usable exchange.
+        if exchange is not None and record_ref is None:
             try:
-                record_ref = keep(None, None, f"{type(exc).__name__}: {exc}"[:500])
+                record_ref = keep(None, None, type(exc).__name__)
             except Exception:
                 record_ref = None
         finish_pool_job(intake, database, job, "failed", {}, record_ref["sha256"] if record_ref else None, epoch)
@@ -524,6 +497,7 @@ def run(
 
 def attempts(jobs: List[Mapping[str, Any]], objects: Any, cell: str) -> List[Dict[str, Any]]:
     """One attempt row per job for Poet's ``gtm_inference.py --ingest-attempts``, failures included."""
+    from lab_arena.collection_journal import DecisionExchange
     from lab_arena.collection_workflow import read_artifact
 
     spec = load(manifest(cell))
@@ -556,21 +530,25 @@ def attempts(jobs: List[Mapping[str, Any]], objects: Any, cell: str) -> List[Dic
                 (artifact["job_id"], artifact["batch_id"], artifact["slot"], artifact["model"], artifact["brief_id"])
                 != (job["job_id"], spec.batch_id, job["slot"], job["model"], brief)
                 or artifact["request_sha256"] != hashes[job["slot"]]
-                or sha256(artifact["response"].encode()).hexdigest() != artifact["response_sha256"]
             ):
                 raise ValueError("email RL artifact differs from its job")
-            row.update(
-                microusd=artifact["cost_microusd"],
-                billing_complete=True,
-                generation_id=artifact["generation_id"],
-                request_sha256=artifact["request_sha256"],
-                response_sha256=artifact["response_sha256"],
-                response=artifact["response"],
-                draft=artifact["draft"],
-                elapsed_ms=artifact["elapsed_ms"],
-                error=artifact.get("error"),
-                artifact_sha256=job["artifact_sha256"],
-            )
+            row.update(request_sha256=artifact["request_sha256"], artifact_sha256=job["artifact_sha256"],
+                       error=artifact.get("error"))
+            if "response" in artifact:
+                if sha256(artifact["response"].encode()).hexdigest() != artifact["response_sha256"]:
+                    raise ValueError("email RL artifact differs from its job")
+                row.update(generation_id=artifact["generation_id"], response_sha256=artifact["response_sha256"],
+                           response=artifact["response"], draft=artifact["draft"], elapsed_ms=artifact["elapsed_ms"])
+            elif "usage" not in artifact:
+                raise ValueError("email RL artifact has no response")
+            if "usage" in artifact:
+                if job["status"] != "failed":
+                    raise ValueError("email RL interruption cannot stand in for a completed draft")
+                cost = DecisionExchange.settled_cost(artifact["usage"])
+                if cost is not None:
+                    row.update(microusd=cost, billing_complete=True)
+            else:
+                row.update(microusd=artifact["cost_microusd"], billing_complete=True)
         if job["status"] not in ("accepted", "running", "ready"):
             # Poet reads "failed"; the collection status stays alongside it.
             row.update(status="failed", collection_status=job["status"])

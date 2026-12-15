@@ -1,8 +1,10 @@
 """The trusted shim must leave time to return an in-budget Arena API reply."""
 import base64
+from functools import partialmethod
 import http.server
 import json
 from pathlib import Path
+import socketserver
 import tempfile
 import threading
 import time
@@ -31,6 +33,10 @@ def test_real_shim_keeps_in_budget_api_response_until_host_write(
     monkeypatch.setattr(shim, 'SOCKET_GRACE_SECONDS', 0.3)
     api_frames = []
     upstream_seconds = []
+    upstream_recorded = threading.Event()
+    # Shorten shutdown polling for both local servers, leaving all I/O deadlines intact.
+    monkeypatch.setattr(socketserver.BaseServer, 'serve_forever',
+                        partialmethod(socketserver.BaseServer.serve_forever, poll_interval=0.05))
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -53,6 +59,7 @@ def test_real_shim_keeps_in_budget_api_response_until_host_write(
             self.end_headers()
             self.wfile.write(encoded)
             upstream_seconds.append(time.monotonic() - started)
+            upstream_recorded.set()
 
     provider = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
     provider_thread = threading.Thread(target=provider.serve_forever, daemon=True)
@@ -92,7 +99,9 @@ def test_real_shim_keeps_in_budget_api_response_until_host_write(
             assert api_frames[0]['timeout_ms'] == 200
             assert len(api_timeouts) == 1
             assert api_timeouts[0]['read'] == pytest.approx(1.5)
-            assert upstream_seconds and upstream_seconds[0] < api_timeouts[0]['read']
+            # A worker can finish reading before the HTTP handler records the write.
+            assert upstream_recorded.wait(2)
+            assert upstream_seconds[0] < api_timeouts[0]['read']
             payload = state.worker_observations.document()
             receipt = payload['response_receipts'][0]
             assert transport_error is None, (

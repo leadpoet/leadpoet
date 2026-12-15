@@ -115,6 +115,7 @@ def cli(argv=None):
         print(json.dumps({"batch": batch, "staged": True, "slots": len(slots)}))
         return 0
     if args.command == "report":
+        from lab_arena.collection_evaluation_costs import evaluation_jobs
         from lab_arena.collection_ranked_spec import batch_id
         from lab_arena.collection_ranked_worker import installed_harness, report_jobs, report_submit_checks
         from scripts.run_locked_collection import evidence_stores
@@ -127,30 +128,24 @@ def cli(argv=None):
             from scripts.collection_review import read_file
             mini = verify_receipt(harness, json.loads(read_file(args.mini_canary)))
         database, objects = evidence_stores()
+        batch = batch_id(
+            args.public_actions,
+            bounded_actions=args.bounded_actions,
+            gate0=args.gate0,
+            sol_sonnet=args.sol_sonnet,
+            open27b=args.open27b,
+            qwen_sol=args.qwen_sol,
+            mini_qwen=args.mini_qwen,
+            kimi_flash=args.kimi_flash,
+            small_nemotron=args.small_nemotron,
+            mini_luna=args.mini_luna,
+            submit_checks=args.submit_checks,
+            qwen_submit_checks=args.qwen_submit_checks,
+        )
+        jobs = evaluation_jobs(database, batch)
         if args.submit_checks or args.qwen_submit_checks:
-            jobs = database.rpc(
-                "collection_batch_jobs_v1",
-                {"p_batch": batch_id(qwen_submit_checks=True) if args.qwen_submit_checks else batch_id(submit_checks=True)},
-            )
             print(json.dumps(report_submit_checks(harness, jobs, objects, qwen=args.qwen_submit_checks), sort_keys=True))
             return 0
-        jobs = database.rpc(
-            "collection_batch_jobs_v1",
-            {
-                "p_batch": batch_id(
-                    args.public_actions,
-                    bounded_actions=args.bounded_actions,
-                    gate0=args.gate0,
-                    sol_sonnet=args.sol_sonnet,
-                    open27b=args.open27b,
-                    qwen_sol=args.qwen_sol,
-                    mini_qwen=args.mini_qwen,
-                    kimi_flash=args.kimi_flash,
-                    small_nemotron=args.small_nemotron,
-                    mini_luna=args.mini_luna,
-                )
-            },
-        )
         print(json.dumps(report_jobs(
             harness,
             jobs,

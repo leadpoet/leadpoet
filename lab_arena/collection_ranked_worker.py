@@ -1,4 +1,5 @@
 """Execute and replay a matched campaign on a single governed miner lease."""
+from collections import Counter
 from functools import partial
 from hashlib import sha256
 import json
@@ -9,6 +10,7 @@ from lab_arena import collection_ranked_campaign as native
 from lab_arena import ranked_cases, ranked_campaign
 from lab_arena.collection_ranked_spec import batch_id
 from lab_arena.collection_broker import CollectionBroker
+from lab_arena.collection_evaluation_costs import failed_summary
 from lab_arena.collection_experiment import finish_pool_job
 from lab_arena.collection_journal import CampaignExchanges, interrupted_usage
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, job_reward_rate
@@ -58,6 +60,14 @@ def replay(fixture, model, exchanges, *, public_actions=False, checks=None, seco
     if next(remaining, None) is not None or grade["counts"]["requests"] != len(exchanges):
         raise ValueError("ranked replay did not consume all original provider exchanges")
     return grade
+
+
+def _report_attempts(results, attempts):
+    # The same model can run on both sides of a submit-checks comparison.
+    for arm, jobs in attempts.items():
+        outcomes = Counter(job["status"] for job in jobs)
+        failures = [job for job in jobs if job["status"] in ("failed", "rejected")]
+        results[arm].update(assigned=len(jobs), outcomes=dict(outcomes), **failed_summary(failures))
 
 
 def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
@@ -115,9 +125,10 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
             )
         )
     )
-    results = {model: {"assigned": 0, "finished_verified": 0, "lead_slots_graded": 0, "accepted_leads": 0,
-                       "violations": 0, "settled_microusd_on_verified": 0, "outcomes": {}}
+    results = {model: {"finished_verified": 0, "lead_slots_graded": 0, "accepted_leads": 0,
+                       "violations": 0, "settled_microusd_on_verified": 0}
                for model in models}
+    attempts = {model: [] for model in models}
     seen = set()
     accepted_by_slot = {}
     verified_submissions = set()
@@ -130,12 +141,10 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
         case, model = cases[slot // 2], models[slot % 2]
         if (job["batch_id"], job["model"], job["scenario_id"]) != (batch, model, f"RP-s{case.ordinal}"):
             raise ValueError("ranked report job differs from native roster")
-        row = results[model]
-        row["assigned"] += 1
-        status = job["status"]
-        row["outcomes"][status] = row["outcomes"].get(status, 0) + 1
-        if status != "accepted":
+        attempts[model].append(job)
+        if job["status"] != "accepted":
             continue
+        row = results[model]
         artifact = read_artifact(objects, batch, job["job_id"], "ranked-evaluation",
                                  {"sha256": job["artifact_sha256"]}, 128 << 20)
         fixture = native.load_case(harness, case.market, case.seed, bounded_actions=bounded, strict_schema=strict_schema)
@@ -155,6 +164,7 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
         accepted_by_slot[slot] = grade["accepted"]
         if grade.get("finish") == "submitted" and artifact["settled_microusd"] > 0:
             verified_submissions.add(slot)
+    _report_attempts(results, attempts)
     paired_slots = [slot for slot in range(0, 72, 2) if slot in accepted_by_slot and slot+1 in accepted_by_slot]
     paired = {model: sum(accepted_by_slot[slot+i] for slot in paired_slots)
               for i, model in enumerate(models)}
@@ -193,12 +203,13 @@ def report_submit_checks(harness, jobs, objects, *, qwen=False):
     episode_seconds = manifest["settings"]["seconds_per_campaign"]
     cases = ranked_cases.cases(True)
     arms = ("control", "checks")
-    results = {arm: {"assigned": 0, "finished_verified": 0, "lead_slots_graded": 0, "returned_leads": 0,
+    results = {arm: {"finished_verified": 0, "lead_slots_graded": 0, "returned_leads": 0,
                      "accepted_leads": 0, "wrong_leads": 0, "violations": 0, "settled_microusd_on_verified": 0,
-                     "outcomes": {}, "finishes": {}, "campaigns_with_a_flagged_first_list": 0,
+                     "finishes": {}, "campaigns_with_a_flagged_first_list": 0,
                      "flagged_in_first_list": {}, "sent_back": 0, "left_out": 0,
                      "ended_with_a_list_held_back": 0, "check_errors": 0}
                for arm in arms}
+    attempts = {arm: [] for arm in arms}
     seen, ended, by_slot, verified_submissions = set(), set(), {}, set()
     for job in jobs:
         slot = job["slot"]
@@ -210,11 +221,11 @@ def report_submit_checks(harness, jobs, objects, *, qwen=False):
         case, checked = cases[slot // 2], bool(slot % 2)
         if (job["batch_id"], job["model"], job["scenario_id"]) != (batch, target_model, f"RP-s{case.ordinal}"):
             raise ValueError("ranked report job differs from native roster")
-        row = results[arms[slot % 2]]
-        row["assigned"] += 1
-        row["outcomes"][job["status"]] = row["outcomes"].get(job["status"], 0) + 1
+        arm = arms[slot % 2]
+        attempts[arm].append(job)
         if job["status"] != "accepted":
             continue
+        row = results[arm]
         artifact = read_artifact(objects, batch, job["job_id"], "ranked-evaluation",
                                  {"sha256": job["artifact_sha256"]}, 128 << 20)
         fixture = native.load_case(harness, case.market, case.seed, bounded_actions=True, strict_schema=True)
@@ -250,6 +261,7 @@ def report_submit_checks(harness, jobs, objects, *, qwen=False):
         by_slot[slot] = outcome
         if _handed_in(grade) and artifact["settled_microusd"] > 0:
             verified_submissions.add(slot)
+    _report_attempts(results, attempts)
     pairs = [slot for slot in range(0, 72, 2) if slot in by_slot and slot + 1 in by_slot]
     keys = ("accepted_leads", "wrong_leads", "violations", "settled_microusd")
     matched = {arm: {key: sum(by_slot[slot + i][key] for slot in pairs) for key in keys}

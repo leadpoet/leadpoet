@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from lab_arena import contracts, training_curation, training_steps, training_thinking
-from scripts.prepare_arena_training_dataset import _example_limit_argument, _examples, _review_decisions, _write_private
+from lab_arena import training_curation, training_steps, training_thinking
+from scripts.prepare_arena_training_dataset import _example_limit_argument, _examples, _review_decisions, _write_dataset_files
 
 
 def main(argv=None):
@@ -54,13 +54,7 @@ def main(argv=None):
             manifest["review_sample"] = review_summary
         args.output.mkdir(mode=0o700)
         created = True
-        for name, rows in splits.items():
-            _write_private(args.output / (name + ".jsonl"),
-                           "".join(contracts.canonical_json(row) + "\n" for row in rows))
-        if review is not None:
-            _write_private(args.output / "review.jsonl", "".join(contracts.canonical_json(row) + "\n" for row in review))
-        _write_private(args.output / "curation.json", contracts.canonical_json(curation) + "\n")
-        _write_private(args.output / "manifest.json", contracts.canonical_json(manifest) + "\n")
+        _write_dataset_files(args.output, splits, review, curation, manifest)
     except Exception:
         if created:
             with contextlib.suppress(OSError):

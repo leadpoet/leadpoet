@@ -7,6 +7,45 @@ import pytest
 from scripts import prepare_arena_training_dataset as cli
 
 
+def test_dataset_writer_streams_records_and_keeps_exact_private_bytes(tmp_path):
+    import os
+    import stat
+
+    path = tmp_path / "train.jsonl"
+
+    size = 1024 * 1024
+
+    def rows():
+        yield {"title": "Ω𐍈", "body": "x" * size}
+        # A large first record must reach the file before requesting the next.
+        assert path.stat().st_size >= size
+        yield {"text": "two\nlines"}
+
+    cli._write_private(path, rows())
+    expected = '{"body":"' + "x" * size + '","title":"Ω𐍈"}\n{"text":"two\\nlines"}\n'
+    encoded = expected.replace("\n", os.linesep).encode("utf-8")
+    assert path.read_bytes() == encoded
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    with pytest.raises(FileExistsError):
+        cli._write_private(path, [])
+    assert path.read_bytes() == encoded
+    empty = tmp_path / "eval.jsonl"
+    cli._write_private(empty, [])
+    assert empty.read_bytes() == b""
+
+
+def test_dataset_writer_discards_only_its_interrupted_file(tmp_path):
+    path = tmp_path / "train.jsonl"
+
+    def interrupted():
+        yield {"text": "private"}
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        cli._write_private(path, interrupted())
+    assert not path.exists()
+
+
 def test_gzip_input_preserves_complete_strings_and_stable_directory_order(tmp_path):
     documents = [{"text": "unchanged Ω\n" * 100}, {"text": "second"}]
     (tmp_path / "b.json").write_text(json.dumps(documents[1]))

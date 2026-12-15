@@ -20,6 +20,7 @@ import gzip
 import json
 import os
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,12 +74,30 @@ def _examples(paths, *, max_example_bytes=MAX_EXAMPLE_BYTES, max_total_bytes=Non
         del document
 
 
-def _write_private(path: Path, text: str) -> None:
-    """Create a new mode-0600 file; never follow links or overwrite."""
+def _write_private(path: Path, records: Iterable[object]) -> None:
+    """Stream canonical JSON records to a new private file."""
+    from lab_arena.contracts import canonical_json
+
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        stream.write(text)
+    try:
+        with os.fdopen(fd, "w", buffering=128 * 1024, encoding="utf-8") as stream:
+            for record in records:
+                stream.write(canonical_json(record))
+                stream.write("\n")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            path.unlink()
+        raise
+
+
+def _write_dataset_files(output, splits, review, curation, manifest):
+    for name, records in splits.items():
+        _write_private(output / (name + ".jsonl"), records)
+    if review is not None:
+        _write_private(output / "review.jsonl", review)
+    _write_private(output / "curation.json", (curation,))
+    _write_private(output / "manifest.json", (manifest,))
 
 
 def _review_decisions(path: Path):
@@ -94,7 +113,6 @@ def _review_decisions(path: Path):
 
 def main(argv=None):
     from lab_arena import training_curation, training_dataset
-    from lab_arena.contracts import canonical_json
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--examples", type=Path, nargs="+", required=True,
@@ -145,13 +163,7 @@ def main(argv=None):
             manifest["review_sample"] = review_summary
         args.output.mkdir(mode=0o700)
         created = True
-        for name, records in splits.items():
-            _write_private(args.output / (name + ".jsonl"),
-                           "".join(canonical_json(record) + "\n" for record in records))
-        if review is not None:
-            _write_private(args.output / "review.jsonl", "".join(canonical_json(record) + "\n" for record in review))
-        _write_private(args.output / "curation.json", canonical_json(curation) + "\n")
-        _write_private(args.output / "manifest.json", canonical_json(manifest) + "\n")
+        _write_dataset_files(args.output, splits, review, curation, manifest)
     except Exception as exc:
         if created:
             # Remove only what this run wrote, so a retry can use the path.

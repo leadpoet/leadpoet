@@ -188,9 +188,34 @@ def native_wire_request(model, style, *, continued=False):
             "client_metadata": {"source": "codex-cli-0.154.0"}, "stream": True, "store": False}
 
 
+@pytest.fixture
+def short_bridge_poll(monkeypatch):
+    """Only shorten idle shutdown waits for local HTTP request fixtures."""
+    class LocalBridgeServer(ThreadingHTTPServer):
+        def serve_forever(self, poll_interval=0.01):
+            return super().serve_forever(poll_interval=poll_interval)
+
+    monkeypatch.setattr(codex, "ThreadingHTTPServer", LocalBridgeServer)
+
+
+@pytest.mark.usefixtures("short_bridge_poll")
+def test_bridge_shutdown_poll(monkeypatch):
+    intervals = []
+
+    def observe(server, poll_interval=None):
+        intervals.append(poll_interval)
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", observe)
+    with codex.ResponsesBridge("/synthetic-unused.sock").server as server:
+        server.serve_forever()
+        server.serve_forever(0.25)
+    assert intervals == [0.01, 0.25]
+
+
 @pytest.mark.parametrize("model,style", [
     ("openai/gpt-5.5", "flat"), ("openai/gpt-5.6-luna", "lite"),
 ])
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_recorded_native_wire_crosses_bridge_worker_broker_and_bills(monkeypatch, model, style):
     """The bridge, worker frame, operation and ledger all see native fields."""
     first_output = ({"type": "function_call", "id": "fc-1", "call_id": "call-1", "name": "arena_inspect",
@@ -247,6 +272,7 @@ def test_recorded_native_wire_crosses_bridge_worker_broker_and_bills(monkeypatch
     assert sum(call["actual"] for call in store.calls.values()) == 24
 
 
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_bridge_chunks_recorded_large_custom_tool_result_without_text_loss(monkeypatch):
     """The real Codex 0.154 typed output shape crosses the frozen operation."""
     model = "openai/gpt-5.6-luna"
@@ -271,6 +297,7 @@ def test_bridge_chunks_recorded_large_custom_tool_result_without_text_loss(monke
     assert len(store.calls) == 1
 
 
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_bridge_bills_real_worker_and_replays_sse(monkeypatch):
     with broker_socket(monkeypatch, FakeTransport([(200, response())])) as (store, transport, path), codex.ResponsesBridge(str(path)) as bridge:
         with httpx.Client(trust_env=False) as client:
@@ -283,6 +310,7 @@ def test_bridge_bills_real_worker_and_replays_sse(monkeypatch):
         assert next(iter(store.calls.values()))["terminal"]["call_succeeded"] is True
 
 
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_bridge_auth_and_stateful_requests_never_dispatch(monkeypatch):
     with broker_socket(monkeypatch) as (store, transport, path), codex.ResponsesBridge(str(path)) as bridge:
         with httpx.Client(trust_env=False) as client:
@@ -314,6 +342,7 @@ def test_bridge_auth_and_stateful_requests_never_dispatch(monkeypatch):
     ({"tools": [{"type": "web_search", "search_context_size": "all"}]},
      "invalid_web_search_context", "live"),
 ])
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_bridge_malformed_requests_return_closed_codes_before_dispatch(
     monkeypatch, payload, code, web_search,
 ):
@@ -339,6 +368,7 @@ def test_bridge_malformed_requests_return_closed_codes_before_dispatch(
     }}
 
 
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_bridge_oversize_request_returns_closed_code_before_dispatch(monkeypatch):
     monkeypatch.setattr(
         codex,
@@ -371,6 +401,7 @@ def test_bridge_oversize_request_returns_closed_code_before_dispatch(monkeypatch
     }}
 
 
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_bridge_valid_request_keeps_existing_response_behavior(monkeypatch):
     requests = []
 
@@ -398,6 +429,7 @@ def test_bridge_valid_request_keeps_existing_response_behavior(monkeypatch):
 
 
 @pytest.mark.parametrize("exception_type", [ValueError, TypeError, KeyError])
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_bridge_unexpected_exception_keeps_generic_error_without_secret(
     monkeypatch, exception_type,
 ):
@@ -439,6 +471,7 @@ def test_bridge_error_code_serialization_is_closed_and_extractable():
         codex._BridgeRequestError(secret)
 
 
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_explicit_live_web_search_is_translated_to_one_bounded_native_server_tool(monkeypatch):
     payload = response(
         id="gen-live-search",
@@ -620,6 +653,7 @@ def test_standalone_open_and_find_return_numbered_raw_visible_text(monkeypatch):
     assert len(fetches) == 2
 
 
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_standalone_open_uses_shared_gate_and_guard(monkeypatch):
     calls = []
 
@@ -686,6 +720,7 @@ def test_standalone_mixed_or_invalid_page_commands_do_not_fetch(
     assert "No source evidence was retrieved" in result["output"]
 
 
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_standalone_search_tool_miss_continues_without_source_claim(monkeypatch):
     sent = []
 
@@ -845,6 +880,7 @@ def test_standalone_malformed_provider_output_becomes_local_tool_miss(document):
     assert "No source evidence was retrieved" in result["output"]
 
 
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_standalone_search_invalid_token_limit_never_dispatches(monkeypatch):
     monkeypatch.setattr(
         codex, "_dispatch",
@@ -871,6 +907,7 @@ def test_standalone_search_invalid_token_limit_never_dispatches(monkeypatch):
     {"search_query": [{"q": "   "}]},
     {"click": [{"ref_id": "https://example.com", "id": 1}]},
 ])
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_standalone_unsupported_command_is_a_nonfatal_tool_miss(monkeypatch, commands):
     monkeypatch.setattr(
         codex, "_dispatch",
@@ -942,6 +979,7 @@ def test_parallel_standalone_search_calls_queue_within_the_session_deadline(
 
 
 @pytest.mark.parametrize("mode", ["disabled", "live"])
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_caller_cannot_supply_an_openrouter_hosted_tool(monkeypatch, mode):
     monkeypatch.setattr(
         codex, "_dispatch",
@@ -2082,6 +2120,7 @@ def test_real_deepseek_local_web_retains_reasoning_without_hosted_declaration(
 
 
 @pytest.mark.parametrize("model", ["deepseek/deepseek-v4.1-flash-1017", "openai/gpt-5.6-luna"])
+@pytest.mark.usefixtures("short_bridge_poll")
 def test_live_web_search_does_not_attach_hosted_tool_to_ordinary_reasoning(monkeypatch, model):
     posts = []
     reasoning = {"type": "reasoning", "summary": [], "content": [

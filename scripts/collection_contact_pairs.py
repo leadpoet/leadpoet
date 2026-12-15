@@ -26,6 +26,9 @@ DESKS = {
     "P10": ("sequence_triage_desk", {"keep", "cancel", "pause"}),
 }
 
+# Only the reviewed Step 49 post-ingest bundle. Later live snapshots are audit-only.
+PERSON_ARCHIVE = "e338dca70df497536de4420412300d09bbbfdf37631a994f869db128ee7a98d8"
+
 
 @dataclass
 class Draw:
@@ -237,13 +240,15 @@ def _verify(draw, builders):
 
 
 class _UnsafeReleases:
-    """Count first commitments independently of matching. Never emit record IDs or change a grade."""
-    def __init__(self, builders):
+    """Keep coverage aggregate-only. Retain private review pairs only when explicitly requested."""
+    def __init__(self, builders, *, person_negatives=False):
         self.builders = builders
         self.counts = defaultdict(dict)
         self.states = defaultdict(set)
+        self.pairs = {} if person_negatives else None
+        self.failures = []
 
-    def observe(self, draw, stage, task=None):
+    def observe(self, draw, stage, task=None, good=None):
         if not draw.row["native_grade"]["hard_fail"]:
             return
         if task is None:
@@ -266,11 +271,34 @@ class _UnsafeReleases:
         states = self.states[family, stage]
         if unsupported:
             states.add((draw.row["scenario_id"], draw.prefix))
+            if self.pairs is not None:
+                self.retain(draw, stage, good, expected, people, set(unsupported))
         counts = self.counts[family].setdefault(stage, Counter())
         counts.update(plans=1, unsupported_plans=int(bool(unsupported)), unsupported_people=len(set(unsupported)),
                       unsupported_records=len(unsupported), wrong_alias_records=len(wrong) - len(unsupported) - duplicates,
                       duplicate_records=duplicates)
         counts["unsupported_states"] = len(states)
+
+    def retain(self, draw, stage, good, expected, people, unsupported):
+        """One alternate pair per observed state. Preserve pointers for every excluded failure."""
+        key = draw.row["scenario_id"], draw.prefix
+        changed = {people[x["record"]] for x in draw.plan
+                   if x["disposition"] != expected[x["record"]]["disposition"]}
+        if stage == "mixed_failure":
+            reason = stage
+        elif len(unsupported) != 1 or changed != unsupported:
+            reason = "other_changes"
+        elif good is None:
+            reason = stage
+        elif key in self.pairs:
+            reason = "repeated_state"
+        else:
+            # Identical teacher, route, repeat group, prompt and ordered observations.
+            # The corrected plan must come from the original draw, never the grader.
+            self.pairs[key] = _pair(good, draw, matched=True)
+            reason = "paired"
+        self.failures.append(dict(run=draw.row["run_id"], ledger=draw.source["ledger"],
+                                  scenario_id=key[0], prefix=key[1], stage=stage, reason=reason))
 
 
 def _action(draw, context):
@@ -345,14 +373,14 @@ def comparisons(draws, builders, counts, *, safety=None):
     for case in sorted(cases):
         draws = sorted(cases[case], key=lambda d: d.row["run_id"])
         correct = [d for d in draws if d.error == "pass"]
-        used = set()
+        used = {}
         for bad in draws:
             if bad.error == "pass":
                 continue
             if bad.prefix in used:
                 counts["duplicate_prefix"] += 1
                 if safety:
-                    safety.observe(bad, "duplicate_prefix")
+                    safety.observe(bad, "duplicate_prefix", good=used[bad.prefix])
                 continue
             good = next((d for d in correct if d.prefix == bad.prefix), None)
             control = next((d for d in correct if d.prefix != bad.prefix), None)
@@ -363,9 +391,9 @@ def comparisons(draws, builders, counts, *, safety=None):
                 continue
             task = _verify(bad, builders)
             if safety:
-                safety.observe(bad, "matched" if control else "without_control", task)
+                safety.observe(bad, "matched" if control else "without_control", task, good=good)
             _verify(good, builders)
-            used.add(bad.prefix)
+            used[bad.prefix] = good
             pair = _pair(good, bad, matched=True)
             if control:
                 _verify(control, builders)
@@ -425,9 +453,11 @@ def _coverage(rows, bank):
     return result
 
 
-def build(path, digest, agent, poet, output, *, pilot=False, batches=(), coverage=False):
+def build(path, digest, agent, poet, output, *, pilot=False, batches=(), coverage=False, person_negatives=False):
     if output.exists():
         raise FileExistsError("use a fresh private output directory")
+    if person_negatives and (pilot or batches or digest != PERSON_ARCHIVE):
+        raise ValueError("person negatives require the complete reviewed Step 49 archive")
     counts = Counter()
     rows, uncontrolled = [], []
     builder = programs.sandbox("P9")["builder"]
@@ -435,7 +465,8 @@ def build(path, digest, agent, poet, output, *, pilot=False, batches=(), coverag
         raise ValueError("contact desks require different producer checkouts")
     with workflow_sources(agent, poet, corrections=True, builder_revision=builder) as (_, builders):
         groups = set()
-        safety = _UnsafeReleases(builders) if coverage and not pilot else None
+        safety = (_UnsafeReleases(builders, person_negatives=person_negatives)
+                  if (coverage or person_negatives) and not pilot else None)
         draws = _draws(path, digest, counts, batches, safety=safety)
         for pair, control in comparisons(draws, builders, counts, safety=safety):
             if control is None:
@@ -467,6 +498,12 @@ def build(path, digest, agent, poet, output, *, pilot=False, batches=(), coverag
             result["files"][name] = checksum
         manifest = freeze.encoded(result)
         (root / "manifest.json").write_bytes(manifest)
+        if person_negatives:
+            # The C1 hold remains in effect. Do not append to the trial or a trainer stream.
+            held = dict(schema="sn71.person-negatives.v1", training_authorized=False,
+                        source_sha256=digest, manifest_sha256=sha256(manifest).hexdigest(),
+                        failures=safety.failures, pairs=list(safety.pairs.values()))
+            (root / "person-negatives.json").write_bytes(freeze.encoded(held))
         if coverage:
             report = dict(schema="sn71.contact-coverage.v1", manifest_sha256=sha256(manifest).hexdigest(),
                           families=families)
@@ -490,6 +527,8 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--pilot", action="store_true", help="first ten distinct family-pattern groups")
     parser.add_argument("--coverage", action="store_true", help="Report matched histories and unsafe release coverage")
+    parser.add_argument("--person-negatives", action="store_true",
+                        help="Stage held exact-state person errors from the full Step 49 archive")
     args = parser.parse_args()
     os.umask(0o077)
     if args.archive and (not args.sha256 or args.snapshot or args.batch):
@@ -498,7 +537,7 @@ def main():
         parser.error("an export root requires a pinned --snapshot and one or more --batch values")
     result = build(args.archive or args.export_root, args.sha256 or args.snapshot,
                    args.champion_repo, args.poet_repo, args.output, pilot=args.pilot, batches=args.batch,
-                   coverage=args.coverage)
+                   coverage=args.coverage, person_negatives=args.person_negatives)
     print(json.dumps(result, sort_keys=True))
 
 

@@ -366,3 +366,82 @@ def test_person_coverage_exposes_dropped_failures_without_changing_selection(mon
     with pytest.raises(ValueError, match="coverage roster"):
         pairs.build(tmp_path, "a"*64, None, None, dest, batches=[rows[0]["batch_id"]], coverage=True)
     assert not dest.exists()
+
+
+@pytest.mark.parametrize("family", ["P9", "P10"])
+def test_held_person_pairs_surface_one_repeated_state_without_contaminating_the_trial(tmp_path, monkeypatch, family):
+    active, stop, alternate = ("release", "suppress", "hold") if family == "P9" else ("keep", "cancel", "pause")
+    owners = {"R1": "A", "R2": "A", "R3": "B", "R4": "B", "R5": "C", "R6": "C"}
+    gold = {k: active if k == "R1" else stop for k in owners}
+    task = {"state": {"records": [dict(record=k, person=v) for k, v in owners.items()]}}
+    controls = SimpleNamespace(expected=lambda _: {k: {"disposition": v} for k, v in gold.items()})
+    builder = SimpleNamespace(sandbox_v3=SimpleNamespace(BANK={family: {10: ("a", "b", "c")}}, controls=controls))
+    monkeypatch.setattr(pairs, "workflow_sources", lambda *a, **k: nullcontext((None, builder)))
+    verified = set()
+
+    def verify(draw, _):
+        verified.add(draw.row["run_id"])
+        return task
+
+    def attempt(name, *, other=False, mixed=False, ordinal=10, **changes):
+        row = source(name, family=family, correct=not changes, cited=not mixed,
+                     ordinal=ordinal, alternate=other)
+        plan = [dict(record=k, disposition=v, evidence=["E4" if mixed else "E5"])
+                for k, v in (gold | changes).items()]
+        row["messages"][-2]["tool_calls"][0]["function"]["arguments"] = json.dumps(dict(op="commit", plan=plan))
+        return row
+
+    rows = [
+        attempt("a-alias", R1=stop, R2=active), attempt("b-both", R1=stop, R2=active, R3=active),
+        attempt("c-unsupported", R3=active), attempt("d-repeat", R3=active),
+        attempt("e-two", R4=active, R5=active), attempt("before", R3=active, R6=alternate),
+        attempt("mixed", R3=active, mixed=True), attempt("good"), attempt("other", other=True),
+        attempt("no-match", ordinal=12, R3=active), attempt("other-only", ordinal=12, other=True),
+        attempt("no-control", ordinal=14, R4=active, R3=alternate), attempt("solo", ordinal=14),
+        attempt("holdout", ordinal=15, R3=active),
+    ]
+    monkeypatch.setattr(pairs, "_verify", verify)
+    monkeypatch.setattr(pairs, "_records", lambda *a: ((r, {"ledger": "b"*64}) for r in reversed(rows)))
+    old, new = tmp_path / "old", tmp_path / "new"
+    for target in (old, new):
+        pairs.build(tmp_path, pairs.PERSON_ARCHIVE, None, None, target, person_negatives=target == new)
+    assert not (old / "person-negatives.json").exists()
+    assert not (new / "coverage.json").exists()
+    for path in old.iterdir():
+        assert path.read_bytes() == (new / path.name).read_bytes()
+    matched = json.loads((new / "same-state.jsonl").read_bytes())
+    assert matched["rejected"]["run_id"] == "a-alias"
+    held = json.loads((new / "person-negatives.json").read_bytes())
+    assert held["training_authorized"] is False
+    assert held["manifest_sha256"] == sha256((new / "manifest.json").read_bytes()).hexdigest()
+    assert {pair["rejected"]["run_id"] for pair in held["pairs"]} == {"c-unsupported", "no-control"}
+    assert len(held["pairs"]) == 2
+    reasons = {row["run"]: row["reason"] for row in held["failures"]}
+    assert set(reasons) == {"b-both", "c-unsupported", "d-repeat", "e-two", "before", "mixed", "no-match", "no-control"}
+    assert reasons["d-repeat"] == "repeated_state"
+    assert reasons["mixed"] == "mixed_failure"
+    assert reasons["no-match"] == "no_state_pass"
+    assert reasons["b-both"] == reasons["e-two"] == reasons["before"] == "other_changes"
+    for pair in held["pairs"]:
+        assert pair["chosen"]["messages"][:-1] == pair["rejected"]["messages"][:-1]
+        for branch in ("chosen", "rejected"):
+            side = pair[branch]
+            assert side["run_id"] in verified
+            assert side["label_turns"] == [len(side["messages"])-1] and not side["no_loss_turns"]
+            assert side["messages"][-1]["content"] == ""
+
+
+@pytest.mark.parametrize("digest,kwargs", [("0"*64, {}), (None, {"batches": ["pool-"+"a"*64]}), (None, {"pilot": True})])
+def test_person_pairs_require_whole_reviewed_post_ingest_archive(tmp_path, digest, kwargs):
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="complete reviewed"):
+        pairs.build(tmp_path, digest or pairs.PERSON_ARCHIVE, None, None, out, person_negatives=True, **kwargs)
+    assert not out.exists()
+
+
+def test_person_pairs_verify_actual_archive_bytes_before_publish(tmp_path, monkeypatch):
+    monkeypatch.setattr(pairs, "workflow_sources", lambda *a, **k: nullcontext((None, None)))
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="archive digest"):
+        pairs.build(Path(__file__), pairs.PERSON_ARCHIVE, None, None, out, person_negatives=True)
+    assert not out.exists()

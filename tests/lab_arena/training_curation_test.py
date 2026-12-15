@@ -101,6 +101,49 @@ def test_flag_manifest_hashes_each_row_once_in_source_order(monkeypatch):
     assert calls == [projected, plain, flagged]
 
 
+@pytest.mark.parametrize("builder,source", [
+    (training_dataset.build, lambda: example(rows=[row(0, claim(), "qualified")])),
+    (training_steps.build, fixture),
+    (training_thinking.build, full_example),
+])
+def test_review_hashes_each_source_once_per_operation(builder, source, monkeypatch):
+    splits, manifest = builder([source()])
+    curation = training_curation.flag_manifest(splits, manifest["dataset_version"])
+    split = "train" if splits["train"] else "eval"
+    record = splits[split][0]
+    decision = _decision(record, split, manifest, curation)
+    original = contracts.document_hash
+    reads = []
+
+    def counted(value):
+        if value is record:
+            reads.append(value)
+        return original(value)
+
+    monkeypatch.setattr(contracts, "document_hash", counted)
+    sample, _ = training_curation.review_sample(splits, 1, manifest, curation)
+    assert sample[0]["record_hash"] == decision["record_hash"]
+    assert len(reads) == 1
+    reads.clear()
+    reviewed, result = training_curation.apply_review(splits, manifest, [decision], curation)
+    assert len(reads) == 1
+    assert result["record_hashes"][split] == [original(reviewed[split][0])]
+    assert result["record_hashes"][split][0] != decision["record_hash"]
+
+
+def test_lazy_decisions_cannot_reuse_a_hash_after_changing_the_source():
+    _, splits, manifest, curation, split = _qual()
+    record = splits[split][0]
+    decision = _decision(record, split, manifest, curation)
+
+    def decisions():
+        record["input"]["company"]["company_name"] = "Changed after split check"
+        yield decision
+
+    with pytest.raises(ValueError, match="stale_review_decision"):
+        training_curation.apply_review(splits, manifest, decisions(), curation)
+
+
 def test_raw_identity_and_reviewed_selection_fail_closed():
     source, splits, manifest, curation, split = _qual()
     plain, plain_manifest = training_dataset.build([source])

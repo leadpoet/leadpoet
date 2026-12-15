@@ -137,14 +137,15 @@ def review_sample(splits, size, source_manifest, curation_manifest):
                         "curation_version": curation_manifest["curation_version"]}
     if type(size) is not int or size < 0:
         raise ValueError("invalid_review_sample_size")
-    records = [(name, row) for name in ("train", "eval") for row in splits[name]]
+    records = [(name, row, digest) for name in ("train", "eval")
+               for row, digest in zip(splits[name], hashes[name], strict=True)]
     records.sort(key=lambda pair: contracts.document_hash([pair[0], pair[1]["candidate_id"]]))
-    result = [{"record_id": row["candidate_id"], "record_hash": contracts.document_hash(row),
+    result = [{"record_id": row["candidate_id"], "record_hash": digest,
                "record_file": name + ".jsonl", "source_refs": copy.deepcopy(row["source_refs"]),
                "source_dataset_version": source_manifest["dataset_version"],
                "curation_version": curation_manifest["curation_version"],
                "human_review_status": "unreviewed", "reviewed_label": None,
-               "review_reason": None, "reviewer": None} for name, row in records[:size]]
+               "review_reason": None, "reviewer": None} for name, row, digest in records[:size]]
     return result, {"requested": size, "selected": len(result), "human_review_status": "unreviewed",
                     "source_dataset_version": source_manifest["dataset_version"],
                     "curation_version": curation_manifest["curation_version"]}
@@ -201,14 +202,17 @@ def _check_split_binding(splits, source_manifest, curation_manifest):
 def apply_review(splits, source_manifest, decisions, curation_manifest):
     """Return a separate reviewed projection; reject ambiguous or stale decisions."""
     _check_manifest_binding(source_manifest, curation_manifest)
-    _check_split_binding(splits, source_manifest, curation_manifest)
+    hashes = _check_split_binding(splits, source_manifest, curation_manifest)
+    # The CLIs supply decoded JSON lists. Iterators and custom mappings can
+    # change a source as they yield decisions, so rehash on those paths.
+    fixed_decisions = type(decisions) is list and all(type(item) is dict for item in decisions)
     candidates = {}
     for split in ("train", "eval"):
-        for record in splits[split]:
+        for record, digest in zip(splits[split], hashes[split], strict=True):
             identity = _identity(record)
             if not isinstance(identity, str) or not identity or identity in candidates:
                 raise ValueError("ambiguous_candidate_identity")
-            candidates[identity] = (split, record)
+            candidates[identity] = (split, record, digest)
     selected = {}
     for decision in decisions:
         if not isinstance(decision, Mapping):
@@ -219,8 +223,8 @@ def apply_review(splits, source_manifest, decisions, curation_manifest):
         identity = decision.get("record_id")
         if identity not in candidates or identity in selected:
             raise ValueError("unknown_or_duplicate_review_decision")
-        split, record = candidates[identity]
-        if (decision.get("record_hash") != contracts.document_hash(record)
+        split, record, digest = candidates[identity]
+        if (decision.get("record_hash") != (digest if fixed_decisions else contracts.document_hash(record))
                 or decision.get("record_file") != split + ".jsonl"):
             raise ValueError("stale_review_decision")
         if "record_id" in record:

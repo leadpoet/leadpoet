@@ -122,6 +122,52 @@ def test_shared_trivial_metadata_or_independent_evidence_does_not_block(first, s
     assert not any(evaluation["train_eval_retained_evidence_overlap_counts"].values())
 
 
+def test_each_episode_is_checked_once_and_missing_ids_do_not_overlap(monkeypatch):
+    train, evaluation = records([], [])
+    for record in (train, evaluation):
+        record["meta"].pop("submission_id")
+    calls = []
+    episode = dataset._episode_key
+
+    def track(record):
+        calls.append(record)
+        return episode(record)
+
+    monkeypatch.setattr(dataset, "_episode_key", track)
+    result = dataset.evaluation_checks(
+        {"train": [train], "eval": [evaluation], "analysis": []}, dataset.Rules())
+    assert result["insufficient_split_reasons"] == ["episode_identity_unverified"]
+    assert result["train_eval_group_overlap_counts"]["episode"] == 0
+    assert calls == [train, evaluation]
+
+
+def test_retained_keys_match_streaming_digests_without_streaming_small_fields(monkeypatch):
+    quote = {**QUOTE, "text": 'Cafe\u0301 漢字 "quoted"\n\x00'}
+    fields = ("provider", "source_field", "employee_count", "url", "website")
+    expected = {
+        "text_source": {dataset._hash({"url": quote["url"], "text": quote["text"]})},
+        "provider_fact_source": {dataset._hash({k: FACT[k] for k in fields})},
+    }
+    record, _ = records([quote, FACT], [])
+    monkeypatch.setattr(dataset.contracts, "sha256_json", lambda _: pytest.fail("streamed small evidence"))
+    assert dataset._retained_evidence_keys(record) == expected
+
+
+@pytest.mark.parametrize("invalid", [{**QUOTE, "text": "\ud800"}, {**FACT, "provider": "\ud800"}])
+def test_retained_keys_reject_non_utf8_evidence(invalid):
+    with pytest.raises(UnicodeEncodeError):
+        checks([invalid], [])
+
+
+@pytest.mark.parametrize("char", ["x", "漢"])
+def test_standalone_oversized_evidence_keeps_streaming(monkeypatch, char):
+    quote = {**QUOTE, "text": char * (dataset._MAX_SOURCE_BYTES // len(char.encode("utf-8")) + 1)}
+    record, _ = records([quote], [])
+    expected = dataset._hash({"url": quote["url"], "text": quote["text"]})
+    monkeypatch.setattr(dataset.contracts, "canonical_json", lambda _: pytest.fail("joined large evidence"))
+    assert dataset._retained_evidence_keys(record)["text_source"] == {expected}
+
+
 def test_analysis_evidence_is_not_a_train_eval_overlap():
     first, second = records([QUOTE], [{**QUOTE, "url": "https://independent.example/source"}])
     analysis = copy.deepcopy(first)

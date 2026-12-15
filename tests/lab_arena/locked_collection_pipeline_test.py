@@ -272,6 +272,7 @@ def test_full_six_slot_cohort_and_public_review_projection(transport, tmp_path):
         "six-slot-control", "fixed", judge.digest(prompt), pilot=True
     )
     observed = []
+    objects = LocalObjectStore(tmp_path)
     with workflow_sources(agent, poet) as sources:
         for key in "BCDEFG":
             enrolled = registered(transport, key)
@@ -284,7 +285,7 @@ def test_full_six_slot_cohort_and_public_review_projection(transport, tmp_path):
                 for p, v in ref["files"].items()
             ]
             standin = StandIn(calls, ref["answer"])
-            metered = setup_broker(enrolled, transport, job, standin)
+            metered = setup_broker(enrolled, transport, job, standin, objects=objects)
             assignment = {
                 "run_id": job["job_id"],
                 "generator": job["model"],
@@ -300,7 +301,7 @@ def test_full_six_slot_cohort_and_public_review_projection(transport, tmp_path):
                 prompt=prompt,
                 intake=enrolled,
                 broker=metered,
-                objects=LocalObjectStore(tmp_path),
+                objects=objects,
                 sources=sources,
                 epoch=lambda: 10,
             )
@@ -316,6 +317,9 @@ def test_full_six_slot_cohort_and_public_review_projection(transport, tmp_path):
             assert (
                 assessment["status"] == "accepted" and len(assessment["records"]) == 2
             )
+            saved = tmp_path / "collection" / job["batch_id"] / job["job_id"] / "saved"
+            reviews = [call for call in standin.sends if call["model"] != job["model"]]
+            assert len(list(saved.glob("judge-response-*.json"))) == len(reviews) >= len(assessment["records"])
             statement = enrolled.statement(job["miner_hotkey"])
             assert statement["jobs"][0]["status"] == "accepted" and "prompt" not in str(
                 statement

@@ -18,7 +18,7 @@ import tarfile
 import zlib
 
 from scripts import freeze_sales_sandbox as training
-from scripts.collection_review import open_bounded_file, read_file
+from scripts.collection_review import MAX_PRIVATE_FILE_BYTES, open_bounded_file, read_file
 from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
 
 
@@ -70,12 +70,84 @@ def hosted_student_released(offers_dir, exports_dir, snapshot, student_model):
         raw = json.loads(read_file(offer_path))
         if raw.get("program", {}).get("collection") != "C3":
             continue
-        if any(
+        if not any(
             isinstance(arm, dict) and str(arm.get("model", "")).lower() == canonical
             for arm in raw.get("arms", ())
         ):
-            return True
+            continue
+        # An offer identifies candidates. Only the released, hash-checked row
+        # establishes which student and checkpoint actually ran.
+        for row, _, _ in training.packs_from_index(exports_dir, {"offers": {batch: cases}}):
+            experiment = row.get("experiment") or {}
+            if (
+                not row.get("capture_hold")
+                and experiment.get("program") == raw["program"]
+                and experiment.get("role") == "student"
+                and row["model"].lower() == canonical
+                and training.is_hosted_quantized_student(
+                    row["model"], row.get("model_revision"), row.get("provider_route")
+                )
+            ):
+                return True
     return False
+
+
+def _summary(manifest, identity, pair):
+    if (
+        manifest["snapshot"] != identity["snapshot"]
+        or manifest["student_model"] != identity["model"].lower()
+        or manifest["matched_controls"]["A13"] != pair
+        or set(manifest["arm_counts"]) != set(training.ARM_ORDER)
+        or set(manifest["subnet_arm_counts"]) != set(training.SUBNET_ARM_ORDER)
+        or set(manifest["controls"]) != set(training.MATCHED_ARMS)
+    ):
+        raise ValueError("comparison inputs differ")
+    counts = {**manifest["arm_counts"], **manifest["subnet_arm_counts"]}
+    return {"counts": counts, "controls": manifest["controls"]}
+
+
+def _arm_files(summary, primary=None):
+    """Share all but the matched recipes across comparisons, including their counts."""
+    counts = summary["counts"]
+    for arm in training.ALL_ARM_ORDER:
+        entry = counts[arm]
+        if primary is not None and arm not in training.MATCHED_ARMS:
+            if entry != primary["counts"][arm]:
+                raise ValueError("shared training recipe or example count differs")
+            continue
+        yield arm + ".jsonl", arm, {}, entry["examples"]
+        if arm in training.MATCHED_ARMS:
+            yield arm + "-control.jsonl", arm, {"control": True}, summary["controls"][arm]["examples"]
+        if "with_short_reasoning" in entry:
+            yield arm + "-short.jsonl", arm, {"keep_short_reasoning": True}, entry["with_short_reasoning"]["examples"]
+
+
+def _matches_rows(stream, checksum, examples):
+    """The writer terminates every JSON record with a newline, including the last one."""
+    digest = sha256()
+    count = 0
+    last = b"\n"
+    while block := stream.read(1 << 20):
+        digest.update(block)
+        count += block.count(b"\n")
+        last = block[-1:]
+    return type(examples) is int and count == examples and last == b"\n" and digest.hexdigest() == checksum
+
+
+def _inventory(identity, summaries):
+    manifests, rows = {}, {}
+    primary = None
+    for pair in identity["comparisons"]:
+        label = "-".join(pair)
+        summary = summaries[label]
+        manifests[label + "/manifest.json"] = (pair, summary)
+        for name, _, _, count in _arm_files(summary, primary):
+            rows[label + "/" + name] = count
+        if primary is None:
+            primary = summary
+    if len(summaries) != len(manifests):
+        raise ValueError("unexpected training comparison")
+    return manifests, rows
 
 
 def current_download(path, identity):
@@ -91,15 +163,40 @@ def current_download(path, identity):
             header = json.load(archive.extractfile(member))
             if not isinstance(header, dict) or header.get("inputs") != identity:
                 return False
-            remaining = header.get("files")
-            if not isinstance(remaining, dict) or not remaining or "delivery.json" in remaining:
+            files = header["files"]
+            if not isinstance(files, dict) or header["source_sha256"] != files["sources.zip"]:
                 return False
+            # Check the summaries against the embedded manifests in the same
+            # streaming pass. A file missing from both tar and header still matters.
+            manifests, rows = _inventory(identity, header["comparisons"])
+            if files.keys() != {"sources.zip", "case-map.jsonl", *manifests, *rows}:
+                return False
+            remaining = files.copy()
             while remaining:
                 member = archive.next()
                 if not member or not member.isfile() or member.name not in remaining:
                     return False
                 with archive.extractfile(member) as stream:
-                    if file_digest(stream, "sha256").hexdigest() != remaining.pop(member.name):
+                    expected = remaining.pop(member.name)
+                    if member.name in rows:
+                        if not _matches_rows(stream, expected, rows[member.name]):
+                            return False
+                        continue
+                    if member.name not in manifests:
+                        if file_digest(stream, "sha256").hexdigest() != expected:
+                            return False
+                        continue
+                    if member.size > MAX_PRIVATE_FILE_BYTES:
+                        return False
+                    data = stream.read()
+                    if sha256(data).hexdigest() != expected:
+                        return False
+                    manifest = json.loads(data)
+                    if (manifest["source_sha256"] != files["sources.zip"]
+                            or manifest["case_map_sha256"] != files["case-map.jsonl"]):
+                        return False
+                    pair, summary = manifests[member.name]
+                    if summary != _summary(manifest, identity, pair):
                         return False
             # Only zero padding and the two tar end blocks may follow the last payload.
             # Reading to EOF also checks the gzip footer.
@@ -109,7 +206,7 @@ def current_download(path, identity):
                     return False
                 padding += len(chunk)
             return padding >= 2 * tarfile.BLOCKSIZE
-    except (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError, UnicodeDecodeError, json.JSONDecodeError):
+    except (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError, KeyError, TypeError, ValueError):
         return False
 
 
@@ -214,19 +311,10 @@ class _Payload:
 def _render_arms(frozen, temp, label, arms):
     """Render this comparison's recipes in delivery order from a single open ZIP."""
     files = {}
-
-    def render(arm, suffix="", **options):
-        name = arm + suffix + ".jsonl"
+    for name, arm, options, _ in arms:
         path = temp / (label + "-" + name)
         _, checksum = frozen.materialize(arm, path, **options)
         files[label + "/" + name] = _Payload(path, checksum)
-
-    for arm in arms:
-        render(arm)
-        if arm in training.MATCHED_ARMS:
-            render(arm, "-control", control=True)
-        if "with_short_reasoning" in frozen.manifest["arm_counts"].get(arm, {}):
-            render(arm, "-short", keep_short_reasoning=True)
     return files
 
 
@@ -234,26 +322,23 @@ def _render_comparisons(bundle, temp, identity):
     """Build each manifest and the payload list in the trainer's established order."""
     files = {}
     metadata = {}
+    primary = None
     with training.open_bundle(bundle) as frozen:
         for i, pair in enumerate(identity["comparisons"]):
             comparison = frozen.comparison(i)
             manifest = comparison.manifest
-            if (
-                manifest["snapshot"] != identity["snapshot"]
-                or manifest["student_model"] != identity["model"].lower()
-                or manifest["matched_controls"]["A13"] != pair
-            ):
-                raise ValueError("comparison inputs differ")
             label = "-".join(pair)
-            metadata[label] = {"counts": manifest["arm_counts"], "controls": manifest["controls"]}
+            metadata[label] = _summary(manifest, identity, pair)
             files[label + "/manifest.json"] = _Payload(
                 comparison.directory / "manifest.json", comparison.manifest_sha256
             )
             if not i:
                 files["sources.zip"] = _Payload(bundle / "sources.zip", manifest["source_sha256"])
                 files["case-map.jsonl"] = _Payload(bundle / "case-map.jsonl", manifest["case_map_sha256"])
-            arms = training.MATCHED_ARMS if i else training.ALL_ARM_ORDER
+            arms = _arm_files(metadata[label], primary)
             files.update(_render_arms(comparison, temp, label, arms))
+            if not i:
+                primary = metadata[label]
     return files, metadata
 
 

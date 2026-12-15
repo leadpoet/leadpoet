@@ -18,7 +18,7 @@ DECLARE
  opus constant text:='anthropic/claude-opus-5.5';
  route constant text:='google-vertex/global';
  cap constant bigint:=150000;
- scenarios jsonb; models jsonb; prices jsonb; budgets jsonb;
+ scenarios jsonb; roster_models jsonb; roster_prices jsonb; roster_budgets jsonb;
  tail_marker text;
  tail_extended text;
  size_marker constant text:='total NOT IN (72,80,96,160,200,600,800,1520)';
@@ -96,9 +96,9 @@ DECLARE
 BEGIN
  SELECT jsonb_agg(format('SC-s%s',slot+1) ORDER BY slot),
         jsonb_agg(opus ORDER BY slot)
- INTO scenarios,models FROM generate_series(0,1239) AS slots(slot);
- prices:=jsonb_build_object(opus,0);
- budgets:=jsonb_build_object(opus,cap);
+ INTO scenarios,roster_models FROM generate_series(0,1239) AS slots(slot);
+ roster_prices:=jsonb_build_object(opus,0);
+ roster_budgets:=jsonb_build_object(opus,cap);
 
  INSERT INTO public.collection_evaluation_rosters
    (batch_id,namespace,purpose,route_map,slot_caps,canary_slots,max_unique_requests)
@@ -114,11 +114,11 @@ BEGIN
 
  INSERT INTO public.collection_batches
    (batch_id,mode,harness_commit,scenario_ids,models,prices,budgets,experiment_terms_hash)
- VALUES(scorecard,'live',poet_commit,scenarios,models,prices,budgets,terms)
+ VALUES(scorecard,'live',poet_commit,scenarios,roster_models,roster_prices,roster_budgets,terms)
  ON CONFLICT (batch_id) DO NOTHING;
  IF NOT EXISTS (SELECT FROM public.collection_batches b WHERE b.batch_id=scorecard
    AND (b.mode,b.harness_commit,b.scenario_ids,b.models,b.prices,b.budgets,b.experiment_terms_hash)=
-       ('live',poet_commit,scenarios,models,prices,budgets,terms))
+       ('live',poet_commit,scenarios,roster_models,roster_prices,roster_budgets,terms))
  THEN RAISE EXCEPTION 'scorecard batch conflict'; END IF;
 
  -- 973's five final named-batch literals are the installed predecessor.

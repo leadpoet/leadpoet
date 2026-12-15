@@ -412,7 +412,7 @@ def test_host_payer_survives_publication_and_replay(prepared):
 @pytest.fixture
 def prepared_company(prepared):
     from lab_arena import company_judgments,scoring
-    from tests.lab_arena.company_judgments_test import _company,_input
+    from tests.lab_arena.company_judgments_test import _company,_icp
     p=prepared
     refs_by_source={}
     with p.c.cursor() as q:
@@ -426,9 +426,16 @@ def prepared_company(prepared):
         for row in p.scores:
             source=row['scored_run_id']
             if source not in refs_by_source:
-                document=scoring.build_scoring_input(scored_run_id=source,icp=_input()['icp'],companies=[_company('A')],policy=cfg['scorer_policy'],evaluation_date='2026-11-06')
+                document=scoring.build_scoring_input(scored_run_id=source,icp=_icp(),companies=[_company('A')],policy=cfg['scorer_policy'],evaluation_date='2026-11-06')
                 refs_by_source[source]=company_judgments.build_company_scopes(scoring_input=document,round_id=ROUND,network_name='finney',netuid=71,scorer_image_digest=cfg['scorer_image_digest'],scorer_image_reference=cfg['scorer_image_reference'],integrity_policy='arena_integrity_v1',company_judgment_policy='company_judgment_v1')
-            q.execute('UPDATE public.lab_arena_runs SET company_judgment_refs=%s::jsonb,judgment_cache_key=NULL,judgment_input_hash=NULL,judgment_scope_doc=NULL WHERE run_id=%s',(json.dumps(refs_by_source[source]),row['run_id']))
+        q.execute("""
+            UPDATE public.lab_arena_runs AS r
+            SET company_judgment_refs = refs.value, judgment_cache_key = NULL,
+                judgment_input_hash = NULL, judgment_scope_doc = NULL
+            FROM jsonb_each(%s::jsonb) AS refs
+            WHERE r.scored_run_id = refs.key AND r.run_id = ANY(%s)
+        """, (json.dumps(refs_by_source), [row['run_id'] for row in p.scores]))
+        assert q.rowcount == len(p.scores)
         q.execute('SET LOCAL session_replication_role=origin')
         config_hash=scalar(q,"SELECT encode(extensions.digest(configuration_doc::text,'sha256'),'hex') FROM public.lab_arena_rounds WHERE round_id=%s",(ROUND,))
     p.c.commit()
@@ -437,6 +444,36 @@ def prepared_company(prepared):
     p.sql=re.sub(r"(digest\(r.configuration_doc::TEXT,'sha256'\),'hex'\)\=)'[a-f0-9]{64}'",lambda m:m[1]+"'"+config_hash+"'",p.sql)
     p.refs_by_source=refs_by_source
     yield p
+
+
+def test_company_setup_batches_only_listed_score_attempts(prepared):
+    p = prepared
+    # Another attempt shares the same source. Updating by source alone would
+    # silently change its older cache binding too.
+    excluded = p.scores.pop(0)
+    updates = []
+
+    class Cursor(p.pg.extensions.cursor):
+        def execute(self, sql, *args, **kwargs):
+            result = super().execute(sql, *args, **kwargs)
+            if sql.lstrip().lower().startswith('update public.lab_arena_runs'):
+                updates.append(self.rowcount)
+            return result
+
+    p.c.cursor_factory = Cursor
+    for seeded in prepared_company.__wrapped__(p):
+        assert excluded['scored_run_id'] in seeded.refs_by_source
+        with p.c.cursor() as q:
+            q.execute("""SELECT run_id, scored_run_id, company_judgment_refs,
+                                judgment_cache_key, judgment_input_hash, judgment_scope_doc
+                         FROM public.lab_arena_runs WHERE kind='score'""")
+            rows = {row[0]: row[1:] for row in q}
+        assert rows.pop(excluded['run_id'])[2] == excluded['judgment_cache_key']
+        assert rows == {
+            r['run_id']: (r['scored_run_id'], seeded.refs_by_source[r['scored_run_id']], None, None, None)
+            for r in p.scores
+        }
+    assert updates == [len(p.scores)]
 
 
 @pytest.mark.parametrize('outcome',['accepted','judge_error','expired'])

@@ -34,6 +34,7 @@ from tests.lab_arena.parallel_twenty_icp_execution_postgres_test import (
     _verified_test_pool,
 )
 from tests.lab_arena import test_lab_arena_service_round as fixtures
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.test_arena_company_quality_policy import _positive_breakdown
 
 

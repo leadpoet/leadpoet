@@ -401,6 +401,9 @@ def test_service_role_authorization_reaches_whoami_and_functions_through_postgre
     assert transport.rpc("collection_observe_job_credit_v1", {
         "p_job": "00000000-0000-0000-0000-000000000000", "p_token_hash": "sha256:" + "0"*64, "p_proof": None,
     }) is False
+    # This direct transport call bypasses CollectionIntake's signature registration.
+    from lab_arena import collection_intake
+    collection_intake.register_signatures()
     assert transport.rpc("collection_vault_receipts_v1", {
         "p_hotkey": "receipt-read-empty-" + uuid4().hex, "p_mode": "live",
         "p_since": 0, "p_job": None, "p_request": None, "p_limit": 200,

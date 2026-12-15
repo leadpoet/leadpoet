@@ -632,7 +632,8 @@ def _host_response(example, call, *, write_state, allow_privacy=False, allow_wor
                  and provenance.get('selected_response_acknowledged') is not True
                  and provenance.get('worker_error_body_acknowledged') is not True, 'agent_read_unverified')
         return {'response': values[0], 'write': write, 'receipts': matches}
-    required = (not training_coverage.uses_host_result_evidence(example.get('configuration') or {})
+    required = (not training_coverage.uses_host_result_evidence(
+                example.get('configuration') or {}, worker_proofs=worker_proofs)
                 if require_client_ack is None else require_client_ack)
     if required or reads or refs or provenance.get('agent_receipt') == 'reported_exact_body_received':
         _require(reads and provenance.get('agent_receipt') == 'reported_exact_body_received'
@@ -839,7 +840,8 @@ def _model_request(example, call, *, worker_proofs=None, role='source'):
              and isinstance(request.get('hashed_parameters'), dict)
              and contracts.document_hash(request['hashed_parameters']) == call.get('request_hash'), 'request_identity_mismatch')
     _require(not set(call.get('evidence_gaps') or []) & {'full_request_unavailable', 'request_privacy_nonexact', 'worker_observation_request_mismatch', 'worker_observation_link_invalid'}, 'call_context_gap')
-    if not training_coverage.uses_host_result_evidence(example.get('configuration') or {}):
+    if not training_coverage.uses_host_result_evidence(
+            example.get('configuration') or {}, worker_proofs=worker_proofs):
         _require(not set((example.get('completeness') or {}).get('incomplete_reasons') or []) & {'worker_response_receipt_link_invalid', 'agent_response_receipt_link_invalid', 'agent_dependency_link_invalid', 'runtime_input_context_mismatch'}, 'worker_link_gap')
     outbound = request.get('outbound') or {}
     body = outbound.get('body')
@@ -947,7 +949,7 @@ def _candidate(example, call, *, host_observed=False, worker_proofs=None, allow_
              and 'response_privacy_nonexact' not in (call.get('evidence_gaps') or []),
              'response_privacy_nonexact')
     provider_visible = host_observed or training_coverage.uses_host_result_evidence(
-        example.get('configuration') or {})
+        example.get('configuration') or {}, worker_proofs=worker_proofs)
     if provider_visible:
         # Generic observed steps prove only the exact provider-visible pair.
         # Strict policy callers keep their existing frozen read-proof rules.
@@ -1014,7 +1016,7 @@ def _candidate(example, call, *, host_observed=False, worker_proofs=None, allow_
     target, reasoning = _target(body, responses[0], op,
                                 allow_reasoning_history=full_history,
                                 allow_tool_error_history=training_coverage.uses_host_result_evidence(
-                                    example.get('configuration') or {}),
+                                    example.get('configuration') or {}, worker_proofs=worker_proofs),
                                 chat_annotations_validator=_chat_citation_annotations if role == 'judge' else None)
     _validate_target_tools(body, target, op)
     target_provenance = {}

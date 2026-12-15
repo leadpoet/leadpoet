@@ -328,7 +328,56 @@ def comparisons(draws, builders, counts):
                 yield pair, None
 
 
-def build(path, digest, agent, poet, output, *, pilot=False, batches=()):
+def _tool_path(branch):
+    """Ordered calls and results before commitment, ignoring narration and transient IDs."""
+    for message in branch["messages"][:-1]:
+        if message["role"] == "tool":
+            yield message["content"]
+        elif message.get("tool_calls"):
+            yield [(call["function"]["name"], _arguments(call)) for call in message["tool_calls"]]
+
+
+def _coverage(rows, bank):
+    """Only replayed, matched comparisons enter this diagnostic. Never use it for matching."""
+    def measure(family, group):
+        patterns, cases, states, shapes = set(), set(), set(), set()
+        corrections = Counter()
+        different_paths = 0
+        for pair, control in group:
+            scenario = pair["scenario_id"]
+            patterns.add(pair["pattern"])
+            cases.add(scenario)
+            states.add((scenario, pair["sources"][1]["prefix"]))
+            if list(_tool_path(pair["chosen"])) != list(_tool_path(control["chosen"])):
+                different_paths += 1
+            before, after = [
+                _arguments(pair[key]["messages"][-1]["tool_calls"][0])["plan"]
+                for key in ("rejected", "chosen")
+            ]
+            shapes.add(tuple(sorted(entry["disposition"] for entry in after)))
+            for wrong, right in zip(before, after, strict=True):
+                if wrong["disposition"] != right["disposition"]:
+                    corrections[f"{wrong['disposition']} -> {right['disposition']}"] += 1
+                elif wrong["evidence"] != right["evidence"]:
+                    corrections["citation_only"] += 1
+        # The pinned producer defines each pattern as a combination of per-person histories.
+        combinations = {tuple(sorted(bank[family][i])) for i in patterns}
+        return dict(comparisons=len(group), states=len(states), cases=len(cases), patterns=len(patterns),
+                    history_combinations=len(combinations), history_types=sorted({h for c in combinations for h in c}),
+                    correct_plan_shapes=len(shapes), corrections=corrections, changed_tool_paths=different_paths)
+
+    result = {}
+    for family in DESKS:
+        selected = [row for row in rows if row[0]["family"] == family]
+        if selected:
+            teachers = defaultdict(list)
+            for pair, control in selected:
+                teachers[pair["sources"][0]["teacher"]].append((pair, control))
+            result[family] = dict(measure(family, selected), teachers={k: measure(family, v) for k, v in teachers.items()})
+    return result
+
+
+def build(path, digest, agent, poet, output, *, pilot=False, batches=(), coverage=False):
     if output.exists():
         raise FileExistsError("use a fresh private output directory")
     counts = Counter()
@@ -349,6 +398,8 @@ def build(path, digest, agent, poet, output, *, pilot=False, batches=()):
             groups.add(group)
             if pilot and len(groups) == 10:
                 break
+        if coverage:
+            families = _coverage(rows, builders.sandbox_v3.BANK)
     if pilot and len(groups) < 10:
         raise ValueError("insufficient matched contact comparisons")
     result = dict(schema="sn71.contact-decisions.v1", source_sha256=digest, builder=builder,
@@ -365,7 +416,12 @@ def build(path, digest, agent, poet, output, *, pilot=False, batches=()):
                 for example in examples:
                     stream.write(freeze.encoded(example))
             result["files"][name] = sha256((root / name).read_bytes()).hexdigest()
-        (root / "manifest.json").write_bytes(freeze.encoded(result))
+        manifest = freeze.encoded(result)
+        (root / "manifest.json").write_bytes(manifest)
+        if coverage:
+            report = dict(schema="sn71.contact-coverage.v1", manifest_sha256=sha256(manifest).hexdigest(),
+                          families=families)
+            (root / "coverage.json").write_bytes(freeze.encoded(report))
         root.rename(output)
     return result
 
@@ -382,6 +438,7 @@ def main():
     parser.add_argument("--poet-repo", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--pilot", action="store_true", help="first ten distinct family-pattern groups")
+    parser.add_argument("--coverage", action="store_true", help="Write matched history and action counts to coverage.json")
     args = parser.parse_args()
     os.umask(0o077)
     if args.archive and (not args.sha256 or args.snapshot or args.batch):
@@ -389,7 +446,8 @@ def main():
     if args.export_root and (not args.batch or not args.snapshot or args.sha256):
         parser.error("an export root requires a pinned --snapshot and one or more --batch values")
     result = build(args.archive or args.export_root, args.sha256 or args.snapshot,
-                   args.champion_repo, args.poet_repo, args.output, pilot=args.pilot, batches=args.batch)
+                   args.champion_repo, args.poet_repo, args.output, pilot=args.pilot, batches=args.batch,
+                   coverage=args.coverage)
     print(json.dumps(result, sort_keys=True))
 
 

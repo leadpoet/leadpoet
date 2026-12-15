@@ -234,3 +234,61 @@ def test_control_cannot_change_accepted_plan(monkeypatch):
     monkeypatch.setattr(pairs, "_verify", lambda *_: None)
     with pytest.raises(ValueError, match="control"):
         list(pairs.comparisons(draws, None, counts))
+
+
+def test_optional_coverage_preserves_files_and_counts_only_matched_states(monkeypatch, tmp_path):
+    cases = [source("good"), source("bad", correct=False), source("other", alternate=True),
+             source("alone", ordinal=12), source("failed", ordinal=12, cited=False)]
+    bank = {"P9": {10: ("later_withdrawal", "other_channel_only", "future_block")}}
+    builder = SimpleNamespace(sandbox_v3=SimpleNamespace(BANK=bank))
+    monkeypatch.setattr(pairs, "workflow_sources", lambda *a, **k: nullcontext((None, builder)))
+    monkeypatch.setattr(pairs.freeze, "packs", lambda *a, **k: ((r, None, "a"*64) for r in cases))
+    monkeypatch.setattr(pairs, "_verify", lambda *_: None)
+    old, new = tmp_path / "old", tmp_path / "new"
+    kwargs = dict(batches=[cases[0]["batch_id"]])
+    pairs.build(tmp_path, "2"*64, None, None, old, **kwargs)
+    pairs.build(tmp_path, "2"*64, None, None, new, coverage=True, **kwargs)
+    assert not (old / "coverage.json").exists()
+    for f in old.iterdir():
+        assert (new / f.name).read_bytes() == f.read_bytes()
+    report = json.loads((new / "coverage.json").read_bytes())
+    assert report["manifest_sha256"] == sha256((new / "manifest.json").read_bytes()).hexdigest()
+    cell = report["families"]["P9"]
+    assert cell["comparisons"] == cell["states"] == cell["cases"] == cell["patterns"] == 1
+    assert cell["changed_tool_paths"] == 1
+    assert cell["corrections"] == {"release -> suppress": 1}
+    assert cell["teachers"][MODEL]["comparisons"] == 1
+    assert sorted(cell["history_types"]) == sorted(bank["P9"][10])
+    assert "messages" not in report and cases[0]["scenario_id"] not in json.dumps(report)
+
+
+def test_coverage_keeps_cases_states_primitives_and_actions_separate(monkeypatch):
+    rows = [source("pass"), source("failed", cited=False), source("ctrl")]
+    rows[-1]["messages"][2]["content"] = "I will inspect the policy."
+    draws, counts = generate(monkeypatch, rows)
+    monkeypatch.setattr(pairs, "_verify", lambda *_: None)
+    first, = pairs.comparisons(draws, None, counts)
+    second, third = deepcopy(first), deepcopy(first)
+    for alternate in second:
+        alternate["sources"][1]["prefix"] = "another visible state"
+    for alternate in third:
+        alternate["scenario_id"] = "another case"
+        alternate["pattern"] = 12
+        for key in ("chosen", "rejected"):
+            call = alternate[key]["messages"][-1]["tool_calls"][0]
+            call["function"]["arguments"] = call["function"]["arguments"].replace("R9", "R3")
+    history = ("future_block", "imported_revocation", "other_channel_only")
+    bank = {"P9": {10: history, 12: history[::-1]}}
+    another_teacher = deepcopy(first)
+    for pair in another_teacher:
+        for source_row in pair["sources"]:
+            source_row["teacher"] = "another-model"
+    cell = pairs._coverage([first, second, third, another_teacher], bank)["P9"]
+    assert cell["comparisons"] == 4 and cell["states"] == 3
+    assert cell["teachers"][MODEL]["states"] == 3
+    assert cell["teachers"]["another-model"]["states"] == 1
+    assert cell["cases"] == cell["patterns"] == 2
+    assert cell["history_combinations"] == cell["correct_plan_shapes"] == 1
+    assert len(cell["history_types"]) == 3 and cell["changed_tool_paths"] == 0
+    assert cell["corrections"] == {"citation_only": 4}
+    assert pairs._coverage([], {}) == {}

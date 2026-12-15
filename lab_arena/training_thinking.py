@@ -1269,10 +1269,11 @@ def verified_private_explicit_truncation(example, call, *, worker_proofs=None) -
     Its exact request, input history, selected route and host-written receipt
     must still be proved. Later requests keep their ordinary privacy checks.
     """
-    if (not training_coverage.uses_host_result_evidence(example.get("configuration") or {})
+    if (not isinstance(call, Mapping)
             or call.get("operation_id") != "openrouter.responses"
             or not isinstance(call.get("response"), Mapping)
             or call["response"].get("status") != "incomplete"
+            or not training_coverage.uses_host_result_evidence(example.get("configuration") or {})
             or call["response"].get("incomplete_details") != {"reason": "max_output_tokens"}
             or call["response"].get("error")
             or "credential" not in (call.get("response_privacy_redactions") or [])
@@ -1312,8 +1313,6 @@ def verified_cap_truncated_target(example, call, *, worker_proofs=None) -> bool:
     limit. All normal request, host, route, output-shape and declaration checks
     must pass; only the unfinished JSON argument may differ from a valid target.
     """
-    if not training_coverage.uses_host_result_evidence(example.get("configuration") or {}):
-        return False
     try:
         body = call["request"]["outbound"]["body"]
         operation = call.get("operation_id")
@@ -1326,6 +1325,11 @@ def verified_cap_truncated_target(example, call, *, worker_proofs=None) -> bool:
         if not any(isinstance(value, Mapping) and type((value.get("usage") or {}).get(usage_key)) is int
                    and (value.get("usage") or {})[usage_key] == cap for value in bodies):
             return False
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return False
+    if not training_coverage.uses_host_result_evidence(example.get("configuration") or {}):
+        return False
+    try:
         evidence = training_steps._host_result(example, call, worker_proofs=worker_proofs)
         response = evidence["response"]
         usage = response.get("usage") or {}

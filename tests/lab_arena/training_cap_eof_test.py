@@ -462,3 +462,32 @@ def test_explicit_provider_length_stop_does_not_depend_on_inferred_cut_position(
     assert len(rows) == 2
     assert all(row['source_refs'][0]['call_identity'] != call['call_identity'] for row in rows)
     assert example == original
+
+
+def test_ordinary_calls_do_not_revalidate_the_registry_for_truncation(monkeypatch):
+    example = captured_example()
+    call = example['provider_calls'][0]
+    checks = []
+    monkeypatch.setattr(training_thinking.training_coverage, 'uses_host_result_evidence', checks.append)
+    assert not training_thinking.verified_private_explicit_truncation(example, call)
+    assert not training_thinking.verified_private_explicit_truncation(
+        example, dict(call, operation_id='openrouter.responses', response={'status': 'completed'}))
+    assert not training_thinking.verified_cap_truncated_target(example, call)
+    assert not checks
+
+
+def test_truncation_rejects_malformed_non_host_calls():
+    assert not training_thinking.verified_private_explicit_truncation({}, None)
+    assert not training_thinking.verified_cap_truncated_target({}, None)
+
+
+@pytest.mark.parametrize('api', ['openrouter.chat', 'openrouter.responses'])
+def test_earlier_receipt_at_cap_still_requires_host_evidence(monkeypatch, api):
+    example = cap_example(api)
+    call = example['provider_calls'][0]
+    call['response_receipts'] = [{'response': call['response']}]
+    call['response'] = {'usage': {'completion_tokens': 1, 'output_tokens': 1}}
+    checks = []
+    monkeypatch.setattr(training_thinking.training_coverage, 'uses_host_result_evidence', checks.append)
+    assert not training_thinking.verified_cap_truncated_target(example, call)
+    assert checks == [example['configuration']]

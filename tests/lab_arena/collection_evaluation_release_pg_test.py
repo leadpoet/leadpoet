@@ -1740,6 +1740,43 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert p.rpc("finish", job["job_id"], token, "failed", Json({}), "sha256:" + digest("unsent"), 205)["status"] == "failed"
     job = draw_card()
     assert job["slot"] == 4
+    for slot in range(4, 22):
+        if slot != 4:
+            job = draw_card()
+        assert job["slot"] == slot
+        if slot not in (6, 21):
+            settle_eval(job, cards.ROUTES[cards.MODEL], f"scorecard-{slot}", roster=spec.batch_id,
+                        other_roster=rr_batch, plain_refused=True)
+            continue
+        wire = cards.slot_hashes()[slot]
+        assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", wire, 80)["status"] == "reserved"
+        assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", digest(""), None, None, 0, None)
+        assert p.rpc("finish", job["job_id"], token, "failed", Json({}), "sha256:" + digest(wire), 205)["status"] == "failed"
+    assert draw_card() is None
+    install(p, 976)
+    install(p, 976)
+    assert p.rpc("pool_pack_state", spec.batch_id, 22) == "open"
+    for slot in (6, 21):
+        assert state(p, spec.batch_id, cards.MODEL)["eligible_slots"] == [slot]
+        assert p.sql("SELECT EXISTS (SELECT FROM public.collection_hint_slots_v1() WHERE batch_id=%s)",
+                     (spec.batch_id,), owner=True)
+        job = draw_card()
+        assert (job["slot"], job["attempt"]) == (slot, 2)
+        assert draw_card() is None
+        if slot == 6:
+            settle_eval(job, cards.ROUTES[cards.MODEL], "scorecard-recovered-6", roster=spec.batch_id,
+                        other_roster=rr_batch, plain_refused=True)
+    # A second interruption cannot reopen the same slot.
     assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+    assert p.rpc("pool_pack_state", spec.batch_id, 22) == "complete"
+    assert p.sql("SELECT count(*) FROM public.collection_jobs WHERE batch_id=%s", (spec.batch_id,), owner=True) == 24
+    assert p.sql("SELECT count(*) FROM public.collection_jobs WHERE batch_id=%s AND attempt=2",
+                 (spec.batch_id,), owner=True) == 2
+    assert state(p, spec.batch_id, cards.MODEL)["eligible_slots"] == []
+    assert draw_card() is None
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "receipt.json"
+        plan.plan(spec, 22, path)
+        p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (path.read_text(),), owner=True)
     assert state(p, spec.batch_id, cards.MODEL)["reason"] == "receipt_review"
     assert draw_card() is None

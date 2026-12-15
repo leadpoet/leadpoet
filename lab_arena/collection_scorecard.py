@@ -183,18 +183,20 @@ def run(spec, inputs, intake, database, objects, transport, pricing, owner_looku
 
 def attempts(jobs, objects, inputs):
     """Export every attempt, including unsettled jobs, before offline scoring."""
+    from lab_arena.collection_journal import WorkflowJournal
     from lab_arena.collection_workflow import read_artifact
 
     spec = load(manifest())
     rows = installed(inputs)
-    for job in sorted(jobs, key=lambda j: (j["slot"], j["job_id"])):
+    for job in sorted(jobs, key=lambda j: (j["slot"], j.get("attempt", 1), j["job_id"])):
         assigned(spec, job)
         slot = job["slot"]
         rid = rows[slot]["id"]
         row = dict(request_id=rid, batch_id=batch_id(), collection_job_id=job["job_id"], slot=slot,
                    collection_scenario_id=scenario_for(slot), status=job["status"], model=MODEL,
                    model_revision=ranked.REVISIONS[MODEL], training_ok=False, request_sha256=slot_hashes()[slot],
-                   artifact_sha256=job.get("artifact_sha256"), billing_complete=False)
+                   artifact_sha256=job.get("artifact_sha256"), billing_complete=False,
+                   attempt=job.get("attempt", 1))
         if row["artifact_sha256"]:
             artifact = read_artifact(objects, batch_id(), job["job_id"], ARTIFACT_KIND,
                                      {"sha256": row["artifact_sha256"]}, 2_000_000)
@@ -215,4 +217,12 @@ def attempts(jobs, objects, inputs):
                 row["usage"] = artifact["usage"]
         if job["status"] in ("failed", "rejected") and job.get("unresolved") == 0:
             row.update(microusd=job["miner_cost_microusd"], billing_complete=True)
+            if (slot in (6, 21) and row["attempt"] == 1 and job["status"] == "failed"
+                    and row["microusd"] == 0 and "response" not in row):
+                evidence = WorkflowJournal(objects, batch_id(), job["job_id"]).read_interrupted_call(
+                    "eval-0", row["request_sha256"])
+                row["not_forwarded"] = (evidence["outcome"] == "not_forwarded"
+                                        and evidence["observed_status"] is None
+                                        and evidence["provider_generation_id"] is None
+                                        and not evidence.get("vault_receipt"))
         yield row

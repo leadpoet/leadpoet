@@ -104,5 +104,25 @@ def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slo
     row, = sc.attempts([dict(job, status=status, artifact_sha256=link)], objects, tmp_path)
     assert row["response"].encode() == raw and row["training_ok"] is False
     assert row["billing_complete"] == (status == "accepted")
+    assert row["attempt"] == 1 and "not_forwarded" not in row
     with pytest.raises(ValueError, match="lease"):
         list(sc.attempts([dict(job, scenario_id="SC-s99")], objects, tmp_path))
+
+
+def test_export_retains_first_failure_with_journal_evidence(monkeypatch, tmp_path):
+    from lab_arena.collection_journal import WorkflowJournal
+
+    first = dict(job_id="original", batch_id=sc.batch_id(), mode="live", slot=6, attempt=1,
+                 harness_commit=sc.SOURCE, model=sc.MODEL, scenario_id=sc.scenario_for(6),
+                 budget_microusd=sc.CAP_MICROUSD, status="failed", unresolved=0, miner_cost_microusd=0)
+    second = dict(first, job_id="another", attempt=2)
+    monkeypatch.setattr(sc, "installed", lambda _: [fixture(3)] * 7)
+
+    def proof(self, rid, digest):
+        assert rid == "eval-0" and digest == sc.slot_hashes()[6] and self.run_id == "original"
+        return dict(outcome="not_forwarded", observed_status=None, provider_generation_id=None)
+
+    monkeypatch.setattr(WorkflowJournal, "read_interrupted_call", proof)
+    a, b = sc.attempts([second, first], None, tmp_path)
+    assert a["attempt"] == 1 and a["not_forwarded"] and a["microusd"] == 0
+    assert b["attempt"] == 2 and "not_forwarded" not in b

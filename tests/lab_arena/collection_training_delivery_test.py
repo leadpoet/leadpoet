@@ -696,3 +696,31 @@ def test_changed_paid_export_cannot_replace_download(tmp_path, monkeypatch, free
     with pytest.raises(ValueError, match="paid export changed"):
         list(delivery.refresh_models(tmp_path, tmp_path, snapshot="a" * 64))
     assert all(path.read_bytes() == b"previous" for path in outputs)
+
+
+def test_last_background_write_failure_preserves_both_downloads(tmp_path, monkeypatch, freeze_bundle):
+    from threading import current_thread
+    from tests.lab_arena.sales_training_freeze_test import row
+
+    training = delivery.training
+    rows = [row(name, training.CLOSE, 1, True) for name in ("first", "last")]
+    monkeypatch.setattr(training, "packs", lambda *_: ((r, None, "export") for r in rows))
+    monkeypatch.setattr(training, "_WRITE_BATCH_BYTES", sum(len(training.encoded(r)) for r in rows))
+    monkeypatch.setattr(delivery, "hosted_student_released", lambda *_: True)
+    writers = []
+    original = training.archive_entry
+
+    def write(z, name, data):
+        if name == "runs/last.jsonl":
+            writers.append(current_thread())
+            raise OSError("archive write failed")
+        original(z, name, data)
+
+    monkeypatch.setattr(training, "archive_entry", write)
+    outputs = [tmp_path / name for name in (delivery.QWEN_DOWNLOAD, delivery.INKLING_DOWNLOAD)]
+    for path in outputs:
+        path.write_bytes(b"previous")
+    with pytest.raises(OSError, match="archive write failed"):
+        list(delivery.refresh_models(tmp_path, tmp_path, snapshot="a" * 64))
+    assert len(writers) == 1 and not writers[0].is_alive()
+    assert all(path.read_bytes() == b"previous" for path in outputs)

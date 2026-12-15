@@ -66,6 +66,33 @@ def test_scaling_fixture_has_a_complete_valid_v2_worker_payload():
     assert payload['complete'] and not payload['failures']
 
 
+def test_trace_reuses_the_registry_only_within_one_render(monkeypatch):
+    from lab_arena import training_thinking
+
+    example = large_example(8)
+    original = contracts.document_hash
+    hashes = []
+
+    def counted(value):
+        if isinstance(value, dict) and 'approved_routes' in value:
+            hashes.append(original(value))
+            return hashes[-1]
+        return original(value)
+
+    monkeypatch.setattr(contracts, 'document_hash', counted)
+    report = training_thinking.readable_trace(example)
+    assert len(hashes) == 1
+    assert all(any(event['kind'] == 'full_generated_thinking' for event in call['events'])
+               for call in report['calls'])
+
+    for route in example['configuration']['reasoning_route_registry']['approved_routes']:
+        route['provider_name'] += ' changed'
+    changed = training_thinking.readable_trace(seal(example))
+    assert len(hashes) == 2 and hashes[0] != hashes[1]
+    assert not any(event['kind'] == 'full_generated_thinking'
+                   for call in changed['calls'] for event in call['events'])
+
+
 def test_assessment_worker_validation_work_is_bounded_by_snapshots_not_calls(monkeypatch):
     example = large_example()
     before = deepcopy(example)

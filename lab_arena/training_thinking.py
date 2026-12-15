@@ -1601,6 +1601,10 @@ def readable_trace(example: Mapping[str, Any], *, worker_proofs=None) -> dict:
             or example.get("example_hash") != contracts.document_hash(
                 {key: value for key, value in example.items() if key != "example_hash"})):
         raise ValueError("example_hash_mismatch")
+    if worker_proofs is None:
+        # Standalone renders can reuse a verified route registry within this
+        # trace. Keep payloads mutable and recheck their hashes as before.
+        worker_proofs = training_worker_proof.WorkerProofs()
     calls = []
     for ci, call in enumerate(example.get("provider_calls") or []):
         registry = _capture_configuration(example, 'judge' if _role(example, call) == 'judge'

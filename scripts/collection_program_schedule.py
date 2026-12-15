@@ -432,6 +432,8 @@ def compile_program(args):
     from scripts.run_lab_arena_service import load_scoped_environment
     from lab_arena.collection_experiment import verify_provenance
 
+    if args.collection == "C3" and not getattr(args, "student_model", None):
+        raise ValueError("Direct C3 preparation requires --student-model")
     requested_teachers = getattr(args, "c4_teachers", None)
     reserve_pair = args.collection == "C3" and requested_teachers is not None
     if reserve_pair:
@@ -568,9 +570,8 @@ def compile_program(args):
                         else _c2_models(teacher_cohort)
                     )
                     if args.collection == "C3":
-                        student_model = getattr(args, "student_model", None) or programs.STUDENT
-                        programs.hosted_student_route(student_model)
-                        models = (student_model.lower(),)
+                        programs.hosted_student_route(args.student_model)
+                        models = (args.student_model.lower(),)
                         cap.setdefault(
                             models[0],
                             RECOMMENDED_CAPS_MICROUSD.get(models[0], 15_000)
@@ -904,11 +905,17 @@ def cli(argv):
     parser.add_argument("--student-bundle", type=Path)
     parser.add_argument("--c4-teachers", help="C4 teachers, or reserve the Small and Flash pair on a single P8 Mini C3 case")
     parser.add_argument("--student-model", type=str.lower, choices=tuple(programs.APPROVED_STUDENTS),
-                        help="Exact approved hosted C3 student; the route must also pin its revision")
+                        help="Required for direct C3. The hosted route must pin the approved student revision.")
     parser.add_argument("--student-reasoning-effort", choices=("low", "none"), default="low",
                         help="Hosted C3 student training draws; none sends reasoning off (Inkling 2 Mini only)")
     parser.add_argument("--environment-file", type=Path)
     args = parser.parse_args(argv)
+    if args.collection == "C3" and args.student_model is None:
+        parser.error(
+            f"C3 requires an explicit hosted model. Use --student-model {programs.INKLING_STUDENT}. "
+            "Reasoning defaults to low. Use --student-reasoning-effort none for reasoning-off draws. "
+            "Preparation alone does not fund a job."
+        )
     if (
         args.collection not in ("C4", "scale-overnight", "pilot-wedge")
         and args.cap_microusd is None

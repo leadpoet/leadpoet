@@ -6,6 +6,24 @@ import pytest
 
 from lab_arena import collection_programs as programs
 from scripts import collection_program_schedule as schedule
+from scripts.prepare_collection_experiment import main
+
+
+def test_direct_c3_needs_a_model_before_reading_or_staging(tmp_path, capsys):
+    paths = [arg for flag in ("prompt", "directory", "inputs", "champion-repo", "poet-repo")
+             for arg in ("--" + flag, str(tmp_path / flag))]
+    with pytest.raises(SystemExit) as exc:
+        main(["prepare-v3", "C3", "--family", "P9", "--recommended-caps", *paths])
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "--student-model " + programs.INKLING_STUDENT in error
+    assert "--student-reasoning-effort none" in error and "low" in error
+    assert not list(tmp_path.iterdir())
+
+
+def test_direct_compiler_does_not_fall_back_to_a_different_student():
+    with pytest.raises(ValueError, match="--student-model"):
+        schedule.compile_program(SimpleNamespace(collection="C3", student_model=None))
 
 
 def test_cli_carries_explicit_approved_student_to_compiler(monkeypatch, tmp_path):

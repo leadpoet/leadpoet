@@ -14,6 +14,7 @@ from lab_arena import p_panel_campaign as campaign
 from lab_arena import p_panel_cases as cases
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import finish_pool_job
+from lab_arena.collection_journal import CampaignExchanges
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, job_reward_rate
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_workflow import read_artifact, store_artifact
@@ -245,7 +246,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                                          pricing, before_claim=before_claim)
     if not job:
         return 0
-    exchanges = []
+    campaign_calls = CampaignExchanges()
+    exchanges = campaign_calls.turns
     grade = None
     ref = None
     adapter = None
@@ -274,8 +276,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                     "vault_receipt": vault_receipt,
                 })
                 return
-            exchanges.append({"id": req, "request_sha256": req_hash, "response_sha256": resp_hash,
-                              "cost_microusd": cost, "generation_id": generation, "response": response.decode()})
+            campaign_calls.append(req, req_hash, resp_hash, cost, generation, response, vault_receipt)
 
         adapter.record_exchange = capture
 
@@ -306,7 +307,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                     usage = None
             if exchanges or usage:
                 evidence = store_artifact(objects, spec.batch_id, job["job_id"], INTERRUPTION_KIND,
-                                          {"slot": job.get("slot"), "grade": grade, "exchanges": exchanges,
+                                          {"slot": job.get("slot"), "grade": grade,
+                                           "exchanges": campaign_calls.interrupted(),
                                            "usage": usage})
         finally:
             finish_pool_job(intake, database, job, "failed", {}, evidence["sha256"] if evidence else None, epoch)

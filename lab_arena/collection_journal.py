@@ -444,6 +444,28 @@ class WorkflowJournal:
         return hashes
 
 
+class CampaignExchanges:
+    """Keep signatures on interrupted turns without exposing them to grading or replay."""
+
+    def __init__(self):
+        self.turns = []
+        self._receipts = {}
+
+    def append(self, request_id, req_hash, resp_hash, cost, generation, response, vault_receipt):
+        self.turns.append({
+            "id": request_id, "request_sha256": req_hash, "response_sha256": resp_hash,
+            "cost_microusd": cost, "generation_id": generation, "response": response.decode(),
+        })
+        if vault_receipt is not None:
+            self._receipts[request_id] = vault_receipt
+
+    def interrupted(self):
+        return [
+            dict(turn, vault_receipt=self._receipts[turn["id"]]) if turn["id"] in self._receipts else turn
+            for turn in self.turns
+        ]
+
+
 class DecisionExchange:
     """Private evidence for one frozen evaluation request. The ledger still controls settlement."""
 

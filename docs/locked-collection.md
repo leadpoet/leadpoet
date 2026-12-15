@@ -96,6 +96,8 @@ The ICP and GTM workers save verified HTTP 200 exchanges privately before writin
 
 For a standing vault call, the private decision exchange or generator response (`saved/wire-<request_id>.json`) also preserves the original signed POST receipt in `vault_receipt` when available. The pointer identifies the immutable response object. Verify the signature against the original vault identity and check the job, request, and both byte hashes before using it as evidence. This record can survive a failed ledger write. It never authorizes a payment, a replay, or training use.
 
+For a failed P-panel or ranked campaign, follow the job’s artifact hash to its private interruption record. Each priced turn in `exchanges` keeps its own `vault_receipt` when available. Successful campaign results and replay inputs omit the signature. A missing signature on older evidence remains unknown.
+
 ### Recovering interrupted model calls
 
 The collection worker stores failures from OpenRouter model and judge calls in the private workflow journal before recording the billing result. Use `WorkflowJournal(objects, batch_id, job_id).read_interrupted_call(request_id, request_hash)` from the private worker environment. Take both arguments from the original reservation in `collection_calls`. Launch review IDs include the attempt UUID and colon. The reader checks the write-once `saved/interrupted-<sha256 of request ID>.json` pointer's target, the reservation and the hashes of any retained bytes. A failed receipt write does not prevent recovery. Keep these records private.

@@ -175,20 +175,25 @@ def test_correction_is_explicit_and_preserves_existing_options(options):
         builder.verify_overlay(layer([("model/" + k, v) for k, v in altered.items()]), after)
 
 
-@pytest.mark.parametrize("submitted,observed,admit", [
-    ("Ryft Ltd", "Ryft", False), ("Ryft", "Ryft Ltd", False),
-    ("Ryft", "Ryft", True), ("Ry-ft", "RYFT", True),
-])
-def test_composed_function_reaches_unchanged_real_review_document(
-    monkeypatch, submitted, observed, admit,
-):
+@pytest.fixture(scope="module")
+def composed_auxiliary_code():
     repaired = builder.expected_overlay(
         sources(), auxiliary_source_name_binding=True,
     )[builder.FINALITY_FILE]
     node = next(node for node in ast.parse(repaired).body
                 if isinstance(node, ast.FunctionDef) and node.name == FUNCTION)
+    return compile(ast.Module(body=[node], type_ignores=[]), "composed_auxiliary.py", "exec")
+
+
+@pytest.mark.parametrize("submitted,observed,admit", [
+    ("Ryft Ltd", "Ryft", False), ("Ryft", "Ryft Ltd", False),
+    ("Ryft", "Ryft", True), ("Ry-ft", "RYFT", True),
+])
+def test_composed_function_reaches_unchanged_real_review_document(
+    monkeypatch, submitted, observed, admit, composed_auxiliary_code,
+):
     scope = dict(lead_scorer.__dict__)
-    exec(compile(ast.Module(body=[node], type_ignores=[]), "composed_auxiliary.py", "exec"), scope)
+    exec(composed_auxiliary_code, scope)
     monkeypatch.setattr(lead_scorer, FUNCTION, scope[FUNCTION])
     controls.test_auxiliary_producer_matches_reviewers_compact_name_requirement(
         submitted, observed, admit,

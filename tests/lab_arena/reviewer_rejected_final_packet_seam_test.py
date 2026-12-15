@@ -1,5 +1,6 @@
 """The frozen reviewer receives only the rejected-final-packet correction."""
 import ast
+import asyncio
 from copy import deepcopy
 import hashlib
 import json
@@ -144,27 +145,50 @@ def test_composition_is_explicit_and_preserves_every_existing_repair(options):
         assert after[name] == before[name]
 
 
-def install_composed_investigator(monkeypatch):
+@pytest.fixture(scope="module")
+def composed_investigator_code():
     composed = builder.expected_overlay(
         sources(), rejected_final_packet=True,
     )[builder.GRADER_FILE]
     module = ast.parse(composed)
     node = next(node for node in module.body if isinstance(node, ast.AsyncFunctionDef)
                 and node.name == "investigate_company_evidence")
-    code = compile(ast.Module(body=[node], type_ignores=[]), "composed_frozen_investigator.py", "exec")
+    return compile(ast.Module(body=[node], type_ignores=[]), "composed_frozen_investigator.py", "exec")
 
+
+@pytest.fixture
+def installed_investigator(monkeypatch, composed_investigator_code):
     async def investigate(**kwargs):
         # The existing offline fixtures replace external I/O before invocation.
         namespace = dict(vars(investigator))
-        exec(code, namespace)
+        exec(composed_investigator_code, namespace)
         return await namespace["investigate_company_evidence"](**kwargs)
 
     monkeypatch.setattr(investigator, "investigate_company_evidence", investigate)
 
 
+def test_composed_investigator_reads_fresh_globals_on_each_call(monkeypatch, installed_investigator):
+    seen = []
+
+    class RejectTargets:
+        def __init__(self, label):
+            self.label = label
+
+        def __contains__(self, target):
+            seen.append((self.label, target))
+            return False
+
+    for label in ("first", "second"):
+        monkeypatch.setattr(investigator, "TARGETS", RejectTargets(label))
+        result = asyncio.run(investigator.investigate_company_evidence(
+            company_locator={}, targets=["unrecognized"],
+        ))
+        assert result["failure_reason"] == "invalid_targets"
+    assert seen == [("first", "unrecognized"), ("second", "unrecognized")]
+
+
 @pytest.mark.parametrize("guard", ["negative", "positive", "contradicted", "ordinary"])
-def test_composed_function_keeps_valid_final_findings(monkeypatch, guard):
-    install_composed_investigator(monkeypatch)
+def test_composed_function_keeps_valid_final_findings(monkeypatch, guard, installed_investigator):
     controls.test_existing_final_correction_and_failure_guards(monkeypatch, guard)
 
 
@@ -172,14 +196,12 @@ def test_composed_function_keeps_valid_final_findings(monkeypatch, guard):
     "verified_empty", "verified_unfetched", "contradicted_empty",
     "nonstring_url", "nonstring_quote",
 ])
-def test_composed_function_reaches_fit_arena_and_cache_incomplete(monkeypatch, guard):
-    install_composed_investigator(monkeypatch)
+def test_composed_function_reaches_fit_arena_and_cache_incomplete(monkeypatch, guard, installed_investigator):
     controls.test_rejected_final_packet_stays_incomplete_through_fit_arena_and_cache(monkeypatch, guard)
 
 
 @pytest.mark.parametrize("fault", ["401", "403", "429", "502", "503"])
-def test_composed_function_preserves_provider_failure_priority(monkeypatch, fault):
-    install_composed_investigator(monkeypatch)
+def test_composed_function_preserves_provider_failure_priority(monkeypatch, fault, installed_investigator):
     controls.test_rejected_final_packet_preserves_provider_failure(monkeypatch, fault)
 
 

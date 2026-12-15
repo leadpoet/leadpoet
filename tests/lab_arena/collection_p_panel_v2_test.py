@@ -1065,7 +1065,7 @@ def test_970_chains_onto_966_and_registers_only_the_four_route_canary_rosters():
                              _constants(_sql(CRUSOE_ROSTERS)))
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_970) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
-               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + spec.SOL_STAGES + SOLO_963 + SOLO_965
+               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965
                + SOLO_966 + SOLO_970)
     assert SOLO_970 + SOLO_971 == tuple(stages[0] for stages in spec.PICK_STAGES.values())
     routes = ("parasail/fp8", "cohere/fp8", "makora/fp8", "inference-net/fp8/us")
@@ -1119,7 +1119,7 @@ def test_971_chains_onto_970_and_registers_only_the_five_more_route_canary_roste
                              _constants(_sql(PICK_ROSTERS)))
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_971) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
-               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + spec.SOL_STAGES + SOLO_963 + SOLO_965
+               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965
                + SOLO_966 + SOLO_970 + SOLO_971)
     assert SOLO_970 + SOLO_971 == tuple(stages[0] for stages in spec.PICK_STAGES.values())
     routes = ("featherless/fp8", "inference-net/fp8", "pareto-inference/fp8", "relace/prime", "relace/fp4")

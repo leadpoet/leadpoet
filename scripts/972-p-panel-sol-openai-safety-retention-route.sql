@@ -26,7 +26,7 @@
 --
 -- Admits three canary queue-priority scope digests (2 slots, 600,000 micro-USD of caps each): 6 slots and
 -- 1,800,000 micro-USD in all, at most 2.34 USD of SN71 subnet emissions at the 1.30x reward rate. Every
--- other slot stays unapproved until a later migration approves it. Requires 966.
+-- other slot stays unapproved until a later migration approves it. Requires 971.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='5s';
@@ -67,6 +67,15 @@ DECLARE
  pp_flash1214_crusoe_p10 constant text:='pool-e78384c98b4dbd75eeee8fe50811aff22308b0669c83ed3033e62eb179eec605';
  pp_flash1214_crusoe_p9 constant text:='pool-038100f43542b526af4290e97f3c97d9b7dc1f8119602a2be2c11b1fbaa1a3d0';
  pp_flash1214_crusoe_p8 constant text:='pool-70f11540f14c6015ee0d416ff59f10f977d0e3080f2df94dedc41c6a0fa491ca';
+ pp_flash1214_pick_parasail_p10_off constant text:='pool-45b08186dffdbee72b43fc0c5aa381518a126b0d208022710530a4bfaa8bcdc0';
+ pp_flash1214_pick_cohere_p10_off constant text:='pool-297b02b7939606d239da4dedb0f4b4aad5e1b1ca654c8fbf27f5f95a354cb4af';
+ pp_flash1214_pick_makora_p10_off constant text:='pool-e9dc55a841d60de6005736f329b2db9f3bfd4aaeb6c6782c6af8a82be9990cd8';
+ pp_flash1214_pick_inferencenetus_p10_off constant text:='pool-3d52493c68e4a38524492bc9629fa102c520982d4d49724376d7f344406388d8';
+ pp_flash1214_pick_featherless_p10_off constant text:='pool-6c8efc4cf2fb196f2bb5d70edc8920b05759791255788231583d26dfbb3a137d';
+ pp_flash1214_pick_inferencenet_p10_off constant text:='pool-6821231bfe1cdc4d319b944fd883f1bc7d647adf60b902658915fd13da95ec05';
+ pp_flash1214_pick_pareto_p10_off constant text:='pool-428b31d379359e3037454da03e244b85bbdd9ef2df3e0b07da679ee42241214b';
+ pp_flash1214_pick_relaceprime_p10_off constant text:='pool-1a27a4eca2455db24187de3743eaa561153197518ed6b11637e3ab11c86a7dd4';
+ pp_flash1214_pick_relacefp4_p10_off constant text:='pool-c3f6baf87cedc2ae991fb4659208982734e2e1c1614a4a00314c0a28e34865e4';
  pp_sol_openai_p10 constant text:='pool-34ade4f73a68da883146e45f12344aec339d06d005f079a79e8d5cc739cca1a4';
  pp_sol_openai_p9 constant text:='pool-fab0aa601bdcb816cec47606ce53d7f3b20507a83dfb2b8be589d93449fa560b';
  pp_sol_openai_p8 constant text:='pool-b3462b9490daa24c71cd8eb979fd6e7a0d3ab9253a4b6bbd10cac5d8714ce62e';
@@ -152,21 +161,21 @@ DECLARE
   "PH8-s40000184","PH8-s40000185","PH8-s40000186","PH8-s40000187","PH8-s40000188","PH8-s40000189","PH8-s40000190","PH8-s40000191",
   "PH8-s40000192","PH8-s40000193","PH8-s40000194","PH8-s40000195","PH8-s40000196","PH8-s40000197","PH8-s40000198","PH8-s40000199"]'::jsonb;
  r record; pp_scenarios jsonb; pp_models jsonb; pp_routes jsonb; pp_caps jsonb; pp_prices jsonb; disabled integer;
- -- 966 left this list closing each evaluation function's named-batch predicate; 972 appends the Sol openai rosters.
- marker text:=quote_literal(pp_opus_p10)||','||quote_literal(pp_opus_p9)||','||quote_literal(pp_opus_p8)||','||quote_literal(pp_pro_kimi_p9p10_off)||','||quote_literal(pp_qwen_flash_p9p10_off)||','||quote_literal(pp_mistral_nemotron_p9p10_off)||','||quote_literal(pp_sol_p10)||','||quote_literal(pp_sol_p9)||','||quote_literal(pp_sol_p8)||','||quote_literal(pp_pro_p10_off)||','||quote_literal(pp_pro_p9_off)||','||quote_literal(pp_flash1214_p10_off)||','||quote_literal(pp_flash1214_p9_off)||','||quote_literal(pp_flash1214_p8_off)||','||quote_literal(pp_flash1214_p10)||','||quote_literal(pp_flash1214_p9)||','||quote_literal(pp_flash1214_p8)||','||quote_literal(pp_flash1214_parasail_p10_off)||','||quote_literal(pp_flash1214_parasail_p9_off)||','||quote_literal(pp_flash1214_parasail_p8_off)||','||quote_literal(pp_flash1214_parasail_p10)||','||quote_literal(pp_flash1214_parasail_p9)||','||quote_literal(pp_flash1214_parasail_p8)||','||quote_literal(pp_kimi_p10_off)||','||quote_literal(pp_kimi_p9_off)||','||quote_literal(pp_flash1214_crusoe_p10_off)||','||quote_literal(pp_flash1214_crusoe_p9_off)||','||quote_literal(pp_flash1214_crusoe_p8_off)||','||quote_literal(pp_flash1214_crusoe_p10)||','||quote_literal(pp_flash1214_crusoe_p9)||','||quote_literal(pp_flash1214_crusoe_p8)||')';
- extended text:=quote_literal(pp_opus_p10)||','||quote_literal(pp_opus_p9)||','||quote_literal(pp_opus_p8)||','||quote_literal(pp_pro_kimi_p9p10_off)||','||quote_literal(pp_qwen_flash_p9p10_off)||','||quote_literal(pp_mistral_nemotron_p9p10_off)||','||quote_literal(pp_sol_p10)||','||quote_literal(pp_sol_p9)||','||quote_literal(pp_sol_p8)||','||quote_literal(pp_pro_p10_off)||','||quote_literal(pp_pro_p9_off)||','||quote_literal(pp_flash1214_p10_off)||','||quote_literal(pp_flash1214_p9_off)||','||quote_literal(pp_flash1214_p8_off)||','||quote_literal(pp_flash1214_p10)||','||quote_literal(pp_flash1214_p9)||','||quote_literal(pp_flash1214_p8)||','||quote_literal(pp_flash1214_parasail_p10_off)||','||quote_literal(pp_flash1214_parasail_p9_off)||','||quote_literal(pp_flash1214_parasail_p8_off)||','||quote_literal(pp_flash1214_parasail_p10)||','||quote_literal(pp_flash1214_parasail_p9)||','||quote_literal(pp_flash1214_parasail_p8)||','||quote_literal(pp_kimi_p10_off)||','||quote_literal(pp_kimi_p9_off)||','||quote_literal(pp_flash1214_crusoe_p10_off)||','||quote_literal(pp_flash1214_crusoe_p9_off)||','||quote_literal(pp_flash1214_crusoe_p8_off)||','||quote_literal(pp_flash1214_crusoe_p10)||','||quote_literal(pp_flash1214_crusoe_p9)||','||quote_literal(pp_flash1214_crusoe_p8)||','||quote_literal(pp_sol_openai_p10)||','||quote_literal(pp_sol_openai_p9)||','||quote_literal(pp_sol_openai_p8)||')';
+ -- 971 left this list closing each evaluation function's named-batch predicate; 972 appends the Sol openai rosters.
+ marker text:=quote_literal(pp_opus_p10)||','||quote_literal(pp_opus_p9)||','||quote_literal(pp_opus_p8)||','||quote_literal(pp_pro_kimi_p9p10_off)||','||quote_literal(pp_qwen_flash_p9p10_off)||','||quote_literal(pp_mistral_nemotron_p9p10_off)||','||quote_literal(pp_sol_p10)||','||quote_literal(pp_sol_p9)||','||quote_literal(pp_sol_p8)||','||quote_literal(pp_pro_p10_off)||','||quote_literal(pp_pro_p9_off)||','||quote_literal(pp_flash1214_p10_off)||','||quote_literal(pp_flash1214_p9_off)||','||quote_literal(pp_flash1214_p8_off)||','||quote_literal(pp_flash1214_p10)||','||quote_literal(pp_flash1214_p9)||','||quote_literal(pp_flash1214_p8)||','||quote_literal(pp_flash1214_parasail_p10_off)||','||quote_literal(pp_flash1214_parasail_p9_off)||','||quote_literal(pp_flash1214_parasail_p8_off)||','||quote_literal(pp_flash1214_parasail_p10)||','||quote_literal(pp_flash1214_parasail_p9)||','||quote_literal(pp_flash1214_parasail_p8)||','||quote_literal(pp_kimi_p10_off)||','||quote_literal(pp_kimi_p9_off)||','||quote_literal(pp_flash1214_crusoe_p10_off)||','||quote_literal(pp_flash1214_crusoe_p9_off)||','||quote_literal(pp_flash1214_crusoe_p8_off)||','||quote_literal(pp_flash1214_crusoe_p10)||','||quote_literal(pp_flash1214_crusoe_p9)||','||quote_literal(pp_flash1214_crusoe_p8)||','||quote_literal(pp_flash1214_pick_parasail_p10_off)||','||quote_literal(pp_flash1214_pick_cohere_p10_off)||','||quote_literal(pp_flash1214_pick_makora_p10_off)||','||quote_literal(pp_flash1214_pick_inferencenetus_p10_off)||','||quote_literal(pp_flash1214_pick_featherless_p10_off)||','||quote_literal(pp_flash1214_pick_inferencenet_p10_off)||','||quote_literal(pp_flash1214_pick_pareto_p10_off)||','||quote_literal(pp_flash1214_pick_relaceprime_p10_off)||','||quote_literal(pp_flash1214_pick_relacefp4_p10_off)||')';
+ extended text:=quote_literal(pp_opus_p10)||','||quote_literal(pp_opus_p9)||','||quote_literal(pp_opus_p8)||','||quote_literal(pp_pro_kimi_p9p10_off)||','||quote_literal(pp_qwen_flash_p9p10_off)||','||quote_literal(pp_mistral_nemotron_p9p10_off)||','||quote_literal(pp_sol_p10)||','||quote_literal(pp_sol_p9)||','||quote_literal(pp_sol_p8)||','||quote_literal(pp_pro_p10_off)||','||quote_literal(pp_pro_p9_off)||','||quote_literal(pp_flash1214_p10_off)||','||quote_literal(pp_flash1214_p9_off)||','||quote_literal(pp_flash1214_p8_off)||','||quote_literal(pp_flash1214_p10)||','||quote_literal(pp_flash1214_p9)||','||quote_literal(pp_flash1214_p8)||','||quote_literal(pp_flash1214_parasail_p10_off)||','||quote_literal(pp_flash1214_parasail_p9_off)||','||quote_literal(pp_flash1214_parasail_p8_off)||','||quote_literal(pp_flash1214_parasail_p10)||','||quote_literal(pp_flash1214_parasail_p9)||','||quote_literal(pp_flash1214_parasail_p8)||','||quote_literal(pp_kimi_p10_off)||','||quote_literal(pp_kimi_p9_off)||','||quote_literal(pp_flash1214_crusoe_p10_off)||','||quote_literal(pp_flash1214_crusoe_p9_off)||','||quote_literal(pp_flash1214_crusoe_p8_off)||','||quote_literal(pp_flash1214_crusoe_p10)||','||quote_literal(pp_flash1214_crusoe_p9)||','||quote_literal(pp_flash1214_crusoe_p8)||','||quote_literal(pp_flash1214_pick_parasail_p10_off)||','||quote_literal(pp_flash1214_pick_cohere_p10_off)||','||quote_literal(pp_flash1214_pick_makora_p10_off)||','||quote_literal(pp_flash1214_pick_inferencenetus_p10_off)||','||quote_literal(pp_flash1214_pick_featherless_p10_off)||','||quote_literal(pp_flash1214_pick_inferencenet_p10_off)||','||quote_literal(pp_flash1214_pick_pareto_p10_off)||','||quote_literal(pp_flash1214_pick_relaceprime_p10_off)||','||quote_literal(pp_flash1214_pick_relacefp4_p10_off)||','||quote_literal(pp_sol_openai_p10)||','||quote_literal(pp_sol_openai_p9)||','||quote_literal(pp_sol_openai_p8)||')';
  consume_fn regprocedure:='public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure;
  v2_fn regprocedure:='public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)'::regprocedure;
- multi_turn_966 text;
+ multi_turn_971 text;
  multi_turn text;
  f regprocedure; body text; attrs jsonb; expected integer; scope text;
 BEGIN
- IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters WHERE batch_id=pp_flash1214_crusoe_p8)
- THEN RAISE EXCEPTION 'migration 972 requires migration 966'; END IF;
- multi_turn_966:=format('CASE WHEN total IN (96,160,200,600) AND b.batch_id NOT IN (%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L) THEN 1',
-                        pp_opus_p10,pp_opus_p9,pp_opus_p8,pp_sol_p10,pp_sol_p9,pp_sol_p8,pp_pro_p10_off,pp_pro_p9_off,pp_flash1214_p10_off,pp_flash1214_p9_off,pp_flash1214_p8_off,pp_flash1214_p10,pp_flash1214_p9,pp_flash1214_p8,pp_flash1214_parasail_p10_off,pp_flash1214_parasail_p9_off,pp_flash1214_parasail_p8_off,pp_flash1214_parasail_p10,pp_flash1214_parasail_p9,pp_flash1214_parasail_p8,pp_kimi_p10_off,pp_kimi_p9_off,pp_flash1214_crusoe_p10_off,pp_flash1214_crusoe_p9_off,pp_flash1214_crusoe_p8_off,pp_flash1214_crusoe_p10,pp_flash1214_crusoe_p9,pp_flash1214_crusoe_p8);
- multi_turn:=format('CASE WHEN total IN (96,160,200,600) AND b.batch_id NOT IN (%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L) THEN 1',
-                    pp_opus_p10,pp_opus_p9,pp_opus_p8,pp_sol_p10,pp_sol_p9,pp_sol_p8,pp_pro_p10_off,pp_pro_p9_off,pp_flash1214_p10_off,pp_flash1214_p9_off,pp_flash1214_p8_off,pp_flash1214_p10,pp_flash1214_p9,pp_flash1214_p8,pp_flash1214_parasail_p10_off,pp_flash1214_parasail_p9_off,pp_flash1214_parasail_p8_off,pp_flash1214_parasail_p10,pp_flash1214_parasail_p9,pp_flash1214_parasail_p8,pp_kimi_p10_off,pp_kimi_p9_off,pp_flash1214_crusoe_p10_off,pp_flash1214_crusoe_p9_off,pp_flash1214_crusoe_p8_off,pp_flash1214_crusoe_p10,pp_flash1214_crusoe_p9,pp_flash1214_crusoe_p8,pp_sol_openai_p10,pp_sol_openai_p9,pp_sol_openai_p8);
+ IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters WHERE batch_id=pp_flash1214_pick_relacefp4_p10_off)
+ THEN RAISE EXCEPTION 'migration 972 requires migration 971'; END IF;
+ multi_turn_971:=format('CASE WHEN total IN (96,160,200,600) AND b.batch_id NOT IN (%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L) THEN 1',
+                        pp_opus_p10,pp_opus_p9,pp_opus_p8,pp_sol_p10,pp_sol_p9,pp_sol_p8,pp_pro_p10_off,pp_pro_p9_off,pp_flash1214_p10_off,pp_flash1214_p9_off,pp_flash1214_p8_off,pp_flash1214_p10,pp_flash1214_p9,pp_flash1214_p8,pp_flash1214_parasail_p10_off,pp_flash1214_parasail_p9_off,pp_flash1214_parasail_p8_off,pp_flash1214_parasail_p10,pp_flash1214_parasail_p9,pp_flash1214_parasail_p8,pp_kimi_p10_off,pp_kimi_p9_off,pp_flash1214_crusoe_p10_off,pp_flash1214_crusoe_p9_off,pp_flash1214_crusoe_p8_off,pp_flash1214_crusoe_p10,pp_flash1214_crusoe_p9,pp_flash1214_crusoe_p8,pp_flash1214_pick_parasail_p10_off,pp_flash1214_pick_cohere_p10_off,pp_flash1214_pick_makora_p10_off,pp_flash1214_pick_inferencenetus_p10_off,pp_flash1214_pick_featherless_p10_off,pp_flash1214_pick_inferencenet_p10_off,pp_flash1214_pick_pareto_p10_off,pp_flash1214_pick_relaceprime_p10_off,pp_flash1214_pick_relacefp4_p10_off);
+ multi_turn:=format('CASE WHEN total IN (96,160,200,600) AND b.batch_id NOT IN (%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L) THEN 1',
+                    pp_opus_p10,pp_opus_p9,pp_opus_p8,pp_sol_p10,pp_sol_p9,pp_sol_p8,pp_pro_p10_off,pp_pro_p9_off,pp_flash1214_p10_off,pp_flash1214_p9_off,pp_flash1214_p8_off,pp_flash1214_p10,pp_flash1214_p9,pp_flash1214_p8,pp_flash1214_parasail_p10_off,pp_flash1214_parasail_p9_off,pp_flash1214_parasail_p8_off,pp_flash1214_parasail_p10,pp_flash1214_parasail_p9,pp_flash1214_parasail_p8,pp_kimi_p10_off,pp_kimi_p9_off,pp_flash1214_crusoe_p10_off,pp_flash1214_crusoe_p9_off,pp_flash1214_crusoe_p8_off,pp_flash1214_crusoe_p10,pp_flash1214_crusoe_p9,pp_flash1214_crusoe_p8,pp_flash1214_pick_parasail_p10_off,pp_flash1214_pick_cohere_p10_off,pp_flash1214_pick_makora_p10_off,pp_flash1214_pick_inferencenetus_p10_off,pp_flash1214_pick_featherless_p10_off,pp_flash1214_pick_inferencenet_p10_off,pp_flash1214_pick_pareto_p10_off,pp_flash1214_pick_relaceprime_p10_off,pp_flash1214_pick_relacefp4_p10_off,pp_sol_openai_p10,pp_sol_openai_p9,pp_sol_openai_p8);
 
  -- The same units as each panel's azure Sol roster, in the same order; only the route differs.
  FOR r IN SELECT * FROM (VALUES
@@ -221,10 +230,10 @@ BEGIN
  SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs
  FROM pg_proc p WHERE p.oid=consume_fn AND p.proowner='lab_arena_owner'::regrole;
  IF strpos(body,multi_turn)=0 THEN
-  IF cardinality(string_to_array(body,multi_turn_966))<>2 THEN
+  IF cardinality(string_to_array(body,multi_turn_971))<>2 THEN
    RAISE EXCEPTION 'unexpected evaluation turn limit in %',consume_fn;
   END IF;
-  EXECUTE replace(body,multi_turn_966,multi_turn);
+  EXECUTE replace(body,multi_turn_971,multi_turn);
   IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=consume_fn) IS DISTINCT FROM attrs
    THEN RAISE EXCEPTION 'evaluation function privileges changed in %',consume_fn; END IF;
  END IF;
@@ -232,7 +241,7 @@ BEGIN
  SELECT pg_get_expr(conbin,conrelid) INTO STRICT body FROM pg_constraint
  WHERE conrelid='public.collection_jobs'::regclass AND conname='collection_synthetic_key_scope' AND contype='c';
  IF strpos(body,pp_sol_openai_p10)=0 THEN
-  IF strpos(body,pp_flash1214_crusoe_p8)=0
+  IF strpos(body,pp_flash1214_pick_relacefp4_p10_off)=0
      OR strpos(body,pp_sol_openai_p9)>0 OR strpos(body,pp_sol_openai_p8)>0
   THEN RAISE EXCEPTION 'unexpected synthetic key scope predecessor'; END IF;
   scope:=body;

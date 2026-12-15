@@ -108,11 +108,12 @@ def test_every_roster_model_keeps_the_reviewed_ranked_policy_and_no_other_model_
     assert campaign.FRONTIER_MODELS == (ranked_campaign.OPUS,) and campaign.SOL_MODELS == (ranked_campaign.SOL,)
     assert campaign.DEFAULT_MODELS == (campaign.ROSTER_MODELS + campaign.FRONTIER_MODELS + campaign.SOL_MODELS
                                        + campaign.FLASH_1214_MODELS)
-    # Flash 1214 runs on Cloudflare only, with the same zero-retention, no-fallback policy as every arm.
+    # Flash 1214 runs on crusoe/fp8 only (the backup route of Poet PR 704), with the same zero-retention, no-fallback policy
+    # as every arm.
     flash = campaign.provider_policy(ranked_campaign.DEEPSEEK_V41_FLASH_1214)
     assert flash == campaign.provider_policy(ranked_campaign.DEEPSEEK_V41_FLASH_1214, True)
     assert (flash["only"], flash["zdr"], flash["data_collection"], flash["allow_fallbacks"]) == (
-        ["cloudflare"], True, "deny", False)
+        ["crusoe/fp8"], True, "deny", False)
     assert ranked_campaign.DEEPSEEK_V41_FLASH_1214 not in ranked_campaign.ALL_ROUTES
     assert campaign.provider_policy(ranked_campaign.SOL) == ranked_campaign.provider_policy(ranked_campaign.SOL)
     assert campaign.provider_policy(ranked_campaign.SOL)["zdr"] is True

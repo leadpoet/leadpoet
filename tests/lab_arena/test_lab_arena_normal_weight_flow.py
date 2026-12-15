@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import io
 import json
-import socketserver
 import subprocess
 import urllib.error
 import urllib.request
@@ -44,6 +43,7 @@ from tests.lab_arena.lab_arena_pg_harness import (
     database_with_lab_arena_migration,
 )
 from tests.lab_arena.test_lab_arena_service_round import (
+    local_worker_socket_polling,
     Harness, _run_stage_one_to_scoring, _start_round, promotion_repository,
     assert_canary_absent, CANARY_KEYS, FakeProviderTransport, price_table, daily_icps,
 )
@@ -527,17 +527,6 @@ def _public_api(key, clock):
         "https://arena.example", keypair=key, network="finney", netuid=71,
         now=lambda: clock().timestamp(),
     )
-
-
-@pytest.fixture(autouse=True)
-def local_worker_socket_polling(monkeypatch):
-    """Avoid a half-second shutdown wait per in-process fixture assignment."""
-    serve_forever = socketserver.ThreadingUnixStreamServer.serve_forever
-
-    def serve_local(server, poll_interval=0.01):
-        return serve_forever(server, poll_interval=poll_interval)
-
-    monkeypatch.setattr(socketserver.ThreadingUnixStreamServer, "serve_forever", serve_local)
 
 
 @pytest.fixture(autouse=True)

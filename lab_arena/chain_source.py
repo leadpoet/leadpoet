@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
+from functools import cache
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 from leadpoet_canonical.attested_v2 import sha256_json
@@ -275,6 +276,9 @@ class ValidatorChainSourceV2:
             netuid=int(netuid), subnet_epoch_index=int(subnet_epoch_index)
         )
 
+        # The search only visits finalized heights. Bind subsequent storage
+        # and event checks to the same verified hashes for this proof alone.
+        @cache
         def block_hash(number: int) -> str:
             return normalize_raw_hash(
                 archive('chain_getBlockHash', [int(number)]),

@@ -1,9 +1,14 @@
-"""Single-model open-teacher rosters (migration 963), evaluation only.
+"""Single-model open-teacher rosters (migrations 963, 965 and 966), evaluation only.
 
 Wave 1, roster A (Poet-26B docs/component-gap-read.md, amended by Poet PR 687): DeepSeek V4 Pro alone on
 deepinfra/fp8 with reasoning off, on contact-P10 and contact-P9, one roster per panel. DeepSeek V4.1 Flash
 1214 (Poet PR 688) on Cloudflare, on contact-P10, contact-P9 (v1) and heldout-P8 (v2), reasoning off
 (effort "none") and provider default. Every slot is capped at 0.15 USD.
+
+Migration 965: the Flash 1214 arm reruns on parasail/fp8 (Poet PR 704) and the Cloudflare stages retire;
+wave 1, roster B (Poet PR 687) runs Kimi K3.1 Pro alone on deepinfra/bf16 with reasoning off.
+Migration 966: parasail/fp8 returned 429 at concurrency 1, so the arm moves to its backup crusoe/fp8 and the
+parasail stages retire too.
 """
 
 from hashlib import sha256
@@ -37,7 +42,32 @@ STAGES = {
     "flash1214_p10": ("contact-P10", "v1", FLASH, "cloudflare", False, 1),
     "flash1214_p9": ("contact-P9", "v1", FLASH, "cloudflare", False, 1),
     "flash1214_p8": ("heldout-P8", "v2", FLASH, "cloudflare", False, 1),
+    "flash1214_parasail_p10_off": ("contact-P10", "v1", FLASH, "parasail/fp8", True, 1),
+    "flash1214_parasail_p9_off": ("contact-P9", "v1", FLASH, "parasail/fp8", True, 1),
+    "flash1214_parasail_p8_off": ("heldout-P8", "v2", FLASH, "parasail/fp8", True, 1),
+    "flash1214_parasail_p10": ("contact-P10", "v1", FLASH, "parasail/fp8", False, 1),
+    "flash1214_parasail_p9": ("contact-P9", "v1", FLASH, "parasail/fp8", False, 1),
+    "flash1214_parasail_p8": ("heldout-P8", "v2", FLASH, "parasail/fp8", False, 1),
+    "kimi_p10_off": ("contact-P10", "v1", KIMI_K31_PRO, "deepinfra/bf16", True, 2),
+    "kimi_p9_off": ("contact-P9", "v1", KIMI_K31_PRO, "deepinfra/bf16", True, 2),
+    "flash1214_crusoe_p10_off": ("contact-P10", "v1", FLASH, "crusoe/fp8", True, 1),
+    "flash1214_crusoe_p9_off": ("contact-P9", "v1", FLASH, "crusoe/fp8", True, 1),
+    "flash1214_crusoe_p8_off": ("heldout-P8", "v2", FLASH, "crusoe/fp8", True, 1),
+    "flash1214_crusoe_p10": ("contact-P10", "v1", FLASH, "crusoe/fp8", False, 1),
+    "flash1214_crusoe_p9": ("contact-P9", "v1", FLASH, "crusoe/fp8", False, 1),
+    "flash1214_crusoe_p8": ("heldout-P8", "v2", FLASH, "crusoe/fp8", False, 1),
 }
+RETIRED = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off", "flash1214_p10", "flash1214_p9", "flash1214_p8",
+           "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
+           "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8")
+BOUND = [stage for stage in STAGES if stage not in RETIRED]
+OPUS = {"contact-P10": "opus_p10", "contact-P9": "opus_p9", "heldout-P8": "opus_p8"}
+
+
+def test_the_stage_table_is_this_files_and_only_old_flash_routes_retire():
+    assert spec.SOLO_STAGES == tuple(STAGES) and spec.RETIRED_STAGES == RETIRED
+    assert {stage: row[4] for stage, row in spec.SOLO_STAGES_TABLE.items()} == {
+        stage: row[3] for stage, row in STAGES.items()}
 
 
 @pytest.mark.parametrize("stage", list(STAGES))
@@ -61,7 +91,7 @@ def test_each_single_model_stage_runs_its_panel_once_at_the_capped_slot(stage):
         spec.OFF_EXPERIMENT, "evaluation_only", "live", 13000)
     assert manifest["split"] == ("open_teacher_reasoning_off_read" if off else "open_teacher_provider_default_read")
     # Same units, in the same order, as the frontier arm's roster for this panel.
-    assert [row[2] for row in slots] == [row[2] for row in spec.plan("opus_" + stage.split("_")[1])[2]]
+    assert [row[2] for row in slots] == [row[2] for row in spec.plan(OPUS[panel])[2]]
     receipt, summary = preview(stage, "canary")
     assert [row[1] for row in receipt["slots"]] == list(range(canary))
     assert summary["maximum_inference_microusd"] == 150_000 * canary
@@ -80,15 +110,28 @@ def test_roster_a_keeps_pro_kimis_settings_and_pro_kimi_keeps_its_batch():
         assert solo["settings"] == manifest["settings"] and solo["arms"][0] == manifest["arms"][0]
         assert solo["cases"] == [case for case in manifest["cases"]
                                  if case in solo["cases"]] and len(solo["cases"]) == 200
-    # DeepSeek V4 Pro's reasoning-off requests bind to roster A now; Kimi's still bind to pro_kimi.
+    # DeepSeek V4 Pro's reasoning-off requests bind to roster A, Kimi's to roster B; none to pro_kimi.
     assert spec.reasoning_off_stage(PRO, P10) == "pro_p10_off" and spec.reasoning_off_stage(PRO, P9) == "pro_p9_off"
-    assert spec.reasoning_off_stage(KIMI_K31_PRO, P9) == "pro_kimi_p9p10_off"
+    assert spec.reasoning_off_stage(KIMI_K31_PRO, P10) == "kimi_p10_off"
+    assert spec.reasoning_off_stage(KIMI_K31_PRO, P9) == "kimi_p9_off"
     assert spec.reasoning_off_stage(PRO, P8) is None and spec.reasoning_off_stage(PRO, P8, "v2") is None
+    assert spec.reasoning_off_stage(KIMI_K31_PRO, P8) is None and spec.reasoning_off_stage(KIMI_K31_PRO, P8, "v2") is None
 
 
-def test_flash_binds_each_setting_to_its_own_stage_and_nothing_else():
+def test_roster_b_keeps_roster_as_settings_and_pro_kimi_keeps_its_frozen_kimi_route():
+    pair = spec.plan("pro_kimi_p9p10_off")[0]
+    assert spec.stage_routes("pro_kimi_p9p10_off") == {PRO: "deepinfra/fp8", KIMI_K31_PRO: "baseten/fp8"}
+    assert campaign.route(KIMI_K31_PRO, True) == "deepinfra/bf16" == ranked_campaign.ALL_ROUTES[KIMI_K31_PRO]
+    for stage, pro in (("kimi_p10_off", "pro_p10_off"), ("kimi_p9_off", "pro_p9_off")):
+        manifest, roster_a = spec.plan(stage)[0], spec.plan(pro)[0]
+        assert manifest["settings"] == roster_a["settings"] == pair["settings"]
+        assert manifest["settings"]["provider_reasoning"] == "off" and manifest["cases"] == roster_a["cases"]
+        assert manifest["arms"] == [{**pair["arms"][1], "route": "deepinfra/bf16"}]
+
+
+def test_flash_binds_each_setting_to_its_own_crusoe_stage_and_nothing_else():
     for stage, (panel, protocol, model, _, off, _) in STAGES.items():
-        if model != FLASH:
+        if model != FLASH or stage in RETIRED:
             continue
         unit = UNIT_OF[panel]
         if off:
@@ -118,7 +161,7 @@ def test_flash_off_requests_send_effort_none_and_pass_the_vault_check(monkeypatc
         on = campaign.build_request(P9, FLASH, opening, protocol)
         off = campaign.build_request(P9, FLASH, opening, protocol, True)
         assert "reasoning" not in on and off["reasoning"] == {"effort": "none"}
-        assert on["provider"] == off["provider"] and off["provider"]["only"] == ["cloudflare"]
+        assert on["provider"] == off["provider"] and off["provider"]["only"] == ["crusoe/fp8"]
         assert {k: v for k, v in off.items() if k != "reasoning"} == on
         assert with_options(off) == off  # the vault's own body check admits it
     # DeepSeek V4 Pro keeps the pair stages' switch; only Flash 1214 runs reasoning off under v2.
@@ -179,7 +222,7 @@ def _consume(doc, calls):
     return gateway.consume(SimpleNamespace(rpc=rpc), doc, envelope.reservation_mac(TOKEN.encode(), doc))
 
 
-@pytest.mark.parametrize("stage", list(STAGES))
+@pytest.mark.parametrize("stage", BOUND)
 @pytest.mark.parametrize("turn", [0, 2])
 def test_each_request_is_bound_to_its_own_stage_batch_and_priced_on_its_route(gate, stage, turn):
     panel, protocol, model, route, off, _ = STAGES[stage]
@@ -191,15 +234,24 @@ def test_each_request_is_bound_to_its_own_stage_batch_and_priced_on_its_route(ga
     assert (args["p_scenario"], args["p_model"], args["p_hash"]) == (
         cases.scenario_id(UNIT_OF[panel]), model, doc["request_hash"])
     # Flash 1214 is off its ranked route, so its own roster prices it (strict zero retention, no allowance).
+    # Kimi runs on its ranked route, which prices it as every ranked evaluation.
     assert gate == [(model, route, stage if model == FLASH else None)]
 
 
 REFUSALS = {
-    # Flash 1214 runs only on Cloudflare, and only on its own panels.
+    # Flash 1214 runs only on crusoe/fp8, and only on its own panels; Cloudflare and parasail/fp8 are retired.
     "flash_other_route": (lambda: _doc(FLASH, P9, off=True, route="relace/fp4"), "policy"),
+    "flash_off_cloudflare": (lambda: _doc(FLASH, P9, off=True, route="cloudflare"), "policy"),
+    "flash_default_cloudflare": (lambda: _doc(FLASH, P10, off=False, route="cloudflare"), "policy"),
+    "flash_p8_cloudflare": (lambda: _doc(FLASH, P8, off=True, route="cloudflare", protocol="v2"), "policy"),
+    "flash_off_parasail": (lambda: _doc(FLASH, P9, off=True, route="parasail/fp8"), "policy"),
+    "flash_default_parasail": (lambda: _doc(FLASH, P10, off=False, route="parasail/fp8"), "policy"),
+    "flash_p8_parasail": (lambda: _doc(FLASH, P8, off=True, route="parasail/fp8", protocol="v2"), "policy"),
+    # Kimi's reasoning-off requests no longer run on the pair stage's baseten/fp8.
+    "kimi_off_baseten": (lambda: _doc(KIMI_K31_PRO, P9, off=True, route="baseten/fp8"), "policy"),
     "flash_off_brief": (lambda: _doc(FLASH, next(unit for unit in cases.units()
                                                  if cases.parse_unit(unit)[0] == "V3-BRIEF-REVIEW-DEV"),
-                                     off=True, route="cloudflare", protocol="v2"), "policy"),
+                                     off=True, route="crusoe/fp8", protocol="v2"), "policy"),
     # DeepSeek V4 Pro has no reasoning-off stage on heldout-P8.
     "pro_off_p8": (lambda: _doc(PRO, P8, off=True, route="deepinfra/fp8", protocol="v2"), "policy"),
 }
@@ -214,7 +266,24 @@ def test_the_gateway_refuses_requests_outside_the_single_model_stages(gate, case
     assert calls == []
 
 
-def test_flash_1214_is_priced_only_under_the_strict_filter_on_cloudflare(monkeypatch):
+def test_retired_rows_replay_only_on_their_frozen_route():
+    assert campaign.provider_policy(FLASH, True, "cloudflare")["only"] == ["cloudflare"]
+    assert campaign.provider_policy(FLASH, False, "cloudflare")["only"] == ["cloudflare"]
+    assert campaign.provider_policy(KIMI_K31_PRO, True, "baseten/fp8")["only"] == ["baseten/fp8"]
+    assert campaign.provider_policy(FLASH, True, "parasail/fp8")["only"] == ["parasail/fp8"]
+    assert campaign.provider_policy(FLASH, False, "parasail/fp8")["only"] == ["parasail/fp8"]
+    assert campaign.provider_policy(FLASH, True, "crusoe/fp8") == campaign.provider_policy(FLASH, True)
+    for model, off, other in ((FLASH, True, "relace/fp4"), (KIMI_K31_PRO, False, "baseten/fp8"),
+                              (PRO, True, "cloudflare")):
+        with pytest.raises(campaign.PPanelCampaignError):
+            campaign.provider_policy(model, off, other)
+    # Every stage's own route is one its rows replay on.
+    for stage in spec.ALL_STAGES:
+        for model, route in spec.stage_routes(stage).items():
+            assert campaign.provider_policy(model, spec.stage_reasoning_off(stage), route)["only"] == [route]
+
+
+def test_flash_1214_is_priced_only_under_the_strict_filter(monkeypatch):
     from lab_arena import collection_prices
 
     assert FLASH not in collection_prices.SAFETY_RETENTION_ROSTERS.values()
@@ -226,3 +295,16 @@ def test_flash_1214_is_priced_only_under_the_strict_filter_on_cloudflare(monkeyp
     with pytest.raises(ValueError, match="structured output"):
         ranked_campaign.validate_catalog(FLASH, {**endpoint, "supported_parameters": ["max_tokens"]})
     assert ranked_campaign.REVISIONS[FLASH] == "deepseek/deepseek-v4.1-flash-20261214"
+
+
+def test_the_runner_never_claims_a_roster_whose_frozen_route_no_request_names():
+    from lab_arena import collection_p_panel_worker as worker
+
+    unrunnable = set(RETIRED) | {"pro_kimi_p9p10_off"}
+    assert {stage for stage in spec.ALL_STAGES if not worker.stage_runnable(stage)} == unrunnable
+    claims = []
+    intake = SimpleNamespace(claim_pool=lambda *args, **kwargs: claims.append(args) or None)
+    for stage in sorted(unrunnable):
+        raw = SimpleNamespace(raw={"stage": stage})
+        assert worker.execute(raw, None, intake, None, None, None, None, None, 0) == 0
+    assert claims == []

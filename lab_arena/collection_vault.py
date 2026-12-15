@@ -526,7 +526,7 @@ def consume(database, document, caller):
                 # These models run only on their own named stages, never on the job-row path.
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             # Sol is priced only through its own roster's named safety-retention allowance. A model off
-            # its ranked route (Flash 1214 on Cloudflare) is priced on its own roster's routes, under
+            # its ranked route (Flash 1214 on crusoe/fp8) is priced on its own roster's routes, under
             # the strict zero-retention filter (no allowance names those rosters).
             if (stage in collection_p_panel_spec.SOL_STAGES
                     or (stage in collection_p_panel_spec.SOLO_STAGES

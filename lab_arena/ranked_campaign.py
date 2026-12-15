@@ -14,7 +14,7 @@ KIMI_K31_PRO = "moonshotai/kimi-k3.1-pro"
 MISTRAL_LARGE_4 = "mistralai/mistral-large-4-0"
 NEMOTRON_SUPER = "nvidia/nemotron-3.5-super-vl"
 DEEPSEEK_V41_FLASH = "deepseek/deepseek-v4.1-flash-1017"
-# Released December 14 (MIT). It runs only on its own P-panel rosters, on Cloudflare, so it is not in
+# Released December 14 (MIT). It runs only on its own P-panel rosters (P_PANEL_FLASH_1214_ROUTES), so it is not in
 # ALL_ROUTES: every route map that equals ALL_ROUTES keeps its exact keys.
 DEEPSEEK_V41_FLASH_1214 = "deepseek/deepseek-v4.1-flash-1214"
 INKLING_SMALL = "thinkingmachines/inkling-2-small"
@@ -97,9 +97,18 @@ P_PANEL_SOL_ROUTES = {SOL: ALL_ROUTES[SOL]}
 # The open-teacher read's wave 1, roster A (Poet-26B docs/component-gap-read.md, amended by Poet PR 687):
 # DeepSeek V4 Pro alone, reasoning off, on its standing route, one roster per panel.
 P_PANEL_PRO_ROUTES = {DEEPSEEK_V4_PRO: ALL_ROUTES[DEEPSEEK_V4_PRO]}
-# DeepSeek V4.1 Flash 1214 (Poet PR 688): Cloudflare only, its one strict zero-retention endpoint
-# without safety retention that also has structured output.
-P_PANEL_FLASH_1214_ROUTES = {DEEPSEEK_V41_FLASH_1214: "cloudflare"}
+# DeepSeek V4.1 Flash 1214 (Poet PR 688) first ran on Cloudflare (migration 963). Cloudflare kept
+# rate-limiting it, so Poet PR 704 moved the arm to parasail/fp8: strict zero retention without safety
+# retention, structured output and the reasoning-effort setting, at Cloudflare's price. Its requests now
+# name parasail/fp8 only; the Cloudflare rosters keep their frozen route map and are no longer bound.
+# parasail/fp8 then returned 429 on the first canary at concurrency 1 (December 14), so the arm moved
+# once more, to its backup route crusoe/fp8 (same filter, 0.21/0.876 USD per million tokens).
+P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES = {DEEPSEEK_V41_FLASH_1214: "cloudflare"}
+P_PANEL_FLASH_1214_PARASAIL_ROUTES = {DEEPSEEK_V41_FLASH_1214: "parasail/fp8"}
+P_PANEL_FLASH_1214_ROUTES = {DEEPSEEK_V41_FLASH_1214: "crusoe/fp8"}
+# The open-teacher read's wave 1, roster B (Poet PR 687): Kimi K3.1 Pro alone, reasoning off, on its
+# ranked route deepinfra/bf16 (structured output), not on the pair stage's baseten/fp8 (none).
+P_PANEL_KIMI_ROUTES = {KIMI_K31_PRO: ALL_ROUTES[KIMI_K31_PRO]}
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
 EVALUATION_ROUTE_SETS = (
@@ -110,7 +119,8 @@ EVALUATION_ROUTE_SETS = (
     GTM_SOL_SONNET_ROUTES, GTM_OPUS_SOL_ROUTES, GTM_OPEN27B_ROUTES, GTM_KIMI_MISTRAL_ROUTES,
     GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, *EMAIL_RL_ROUTE_SETS,
     *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, P_PANEL_PRO_ROUTES,
-    P_PANEL_FLASH_1214_ROUTES, ALL_ROUTES,
+    P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES, P_PANEL_FLASH_1214_PARASAIL_ROUTES, P_PANEL_FLASH_1214_ROUTES,
+    P_PANEL_KIMI_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -193,7 +203,8 @@ PRICE_LIMITS = {
     MISTRAL_LARGE_4: (1.0, 3.0),
     NEMOTRON_SUPER: (0.3, 1.0),
     DEEPSEEK_V41_FLASH: (0.3, 1.2),
-    # Cloudflare lists 0.15/0.60 on December 14; the ceiling is the 1017 release's.
+    # Cloudflare and parasail/fp8 list 0.15/0.60 and crusoe/fp8 0.21/0.876 on December 14; the ceiling is
+    # the 1017 release's.
     DEEPSEEK_V41_FLASH_1214: (0.3, 1.2),
     INKLING_SMALL: (0.5, 1.5),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.

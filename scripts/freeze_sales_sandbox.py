@@ -16,6 +16,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 from typing import NamedTuple
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -71,6 +72,7 @@ SUBNET_ARM_NAMES = (
 )
 MAX_ROW = 128 << 20
 MAX_BUFFERED_PACK = 1 << 20
+DEFAULT_SHORT_WORDS = 256
 INPUT_SHA = re.compile(r"[0-9a-f]{64}")
 POOL_ID = re.compile(r"(?:pool|dv)-[0-9a-f]{64}")
 ARM_ORDER = tuple(f"A{n}" for n in range(1, 15))
@@ -1165,235 +1167,219 @@ def _comparison_dir(bundle, index):
     return bundle if index == 0 else bundle / f"comparison-{index}"
 
 
-def freeze(
-    root,
-    dest,
-    *,
-    snapshot=None,
-    short_words=256,
-    variant_family="P9",
-    second_family="P10",
-    additional_comparisons=(),
-    node_rows=(),
-    restated=(),
-    student_model=None,
-    student_revisions=(),
-):
-    families = [(variant_family, second_family), *additional_comparisons]
-    if dest.exists() or not 1 <= short_words <= 4096 or any(a == b for a, b in families):
-        raise ValueError("invalid or existing training output")
-    if student_model is not None and (
-        not isinstance(student_model, str)
-        or student_model.lower() not in APPROVED_STUDENTS
-    ):
-        raise ValueError("unknown or unapproved student model")
-    allowed_revisions = normalize_student_revisions(student_revisions)
-    if allowed_revisions and (len(allowed_revisions) != 1 or not student_model):
-        raise ValueError("select one student model and one active checkpoint per training freeze")
-    selected_student = student_model.lower() if student_model is not None else None
-    if snapshot is None:
-        snapshot = json.loads(read_file(root / "current.json"))["snapshot"]
-    case_map = _CaseMap()
-    eligible = []
-    corrections = {}
-    plain_forks, bounded_forks = {}, {}
-    pair_student_models = {}
-    pair_revisions = {}
-    distinct_pair_runs = set()
-    provenance = {}
-    diagnostic_pairs = Counter()
-    restatement_models = {}
-    lineage = sha256()
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
-        bundle = Path(temp) / "bundle"
-        bundle.mkdir(mode=0o700)
-        with ZipFile(bundle / "sources.zip", "x", compression=ZIP_DEFLATED) as z:
+class _FreezeInputs:
+    """One source archive and its selection indexes, built in deterministic input order."""
 
-            def add(row, pair, source, node):
-                fields = _run_fields(
-                    row, short_words, node=node, student_revisions=allowed_revisions, for_archive=not node
+    def __init__(self, short_words, allowed_revisions):
+        self.short_words = short_words
+        self.allowed_revisions = allowed_revisions
+        self.diagnostic_restatements = {}
+        self.case_map = _CaseMap()
+        self.eligible = []
+        self.corrections = {}
+        self.plain_forks, self.bounded_forks = {}, {}
+        self.pair_student_models = {}
+        self.pair_revisions = {}
+        self.distinct_pair_runs = set()
+        self.provenance = {}
+        self.diagnostic_pairs = Counter()
+        self.restatement_models = {}
+        self.lineage = sha256()
+
+    def add_export(self, z, root, snapshot):
+        for row, pair, source in packs(root, snapshot):
+            self.add(z, row, pair, source, node=False)
+
+    def add(self, z, row, pair, source, *, node):
+        fields = _run_fields(
+            row, self.short_words, node=node, student_revisions=self.allowed_revisions, for_archive=not node
+        )
+        if fields["run"] in self.provenance:
+            raise ValueError("duplicate source ID")
+
+        # Diagnostics contribute to the case map but never enter preference matching.
+        reason = training_export_exclusion(row)
+        if reason:
+            o = _RunFacts(**fields, context=None)
+            _validate_unmatched(row, o)
+            self.case_map.add(o, reason)
+        else:
+            o = _selection_observation(row, fields, initial_context(row))
+            self.eligible.append(o)
+        blob = encoded(row)
+        row_hash = sha256(blob).hexdigest()
+        prefix = "diagnostics/" if reason else ""
+        archive_entry(z, prefix + "runs/" + o.run + ".jsonl", blob)
+        if pair is not None:
+            self._add_pair(z, row, pair, reason)
+        self.lineage.update(encoded([o.run, source, row_hash]))
+        self.provenance[o.run] = _RunSource(
+            source, row_hash, reason, mixed_checkpoint=o.origin == "verified_node_mixed_checkpoint"
+        )
+
+    def _add_pair(self, z, row, pair, reason):
+        run = row["run_id"]
+        pair = strip_pair_reasoning(pair)
+        if not reason and (flip := student_side_flip(pair)):
+            # The student's action is never a chosen target. The run trains, the pair does not.
+            self.diagnostic_pairs[flip] += 1
+            archive_entry(z, "diagnostics/pairs/" + run + ".jsonl", encoded(pair))
+            return
+        kind = validate_pair(row, pair)
+        if reason:
+            self.diagnostic_pairs[reason] += 1
+        else:
+            self.corrections[run] = kind
+            self.plain_forks[run] = correction_fingerprint(pair, 0, row["tools"])
+            self.bounded_forks[run] = correction_fingerprint(pair, self.short_words, row["tools"])
+            if _stripped_assistant_turn(pair["chosen"]) != _stripped_assistant_turn(pair["rejected"]):
+                self.distinct_pair_runs.add(run)
+            if kind == "student":
+                self.pair_student_models[run] = pair["student_model"].lower()
+                self.pair_revisions[run] = pair.get("student_model_revision")
+        prefix = "diagnostics/" if reason else ""
+        archive_entry(z, prefix + "pairs/" + run + ".jsonl", encoded(pair))
+
+    def add_restatements(self, z, restated, selected_student):
+        def teacher_by_id(run):
+            source = self.provenance.get(run)
+            if source is None:
+                raise ValueError("unknown teacher in frozen snapshot")
+            prefix = ""
+            if source.exclusion:
+                if source.exclusion not in EXPORT_EXCLUSIONS:
+                    raise ValueError("diagnostic teacher is ineligible for restatement")
+                # Still a valid teacher; its restatements are kept out of training below.
+                prefix = "diagnostics/"
+            teacher = read_member(z, f"{prefix}runs/{run}.jsonl")
+            o = _RunFacts(**_run_fields(teacher, self.short_words), context=None)
+            if (
+                o.collection not in ("C1", "C2", "C4")
+                or not o.passed
+                or o.role == "student"
+            ):
+                raise ValueError(
+                    "teacher is outside the released training collection"
                 )
-                if fields["run"] in provenance:
-                    raise ValueError("duplicate source ID")
+            return teacher
 
-                # Diagnostics contribute to the case map but never enter preference matching.
-                reason = training_export_exclusion(row)
-                if reason:
-                    o = _RunFacts(**fields, context=None)
-                    _validate_unmatched(row, o)
-                    case_map.add(o, reason)
-                else:
-                    o = _selection_observation(row, fields, initial_context(row))
-                    eligible.append(o)
-                blob = encoded(row)
-                row_hash = sha256(blob).hexdigest()
-                prefix = "diagnostics/" if reason else ""
-                archive_entry(z, prefix + "runs/" + o.run + ".jsonl", blob)
-                if pair is not None:
-                    pair = strip_pair_reasoning(pair)
-                    if not reason and (flip := student_side_flip(pair)):
-                        # The student's action is never a chosen target: the run trains, the pair does not.
-                        diagnostic_pairs[flip] += 1
-                        archive_entry(z, "diagnostics/pairs/" + o.run + ".jsonl", encoded(pair))
-                        pair = None
-                if pair is not None:
-                    kind = validate_pair(row, pair)
-                    if reason:
-                        diagnostic_pairs[reason] += 1
-                    else:
-                        corrections[o.run] = kind
-                        plain_forks[o.run] = correction_fingerprint(pair, 0, row["tools"])
-                        bounded_forks[o.run] = correction_fingerprint(pair, short_words, row["tools"])
-                        if _stripped_assistant_turn(
-                            pair["chosen"]
-                        ) != _stripped_assistant_turn(pair["rejected"]):
-                            distinct_pair_runs.add(o.run)
-                        if kind == "student":
-                            pair_student_models[o.run] = pair["student_model"].lower()
-                            pair_revisions[o.run] = pair.get("student_model_revision")
-                    archive_entry(z, prefix + "pairs/" + o.run + ".jsonl", encoded(pair))
-                lineage.update(encoded([o.run, source, row_hash]))
-                provenance[o.run] = _RunSource(
-                    source, row_hash, reason, mixed_checkpoint=o.origin == "verified_node_mixed_checkpoint"
+        records = restated(teacher_by_id) if callable(restated) else restated
+        for rec in records:
+            key = rec["run_id"]
+            if (
+                key in self.provenance
+                or key in self.restatement_models
+                or key in self.diagnostic_restatements
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
+            ):
+                raise ValueError("duplicate or invalid restatement ID")
+            rec_model = rec.get("student_model") or rec.get("model")
+            if not is_approved_student_checkpoint(
+                rec_model,
+                rec.get("model_revision"),
+                extra_revisions=self.allowed_revisions,
+            ):
+                raise ValueError(
+                    "student training source differs from the approved untuned weights"
                 )
+            if selected_student is not None and rec_model.lower() != selected_student:
+                continue
+            # A restatement trains on the student's own action and its teacher's target. Either
+            # written with reasoning, or a teacher excluded only for that, keeps it out of training.
+            teacher = self.provenance.get(rec["teacher_run_id"])
+            reason = reasoning_extraction_exclusion(dict(rec, model=rec_model))
+            if not reason and teacher is not None and teacher.exclusion in EXPORT_EXCLUSIONS:
+                reason = teacher.exclusion
+            if reason:
+                self.diagnostic_restatements[key] = reason
+                archive_entry(z, "diagnostics/restatements/" + key + ".jsonl", encoded(rec))
+                continue
+            teacher_by_id(rec["teacher_run_id"])
+            self.restatement_models[key] = (rec_model.lower(), rec["model_revision"])
+            archive_entry(z, "restatements/" + key + ".jsonl", encoded(rec))
+            self.lineage.update(encoded([key, digest(rec)]))
 
-            for row, pair, source in packs(root, snapshot):
-                add(row, pair, source, False)
-            for row, source in node_rows:
-                if selected_student is None or row["model"].lower() == selected_student:
-                    add(row, None, source, True)
-
-            def teacher_by_id(run):
-                source = provenance.get(run)
-                if source is None:
-                    raise ValueError("unknown teacher in frozen snapshot")
-                prefix = ""
-                if source.exclusion:
-                    if source.exclusion not in EXPORT_EXCLUSIONS:
-                        raise ValueError("diagnostic teacher is ineligible for restatement")
-                    # Still a valid teacher; its restatements are kept out of training below.
-                    prefix = "diagnostics/"
-                teacher = read_member(z, f"{prefix}runs/{run}.jsonl")
-                o = _RunFacts(**_run_fields(teacher, short_words), context=None)
-                if (
-                    o.collection not in ("C1", "C2", "C4")
-                    or not o.passed
-                    or o.role == "student"
-                ):
-                    raise ValueError(
-                        "teacher is outside the released training collection"
-                    )
-                return teacher
-
-            diagnostic_restatements = {}
-            records = restated(teacher_by_id) if callable(restated) else restated
-            for rec in records:
-                key = rec["run_id"]
-                if (
-                    key in provenance
-                    or key in restatement_models
-                    or key in diagnostic_restatements
-                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key)
-                ):
-                    raise ValueError("duplicate or invalid restatement ID")
-                rec_model = rec.get("student_model") or rec.get("model")
-                if not is_approved_student_checkpoint(
-                    rec_model,
-                    rec.get("model_revision"),
-                    extra_revisions=allowed_revisions,
-                ):
-                    raise ValueError(
-                        "student training source differs from the approved untuned weights"
-                    )
-                if selected_student is not None and rec_model.lower() != selected_student:
-                    continue
-                # A restatement trains on the student's own action and its teacher's target. Either
-                # written with reasoning, or a teacher excluded only for that, keeps it out of training.
-                teacher = provenance.get(rec["teacher_run_id"])
-                reason = reasoning_extraction_exclusion(dict(rec, model=rec_model))
-                if not reason and teacher is not None and teacher.exclusion in EXPORT_EXCLUSIONS:
-                    reason = teacher.exclusion
-                if reason:
-                    diagnostic_restatements[key] = reason
-                    archive_entry(z, "diagnostics/restatements/" + key + ".jsonl", encoded(rec))
-                    continue
-                teacher_by_id(rec["teacher_run_id"])
-                restatement_models[key] = (rec_model.lower(), rec["model_revision"])
-                archive_entry(z, "restatements/" + key + ".jsonl", encoded(rec))
-                lineage.update(encoded([key, digest(rec)]))
-
-        # A closed ZipFile still owns its full member index. Release it before writing metadata.
-        del z
-        _write_provenance(bundle / "provenance.json", provenance)
-        del provenance
+    def write_metadata(self, bundle, snapshot, selected_student, families):
+        _write_provenance(bundle / "provenance.json", self.provenance)
+        del self.provenance
         # Selection already retains these runs. Group them only after releasing the ZIP
         # and provenance indexes. Exclusions keep the two sets of groups disjoint.
-        for o in eligible:
-            case_map.add(o, "")
-        case_counts = case_map.write(bundle / "case-map.jsonl")
-        del case_map
+        for o in self.eligible:
+            self.case_map.add(o, "")
+        case_counts = self.case_map.write(bundle / "case-map.jsonl")
+        del self.case_map
 
+        return self._write_recipes(bundle, snapshot, selected_student, families, case_counts)
+
+    def _infer_student(self):
         present_students = (
             {
                 o.model.lower()
-                for o in eligible
+                for o in self.eligible
                 if o.role == "student" and o.passed is not None and o.collection not in EFFORT_MEASUREMENTS
             }
-            | set(pair_student_models.values())
-            | {model for model, _ in restatement_models.values()}
+            | set(self.pair_student_models.values())
+            | {model for model, _ in self.restatement_models.values()}
         )
+        if len(present_students) > 1:
+            raise ValueError(
+                "multiple student models present; pass --student-model to isolate student training arms"
+            )
+        return next(iter(present_students), None)
+
+    def _write_recipes(self, bundle, snapshot, selected_student, families, case_counts):
         if selected_student is None:
-            if len(present_students) > 1:
-                raise ValueError(
-                    "multiple student models present; pass --student-model to isolate student training arms"
-                )
-            selected_student = next(iter(present_students), None)
-        active_revision = allowed_revisions[0] if allowed_revisions else APPROVED_STUDENTS.get(selected_student)
-        current = [o for o in eligible if o.origin not in {"verified_node", "verified_node_mixed_checkpoint"} or o.revision == active_revision]
+            selected_student = self._infer_student()
+        active_revision = self.allowed_revisions[0] if self.allowed_revisions else APPROVED_STUDENTS.get(selected_student)
+        current = [
+            o for o in self.eligible
+            if o.origin not in {"verified_node", "verified_node_mixed_checkpoint"} or o.revision == active_revision
+        ]
         current_restatements = {
-            run: model for run, (model, revision) in restatement_models.items()
+            run: model for run, (model, revision) in self.restatement_models.items()
             if revision == active_revision and not original_native_inkling(model, revision)
         }
         arms, comparisons = _common_arms(
             current,
-            corrections,
+            self.corrections,
             current_restatements.keys(),
             student_model=selected_student,
-            pair_student_models={run: model for run, model in pair_student_models.items()
-                                 if not pair_revisions[run] or pair_revisions[run] == active_revision},
+            pair_student_models={
+                run: model for run, model in self.pair_student_models.items()
+                if not self.pair_revisions[run] or self.pair_revisions[run] == active_revision
+            },
             restatement_models=current_restatements,
         )
         (bundle / "arms").mkdir(mode=0o700)
-        counts = _write_arms(bundle, arms, plain_forks=plain_forks, bounded_forks=bounded_forks)
+        counts = _write_arms(bundle, arms, plain_forks=self.plain_forks, bounded_forks=self.bounded_forks)
         del arms
         subnet_arms = make_subnet_arms(
-            eligible,
-            corrections,
+            self.eligible,
+            self.corrections,
             student_model=selected_student,
-            pair_student_models=pair_student_models,
-            distinct_pair_runs=distinct_pair_runs,
+            pair_student_models=self.pair_student_models,
+            distinct_pair_runs=self.distinct_pair_runs,
         )
         subnet_counts = _write_arms(bundle, subnet_arms)
         common = {
             "schema": "collection.sales-training-freeze.v3",
             "snapshot": snapshot,
             "source_sha256": _file_sha256(bundle / "sources.zip"),
-            "lineage_sha256": lineage.hexdigest(),
+            "lineage_sha256": self.lineage.hexdigest(),
             "provenance_sha256": _file_sha256(bundle / "provenance.json"),
             "case_map_sha256": _file_sha256(bundle / "case-map.jsonl"),
-            "short_reasoning_words": short_words,
+            "short_reasoning_words": self.short_words,
             "student_model": selected_student,
-            **({"student_revisions": list(allowed_revisions)} if allowed_revisions else {}),
+            **({"student_revisions": list(self.allowed_revisions)} if self.allowed_revisions else {}),
             **case_counts,
-            "training_eligible_runs": sum(o.passed is not None for o in eligible),
-            "retained_incomplete_runs": sum(o.passed is None for o in eligible),
-            **({"diagnostic_restatements": dict(Counter(diagnostic_restatements.values()))}
-               if diagnostic_restatements else {}),
-            "diagnostic_correction_pairs": dict(diagnostic_pairs),
+            "training_eligible_runs": sum(o.passed is not None for o in self.eligible),
+            "retained_incomplete_runs": sum(o.passed is None for o in self.eligible),
+            **({"diagnostic_restatements": dict(Counter(self.diagnostic_restatements.values()))}
+               if self.diagnostic_restatements else {}),
+            "diagnostic_correction_pairs": dict(self.diagnostic_pairs),
             "subnet_arm_counts": subnet_counts,
-            "positive_corrections": dict(Counter(corrections.values())),
-            "verified_restatements": len(restatement_models),
+            "positive_corrections": dict(Counter(self.corrections.values())),
+            "verified_restatements": len(self.restatement_models),
         }
         for index, (family, second) in enumerate(families):
             directory = _comparison_dir(bundle, index)
@@ -1417,6 +1403,93 @@ def freeze(
             (directory / "manifest.json").write_bytes(encoded(manifest))
             if index == 0:
                 primary = manifest
+        return primary
+
+
+@dataclass
+class PreparedExport:
+    """Single-use paid inputs. Fork before consuming so each model gets private indexes."""
+
+    root: Path
+    snapshot: str
+    path: Path
+    checksum: str
+    inputs: _FreezeInputs | None
+
+    def take(self, root, snapshot, destination, short_words, revisions):
+        if self.inputs is None:
+            raise ValueError("paid export already consumed")
+        if (root, snapshot, short_words, revisions) != (
+            self.root, self.snapshot, self.inputs.short_words, self.inputs.allowed_revisions
+        ):
+            raise ValueError("paid export inputs differ")
+        # Never append to the shared file. Verify the actual private copy before
+        # using any of its teachers or recording the completed archive's digest.
+        shutil.copyfile(self.path, destination)
+        if _file_sha256(destination) != self.checksum:
+            raise ValueError("paid export changed")
+        inputs, self.inputs = self.inputs, None
+        return inputs
+
+
+def prepare_export(root, snapshot, path):
+    """Build the student-independent prefix once for a paired hourly refresh."""
+    inputs = _FreezeInputs(DEFAULT_SHORT_WORDS, ())
+    with ZipFile(path, "x", compression=ZIP_DEFLATED) as z:
+        inputs.add_export(z, root, snapshot)
+    path.chmod(0o600)
+    return PreparedExport(root, snapshot, path, _file_sha256(path), inputs)
+
+
+def freeze(
+    root,
+    dest,
+    *,
+    snapshot=None,
+    short_words=DEFAULT_SHORT_WORDS,
+    variant_family="P9",
+    second_family="P10",
+    additional_comparisons=(),
+    node_rows=(),
+    restated=(),
+    student_model=None,
+    student_revisions=(),
+    prepared_export=None,
+):
+    families = [(variant_family, second_family), *additional_comparisons]
+    if dest.exists() or not 1 <= short_words <= 4096 or any(a == b for a, b in families):
+        raise ValueError("invalid or existing training output")
+    if student_model is not None and (
+        not isinstance(student_model, str)
+        or student_model.lower() not in APPROVED_STUDENTS
+    ):
+        raise ValueError("unknown or unapproved student model")
+    allowed_revisions = normalize_student_revisions(student_revisions)
+    if allowed_revisions and (len(allowed_revisions) != 1 or not student_model):
+        raise ValueError("select one student model and one active checkpoint per training freeze")
+    selected_student = student_model.lower() if student_model is not None else None
+    if snapshot is None:
+        snapshot = json.loads(read_file(root / "current.json"))["snapshot"]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        bundle = Path(temp) / "bundle"
+        bundle.mkdir(mode=0o700)
+        source = bundle / "sources.zip"
+        if prepared_export is None:
+            inputs = _FreezeInputs(short_words, allowed_revisions)
+        else:
+            inputs = prepared_export.take(root, snapshot, source, short_words, allowed_revisions)
+        with ZipFile(source, "x" if prepared_export is None else "a", compression=ZIP_DEFLATED) as z:
+            if prepared_export is None:
+                inputs.add_export(z, root, snapshot)
+            for row, address in node_rows:
+                if selected_student is None or row["model"].lower() == selected_student:
+                    inputs.add(z, row, None, address, node=True)
+            inputs.add_restatements(z, restated, selected_student)
+
+        # A closed ZipFile still owns its full member index. Release it before writing metadata.
+        del z
+        primary = inputs.write_metadata(bundle, snapshot, selected_student, families)
         for file in bundle.rglob("*"):
             if file.is_file():
                 file.chmod(0o600)

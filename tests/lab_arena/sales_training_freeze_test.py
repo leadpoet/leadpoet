@@ -781,3 +781,29 @@ def test_correction_recipes_count_distinct_supervised_forks(tmp_path, monkeypatc
     with ZipFile(bundle / "sources.zip") as source:
         assert sum(name.startswith("pairs/") for name in source.namelist()) == 4
         assert sum(name.startswith("runs/") for name in source.namelist()) == 4
+
+
+def test_prepared_export_binds_inputs_and_can_be_consumed_once(tmp_path, monkeypatch):
+    import zipfile
+
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 1024)
+    monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 2)
+    monkeypatch.setattr(f, "packs", lambda *_: correction_rows(f.CLOSE, "funded_failure"))
+    snapshot = "1" * 64
+    paid = f.prepare_export(tmp_path, snapshot, tmp_path / "paid.zip")
+    dest = tmp_path / "freeze"
+    for mismatch in ({"snapshot": "2" * 64}, {"snapshot": snapshot, "short_words": 12}):
+        with pytest.raises(ValueError, match="paid export inputs differ"):
+            f.freeze(tmp_path, dest, prepared_export=paid, **mismatch)
+        assert not dest.exists()
+
+    student = row("student", f.STUDENT, 1, True, student=True)
+    options = dict(snapshot=snapshot, student_model=f.STUDENT, node_rows=[(student, "signed")])
+    standalone = tmp_path / "standalone"
+    expected = f.freeze(tmp_path, standalone, **options)
+    assert f.freeze(tmp_path, dest, prepared_export=paid, **options) == expected
+    for path in standalone.rglob("*"):
+        if path.is_file():
+            assert (dest / path.relative_to(standalone)).read_bytes() == path.read_bytes()
+    with pytest.raises(ValueError, match="already consumed"):
+        f.freeze(tmp_path, tmp_path / "reused", prepared_export=paid, **options)

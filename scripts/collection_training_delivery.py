@@ -1,6 +1,6 @@
 """Refresh the private trainer download from one export snapshot and the admitted node bundles."""
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
@@ -127,21 +127,53 @@ def refresh(root, output, *, student_model=training.STUDENT):
 
 
 def refresh_models(root, directory, *, snapshot=None):
-    """Render both student comparisons from the same immutable paid export.
-
-    The two downloads share inputs but no outputs, and each build is single-threaded.
-    Inkling builds in a forked child while Qwen builds here, so the hourly refresh
-    takes the longer build instead of their sum. The content of each is unchanged.
-    """
+    """Pin both downloads to one export, even if the exporter advances mid-build."""
     with _publication_lock(directory):
         if snapshot is None:
             snapshot = json.loads(read_file(root / "watch" / "exports" / "current.json"))["snapshot"]
         qwen = directory / "qwen-training.tar.gz"
         inkling = directory / "inkling-training.tar.gz"
-        with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("fork")) as child:
-            pending = child.submit(_write_download, root, inkling, training.INKLING_STUDENT, snapshot)
-            yield qwen, _write_download(root, qwen, training.STUDENT, snapshot)
-            yield inkling, pending.result()
+
+        # Validating two current multi-GB downloads can itself be expensive.
+        # Join both checks before forking. An error in one cannot block its sibling.
+        with ThreadPoolExecutor(2) as checks:
+            first = checks.submit(_plan_download, root, qwen, training.STUDENT, snapshot)
+            second = checks.submit(_plan_download, root, inkling, training.INKLING_STUDENT, snapshot)
+
+        # Finish any valid rebuild before propagating a sibling's error in delivery order.
+        plans = [check.result() for check in (first, second) if check.exception() is None]
+        pending = [plan for plan in plans if plan is not None]
+        if len(pending) < 2:
+            for plan in pending:
+                plan.publish()
+            yield qwen, first.result() is not None
+            yield inkling, second.result() is not None
+            return
+
+        qwen_plan, inkling_plan = pending
+        with TemporaryDirectory(dir=directory) as temp:
+            paid = training.prepare_export(qwen_plan.exports, snapshot, Path(temp) / "paid.zip")
+            # Fork after closing the shared ZIP. Passing the indexes at worker
+            # initialization keeps them off the queue and preserves the SHA-256 state.
+            with ProcessPoolExecutor(
+                1, mp_context=multiprocessing.get_context("fork"), initializer=_inherit_export, initargs=(paid,)
+            ) as child:
+                inkling_result = child.submit(_publish_inkling, inkling_plan)
+                yield qwen, qwen_plan.publish(paid)
+                yield inkling, inkling_result.result()
+
+
+# Set only in the one-shot forked worker. The parent always passes its copy explicitly.
+_worker_export: training.PreparedExport
+
+
+def _inherit_export(paid):
+    global _worker_export
+    _worker_export = paid
+
+
+def _publish_inkling(plan):
+    return plan.publish(_worker_export)
 
 
 def _private_member(name, size):
@@ -240,7 +272,39 @@ def _publish_download(output, temp, identity, files, metadata):
     os.replace(staged, output)
 
 
+@dataclass(frozen=True)
+class _Download:
+    output: Path
+    identity: dict
+    exports: Path
+    nodes: list
+    restatements: list
+    agent: Path
+    poet: Path
+
+    def publish(self, paid=None):
+        identity = self.identity
+        with TemporaryDirectory(dir=self.output.parent) as td:
+            temp = Path(td)
+            bundle = temp / "freeze"
+            nodes, restated = training.signed_inputs(self.nodes, self.restatements, self.agent, self.poet)
+            (first, second), *additional = identity["comparisons"]
+            training.freeze(
+                self.exports, bundle, snapshot=identity["snapshot"], student_model=identity["model"],
+                node_rows=nodes, restated=restated, prepared_export=paid,
+                variant_family=first, second_family=second, additional_comparisons=additional,
+            )
+            files, metadata = _render_comparisons(bundle, temp, identity)
+            _publish_download(self.output, temp, identity, files, metadata)
+            return True
+
+
 def _write_download(root, output, student_model, snapshot):
+    plan = _plan_download(root, output, student_model, snapshot)
+    return plan.publish() if plan else False
+
+
+def _plan_download(root, output, student_model, snapshot):
     paid = root / "pilot" / "paid"
     if student_model not in (training.STUDENT, training.INKLING_STUDENT):
         raise ValueError("unapproved student delivery model")
@@ -250,10 +314,10 @@ def _write_download(root, output, student_model, snapshot):
     optional_hosted = student_model == training.INKLING_STUDENT and not found
     if snapshot is None:
         if optional_hosted and not (exports / "current.json").is_file():
-            return False
+            return None
         snapshot = json.loads(read_file(exports / "current.json"))["snapshot"]
     if optional_hosted and not hosted_student_released(paid / "offers", exports, snapshot, student_model):
-        return False
+        return None
     restatements = signed_student_inputs(paid / "restatement-bundles", "restatements.json", key, student_model)
     nodes, restated = list(found.values()), list(restatements.values())
     node_ids, restatement_ids = sorted(found), sorted(restatements)
@@ -266,20 +330,8 @@ def _write_download(root, output, student_model, snapshot):
                     ).strip(),
                     model=student_model, comparisons=[["P9", "P10"], ["P7", "P8"]])
     if current_download(output, identity):
-        return False
-    with TemporaryDirectory(dir=output.parent) as td:
-        temp = Path(td)
-        bundle = temp / "freeze"
-        node_rows, restated_rows = training.signed_inputs(nodes, restated, agent, poet)
-        (first, second), *additional = identity["comparisons"]
-        training.freeze(
-            exports, bundle, snapshot=snapshot, student_model=student_model,
-            node_rows=node_rows, restated=restated_rows,
-            variant_family=first, second_family=second, additional_comparisons=additional,
-        )
-        files, metadata = _render_comparisons(bundle, temp, identity)
-        _publish_download(output, temp, identity, files, metadata)
-        return True
+        return None
+    return _Download(output, identity, exports, nodes, restated, agent, poet)
 
 
 def main():

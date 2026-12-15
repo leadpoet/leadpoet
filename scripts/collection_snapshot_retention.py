@@ -68,7 +68,7 @@ _TOKEN = re.compile(rb"[0-9a-f]{64}")
 
 
 class RetentionError(Exception):
-    """The pass could not prove what is pinned, so it removed nothing."""
+    """Retention could not verify the current index or the pins for a batch."""
 
 
 def _snapshots(snapshots):
@@ -198,6 +198,22 @@ def _archived_digest(packed):
     return checksum.hexdigest()
 
 
+def _index_digest(path, output=None):
+    """Stream at most the size at open plus one byte, optionally into an archive."""
+    checksum = hashlib.sha256()
+    with open_bounded_file(path, maximum=export_index.MAX_INDEX_BYTES, private=False) as (stream, remaining):
+        while chunk := stream.read(min(export_index.CHUNK_BYTES, remaining + 1)):
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise RetentionError("private export index changed on disk")
+            checksum.update(chunk)
+            if output is not None:
+                output.write(chunk)
+        if remaining:
+            raise RetentionError("private export index changed on disk")
+    return checksum.hexdigest()
+
+
 def archive(objects, path, digest):
     """Store one pinned index once under its digest; return its object key."""
     key = ARCHIVE_PREFIX + digest + ".json.gz"
@@ -206,19 +222,10 @@ def archive(objects, path, digest):
         if _archived_digest(existing) != digest:
             raise RetentionError("archived export index differs from its digest")
         return key
-    checksum = hashlib.sha256()
     packed_stream = io.BytesIO()
-    with open_bounded_file(path, maximum=export_index.MAX_INDEX_BYTES, private=False) as (stream, size):
-        total = 0
-        with gzip.GzipFile(fileobj=packed_stream, mode="wb", compresslevel=6, mtime=0) as output:
-            while chunk := stream.read(export_index.CHUNK_BYTES):
-                total += len(chunk)
-                if total > size:
-                    raise RetentionError("private export index changed on disk")
-                checksum.update(chunk)
-                output.write(chunk)
-    if checksum.hexdigest() != digest:
-        raise RetentionError("private export index changed on disk")
+    with gzip.GzipFile(fileobj=packed_stream, mode="wb", compresslevel=6, mtime=0) as output:
+        if _index_digest(path, output) != digest:
+            raise RetentionError("private export index changed on disk")
     packed = packed_stream.getvalue()
     objects.put(key, packed)
     if objects.get_bounded(key, len(packed)) != packed:
@@ -244,10 +251,45 @@ def _write_state(directory, state):
 
 
 def _current(directory):
-    digest = json.loads((directory / "current.json").read_text())["snapshot"]
+    """Identify the pointer and its exact target without following symbolic links."""
+    try:
+        with open_bounded_file(directory / "current.json", maximum=1024, private=False) as (stream, size):
+            digest = json.loads(stream.read(size + 1))["snapshot"]
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise RetentionError("invalid current export pointer") from exc
     if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
         raise RetentionError("invalid current export pointer")
-    return digest
+    try:
+        info = (directory / "snapshots" / (digest + ".json")).lstat()
+    except FileNotFoundError as exc:
+        raise RetentionError("current export snapshot is missing") from exc
+    except OSError as exc:
+        raise RetentionError("could not stat current export snapshot") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise RetentionError("current export snapshot is not a regular file")
+    if not info.st_size:
+        raise RetentionError("current export snapshot is empty")
+    return digest, (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns)
+
+
+@contextmanager
+def _verified_publication(directory, dry_run, verified):
+    """Hash once outside the lock. If publication raced the read, verify its replacement."""
+    for _ in range(3):
+        target = _current(directory)
+        if target != verified:
+            digest, _ = target
+            path = directory / "snapshots" / (digest + ".json")
+            try:
+                if _index_digest(path) != digest:
+                    raise RetentionError("current export snapshot differs from its digest")
+            except (ValueError, OSError) as exc:
+                raise RetentionError("could not verify current export snapshot") from exc
+        with nullcontext() if dry_run else _publication_lock(directory):
+            if _current(directory) == target:
+                yield target
+                return
+    raise RetentionError("current export snapshot kept changing")
 
 
 @contextmanager
@@ -267,7 +309,7 @@ def prune(directory, scan_root, archive_store=None, *, now=None, dry_run=False, 
         return {"skipped": "no_current_index"}
     now = time.time() if now is None else now
     skip = (snapshots, directory / STATE_FILE)
-    current = _current(directory)
+    current, _ = _current(directory)
     listing = _snapshots(snapshots)
     old = {d for d, info in listing.items() if d != current and now - info.st_mtime >= keep_seconds}
     scan_started = time.time() - _CLOCK_MARGIN
@@ -278,14 +320,17 @@ def prune(directory, scan_root, archive_store=None, *, now=None, dry_run=False, 
                    archive_errors=0)
     doomed = sorted(old - pins)
     removed = set()
+    verified = None
     for start in range(0, len(doomed), DELETE_BATCH):
         batch = set(doomed[start:start + DELETE_BATCH])
-        with nullcontext() if dry_run else _publication_lock(directory):
+        with _verified_publication(directory, dry_run, verified) as verified:
+            current, _ = verified
             # A pin written since the scan began keeps its index.
             late, _ = referenced(scan_root, batch, skip, since=scan_started)
             pins |= late
             summary["late_pins"] += len(late)
-            current = _current(directory)
+            if _current(directory) != verified:
+                raise RetentionError("current export snapshot changed during the pin scan")
             for digest in sorted(batch - late):
                 path = snapshots / (digest + ".json")
                 try:

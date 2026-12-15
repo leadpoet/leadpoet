@@ -84,6 +84,128 @@ def test_preview_changes_nothing_and_apply_keeps_current_recent_and_pinned(lab, 
     assert present(snapshots) == {d["current"], d["recent"], d["proof"], d["freeze"]}
 
 
+@pytest.mark.parametrize("target_kind", ["missing", "directory", "symlink"])
+def test_invalid_current_target_fails_closed_before_deleting_history(lab, target_kind):
+    root, exports, snapshots, d = lab
+    target = snapshots / (d["current"] + ".json")
+    target.unlink()
+    if target_kind == "directory":
+        target.mkdir()
+    elif target_kind == "symlink":
+        target.symlink_to(snapshots / (d["recent"] + ".json"))
+    (exports / "current.json").write_text(json.dumps({"snapshot": d["current"]}))
+
+    with pytest.raises(retention.RetentionError, match="current export snapshot"):
+        retention.prune(exports, root)
+    assert d["proof"] in present(snapshots) and d["stale"] in present(snapshots)
+
+
+def test_empty_current_snapshot_fails_closed_before_deleting_history(lab):
+    root, exports, snapshots, d = lab
+    (snapshots / (d["current"] + ".json")).write_bytes(b"")
+
+    with pytest.raises(retention.RetentionError, match="current export snapshot is empty"):
+        retention.prune(exports, root)
+    assert present(snapshots) == set(d.values())
+
+
+@pytest.mark.parametrize("during_scan", [False, True])
+def test_nonempty_corruption_keeps_fallbacks(lab, monkeypatch, during_scan):
+    root, exports, snapshots, d = lab
+    target = snapshots / (d["current"] + ".json")
+    damaged = b"x" * target.stat().st_size
+    if during_scan:
+        real = retention._publication_lock
+
+        def lock(directory):
+            target.write_bytes(damaged)
+            return real(directory)
+
+        monkeypatch.setattr(retention, "_publication_lock", lock)
+    else:
+        target.write_bytes(damaged)
+    with pytest.raises(retention.RetentionError, match="current export snapshot"):
+        retention.prune(exports, root)
+    assert present(snapshots) == set(d.values())
+
+
+def test_truncated_current_pointer_fails_closed_before_deleting_history(lab):
+    root, exports, snapshots, _ = lab
+    (exports / "current.json").write_bytes(b"")
+
+    with pytest.raises(retention.RetentionError, match="invalid current export pointer"):
+        retention.prune(exports, root)
+    assert len(present(snapshots)) == 6
+
+
+def test_missing_current_target_at_locked_delete_boundary_fails_closed(lab, monkeypatch):
+    root, exports, snapshots, d = lab
+    real = retention._publication_lock
+
+    def lock(directory):
+        (directory / "current.json").write_text(json.dumps({"snapshot": "b" * 64}))
+        return real(directory)
+
+    monkeypatch.setattr(retention, "_publication_lock", lock)
+    with pytest.raises(retention.RetentionError, match="current export snapshot is missing"):
+        retention.prune(exports, root)
+    assert present(snapshots) == set(d.values())
+
+
+def test_current_lost_while_reading_late_pins_keeps_history(lab, monkeypatch):
+    root, exports, snapshots, d = lab
+    real = retention.referenced
+
+    def scan(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if "since" in kwargs:
+            (snapshots / (d["current"] + ".json")).unlink()
+        return result
+
+    monkeypatch.setattr(retention, "referenced", scan)
+    with pytest.raises(retention.RetentionError, match="current export snapshot"):
+        retention.prune(exports, root)
+    assert present(snapshots) == set(d.values()) - {d["current"]}
+
+
+def test_new_current_target_at_locked_delete_boundary_is_allowed(lab, monkeypatch):
+    from contextlib import contextmanager
+
+    root, exports, snapshots, d = lab
+    real = retention._publication_lock
+
+    @contextmanager
+    def lock(directory):
+        with real(directory):
+            monkeypatch.setattr(retention, "_publication_lock", real)
+            digest = index(snapshots, "published-during-pass", 0)
+            (directory / "current.json").write_text(json.dumps({"snapshot": digest}))
+            yield
+
+    monkeypatch.setattr(retention, "_publication_lock", lambda directory: lock(directory))
+    summary = retention.prune(exports, root)
+    assert summary["removed"] == 2
+    assert len(present(snapshots)) == 5 and d["stale"] not in present(snapshots)
+
+
+@pytest.mark.parametrize("change", [-1, 1])
+def test_current_read_is_bounded_by_its_open_size(lab, monkeypatch, change):
+    from contextlib import contextmanager
+
+    root, exports, snapshots, d = lab
+    real = retention.open_bounded_file
+
+    @contextmanager
+    def resized(path, **kwargs):
+        with real(path, **kwargs) as (stream, size):
+            yield stream, size + change if path.parent == snapshots else size
+
+    monkeypatch.setattr(retention, "open_bounded_file", resized)
+    with pytest.raises(retention.RetentionError):
+        retention.prune(exports, root)
+    assert present(snapshots) == set(d.values())
+
+
 def test_private_reads_allocate_for_the_observed_size_and_reject_growth(tmp_path, monkeypatch):
     from contextlib import contextmanager
     from io import BytesIO

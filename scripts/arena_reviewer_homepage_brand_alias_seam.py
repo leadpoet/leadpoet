@@ -11,7 +11,7 @@ from __future__ import annotations
 import ast
 import hashlib
 
-from scripts.arena_reviewer_investigation_finality_seam import _named_bindings
+from scripts.arena_reviewer_investigation_finality_seam import _binding_index
 
 CORRECTION_ID = "verified_homepage_brand_legal_identity_v1"
 SCORER = "qualification/scoring/lead_scorer.py"
@@ -247,10 +247,11 @@ SIGNATURES = {
 }
 
 
-def _function(module: ast.Module, name: str, kind: type = ast.FunctionDef) -> ast.AST:
+def _function(module: ast.Module, bindings: dict[str, list[ast.AST]],
+              name: str, kind: type = ast.FunctionDef) -> ast.AST:
     nodes = [node for node in module.body
              if isinstance(node, kind) and node.name == name]
-    if (len(nodes) != 1 or _named_bindings(module, name) != nodes
+    if (len(nodes) != 1 or bindings.get(name, []) != nodes
             or nodes[0].decorator_list):
         raise HomepageBrandAliasSeamError("brand function binding is missing or ambiguous")
     if name in SIGNATURES:
@@ -271,9 +272,9 @@ def _reason_if(function: ast.FunctionDef, reason: str) -> ast.If:
     return nodes[0]
 
 
-def _prompt_span(path: str, module: ast.Module) -> tuple:
+def _prompt_span(path: str, module: ast.Module, bindings: dict[str, list[ast.AST]]) -> tuple:
     if path == SCORER:
-        owner = _function(module, "_llm_reverify_company", ast.AsyncFunctionDef)
+        owner = _function(module, bindings, "_llm_reverify_company", ast.AsyncFunctionDef)
         guards = [node for node in ast.walk(owner) if isinstance(node, ast.If)
                   and isinstance(node.test, ast.Name) and node.test.id == "verified_identity"]
         if (len(guards) != 1 or guards[0].orelse or len(guards[0].body) != 1
@@ -287,7 +288,7 @@ def _prompt_span(path: str, module: ast.Module) -> tuple:
                  and node.func.value.id == "json" and node.func.attr == "dumps"]
         old, new = OLD_SCORER_PROMPT, NEW_SCORER_PROMPT
     else:
-        owner = _function(module, "investigate_company_evidence", ast.AsyncFunctionDef)
+        owner = _function(module, bindings, "investigate_company_evidence", ast.AsyncFunctionDef)
         documents = [node for node in owner.body if isinstance(node, ast.Assign)
                      and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
                      and node.targets[0].id == "input_document" and isinstance(node.value, ast.Dict)]
@@ -301,9 +302,9 @@ def _prompt_span(path: str, module: ast.Module) -> tuple:
     return owner, sites[0].lineno - 1, sites[0].end_lineno, old, new, ()
 
 
-def _owned_spans(path: str, module: ast.Module) -> list[tuple]:
+def _owned_spans(path: str, module: ast.Module, bindings: dict[str, list[ast.AST]]) -> list[tuple]:
     if path == FIT:
-        function = _function(module, "company_quality_receipt_matches_claim")
+        function = _function(module, bindings, "company_quality_receipt_matches_claim")
         assignments = [node for node in function.body if isinstance(node, ast.Assign)
                        and any(isinstance(target, ast.Name) and target.id == "raw_aliases"
                                for target in node.targets)]
@@ -312,13 +313,13 @@ def _owned_spans(path: str, module: ast.Module) -> list[tuple]:
         return [(function, assignments[0].lineno - 1, function.end_lineno,
                  OLD_HOST, NEW_HOST, ("brand",))]
     if path == INVESTIGATOR:
-        return [_prompt_span(path, module)]
-    projector = _function(module, "_verified_homepage_identity_anchor")
+        return [_prompt_span(path, module, bindings)]
+    projector = _function(module, bindings, "_verified_homepage_identity_anchor")
     anchors = [node for node in ast.walk(projector) if isinstance(node, ast.If)
                and isinstance(node.test, ast.Name) and node.test.id == "brand"]
     if len(anchors) != 1:
         raise HomepageBrandAliasSeamError("raw homepage brand projection is missing or ambiguous")
-    web = _function(module, "_web_identity_receipt")
+    web = _function(module, bindings, "_web_identity_receipt")
     first = _reason_if(web, "verified_legal_name_initialism")
     following = _reason_if(web, "verified_formal_legal_name_alias")
     if first.lineno >= following.lineno:
@@ -328,7 +329,7 @@ def _owned_spans(path: str, module: ast.Module) -> list[tuple]:
          OLD_PROJECTOR, NEW_PROJECTOR, ()),
         (web, first.lineno - 1, following.lineno - 1,
          OLD_WEB, NEW_WEB, ("homepage_brand", "homepage_legal_aliases")),
-        _prompt_span(path, module),
+        _prompt_span(path, module, bindings),
     ]
 
 
@@ -340,9 +341,10 @@ def _convert_file(path: str, source: bytes) -> tuple[bytes, set[str]]:
         raise HomepageBrandAliasSeamError("brand source must be UTF-8 Python") from exc
     if "\r" in text:
         raise HomepageBrandAliasSeamError("brand source must use LF newlines")
+    bindings = _binding_index(module)
     lines = text.splitlines(keepends=True)
     if path == FIT:
-        helper = _function(module, "verified_homepage_brand_name")
+        helper = _function(module, bindings, "verified_homepage_brand_name")
         if "".join(lines[helper.lineno - 1:helper.end_lineno]) != BRAND_HELPER:
             raise HomepageBrandAliasSeamError("unrecognized verified brand dependency")
     elif path == SCORER:
@@ -350,10 +352,10 @@ def _convert_file(path: str, source: bytes) -> tuple[bytes, set[str]]:
                    and node.module == "qualification.scoring.company_fit_decision"
                    for alias in node.names
                    if alias.name == "verified_homepage_brand_name" and alias.asname is None]
-        if len(imports) != 1 or _named_bindings(module, "verified_homepage_brand_name") != imports:
+        if len(imports) != 1 or bindings.get("verified_homepage_brand_name", []) != imports:
             raise HomepageBrandAliasSeamError("verified brand dependency binding is ambiguous")
     states, replacements = set(), []
-    for owner, start, end, old, new, introduced in _owned_spans(path, module):
+    for owner, start, end, old, new, introduced in _owned_spans(path, module, bindings):
         block = "".join(lines[start:end])
         if block == old:
             state = "original"

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import ast
 
-from scripts.arena_reviewer_investigation_finality_seam import _named_bindings
+from scripts.arena_reviewer_investigation_finality_seam import _binding_index
 
 CORRECTION_ID = "verified_homepage_linkedin_conflict_schema_repair_v1"
 REASON = "web_linkedin_conflicts_with_verified_homepage"
@@ -121,9 +121,10 @@ NEW_PROMPT = r'''        identity_conflict_repair = (
 '''
 
 
-def _function(module: ast.Module, name: str, kind: type) -> ast.AST:
+def _function(module: ast.Module, bindings: dict[str, list[ast.AST]],
+              name: str, kind: type) -> ast.AST:
     nodes = [node for node in module.body if isinstance(node, kind) and node.name == name]
-    if len(nodes) != 1 or _named_bindings(module, name) != nodes:
+    if len(nodes) != 1 or bindings.get(name, []) != nodes:
         raise HomepageLinkedinConflictSeamError("identity function binding is missing or ambiguous")
     if nodes[0].decorator_list:
         raise HomepageLinkedinConflictSeamError("identity function must not be decorated")
@@ -138,8 +139,9 @@ def convert_homepage_linkedin_conflict_seam(source: bytes) -> bytes:
         raise HomepageLinkedinConflictSeamError("identity source must be UTF-8 Python") from exc
     if "\r" in text:
         raise HomepageLinkedinConflictSeamError("identity source must use LF newlines")
-    web = _function(module, "_web_identity_receipt", ast.FunctionDef)
-    verifier = _function(module, "_llm_reverify_company", ast.AsyncFunctionDef)
+    bindings = _binding_index(module)
+    web = _function(module, bindings, "_web_identity_receipt", ast.FunctionDef)
+    verifier = _function(module, bindings, "_llm_reverify_company", ast.AsyncFunctionDef)
     dispatches = [node for node in web.body if isinstance(node, ast.If)
                   and any(isinstance(child, ast.Constant) and child.value == REASON
                           for child in ast.walk(node))]

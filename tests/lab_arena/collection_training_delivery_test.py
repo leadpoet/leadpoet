@@ -1,4 +1,5 @@
 import gzip
+from io import BytesIO
 import json
 from hashlib import sha256
 from pathlib import Path
@@ -61,6 +62,76 @@ def test_download_verifies_each_frozen_archive_once(tmp_path, monkeypatch, freez
     # One digest during creation and one verification before rendering both comparisons.
     assert verified.count("bundle") == 1
     assert len(verified) == 2
+
+
+def test_download_counts_cover_all_delivered_recipes(tmp_path, freeze_bundle):
+    out = tmp_path / "training.tar.gz"
+    assert delivery._write_download(tmp_path, out, delivery.training.STUDENT, "1" * 64)
+    with open_tar(out) as archive:
+        header = json.load(archive.extractfile("delivery.json"))
+        for label, summary in header["comparisons"].items():
+            manifest = json.load(archive.extractfile(label + "/manifest.json"))
+            assert summary["counts"] == {**manifest["arm_counts"], **manifest["subnet_arm_counts"]}
+            assert summary["controls"] == manifest["controls"]
+            for arm, counts in summary["counts"].items():
+                folder = label if arm in delivery.training.MATCHED_ARMS else "P9-P10"
+                payload = archive.extractfile(f"{folder}/{arm}.jsonl")
+                assert len(payload.readlines()) == counts["examples"]
+
+
+@pytest.mark.parametrize("damage", ["count", "control", "omitted_file", "source", "row", "shared_count"])
+def test_repeat_download_reconciles_header_and_frozen_manifests(tmp_path, freeze_bundle, damage):
+    out = tmp_path / "training.tar.gz"
+    assert delivery._write_download(tmp_path, out, delivery.training.STUDENT, "1" * 64)
+    with open_tar(out) as archive:
+        header = json.load(archive.extractfile("delivery.json"))
+        files = {name: archive.extractfile(name).read() for name in header["files"]}
+    if damage == "count":
+        header["comparisons"]["P9-P10"]["counts"]["A5"]["examples"] += 1
+    elif damage == "control":
+        header["comparisons"]["P7-P8"]["controls"]["A13"]["examples"] += 1
+    elif damage == "omitted_file":
+        del files["P9-P10/S2.jsonl"], header["files"]["P9-P10/S2.jsonl"]
+    elif damage == "row":
+        name = "P9-P10/A5.jsonl"
+        assert files[name]
+        files[name] = b""
+        header["files"][name] = sha256(files[name]).hexdigest()
+    elif damage == "shared_count":
+        name = "P7-P8/manifest.json"
+        manifest = json.loads(files[name])
+        manifest["arm_counts"]["A5"]["examples"] += 1
+        header["comparisons"]["P7-P8"]["counts"]["A5"]["examples"] += 1
+        files[name] = delivery.training.encoded(manifest)
+        header["files"][name] = sha256(files[name]).hexdigest()
+    else:
+        header["source_sha256"] = "0" * 64
+    # Every declared payload still has the right digest and the tar and gzip are complete.
+    with open_tar(out, "w:gz") as archive:
+        for name, data in {"delivery.json": delivery.training.encoded(header), **files}.items():
+            archive.addfile(delivery._private_member(name, len(data)), BytesIO(data))
+    assert not delivery.current_download(out, header["inputs"])
+    assert delivery._write_download(tmp_path, out, delivery.training.STUDENT, "1" * 64)
+    assert delivery.current_download(out, header["inputs"])
+
+
+@pytest.mark.parametrize("comparison", [".", "comparison-1"])
+def test_wrong_frozen_example_count_cannot_replace_download(tmp_path, monkeypatch, freeze_bundle, comparison):
+    out = tmp_path / "training.tar.gz"
+    out.write_bytes(b"previous download")
+
+    def change_count(root, bundle, **options):
+        result = freeze_bundle(root, bundle, **options)
+        path = bundle / comparison / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["subnet_arm_counts"]["S1"]["examples"] += 1
+        path.write_bytes(delivery.training.encoded(manifest))
+        return result
+
+    monkeypatch.setattr(delivery.training, "freeze", change_count)
+    with pytest.raises(ValueError, match="example count"):
+        delivery._write_download(tmp_path, out, delivery.training.STUDENT, "1" * 64)
+    assert out.read_bytes() == b"previous download"
 
 
 def test_repeat_download_checks_payload_even_when_header_and_gzip_are_valid(tmp_path, freeze_bundle):
@@ -326,27 +397,39 @@ def test_mixed_training_delivery_selects_exact_model_without_touching_qwen(tmp_p
     assert not delivery.refresh(root, out, student_model=delivery.training.INKLING_STUDENT)
 
 
-def test_inkling_delivery_publishes_on_released_hosted_c3_without_node_bundles(tmp_path, monkeypatch, freeze_bundle):
+@pytest.mark.parametrize("mismatch", [None, "model", "role", "route", "revision", "program", "held"])
+def test_inkling_delivery_publishes_on_released_hosted_c3_without_node_bundles(tmp_path, freeze_bundle, mismatch):
+    from zipfile import ZipFile
+    from tests.lab_arena.collection_hosted_inkling_c3_test import _hosted_inkling_row
+
     root = tmp_path
     exports = root / "watch" / "exports"
     (exports / "snapshots").mkdir(parents=True)
     offers = root / "pilot" / "paid" / "offers"
     offers.mkdir(parents=True)
 
-    batch = "pool-" + "c" * 64
+    row = _hosted_inkling_row("run-1", 1, True, variant="review", ordinal=1)
+    batch = row["batch_id"]
     offer_file = offers / (batch + ".json")
-    offer_file.write_text(
-        json.dumps(
-            {
-                "program": {"collection": "C3", "sandbox": "P9", "variant": "review"},
-                "arms": [{"model": delivery.training.INKLING_STUDENT, "budget_microusd": 15_000}],
-            }
-        )
-    )
+    offer_file.write_text(json.dumps({"program": row["experiment"]["program"], "arms": [{"model": row["model"]}]}))
     offer_file.chmod(0o600)
+    if mismatch == "program":
+        row["experiment"]["program"]["collection"] = "C1"
+    elif mismatch == "role":
+        row["experiment"]["role"] = "expert"
+    elif mismatch:
+        field = {"model": "model", "revision": "model_revision", "route": "provider_route", "held": "capture_hold"}
+        row[field[mismatch]] = "different"
+    archive = exports / batch / ("a" * 64 + ".zip")
+    archive.parent.mkdir()
+    with ZipFile(archive, "w") as pack:
+        pack.writestr("metadata.json", json.dumps({"dataset_sha256": "sha256:" + archive.stem}))
+        pack.writestr("trajectories/run-1.jsonl", delivery.training.encoded(row))
+    group = dict(released=["run-1"], members={"run-1": {}}, file=archive.name,
+                 archive_sha256=sha256(archive.read_bytes()).hexdigest(), dataset_sha256="sha256:" + archive.stem)
     snap_doc = {
         "schema": "collection.private-export-index.v1",
-        "offers": {batch: {"P9-s30000001": {"released": ["run-1"]}}},
+        "offers": {batch: {row["scenario_id"]: group}},
     }
     snap_bytes = json.dumps(snap_doc, sort_keys=True).encode()
     snap_sha = sha256(snap_bytes).hexdigest()
@@ -358,6 +441,10 @@ def test_inkling_delivery_publishes_on_released_hosted_c3_without_node_bundles(t
     current.chmod(0o600)
 
     out = root / "inkling-training.tar.gz"
+    if mismatch:
+        assert not delivery.refresh(root, out, student_model=delivery.training.INKLING_STUDENT)
+        assert not out.exists()
+        return
     assert delivery.refresh(root, out, student_model=delivery.training.INKLING_STUDENT)
     with open_tar(out) as z:
         header = json.load(z.extractfile("delivery.json"))
@@ -383,6 +470,55 @@ def test_hosted_delivery_requires_a_valid_published_snapshot(tmp_path):
     file.chmod(0o600)
     with pytest.raises(ValueError, match="batch identity"):
         delivery.hosted_student_released(offers, tmp_path, snapshot, delivery.training.INKLING_STUDENT)
+
+
+def test_scheduled_downloads_use_the_published_case_map_snapshot(tmp_path, monkeypatch, freeze_bundle):
+    import os
+    import shlex
+    import sys
+    from lab_arena import service, store
+    from scripts import collection_daily_case_map as daily
+
+    exports = tmp_path / "watch" / "exports"
+    exports.mkdir(parents=True)
+    current = exports / "current.json"
+    before, after = "a" * 64, "b" * 64
+    current.write_text(json.dumps({"snapshot": before}))
+    current.chmod(0o600)
+    published = []
+    config = tmp_path / "gateway.env"
+    config.write_text("LAB_ARENA_SUPABASE_URL=https://example.invalid\nLAB_ARENA_SERVICE_KEY=test-value\n"
+                      "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE=test-key\nLAB_ARENA_BUCKET=test-bucket\n")
+    config.chmod(0o600)
+
+    def map_while_exporter_advances(root, manifest_dir, db, snapshot):
+        assert snapshot == before
+        current.write_text(json.dumps({"snapshot": after}))
+        return {"snapshot": snapshot, "observed_utc": "2026-12-15T00:04:00+00:00"}
+
+    class Storage:
+        def put(self, key, payload):
+            published.append(json.loads(payload)["snapshot"])
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(store, "PostgrestTransport", lambda *args, **kwargs: object())
+    monkeypatch.setattr(service, "S3ObjectStore", lambda *args, **kwargs: Storage())
+    monkeypatch.setattr(daily, "report", map_while_exporter_advances)
+    monkeypatch.setattr(delivery, "hosted_student_released", lambda *_: True)
+    unit = Path(__file__).parents[2] / "deploy/leadpoet-collection-case-map.service"
+    commands = {"scripts.collection_daily_case_map": daily.main, "scripts.collection_training_delivery": delivery.main}
+    for line in unit.read_text().splitlines():
+        if line.startswith(("ExecStart=", "ExecStartPost=")):
+            args = shlex.split(line.split("=", 1)[1])
+            args = args[args.index("-m") + 1:]
+            args[args.index("--environment-file") + 1] = str(config)
+            args[args.index("--collection-root") + 1] = str(tmp_path)
+            monkeypatch.setattr(sys, "argv", args)
+            commands[args[0]]()
+    assert published == [before]
+    for model in ("qwen", "inkling"):
+        with open_tar(tmp_path / "poet-training/current" / (model + "-training.tar.gz")) as archive:
+            assert json.load(archive.extractfile("delivery.json"))["inputs"]["snapshot"] == before
 
 
 def test_hourly_downloads_share_the_paid_snapshot_when_exports_advance(tmp_path, monkeypatch, freeze_bundle, request):

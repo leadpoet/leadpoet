@@ -855,7 +855,12 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             return claim_eval(er_batch, email_rl.SOURCE, er_cases, er_models, er_caps, er_routes, er_model)
 
         if cell == "sol":
-            # Step 6's 429 left Sol on azure in route backoff: a held route claims nothing.
+            # Verify the earlier 429 created a real hold on this exact route.
+            # Its 30 seconds can elapse across migrations, so renew it for the denial check.
+            assert p.sql("SELECT unavailable_until >= observed_at + interval '30 seconds' "
+                         "FROM collection_route_backoff WHERE model=%s AND route=%s",
+                         (er_model, er_routes[er_model]), owner=True)
+            p.rpc("route_backoff", er_model, er_routes[er_model], 300)
             assert claim_email() is None
             p.sql("UPDATE collection_route_backoff SET unavailable_until=clock_timestamp()-interval '1 hour' "
                   "WHERE model=%s AND route=%s", (er_model, er_routes[er_model]), owner=True)

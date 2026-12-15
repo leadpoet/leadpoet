@@ -148,3 +148,17 @@ def test_real_runner_transport_observation_is_not_a_provider_response(tmp_path, 
     example = training_export.assemble_example(**values)
     assert training_thinking.verified_undispatched_transport(example, example['provider_calls'][-1])
     assert assess_bank(values, example)['eligible']
+
+
+def test_settled_calls_skip_recovery_registry_validation(monkeypatch):
+    from tests.lab_arena.training_eligibility_test import captured_example
+
+    example = captured_example()
+    call = example['provider_calls'][0]
+    assert call['accounting_state'] == 'settlement'
+    checked = []
+    monkeypatch.setattr(training_thinking.training_coverage, 'uses_host_result_evidence', checked.append)
+    assert not training_thinking.verified_undispatched_transport(example, call)
+    assert not checked
+    assert not training_thinking.verified_undispatched_transport(example, dict(call, accounting_state='recovery'))
+    assert checked == [example['configuration']]

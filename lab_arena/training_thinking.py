@@ -876,12 +876,12 @@ def verified_undispatched_transport(example, call, *, require_observation_ref=Tr
     from lab_arena import training_observations
     from lab_arena.training_export import _UNDISPATCHED_RECOVERY_REASONS
     operation = operations.get_operation(call.get("operation_id"))
-    if (not training_coverage.uses_host_result_evidence(example.get("configuration") or {})
+    if (call.get("accounting_state") != "recovery"
+            or not training_coverage.uses_host_result_evidence(example.get("configuration") or {})
             or call.get("run_id") != example.get("run_id")
             or operation is None or call.get("operation_id") not in {"deepline.execute", *reasoning_capture.OPERATIONS}
             or call.get("provider") != operation.provider
             or call.get("funding_source") not in {"host", "miner_key"}
-            or call.get("accounting_state") != "recovery"
             or type(call.get("actual_microusd")) is not int or call["actual_microusd"] != 0
             or not set(call.get("evidence_gaps") or []) <= {"full_response_unavailable"}
             or any(key in call for key in ("response", "response_sha256", "response_status", "provider_cost"))

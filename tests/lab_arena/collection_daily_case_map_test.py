@@ -323,3 +323,114 @@ def test_second_build_citation_failures_are_diagnostic_in_counts_and_training_re
     assert list(outcomes.values()) == [{"pass":1, "excluded":2}]
     assert arms["A7"] == 1 and arms["A9"] == 0
     assert all(r["payment_eligible"] for r in rows)
+
+
+def _case_snapshot(root, records):
+    """Each run lives in a separate verified pack, even when it shares a case."""
+    from hashlib import sha256
+    from zipfile import ZipFile
+
+    offers = {}
+    for i, (record, pair) in enumerate(records):
+        batch = f"pool-{i:064x}"
+        run = record["run_id"]
+        (root / batch).mkdir()
+        path = root / batch / ("a" * 64 + ".zip")
+        with ZipFile(path, "x") as archive:
+            archive.writestr("metadata.json", training.encoded({"dataset_sha256": "dataset"}))
+            archive.writestr(f"trajectories/{run}.jsonl", training.encoded(dict(record, batch_id=batch)))
+            if pair is not None:
+                archive.writestr(f"pairs/{run}.jsonl", training.encoded(pair))
+        group = {
+            "file": path.name, "archive_sha256": sha256(path.read_bytes()).hexdigest(),
+            "dataset_sha256": "dataset", "members": [run], "released": [run],
+        }
+        offers[batch] = {record["scenario_id"]: group}
+    payload = training.encoded({"schema": "collection.private-export-index.v1", "offers": offers})
+    snapshot = sha256(payload).hexdigest()
+    (root / "snapshots").mkdir()
+    path = root / "snapshots" / (snapshot + ".json")
+    path.write_bytes(payload)
+    path.chmod(0o600)
+    return snapshot
+
+
+def test_parallel_report_preserves_global_matching_and_diagnostics(tmp_path, monkeypatch):
+    from tests.lab_arena.collection_hosted_inkling_c3_test import _hosted_inkling_row
+    from tests.lab_arena.sales_training_freeze_test import correction_rows
+
+    teacher = row("teacher", FAR, 1, True)
+    teacher["tokens"]["known_reasoning_tokens"] = 23
+    excluded = dict(teacher, run_id="excluded", training_exclusion="historical_fault")
+    negative = _hosted_inkling_row("negative", 1, False)
+    positive = _hosted_inkling_row("positive", 2, True)
+    negative["tokens"]["unknown_reasoning_tokens_calls"] = 3
+    records = [(r, None) for r in (teacher, excluded, negative, positive)]
+    records.extend((r, p) for r, p, _ in correction_rows(training.CLOSE, "funded_failure"))
+    snapshot = _case_snapshot(tmp_path, records)
+
+    serial = report.report(tmp_path, None, None, snapshot)
+    monkeypatch.setattr(report, "_ROWS_PER_SCAN", 1)
+    monkeypatch.setattr(report, "_SCAN_WORKERS", 2)
+    parallel = report.report(tmp_path, None, None, snapshot)
+    assert parallel == dict(serial, observed_utc=parallel["observed_utc"])
+    assert parallel["arm_recipe_examples"]["A4"] == 1
+    assert parallel["arm_recipe_examples"]["A9"] == 2
+    assert parallel["training_exclusions"] == {"historical_fault": 1}
+    assert parallel["capture"]["known_reasoning_tokens"] == 46
+    assert parallel["capture"]["unknown_reasoning_usage_calls"] == 3
+
+
+@pytest.mark.parametrize(("fault", "message"), [
+    ("duplicate", "duplicate trajectory"),
+    ("changed", "immutable archive hash mismatch"),
+    ("repeat", "student repeat group crosses cases"),
+])
+def test_parallel_report_rejects_corruption_across_packs(tmp_path, monkeypatch, fault, message):
+    from tests.lab_arena.collection_hosted_inkling_c3_test import _hosted_inkling_row
+
+    first = _hosted_inkling_row("first", 1, False)
+    other = _hosted_inkling_row("other", 2, True)
+    if fault == "duplicate":
+        other["run_id"] = first["run_id"]
+    if fault == "repeat":
+        other["messages"][0]["content"] = "Different instructions"
+    snapshot = _case_snapshot(tmp_path, [(first, None), (other, None)])
+    if fault == "changed":
+        archive, = (tmp_path / f"pool-{1:064x}").glob("*.zip")
+        archive.write_bytes(b"changed")
+    monkeypatch.setattr(report, "_ROWS_PER_SCAN", 1)
+    monkeypatch.setattr(report, "_SCAN_WORKERS", 2)
+    with pytest.raises(ValueError, match=message):
+        report.report(tmp_path, None, None, snapshot)
+
+
+def test_scan_balances_rows_without_splitting_or_skipping_batches(monkeypatch):
+    monkeypatch.setattr(report, "_ROWS_PER_SCAN", 4)
+    offers = {k: {"case": {"released": list(range(n))}} for k, n in
+              [("e", 2), ("d", 10), ("c", 0), ("b", 1), ("a", 2)]}
+    parts = list(report._scan_parts(offers))
+    assert [list(part) for part in parts] == [["a", "b", "c"], ["d"], ["e"]]
+    assert all(group is offers[batch] for part in parts for batch, group in part.items())
+
+
+def test_read_ahead_stays_bounded_and_ordered(monkeypatch):
+    from collections import Counter
+    from concurrent.futures import Future
+
+    monkeypatch.setattr(report, "_SCAN_WORKERS", 2)
+    submitted = []
+
+    class Pool:
+        def submit(self, fn, root, part):
+            submitted.append(part)
+            future = Future()
+            future.set_result(([part], {"rows": 1}))
+            return future
+
+    capture = Counter()
+    items = report._ordered_observations(Pool(), None, iter(range(50)), capture)
+    for i, part in enumerate(items):
+        assert part == i
+        assert len(submitted) - i - 1 <= 2 * report._SCAN_WORKERS
+    assert capture == {"rows": 50}

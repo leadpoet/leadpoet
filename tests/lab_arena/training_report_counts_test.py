@@ -109,6 +109,65 @@ def test_alias_and_measured_zero_preserve_partial_subtotal_but_total_is_unknown(
     }
 
 
+def test_interleaved_reports_read_once_per_file_in_index_order(tmp_path, monkeypatch):
+    index_path = _index(tmp_path, [{}, {"summary_model_calls": 1}, {}])
+    index = json.loads(index_path.read_text())
+    first, second, third = index["runs"]
+    shared = tmp_path / first["report_file"]
+    # Only each row's named file is authoritative. Irrelevant entries must
+    # neither satisfy another file's row nor create ambiguity for it.
+    reports = [json.loads((tmp_path / row["report_file"]).read_text()) for row in (third, first)]
+    reports.extend([{"run_id": second["run_id"]}, {"run_id": []}])
+    shared.write_text(json.dumps({"reports": reports}))
+    third["report_file"] = first["report_file"]
+    index_path.write_text(json.dumps(index))
+    reads = []
+    original = Path.read_text
+
+    def counted(path, *args, **kwargs):
+        reads.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    result = aggregate.aggregate_index(index_path)
+    assert reads.count(shared) == 1
+    assert result["summary"]["summary_model_calls_known"] == 1
+    assert [item["run_id"] for item in result["missing_fields"]
+            if item["field"] == "summary_model_calls"] == ["run-0", "run-2"]
+
+
+@pytest.mark.parametrize("copies", [0, 2])
+def test_later_shared_run_must_have_exactly_one_match(tmp_path, copies):
+    index_path = _index(tmp_path, [{}, {}])
+    index = json.loads(index_path.read_text())
+    first, second = index["runs"]
+    second["report_file"] = first["report_file"]
+    index_path.write_text(json.dumps(index))
+    reports = [{"run_id": "run-0"}] + [{"run_id": "run-1"}] * copies
+    (tmp_path / first["report_file"]).write_text(json.dumps({"reports": reports}))
+    with pytest.raises(ValueError, match="ambiguous_report"):
+        aggregate.aggregate_index(index_path)
+
+
+def test_nonfinite_run_id_cannot_match_by_dictionary_identity(tmp_path):
+    index_path = _index(tmp_path, [{}])
+    for path in (index_path, tmp_path / "report-0.json"):
+        path.write_text(path.read_text().replace('"run-0"', 'NaN'))
+    with pytest.raises(ValueError, match="ambiguous_report"):
+        aggregate.aggregate_index(index_path)
+
+
+def test_unverified_row_rejected_before_report_lookup(tmp_path):
+    index_path = _index(tmp_path, [{}])
+    index = json.loads(index_path.read_text())
+    row = index["runs"][0]
+    row["status"] = "unverified"
+    del row["report_file"]
+    index_path.write_text(json.dumps(index))
+    with pytest.raises(ValueError, match="unverified_run"):
+        aggregate.aggregate_index(index_path)
+
+
 def test_cli_reads_explicit_index_and_writes_new_result_to_output_dir(tmp_path, capsys):
     index_path = _index(tmp_path / "input", [{"summary_model_calls": 0, "opaque_model_calls": 0}])
     output_dir = tmp_path / "results"

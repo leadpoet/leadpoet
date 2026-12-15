@@ -89,7 +89,10 @@ def aggregate_index(index_path: Path, data_dir: Path | None = None) -> dict[str,
              "incomplete_index")
     rows = idx["runs"]
     _require(len(rows) == idx["native_verified_count"], "index_count_mismatch")
-    _require(len({row["run_id"] for row in rows}) == len(rows), "duplicate_run")
+    report_files = {row["run_id"]: row.get("report_file") for row in rows}
+    _require(len(report_files) == len(rows), "duplicate_run")
+    loaded = set()
+    pending = {}
 
     classes = collections.Counter()
     routes = collections.Counter()
@@ -148,10 +151,18 @@ def aggregate_index(index_path: Path, data_dir: Path | None = None) -> dict[str,
         if type(positive_value) is int and positive_value > 0:
             positive.append({"run_id": row["run_id"], "tokens": positive_value, "truncated_model_calls": (row.get("model_classes") or {}).get("truncated", 0)})
 
-        doc = json.loads((data_dir / row["report_file"]).read_text())
-        matches = [report for report in doc.get("reports", [doc]) if report.get("run_id") == row["run_id"]]
-        _require(len(matches) == 1, "ambiguous_report")
-        report = matches[0]
+        name = row["report_file"]
+        if name not in loaded:
+            doc = json.loads((data_dir / name).read_text())
+            loaded.add(name)
+            for entry in doc.get("reports", [doc]):
+                run_id = entry.get("run_id")
+                if isinstance(run_id, (list, dict)) or report_files.get(run_id) != name:
+                    continue
+                # Duplicate and missing matches both fail at the owning row.
+                pending[run_id] = None if run_id in pending else entry
+        report = pending.pop(row["run_id"], None)
+        _require(report is not None and report.get("run_id") == row["run_id"], "ambiguous_report")
         if type(report.get("full_text_characters")) is int and report["full_text_characters"] >= 0:
             summary["full_text_characters_known"] += report["full_text_characters"]
         elif type((report.get("model_observations") or {}).get("full_text_characters")) is int and (report["model_observations"]["full_text_characters"] >= 0):

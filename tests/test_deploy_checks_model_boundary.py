@@ -66,6 +66,9 @@ def test_every_checkout_uses_the_same_immutable_event_commit():
     for name, steps in checkouts.items():
         assert len(steps) == 1, name
         assert steps[0]['with']['ref'] == '${{ github.event.deployment.sha || github.sha }}', name
+        # Preflight diffs against the base. Reviewer fixtures read pinned historical revisions.
+        depth = '0' if name in {'preflight', 'test-shards'} else '1'
+        assert steps[0]['with']['fetch-depth'] == depth, name
 
 
 

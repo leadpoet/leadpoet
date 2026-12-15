@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -110,6 +111,42 @@ def archive_entry(z, name, data):
     info.compress_type = ZIP_DEFLATED
     info.external_attr = 0o600 << 16
     z.writestr(info, data)
+
+
+def _write_entries(z, entries):
+    for name, data in entries:
+        archive_entry(z, name, data)
+
+
+_WRITE_BATCH_BYTES = 1 << 20
+
+
+def _write_export(z, entries):
+    """Overlap DEFLATE with validation, keeping one batch in flight and one filling."""
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        pending = None
+        batch = []
+        size = 0
+        for name, data in entries:
+            batch.append((name, data))
+            size += len(data)
+            if size < _WRITE_BATCH_BYTES:
+                continue
+
+            if pending is not None:
+                pending.result()
+            if len(data) >= _WRITE_BATCH_BYTES:
+                # A single large entry can exceed the budget. Drain it before reading more.
+                _write_entries(z, batch)
+                pending = None
+            else:
+                pending = writer.submit(_write_entries, z, batch)
+            batch = []
+            size = 0
+
+        if pending is not None:
+            pending.result()
+        _write_entries(z, batch)
 
 
 def read_member(z, name):
@@ -1187,11 +1224,12 @@ class _FreezeInputs:
         self.restatement_models = {}
         self.lineage = sha256()
 
-    def add_export(self, z, root, snapshot):
+    def export_entries(self, root, snapshot):
         for row, pair, source in packs(root, snapshot):
-            self.add(z, row, pair, source, node=False)
+            yield from self.add_run(row, pair, source, node=False)
 
-    def add(self, z, row, pair, source, *, node):
+    def add_run(self, row, pair, source, *, node):
+        """Index one run and return its archive entries in publication order."""
         fields = _run_fields(
             row, self.short_words, node=node, student_revisions=self.allowed_revisions, for_archive=not node
         )
@@ -1210,22 +1248,22 @@ class _FreezeInputs:
         blob = encoded(row)
         row_hash = sha256(blob).hexdigest()
         prefix = "diagnostics/" if reason else ""
-        archive_entry(z, prefix + "runs/" + o.run + ".jsonl", blob)
+        entries = [(prefix + "runs/" + o.run + ".jsonl", blob)]
         if pair is not None:
-            self._add_pair(z, row, pair, reason)
+            entries.append(self._add_pair(row, pair, reason))
         self.lineage.update(encoded([o.run, source, row_hash]))
         self.provenance[o.run] = _RunSource(
             source, row_hash, reason, mixed_checkpoint=o.origin == "verified_node_mixed_checkpoint"
         )
+        return entries
 
-    def _add_pair(self, z, row, pair, reason):
+    def _add_pair(self, row, pair, reason):
         run = row["run_id"]
         pair = strip_pair_reasoning(pair)
         if not reason and (flip := student_side_flip(pair)):
             # The student's action is never a chosen target. The run trains, the pair does not.
             self.diagnostic_pairs[flip] += 1
-            archive_entry(z, "diagnostics/pairs/" + run + ".jsonl", encoded(pair))
-            return
+            return "diagnostics/pairs/" + run + ".jsonl", encoded(pair)
         kind = validate_pair(row, pair)
         if reason:
             self.diagnostic_pairs[reason] += 1
@@ -1239,7 +1277,7 @@ class _FreezeInputs:
                 self.pair_student_models[run] = pair["student_model"].lower()
                 self.pair_revisions[run] = pair.get("student_model_revision")
         prefix = "diagnostics/" if reason else ""
-        archive_entry(z, prefix + "pairs/" + run + ".jsonl", encoded(pair))
+        return prefix + "pairs/" + run + ".jsonl", encoded(pair)
 
     def add_restatements(self, z, restated, selected_student):
         def teacher_by_id(run):
@@ -1437,7 +1475,7 @@ def prepare_export(root, snapshot, path):
     """Build the student-independent prefix once for a paired hourly refresh."""
     inputs = _FreezeInputs(DEFAULT_SHORT_WORDS, ())
     with ZipFile(path, "x", compression=ZIP_DEFLATED) as z:
-        inputs.add_export(z, root, snapshot)
+        _write_export(z, inputs.export_entries(root, snapshot))
     path.chmod(0o600)
     return PreparedExport(root, snapshot, path, _file_sha256(path), inputs)
 
@@ -1482,10 +1520,10 @@ def freeze(
             inputs = prepared_export.take(root, snapshot, source, short_words, allowed_revisions)
         with ZipFile(source, "x" if prepared_export is None else "a", compression=ZIP_DEFLATED) as z:
             if prepared_export is None:
-                inputs.add_export(z, root, snapshot)
+                _write_entries(z, inputs.export_entries(root, snapshot))
             for row, address in node_rows:
                 if selected_student is None or row["model"].lower() == selected_student:
-                    inputs.add(z, row, None, address, node=True)
+                    _write_entries(z, inputs.add_run(row, None, address, node=True))
             inputs.add_restatements(z, restated, selected_student)
 
         # A closed ZipFile still owns its full member index. Release it before writing metadata.

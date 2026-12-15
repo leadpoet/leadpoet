@@ -788,6 +788,7 @@ def test_prepared_export_binds_inputs_and_can_be_consumed_once(tmp_path, monkeyp
 
     monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 1024)
     monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 2)
+    monkeypatch.setattr(f, "_WRITE_BATCH_BYTES", 2048)
     monkeypatch.setattr(f, "packs", lambda *_: correction_rows(f.CLOSE, "funded_failure"))
     snapshot = "1" * 64
     paid = f.prepare_export(tmp_path, snapshot, tmp_path / "paid.zip")
@@ -807,3 +808,35 @@ def test_prepared_export_binds_inputs_and_can_be_consumed_once(tmp_path, monkeyp
             assert (dest / path.relative_to(standalone)).read_bytes() == path.read_bytes()
     with pytest.raises(ValueError, match="already consumed"):
         f.freeze(tmp_path, tmp_path / "reused", prepared_export=paid, **options)
+
+
+def test_export_overlaps_validation_but_drains_large_entries_in_order(tmp_path, monkeypatch):
+    from threading import Event
+
+    monkeypatch.setattr(f, "_WRITE_BATCH_BYTES", 4)
+    started, resume = Event(), Event()
+    written = []
+    original = f.archive_entry
+
+    def write(z, name, data):
+        if name == "first":
+            started.set()
+            assert resume.wait(5)
+        original(z, name, data)
+        written.append(name)
+
+    def entries():
+        yield "first", b"abc"
+        yield "second", b"d"
+        assert started.wait(5)
+        resume.set()
+        yield "large", b"12345"
+        assert written == ["first", "second", "large"]
+        yield "tail", b"z"
+
+    monkeypatch.setattr(f, "archive_entry", write)
+    with ZipFile(tmp_path / "source.zip", "x") as z:
+        f._write_export(z, entries())
+    with ZipFile(tmp_path / "source.zip") as z:
+        assert z.namelist() == ["first", "second", "large", "tail"]
+        assert [z.read(name) for name in z.namelist()] == [b"abc", b"d", b"12345", b"z"]

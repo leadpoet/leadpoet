@@ -22,16 +22,23 @@ def test_signed_index_must_match_accepted_path(tmp_path):
 
 
 @pytest.fixture
-def freeze_bundle(tmp_path, monkeypatch):
+def training_sources(tmp_path):
+    for repo in ("sales-agent-a.git", "poet-workflows-b.git"):
+        (tmp_path / "sources" / repo).mkdir(parents=True)
+
+
+@pytest.fixture
+def freeze_bundle(training_sources, monkeypatch):
     """Run the real freezer and renderer with synthetic inputs instead of signed repositories."""
     from tests.lab_arena.sales_training_freeze_test import row
 
-    for repo in ("sales-agent-a.git", "poet-workflows-b.git"):
-        (tmp_path / "sources" / repo).mkdir(parents=True)
     training = delivery.training
     teacher = row("teacher", training.CLOSE, 1, True)
     monkeypatch.setattr(training, "packs", lambda *_: iter([(teacher, None, "archive")]))
 
+    # Both delivery paths should read the fixture's synthetic stream.
+    monkeypatch.setattr(training, "_paid_entries",
+                        lambda inputs, root, snapshot, directory: inputs.export_entries(root, snapshot))
     return training.freeze
 
 
@@ -646,21 +653,25 @@ def test_models_build_concurrently_and_a_child_failure_surfaces(tmp_path, monkey
     assert not (directory / "inkling-training.tar.gz").exists()
 
 
-def test_paired_refresh_freezes_paid_rows_once_and_matches_standalone(tmp_path, monkeypatch, freeze_bundle):
+def test_paired_refresh_freezes_paid_rows_once_and_matches_standalone(tmp_path, monkeypatch, training_sources):
+    from tests.lab_arena.collection_daily_case_map_test import _case_snapshot
     from tests.lab_arena.sales_training_freeze_test import correction_rows, row
 
     training = delivery.training
-    snapshot = "a" * 64
     reads = tmp_path / "reads"
     teacher = row("teacher", training.CLOSE, 1, True)
     held = dict(teacher, run_id="diagnostic", tokens={"reasoning_tokens": 10})
+    records = [(teacher, None), (held, None)]
+    records.extend((r, p) for r, p, _ in correction_rows(training.CLOSE, "funded_failure"))
+    exports = tmp_path / "watch" / "exports"
+    exports.mkdir(parents=True)
+    snapshot = _case_snapshot(exports, records)
+    read_index = training.read_export_index
 
-    def packs(root, selected):
+    def counted_index(root, selected, **kwargs):
         with reads.open("a") as log:
             print(selected, file=log)
-        yield teacher, None, "export"
-        yield held, None, "export"
-        yield from correction_rows(training.CLOSE, "funded_failure")
+        return read_index(root, selected, **kwargs)
 
     def inputs(directory, index, key, model):
         return {model: model}
@@ -675,7 +686,8 @@ def test_paired_refresh_freezes_paid_rows_once_and_matches_standalone(tmp_path, 
         restated = dict(student, run_id=label + "-restated", teacher_run_id="teacher")
         return [(student, "signed")], [restated]
 
-    monkeypatch.setattr(training, "packs", packs)
+    monkeypatch.setattr(training, "_ROWS_PER_PART", 1)
+    monkeypatch.setattr(training, "read_export_index", counted_index)
     monkeypatch.setattr(delivery, "signed_student_inputs", inputs)
     monkeypatch.setattr(training, "signed_inputs", signed)
     out = tmp_path / "downloads"
@@ -792,3 +804,42 @@ def test_replaced_index_cannot_publish_under_planned_digest(tmp_path, monkeypatc
     with pytest.raises(ValueError, match="signed node index changed"):
         plan.publish()
     assert output.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize(("failure", "message"), [
+    ("duplicate", "duplicate source ID"),
+    ("archive", "immutable archive hash mismatch"),
+    ("writer", "archive write failed"),
+])
+def test_parallel_failure_preserves_downloads_and_removes_scratch(
+    tmp_path, monkeypatch, training_sources, failure, message,
+):
+    from tests.lab_arena.collection_daily_case_map_test import _case_snapshot
+    from tests.lab_arena.sales_training_freeze_test import row
+
+    training = delivery.training
+    exports = tmp_path / "watch" / "exports"
+    exports.mkdir(parents=True)
+    records = [(row(str(i), training.CLOSE, 1, True), None) for i in range(6)]
+    if failure == "duplicate":
+        records[-1] = records[0]
+    snapshot = _case_snapshot(exports, records)
+    if failure == "archive":
+        sorted(exports.glob("pool-*/*.zip"))[-1].write_bytes(b"changed")
+    if failure == "writer":
+        def fail(*args):
+            raise OSError(message)
+
+        monkeypatch.setattr(training, "archive_entry", fail)
+        monkeypatch.setattr(training, "_WRITE_BATCH_BYTES", 1)
+    monkeypatch.setattr(training, "_ROWS_PER_PART", 1)
+    monkeypatch.setattr(delivery, "hosted_student_released", lambda *_: True)
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    outputs = [downloads / name for name in (delivery.QWEN_DOWNLOAD, delivery.INKLING_DOWNLOAD)]
+    for path in outputs:
+        path.write_bytes(b"previous")
+    with pytest.raises((ValueError, OSError), match=message):
+        list(delivery.refresh_models(tmp_path, downloads, snapshot=snapshot))
+    assert all(path.read_bytes() == b"previous" for path in outputs)
+    assert not any(path.is_dir() for path in downloads.iterdir())

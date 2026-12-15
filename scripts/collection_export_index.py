@@ -1,4 +1,7 @@
-"""Byte limits and reads for the cumulative, content-addressed private export index."""
+"""Bounded reads and ordered scans of the private export index."""
+
+from collections import deque
+from itertools import islice
 
 from scripts.collection_review import open_bounded_file, read_file
 
@@ -20,3 +23,29 @@ def matches_index_file(path, candidate):
             if block != saved.read(len(block)):
                 return False
         return not saved.read(1)
+
+
+def scan_parts(offers, target, *, consume=False):
+    """Group adjacent batches by released rows, never splitting an archive."""
+    part = {}
+    size = 0
+    for batch in sorted(offers):
+        cases = offers.pop(batch) if consume else offers[batch]
+        part[batch] = cases
+        # Empty batches still need identity checks and take space in the work queue.
+        size += max(1, sum(len(group.get("released", ())) for group in cases.values()))
+        if size >= target:
+            yield part
+            part = {}
+            size = 0
+    if part:
+        yield part
+
+
+def ordered_results(jobs, limit):
+    """Consume lazy submissions in order. Executor.map on Python 3.11 queues the entire snapshot."""
+    pending = deque(islice(jobs, limit))
+    while pending:
+        result = pending.popleft().result()
+        pending.extend(islice(jobs, 1))
+        yield result

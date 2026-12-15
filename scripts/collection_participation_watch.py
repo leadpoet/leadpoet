@@ -332,6 +332,14 @@ def observe_retention(directory, data):
             data["snapshot_archives"] = archives
     except Exception as exc:
         data["read_errors"]["snapshot_archives"] = type(exc).__name__
+    try:
+        from scripts.collection_snapshot_retention import training_source_status
+
+        sources = training_source_status(directory)
+        if sources is not None:
+            data["training_sources"] = sources
+    except Exception as exc:
+        data["read_errors"]["training_sources"] = type(exc).__name__
 
 
 def utilization_snapshot(directory):
@@ -389,6 +397,7 @@ def notices(data, *, observed=None):
     if "reserve" in data:
         signals[RESERVE_ALERT] = reserve_short(data["reserve"])
     signals["private export indexes awaiting successful backup"] = data.get("snapshot_archives", {}).get("errors")
+    signals["unverified training download sources"] = data.get("training_sources", {}).get("invalid")
     if "retention" in data:
         signals[RETENTION_ALERT] = data["retention"]["bytes"] > RETENTION_BYTES
         signals[INDEX_SIZE_ALERT] = data["retention"].get("largest_index_bytes", 0) >= export_index.MAX_INDEX_BYTES * 3 // 4
@@ -477,7 +486,7 @@ def save(directory, data):
     previous_observations = previous.get("last_read", {})
     last_read = {name: data.get(name, previous_observations.get(name)) for name in ("collection", "worker", "weights", "edge", "distribution", "settlement")}
     for name in ("exports", "logging_enforcement", "utilization", "reserve", "retention",
-                 "snapshot_archives", "settled_usage_sweep", "research_exports"):
+                 "snapshot_archives", "training_sources", "settled_usage_sweep", "research_exports"):
         if name in data or name in previous_observations or name in data.get("read_errors", {}):
             last_read[name] = data.get(name, previous_observations.get(name))
     # A retry of an interrupted backup cannot clear its warning until readback.
@@ -735,7 +744,7 @@ def main():
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
     advisory = {"settlement", "exports", "logging_enforcement", "utilization", "reserve",
-                "retention", "snapshot_archives", "settled_usage_sweep", "research_exports"}
+                "retention", "snapshot_archives", "training_sources", "settled_usage_sweep", "research_exports"}
     if "settlement_first_epoch" in data and "settlement" in data:
         # Keep the collection alert visible without suppressing ExecStartPost billing.
         advisory.add("collection")

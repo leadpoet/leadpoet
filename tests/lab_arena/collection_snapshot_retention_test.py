@@ -638,6 +638,50 @@ def test_current_training_downloads_pin_independent_snapshots_until_replaced(lab
     assert present(snapshots) == set(d.values()) - {d["stale"]}
 
 
+def test_cleanup_waits_for_an_inflight_download_before_locking_exports(lab, monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import fcntl
+    import threading
+    from scripts import collection_training_delivery as delivery
+
+    root, exports, snapshots, d = lab
+    objects = LocalObjectStore(tmp_path / "objects")
+    outputs = root / "poet-training/current"
+    outputs.mkdir()
+    started = threading.Event()
+    finish = threading.Event()
+    real = fcntl.flock
+
+    def build(*args):
+        started.set()
+        assert finish.wait(10)
+        assert d["stale"] in present(snapshots)
+        publish_download(root, "qwen", d["stale"])
+        return True
+
+    def lock(stream, operation):
+        if Path(stream.name).name == ".training-refresh.lock" and started.is_set():
+            # A slow build must leave the exporter free to advance.
+            with (exports / ".lock").open("a") as writer:
+                real(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finish.set()
+        return real(stream, operation)
+
+    monkeypatch.setattr(delivery, "_write_download", build)
+    monkeypatch.setattr(fcntl, "flock", lock)
+    with ThreadPoolExecutor(1) as pool:
+        run = pool.submit(delivery.refresh, root, outputs / "qwen-training.tar.gz")
+        try:
+            assert started.wait(10)
+            result = retention.prune(exports, root, lambda: objects)
+        finally:
+            finish.set()
+        assert run.result()
+    assert result["late_pins"] == 1 and d["stale"] in present(snapshots)
+    assert gzip.decompress(objects.get(retention.ARCHIVE_PREFIX + d["stale"] + ".json.gz")) == (
+        snapshots / (d["stale"] + ".json")).read_bytes()
+
+
 def test_late_download_survives_an_interrupted_pass_and_replacement(lab, monkeypatch, tmp_path):
     root, exports, snapshots, d = lab
     objects = LocalObjectStore(tmp_path / "objects")
@@ -734,6 +778,43 @@ def test_links_are_scanned_at_their_targets_and_never_lead_outside(lab, tmp_path
     (root / "pilot" / "elsewhere").unlink()
     retention.prune(exports, root)
     assert d["stale"] in present(snapshots) and d["state_only"] not in present(snapshots)
+
+
+def test_watch_checks_distinct_download_sources_until_verified_restore(lab, tmp_path):
+    from scripts import collection_participation_watch as watch
+
+    root, exports, snapshots, d = lab
+    objects = LocalObjectStore(tmp_path / "objects")
+    digest = d["stale"]
+    target = snapshots / (digest + ".json")
+    target.chmod(0o600)
+    for student in ("inkling", "qwen"):
+        publish_download(root, student, digest)
+    alert = "unverified training download sources"
+
+    def observe():
+        data = {"read_errors": {}}
+        watch.observe_retention(exports.parent, data)
+        watch.save(exports.parent, data)
+        status = json.loads((exports.parent / "status.json").read_bytes())
+        assert digest not in str(status)
+        return status
+
+    retention.archive(objects, target, digest)
+    assert observe()["training_sources"] == {"checked": 1, "invalid": 0}
+    target.unlink()
+    assert observe()["signals"][alert] == 1
+    broken = publish_download(root, "qwen", digest)
+    broken.write_bytes(b"truncated")
+    unreadable = observe()
+    assert unreadable["signals"][alert] == unreadable["signals"]["training_sources read unavailable"] == 1
+    publish_download(root, "qwen", digest)
+    target.write_bytes(b"wrong bytes")
+    target.chmod(0o600)
+    assert observe()["signals"][alert] == 1
+    target.unlink()
+    assert retention.restore(objects, exports, digest)
+    assert observe()["event"]["changes"][alert] == 0
 
 
 def test_watch_alerts_when_snapshots_outgrow_the_bound(tmp_path, monkeypatch):

@@ -286,20 +286,22 @@ def test_report_uses_one_verified_index_for_membership_and_rows(tmp_path, monkey
         report.report(tmp_path, None, None, digest)
 
 
-def test_private_mirror_contains_only_the_aggregate_report():
+def test_private_mirror_contains_only_the_aggregate_report(tmp_path):
     import hashlib
     import json
+    from lab_arena.service import LocalObjectStore
 
-    class Objects:
-        def put(self, key, payload):
-            self.key = key
-            self.payload = payload
-
-    result = {"observed_utc": "2026-11-29T20:00:00+00:00", "totals": {"pass": 1}}
-    obj = Objects()
-    ref = report.publish_private_map(obj, result)
-    assert json.loads(obj.payload) == result
-    assert ref == obj.key == "collection/case-maps/2026-11-29/" + hashlib.sha256(obj.payload).hexdigest() + ".json"
+    source = b'{"offers":{}}'
+    snapshot = hashlib.sha256(source).hexdigest()
+    (tmp_path / "snapshots").mkdir()
+    (tmp_path / "snapshots" / (snapshot + ".json")).write_bytes(source)
+    result = {"snapshot": snapshot, "observed_utc": "2026-11-29T20:00:00+00:00", "totals": {"pass": 1}}
+    obj = LocalObjectStore(tmp_path / "objects")
+    ref = report.publish_private_map(obj, result, tmp_path)
+    payload = obj.get(ref)
+    assert json.loads(payload) == result
+    assert ref == "collection/case-maps/2026-11-29/" + hashlib.sha256(payload).hexdigest() + ".json"
+    assert report.publish_private_map(obj, result, tmp_path) == ref
 
 
 def test_second_build_citation_failures_are_diagnostic_in_counts_and_training_recipes(monkeypatch):

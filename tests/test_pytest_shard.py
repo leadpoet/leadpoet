@@ -48,6 +48,13 @@ def write_manifests(root, count=8, durations=0, nodes=None):
     return nodes
 
 
+def test_equal_load_uses_lowest_shard_even_after_a_zero_cost_assignment(use_timings):
+    use_timings({"a.py": 10, "b.py": 10, "c.py": 5, "d.py": 5, "e.py": 0, "f.py": 0})
+    nodes = [f"{letter}.py::test_case" for letter in "abcdef"]
+    shards = assign(list(reversed(nodes)), 2)
+    assert [shards[node] for node in nodes] == [0, 1, 0, 1, 0, 0]
+
+
 def test_timed_modules_are_balanced_slowest_first_and_stay_whole(use_timings):
     use_timings({"a.py": 50, "b.py": 40, "c.py": 30, "d.py": 20, "e.py": 10})
     nodes = ["a.py::test_one", "b.py::test_one", "c.py::test_one", "c.py::Group::test_two",

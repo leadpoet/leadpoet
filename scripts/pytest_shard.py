@@ -19,6 +19,7 @@ import argparse
 from collections import Counter
 import configparser
 import hashlib
+import heapq
 import json
 from fnmatch import fnmatch
 import math
@@ -83,11 +84,12 @@ def _balance(modules, first: int, count: int, timings, split: bool) -> dict[str,
             continue
         pieces = max(1, math.ceil(timings[module] / share)) if split else 1
         units.extend((timings[module] / pieces, module, piece, pieces) for piece in range(pieces))
-    loads = [0.0] * count
+    # Sorted initially. Ties still go to the lowest shard index.
+    loads = [(0.0, index) for index in range(count)]
     for weight, module, piece, pieces in sorted(units, key=lambda unit: (-unit[0], unit[1], unit[2])):
-        index = min(range(count), key=lambda shard: (loads[shard], shard))
+        load, index = loads[0]
         plan.setdefault(module, []).append((first + index, piece, pieces))
-        loads[index] += weight
+        heapq.heapreplace(loads, (load + weight, index))
     return plan
 
 

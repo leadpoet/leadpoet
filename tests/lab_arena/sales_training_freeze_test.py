@@ -363,7 +363,44 @@ def test_index_keeps_pending_and_held_ids_before_release(tmp_path):
     assert list(f.packs_from_index(tmp_path, compact)) == []
 
 
-def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path, monkeypatch):
+def test_zip_buffer_limit_preserves_contents_and_checks_streamed_files(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from io import BytesIO
+
+    path = tmp_path / "pack.zip"
+    with ZipFile(path, "x") as archive:
+        archive.writestr("row", b"original")
+    expected = sha256(path.read_bytes()).hexdigest()
+    size = path.stat().st_size
+    for limit in (size, size - 1):
+        with f._verified_zip(path, expected, "changed", buffer_limit=limit) as archive:
+            assert isinstance(archive.fp, BytesIO) == (limit == size)
+            assert archive.read("row") == b"original"
+
+    # Larger packs stay on disk. Reject changes both before and during decoding.
+    digest = f.file_digest
+
+    def append_after_hash(stream, algorithm):
+        result = digest(stream, algorithm)
+        with path.open("ab") as out:
+            out.write(b"extra")
+        return result
+
+    with monkeypatch.context() as changed:
+        changed.setattr(f, "file_digest", append_after_hash)
+        with pytest.raises(ValueError, match="changed"):
+            with f._verified_zip(path, expected, "changed", buffer_limit=size - 1):
+                pytest.fail("decoded a changed archive")
+
+    expected = sha256(path.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="changed"):
+        with f._verified_zip(path, expected, "changed") as archive:
+            assert archive.read("row") == b"original"
+            path.write_bytes(b"changed during read")
+
+
+@pytest.mark.parametrize("in_place", [False, True])
+def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path, monkeypatch, in_place):
     from hashlib import sha256
     from zipfile import ZipFile
 
@@ -416,7 +453,10 @@ def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path, monkey
         with ZipFile(replacement, "w") as z:
             z.writestr("metadata.json", f.encoded({"dataset_sha256": group["dataset_sha256"]}))
             z.writestr("trajectories/good.jsonl", f.encoded(dict(row1, messages=[])))
-        replacement.replace(archive)
+        if in_place:
+            archive.write_bytes(replacement.read_bytes())
+        else:
+            replacement.replace(archive)
         return result
 
     # The current reader must finish on the bytes it verified. The next

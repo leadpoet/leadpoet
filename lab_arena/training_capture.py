@@ -204,13 +204,16 @@ def readable_reasoning_item(item: Any) -> bool:
     return isinstance(item, Mapping) and reasoning_kind(item) == "readable"
 
 
+_PROVIDER_CALL_COLLECTIONS = (("provider_calls",), ("judgment", "signal_source_provider_calls"))
+
+
 def _provider_call_path(path: tuple[str, ...], root: Any = None
                         ) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     """Split only the two canonical export call roots from their relative path."""
     if isinstance(root, Mapping) and (isinstance(root.get("choices"), list)
             or root.get("object") in ("response", "chat.completion", "chat.completion.chunk")):
         return None  # Recognizable raw provider replies cannot establish export roots.
-    for collection in (("provider_calls",), ("judgment", "signal_source_provider_calls")):
+    for collection in _PROVIDER_CALL_COLLECTIONS:
         index = len(collection)
         if len(path) > index and path[:index] == collection and path[index].isdigit():
             if root is not None:
@@ -631,14 +634,19 @@ def sanitize_training_value(value: Any, secrets: Sequence[str] = (), *,
         return (len(relative) == 2 and relative[0] == "request" and relative[1] in _PARAMETER_KEYS
                 or relative == ("request", "outbound", "body"))
 
+    def starts_part(path: tuple[str, ...]) -> bool:
+        # Only immediate children can open a budget. Keep the full path for
+        # the independent reasoning and redaction checks on descendants.
+        parent = path[:-1]
+        if parent == ("input_snapshots",):
+            return isinstance(value, Mapping) and isinstance(value.get("input_snapshots"), Mapping)
+        return (parent in _PROVIDER_CALL_COLLECTIONS and isinstance(value, Mapping)
+                and _provider_call_path(path, value) is not None)
+
     def clean(item: Any, path: tuple[str, ...] = (), budget=None) -> Any:
         if budget is None:
             budget = envelope_budget
-        call_path = _provider_call_path(path, value) if aggregate_parts else None
-        if (aggregate_parts and isinstance(value, Mapping)
-                and (call_path is not None and not call_path[1]
-                     or len(path) == 2 and path[0] == "input_snapshots"
-                     and isinstance(value.get(path[0]), Mapping))):
+        if aggregate_parts and starts_part(path):
             # Joined evidence has independently bounded calls and snapshots.
             # Keep their original paths and scan every leaf. Their roots still
             # count against the envelope, whose other context shares one cap.

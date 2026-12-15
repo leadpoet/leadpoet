@@ -23,6 +23,7 @@ from qualification.scoring.arena_integrity import (
 )
 from qualification.scoring.contact_verification import verify_contact
 from tests.lab_arena import test_lab_arena_service_round as fixtures
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.lab_arena.icp_fixtures import daily_icps
 from tests.lab_arena.lab_arena_pg_harness import (
     current_service_database,

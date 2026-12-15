@@ -524,7 +524,10 @@ def _provenance(example: Mapping[str, Any], index: int) -> Dict[str, Any]:
 
 def records_from_example(example: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """One record per submitted company of a usable exported execution."""
+    return _records_from_example(example, {})
 
+
+def _records_from_example(example, source_keys):
     configuration = example.get("configuration") or {}
     scorer_configuration = label_scorer_configuration(example)
     icp, icp_source = agent_icp(example)
@@ -541,6 +544,9 @@ def records_from_example(example: Mapping[str, Any]) -> List[Dict[str, Any]]:
         label_class, sub_reason = classify(row)
         judgment = row.get("judgment")
         source_evidence, source_error = _source_evidence(judgment)
+        # The graph skips malformed rows and may use separate source exports.
+        # Reuse only this exact company and judgment, never a company index.
+        keys = source_keys.get((id(company), id(judgment)))
         records.append({
             "schema_version": RECORD_SCHEMA_VERSION,
             "record_id": _hash({"example_id": example.get("example_id"),
@@ -562,7 +568,8 @@ def records_from_example(example: Mapping[str, Any]) -> List[Dict[str, Any]]:
                       else {"class": label_class, "sub_reason": sub_reason}),
             "label_provenance": _provenance(example, index),
             **({"source_evidence_error": source_error} if source_error else {}),
-            "group_keys": {"company_keys": _company_keys(company, judgment), "icp_fingerprint": fingerprint,
+            "group_keys": {"company_keys": keys.copy() if keys is not None else _company_keys(company, judgment),
+                           "icp_fingerprint": fingerprint,
                            "source_family": (example.get("source") or {}).get("normalized_sha256")
                            or (example.get("source") or {}).get("sha256")},
         })
@@ -675,7 +682,7 @@ class _SourceSplitGroups:
         return self._add_verified(example, production_rounds_only=production_rounds_only, eval_mode=eval_mode)
 
     def _add_verified(self, example: Mapping[str, Any], *, production_rounds_only: bool,
-                      eval_mode: str) -> Optional[str]:
+                      eval_mode: str, source_keys=None) -> Optional[str]:
         if production_rounds_only and not _published_round(example):
             return None
         episode = _source_episode_key(example)
@@ -695,6 +702,8 @@ class _SourceSplitGroups:
                 keys = _company_keys(row["company"], row.get("judgment"))
             except (TypeError, ValueError, KeyError, AttributeError):
                 continue
+            if source_keys is not None:
+                source_keys[id(row["company"]), id(row.get("judgment"))] = keys
             links.extend("company:" + key for key in keys if not _REDACTION_RE.search(key))
         links.extend(_split_model_request_links(example))
         self.clusters.union(links)
@@ -742,13 +751,14 @@ def build(examples: Iterable[Mapping[str, Any]], rules: Rules = Rules(), *,
             # Release each raw export before the source iterator parses the next.
             del source
     for example in examples:
+        source_keys = {}
         reason = _export_exclusion(example)
         if reason is None:
             # Share this export check only within one iteration. Link sources
             # before label filters can remove the only bridge between episodes.
             if split_sources is None:
                 source_groups._add_verified(example, production_rounds_only=rules.production_rounds_only,
-                                            eval_mode=rules.eval_mode)
+                                            eval_mode=rules.eval_mode, source_keys=source_keys)
             reason = _label_exclusion(example, rules)
         sources.append({"example_id": example.get("example_id"), "example_hash": example.get("example_hash"),
                         "run_id": example.get("run_id"), "round_id": example.get("round_id"),
@@ -757,7 +767,7 @@ def build(examples: Iterable[Mapping[str, Any]], rules: Rules = Rules(), *,
             judgments = ({row.get("company_index"): row.get("judgment")
                           for row in example.get("companies") or () if isinstance(row, Mapping)}
                          if curation_metadata is not None else {})
-            for record in records_from_example(example):
+            for record in _records_from_example(example, source_keys):
                 # Keep all original episode/alias links before privacy selection
                 # and deduplication can remove a bridge between executions.
                 handles = [key for key in record["group_keys"]["company_keys"]

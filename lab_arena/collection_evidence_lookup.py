@@ -61,9 +61,21 @@ class EvidenceCases:
     """The frozen case index: scenario -> {domain, plan hash, frozen Deepline catalog}."""
 
     def __init__(self, index):
+        self.index = {}
+        for scenario, case, catalog in self._validated_cases(index):
+            # Keep independently owned JSON in the case index, never the prepared view.
+            self.index[scenario] = {**case, "deepline_catalog": deepline_catalog.validate_catalog(catalog)}
+
+    @classmethod
+    def validate_index(cls, index):
+        """Run every worker check without retaining a worker's private catalog copies."""
+        for _ in cls._validated_cases(index):
+            pass
+
+    @staticmethod
+    def _validated_cases(index):
         if not isinstance(index, dict) or not 1 <= len(index) <= MAX_SLOTS:
             raise ValueError("invalid company evidence index")
-        self.index = {}
         for scenario, case in index.items():
             if (not isinstance(case, dict) or set(case) != {"schema", "domain", "plan_sha256", "deepline_catalog"}
                     or case["schema"] != INDEX_SCHEMA or case["plan_sha256"] != PLAN_SHA256
@@ -74,8 +86,7 @@ class EvidenceCases:
             if any(t not in allowed for t in TOOLS.values()):
                 raise ValueError("frozen catalog lacks an evidence lookup tool")
             frozen_requests(case["domain"], catalog)
-            # Keep independently owned JSON in the case index, never the prepared view.
-            self.index[scenario] = {**case, "deepline_catalog": deepline_catalog.validate_catalog(catalog)}
+            yield scenario, case, catalog
 
     def load(self, job):
         return self.index[job["scenario_id"]]

@@ -347,8 +347,8 @@ def test_compiler_reuses_validated_catalog_without_sharing_mutable_cases(tmp_pat
     monkeypatch.setattr(deepline_catalog, "_encoded", count_catalog)
     compiler.compile_evidence_block(domains=DOMAINS, catalog=snapshot, prompt=PROMPT, approvals=APPROVALS,
                                     expires_at=int(time.time()) + 3600, output_dir=tmp_path)
-    # One input and one JSON copy per catalog, independent of the number of tools.
-    assert len(encoded) <= 2 * (1 + len(DOMAINS))
+    # Only the compiler needs a copy. Worker preflight validates each case once.
+    assert len(encoded) <= 2 + len(DOMAINS)
     index = json.loads((tmp_path / "index.json").read_text())
     cases = ev.EvidenceCases(index)
     assert json.loads(json.dumps(cases.index)) == index
@@ -359,6 +359,26 @@ def test_compiler_reuses_validated_catalog_without_sharing_mutable_cases(tmp_pat
     assert cases.index[second]["deepline_catalog"] == snapshot
     with pytest.raises(deepline_catalog.CatalogError):
         ev.EvidenceCases(index)  # Same claimed hash, different bytes in the second case.
+    with pytest.raises(deepline_catalog.CatalogError):
+        ev.EvidenceCases.validate_index(index)
+
+
+def test_compiler_finishes_worker_checks_before_writing(tmp_path, monkeypatch):
+    requests = ev.frozen_requests
+    seen = []
+
+    def reject_last_worker_check(domain, catalog):
+        seen.append(domain)
+        if domain == DOMAINS[-1] and seen.count(domain) == 2:
+            raise ValueError("last case refused")
+        return requests(domain, catalog)
+
+    monkeypatch.setattr(ev, "frozen_requests", reject_last_worker_check)
+    with pytest.raises(ValueError, match="last case refused"):
+        compiler.compile_evidence_block(domains=DOMAINS, catalog=catalog(), prompt=PROMPT, approvals=APPROVALS,
+                                        expires_at=int(time.time()) + 3600, output_dir=tmp_path)
+    assert seen == DOMAINS + DOMAINS
+    assert not list(tmp_path.iterdir())
 
 
 def test_compiler_refuses_a_budget_below_the_reserved_plan(tmp_path):

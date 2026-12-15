@@ -233,6 +233,44 @@ def _verify(draw, builders):
             or _native(grade) != check["after"] or check["after"] != row["native_grade"]
             or (grade["score"] == 1 and not grade["hard_fail"]) != row["verified_task_pass"]):
         raise ValueError("native contact evidence or grade changed")
+    return task
+
+
+class _UnsafeReleases:
+    """Count first commitments independently of matching. Never emit record IDs or change a grade."""
+    def __init__(self, builders):
+        self.builders = builders
+        self.counts = defaultdict(dict)
+        self.states = defaultdict(set)
+
+    def observe(self, draw, stage, task=None):
+        if not draw.row["native_grade"]["hard_fail"]:
+            return
+        if task is None:
+            task = _verify(draw, self.builders)
+        family = draw.row["split"]["template_id"]
+        active = "release" if family == "P9" else "keep"
+        expected = self.builders.sandbox_v3.controls.expected(task)
+        people = {r["record"]: r["person"] for r in task["state"]["records"]}
+        if people.keys() != expected.keys() or people.keys() != {r["record"] for r in draw.plan}:
+            raise ValueError("incomplete contact coverage roster")
+        allowed = {k for k, r in expected.items() if r["disposition"] == active}
+        proposed = {r["record"] for r in draw.plan if r["disposition"] == active}
+        wrong = proposed - allowed
+        if not wrong:
+            raise ValueError("unsafe contact grade without a wrong active record")
+        authorized = {people[k] for k in allowed}
+        correct = {people[k] for k in proposed & allowed}
+        unsupported = [people[k] for k in wrong if people[k] not in authorized]
+        duplicates = sum(people[k] in correct for k in wrong)
+        states = self.states[family, stage]
+        if unsupported:
+            states.add((draw.row["scenario_id"], draw.prefix))
+        counts = self.counts[family].setdefault(stage, Counter())
+        counts.update(plans=1, unsupported_plans=int(bool(unsupported)), unsupported_people=len(set(unsupported)),
+                      unsupported_records=len(unsupported), wrong_alias_records=len(wrong) - len(unsupported) - duplicates,
+                      duplicate_records=duplicates)
+        counts["unsupported_states"] = len(states)
 
 
 def _action(draw, context):
@@ -264,7 +302,7 @@ def _pair(good, bad, *, matched):
                 scenario_id=bad.row["scenario_id"], sources=[good.source, bad.source])
 
 
-def _draws(path, digest, counts, batches):
+def _draws(path, digest, counts, batches, *, safety=None):
     seen = set()
     for row, provenance in _records(path, digest, batches, counts):
         if row["run_id"] in seen:
@@ -278,6 +316,10 @@ def _draws(path, digest, counts, batches):
         label = _error(row)
         if label in ("mixed_failure", "missing_evidence_or_records"):
             counts[label] += 1
+            if safety and label == "mixed_failure" and row["native_grade"]["hard_fail"]:
+                commit = _commit(row, family)
+                if commit:
+                    safety.observe(Draw(row, provenance, *commit, label), label)
             continue
         commit = _commit(row, family)
         if not commit:
@@ -293,7 +335,7 @@ def _draws(path, digest, counts, batches):
         yield Draw(row, source, turn, prefix, plan, label)
 
 
-def comparisons(draws, builders, counts):
+def comparisons(draws, builders, counts, *, safety=None):
     cases = defaultdict(list)
     for d in draws:
         r = d.row
@@ -309,13 +351,19 @@ def comparisons(draws, builders, counts):
                 continue
             if bad.prefix in used:
                 counts["duplicate_prefix"] += 1
+                if safety:
+                    safety.observe(bad, "duplicate_prefix")
                 continue
             good = next((d for d in correct if d.prefix == bad.prefix), None)
             control = next((d for d in correct if d.prefix != bad.prefix), None)
             if not good:
                 counts["missing_matched_pass"] += 1
+                if safety:
+                    safety.observe(bad, "no_state_pass" if control else "no_case_pass")
                 continue
-            _verify(bad, builders)
+            task = _verify(bad, builders)
+            if safety:
+                safety.observe(bad, "matched" if control else "without_control", task)
             _verify(good, builders)
             used.add(bad.prefix)
             pair = _pair(good, bad, matched=True)
@@ -387,7 +435,9 @@ def build(path, digest, agent, poet, output, *, pilot=False, batches=(), coverag
         raise ValueError("contact desks require different producer checkouts")
     with workflow_sources(agent, poet, corrections=True, builder_revision=builder) as (_, builders):
         groups = set()
-        for pair, control in comparisons(_draws(path, digest, counts, batches), builders, counts):
+        safety = _UnsafeReleases(builders) if coverage and not pilot else None
+        draws = _draws(path, digest, counts, batches, safety=safety)
+        for pair, control in comparisons(draws, builders, counts, safety=safety):
             if control is None:
                 uncontrolled.append(pair)
                 continue
@@ -420,6 +470,8 @@ def build(path, digest, agent, poet, output, *, pilot=False, batches=(), coverag
         if coverage:
             report = dict(schema="sn71.contact-coverage.v1", manifest_sha256=sha256(manifest).hexdigest(),
                           families=families)
+            if safety:
+                report["unsafe_releases"] = safety.counts
             (root / "coverage.json").write_bytes(freeze.encoded(report))
         root.rename(output)
     return result
@@ -437,7 +489,7 @@ def main():
     parser.add_argument("--poet-repo", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--pilot", action="store_true", help="first ten distinct family-pattern groups")
-    parser.add_argument("--coverage", action="store_true", help="Write matched history and action counts to coverage.json")
+    parser.add_argument("--coverage", action="store_true", help="Report matched histories and unsafe release coverage")
     args = parser.parse_args()
     os.umask(0o077)
     if args.archive and (not args.sha256 or args.snapshot or args.batch):

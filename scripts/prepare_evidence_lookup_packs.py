@@ -55,7 +55,8 @@ def compile_evidence_block(*, domains, catalog, prompt, approvals, expires_at, o
                            model=DEFAULT_MODEL, budget_microusd=DEFAULT_BUDGET_MICROUSD, seed="company-evidence",
                            terms_sha256=None):
     domains = checked_domains(domains)
-    catalog = deepline_catalog.validate_catalog(catalog)
+    prepared = deepline_catalog.prepare_catalog(catalog)
+    catalog = deepline_catalog.validate_catalog(prepared)
     if model not in GENERATOR_ROUTES:
         raise ValueError(f"unsupported standing model: {model}")
     if type(expires_at) is not int or expires_at <= int(time.time()):
@@ -66,8 +67,8 @@ def compile_evidence_block(*, domains, catalog, prompt, approvals, expires_at, o
 
     index, slots = {}, []
     for domain in domains:
-        requests = evidence.frozen_requests(domain, catalog)
-        if reserved_microusd(requests, catalog) > budget_microusd:
+        requests = evidence.frozen_requests(domain, prepared)
+        if reserved_microusd(requests, prepared) > budget_microusd:
             raise ValueError("the plan's reserved cost exceeds the job budget")
         scenario = evidence.scenario_for(domain)
         index[scenario] = {"schema": evidence.INDEX_SCHEMA, "domain": domain,

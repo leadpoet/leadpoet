@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -18,6 +21,20 @@ PRIVATE_PATHS = [
     "--champion-repo", "/private/champion",
     "--poet-repo", "/private/poet",
 ]
+
+
+def test_plan_does_not_import_the_publication_scheduler():
+    subprocess.run(
+        [sys.executable, "-c", """
+import sys
+from scripts.prepare_prospecting_campaign import main
+
+assert main(["plan", "--family", "P7", "--ordinal-count", "1"]) == 0
+assert "scripts.collection_program_schedule" not in sys.modules
+"""],
+        cwd=Path(__file__).resolve().parents[2],
+        check=True,
+    )
 
 
 def test_plan_is_deterministic_and_covers_registered_workflows():

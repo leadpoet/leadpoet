@@ -27,7 +27,7 @@ from typing import Any, Sequence
 
 from lab_arena import collection_programs as programs
 from lab_arena.collection_pool import POOL_TERMS_BY_RATE, pool_target_microusd
-from scripts import collection_program_schedule as schedule
+from scripts.collection_program_caps import RECOMMENDED_CAPS_MICROUSD
 
 
 SCHEMA = "leadpoet.prospecting-campaign-plan.v1"
@@ -137,7 +137,7 @@ def _validate_families(families: Sequence[str]) -> tuple[str, ...]:
 def _spend_ceiling(matrix: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Upper bound from the native per-run caps; actual settled charges are usually lower."""
 
-    caps = schedule.RECOMMENDED_CAPS_MICROUSD
+    caps = RECOMMENDED_CAPS_MICROUSD
     draws: Counter[str] = Counter()
     for row in matrix:
         draws[row["student"]["model"]] += row["student"]["slots"]
@@ -294,6 +294,8 @@ def _plan_cli(args: argparse.Namespace) -> int:
 
 
 def _publish_cli(args: argparse.Namespace) -> int:
+    from scripts import collection_program_schedule as schedule
+
     if args.kimi == "exclude":
         raise CampaignError(
             f"the registered pilot-wedge program pins all six teachers, including {KIMI}; "

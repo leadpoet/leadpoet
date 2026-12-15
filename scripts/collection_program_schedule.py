@@ -22,18 +22,8 @@ from lab_arena.collection_intake import CORRECTION_PAIRS, GENERATOR_ROUTES, STAN
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 from lab_arena.collection_workflow import workflow_sources
 from scripts.collection_export_index import read_index_bytes
+from scripts.collection_program_caps import RECOMMENDED_CAPS_MICROUSD
 from scripts.collection_review import read_file
-
-# Per-run ceilings include the next call reservation while earlier charges remain spent.
-RECOMMENDED_CAPS_MICROUSD = {
-    "qwen/qwen3.8-27b": 45_000,
-    "deepseek/deepseek-v4.1-flash-1017": 25_000,
-    "nvidia/nemotron-3.5-super-vl": 25_000,
-    "deepseek/deepseek-v4-pro-0813": 100_000,
-    "moonshotai/kimi-k3.1-pro": 180_000,
-    "mistralai/mistral-large-4-0": 65_000,
-    "thinkingmachines/inkling-2-mini": 15_000,
-}
 
 FOLLOWUP_COLLECTION_ORDER = {"C3": 0, "C2": 1, "C1": 2}
 FOLLOWUP_SANDBOX_ORDER = {"P8": 0, "P9": 1, "P10": 2, "P7": 3}

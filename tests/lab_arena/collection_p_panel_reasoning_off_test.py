@@ -88,7 +88,7 @@ def test_each_teacher_is_in_one_off_stage_and_only_flash_1214_leaves_its_ranked_
     # baseten/fp8 frozen in its manifest.
     assert {model: route for model, route in campaign.OFF_ROUTES.items()
             if route != ranked_campaign.ALL_ROUTES.get(model)} == {
-        ranked_campaign.DEEPSEEK_V41_FLASH_1214: "crusoe/fp8"}
+        ranked_campaign.DEEPSEEK_V41_FLASH_1214: "parasail/fp8"}
     for stage, pair in PAIRS.items():
         for model, _ in pair:
             if model in (DEEPSEEK_V4_PRO, KIMI_K31_PRO):
@@ -147,7 +147,7 @@ def gate(monkeypatch, tmp_path):
     monkeypatch.setattr(gateway, "route_prices", lambda *args, **kwargs: {"internal_reasoning": "0"})
     seen = []
 
-    def wire(root, unit, model, history, protocol="v1", reasoning_off=False):
+    def wire(root, unit, model, history, protocol="v1", reasoning_off=False, frozen_route=None):
         assert Path(root) == tmp_path and protocol == "v1"
         seen.append((unit, model, reasoning_off))
         return _fake_hash(unit, model, history, reasoning_off)

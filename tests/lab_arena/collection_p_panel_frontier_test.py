@@ -94,7 +94,7 @@ def gate(monkeypatch, tmp_path):
     monkeypatch.setenv(cases.HARNESS_ENV, str(tmp_path))
     monkeypatch.setattr(gateway, "route_prices", lambda *args, **kwargs: {"internal_reasoning": "0"})
 
-    def wire(root, unit, model, history, protocol="v1", reasoning_off=False):
+    def wire(root, unit, model, history, protocol="v1", reasoning_off=False, frozen_route=None):
         assert Path(root) == tmp_path and not reasoning_off
         return _fake_hash(unit, model, history, protocol)
 

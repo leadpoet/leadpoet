@@ -102,10 +102,19 @@ P_PANEL_PRO_ROUTES = {DEEPSEEK_V4_PRO: ALL_ROUTES[DEEPSEEK_V4_PRO]}
 # retention, structured output and the reasoning-effort setting, at Cloudflare's price. Its requests now
 # name parasail/fp8 only; the Cloudflare rosters keep their frozen route map and are no longer bound.
 # parasail/fp8 then returned 429 on the first canary at concurrency 1 (December 14), so the arm moved
-# once more, to its backup route crusoe/fp8 (same filter, 0.21/0.876 USD per million tokens).
+# once more, to its backup route crusoe/fp8 (same filter, 0.21/0.876 USD per million tokens), which
+# returned 429 too. Poet PR 724 then picks the route by parallel one-unit canaries on four fp8 providers
+# with separate rate-limit pools, in this order; the arm takes the first whose canary is accepted with no
+# 429 and passes the reasoning-off check. Each is in the strict zero-retention list without safety
+# retention, status 0, with structured output, under the frozen 0.3/1.2 ceiling (December 14).
 P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES = {DEEPSEEK_V41_FLASH_1214: "cloudflare"}
 P_PANEL_FLASH_1214_PARASAIL_ROUTES = {DEEPSEEK_V41_FLASH_1214: "parasail/fp8"}
-P_PANEL_FLASH_1214_ROUTES = {DEEPSEEK_V41_FLASH_1214: "crusoe/fp8"}
+P_PANEL_FLASH_1214_CRUSOE_ROUTES = {DEEPSEEK_V41_FLASH_1214: "crusoe/fp8"}
+P_PANEL_FLASH_1214_PICK_ROUTES = tuple(
+    {DEEPSEEK_V41_FLASH_1214: tag} for tag in ("parasail/fp8", "cohere/fp8", "makora/fp8", "inference-net/fp8/us"))
+# The route a Flash 1214 request names by default: the first of Poet PR 724's order. A stage's frozen
+# route may be any of the four (p_panel_campaign.live_routes).
+P_PANEL_FLASH_1214_ROUTES = P_PANEL_FLASH_1214_PICK_ROUTES[0]
 # The open-teacher read's wave 1, roster B (Poet PR 687): Kimi K3.1 Pro alone, reasoning off, on its
 # ranked route deepinfra/bf16 (structured output), not on the pair stage's baseten/fp8 (none).
 P_PANEL_KIMI_ROUTES = {KIMI_K31_PRO: ALL_ROUTES[KIMI_K31_PRO]}
@@ -119,8 +128,8 @@ EVALUATION_ROUTE_SETS = (
     GTM_SOL_SONNET_ROUTES, GTM_OPUS_SOL_ROUTES, GTM_OPEN27B_ROUTES, GTM_KIMI_MISTRAL_ROUTES,
     GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, *EMAIL_RL_ROUTE_SETS,
     *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, P_PANEL_PRO_ROUTES,
-    P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES, P_PANEL_FLASH_1214_PARASAIL_ROUTES, P_PANEL_FLASH_1214_ROUTES,
-    P_PANEL_KIMI_ROUTES, ALL_ROUTES,
+    P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES, P_PANEL_FLASH_1214_PARASAIL_ROUTES, P_PANEL_FLASH_1214_CRUSOE_ROUTES,
+    *P_PANEL_FLASH_1214_PICK_ROUTES[1:], P_PANEL_KIMI_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -203,8 +212,8 @@ PRICE_LIMITS = {
     MISTRAL_LARGE_4: (1.0, 3.0),
     NEMOTRON_SUPER: (0.3, 1.0),
     DEEPSEEK_V41_FLASH: (0.3, 1.2),
-    # Cloudflare and parasail/fp8 list 0.15/0.60 and crusoe/fp8 0.21/0.876 on December 14; the ceiling is
-    # the 1017 release's.
+    # Cloudflare and parasail/fp8 list 0.15/0.60, crusoe/fp8 0.21/0.876, cohere/fp8 0.10/0.50, makora/fp8
+    # 0.10/0.60 and inference-net/fp8/us 0.088/0.698 on December 14; the ceiling is the 1017 release's.
     DEEPSEEK_V41_FLASH_1214: (0.3, 1.2),
     INKLING_SMALL: (0.5, 1.5),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.

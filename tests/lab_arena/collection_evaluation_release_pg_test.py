@@ -1548,7 +1548,26 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
                  "WHERE enabled AND purpose LIKE %s",
                  ("SN71 P-panel DeepSeek-V4.1-Flash-1214 crusoe/fp8 %",), owner=True) == [6, 6, 900_000]
-    assert collection_p_panel_spec.SOLO_STAGES[16:] == (
+    assert collection_p_panel_spec.SOLO_STAGES[16:22] == (
         "flash1214_crusoe_p10_off", "flash1214_crusoe_p9_off", "flash1214_crusoe_p8_off",
         "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8")
-    run_solo_canaries(collection_p_panel_spec.SOLO_STAGES[16:])
+    run_solo_canaries(collection_p_panel_spec.SOLO_STAGES[16:22])
+
+    # 32. Migration 970: crusoe/fp8 returned 429 too, so Poet PR 724 picks the route by four parallel
+    # contact-P10 reasoning-off canaries (one unit each), one roster per candidate route. Nothing else changes.
+    install(p, 970)
+    install(p, 970)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s", ("SN71 %",), owner=True) == 143
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s AND purpose LIKE %s",
+                 ("SN71 P-panel DeepSeek-V4.1-Flash-1214 %", "% reasoning-off (effort none) contact-P10 canary %"),
+                 owner=True) == [7, 7, 1_050_000]
+    pick = tuple(stages[0] for stages in collection_p_panel_spec.PICK_STAGES.values())
+    assert pick == ("flash1214_pick_parasail_p10_off", "flash1214_pick_cohere_p10_off",
+                    "flash1214_pick_makora_p10_off", "flash1214_pick_inferencenet_p10_off")
+    run_solo_canaries(pick)
+    # The candidate routes' other stages are not registered until the arm picks its route.
+    others = [collection_p_panel_spec.batch_id(stage)
+              for stages in collection_p_panel_spec.PICK_STAGES.values() for stage in stages[1:]]
+    assert p.sql("SELECT count(*) FROM public.collection_evaluation_rosters WHERE batch_id = ANY(%s)",
+                 (others,), owner=True) == 0

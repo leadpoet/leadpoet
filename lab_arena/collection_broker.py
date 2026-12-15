@@ -1116,8 +1116,10 @@ class CollectionBroker:
                 or self.routes != collection_p_panel_spec.stage_routes(stage)
                 or type(turn) is not int or not 0 <= turn < p_panel_cases.MAX_TURNS
                 or not isinstance(body, dict)
-                or body.get("model") != model or body.get("provider") != p_panel_campaign.provider_policy(model, off)
-                or p_panel_campaign.provider_policy(model, off)["only"] != [self.routes.get(model)]
+                or stage in collection_p_panel_spec.RETIRED_STAGES
+                or self.routes.get(model) not in p_panel_campaign.live_routes(model, off)
+                or body.get("model") != model
+                or body.get("provider") != p_panel_campaign.provider_policy(model, off, self.routes.get(model))
                 or ("reasoning" in body) != off
                 or body.get("max_tokens") != p_panel_campaign.MAX_OUTPUT_TOKENS
                 or self.job["budget_microusd"] != collection_p_panel_spec.slot_cap(stage, self.job.get("slot"), model)):

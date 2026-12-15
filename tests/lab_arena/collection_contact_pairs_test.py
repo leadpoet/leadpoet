@@ -177,7 +177,21 @@ def test_missing_control_is_counted_outside_the_matched_trial(tmp_path, monkeypa
     monkeypatch.setattr(pairs, "workflow_sources", lambda *a, **k: nullcontext((None, None)))
     monkeypatch.setattr(pairs, "_verify", lambda *_: None)
     dest = tmp_path / "matched"
-    result = pairs.build(tmp_path, "0"*64, None, None, dest, batches=[good["batch_id"]])
+    # Hash the completed files without allocating each entire JSONL again.
+    read_bytes = Path.read_bytes
+
+    def bounded(path):
+        if path.suffix == ".jsonl":
+            pytest.fail("unbounded JSONL read")
+        return read_bytes(path)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, "read_bytes", bounded)
+        result = pairs.build(tmp_path, "0"*64, None, None, dest, batches=[good["batch_id"]])
+    assert result["files"] == {
+        name: sha256((dest / name).read_bytes()).hexdigest()
+        for name in ("same-state.jsonl", "same-case.jsonl", "without-control.jsonl")
+    }
     assert result["rows"] == result["groups"] == 0
     assert result["unmatched_controls"] == 1
     assert (dest / "same-state.jsonl").read_bytes() == (dest / "same-case.jsonl").read_bytes() == b""

@@ -415,7 +415,7 @@ def build(path, digest, agent, poet, output, *, pilot=False, batches=(), coverag
             with (root / name).open("xb") as stream:
                 for example in examples:
                     stream.write(freeze.encoded(example))
-            result["files"][name] = sha256((root / name).read_bytes()).hexdigest()
+            result["files"][name] = freeze._file_sha256(root / name)
         manifest = freeze.encoded(result)
         (root / "manifest.json").write_bytes(manifest)
         if coverage:

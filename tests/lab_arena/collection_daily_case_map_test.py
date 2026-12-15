@@ -68,9 +68,12 @@ def test_unreleased_work_uses_frozen_snapshot_membership(tmp_path, monkeypatch):
         "released": ["paid"],
         "held": {"held": "quarantine"},
     }
-    monkeypatch.setattr(
-        report, "read_export_index", lambda *_: {"offers": {batch: {case: groups}}}
-    )
+
+    def load_index(root, snapshot, *, member_ids_only):
+        assert member_ids_only
+        return {"offers": {batch: {case: dict(groups, members=list(groups["members"]))}}}
+
+    monkeypatch.setattr(report, "read_export_index", load_index)
     key = ("P9", "base", "C1", case, FAR)
     monkeypatch.setattr(
         report,
@@ -103,7 +106,7 @@ def test_training_counts_use_arm_recipes_and_distinct_scenarios(monkeypatch):
     monkeypatch.setattr(
         report,
         "read_export_index",
-        lambda *_: {
+        lambda *_, member_ids_only: {
             "offers": {
                 rows[0]["batch_id"]: {
                     rows[0]["scenario_id"]: {
@@ -146,7 +149,7 @@ def test_report_counts_released_reasoning_and_registered_patterns(monkeypatch):
     rows[1]["tokens"] = {"known_reasoning_tokens": 0, "unknown_reasoning_tokens_calls": 1}
     rows[0]["tokens"] = {"known_reasoning_tokens": 23, "unknown_reasoning_tokens_calls": 0}
     monkeypatch.setattr(report, "packs_from_index", lambda *_: ((r, None, "hash") for r in rows))
-    monkeypatch.setattr(report, "read_export_index", lambda *_: {"offers": {
+    monkeypatch.setattr(report, "read_export_index", lambda *_, member_ids_only: {"offers": {
         rows[0]["batch_id"]: {rows[0]["scenario_id"]: {"members": ["pass", "fail"], "released": ["pass", "fail"]}}
     }})
     result = report.report(None, None, None, "hash")

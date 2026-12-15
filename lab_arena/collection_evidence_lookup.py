@@ -69,11 +69,13 @@ class EvidenceCases:
                     or case["schema"] != INDEX_SCHEMA or case["plan_sha256"] != PLAN_SHA256
                     or not isinstance(scenario, str) or scenario_for(case["domain"]) != scenario):
                 raise ValueError("invalid company evidence case")
-            catalog = deepline_catalog.validate_catalog(case["deepline_catalog"])
-            if any(t not in deepline_catalog.allowed_tool_ids(catalog) for t in TOOLS.values()):
+            catalog = deepline_catalog.prepare_catalog(case["deepline_catalog"])
+            allowed = deepline_catalog.allowed_tool_ids(catalog)
+            if any(t not in allowed for t in TOOLS.values()):
                 raise ValueError("frozen catalog lacks an evidence lookup tool")
             frozen_requests(case["domain"], catalog)
-            self.index[scenario] = {**case, "deepline_catalog": catalog}
+            # Keep independently owned JSON in the case index, never the prepared view.
+            self.index[scenario] = {**case, "deepline_catalog": deepline_catalog.validate_catalog(catalog)}
 
     def load(self, job):
         return self.index[job["scenario_id"]]

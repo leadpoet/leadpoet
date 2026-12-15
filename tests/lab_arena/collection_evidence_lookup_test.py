@@ -334,6 +334,33 @@ def test_compiler_refuses_anything_but_distinct_public_domains(tmp_path, domains
     assert not (tmp_path / "x").exists()
 
 
+def test_compiler_reuses_validated_catalog_without_sharing_mutable_cases(tmp_path, monkeypatch):
+    snapshot = catalog()
+    encode = deepline_catalog._encoded
+    encoded = []
+
+    def count_catalog(value):
+        if isinstance(value, dict) and "catalog_hash" in value and "tools" in value:
+            encoded.append(value["catalog_hash"])
+        return encode(value)
+
+    monkeypatch.setattr(deepline_catalog, "_encoded", count_catalog)
+    compiler.compile_evidence_block(domains=DOMAINS, catalog=snapshot, prompt=PROMPT, approvals=APPROVALS,
+                                    expires_at=int(time.time()) + 3600, output_dir=tmp_path)
+    # One input and one JSON copy per catalog, independent of the number of tools.
+    assert len(encoded) <= 2 * (1 + len(DOMAINS))
+    index = json.loads((tmp_path / "index.json").read_text())
+    cases = ev.EvidenceCases(index)
+    assert json.loads(json.dumps(cases.index)) == index
+    first, second = (ev.scenario_for(domain) for domain in DOMAINS)
+    index[second]["deepline_catalog"]["tools"][0]["provider"] = "changed"
+    assert cases.index[second]["deepline_catalog"] == snapshot
+    cases.index[first]["deepline_catalog"]["tools"].clear()
+    assert cases.index[second]["deepline_catalog"] == snapshot
+    with pytest.raises(deepline_catalog.CatalogError):
+        ev.EvidenceCases(index)  # Same claimed hash, different bytes in the second case.
+
+
 def test_compiler_refuses_a_budget_below_the_reserved_plan(tmp_path):
     with pytest.raises(ValueError, match="exceeds the job budget"):
         compiler.compile_evidence_block(domains=["acme.com"], catalog=catalog(), prompt=PROMPT, approvals=APPROVALS,

@@ -537,6 +537,9 @@ def _records_from_example(example, source_keys):
     if not rows:  # No verified judgment: every submitted company is unjudged.
         rows = [{"company_index": index, "company": company, "label_status": "unjudged", "judgment": None}
                 for index, company in enumerate((example.get("output") or {}).get("companies") or ())]
+    if not rows:
+        return []
+    policy_hash = _hash(scorer_configuration.get("scorer_policy") or {})
     records = []
     for row in rows:
         company = row.get("company") or {}
@@ -559,7 +562,7 @@ def _records_from_example(example, source_keys):
                 "icp_position": example.get("icp_position"), "company_index": index,
                 "evaluation_date": example.get("evaluation_date"),
                 "scorer_image_digest": scorer_configuration.get("scorer_image_digest"),
-                "scorer_policy_hash": _hash(scorer_configuration.get("scorer_policy") or {}),
+                "scorer_policy_hash": policy_hash,
             },
             "input": {"icp": icp, "icp_source": icp_source,
                       "evaluation_date": example.get("evaluation_date"), "company": company,
@@ -818,10 +821,13 @@ def _build(examples: Iterable[Mapping[str, Any]], rules: Rules, split_groups: Op
         if len({_label_signature(item["label"]) for item in group}) > 1:
             conflicts += 1
             continue
+        # Distinct IDs settle every tie after evidence and episode checks.
+        # Repeated indices in one export can still produce identical IDs.
+        tied_ids = len({item["record_id"] for item in group}) < len(group)
         kept.append(min(group, key=lambda item: (
             (bool(_evidence_gap(item)) or _episode_key(item) is None)
             if item["label"]["class"] in TRAINABLE else False,
-            item["record_id"], _hash(item))))
+            item["record_id"], _hash(item) if tied_ids else None)))
         duplicates += len(group) - 1
     cohorts = {(record["meta"]["scorer_policy_hash"], record["meta"]["scorer_image_digest"])
                for record in kept if record["label"]["class"] in TRAINABLE

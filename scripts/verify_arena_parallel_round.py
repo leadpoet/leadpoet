@@ -1168,24 +1168,10 @@ def _verify_host_funding(
         verified_run_ids.add(run_id)
 
 
-def _ledger_funding(service: Any, runs: list[Mapping[str, Any]]) -> dict[str, Any]:
-    sources = set()
-    entries = 0
-    for run in runs:
-        for row in service.store.list_ledger(run_id=str(run["run_id"])):
-            entries += 1
-            sources.add(str(row.get("funding_source") or ""))
-    return {
-        "entry_count": entries,
-        "sources": sorted(sources),
-        "all_host": not sources or sources == {"host"},
-    }
-
-
-def _replay_score_route_ledger(
-    service: Any, runs: list[Mapping[str, Any]],
-) -> dict[str, int]:
-    """Prove the effective route from immutable score reservations only."""
+def _ledger_evidence(
+    service: Any, runs: list[Mapping[str, Any]], *, verify_score_route: bool,
+) -> tuple[dict[str, Any], dict[str, int] | None]:
+    """Use the same immutable entries for funding and replay route proof."""
 
     from lab_arena import scoring_provider_compat
 
@@ -1193,13 +1179,16 @@ def _replay_score_route_ledger(
         "scrapingdog.scrape", "scrapingdog.x_post",
         "scrapingdog.linkedinjobs", "scrapingdog.profile_post",
     }
-    eligible = routed = mismatched = 0
+    sources = set()
+    entries = eligible = routed = mismatched = 0
     for run in runs:
-        if run.get("kind") != "score":
-            continue
+        check_route = verify_score_route and run.get("kind") == "score"
         for row in service.store.list_ledger(run_id=str(run["run_id"])):
+            entries += 1
+            sources.add(str(row.get("funding_source") or ""))
             if (
-                row.get("entry_kind") != "reservation"
+                not check_route
+                or row.get("entry_kind") != "reservation"
                 or row.get("operation_id") not in compatible_operations
             ):
                 continue
@@ -1227,11 +1216,17 @@ def _replay_score_route_ledger(
                 routed += 1
             else:
                 mismatched += 1
-    return {
+    funding = {
+        "entry_count": entries,
+        "sources": sorted(sources),
+        "all_host": not sources or sources == {"host"},
+    }
+    route = {
         "eligible_reservations": eligible,
         "host_compat_reservations": routed,
         "mismatched_reservations": mismatched,
-    }
+    } if verify_score_route else None
+    return funding, route
 
 
 def _durable_output_counts(
@@ -1391,17 +1386,13 @@ def _evidence(service: Any, round_id: str) -> dict[str, Any]:
         for result in final_ranking
     ]
     public_outputs = None
-    ledger_funding = (
-        _ledger_funding(service, runs)
-        if row.get("status") in TERMINAL_STATUSES
-        else {"entry_count": None, "sources": [], "all_host": None}
-    )
-    replay_score_route_ledger = (
-        _replay_score_route_ledger(service, runs)
-        if replay and replay.get("score_provider_route")
-        and row.get("status") in TERMINAL_STATUSES
-        else None
-    )
+    if row.get("status") in TERMINAL_STATUSES:
+        ledger_funding, replay_score_route_ledger = _ledger_evidence(
+            service, runs, verify_score_route=bool(replay and replay.get("score_provider_route")),
+        )
+    else:
+        ledger_funding = {"entry_count": None, "sources": [], "all_host": None}
+        replay_score_route_ledger = None
     if row.get("status") == "published" and len(participants) == 1:
         public = service.public_results(round_id, participants[0]["submission_id"])
         public_outputs = {

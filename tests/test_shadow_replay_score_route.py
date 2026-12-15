@@ -8,7 +8,7 @@ import pytest
 
 from lab_arena import broker, scoring_provider_compat, wiring
 from qualification.scoring import company_evidence_investigator
-from scripts.verify_arena_parallel_round import _replay_score_route_ledger
+from scripts.verify_arena_parallel_round import _ledger_evidence
 from tests.lab_arena.test_lab_arena_broker import (
     CONTEXT, FakeTransport, HOST_KEYS, make_broker,
 )
@@ -224,9 +224,9 @@ def test_replay_ledger_proof_checks_effective_route_without_request_data():
         "host_compat_reservations": 1,
         "mismatched_reservations": 0,
     }
-    assert _replay_score_route_ledger(service, runs) == expected
+    assert _ledger_evidence(service, runs, verify_score_route=True)[1] == expected
     rows[0] = {**rows[0], "provider": "scrapingdog"}
-    assert _replay_score_route_ledger(service, runs) == {
+    assert _ledger_evidence(service, runs, verify_score_route=True)[1] == {
         "eligible_reservations": 1,
         "host_compat_reservations": 0,
         "mismatched_reservations": 1,
@@ -256,9 +256,9 @@ def _source_http_ledger_proof(row):
     service = SimpleNamespace(
         store=SimpleNamespace(list_ledger=lambda *, run_id: [row]),
     )
-    return _replay_score_route_ledger(
-        service, [{"kind": "score", "run_id": "score-run"}],
-    )
+    return _ledger_evidence(
+        service, [{"kind": "score", "run_id": "score-run"}], verify_score_route=True,
+    )[1]
 
 
 def test_replay_ledger_proof_accepts_current_native_source_http_fallback():

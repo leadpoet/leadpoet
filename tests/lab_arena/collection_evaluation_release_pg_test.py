@@ -1673,6 +1673,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                  (others,), owner=True) == 0
 
     # The private scorecard arm must be idle until its exact receipt is selected.
+    # Close the last P-panel lease to return its lane to the shared governor.
+    settle_eval(job, named_rosters[parasail[0]][4][job["model"]], "parasail-batch-slot-1",
+                extra_turn_allowed=True, roster=job["batch_id"], other_roster=rr_batch, plain_refused=True)
     from lab_arena import collection_scorecard as cards
     from scripts import collection_scorecard as plan
 
@@ -1698,6 +1701,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             assert result["applied"]
         for slot in ([0, 1] if start == 0 else [2]):
             job = draw_card()
+            assert job is not None, (slot, state(p, spec.batch_id, cards.MODEL))
             assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
                 spec.batch_id, slot, cards.scenario_for(slot), cards.CAP_MICROUSD)
             settle_eval(job, cards.ROUTES[cards.MODEL], f"scorecard-{slot}", roster=spec.batch_id,

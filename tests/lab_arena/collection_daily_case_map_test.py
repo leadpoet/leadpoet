@@ -135,6 +135,54 @@ def test_unreleased_work_uses_frozen_snapshot_membership(tmp_path, monkeypatch):
     assert out["totals"] == {"fail": 1, "held": 1, "pending_export": 1}
 
 
+def test_map_distinguishes_frozen_unresolved_bills_from_export_lag(tmp_path, monkeypatch):
+    import json
+    from hashlib import sha256
+
+    batch, case = "pool-" + "c" * 64, "P9-s10000001"
+    members = {"waiting": {"state": "billing_pending"}, "failed": {"state": "partial_billing_pending"},
+               "held": {"state": "partial_billing_pending"}, "legacy": {}, "settled": {"state": "settled"}}
+    group = {"members": members, "held": {"held": "quarantine"}, "queued": True}
+    index = {"schema": "collection.private-export-index.v1", "offers": {batch: {case: group}}}
+    raw = json.dumps(index).encode()
+    digest = sha256(raw).hexdigest()
+    (tmp_path / "snapshots").mkdir()
+    path = tmp_path / "snapshots" / (digest + ".json")
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    manifest = tmp_path / "batch.json"
+    manifest.write_text("{}")
+    manifest.chmod(0o600)
+
+    class DB:
+        def rpc(self, name, args):
+            assert name == "collection_batch_jobs_v1" and args == {"p_batch": batch}
+            return [dict(job_id=j, scenario_id=case, batch_id=batch, model=FAR, status="failed") for j in members]
+
+    result = report.report(tmp_path, tmp_path, DB(), digest)
+    assert result["released"] == 0 and result["registered"] == 5
+    assert result["totals"] == {"billing_pending": 1, "partial_billing_pending": 1, "held": 1, "pending_export": 2}
+    assert result["coverage"][0]["outcomes"] == result["totals"]
+
+    # A failed prefix can be released before its final bill. It has one outcome
+    # and one outstanding bill, even if the live ledger has since changed.
+    from collections import Counter, defaultdict
+
+    group["released"] = ["failed"]
+    raw = json.dumps(index).encode()
+    digest = sha256(raw).hexdigest()
+    path = tmp_path / "snapshots" / (digest + ".json")
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    key = ("P9", "base", "unclassified", case, FAR)
+    monkeypatch.setattr(report, "_count_released",
+                        lambda *_: (defaultdict(Counter, {key: Counter(incomplete=1)}), {}, {}))
+    result = report.report(tmp_path, tmp_path, DB(), digest)
+    assert result["released"] == 1 and sum(result["totals"].values()) == result["registered"] == 5
+    assert result["totals"] == {"billing_pending": 1, "incomplete": 1, "held": 1, "pending_export": 2}
+    assert result["pending_billing"] == {"billing_pending": 1, "partial_billing_pending": 2}
+
+
 def test_training_counts_use_arm_recipes_and_distinct_scenarios(monkeypatch):
     rows = [row(str(i), FAR, i, True) for i in range(1, 4)]
     rows[2]["training_exclusion"] = "historical_fault"

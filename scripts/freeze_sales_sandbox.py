@@ -505,12 +505,19 @@ def _keep_member_ids(fields):
     members = fields.get("members")
     # Pending groups can have only a queue marker or a hold map before release.
     if isinstance(members, dict) and ("released" in fields or "held" in fields or "queued" in fields):
+        # Keep only outstanding billing states for the daily case map. They belong
+        # to this snapshot even if a later receipt has already cleared the bill.
+        pending = {run: member["state"] for run, member in members.items()
+                   if isinstance(member, dict) and member.get("state") in ("billing_pending", "partial_billing_pending")}
+        fields.pop("pending_billing", None)
+        if pending:
+            fields["pending_billing"] = pending
         fields["members"] = list(members)
     return fields
 
 
 def read_export_index(root, snapshot, *, member_ids_only=False):
-    """Keep the full roster by default. Training and reporting only need member IDs."""
+    """Keep the full roster by default. Compact readers keep member IDs and outstanding billing states."""
     hook = _keep_member_ids if member_ids_only else None
     # Hand the bytes directly to the decoder so they can be freed after decoding to text.
     index = json.loads(_verified_index_bytes(root, snapshot), object_hook=hook)

@@ -35,6 +35,9 @@ BATCHES = {
     "sol_p10": "pool-103d44ceb5164db9907715929798a3783192fc56c56188a345607fda3ca887c3",
     "sol_p9": "pool-f00e2fa7009f4cad753c9c3bf0b885f7c0e5ee04e537ae59bbb92e81387ccab8",
     "sol_p8": "pool-ccaa8ebf8a38a0b23f05eb02a6022f79de987bb033693da35bbd75ee5ddf8ca8",
+    "sol_openai_p10": "pool-34ade4f73a68da883146e45f12344aec339d06d005f079a79e8d5cc739cca1a4",
+    "sol_openai_p9": "pool-fab0aa601bdcb816cec47606ce53d7f3b20507a83dfb2b8be589d93449fa560b",
+    "sol_openai_p8": "pool-b3462b9490daa24c71cd8eb979fd6e7a0d3ab9253a4b6bbd10cac5d8714ce62e",
     "pro_p10_off": "pool-0803305b905b50467545a533fd16a8888ecf1704c8222f36fd17a2d4ad5af04c",
     "pro_p9_off": "pool-286a0c0c2c50fbee13453a1e9fd704ba15b1c6446bef6776d8a157e31449e6e3",
     "flash1214_p10_off": "pool-f89710c941b7aa5523ffd82b3d1aacba1a37c36b397ba88dc356e844d8bfd984",
@@ -140,9 +143,13 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     assert routes == {arm["model"]: arm["route"] for arm in manifest["arms"]}
     # A stage's frozen routes are the ones its requests name now, except where a later roster took over:
     # Flash 1214 left Cloudflare, parasail/fp8 and crusoe/fp8 (retired stages) and each Poet PR 724 stage names
-    # its own candidate route; Kimi's reasoning-off requests left baseten/fp8.
+    # its own candidate route; Sol's P-panel requests left azure for openai (December 15); Kimi's
+    # reasoning-off requests left baseten/fp8.
     flash = ranked_campaign.DEEPSEEK_V41_FLASH_1214
-    if stage in spec.RETIRED_STAGES:
+    if stage in ("sol_p10", "sol_p9", "sol_p8"):
+        assert stage in spec.RETIRED_STAGES
+        assert routes == {ranked_campaign.SOL: "azure"} != current == {ranked_campaign.SOL: "openai"}
+    elif stage in spec.RETIRED_STAGES:
         assert routes == {flash: ("parasail/fp8" if "parasail" in stage
                                   else "crusoe/fp8" if "crusoe" in stage else "cloudflare")}
         assert routes[flash] not in campaign.live_routes(flash, off) or routes[flash] == "parasail/fp8"
@@ -159,7 +166,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * len(manifest["arms"]) == len(spec.plan(stage)[2])
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 94
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 97
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

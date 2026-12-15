@@ -58,10 +58,16 @@ def _catalog(url, open_url):
 # from every training store (Poet-26B docs/component-gap-read.md, "Opus 5.5 and Sol arms on
 # heldout-P8, contact-P9 and contact-P10", amended by Poet PR 569; pending Gavin's explicit approval).
 # Every new exemption needs its own named decision and its own test; never widen this mapping in place.
+# Gavin approved it on December 14 ("Yes, allow Sol", azure rosters sol_p<n>) and extended it to Sol's
+# openai route for the same three panels on December 15 ("Yes, allow openai", rosters sol_openai_p<n>).
+# Each roster is still tied to Sol and to the one route its manifest froze (safety_retention_allowed).
 SAFETY_RETENTION_ROSTERS = {
     "sol_p10": "openai/gpt-6.2-sol",
     "sol_p9": "openai/gpt-6.2-sol",
     "sol_p8": "openai/gpt-6.2-sol",
+    "sol_openai_p10": "openai/gpt-6.2-sol",
+    "sol_openai_p9": "openai/gpt-6.2-sol",
+    "sol_openai_p8": "openai/gpt-6.2-sol",
 }
 
 

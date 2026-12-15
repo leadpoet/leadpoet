@@ -78,7 +78,8 @@ OPUS = {"contact-P10": "opus_p10", "contact-P9": "opus_p9", "heldout-P8": "opus_
 
 
 def test_the_stage_table_is_this_files_and_only_old_flash_routes_retire():
-    assert spec.SOLO_STAGES == tuple(STAGES) and spec.RETIRED_STAGES == RETIRED
+    # Sol's azure rosters retired too (December 15); no single-model stage other than old Flash routes did.
+    assert spec.SOLO_STAGES == tuple(STAGES) and spec.RETIRED_STAGES == ("sol_p10", "sol_p9", "sol_p8") + RETIRED
     assert {stage: row[4] for stage, row in spec.SOLO_STAGES_TABLE.items()} == {
         stage: row[3] for stage, row in STAGES.items()}
     # Poet PRs 724 and 725's order, each route's contact-P10 reasoning-off canary stage first.
@@ -340,7 +341,7 @@ def test_flash_1214_is_priced_only_under_the_strict_filter(monkeypatch):
 def test_the_runner_never_claims_a_roster_whose_frozen_route_no_request_names():
     from lab_arena import collection_p_panel_worker as worker
 
-    unrunnable = set(RETIRED) | {"pro_kimi_p9p10_off"}
+    unrunnable = set(RETIRED) | {"pro_kimi_p9p10_off", "sol_p10", "sol_p9", "sol_p8"}
     assert {stage for stage in spec.ALL_STAGES if not worker.stage_runnable(stage)} == unrunnable
     claims = []
     intake = SimpleNamespace(claim_pool=lambda *args, **kwargs: claims.append(args) or None)

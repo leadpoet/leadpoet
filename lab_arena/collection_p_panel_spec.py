@@ -40,6 +40,12 @@ price Sol's safety-retention endpoint, because their inputs are made-up cases an
 evaluation-only. Each manifest says so (`inputs`, `endpoint_retention`, `training`), every report row
 says safety retention was in effect, and no Sol output may enter a training store.
 
+Sol on the openai route (`sol_openai_<panel>`, December 15): the azure route stalled (backoff 900 s) with
+most units unrun, so Gavin extended the same allowance to Sol's openai route for the same three panels.
+Three more Sol rosters freeze route "openai", the same units in the same order, cap, settings and manifest
+fields; only the units the azure rosters never ran are selected on them. The azure rosters retire
+(`RETIRED_STAGES`): they keep their batches, accepted runs and reports, and are never claimed or bound again.
+
 Single-model open-teacher rosters (`SOLO_STAGES`, December 14), one panel and one model per stage, one
 slot per unit, each bound to its batch by name:
 
@@ -105,7 +111,13 @@ FRONTIER_STAGES = tuple(FRONTIER_PANELS)
 FRONTIER_CAPS_MICROUSD = {route.OPUS: 500_000}
 # The Sol arm: stage -> (panel, action protocol), in the spec's batch order, on the Opus arm's units.
 SOL_PANELS = {"sol_p10": ("contact-P10", "v1"), "sol_p9": ("contact-P9", "v1"),
-              "sol_p8": ("heldout-P8", "v2")}
+              "sol_p8": ("heldout-P8", "v2"),
+              "sol_openai_p10": ("contact-P10", "v1"), "sol_openai_p9": ("contact-P9", "v1"),
+              "sol_openai_p8": ("heldout-P8", "v2")}
+# The route each Sol stage froze: azure first (954), then openai for the same panels (December 15).
+SOL_STAGE_ROUTES = {"sol_p10": route.P_PANEL_SOL_ROUTES, "sol_p9": route.P_PANEL_SOL_ROUTES,
+                    "sol_p8": route.P_PANEL_SOL_ROUTES, "sol_openai_p10": route.P_PANEL_SOL_OPENAI_ROUTES,
+                    "sol_openai_p9": route.P_PANEL_SOL_OPENAI_ROUTES, "sol_openai_p8": route.P_PANEL_SOL_OPENAI_ROUTES}
 SOL_STAGES = tuple(SOL_PANELS)
 SOL_CAPS_MICROUSD = {route.SOL: 300_000}
 # What a Sol stage's manifest declares; collection_prices checks every field before its allowance.
@@ -157,8 +169,10 @@ PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
 SOLO_OFF_STAGES = tuple(stage for stage, row in SOLO_STAGES_TABLE.items() if row[3])
 # Stages the gateway binds nothing to any more (Flash 1214 on Cloudflare, then on parasail/fp8 and on
-# crusoe/fp8). They keep their manifests, batches and reports; their slots can never be paid.
-RETIRED_STAGES = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off",
+# crusoe/fp8; Sol on azure since December 15). They keep their manifests, batches and reports; their slots
+# can never be paid, and the runner never claims them.
+RETIRED_STAGES = ("sol_p10", "sol_p9", "sol_p8",
+                  "flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off",
                   "flash1214_p10", "flash1214_p9", "flash1214_p8",
                   "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
                   "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8",
@@ -170,7 +184,7 @@ SOLO_CANARY_SLOTS = {stage: 1 if row[2] == route.DEEPSEEK_V41_FLASH_1214 else 2
                      for stage, row in SOLO_STAGES_TABLE.items()}
 # Stages the gateway binds to their batch by name from the request alone (v1 consume with p_batch).
 # A reasoning-off stage is bound by reasoning_off_stage instead.
-NAMED_STAGES = V2_STAGES + FRONTIER_STAGES + SOL_STAGES + tuple(
+NAMED_STAGES = V2_STAGES + FRONTIER_STAGES + tuple(stage for stage in SOL_STAGES if stage not in RETIRED_STAGES) + tuple(
     stage for stage in SOLO_STAGES if stage not in SOLO_OFF_STAGES and stage not in RETIRED_STAGES)
 ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES + OFF_STAGES + FRONTIER_STAGES + SOL_STAGES + SOLO_STAGES
 ACTION_PROTOCOL = bank.ACTION_PROTOCOLS["v1"]
@@ -223,6 +237,8 @@ def stage_routes(stage: str) -> dict[str, str]:
     off = stage_reasoning_off(stage)
     if stage in SOLO_STAGES:
         return {SOLO_STAGES_TABLE[stage][2]: SOLO_STAGES_TABLE[stage][4]}
+    if stage in SOL_STAGES:
+        return dict(SOL_STAGE_ROUTES[stage])
     if stage in OFF_STAGES:
         # The pair stages keep the routes they were registered with (Kimi on baseten/fp8).
         return {model: route.P_PANEL_OFF_ROUTES[model] for model in stage_models(stage)}
@@ -434,7 +450,7 @@ def load(raw):
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
            "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
-           "SOL_PANELS", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES",
+           "SOL_PANELS", "SOL_STAGE_ROUTES", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES",
            "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",
            "plan", "protocol_stage", "reasoning_off_stage", "slot_cap", "stage_arms", "stage_caps", "stage_models",

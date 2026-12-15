@@ -1,4 +1,8 @@
-"""The named safety-retention allowance: GPT-6.2 Sol on sol_p10, sol_p9 and sol_p8 only.
+"""The named safety-retention allowance: GPT-6.2 Sol on the contact-P10, contact-P9 and heldout-P8 panels only.
+
+Gavin approved Sol's azure rosters (sol_p10, sol_p9, sol_p8) on December 14 and extended the allowance to
+Sol's openai route for the same three panels on December 15 (sol_openai_p10, sol_openai_p9, sol_openai_p8).
+Each roster is tied to Sol and to the one route its manifest froze; no other route or model passes.
 
 Strict zero-data-retention stays the default. These three evaluation-only P-panel rosters, whose
 inputs are made-up cases and which are quarantined from training, may price Sol's endpoint whose tier
@@ -23,6 +27,9 @@ from lab_arena.collection_prices import CatalogError, endpoint_prices
 from lab_arena.ranked_campaign import OPUS, SOL
 
 SOL_ROUTES = {SOL: ranked_campaign.ALL_ROUTES[SOL]}
+OPENAI_ROUTES = {SOL: "openai"}
+AZURE_STAGES = ("sol_p10", "sol_p9", "sol_p8")
+OPENAI_STAGES = ("sol_openai_p10", "sol_openai_p9", "sol_openai_p8")
 
 
 def _catalog(safety, *, models=None):
@@ -45,16 +52,32 @@ def _catalog(safety, *, models=None):
     return read
 
 
-def test_the_allowlist_names_exactly_three_evaluation_only_synthetic_quarantined_rosters():
-    assert prices.SAFETY_RETENTION_ROSTERS == {"sol_p10": SOL, "sol_p9": SOL, "sol_p8": SOL}
-    assert tuple(prices.SAFETY_RETENTION_ROSTERS) == spec.SOL_STAGES
+def test_the_allowlist_names_sol_on_three_panels_on_azure_and_openai_only():
+    assert prices.SAFETY_RETENTION_ROSTERS == dict.fromkeys(AZURE_STAGES + OPENAI_STAGES, SOL)
+    assert tuple(prices.SAFETY_RETENTION_ROSTERS) == spec.SOL_STAGES == AZURE_STAGES + OPENAI_STAGES
+    # Three panels, each on exactly two routes: azure (954) and openai (December 15).
+    assert {spec.SOL_PANELS[roster] for roster in spec.SOL_STAGES} == {
+        ("contact-P10", "v1"), ("contact-P9", "v1"), ("heldout-P8", "v2")}
     for roster in prices.SAFETY_RETENTION_ROSTERS:
         manifest = spec.plan(roster)[0]
         assert (manifest["use"], manifest["inputs"], manifest["training"], manifest["endpoint_retention"]) == (
             "evaluation_only", "synthetic", "quarantined", "safety_retention")
-        assert spec.stage_models(roster) == (SOL,) and spec.stage_routes(roster) == SOL_ROUTES
+        routes = OPENAI_ROUTES if roster in OPENAI_STAGES else SOL_ROUTES
+        assert spec.stage_models(roster) == (SOL,) and spec.stage_routes(roster) == routes
+        assert [arm["route"] for arm in manifest["arms"]] == list(routes.values())
         assert [arm["budget_microusd"] for arm in manifest["arms"]] == [300_000]
-        assert spec.stage_units(roster) == spec.stage_units("opus_" + roster.removeprefix("sol_"))
+        panel = roster.removeprefix("sol_").removeprefix("openai_")
+        assert spec.stage_units(roster) == spec.stage_units("opus_" + panel)
+        if roster in OPENAI_STAGES:
+            # The same frozen plan as the azure roster of its panel, but for the stage name and the route.
+            azure = spec.plan("sol_" + panel)[0]
+            assert {**manifest, "stage": None, "arms": None} == {**azure, "stage": None, "arms": None}
+            assert spec.batch_id(roster) != spec.batch_id("sol_" + panel)
+    # The azure rosters keep their 954 batches.
+    assert [spec.batch_id(roster) for roster in AZURE_STAGES] == [
+        "pool-103d44ceb5164db9907715929798a3783192fc56c56188a345607fda3ca887c3",
+        "pool-f00e2fa7009f4cad753c9c3bf0b885f7c0e5ee04e537ae59bbb92e81387ccab8",
+        "pool-ccaa8ebf8a38a0b23f05eb02a6022f79de987bb033693da35bbd75ee5ddf8ca8"]
     # No other stage declares itself quarantined, synthetic or safety-retained.
     for stage in spec.ALL_STAGES:
         if stage not in spec.SOL_STAGES:
@@ -62,42 +85,53 @@ def test_the_allowlist_names_exactly_three_evaluation_only_synthetic_quarantined
 
 
 @pytest.mark.parametrize("roster", spec.SOL_STAGES)
-def test_the_allowance_admits_sols_safety_retention_endpoint_on_its_three_rosters(roster):
-    table = endpoint_prices(SOL_ROUTES, models=[SOL], roster=roster, open_url=_catalog(True))
+def test_the_allowance_admits_sols_safety_retention_endpoint_on_its_rosters(roster):
+    routes = spec.stage_routes(roster)
+    table = endpoint_prices(routes, models=[SOL], roster=roster, open_url=_catalog(True, models=routes))
     assert SOL in table["models"] and table["safety_retention"] == {"roster": roster, "models": [SOL]}
     # A strict endpoint still prices too, and still reports the allowance.
-    assert SOL in endpoint_prices(SOL_ROUTES, models=[SOL], roster=roster, open_url=_catalog(False))["models"]
+    assert SOL in endpoint_prices(routes, models=[SOL], roster=roster,
+                                  open_url=_catalog(False, models=routes))["models"]
 
 
 OTHER_ROSTERS = sorted(set(spec.ALL_STAGES) - set(spec.SOL_STAGES)) + [
-    None, "", "sol_p7", "sol_p11", "SOL_P10", "sol_p10 ", "funding", "training", "correction", "standing",
-    "customer", "email_sol", "gtm_opus_sol", "ranked_sol_sonnet", ("sol_p10",), 10]
+    None, "", "sol_p7", "sol_p11", "SOL_P10", "sol_p10 ", "sol_openai_p7", "sol_openai_p11", "sol_openai",
+    "openai_p10", "sol_openai_p10 ", "funding", "training", "correction", "standing",
+    "customer", "email_sol", "gtm_opus_sol", "ranked_sol_sonnet", ("sol_p10",), ("sol_openai_p10",), 10]
 
 
+@pytest.mark.parametrize("routes", [SOL_ROUTES, OPENAI_ROUTES], ids=["azure", "openai"])
 @pytest.mark.parametrize("roster", OTHER_ROSTERS, ids=repr)
-def test_every_other_roster_still_refuses_sols_safety_retention_endpoint(roster):
+def test_every_other_roster_still_refuses_sols_safety_retention_endpoint(roster, routes):
     with pytest.raises(CatalogError, match="strict zero-retention") as error:
-        endpoint_prices(SOL_ROUTES, models=[SOL], roster=roster, open_url=_catalog(True))
+        endpoint_prices(routes, models=[SOL], roster=roster, open_url=_catalog(True, models=routes))
     assert error.value.code == "strict_retention_unavailable"
-    assert prices.safety_retention_allowed(roster, SOL_ROUTES, SOL) is False
+    assert prices.safety_retention_allowed(roster, routes, SOL) is False
 
 
 @pytest.mark.parametrize("roster", spec.SOL_STAGES)
 @pytest.mark.parametrize("safety", [None, "true", "false", 1, "unknown"])
 def test_an_unknown_tier_still_refuses_even_on_an_allowed_roster(roster, safety):
+    routes = spec.stage_routes(roster)
     with pytest.raises(CatalogError, match="strict zero-retention") as error:
-        endpoint_prices(SOL_ROUTES, models=[SOL], roster=roster, open_url=_catalog(safety))
+        endpoint_prices(routes, models=[SOL], roster=roster, open_url=_catalog(safety, models=routes))
     assert error.value.code == "strict_retention_unavailable"
 
 
 @pytest.mark.parametrize("roster", spec.SOL_STAGES)
 def test_the_allowance_needs_its_own_routes_model_and_no_correction(roster):
     opus = {OPUS: ranked_campaign.ALL_ROUTES[OPUS]}
+    own = spec.stage_routes(roster)
+    other = OPENAI_ROUTES if own == SOL_ROUTES else SOL_ROUTES
     for routes, model, kwargs in (
-            ({**SOL_ROUTES, **opus}, SOL, {}),             # a roster's routes plus another model's
-            ({SOL: "openai"}, SOL, {}),                    # another Sol route
+            ({**own, **opus}, SOL, {}),                    # a roster's routes plus another model's
+            (other, SOL, {}),                              # the other allowed Sol route, on the wrong roster
+            ({SOL: "openai/fast"}, SOL, {}),               # any other Sol route
+            ({SOL: "openai/ultrafast"}, SOL, {}),
+            ({SOL: "google-vertex/global"}, SOL, {}),
+            ({SOL: "amazon-bedrock/global"}, SOL, {}),
             (ranked_campaign.GTM_OPUS_SOL_ROUTES, SOL, {}),
-            (SOL_ROUTES, SOL, {"correction": True}),       # a training (correction) price
+            (own, SOL, {"correction": True}),              # a training (correction) price
             (opus, OPUS, {})):                             # another model on an allowed name
         assert prices.safety_retention_allowed(roster, routes, model, **kwargs) is False
         # A route set outside the frozen evaluation sets fails before pricing; the rest fail strict retention.
@@ -120,6 +154,36 @@ def test_a_roster_whose_manifest_is_not_evaluation_only_synthetic_and_quarantine
         endpoint_prices(SOL_ROUTES, models=[SOL], roster="sol_p10", open_url=_catalog(True))
 
 
+def test_sols_openai_route_without_an_allowed_roster_stays_strict():
+    # The openai route set is a frozen evaluation route set now, but pricing it with no roster (any Sol
+    # lane outside the three panels) still needs a strict zero-retention endpoint.
+    assert OPENAI_ROUTES in ranked_campaign.EVALUATION_ROUTE_SETS
+    assert ranked_campaign.ALL_ROUTES[SOL] == "azure"
+    for kwargs in ({}, {"correction": True}):
+        with pytest.raises(CatalogError, match="strict zero-retention"):
+            endpoint_prices(OPENAI_ROUTES, models=[SOL], open_url=_catalog(True, models=OPENAI_ROUTES), **kwargs)
+
+
+def test_only_sols_p_panel_requests_name_openai():
+    from lab_arena import p_panel_campaign as campaign
+    assert campaign.DEFAULT_ROUTE_OVERRIDES == {SOL: "openai"}
+    assert campaign.route(SOL) == "openai" and campaign.provider_policy(SOL)["only"] == ["openai"]
+    for model in campaign.DEFAULT_MODELS:
+        if model != SOL:
+            assert campaign.provider_policy(model) == ranked_campaign.provider_policy(model)
+    # The azure rosters' stored rows still replay on azure; no other route replays.
+    assert campaign.provider_policy(SOL, frozen_route="azure")["only"] == ["azure"]
+    with pytest.raises(campaign.PPanelCampaignError):
+        campaign.provider_policy(SOL, frozen_route="openai/fast")
+    # The gateway binds a Sol request to its panel's openai roster only; the azure rosters are retired.
+    for panel, protocol, unit_of in (("p10", "v1", "contact-P10"), ("p9", "v1", "contact-P9"),
+                                     ("p8", "v2", "heldout-P8")):
+        unit = spec.stage_units("sol_openai_" + panel)[5]
+        assert spec.protocol_stage(protocol, SOL, unit) == "sol_openai_" + panel
+        assert "sol_" + panel in spec.RETIRED_STAGES and "sol_" + panel not in spec.NAMED_STAGES
+        assert not worker.stage_runnable("sol_" + panel) and worker.stage_runnable("sol_openai_" + panel)
+
+
 def test_the_vault_prices_a_roster_only_on_its_own_route_and_never_standing(monkeypatch):
     seen = []
     monkeypatch.setattr(collection_vault, "endpoint_prices",
@@ -132,11 +196,18 @@ def test_the_vault_prices_a_roster_only_on_its_own_route_and_never_standing(monk
             collection_vault.route_prices(SOL, "azure", 2, **kwargs)
     with pytest.raises(ValueError, match="invalid_route"):
         collection_vault.route_prices(SOL, "openai", 3, roster="sol_p9")
+    seen.clear()
+    assert collection_vault.route_prices(SOL, "openai", 4, roster="sol_openai_p9") == {"prompt": "0"}
+    assert seen == [(OPENAI_ROUTES, {"models": [SOL], "roster": "sol_openai_p9"})]
+    for route in ("azure", "openai/fast"):
+        with pytest.raises(ValueError, match="invalid_route"):
+            collection_vault.route_prices(SOL, route, 5, roster="sol_openai_p9")
     collection_vault.route_prices.cache_clear()
 
 
 def test_the_worker_prices_only_a_sol_roster_under_its_name():
-    for stage, expected in (("sol_p8", {"roster": "sol_p8"}), ("opus_p8", {})):
+    # A retired azure roster is never claimed, so it is never priced.
+    for stage, expected in (("sol_openai_p8", [{"roster": "sol_openai_p8"}]), ("opus_p8", [{}]), ("sol_p8", [])):
         calls = []
 
         class Intake:
@@ -150,15 +221,17 @@ def test_the_worker_prices_only_a_sol_roster_under_its_name():
 
         experiment = SimpleNamespace(raw={"stage": stage})
         assert worker.execute(experiment, None, Intake, None, None, None, pricing, None, None) == 0
-        assert calls == [expected]
+        assert calls == expected
 
 
-@pytest.mark.parametrize("stage", ["sol_p10", "opus_p10"])
+@pytest.mark.parametrize("stage", ["sol_p10", "sol_openai_p10", "opus_p10"])
 def test_sol_report_rows_say_safety_retention_was_in_effect(stage):
     report = worker.report_jobs(None, [], None, stage)
     sol = stage in spec.SOL_STAGES
     assert len(report["rows"]) == 200 and report["use"] == "evaluation_only"
     assert all((row.get("safety_retention") == "in_effect") == sol for row in report["rows"])
+    # Each Sol row names the route its roster ran on.
+    assert all(row.get("route") == (spec.stage_routes(stage)[SOL] if sol else None) for row in report["rows"])
     assert ("safety_retention" in report) == sol and ("safety_retention" in worker.blinded_summary(report)) == sol
     if sol:
         assert report["safety_retention"] == {"in_effect": True, "inputs": "synthetic", "training": "quarantined"}

@@ -54,7 +54,11 @@ ROSTER_CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in
 # (collection_p_panel_spec.RETIRED_STAGES).
 FLASH_1214_MODELS = (ranked_campaign.DEEPSEEK_V41_FLASH_1214,)
 DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS + SOL_MODELS + FLASH_1214_MODELS
-DEFAULT_ROUTES = {model: ranked_campaign.provider_policy(model)["only"][0] for model in DEFAULT_MODELS}
+# A P-panel request's route where it differs from the model's ranked route: GPT-6.2 Sol's P-panel requests
+# name "openai" (December 15, Gavin), its azure route having stalled; Sol's ranked lanes keep azure.
+DEFAULT_ROUTE_OVERRIDES = dict(ranked_campaign.P_PANEL_SOL_OPENAI_ROUTES)
+DEFAULT_ROUTES = {model: DEFAULT_ROUTE_OVERRIDES.get(model, ranked_campaign.provider_policy(model)["only"][0])
+                  for model in DEFAULT_MODELS}
 # The reasoning-off open-teacher read on contact-P9 and contact-P10 (Poet-26B docs/component-gap-read.md,
 # December 13, amended by Poet PR 563). Each pair's frozen requests switch reasoning off explicitly
 # (evaluation_request_options.REASONING_OFF). Kimi runs on baseten/fp8, its standing route since
@@ -74,6 +78,7 @@ RETIRED_ROUTES = {
     (ranked_campaign.DEEPSEEK_V41_FLASH_1214, False): ("cloudflare", "crusoe/fp8"),
     (ranked_campaign.DEEPSEEK_V41_FLASH_1214, True): ("cloudflare", "crusoe/fp8"),
     (ranked_campaign.KIMI_K31_PRO, True): ("baseten/fp8",),
+    (ranked_campaign.SOL, False): (ranked_campaign.P_PANEL_SOL_ROUTES[ranked_campaign.SOL],),
 }
 # Routes a request may name besides route(model, reasoning_off), each only on a stage that froze it, by
 # (model, reasoning off): Flash 1214's other eight candidates (Poet PRs 724 and 725). The gateway pays requests on these.
@@ -103,6 +108,8 @@ def provider_policy(model: str, reasoning_off: bool = False, frozen_route: str |
     policy = ranked_campaign.provider_policy(model)
     if reasoning_off:
         policy["only"] = [OFF_ROUTES[model]]
+    else:
+        policy["only"] = [DEFAULT_ROUTES[model]]
     if frozen_route is not None and frozen_route != policy["only"][0]:
         if frozen_route not in (EXTRA_LIVE_ROUTES.get((model, reasoning_off), ())
                                 + RETIRED_ROUTES.get((model, reasoning_off), ())):
@@ -286,7 +293,7 @@ def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, s
     return grade
 
 
-__all__ = ["CAPS_MICROUSD", "DEFAULT_MODELS", "DEFAULT_ROUTES", "EXTRA_LIVE_ROUTES", "FLASH_1214_MODELS", "FRONTIER_MODELS", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "OFF_CAP_MICROUSD", "OFF_MODELS",
+__all__ = ["CAPS_MICROUSD", "DEFAULT_MODELS", "DEFAULT_ROUTE_OVERRIDES", "DEFAULT_ROUTES", "EXTRA_LIVE_ROUTES", "FLASH_1214_MODELS", "FRONTIER_MODELS", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "OFF_CAP_MICROUSD", "OFF_MODELS",
            "OFF_ROUTES", "OFF_TEACHER_PAIRS", "PPanelCampaignError", "REASONING_OFF_OPTIONS", "RETIRED_ROUTES", "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS",
            "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT", "SOL_MODELS", "TEACHER_PAIRS", "build_request",
            "live_routes", "provider_policy", "reasoning_trace", "replay", "route", "run_case", "wire_hash"]

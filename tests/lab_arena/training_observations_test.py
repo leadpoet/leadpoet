@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lab_arena import contracts, operations, runner, shim, training_capture, training_observations as obs
+from lab_arena import training_export as export
 from lab_arena.api import create_app
 from lab_arena.service import ServiceError
 from lab_arena.training_export import assemble_example
@@ -387,6 +388,47 @@ def test_export_local_catalog_fills_count_gap_without_paid_ledger_entries():
     assert result["completeness"]["complete"]
     assert result["provider_calls"] == [] and result["costs"]["confirmed_actual_microusd"] == 0
     assert result["worker_observation_artifacts"]["execute:1"]["payload"]["observations"][0]["kind"] == "local_catalog"
+
+
+def test_worker_observations_do_not_rescan_each_paid_call():
+    values = fixture()
+    run = values["runs"][0]
+    reads = []
+
+    class CountedCall(dict):
+        def get(self, key, default=None):
+            if key == "action_sequence":
+                reads.append(key)
+            return super().get(key, default)
+
+    calls = [CountedCall(run_id=run["run_id"], operation_id="openrouter.chat",
+                         action_sequence=i, call_identity="sha256:%064x" % i,
+                         evidence_gaps=["full_response_unavailable"]) for i in range(12)]
+    save(values, payload(*(observation(identity=call["call_identity"], action=i, ordinal=i)
+                           for i, call in enumerate(calls))))
+    export._worker_evidence([run], calls, values["objects"], selected_run_id=run["run_id"])
+    assert [call["worker_observation_ref"]["ordinal"] for call in calls] == list(range(len(calls)))
+    assert len(reads) <= 3 * len(calls)
+
+
+@pytest.mark.parametrize("other_sequence, identity, winner", [
+    (0, IDENTITY, 0), (0, None, None), (0, "sha256:" + "3" * 64, None),
+    (1, "sha256:" + "2" * 64, None), (1, None, 0), ([], IDENTITY, 0),
+    (False, None, None), (0.0, None, None),
+])
+def test_worker_link_preserves_ambiguous_and_malformed_sequences(other_sequence, identity, winner):
+    values = fixture()
+    run = values["runs"][0]
+    calls = [dict(run_id=run["run_id"], operation_id="openrouter.chat",
+                  action_sequence=sequence, call_identity=key, evidence_gaps=["full_response_unavailable"])
+             for sequence, key in [(0, IDENTITY), (other_sequence, "sha256:" + "2" * 64)]]
+    save(values, payload(observation(identity=identity)))
+    result = export._worker_evidence([run], calls, values["objects"], selected_run_id=run["run_id"])
+    assert ("worker_observation_link_invalid" in result[2]) == (winner is None)
+    assert [i for i, call in enumerate(calls) if "worker_observation_ref" in call] == (
+        [] if winner is None else [winner])
+    for index, call in enumerate(calls):
+        assert call["evidence_gaps"] == ([] if index == winner else ["full_response_unavailable"])
 
 
 def test_export_uses_worker_error_without_forging_provider_receipt_or_cost():

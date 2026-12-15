@@ -1730,15 +1730,26 @@ def _worker_evidence(related, calls, objects, *, selected_run_id, configuration=
                 require_client_ack=require_client_ack, configuration=configuration, ledger_rows=ledger_rows):
             record_error(error, run_id)
         not_dispatched = _not_dispatched_host_observations(run, paid, snapshot, configuration, ledger_rows)
+        by_sequence = {}
+        paid_identities = set()
+        if payload["observations"]:
+            for call in paid:
+                paid_identities.add(call["call_identity"])
+                key = call.get("action_sequence")
+                # Verified observations have an integer sequence or None. Of
+                # JSON values, only numbers (including bool) and null can
+                # compare equal. Preserve every attempt, including collisions.
+                if key is None or isinstance(key, (int, float)):
+                    by_sequence.setdefault(key, []).append(call)
         for observation in payload["observations"]:
             if observation["privacy"]["redacted"]:
                 record_error("worker_observation_privacy_nonexact", run_id)
             sequence, identity = observation["action_sequence"], observation["call_identity"]
-            matches = [call for call in paid if call.get("action_sequence") == sequence]
+            matches = by_sequence.get(sequence, ())
             if identity is not None:
                 sequence_matches = matches
                 matches = [call for call in matches if call["call_identity"] == identity]
-                if not matches and (sequence_matches or any(call["call_identity"] == identity for call in paid)):
+                if not matches and (sequence_matches or identity in paid_identities):
                     record_error("worker_observation_link_invalid", run_id)
                     continue
             if matches:

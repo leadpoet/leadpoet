@@ -472,7 +472,8 @@ def test_hosted_delivery_requires_a_valid_published_snapshot(tmp_path):
         delivery.hosted_student_released(offers, tmp_path, snapshot, delivery.training.INKLING_STUDENT)
 
 
-def test_scheduled_downloads_use_the_published_case_map_snapshot(tmp_path, monkeypatch, freeze_bundle):
+@pytest.mark.parametrize("failure", [None, "archive", "readback", "existing", "report"])
+def test_scheduled_downloads_use_the_published_case_map_snapshot(tmp_path, monkeypatch, freeze_bundle, failure, request):
     import os
     import shlex
     import sys
@@ -482,7 +483,20 @@ def test_scheduled_downloads_use_the_published_case_map_snapshot(tmp_path, monke
     exports = tmp_path / "watch" / "exports"
     exports.mkdir(parents=True)
     current = exports / "current.json"
-    before, after = "a" * 64, "b" * 64
+    from scripts import collection_snapshot_retention as retention
+
+    mask = os.umask(0o077)
+    request.addfinalizer(lambda: os.umask(mask))
+    source = b'{"schema":"collection.private-export-index.v1","offers":{}}'
+    before, after = sha256(source).hexdigest(), "b" * 64
+    snapshots = exports / "snapshots"
+    snapshots.mkdir()
+    target = snapshots / (before + ".json")
+    target.write_bytes(source)
+    archive_key = retention.ARCHIVE_PREFIX + before + ".json.gz"
+    previous = tmp_path / "watch/case-maps/2026-12-15.json"
+    previous.parent.mkdir()
+    previous.write_bytes(b"previous map")
     current.write_text(json.dumps({"snapshot": before}))
     current.chmod(0o600)
     published = []
@@ -496,13 +510,30 @@ def test_scheduled_downloads_use_the_published_case_map_snapshot(tmp_path, monke
         current.write_text(json.dumps({"snapshot": after}))
         return {"snapshot": snapshot, "observed_utc": "2026-12-15T00:04:00+00:00"}
 
-    class Storage:
+    class Storage(service.LocalObjectStore):
         def put(self, key, payload):
-            published.append(json.loads(payload)["snapshot"])
+            if key == archive_key:
+                if failure == "archive":
+                    raise OSError("upload interrupted")
+            else:
+                assert gzip.decompress(self.get(archive_key)) == source
+                if failure == "report":
+                    raise OSError("report interrupted")
+                published.append(json.loads(payload)["snapshot"])
+            super().put(key, payload)
+
+        def get_bounded(self, key, max_bytes):
+            if failure == "readback" and key == archive_key:
+                return b"bad readback"
+            return super().get_bounded(key, max_bytes)
+
+    objects = Storage(tmp_path / "objects")
+    if failure == "existing":
+        objects.put(archive_key, gzip.compress(b"different index"))
 
     monkeypatch.setattr(os, "environ", os.environ.copy())
     monkeypatch.setattr(store, "PostgrestTransport", lambda *args, **kwargs: object())
-    monkeypatch.setattr(service, "S3ObjectStore", lambda *args, **kwargs: Storage())
+    monkeypatch.setattr(service, "S3ObjectStore", lambda *args, **kwargs: objects)
     monkeypatch.setattr(daily, "report", map_while_exporter_advances)
     monkeypatch.setattr(delivery, "hosted_student_released", lambda *_: True)
     unit = Path(__file__).parents[2] / "deploy/leadpoet-collection-case-map.service"
@@ -514,8 +545,20 @@ def test_scheduled_downloads_use_the_published_case_map_snapshot(tmp_path, monke
             args[args.index("--environment-file") + 1] = str(config)
             args[args.index("--collection-root") + 1] = str(tmp_path)
             monkeypatch.setattr(sys, "argv", args)
+            if failure:
+                with pytest.raises((OSError, retention.RetentionError)):
+                    commands[args[0]]()
+                assert previous.read_bytes() == b"previous map"
+                assert not (tmp_path / "poet-training/current").exists()
+                assert published == []
+                return
             commands[args[0]]()
     assert published == [before]
+    assert json.loads(previous.read_bytes())["snapshot"] == before
+    # The next hourly refresh can supersede every pointer before the three-hour grace expires.
+    target.unlink()
+    assert retention.restore(objects, exports, before)
+    assert target.read_bytes() == source
     assert delivery.published_snapshots(tmp_path) == {before}
     for model in ("qwen", "inkling"):
         with open_tar(tmp_path / "poet-training/current" / (model + "-training.tar.gz")) as archive:

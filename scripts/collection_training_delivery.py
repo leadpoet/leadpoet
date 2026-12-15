@@ -175,9 +175,13 @@ def _download_snapshot(path):
     return digest
 
 
+def current_directory(root):
+    return Path(root) / "poet-training" / "current"
+
+
 def published_snapshots(root):
     """Read the two atomic publications, including a previous build left by a failed refresh."""
-    directory = Path(root) / "poet-training" / "current"
+    directory = current_directory(root)
     snapshots = set()
     for name in (QWEN_DOWNLOAD, INKLING_DOWNLOAD):
         try:
@@ -249,7 +253,7 @@ def current_download(path, identity):
 
 
 @contextmanager
-def _publication_lock(directory):
+def publication_lock(directory):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / ".training-refresh.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -257,13 +261,13 @@ def _publication_lock(directory):
 
 
 def refresh(root, output, *, student_model=training.STUDENT):
-    with _publication_lock(output.parent):
+    with publication_lock(output.parent):
         return _write_download(root, output, student_model, None)
 
 
 def refresh_models(root, directory, *, snapshot=None):
     """Pin both downloads to one export, even if the exporter advances mid-build."""
-    with _publication_lock(directory):
+    with publication_lock(directory):
         if snapshot is None:
             snapshot = json.loads(read_file(root / "watch" / "exports" / "current.json"))["snapshot"]
         qwen = directory / QWEN_DOWNLOAD
@@ -471,7 +475,7 @@ def main():
 def publish_downloads(root, env, *, snapshot=None):
     key = "LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE"
     os.environ[key] = env[key]
-    directory = root / "poet-training" / "current"
+    directory = current_directory(root)
     for output, refreshed in refresh_models(root, directory, snapshot=snapshot):
         result = {"refreshed": refreshed, "file": str(output)}
         if output.name == INKLING_DOWNLOAD:

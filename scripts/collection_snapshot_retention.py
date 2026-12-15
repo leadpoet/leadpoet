@@ -46,7 +46,7 @@ import zlib
 
 from scripts import collection_export_index as export_index
 from scripts.collection_review import open_bounded_file, read_file
-from scripts.collection_training_delivery import published_snapshots
+from scripts import collection_training_delivery as delivery
 
 ARCHIVE_PREFIX = "collection/export-snapshots/"
 # Pins are written within minutes of reading the current pointer, and a training freeze
@@ -183,7 +183,7 @@ def referenced(root, candidates, skip, *, since=None):
     # Check both headers last, even in the locked rescan. Each student can keep
     # its previous download after the daily case map has moved on.
     try:
-        hits.update(candidates.intersection(published_snapshots(root)))
+        hits.update(candidates.intersection(delivery.published_snapshots(root)))
     except ValueError as exc:
         raise RetentionError("could not verify a published training download") from exc
     return hits, counts
@@ -212,10 +212,10 @@ def _archived_digest(packed, output=None):
     return checksum.hexdigest()
 
 
-def _index_digest(path, output=None):
+def _index_digest(path, output=None, *, private=False):
     """Stream at most the size at open plus one byte, optionally into an archive."""
     checksum = hashlib.sha256()
-    with open_bounded_file(path, maximum=export_index.MAX_INDEX_BYTES, private=False) as (stream, remaining):
+    with open_bounded_file(path, maximum=export_index.MAX_INDEX_BYTES, private=private) as (stream, remaining):
         while chunk := stream.read(min(export_index.CHUNK_BYTES, remaining + 1)):
             remaining -= len(chunk)
             if remaining < 0:
@@ -226,6 +226,21 @@ def _index_digest(path, output=None):
         if remaining:
             raise RetentionError("private export index changed on disk")
     return checksum.hexdigest()
+
+
+def training_source_status(directory):
+    """Check each distinct source once, even when both students share it."""
+    sources = delivery.published_snapshots(directory.parent)
+    if not sources:
+        return None
+    invalid = 0
+    for digest in sources:
+        path = directory / "exports" / "snapshots" / (digest + ".json")
+        try:
+            invalid += _index_digest(path, private=True) != digest
+        except (OSError, ValueError, RetentionError):
+            invalid += 1
+    return {"checked": len(sources), "invalid": invalid}
 
 
 def _read_archive(objects, digest):
@@ -447,7 +462,10 @@ def _prune(directory, scan_root, archive_store, now, dry_run, keep_seconds):
     verified = None
     for start in range(0, len(doomed), DELETE_BATCH):
         batch = set(doomed[start:start + DELETE_BATCH])
-        with _verified_publication(directory, dry_run, verified) as verified:
+        # Let a refresh finish first, without holding the exporter lock. Its
+        # header can pin an old source that had no reference during the scan.
+        downloads = nullcontext() if dry_run else delivery.publication_lock(delivery.current_directory(scan_root))
+        with downloads, _verified_publication(directory, dry_run, verified) as verified:
             current, _ = verified
             # A pin written since the scan began keeps its index.
             late, _ = referenced(scan_root, batch, skip, since=scan_started)

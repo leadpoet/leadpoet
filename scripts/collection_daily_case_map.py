@@ -253,7 +253,13 @@ def report(root, manifest_dir, db, snapshot):
     }
 
 
-def publish_private_map(objects, result):
+def publish_private_map(objects, result, exports):
+    from scripts.collection_snapshot_retention import archive
+
+    # Hourly maps outlive their local references. Retention may never see a
+    # reference older than its grace period, so verify the source before the map.
+    snapshot = result["snapshot"]
+    archive(objects, exports / "snapshots" / (snapshot + ".json"), snapshot)
     payload = (json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n").encode()
     day = result["observed_utc"][:10]
     ref = f"collection/case-maps/{day}/{sha256(payload).hexdigest()}.json"
@@ -286,17 +292,17 @@ def main():
     directory = args.collection_root / "watch" / "case-maps"
     directory.mkdir(mode=0o700, exist_ok=True)
     day = result["observed_utc"][:10]
+    summary = {k: v for k, v in result.items() if k not in ("cases", "coverage")}
     with tempfile.TemporaryDirectory(dir=directory) as private:
         staged = Path(private) / "report.json"
         staged.write_text(json.dumps(result, separators=(",", ":")) + "\n")
         staged.chmod(0o600)
-        os.replace(staged, directory / (day + ".json"))
-    summary = {k: v for k, v in result.items() if k not in ("cases", "coverage")}
-    if args.publish_private_map:
-        from lab_arena.service import S3ObjectStore
+        if args.publish_private_map:
+            from scripts.collection_snapshot_retention import object_store_factory
 
-        objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
-        summary["private_report_ref"] = publish_private_map(objects, result)
+            objects = object_store_factory(env)()
+            summary["private_report_ref"] = publish_private_map(objects, result, root)
+        os.replace(staged, directory / (day + ".json"))
     print(json.dumps(summary), flush=True)
     if args.refresh_training_downloads:
         # The export pointer can advance while the case map is built.

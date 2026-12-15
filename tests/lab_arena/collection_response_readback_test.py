@@ -113,8 +113,7 @@ def test_transient_lease_bound_read_uses_same_body_once(function):
     assert len(seen) == 2 and seen[0] == seen[1]
 
 
-def test_export_inventory_recovers_only_the_lost_read():
-    from scripts.collection_export_snapshots import OfferRows
+def test_individual_job_and_consent_reads_recover_only_the_lost_read():
 
     batch = "pool-" + "a" * 64
     attempts = {}
@@ -134,9 +133,35 @@ def test_export_inventory_recovers_only_the_lost_read():
         api = store.PostgrestTransport(
             "https://example.invalid", service_key="sb_secret_test", http_client=client
         )
-        ready = OfferRows(api, batch, experiment=True)
-    assert ready.rows == ready.funding == [{"job_id": "paid"}]
+        for function in ("collection_batch_jobs_v1", "collection_training_consents_v1"):
+            assert api.rpc(function, {"p_batch": batch}) == [{"job_id": "paid"}]
     assert attempts == {"collection_batch_jobs_v1": 2, "collection_training_consents_v1": 2}
+
+
+@pytest.mark.parametrize("failure", ["timeout", "unavailable"])
+def test_export_inventory_retries_the_same_atomic_read(failure):
+    from scripts.collection_export_snapshots import OfferRows
+
+    batch = "pool-" + "a" * 64
+    seen = []
+    job = {"job_id": "paid", "batch_id": batch}
+    grant = {"job_id": "paid", "unresolved": 1}
+
+    def handler(request):
+        assert request.url.path.endswith("/collection_export_rosters_v1")
+        seen.append(request.content)
+        if len(seen) == 1:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("response not received", request=request)
+            return httpx.Response(503)
+        return httpx.Response(200, json={batch: {"jobs": [job], "consents": [grant]}})
+
+    collection_intake.register_signatures()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        api = store.PostgrestTransport("https://example.invalid", service_key="sb_secret_test", http_client=client)
+        ready = OfferRows(api, batch, experiment=True)
+    assert ready.rows == [job] and ready.funding == [grant]
+    assert len(seen) == 2 and seen[0] == seen[1] and json.loads(seen[0]) == {"p_batches": [batch]}
 
 
 def test_export_watch_deadline_survives_the_http_transport():

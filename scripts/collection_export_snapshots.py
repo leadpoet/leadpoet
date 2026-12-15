@@ -105,8 +105,19 @@ class OfferRows:
 
 
 def _read_roster(db, batch):
-    args = {"p_batch": batch}
-    return db.rpc("collection_batch_jobs_v1", args), db.rpc("collection_training_consents_v1", args)
+    # New and legacy offers also need jobs and grants from one statement snapshot.
+    page = db.rpc("collection_export_rosters_v1", {"p_batches": [batch]})
+    if not isinstance(page, dict) or set(page) != {batch}:
+        raise ValueError("incomplete export roster page")
+    return _roster_rows(batch, page[batch])
+
+
+def _roster_rows(batch, value):
+    if (not isinstance(value, dict) or not isinstance(value.get("jobs"), list)
+            or not isinstance(value.get("consents"), list)
+            or any(row["batch_id"] != batch for row in value["jobs"])):
+        raise ValueError("invalid export roster page")
+    return value["jobs"], value["consents"]
 
 
 def _roster_value(batch, value, known):
@@ -118,11 +129,9 @@ def _roster_value(batch, value, known):
         if value["roster_sha256"] != known:
             raise ValueError("invalid export roster page")
         return value["roster_sha256"], None
-    if (set(value) != {"roster_sha256", "jobs", "consents"}
-            or not isinstance(value["jobs"], list) or not isinstance(value["consents"], list)
-            or any(row["batch_id"] != batch for row in value["jobs"])):
+    if set(value) != {"roster_sha256", "jobs", "consents"}:
         raise ValueError("invalid export roster page")
-    return value["roster_sha256"], (value["jobs"], value["consents"])
+    return value["roster_sha256"], _roster_rows(batch, value)
 
 
 @lru_cache(maxsize=1)
@@ -641,9 +650,9 @@ def _members_by_case(data, prior, pointers):
     by_case = defaultdict(dict)
     for job in data.rows:
         rid = job["job_id"]
-        auth = grants.get(rid)
+        auth = grants.pop(rid, None)
         members = by_case[job["scenario_id"]]
-        if not auth or rid in members:
+        if not auth:
             raise ValueError("job funding changed while preparing export")
         status = job["status"]
         state = status
@@ -660,6 +669,8 @@ def _members_by_case(data, prior, pointers):
             "evidence_sha256": judge.digest([job, auth]),
             **pointers.get(rid, {}),
         }
+    if grants:
+        raise ValueError("job funding without a registered job")
     return by_case
 
 
@@ -779,7 +790,10 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             prior = old[batch] if data.rows is None else old.get(batch, {})
             by_case = _members_by_case(data, prior, pointers.get(batch, {}))
             groups = offers[batch] = {}
-            if not set(prior) <= set(by_case):
+            # A surviving scenario can still lose one attempt. Digest matches
+            # reuse the full prior membership, so check only freshly read IDs.
+            if any(case not in by_case or (data.rows is not None and not group["members"].keys() <= by_case[case].keys())
+                   for case, group in prior.items()):
                 raise ValueError("previously registered work disappeared")
             for case, members in sorted(by_case.items()):
                 version = _group_export_version(raw, members)

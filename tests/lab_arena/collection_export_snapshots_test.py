@@ -332,6 +332,68 @@ def test_missing_upload_and_quarantine_do_not_hide_siblings_or_leak(lab):
     assert lab.index()[FIRST]["P7-s1"]["held"] == {"c": "quarantine"}
 
 
+@pytest.mark.parametrize("original_status", ["accepted", "running", "held"])
+@pytest.mark.parametrize("change", ["drop", "move", "replace"])
+def test_export_never_forgets_one_job_in_a_surviving_scenario(lab, original_status, change):
+    lab.add(FIRST, "sibling")
+    lab.add(FIRST, "original", status="running" if original_status == "running" else "accepted")
+    if original_status == "held":
+        lab.missing.add("original")
+    before = lab.tick()
+    prior = lab.index()
+    pointer = (lab.out / "current.json").read_bytes()
+    original = lab.jobs[FIRST].pop()
+    if change == "move":
+        lab.jobs[FIRST].append(dict(original, scenario_id="P7-s2"))
+    elif change == "replace":
+        lab.add(FIRST, "replacement")
+    with pytest.raises(ValueError, match="previously registered work disappeared"):
+        lab.tick(before)
+    assert (lab.out / "current.json").read_bytes() == pointer and lab.index() == prior
+    lab.jobs[FIRST][1:] = [original]
+    assert lab.tick(before)["snapshot"] == before["snapshot"]
+
+
+def test_new_offer_reads_jobs_and_funding_at_one_instant(lab):
+    lab.add(FIRST, "original", status="running")
+    lab.original["original"]["unresolved"] = 1
+
+    def rpc(name, args):
+        if name == "collection_batch_jobs_v1":
+            rows = [dict(row) for row in lab.rpc(name, args)]
+            lab.jobs[FIRST][0]["status"] = "accepted"
+            lab.original["original"]["unresolved"] = 0
+            return rows
+        return lab.rpc(name, args)
+
+    before = snapshots.judge.digest([lab.jobs[FIRST][0], lab.original["original"]])
+    state = snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=rpc), None)
+    member = lab.index()[FIRST]["P7-s1"]["members"]["original"]
+    assert member["job_status"] == "running" and member["evidence_sha256"] == before
+    lab.jobs[FIRST][0]["status"] = "accepted"
+    lab.original["original"]["unresolved"] = 0
+    assert lab.tick(state)["released"] == 1
+
+
+@pytest.mark.parametrize("change", ["duplicate", "unmatched"])
+def test_export_rejects_jobs_and_grants_without_a_one_to_one_match(lab, change):
+    lab.add(FIRST, "original", status="running")
+    before = lab.tick()
+
+    def rpc(name, args):
+        page = lab.rpc(name, args)
+        if name == "collection_export_rosters_v1":
+            if change == "duplicate":
+                page[FIRST]["jobs"].append(dict(lab.jobs[FIRST][0], scenario_id="P7-s2"))
+            else:
+                page[FIRST]["consents"].append({"job_id": "unseen"})
+        return page
+
+    with pytest.raises(ValueError, match="job funding"):
+        snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=rpc), None, before)
+    assert json.loads((lab.out / "current.json").read_bytes())["snapshot"] == before["snapshot"]
+
+
 def test_later_offer_keeps_the_original_approval_and_denies_an_unknown_offer(lab):
     lab.add(FIRST, "a")
     s = lab.tick()

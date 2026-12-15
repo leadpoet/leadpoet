@@ -400,6 +400,7 @@ def write_dataset(
                 "unresolved", "generator_calls", "miner_cost_microusd"
             )}} for j in rows]
     pending = []
+    execution_pending = False
     split = None
     checked_parent = {}
     stats = Counter()
@@ -430,16 +431,17 @@ def write_dataset(
                 partial_bill = bool(
                     pooled and full_trajectories and job["status"] == "failed" and job["unresolved"]
                 )
-                if trained and (
-                    job["status"] not in {"accepted", "rejected", "failed"}
-                    or (job["unresolved"] and not partial_bill)
-                ):
+                # Account for every selected attempt, including siblings that cannot
+                # yet release a row. Keep the release and pricing gates independent.
+                stats["miner_cost_microusd"] += job["miner_cost_microusd"]
+                stats["unknown_miner_bills"] += job["unresolved"]
+                terminal = job["status"] in {"accepted", "rejected", "failed"}
+                execution_pending |= not terminal
+                if trained and (not terminal or (job["unresolved"] and not partial_bill)):
                     pending.append({"run_id": rid, "slot": i,
                                     "reason": "billing_pending" if job["unresolved"] else "execution_pending"})
                     continue
                 stats["attempts"] += 1
-                stats["miner_cost_microusd"] += job["miner_cost_microusd"]
-                stats["unknown_miner_bills"] += job["unresolved"]
                 source_ids.append([rid, job.get("artifact_sha256")])
                 if not trained:
                     z.writestr(f"{rid}/job.json", judge._json(job))
@@ -935,7 +937,7 @@ def write_dataset(
                     else None
                 ),
             }
-            if pooled and full_trajectories and stats["unknown_miner_bills"]:
+            if execution_pending or stats["unknown_miner_bills"]:
                 metadata.update(
                     settled_miner_cost_microusd=stats["miner_cost_microusd"],
                     miner_cost_microusd=None,

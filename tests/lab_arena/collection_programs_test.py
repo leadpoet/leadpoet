@@ -377,6 +377,8 @@ def test_signed_student_pass_failure_import_and_bulk_correction(
         assert all(o.origin == "verified_node" and o.role == "student" for o in facts)
         with pytest.raises(ValueError, match="duplicate node repetition"):
             list(freeze.signed_students([bundle, bundle], h, b, pub))
+    grouped, _ = freeze.signed_inputs([bundle], [], agent, poet)
+    assert freeze.encoded(list(grouped)) == freeze.encoded(prepared)
     target = tmp_path / "offers"
     args = SimpleNamespace(
         collection="C4",

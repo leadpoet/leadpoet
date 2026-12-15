@@ -840,3 +840,122 @@ def test_export_overlaps_validation_but_drains_large_entries_in_order(tmp_path, 
     with ZipFile(tmp_path / "source.zip") as z:
         assert z.namelist() == ["first", "second", "large", "tail"]
         assert [z.read(name) for name in z.namelist()] == [b"abc", b"d", b"12345", b"z"]
+
+@pytest.fixture
+def signed_draws(tmp_path, monkeypatch):
+    from base64 import b64encode
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from lab_arena import collection_node_runs as nodes, collection_programs as programs
+    from lab_arena.collection_judge import _json
+    from scripts.collection_review import write_new
+
+    key = Ed25519PrivateKey.generate()
+
+    def bundle(name, family, repeats):
+        path = tmp_path / name
+        (path / "nodes").mkdir(parents=True)
+        records = {}
+        for repeat in repeats:
+            rid = f"{name}-{repeat}"
+            record = row(rid, f.STUDENT, repeat, True, family=family, student=True)
+            record.update(
+                ordinal=145, case_pattern=1, variant="base", repeat=repeat,
+                native_decoding={"reasoning_effort": "low"},
+            )
+            checksum = f.digest(record)
+            write_new(path / "nodes" / (checksum + ".json"), record)
+            records["sha256:" + checksum] = dict(
+                producer_run_id=rid, scenario_id=record["scenario_id"], student_model=f.STUDENT,
+                model_revision=f.STUDENT_REV, repeat=repeat, source_sha256=None,
+            )
+        body = dict(schema=nodes.NODES, producer="trainer", rights="owned_synthetic_training_and_review",
+                    registry_sha256="sha256:" + f.digest(programs.sandbox(family)), records=records)
+        signature = b64encode(key.sign(_json(body).encode())).decode()
+        write_new(path / "nodes.json", dict(body, signature=signature))
+        return path
+
+    # Only the native tool replay needs a real checkout. Keep index authentication,
+    # dossier hashes, builder matching and repetition checks on the production path.
+    monkeypatch.setattr(nodes, "node_trajectory", lambda original, **kwargs: original)
+    return key.public_key(), bundle
+
+
+def test_grouped_replay_rejects_replaced_signed_index(signed_draws):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    key, bundle = signed_draws
+    path = bundle("first", "P9", [0])
+    replacement = bundle("other", "P9", [1])
+
+    @contextmanager
+    def sources(builder):
+        path.rename(path.with_name("previous"))
+        replacement.rename(path)
+        yield None, SimpleNamespace(source_revision=builder)
+
+    with pytest.raises(ValueError, match="signed node index changed"):
+        list(f.signed_students([path], None, None, key, sources_for_builder=sources))
+
+
+def test_grouped_replay_preserves_order_and_checks_repeats_across_bundles(signed_draws, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from lab_arena.collection_programs import sandbox
+
+    key, bundle = signed_draws
+    first = bundle("first", "P9", [0, 1])
+    middle = bundle("middle", "P7", [0])
+    last = bundle("last", "P9", [2])
+    opened = []
+    active = []
+
+    @contextmanager
+    def sources(builder):
+        assert not active
+        opened.append(builder)
+        active.append(builder)
+        try:
+            yield None, SimpleNamespace(source_revision=builder)
+        finally:
+            active.pop()
+
+    # Exercise the disk-backed path even with tiny synthetic records.
+    monkeypatch.setattr(f.tempfile, "SpooledTemporaryFile", lambda **kw: f.tempfile.TemporaryFile())
+    bundles = [first, middle, last]
+    expected = []
+    for folder, family in zip(bundles, ("P9", "P7", "P9"), strict=True):
+        producer = SimpleNamespace(source_revision=sandbox(family)["builder"])
+        expected.extend(f.signed_students([folder], None, producer, key))
+    actual = list(f.signed_students(bundles, None, None, key, sources_for_builder=sources))
+    assert f.encoded(actual) == f.encoded(expected)
+    assert opened == [sandbox("P9")["builder"], sandbox("P7")["builder"]]
+    assert not active
+
+    duplicate = bundle("duplicate", "P9", [0])
+    with pytest.raises(ValueError, match="duplicate node repetition"):
+        list(f.signed_students([first, middle, duplicate], None, None, key, sources_for_builder=sources))
+    assert not active
+
+
+def test_grouped_replay_rejects_buffer_corruption(signed_draws, monkeypatch):
+    from contextlib import nullcontext
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    class CorruptBuffer(BytesIO):
+        def read(self, n):
+            data = super().read(n)
+            return data.replace(b"trainer", b"changed")
+
+    key, bundle = signed_draws
+    path = bundle("first", "P9", [0])
+    spool = CorruptBuffer()
+    monkeypatch.setattr(f.tempfile, "SpooledTemporaryFile", lambda **kw: spool)
+
+    def sources(revision):
+        return nullcontext((None, SimpleNamespace(source_revision=revision)))
+
+    with pytest.raises(ValueError, match="verified node row changed"):
+        next(f.signed_students([path], None, None, key, sources_for_builder=sources))
+    assert spool.closed

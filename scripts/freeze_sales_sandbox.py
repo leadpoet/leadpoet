@@ -1768,61 +1768,92 @@ def _reward_group(arm, item, manifest, get, shape):
     return example
 
 
+def _verified_student_rows(bundles, harness, builders, key, revisions, sources):
+    """Replay each signed draw once, yielding in the caller's original order."""
+    from lab_arena.collection_node_runs import pinned_node_registry, verified_node_runs
+    from lab_arena.collection_programs import sandbox
+
+    def verify(bundle, agent, producer):
+        return verified_node_runs(
+            bundle, harness=agent, builders=producer, public_key=key, extra_student_revisions=revisions
+        )
+
+    if sources is None:
+        for bundle in bundles:
+            yield from verify(bundle, harness, builders)
+        return
+
+    # Pinned builders use flat imports, so only one may be active in this process.
+    # Group by the authenticated sandbox, never by a folder name or unsigned field.
+    groups = defaultdict(list)
+    offsets = []
+    for index, bundle in enumerate(bundles):
+        selected, registration = pinned_node_registry(bundle, key)
+        groups[registration].append((index, selected))
+        offsets.append([])
+
+    # Verification order can differ from the input order that fixes ZIP bytes
+    # and lineage. Keep offsets in memory and spill large replays to an anonymous file.
+    with tempfile.SpooledTemporaryFile(max_size=8 << 20) as verified:
+        for (family, registration), group in groups.items():
+            with sources(sandbox(family, registration)["builder"]) as (agent, producer):
+                for index, bundle in group:
+                    for row in verify(bundle, agent, producer):
+                        data = encoded(row)
+                        offsets[index].append((verified.tell(), len(data), sha256(data).digest()))
+                        verified.write(data)
+
+        for bundle_rows in offsets:
+            for start, size, checksum in bundle_rows:
+                verified.seek(start)
+                data = verified.read(size)
+                if sha256(data).digest() != checksum:
+                    raise ValueError("verified node row changed before freeze")
+                yield json.loads(data)
+
+
 def signed_students(
-    bundles, harness, builders, key, *, sources_for_bundle=None, student_revisions=()
+    bundles, harness, builders, key, *, sources_for_builder=None, student_revisions=()
 ):
-    from contextlib import nullcontext
-    from lab_arena.collection_node_runs import verified_node_runs
     from lab_arena.collection_programs import program as make_program, sandbox_for_builder
 
-    def rows(bundle):
-        sources = sources_for_bundle(bundle) if sources_for_bundle else nullcontext((harness, builders))
-        with sources as (agent, producer):
-            yield from verified_node_runs(
-                bundle,
-                harness=agent,
-                builders=producer,
-                public_key=key,
-                extra_student_revisions=student_revisions,
-            )
-
+    rows = _verified_student_rows(bundles, harness, builders, key, student_revisions, sources_for_builder)
     seen_repeats = set()
-    for bundle in bundles:
-        for row in rows(bundle):
-            family = row["split"]["template_id"]
-            group = [
-                row["model_revision"],
-                row["builder_commit"],
-                row["scenario_id"],
-                initial_context(row),
-            ]
-            rep = row["repeat"]
-            if (
-                type(rep) is not int
-                or not 0 <= rep < 8
-                or (tuple(group), rep) in seen_repeats
-            ):
-                raise ValueError("invalid or duplicate node repetition")
-            seen_repeats.add((tuple(group), rep))
-            # Identity checking above stays independent of the sampling settings.
-            group.extend([row["producer"], row["native_decoding"]])
-            entry = sandbox_for_builder(family, row["builder_commit"])
-            program = make_program("C3", family, row["variant"], registry_sha256="sha256:" + digest(entry))
-            exact = {
-                **row,
-                "repeat_group_id": "sha256:" + digest(group),
-                "partial": not row["verified_complete"],
-                "final_turn_present": row["verified_complete"],
-                "experiment": {
-                    "program": program,
-                    "ordinal": row["ordinal"],
-                    "case_pattern": row["case_pattern"],
-                    "role": "student",
-                    "reasoning_effort": row["native_decoding"]["reasoning_effort"],
-                    "repeat": rep,
-                },
-            }
-            yield exact, row["native_sha256"]
+    for row in rows:
+        family = row["split"]["template_id"]
+        group = [
+            row["model_revision"],
+            row["builder_commit"],
+            row["scenario_id"],
+            initial_context(row),
+        ]
+        rep = row["repeat"]
+        if (
+            type(rep) is not int
+            or not 0 <= rep < 8
+            or (tuple(group), rep) in seen_repeats
+        ):
+            raise ValueError("invalid or duplicate node repetition")
+        seen_repeats.add((tuple(group), rep))
+        # Identity checking above stays independent of the sampling settings.
+        group.extend([row["producer"], row["native_decoding"]])
+        entry = sandbox_for_builder(family, row["builder_commit"])
+        program = make_program("C3", family, row["variant"], registry_sha256="sha256:" + digest(entry))
+        exact = {
+            **row,
+            "repeat_group_id": "sha256:" + digest(group),
+            "partial": not row["verified_complete"],
+            "final_turn_present": row["verified_complete"],
+            "experiment": {
+                "program": program,
+                "ordinal": row["ordinal"],
+                "case_pattern": row["case_pattern"],
+                "role": "student",
+                "reasoning_effort": row["native_decoding"]["reasoning_effort"],
+                "repeat": rep,
+            },
+        }
+        yield exact, row["native_sha256"]
 
 
 def signed_restatements(
@@ -1872,8 +1903,6 @@ def signed_inputs(node_bundles, restatement_bundles, champion_repo, poet_repo, *
     """Verify producer inputs against pinned builders and resolve teachers during the freeze."""
     if not node_bundles and not restatement_bundles:
         return (), ()
-    from lab_arena.collection_node_runs import node_registry
-    from lab_arena.collection_programs import sandbox
     from lab_arena.collection_workflow import workflow_sources
 
     key_file = os.environ.get("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE")
@@ -1886,10 +1915,6 @@ def signed_inputs(node_bundles, restatement_bundles, champion_repo, poet_repo, *
     def sources(builder):
         return workflow_sources(champion_repo, poet_repo, corrections=True, builder_revision=builder)
 
-    def sources_for_bundle(bundle):
-        family, registration = node_registry(bundle, key)
-        return sources(sandbox(family, registration)["builder"])
-
     @contextmanager
     def builders_for_teacher(teacher):
         with sources(teacher["builder_commit"]) as (_, builders):
@@ -1900,7 +1925,7 @@ def signed_inputs(node_bundles, restatement_bundles, champion_repo, poet_repo, *
         None,
         None,
         key,
-        sources_for_bundle=sources_for_bundle,
+        sources_for_builder=sources,
         student_revisions=student_revisions,
     )
 

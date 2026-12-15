@@ -516,6 +516,7 @@ def test_scheduled_downloads_use_the_published_case_map_snapshot(tmp_path, monke
             monkeypatch.setattr(sys, "argv", args)
             commands[args[0]]()
     assert published == [before]
+    assert delivery.published_snapshots(tmp_path) == {before}
     for model in ("qwen", "inkling"):
         with open_tar(tmp_path / "poet-training/current" / (model + "-training.tar.gz")) as archive:
             assert json.load(archive.extractfile("delivery.json"))["inputs"]["snapshot"] == before

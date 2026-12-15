@@ -21,6 +21,9 @@ from scripts import freeze_sales_sandbox as training
 from scripts.collection_review import MAX_PRIVATE_FILE_BYTES, open_bounded_file, read_file
 from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
 
+QWEN_DOWNLOAD = "qwen-training.tar.gz"
+INKLING_DOWNLOAD = "inkling-training.tar.gz"
+
 
 def signed_student_inputs(directory, index, key, model):
     """Select by signed data from the existing intake, independently of the folder label."""
@@ -150,6 +153,41 @@ def _inventory(identity, summaries):
     return manifests, rows
 
 
+def _check_header(member):
+    if (not member or member.name != "delivery.json" or not member.isfile()
+            or not 0 < member.size <= 4 << 20):
+        raise ValueError("invalid training download header")
+
+
+def _download_snapshot(path):
+    # The writer emits a plain tar header first. Reject unexpected metadata and
+    # check the length before reading even the first member of a multi-GB archive.
+    with open_bounded_file(path, maximum=sys.maxsize) as (stream, _), gzip.GzipFile(fileobj=stream) as raw:
+        member = tarfile.TarInfo.frombuf(raw.read(tarfile.BLOCKSIZE), "utf-8", "strict")
+        _check_header(member)
+        data = raw.read(member.size)
+    if len(data) != member.size:
+        raise ValueError("short training download header")
+    digest = json.loads(data)["inputs"]["snapshot"]
+    if not isinstance(digest, str) or not training.INPUT_SHA.fullmatch(digest):
+        raise ValueError("invalid training snapshot")
+    return digest
+
+
+def published_snapshots(root):
+    """Read the two atomic publications, including a previous build left by a failed refresh."""
+    directory = Path(root) / "poet-training" / "current"
+    snapshots = set()
+    for name in (QWEN_DOWNLOAD, INKLING_DOWNLOAD):
+        try:
+            snapshots.add(_download_snapshot(directory / name))
+        except FileNotFoundError:
+            continue  # A student may not yet have a published download.
+        except (OSError, EOFError, zlib.error, tarfile.TarError, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"cannot read {name} snapshot") from exc
+    return snapshots
+
+
 def current_download(path, identity):
     if not path.is_file():
         return False
@@ -158,8 +196,7 @@ def current_download(path, identity):
         # so tar never has to seek backwards and replay the gzip stream.
         with gzip.open(path, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r:") as archive:
             member = archive.next()
-            if not member or member.name != "delivery.json" or not member.isfile() or member.size > 4 << 20:
-                return False
+            _check_header(member)
             header = json.load(archive.extractfile(member))
             if not isinstance(header, dict) or header.get("inputs") != identity:
                 return False
@@ -228,8 +265,8 @@ def refresh_models(root, directory, *, snapshot=None):
     with _publication_lock(directory):
         if snapshot is None:
             snapshot = json.loads(read_file(root / "watch" / "exports" / "current.json"))["snapshot"]
-        qwen = directory / "qwen-training.tar.gz"
-        inkling = directory / "inkling-training.tar.gz"
+        qwen = directory / QWEN_DOWNLOAD
+        inkling = directory / INKLING_DOWNLOAD
 
         # Validating two current multi-GB downloads can itself be expensive.
         # Join both checks before forking. An error in one cannot block its sibling.
@@ -435,7 +472,7 @@ def publish_downloads(root, env, *, snapshot=None):
     directory = root / "poet-training" / "current"
     for output, refreshed in refresh_models(root, directory, snapshot=snapshot):
         result = {"refreshed": refreshed, "file": str(output)}
-        if output.name == "inkling-training.tar.gz":
+        if output.name == INKLING_DOWNLOAD:
             result["available"] = output.is_file()
         print(json.dumps(result), flush=True)
 

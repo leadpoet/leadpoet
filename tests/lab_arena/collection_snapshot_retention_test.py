@@ -2,9 +2,11 @@
 
 from hashlib import sha256
 import gzip
+from io import BytesIO
 import json
 import os
 from pathlib import Path
+import tarfile
 import time
 
 import pytest
@@ -328,6 +330,81 @@ def test_failed_archive_keeps_the_pin_and_retries(lab, tmp_path):
     assert summary["archive_errors"] == 1 and summary["archived_now"] == 1
     assert d["proof"] in present(snapshots)
     assert json.loads((exports / retention.STATE_FILE).read_text())["archived"] == [d["freeze"]]
+
+
+def publish_download(root, student, digest, *, name="delivery.json"):
+    current = root / "poet-training" / "current"
+    current.mkdir(mode=0o700, exist_ok=True)
+    path = current / (student + "-training.tar.gz")
+    staged = current / "ready.tar.gz"
+    data = json.dumps({"inputs": {"snapshot": digest}}).encode()
+    with tarfile.open(staged, "w:gz") as archive:
+        member = tarfile.TarInfo(name)
+        member.size = len(data)
+        archive.addfile(member, BytesIO(data))
+    staged.chmod(0o600)
+    staged.replace(path)
+    return path
+
+
+def test_current_training_downloads_pin_independent_snapshots_until_replaced(lab, tmp_path):
+    root, exports, snapshots, d = lab
+    objects = LocalObjectStore(tmp_path / "objects")
+    # The daily map advanced but the two last successful builds are older.
+    publish_download(root, "qwen", d["stale"])
+    publish_download(root, "inkling", d["state_only"])
+    preview = retention.prune(exports, root, dry_run=True)
+    assert preview["removed"] == 0 and preview["kept_pinned"] == 4
+    result = retention.prune(exports, root, lambda: objects)
+    assert result["removed"] == 0 and result["kept_pinned"] == 4
+    packed = objects.get(retention.ARCHIVE_PREFIX + d["stale"] + ".json.gz")
+    assert sha256(gzip.decompress(packed)).hexdigest() == d["stale"]
+
+    # Only one rebuild succeeds. The other student still needs the earlier input.
+    publish_download(root, "qwen", d["recent"])
+    result = retention.prune(exports, root, lambda: objects)
+    assert result["removed"] == 1
+    assert present(snapshots) == set(d.values()) - {d["stale"]}
+
+
+def test_download_replaced_during_pin_scan_protects_new_snapshot(lab, monkeypatch):
+    root, exports, snapshots, d = lab
+    publish_download(root, "inkling", d["current"])
+    real = retention._publication_lock
+
+    def lock(directory):
+        publish_download(root, "inkling", d["stale"])
+        return real(directory)
+
+    monkeypatch.setattr(retention, "_publication_lock", lock)
+    result = retention.prune(exports, root)
+    assert result["late_pins"] == 1 and result["removed"] == 1
+    assert d["stale"] in present(snapshots)
+
+
+@pytest.mark.parametrize("damage", ["gzip", "filename", "digest", "link", "short", "oversized"])
+def test_invalid_published_download_keeps_fallback_indexes(lab, damage):
+    root, exports, snapshots, d = lab
+    path = publish_download(root, "qwen", None if damage == "digest" else d["stale"],
+                            name="other.json" if damage == "filename" else "delivery.json")
+    if damage == "gzip":
+        path.write_bytes(b"broken")
+    if damage == "link":
+        target = path.rename(path.with_name("other.tar.gz"))
+        path.symlink_to(target)
+    if damage in ("short", "oversized"):
+        # Valid JSON alone must not override a malformed tar size.
+        member = tarfile.TarInfo("delivery.json")
+        data = json.dumps({"inputs": {"snapshot": d["stale"]}}).encode()
+        if damage == "oversized":
+            data = data.ljust((4 << 20) + 1, b" ")
+        member.size = len(data) + (damage == "short")
+        path.write_bytes(gzip.compress(member.tobuf() + data))
+    before = (exports / retention.STATE_FILE).read_bytes()
+    with pytest.raises(retention.RetentionError, match="training download"):
+        retention.prune(exports, root)
+    assert present(snapshots) == set(d.values())
+    assert (exports / retention.STATE_FILE).read_bytes() == before
 
 
 def test_pin_written_after_the_scan_keeps_its_index(lab, monkeypatch):

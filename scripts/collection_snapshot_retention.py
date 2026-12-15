@@ -3,7 +3,7 @@
 The exporter publishes a complete, content-addressed index on every tick (about 150 MB
 every few minutes) and never removed the older ones. Readers use the current pointer,
 and a few private inputs pin an older index by digest: pass-rate selection and
-frontier-effort proofs, training freezes and daily case maps.
+frontier-effort proofs, training freezes, published training downloads and daily case maps.
 
 Each pass keeps the current index, every index that was current within KEEP_SECONDS and
 every index whose digest appears in any private JSON file under the collection root. The
@@ -47,6 +47,7 @@ import zlib
 
 from scripts import collection_export_index as export_index
 from scripts.collection_review import open_bounded_file
+from scripts.collection_training_delivery import published_snapshots
 
 ARCHIVE_PREFIX = "collection/export-snapshots/"
 # Pins are written within minutes of reading the current pointer, and a training freeze
@@ -179,6 +180,12 @@ def referenced(root, candidates, skip, *, since=None):
                         collect(future.result())
             for future in pending:
                 collect(future.result())
+    # Check both headers last, even in the locked rescan. Each student can keep
+    # its previous download after the daily case map has moved on.
+    try:
+        hits.update(candidates.intersection(published_snapshots(root)))
+    except ValueError as exc:
+        raise RetentionError("could not verify a published training download") from exc
     return hits, counts
 
 

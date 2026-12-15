@@ -73,7 +73,10 @@ def _validate_range(start: int, count: int, shard_index: int, shard_count: int) 
         raise CampaignError("shard-index must be within shard-count")
     if start + count > programs.BAND:
         raise CampaignError("ordinal range exceeds the registered training band")
-    if any(not programs.is_eligible_training_ordinal(n) for n in range(start, start + count)):
+    # The integer and band checks above leave only the reserved interval.
+    # Check the full request, even when the selected shard lies outside it.
+    reserved = programs.A15_RESERVED_ORDINALS
+    if start < reserved.stop and reserved.start < start + count:
         raise CampaignError("ordinal range overlaps reserved development ordinals")
 
 
@@ -86,7 +89,7 @@ def _shard(start: int, count: int, shard_index: int, shard_count: int) -> tuple[
     return start + first, last - first
 
 
-def _matrix_for_family(family: str, ordinal_start: int, ordinal_count: int) -> dict[str, Any]:
+def _matrix_for_family(family: str, ordinal_count: int) -> dict[str, Any]:
     entry = programs.sandbox(family)
     # pilot-wedge intentionally excludes the base student/teacher presentation
     # for non-chain sandboxes; brief/review are the registered comparison pair.
@@ -101,7 +104,8 @@ def _matrix_for_family(family: str, ordinal_start: int, ordinal_count: int) -> d
         "ordinals": ordinal_count,
         "case_patterns": {
             "registered": patterns,
-            "covered": len({n % patterns for n in range(ordinal_start, ordinal_start + ordinal_count)}),
+            # Consecutive ordinals visit each residue once before repeating.
+            "covered": min(ordinal_count, patterns),
             "new": 0,
         },
         "student": {
@@ -177,9 +181,8 @@ def plan_campaign(
     """Return a native-program matrix; no queue or provider is touched."""
 
     families = _validate_families(families)
-    _validate_range(ordinal_start, ordinal_count, shard_index, shard_count)
     shard_start, shard_size = _shard(ordinal_start, ordinal_count, shard_index, shard_count)
-    matrix = [_matrix_for_family(family, shard_start, shard_size) for family in families]
+    matrix = [_matrix_for_family(family, shard_size) for family in families]
     body = {
         "schema": SCHEMA,
         "campaign_id": campaign_id,

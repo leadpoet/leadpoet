@@ -5,6 +5,7 @@ inside the existing verifier; unknown or partially applied source fails closed.
 """
 from __future__ import annotations
 import ast
+from collections.abc import Iterator
 
 CORRECTION_ID = "completed_investigation_source_finality_v3"
 
@@ -277,24 +278,29 @@ _POST_REPAIR_NEW = '''            investigation_targets = post_repair_investigat
 '''
 
 
+def _binding_nodes(module: ast.Module) -> Iterator[tuple[str, ast.AST]]:
+    # Shadowing in nested scopes also makes an owned binding ambiguous.
+    for node in ast.walk(module):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield node.name, node
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            yield node.id, node
+        elif isinstance(node, ast.alias):
+            yield node.asname or node.name.partition(".")[0], node
+        elif isinstance(node, ast.ExceptHandler) and node.name is not None:
+            yield node.name, node
+
+
 def _named_bindings(module: ast.Module, name: str) -> list[ast.AST]:
-    return [
-        n for n in ast.walk(module)
-        if (
-            isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            and n.name == name
-        ) or (
-            isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
-            and n.id == name
-        ) or (
-            isinstance(n, ast.alias)
-            and (n.asname or n.name.split(".")[0])
-            == name
-        ) or (
-            isinstance(n, ast.ExceptHandler)
-            and n.name == name
-        )
-    ]
+    return [node for key, node in _binding_nodes(module) if key == name]
+
+
+def _binding_index(module: ast.Module) -> dict[str, list[ast.AST]]:
+    """Group repeated lookups for one parsed source, retaining order and duplicates."""
+    bindings: dict[str, list[ast.AST]] = {}
+    for name, node in _binding_nodes(module):
+        bindings.setdefault(name, []).append(node)
+    return bindings
 
 
 def convert_investigation_finality_seam(source: bytes) -> bytes:
@@ -311,8 +317,9 @@ def convert_investigation_finality_seam(source: bytes) -> bytes:
                 and n.name == "_verify_company_fit"]
     helpers = [n for n in module.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                and n.name == "_settle_completed_company_investigation"]
-    helper_bindings = _named_bindings(module, '_settle_completed_company_investigation')
-    if _named_bindings(module, '_verify_company_fit') != wrappers:
+    bindings = _binding_index(module)
+    helper_bindings = bindings.get('_settle_completed_company_investigation', [])
+    if bindings.get('_verify_company_fit', []) != wrappers:
         raise InvestigationFinalitySeamError("final result wrapper binding is ambiguous")
     if helper_bindings != helpers:
         raise InvestigationFinalitySeamError("settlement helper binding is ambiguous")

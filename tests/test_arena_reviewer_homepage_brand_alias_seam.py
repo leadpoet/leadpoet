@@ -11,6 +11,7 @@ import subprocess
 import pytest
 
 from scripts import arena_reviewer_homepage_brand_alias_seam as seam
+from scripts import arena_reviewer_investigation_finality_seam as finality
 from scripts import build_arena_reviewer_runtime as builder
 from tests.lab_arena.reviewer_runtime_composition_test import layer
 from tests.reviewer_frozen_sources import frozen_source
@@ -49,10 +50,46 @@ def originals(include_brand=True):
     return files
 
 
-def test_exact_five_owned_spans_only_and_idempotence():
+def test_binding_index_retains_all_shadowing_nodes_in_walk_order():
+    module = ast.parse("""
+import target.submodule
+from module import value as target
+class target:
+    pass
+def target():
+    target = other
+async def target():
+    return target
+try:
+    pass
+except Exception as target:
+    pass
+except:
+    pass
+""")
+    first, second, cls, fn, async_fn, block = module.body
+    expected = [cls, fn, async_fn, first.names[0], second.names[0],
+                block.handlers[0], fn.body[0].targets[0]]
+    assert finality._binding_index(module) == {"target": expected}
+    assert finality._named_bindings(module, "target") == expected
+
+
+def test_exact_five_owned_spans_only_and_idempotence(monkeypatch):
+    walk = ast.walk
+    module_walks = 0
+
+    def count_walks(node):
+        nonlocal module_walks
+        if isinstance(node, ast.Module):
+            module_walks += 1
+        return walk(node)
+
     original, corrected = sources()
     assert seam.convert_homepage_brand_alias_files(original) == corrected
-    assert seam.convert_homepage_brand_alias_files(corrected) == corrected
+    with monkeypatch.context() as patch:
+        patch.setattr(ast, "walk", count_walks)
+        assert seam.convert_homepage_brand_alias_files(corrected) == corrected
+    assert module_walks == len(corrected)
     wrapped = {name: b"# frozen prefix\n" + data + b"\n# frozen suffix\n"
                for name, data in original.items()}
     assert seam.convert_homepage_brand_alias_files(wrapped) == {

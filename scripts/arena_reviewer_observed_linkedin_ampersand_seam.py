@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import ast
 
-from scripts.arena_reviewer_investigation_finality_seam import _named_bindings
+from scripts.arena_reviewer_investigation_finality_seam import _binding_index
 
 CORRECTION_ID = "observed_linkedin_ampersand_source_locator_v1"
 FIT = "qualification/scoring/company_fit_decision.py"
@@ -261,9 +261,10 @@ def _convert_file(path: str, source: bytes) -> tuple[bytes, set[str]]:
     if "\r" in text:
         raise ObservedLinkedinAmpersandSeamError("locator source must use LF newlines")
     lines = text.splitlines(keepends=True)
+    bindings = _binding_index(module)
     name, old, new = FUNCTIONS[path]
     nodes = [node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == name]
-    if (len(nodes) != 1 or _named_bindings(module, name) != nodes
+    if (len(nodes) != 1 or bindings.get(name, []) != nodes
             or nodes[0].decorator_list):
         raise ObservedLinkedinAmpersandSeamError("locator function binding is missing or ambiguous")
     function = nodes[0]
@@ -272,7 +273,7 @@ def _convert_file(path: str, source: bytes) -> tuple[bytes, set[str]]:
     if path == FIT:
         helpers = [node for node in module.body if isinstance(node, ast.FunctionDef)
                    and node.name == HELPER]
-        if _named_bindings(module, HELPER) != helpers or len(helpers) > 1:
+        if bindings.get(HELPER, []) != helpers or len(helpers) > 1:
             raise ObservedLinkedinAmpersandSeamError("observed helper binding is ambiguous")
         helper_missing = not helpers
         states.add("original" if helper_missing else "corrected")
@@ -308,7 +309,7 @@ def _convert_file(path: str, source: bytes) -> tuple[bytes, set[str]]:
     for imported_name in INTRODUCED_IMPORTS[path]:
         expected = [alias for node in module.body if isinstance(node, ast.ImportFrom)
                     for alias in node.names if alias.name == imported_name and alias.asname is None]
-        if _named_bindings(module, imported_name) != expected or len(expected) > 1:
+        if bindings.get(imported_name, []) != expected or len(expected) > 1:
             raise ObservedLinkedinAmpersandSeamError("locator dependency binding is ambiguous")
     if len(states) != 1:
         raise ObservedLinkedinAmpersandSeamError("partially corrected locator file")

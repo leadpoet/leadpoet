@@ -20,6 +20,7 @@ from lab_arena import broker as br, runtime, runner, scorer_entrypoint, scoring,
 from lab_arena.api import create_app
 from qualification.scoring import company_evidence_investigator as investigator, lead_scorer
 from tests.lab_arena import test_lab_arena_service_round as fixtures
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.lab_arena.firecrawl_tls_source_refusal_test import CAPTURED, URL
 from tests.lab_arena.lab_arena_pg_harness import current_service_database
 from tests.lab_arena.scorer_environment_fixture import isolated_scorer_environment

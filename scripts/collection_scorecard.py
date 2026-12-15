@@ -1,0 +1,87 @@
+"""Plan, install, stage or export the frozen SN71 sales-call scorecard evaluation."""
+import argparse
+import json
+import os
+from pathlib import Path
+
+from lab_arena import collection_scorecard as roster
+from scripts.collection_queue_receipts import experiment_summary
+
+
+def windows():
+    yield (0, 2)
+    for start in range(2, roster.COUNT, 20):
+        yield (start, min(start + 20, roster.COUNT))
+
+
+def plan(spec, start, path=None):
+    stop = dict(windows())[start]
+    scope = f"sales-call-scorecard-v1-{start}-{stop}"
+    return experiment_summary(spec, scope, slice(start, stop), roster.CAP_MICROUSD, path)
+
+
+def install(source, inputs):
+    from scripts.collection_queue_receipts import _publish
+
+    if roster.freeze(roster.read_block(source)) != [list(p) for p in roster.pins()]:
+        raise ValueError("private inputs differ from the signed-off scorecard wires")
+    target = roster.inputs_directory(inputs) / "requests.jsonl"
+    data = (source / "requests.jsonl").read_bytes()
+    if target.exists():
+        if target.read_bytes() != data:
+            raise ValueError("a different block is installed")
+    else:
+        _publish(target, data)
+    roster.installed(inputs)
+
+
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    preview = commands.add_parser("plan")
+    preview.add_argument("--start", type=int, choices=list(dict(windows())), required=True)
+    preview.add_argument("--receipt", type=Path)
+    copy = commands.add_parser("install-inputs")
+    copy.add_argument("--block-dir", type=Path, required=True)
+    stage = commands.add_parser("stage")
+    stage.add_argument("--directory", type=Path, required=True)
+    stage.add_argument("--batch", required=True)
+    export = commands.add_parser("attempts")
+    export.add_argument("--out", type=Path, required=True)
+    for sub in (copy, stage, export):
+        sub.add_argument("--inputs", type=Path, required=True)
+    args = parser.parse_args(argv)
+    raw = roster.manifest()
+    spec = roster.load(raw)
+    summary = {"batch": spec.batch_id, "slots": len(spec.slots), "model": roster.MODEL}
+    if args.command == "plan":
+        summary.update(plan(spec, args.start, args.receipt))
+    elif args.command == "install-inputs":
+        install(args.block_dir, args.inputs)
+        summary.update(requests_sha256=roster.BLOCK_SHA)
+    elif args.command == "stage":
+        from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
+
+        if args.batch != spec.batch_id:
+            parser.error("wrong scorecard batch")
+        roster.installed(args.inputs)
+        with lock_pool_directory(args.directory):
+            store_private_json(args.directory / (spec.batch_id + ".json"), raw)
+        summary["staged"] = True
+    elif args.command == "attempts":
+        from lab_arena.collection_evaluation_costs import evaluation_jobs
+        from scripts.run_locked_collection import evidence_stores
+
+        db, objects = evidence_stores()
+        jobs = evaluation_jobs(db, spec.batch_id)
+        fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            for row in roster.attempts(jobs, objects, args.inputs):
+                f.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
+        summary["attempts"] = len(jobs)
+    print(json.dumps(summary, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())

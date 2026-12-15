@@ -919,7 +919,7 @@ def _prioritize_gtm(groups, active, regression):
 
 def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None, regression=None):
     """Try a disjoint healthy program after a pre-lease refusal, never after an ambiguous claim."""
-    from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec
+    from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec, collection_scorecard
     from lab_arena.collection_experiment import load_experiment, pool_program_id
     from lead_order_vault import icp_fit
     from scripts.collection_review import read_file
@@ -934,6 +934,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         collection_icp_fit.FRONTIER_SCHEMA,
         collection_gtm_workflows.SCHEMA,
         collection_email_rl.SCHEMA,
+        collection_scorecard.SCHEMA,
         collection_p_panel_spec.SCHEMA,
     )
 
@@ -1974,12 +1975,13 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     from lab_arena import collection_research_pool
     from lab_arena import collection_evidence_lookup as evidence
     from lead_order_vault import icp_fit
-    from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec
+    from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec, collection_scorecard
     ranked = raw.get("schema") == collection_ranked_spec.SCHEMA
     p_panel = raw.get("schema") == collection_p_panel_spec.SCHEMA
     gtm_eval = raw.get("schema") == collection_gtm_workflows.SCHEMA
     email_rl = raw.get("schema") == collection_email_rl.SCHEMA
-    measurement = (ranked or p_panel or gtm_eval or email_rl
+    scorecard = raw.get("schema") == collection_scorecard.SCHEMA
+    measurement = (ranked or p_panel or gtm_eval or email_rl or scorecard
                    or raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA))
     research_spec = None
     evidence_spec = None
@@ -2095,6 +2097,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         agent = builder = collection_gtm_workflows.SOURCE
     elif email_rl:
         agent = builder = collection_email_rl.SOURCE
+    elif scorecard:
+        agent = builder = collection_scorecard.SOURCE
     elif measurement:
         from lab_arena import collection_icp_fit
         agent = builder = collection_icp_fit.SOURCE
@@ -2328,6 +2332,10 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                         return collection_email_rl.run(experiment, args.experiment_inputs, intake, db, objects,
                                                        transport, price, resolve_owner, current_epoch, before_claim,
                                                        on_pool_settled)
+                    if scorecard:
+                        return collection_scorecard.run(experiment, args.experiment_inputs, intake, db, objects,
+                                                        transport, price, resolve_owner, current_epoch, before_claim,
+                                                        on_pool_settled)
                     return collection_icp_fit.run(experiment, intake, db, objects, transport, price,
                                                   resolve_owner, current_epoch, before_claim, on_pool_settled)
                 completed = experiments.run_experiment(

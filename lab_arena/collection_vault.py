@@ -389,6 +389,7 @@ def consume(database, document, caller):
         submit_checks = False
         gtm_reasoning_off_batch = None
         email_rl_batch = None
+        scorecard_batch = None
         p_panel_batch = None
         icp_frontier = (
             document.get("response_schema_sha256") == "sha256:" + collection_icp_fit.FRONTIER_ACTION_SCHEMA_SHA256
@@ -398,7 +399,28 @@ def consume(database, document, caller):
         )
         from lab_arena import collection_email_rl
         email_rl = document.get("response_schema_sha256") == "sha256:" + collection_email_rl.RESPONSE_SCHEMA_SHA256
-        if email_rl:
+        from lab_arena import collection_scorecard
+        scorecard_schema = document.get("response_schema_sha256")
+        scorecard = (isinstance(scorecard_schema, str)
+                     and scorecard_schema.startswith("sha256:")
+                     and scorecard_schema[7:] in collection_scorecard.RESPONSE_SCHEMA_HASHES)
+        if scorecard:
+            scenario, expected_schema = collection_scorecard.request_index().get(
+                (model, document["request_hash"]), (None, None)
+            )
+            if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
+                    or scenario is None or not isinstance(expected_schema, str)
+                    or "sha256:" + expected_schema != scorecard_schema or turn != 0
+                    or collection_scorecard.ROUTES.get(model) != route
+                    or document["tokens"] != collection_scorecard.MAX_TOKENS
+                    or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
+                raise ValueError("standing_vault_invalid_evaluation_policy")
+            if not isinstance(history, list) or history:
+                raise ValueError("standing_vault_invalid_evaluation_wire")
+            scorecard_batch = collection_scorecard.batch_id()
+            matched = []
+            strict_ranked = False
+        elif email_rl:
             # The exact frozen request names its cell and brief; the database then
             # binds the lease to that cell's roster and the scenario to the leased slot.
             # One model may run in two cells (reasoning on in 911, off in 923), so the
@@ -650,6 +672,9 @@ def consume(database, document, caller):
         elif email_rl_batch:
             rpc = "collection_consume_evaluation_request_v1"
             grant_binding = {"p_batch": email_rl_batch}
+        elif scorecard_batch:
+            rpc = "collection_consume_evaluation_request_v1"
+            grant_binding = {"p_batch": scorecard_batch}
         elif p_panel_batch:
             rpc = "collection_consume_evaluation_request_v1"
             grant_binding = {"p_batch": p_panel_batch}

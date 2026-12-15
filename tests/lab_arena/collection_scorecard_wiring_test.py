@@ -1,0 +1,90 @@
+from hashlib import sha256
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+from urllib.parse import urlsplit
+
+import pytest
+
+from lab_arena import broker, collection_scorecard as scorecard, collection_vault as gateway, ranked_campaign
+from lead_order_vault import envelope
+from lead_order_vault.vault import EVALUATION_NAMESPACE, EVALUATION_PURPOSE, Vault, VaultError
+
+
+def _body(item_count=3):
+    return scorecard.request_for({
+        "instruction": "Return only the requested object.",
+        "input": {"scorecard": {"rules": [f"Q{i + 1}. rule" for i in range(item_count)]}},
+    })
+
+
+def _authorize(monkeypatch, body, request_index, calls):
+    wire = ranked_campaign.wire_bytes(body)
+    model = scorecard.MODEL
+    token = "fixture-token" * 4
+    monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
+    monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
+    monkeypatch.setattr(scorecard, "request_index", lambda: request_index)
+    monkeypatch.setattr(gateway, "route_prices", lambda *a, **k: dict.fromkeys(broker.PRICED_COMPONENTS, "0"))
+
+    def native(name, params):
+        calls.append((name, params.get("p_batch"), params["p_scenario"], params["p_route"]))
+        return {"authorized": True, "request_hash": params["p_hash"], "boot": params["p_boot"]}
+
+    db = SimpleNamespace(rpc=Mock(side_effect=native))
+    vault = Vault.__new__(Vault)
+    vault.boot_id = "boot-1"
+    scope = dict(namespace=EVALUATION_NAMESPACE, purpose=EVALUATION_PURPOSE, job="job-1", lease="lease-1",
+                 request="eval-0")
+    vault._standing_decision = lambda document: gateway.consume(
+        db, document, envelope.reservation_mac(token.encode(), document)
+    )
+    return Vault._authorize_standing(vault, scope, "POST", urlsplit("/api/v1/chat/completions"),
+                                     wire, "sealed", SimpleNamespace(provider="openrouter", miner_hotkey="miner"))
+
+
+def test_scorecard_manifest_round_trips_through_experiment_loader():
+    from lab_arena.collection_experiment import load_experiment
+
+    raw = json.loads(json.dumps(scorecard.manifest()))
+    spec = scorecard.load(raw)
+    assert spec.batch_id == scorecard.batch_id()
+    assert load_experiment(raw, "").batch_id == spec.batch_id
+    assert len(spec.slots) == scorecard.COUNT
+
+
+def test_broker_rejects_a_request_from_another_scorecard_slot(monkeypatch):
+    from lab_arena.collection_broker import CollectionBroker, CollectionCallError
+
+    body = _body()
+    wire_hash = sha256(ranked_campaign.wire_bytes(body)).hexdigest()
+    monkeypatch.setattr(scorecard, "slot_hashes", lambda: (wire_hash, "0" * 64))
+    client = CollectionBroker.__new__(CollectionBroker)
+    client.job = {"batch_id": scorecard.batch_id(), "slot": 0, "mode": "live",
+                  "budget_microusd": scorecard.CAP_MICROUSD, "model": scorecard.MODEL}
+    client.routes = dict(scorecard.ROUTES)
+    client.pricing = {}
+    monkeypatch.setattr(broker, "max_openrouter_cost_microusd", lambda *a, **k: 10_000)
+    sent = []
+    client._call = lambda *args, **kwargs: sent.append(args) or {"ok": True}
+    assert client.scorecard_decision(body) == {"ok": True}
+    client.job = dict(client.job, slot=1)
+    with pytest.raises(CollectionCallError, match="scorecard lease"):
+        client.scorecard_decision(body)
+    assert sent and sent[0][0] == "eval-0"
+
+
+def test_vault_binds_scorecard_schema_to_the_frozen_wire(monkeypatch):
+    body = _body(3)
+    wire_hash = sha256(ranked_campaign.wire_bytes(body)).hexdigest()
+    schema = ranked_campaign.digest(body["response_format"])
+    calls = []
+    assert _authorize(monkeypatch, body, {(scorecard.MODEL, wire_hash): ("SC-s1", schema)}, calls) is False
+    assert calls == [("collection_consume_evaluation_request_v1", scorecard.batch_id(), "SC-s1", scorecard.ROUTES[scorecard.MODEL])]
+
+    other = _body(4)
+    other_hash = sha256(ranked_campaign.wire_bytes(other)).hexdigest()
+    calls.clear()
+    with pytest.raises(VaultError):
+        _authorize(monkeypatch, other, {(scorecard.MODEL, other_hash): ("SC-s1", schema)}, calls)
+    assert calls == []

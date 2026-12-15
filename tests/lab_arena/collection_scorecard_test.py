@@ -1,0 +1,108 @@
+"""Offline private-panel evaluation, no keys or prompts in the checkout."""
+from hashlib import sha256
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from lab_arena import collection_scorecard as sc, collection_broker, collection_experiment, collection_prices
+from scripts import collection_scorecard as planner
+
+
+def fixture(n):
+    return {"id": "fixture", "instruction": "Read the synthetic transcript.",
+            "input": {"scorecard": {"rules": [f"Q{i+1}. criterion" for i in range(n)]}}}
+
+
+@pytest.mark.parametrize("n", (3, 4))
+def test_strict_schema_uses_only_visible_item_names(n):
+    body = sc.request_for(fixture(n))
+    assert sc.ranked.digest(body["response_format"]) in sc.RESPONSE_SCHEMA_HASHES
+    assert body["provider"]["only"] == ["google-vertex/global"] and body["provider"]["zdr"]
+    assert not body["provider"]["allow_fallbacks"] and body["reasoning"] == {"effort": "low"}
+    schema = body["response_format"]["json_schema"]
+    assert schema["strict"] is True
+    assert schema["schema"]["properties"]["items"]["required"] == [f"Q{i+1}" for i in range(n)]
+    assert len(sc.request_index()) == sc.COUNT
+    assert sc.batch_id() == "pool-19bc4d2455ac432bc0ba0c2d267a68ce08c7410465cc1d47483b3db954d2e384"
+
+
+def test_tampering_and_missing_inputs_block_claim(tmp_path):
+    spec = sc.load(sc.manifest())
+    with pytest.raises(ValueError, match="frozen"):
+        sc.load(dict(sc.manifest(), mode="pilot"))
+    inputs = sc.inputs_directory(tmp_path)
+    inputs.mkdir(parents=True)
+    (inputs / "requests.jsonl").write_bytes(b"{}\n")
+    with pytest.raises(ValueError, match="digest"):
+        sc.run(spec, tmp_path, None, None, None, None, None, None, None)
+
+
+def test_disjoint_receipts():
+    spec = sc.load(sc.manifest())
+    windows = list(planner.windows())
+    assert windows[0] == (0, 2)
+    assert [i for lo, hi in windows for i in range(lo, hi)] == list(range(sc.COUNT))
+    for lo, hi in windows:
+        result = planner.plan(spec, lo)
+        assert result["selected_slots"] == hi - lo
+        assert result["selected_cap_microusd"] == (hi - lo) * sc.CAP_MICROUSD
+
+
+@pytest.mark.parametrize("slot,valid", [(0, True), (1, False), (2, False)])
+def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slot, valid):
+    from lab_arena.service import LocalObjectStore
+    from lab_arena.collection_journal import WorkflowJournal
+
+    spec = sc.load(sc.manifest())
+    job = dict(job_id="job-1", lease_token="lease", batch_id=spec.batch_id, mode="live", slot=slot,
+               harness_commit=sc.SOURCE, model=sc.MODEL, scenario_id=sc.scenario_for(slot),
+               budget_microusd=sc.CAP_MICROUSD, price_microusd=0, reward_rate_bps=13000,
+               miner_hotkey="hk", owner_coldkey="ck")
+    prompt = fixture(3)
+    wire = sc.ranked.wire_bytes(sc.request_for(prompt))
+    digest = sha256(wire).hexdigest()
+    objects = LocalObjectStore(tmp_path)
+    monkeypatch.setattr(sc, "installed", lambda _: [prompt] * 3)
+    monkeypatch.setattr(sc, "slot_hashes", lambda: [digest] * 3)
+    monkeypatch.setattr(collection_prices, "claim_at_current_price", lambda *a, **k: (job, {}))
+    result = {"items": {f"Q{i+1}": {"met": False, "turns": []} for i in range(3)}}
+    content = json.dumps(result) if valid else "bad"
+    reply = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+    raw = json.dumps(reply).encode()
+
+    class Transport:
+        def __init__(self, *a, **k):
+            pass
+
+        def scorecard_decision(self, body):
+            assert sc.ranked.wire_bytes(body) == wire
+            self.record_exchange("eval-0", digest, sha256(raw).hexdigest(), 200, 1234, "gen-1",
+                                 wire, raw, vault_receipt={"signature": "fixture"})
+            assert WorkflowJournal(objects, spec.batch_id, job["job_id"]).read_decision_exchange(
+                "eval-0", digest)["response"].encode() == raw
+            return reply
+
+        def usage(self):
+            return {"settled_microusd": 1234, "inflight_calls": 0, "reserved_or_uncertain_microusd": 0,
+                    "providers": {"openrouter": {"used": 1, "inflight": 0}}}
+
+    finished = []
+    monkeypatch.setattr(collection_broker, "CollectionBroker", Transport)
+    monkeypatch.setattr(collection_experiment, "finish_pool_job",
+                        lambda intake, db, j, st, quality, artifact, epoch: finished.append((st, quality, artifact)))
+    args = (spec, tmp_path, SimpleNamespace(claim_pool=print), None, objects,
+            None, {}, lambda _: SimpleNamespace(coldkey="ck"), None)
+    if not valid and slot < 2:
+        with pytest.raises(ValueError):
+            sc.run(*args)
+        assert finished[0][0] == "failed"
+    else:
+        assert sc.run(*args) == 1
+        assert finished[0][1]["training_status"] == "evaluation_only"
+    [(status, _, link)] = finished
+    row, = sc.attempts([dict(job, status=status, artifact_sha256=link)], objects, tmp_path)
+    assert row["response"].encode() == raw and row["training_ok"] is False
+    assert row["billing_complete"] == (status == "accepted")
+    with pytest.raises(ValueError, match="lease"):
+        list(sc.attempts([dict(job, scenario_id="SC-s99")], objects, tmp_path))

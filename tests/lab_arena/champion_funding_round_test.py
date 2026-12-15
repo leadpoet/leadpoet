@@ -39,6 +39,7 @@ from tests.lab_arena.test_lab_arena_service_round import (
     SCORER_IMAGE_REFERENCE,
     _run_stage_one_to_scoring,
     keypair,
+    local_worker_socket_polling,  # noqa: F401
     price_table,
     promotion_repository,
     wallet_verify,

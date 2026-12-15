@@ -29,6 +29,7 @@ from qualification.scoring.competition import (
     apply_company_judgment_context,
 )
 from tests.lab_arena import test_lab_arena_service_round as fixtures
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.lab_arena.lab_arena_pg_harness import (
     current_service_database,
 )

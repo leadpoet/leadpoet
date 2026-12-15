@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from hashlib import file_digest, sha256
 from itertools import zip_longest
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -176,13 +177,40 @@ def _same_actions(left, right):
     return all(x == y for x, y in zip_longest(a, b))
 
 
-def initial_context(row):
+def _initial_inputs(row):
     messages = row["messages"]
     first = next(
         (i for i, msg in enumerate(messages) if msg["role"] == "assistant"),
         len(messages),
     )
-    return digest({"messages": messages[:first], "tools": row["tools"]})
+    return {"messages": messages[:first], "tools": row["tools"]}
+
+
+def initial_context(row):
+    return digest(_initial_inputs(row))
+
+
+def _validate_decoded_json(value):
+    """Reject non-finite numbers and lone surrogates that json.loads accepts.
+
+    Matched contexts get these checks from canonical encoding. Unmatched ones
+    need neither a sorted copy of the input nor a digest.
+    """
+    if isinstance(value, str):
+        if not value.isascii():
+            value.encode("utf-8")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _validate_decoded_json(key)
+            _validate_decoded_json(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _validate_decoded_json(item)
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("non-finite number in initial context")
+    elif value is not None and not isinstance(value, int):
+        raise TypeError("invalid JSON value in initial context")
 
 
 def student_protocol(row):
@@ -237,6 +265,10 @@ class _RunFacts:
         return self.collection == "C1" and self.role == "expert" and self.variant == "base" and self.passed is True
 
     @property
+    def is_student_repeat(self):
+        return self.collection == "C3" and self.role == "student"
+
+    @property
     def matched_case(self):
         # Different tools, initial evidence or pinned builders cannot be direct preferences.
         if self.context is None:
@@ -261,12 +293,15 @@ def observation(row, short_words, *, node=False, student_revisions=(), for_archi
 def report_observation(row, *, capture=None):
     """Validate a released row and build only the keys used by the daily A1–A14 counts."""
     fields = _run_fields(row, 256, for_archive=True, capture=capture)
-    # Even repeats without loss targets need a context for group validation.
-    facts = _RunFacts(**fields, context=initial_context(row))
     reason = row_training_exclusion(row)
+    facts = _RunFacts(**fields, context=None)
     if not reason and _needs_report_comparison(facts):
-        return _selection_observation(row, fields, facts.context), None
+        return _selection_observation(row, fields, initial_context(row)), None
     _validate_unmatched(row, facts)
+    if not reason and facts.is_student_repeat:
+        # Even repeats without loss targets need a context for group validation.
+        return replace(facts, context=initial_context(row)), None
+    _validate_decoded_json(_initial_inputs(row))
     return facts, reason
 
 
@@ -275,7 +310,7 @@ def _needs_report_comparison(facts):
     # Only non-quantized student passes can enter the A12/A13 protocol comparison.
     if facts.is_base_teacher:
         return True
-    if facts.collection != "C3" or facts.role != "student" or not facts.has_targets:
+    if not facts.is_student_repeat or not facts.has_targets:
         return False
     if facts.origin in QUANTIZED_STUDENT_ORIGINS:
         return facts.passed is False
@@ -587,7 +622,7 @@ def _common_arms(
         observed_students = {
             o.model.lower()
             for o in obs
-            if o.passed is not None and o.collection == "C3" and o.role == "student"
+            if o.passed is not None and o.is_student_repeat
         }
         if pair_student_models:
             observed_students.update(
@@ -609,7 +644,7 @@ def _common_arms(
     for o in obs:
         if o.passed is None or o.collection in EFFORT_MEASUREMENTS:
             continue
-        if o.role == "student" and o.collection == "C3":
+        if o.is_student_repeat:
             if target_student is not None and o.model.lower() != target_student:
                 continue
             groups[o.group].append(o)

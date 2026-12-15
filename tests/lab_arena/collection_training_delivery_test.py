@@ -464,3 +464,98 @@ def test_models_build_concurrently_and_a_child_failure_surfaces(tmp_path, monkey
     with pytest.raises(ValueError, match="inkling build failed"):
         next(outputs)
     assert not (directory / "inkling-training.tar.gz").exists()
+
+
+def test_paired_refresh_freezes_paid_rows_once_and_matches_standalone(tmp_path, monkeypatch, freeze_bundle):
+    from tests.lab_arena.sales_training_freeze_test import correction_rows, row
+
+    training = delivery.training
+    snapshot = "a" * 64
+    reads = tmp_path / "reads"
+    teacher = row("teacher", training.CLOSE, 1, True)
+    held = dict(teacher, run_id="diagnostic", tokens={"reasoning_tokens": 10})
+
+    def packs(root, selected):
+        with reads.open("a") as log:
+            print(selected, file=log)
+        yield teacher, None, "export"
+        yield held, None, "export"
+        yield from correction_rows(training.CLOSE, "funded_failure")
+
+    def inputs(directory, index, key, model):
+        return {model: model}
+
+    def signed(nodes, restatements, agent, poet):
+        model, = nodes
+        assert restatements == nodes
+        label = "qwen" if model == training.STUDENT else "inkling"
+        student = row(label, model, 1, True, student=True)
+        student["model_revision"] = training.APPROVED_STUDENTS[model.lower()]
+        restated = dict(student, run_id=label + "-restated", teacher_run_id="teacher")
+        return [(student, "signed")], [restated]
+
+    monkeypatch.setattr(training, "packs", packs)
+    monkeypatch.setattr(delivery, "signed_student_inputs", inputs)
+    monkeypatch.setattr(training, "signed_inputs", signed)
+    out = tmp_path / "downloads"
+
+    def refresh():
+        return list(delivery.refresh_models(tmp_path, out, snapshot=snapshot))
+
+    results = refresh()
+    assert [changed for _, changed in results] == [True, True]
+    assert reads.read_text().splitlines() == [snapshot]
+    assert [changed for _, changed in refresh()] == [False, False]
+    assert reads.read_text().splitlines() == [snapshot]
+
+    for (path, _), model in zip(results, (training.STUDENT, training.INKLING_STUDENT), strict=True):
+        other = tmp_path / path.name
+        assert delivery._write_download(tmp_path, other, model, snapshot)
+        assert gzip.decompress(path.read_bytes()) == gzip.decompress(other.read_bytes())
+    reads.write_text("")
+    results[1][0].write_bytes(b"interrupted")
+    assert [changed for _, changed in refresh()] == [False, True]
+    assert reads.read_text().splitlines() == [snapshot]
+
+
+@pytest.mark.parametrize("failed", ["qwen", "inkling"])
+def test_failed_input_check_does_not_block_other_model(tmp_path, monkeypatch, freeze_bundle, failed):
+    training = delivery.training
+    blocked = training.STUDENT if failed == "qwen" else training.INKLING_STUDENT
+
+    def inputs(directory, index, key, model):
+        if model == blocked:
+            raise ValueError("bad signature")
+        return {}
+
+    monkeypatch.setattr(delivery, "signed_student_inputs", inputs)
+    monkeypatch.setattr(delivery, "hosted_student_released", lambda *_: True)
+    previous = tmp_path / (failed + "-training.tar.gz")
+    previous.write_bytes(b"previous")
+    with pytest.raises(ValueError, match="bad signature"):
+        list(delivery.refresh_models(tmp_path, tmp_path, snapshot="a" * 64))
+    assert previous.read_bytes() == b"previous"
+    other = "inkling" if failed == "qwen" else "qwen"
+    with open_tar(tmp_path / (other + "-training.tar.gz")) as archive:
+        header = json.load(archive.extractfile("delivery.json"))
+        assert header["inputs"]["model"] != blocked
+
+
+def test_changed_paid_export_cannot_replace_download(tmp_path, monkeypatch, freeze_bundle):
+    training = delivery.training
+    original = training.prepare_export
+
+    def changed(*args):
+        export = original(*args)
+        with export.path.open("ab") as stream:
+            stream.write(b"unverified")
+        return export
+
+    monkeypatch.setattr(training, "prepare_export", changed)
+    monkeypatch.setattr(delivery, "hosted_student_released", lambda *_: True)
+    outputs = [tmp_path / (model + "-training.tar.gz") for model in ("qwen", "inkling")]
+    for path in outputs:
+        path.write_bytes(b"previous")
+    with pytest.raises(ValueError, match="paid export changed"):
+        list(delivery.refresh_models(tmp_path, tmp_path, snapshot="a" * 64))
+    assert all(path.read_bytes() == b"previous" for path in outputs)

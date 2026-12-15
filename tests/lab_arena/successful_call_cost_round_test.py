@@ -12,6 +12,7 @@ import pytest
 from lab_arena import broker as br, contracts, runtime, scoring, shim, submission_runtime
 from lab_arena.promotion import GitPromoter
 from tests.lab_arena import test_lab_arena_service_round as fixtures
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.lab_arena.lab_arena_pg_harness import current_total_emissions_service_database
 
 

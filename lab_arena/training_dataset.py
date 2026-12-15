@@ -791,6 +791,10 @@ def build(examples: Iterable[Mapping[str, Any]], rules: Rules = Rules(), *,
         groups.setdefault(claim + "|" + ("verdict" if label in TRAINABLE else label), []).append(record)
     kept, duplicates, conflicts = [], 0, 0
     for group in groups.values():
+        # Only competing claims need a label comparison and a tie-break hash.
+        if len(group) == 1:
+            kept.append(group[0])
+            continue
         if len({_label_signature(item["label"]) for item in group}) > 1:
             conflicts += 1
             continue

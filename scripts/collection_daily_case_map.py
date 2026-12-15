@@ -82,7 +82,7 @@ def _count_released(rows, exclusion_reasons, metrics):
 def report(root, manifest_dir, db, snapshot):
     exclusion_reasons = Counter()
     metrics = {"patterns": defaultdict(set), "capture": Counter()}
-    index = read_export_index(root, snapshot)
+    index = read_export_index(root, snapshot, member_ids_only=True)
     counts, recipes, by_source = _count_released(packs_from_index(root, index), exclusion_reasons, metrics)
     registered = 0
     released = 0

@@ -9,3 +9,18 @@ The original registered P9/P10 charter disagreed with its native task state in m
 In the second registered P9/P10 build, the prompts omitted the grader’s exact citation rule. A verified ordinary pass remains eligible. A complete expert failure also remains eligible when its only lost native credit is the disposition: the model accessed the evidence, committed the full plan and supplied every required citation. Other failures, incomplete runs and continuations from this build remain diagnostic. The current case map counts them under `unstated_exact_citation_rule`. The third build states the rule in all training presentations.
 
 Use the same trained-token budget across comparisons. For Qwen, the pinned Poet trainer at `f4f006eb556f839b42d9f90b823654230cb627a1` reads SFT rows with `node/train_anchor.py`, preference arms with `node/train_preferences.py pairs`, and A14 rows with `node/train_preferences.py groups`. These trainers are not interchangeable with Inkling. Poet `node/train_inkling.py` and `node/train_inkling_r2.py` provide its SFT preparation path; use the exact approved tokenizer/template and the trainer's reasoning options. The exported Inkling pair/group records retain their verified targets, but this PR does not implement an Inkling preference or group-RL optimizer. Do not feed them to the Qwen trainer as if that were an Inkling train. Save the freeze's snapshot, recipe and source digests with the checkpoint and evaluation outcomes. C5 high-effort sweeps contribute to the case map only. Evaluation seeds, held-out sandboxes and the fourth tool presentation stay out of training.
+
+## Matched contact decisions
+
+The [evidence decisions study](https://github.com/leadpoet/Poet-26B/blob/main/results/cards/sn71-evidence-decisions-2026-12-15.md) compares observed P9 and P10 commitments offline. Use the verified Step 49 archive and its independently recorded SHA-256. Run the ten-group pilot first, then remove `--pilot` and use another private output directory for the full read.
+
+```sh
+python -B -m scripts.collection_contact_pairs --archive "$C1_ZIP" --sha256 "$C1_SHA256" \
+  --champion-repo "$AGENT" --poet-repo "$POET" --output "$FRESH" --pilot
+```
+
+For newly released C1 draws use `--export-root "$EXPORTS" --snapshot "$INDEX_SHA256" --batch "$BATCH"` in place of the archive arguments. Repeat `--batch` for additional reviewed batches. Use the full read for a small batch. The job reads original archives and replays the pinned native tools and grader. It never dispatches an agent.
+
+Use that live read to check collection quality. It sees released draws only. Before selecting a training cohort, preserve every attempt with Poet's `node/data_capture.py ingest-subnet` and reconcile the receipts, rights, signed states and split as in the frozen C1 input. Keep repeat snapshots separate. The same run or pattern can appear in several snapshots.
+
+Each line in `same-state.jsonl` pairs two commitments to the same records after the same ordered observations. The plans differ in dispositions or cited events alone. The corresponding `same-case.jsonl` line uses the same rejected draw and a correct commitment from a different path through the same case. Both use the Qwen preference trainer format. Only the structured commitment receives loss. Source IDs, costs and grades sit outside the learner input. Keep `without-control.jsonl` out of the comparison. The manifest counts rows and distinct sandbox-pattern groups separately. Treat each group as one unit across teachers and repetitions. Match token budgets before fitting. A correct replay establishes data integrity only.

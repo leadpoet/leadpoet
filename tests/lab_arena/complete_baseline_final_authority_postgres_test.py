@@ -15,6 +15,7 @@ from lab_arena.service import ArenaService
 from lab_arena.store import ArenaStore, PsycopgTransport
 from lab_arena.promotion import GitPromoter
 from tests.lab_arena import test_lab_arena_service_round as fixtures
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.lab_arena.baseline_scored_first_postgres_test import _baseline_first_judge, _enable_verified_proxy_runtime
 from tests.lab_arena.test_integrity_round import IntegrityHarness
 from tests.lab_arena.icp_fixtures import daily_icps

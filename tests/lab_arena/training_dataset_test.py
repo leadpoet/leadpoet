@@ -306,6 +306,26 @@ def test_an_edited_example_no_longer_matches_its_hash():
     assert dataset.example_exclusion(seal(document), dataset.Rules()) is None
 
 
+def test_unique_claims_hash_the_final_records_once(monkeypatch):
+    export = example("run-a", [row(0, claim(), "qualified")])
+    original = copy.deepcopy(export)
+    record_hashes = []
+    hash_value = dataset._hash
+
+    def track(value):
+        digest = hash_value(value)
+        if isinstance(value, dict) and "record_id" in value and "group_keys" in value:
+            record_hashes.append(digest)
+        return digest
+
+    monkeypatch.setattr(dataset, "_hash", track)
+    splits, manifest = dataset.build([export])
+    split = "train" if splits["train"] else "eval"
+    record, = splits[split]
+    assert record_hashes == manifest["record_hashes"][split] == [hash_value(record)]
+    assert export == original
+
+
 def test_repeated_claims_count_once_and_conflicting_verdicts_are_left_out():
     same = [example("run-a", [row(0, claim(), "qualified")]), example("run-b", [row(0, claim(), "qualified")])]
     splits, manifest = dataset.build(same)

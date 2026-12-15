@@ -25,6 +25,7 @@ from tests.lab_arena.lab_arena_pg_harness import (
 from tests.lab_arena.test_lab_arena_migration_postgres import claim
 from tests.lab_arena.parallel_twenty_icp_execution_postgres_test import _verified_test_pool
 from tests.lab_arena.test_lab_arena_service_round import Harness
+from tests.lab_arena.test_lab_arena_service_round import local_worker_socket_polling  # noqa: F401
 from tests.lab_arena.per_icp_cost_round_test import PerIcpHarness
 from tests.lab_arena.contact_round_test import _claim, _contact_result
 from tests.test_arena_company_quality_policy import _positive_breakdown

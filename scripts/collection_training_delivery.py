@@ -57,7 +57,7 @@ def hosted_student_released(offers_dir, exports_dir, snapshot, student_model):
     """True when the frozen export snapshot contains released hosted C3 runs for student_model."""
     if not offers_dir.is_dir():
         return False
-    roster = training.read_export_index(exports_dir, snapshot)["offers"]
+    roster = training.read_export_index(exports_dir, snapshot, member_ids_only=True)["offers"]
     canonical = student_model.lower()
     for batch, cases in sorted(roster.items()):
         if not training.POOL_ID.fullmatch(batch):

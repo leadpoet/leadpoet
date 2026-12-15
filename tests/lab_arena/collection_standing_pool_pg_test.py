@@ -24,12 +24,13 @@ class Pool:
     harness = "c" * 40
     epochs = 201
     budget = 10000
+    sql_connection = None
 
     def __init__(self, database):
         self.driver, self.dsn = database
 
     def sql(self, query, args=(), *, owner=False):
-        with self.driver.connect(**self.dsn) as conn, conn.cursor() as cur:
+        with self.sql_connection or self.driver.connect(**self.dsn) as conn, conn.cursor() as cur:
             cur.execute(
                 "SET LOCAL ROLE "
                 + ("lab_arena_owner" if owner else "lab_arena_service")

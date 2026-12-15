@@ -7,6 +7,7 @@ import copy
 import hashlib
 import json
 import sys
+from functools import cache
 from pathlib import Path
 from types import ModuleType
 
@@ -60,10 +61,26 @@ def _predicate_source(source):
     return ast.get_source_segment(text, node) + "\n"
 
 
+# Reuse only immutable inputs and code. Each case still executes in fresh globals.
+@cache
+def _composed_source():
+    return convert_finality_seam(_original_source())
+
+
+@cache
+def _predicate_code(source):
+    return compile("from __future__ import annotations\n" + _predicate_source(source),
+                   "frozen_finality_predicate.py", "exec")
+
+
+@cache
+def _scorer_code():
+    return compile(_composed_source(), "exact_frozen847_lead_scorer.py", "exec")
+
+
 def _predicate(source):
     scope = dict(vars(lead_scorer))
-    exec(compile("from __future__ import annotations\n" + _predicate_source(source),
-                 "frozen_finality_predicate.py", "exec"), scope)
+    exec(_predicate_code(source), scope)
     return scope[PREDICATE]
 
 
@@ -71,10 +88,20 @@ def _install_frozen_scorer(monkeypatch):
     """Exercise the historical predicate with callers from the same source."""
     module = ModuleType("_arena_negative_finality847")
     monkeypatch.setitem(sys.modules, module.__name__, module)
-    exec(compile(convert_finality_seam(_original_source()),
-                 "exact_frozen847_lead_scorer.py", "exec"), vars(module))
+    exec(_scorer_code(), vars(module))
     monkeypatch.setattr(controls, "scorer", module)
     return module
+
+
+def test_compiled_finality_code_does_not_share_scorer_state(monkeypatch):
+    first = _install_frozen_scorer(monkeypatch)
+    first._isolation_marker = object()
+    second = _install_frozen_scorer(monkeypatch)
+    assert not hasattr(second, "_isolation_marker")
+    a, b = getattr(first, PREDICATE), getattr(second, PREDICATE)
+    assert a.__globals__ is vars(first)
+    assert b.__globals__ is vars(second)
+    assert a.__code__ is b.__code__
 
 
 def test_exact_frozen847_predicate_gets_only_the_reviewed_pr483_delta():
@@ -223,7 +250,7 @@ def test_composed_predicate_completes_only_a_healthy_validated_negative(slug):
     receipt = controls._receipt()
     before = copy.deepcopy((identity, receipt))
     original = _predicate(_original_source())
-    composed = _predicate(convert_finality_seam(_original_source()))
+    composed = _predicate(_composed_source())
     assert original({}, ("identity", "industry", "stage"),
                     identity_receipt=identity, investigation_receipt=receipt) is bool(slug)
     assert composed({}, ("identity", "industry", "stage"),
@@ -240,7 +267,7 @@ def test_composed_predicate_completes_only_a_healthy_validated_negative(slug):
 ])
 def test_composed_predicate_preserves_all_unfinished_evidence_controls(monkeypatch, fault):
     monkeypatch.setattr(lead_scorer, PREDICATE,
-                        _predicate(convert_finality_seam(_original_source())))
+                        _predicate(_composed_source()))
     controls.test_cross_domain_negative_keeps_unfinished_proof_retryable(fault)
 
 

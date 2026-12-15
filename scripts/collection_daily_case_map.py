@@ -1,10 +1,13 @@
 """Publish a private daily count of native outcomes from one immutable export snapshot."""
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from hashlib import sha256
+from itertools import chain, islice
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import tempfile
@@ -28,40 +31,111 @@ def released_counts(root, snapshot, exclusion_reasons=None, metrics=None):
     return _count_released(packs(root, snapshot), exclusion_reasons, metrics)
 
 
+# The private runner also serves live collection. Limit both CPU use and queued results.
+_SCAN_WORKERS = 3
+_ROWS_PER_SCAN = 1024
+
+
+def _observations(rows, capture):
+    """Validate while the full trajectory and its correction are available."""
+    for row, pair, _ in rows:
+        observation, reason = report_observation(row, capture=capture)
+        correction = fingerprint = None
+        if not reason and pair is not None:
+            correction = validate_pair(row, pair)
+            fingerprint = correction_fingerprint(pair, 0, row["tools"])
+        if capture is not None:
+            tokens = row.get("tokens") or {}
+            capture["known_reasoning_tokens"] += tokens.get("known_reasoning_tokens", 0)
+            capture["unknown_reasoning_usage_calls"] += tokens.get("unknown_reasoning_tokens_calls", 0)
+            capture["rows_without_usage_summary"] += "known_reasoning_tokens" not in tokens
+        yield observation, reason, correction, fingerprint
+
+
+def _scan_part(root, offers):
+    """Return facts and counters only. Transcripts and tool payloads stay in the reader."""
+    capture = Counter()
+    rows = packs_from_index(root, {"offers": offers})
+    return list(_observations(rows, capture)), capture
+
+
+def _scan_parts(offers):
+    """Group adjacent batches by released rows, never splitting an archive."""
+    part = {}
+    size = 0
+    for batch in sorted(offers):
+        cases = offers[batch]
+        part[batch] = cases
+        # Empty batches still need identity checks and take space in the work queue.
+        size += max(1, sum(len(group.get("released", ())) for group in cases.values()))
+        if size >= _ROWS_PER_SCAN:
+            yield part
+            part = {}
+            size = 0
+    if part:
+        yield part
+
+
+def _ordered_observations(pool, root, parts, capture):
+    # Executor.map on Python 3.11 would submit the entire snapshot. Keep two
+    # parts per reader in flight and consume results in the serial scan order.
+    jobs = (pool.submit(_scan_part, root, part) for part in parts)
+    pending = deque(islice(jobs, 2 * _SCAN_WORKERS))
+    while pending:
+        observations, totals = pending.popleft().result()
+        pending.extend(islice(jobs, 1))
+        capture.update(totals)
+        yield from observations
+
+
+def _count_index(root, index, exclusion_reasons, metrics):
+    parts = _scan_parts(index["offers"])
+    first = list(islice(parts, _SCAN_WORKERS))
+    if len(first) < _SCAN_WORKERS:
+        return _count_released(packs_from_index(root, index), exclusion_reasons, metrics)
+
+    # Spawn clean readers without inheriting the ledger client or the full index.
+    with ProcessPoolExecutor(_SCAN_WORKERS, mp_context=multiprocessing.get_context("spawn")) as pool:
+        observations = _ordered_observations(pool, root, chain(first, parts), metrics["capture"])
+        return _aggregate(observations, exclusion_reasons, metrics)
+
+
 def _count_released(rows, exclusion_reasons, metrics):
+    capture = metrics["capture"] if metrics is not None else None
+    return _aggregate(_observations(rows, capture), exclusion_reasons, metrics)
+
+
+def _aggregate(observations, exclusion_reasons, metrics):
+    """Run uniqueness checks, preference matching and repeat validation across all batches."""
     counts = defaultdict(Counter)
     seen = set()
     candidates = {}
     corrections = {}
     fingerprints = {}
-    capture = metrics["capture"] if metrics is not None else None
-    for row, pair, _ in rows:
-        o, reason = report_observation(row, capture=capture)
+    for o, reason, correction, fingerprint in observations:
         if o.run in seen:
             raise ValueError("duplicate trajectory in daily snapshot")
         seen.add(o.run)
-        outcome = {True: "pass", False: "fail", None: "incomplete"}[o.passed]
         if reason:
             if exclusion_reasons is not None:
                 exclusion_reasons[reason] += 1
             outcome = "excluded"
         else:
+            outcome = {True: "pass", False: "fail", None: "incomplete"}[o.passed]
             # Keep every C3 repeat for group validation, even if it has no loss targets.
-            # Other A1–A14 inputs are base C1 teacher passes and correction pairs.
-            if o.collection == "C3" or pair is not None or o.is_base_teacher:
+            if o.collection == "C3" or correction is not None or o.is_base_teacher:
                 candidates[o.run] = o
-            if pair is not None:
-                corrections[o.run] = validate_pair(row, pair)
-                fingerprints[o.run] = correction_fingerprint(pair, 0, row["tools"])
-        if metrics is not None:
-            key = (o.family, o.variant, o.model)
-            if outcome in ("pass", "fail") and o.origin == "v3":
-                metrics["patterns"][key].add(o.pattern)
-            tokens = row.get("tokens") or {}
-            capture["known_reasoning_tokens"] += tokens.get("known_reasoning_tokens", 0)
-            capture["unknown_reasoning_usage_calls"] += tokens.get("unknown_reasoning_tokens_calls", 0)
-            capture["rows_without_usage_summary"] += "known_reasoning_tokens" not in tokens
+            if correction is not None:
+                corrections[o.run] = correction
+                fingerprints[o.run] = fingerprint
+            if metrics is not None and o.passed is not None and o.origin == "v3":
+                metrics["patterns"][o.family, o.variant, o.model].add(o.pattern)
         counts[o.family, o.variant, o.collection, o.case, o.model][outcome] += 1
+    recipes, by_source = _recipe_counts(candidates, corrections, fingerprints)
+    return counts, recipes, by_source
+
+
+def _recipe_counts(candidates, corrections, fingerprints):
     arms = make_arms(candidates.values(), corrections, (), "P9", "P10")
     for arm in ("A8", "A9"):
         arms[arm] = distinct_corrections(arms[arm], fingerprints)
@@ -76,14 +150,14 @@ def _count_released(rows, exclusion_reasons, metrics):
                 run = example.get("run") or example.get("chosen") or example["pair"]
             o = candidates[run]
             by_source[o.family, o.variant, o.model][arm] += 1
-    return counts, {arm: len(examples) for arm, examples in arms.items()}, by_source
+    return {arm: len(examples) for arm, examples in arms.items()}, by_source
 
 
 def report(root, manifest_dir, db, snapshot):
     exclusion_reasons = Counter()
     metrics = {"patterns": defaultdict(set), "capture": Counter()}
     index = read_export_index(root, snapshot, member_ids_only=True)
-    counts, recipes, by_source = _count_released(packs_from_index(root, index), exclusion_reasons, metrics)
+    counts, recipes, by_source = _count_index(root, index, exclusion_reasons, metrics)
     registered = 0
     released = 0
     pending_billing = Counter()

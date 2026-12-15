@@ -10,6 +10,7 @@ from lab_arena import ranked_cases, ranked_campaign
 from lab_arena.collection_ranked_spec import batch_id
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import finish_pool_job
+from lab_arena.collection_journal import CampaignExchanges
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, job_reward_rate
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_workflow import read_artifact, store_artifact
@@ -286,7 +287,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                                          pricing, before_claim=before_claim)
     if not job:
         return 0
-    exchanges = []
+    campaign_calls = CampaignExchanges()
+    exchanges = campaign_calls.turns
     grade = None
     ref = None
     try:
@@ -326,13 +328,12 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         fixture = native.load_case(harness, case["market"], case["seed"], bounded_actions=bounded, strict_schema=strict_schema)
         adapter = CollectionBroker(intake, database, transport, job, prices, routes=spec.routes, objects=objects)
 
-        def capture(req, req_hash, resp_hash, status, cost, generation, wire, response):
+        def capture(req, req_hash, resp_hash, status, cost, generation, wire, response, *, vault_receipt=None):
             if (req != f"eval-{len(exchanges)}" or status != 200 or type(cost) is not int or cost < 0
                     or not generation or sha256(wire).hexdigest() != req_hash
                     or sha256(response).hexdigest() != resp_hash):
                 raise ValueError("invalid original ranked exchange")
-            exchanges.append({"id": req, "request_sha256": req_hash, "response_sha256": resp_hash,
-                              "cost_microusd": cost, "generation_id": generation, "response": response.decode()})
+            campaign_calls.append(req, req_hash, resp_hash, cost, generation, response, vault_receipt)
 
         adapter.record_exchange = capture
         episode_seconds = spec.raw.get("settings", {}).get(
@@ -393,7 +394,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         try:
             if exchanges:
                 evidence = store_artifact(objects, spec.batch_id, job["job_id"], "ranked-interruption",
-                                          {"slot": job.get("slot"), "grade": grade, "exchanges": exchanges})
+                                          {"slot": job.get("slot"), "grade": grade,
+                                           "exchanges": campaign_calls.interrupted()})
         finally:
             finish_pool_job(intake, database, job, "failed", {}, evidence["sha256"] if evidence else None, epoch)
             if on_settled:

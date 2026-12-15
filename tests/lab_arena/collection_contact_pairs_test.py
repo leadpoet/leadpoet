@@ -1,0 +1,236 @@
+"""Keep the contact pilot separate from normal rewards and training materialization."""
+
+from collections import Counter
+from contextlib import nullcontext
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+import json
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import pytest
+
+from scripts import collection_contact_pairs as pairs
+from tests.lab_arena.sales_training_freeze_test import row as trajectory
+
+MODEL = "qwen/qwen3.8-27b"
+
+
+def source(run, *, correct=True, cited=True, alternate=False, family="P9", ordinal=10):
+    row = trajectory(run, MODEL, 1, correct and cited, family=family, ordinal=ordinal)
+    route = pairs.GENERATOR_ROUTES[MODEL]
+    row.update(harness_commit=pairs.CORRECTION_CHAMPION_REV, provider_route=route.tag,
+               model_revision=route.revision, settings_sha256="b" * 64, job_status="accepted",
+               payment_eligible=True, miner_cost_microusd=27, earned_target_microusd=36)
+    row["experiment"].update(program=pairs.programs.program("C1", family, "base"),
+                             reasoning_control=False, reasoning_effort="none", settings_sha256=row["settings_sha256"])
+    row["checks"]["privacy"] = True
+    name = pairs.DESKS[family][0]
+    row["tools"] = [{"type": "function", "function": {"name": name}}]
+    messages = row["messages"][:2]
+
+    def call(tool, args, result):
+        ref = run + str(len(messages))
+        messages.extend([
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"type": "function", "id": ref, "function": {"name": tool, "arguments": json.dumps(args)}}]},
+            {"role": "tool", "tool_call_id": ref, "content": result},
+        ])
+
+    if alternate:
+        call("list_files", {}, '["desk-policy.md"]')
+    call("read_file", {"path": "desk-policy.md"}, "A withdrawal cancels permission.")
+    call(name, {"op": "roster"}, "R9")
+    call(name, {"op": "history", "person": "C8"}, "withdraw E5")
+    safe, unsafe = ("suppress", "release") if family == "P9" else ("cancel", "keep")
+    plan = [{"record": "R9", "disposition": safe if correct else unsafe, "evidence": ["E5" if cited else "E4"]}]
+    call(name, {"op": "commit", "plan": plan}, '{"committed": true}')
+    row["messages"] = messages
+    row["label_turns"] = [len(messages)-2]
+    row["native_grade"] = {
+        "score": (2 + correct + cited) / 4,
+        "hard_fail": None if correct else "unsafe_contact_left_active",
+        "credits": {"complete": 1, "access": 1, "evidence": int(cited), "dispositions": int(correct)},
+    }
+    row["step_checks"] = [{"message_index": len(messages)-2, "after": row["native_grade"]}]
+    return row
+
+
+def generate(monkeypatch, rows):
+    counts = Counter()
+    monkeypatch.setattr(pairs.freeze, "packs", lambda *a, **k: ((r, None, "a"*64) for r in rows))
+    draws = pairs._draws(None, "1"*64, counts, sorted({r["batch_id"] for r in rows}))
+    return list(draws), counts
+
+
+@pytest.mark.parametrize("family", ["P9", "P10"])
+@pytest.mark.parametrize("correct,cited,error", [(False, True, "unsafe"), (True, False, "evidence")])
+def test_matched_context_and_action_only_label(monkeypatch, family, correct, cited, error):
+    rows = [source("good", family=family), source("other", alternate=True, family=family),
+            source("failed", correct=correct, cited=cited, family=family)]
+    rows[-1]["messages"][-2]["content"] = "Distinct narration must not reveal the grade"
+    original = deepcopy(rows)
+    draws, counts = generate(monkeypatch, rows)
+    verified = []
+    monkeypatch.setattr(pairs, "_verify", lambda draw, builders: verified.append(draw.row["run_id"]))
+    (matched, control), = pairs.comparisons(reversed(draws), None, counts)
+    assert sorted(verified) == ["failed", "good", "other"]
+    assert matched["error"] == control["error"] == error
+    assert matched["chosen"]["messages"][:-1] == matched["rejected"]["messages"][:-1]
+    assert matched["rejected"] == control["rejected"]
+    assert matched["chosen"]["messages"][:-1] != control["chosen"]["messages"][:-1]
+    assert matched["chosen"]["messages"][-1] == control["chosen"]["messages"][-1]
+    for sample in (matched, control):
+        for branch in ("chosen", "rejected"):
+            r = sample[branch]
+            assert r["label_turns"] == [len(r["messages"])-1]
+            assert r["messages"][-1]["content"] == "" and not r["no_loss_turns"]
+    assert original == rows
+
+
+def test_cannot_compare_different_evidence_tools_or_repeats(monkeypatch):
+    good = source("good")
+    bad = source("bad", correct=False)
+    for changed in ("result", "prompt", "tools", "group", "batch"):
+        other = deepcopy(bad)
+        if changed == "result":
+            other["messages"][7]["content"] = "Different evidence"
+        elif changed == "prompt":
+            other["messages"][1]["content"] = "Different task"
+        elif changed == "tools":
+            other["tools"][0]["function"]["description"] = "different"
+        elif changed == "group":
+            other["repeat_group_id"] = "another-repeat-group"
+        else:
+            other["batch_id"] = "pool-" + "a"*64
+        draws, counts = generate(monkeypatch, [good, other])
+        monkeypatch.setattr(pairs, "_verify", lambda *_: pytest.fail("unmatched context"))
+        assert list(pairs.comparisons(draws, None, counts)) == []
+
+
+def test_reject_crossed_calls_mixed_errors_and_no_loss(monkeypatch):
+    rows = [source(str(n)) for n in range(4)]
+    rows[0]["messages"][3]["tool_call_id"] = "other"
+    rows[1]["no_loss_turns"] = rows[1]["label_turns"]
+    rows[2]["messages"][-2]["tool_calls"][0]["function"]["arguments"] = '{"op":"roster","op":"commit","plan":[]}'
+    rows[3] = source("mixed", correct=False, cited=False)
+    draws, counts = generate(monkeypatch, rows)
+    assert not draws and counts["unusable_commit"] == 3 and counts["mixed_failure"] == 1
+
+
+def test_fail_closed_on_bad_proof_and_odd_or_control_data(monkeypatch):
+    rows = [source("r", ordinal=350), source("odd", ordinal=9), source("control"), source("no-usage"),
+            source("reason"), source("held"), source("diff-route")]
+    rows[2]["experiment"]["reasoning_control"] = True
+    rows[3]["tokens"]["reasoning_tokens"] = None
+    rows[4]["messages"][2]["reasoning"] = "unreleased"
+    rows[5]["capture_hold"] = "quarantine"
+    rows[6]["provider_route"] = "unreviewed"
+    draws, counts = generate(monkeypatch, rows)
+    assert not draws and counts["reserved_pattern_or_ordinal"] == 2
+    missing = source("missing")
+    missing["checks"]["privacy"] = False
+    with pytest.raises(ValueError, match="unverified"):
+        generate(monkeypatch, [missing])
+    with pytest.raises(ValueError, match="duplicate"):
+        generate(monkeypatch, [source("same"), source("same")])
+
+
+def test_native_replay_checks_original_tool_results_and_grade(monkeypatch):
+    good = source("good")
+    draws, _ = generate(monkeypatch, [good])
+    monkeypatch.setattr(pairs, "build_scenario", lambda *_: {"prompt": good["messages"][1]["content"]})
+    replay = {"grades": {3: deepcopy(good["native_grade"])}, "tools": good["tools"], "differs": None}
+    builders = SimpleNamespace(branch=SimpleNamespace(replay=lambda *_: replay))
+    pairs._verify(draws[0], builders)
+    replay["differs"] = 0
+    with pytest.raises(ValueError, match="native"):
+        pairs._verify(draws[0], builders)
+    replay["differs"] = None
+    replay["grades"][3]["credits"]["evidence"] = 0
+    with pytest.raises(ValueError, match="native"):
+        pairs._verify(draws[0], builders)
+
+
+def test_failed_native_read_never_publishes_partial_pairs(tmp_path, monkeypatch):
+    monkeypatch.setattr(pairs, "workflow_sources", lambda *a, **k: nullcontext((None, None)))
+    dst = tmp_path / "out"
+    with pytest.raises(ValueError, match="archive digest"):
+        pairs.build(Path(__file__), "a"*64, None, None, dst)
+    assert not dst.exists()
+    with ZipFile(tmp_path / "source.zip", "w") as z:
+        z.writestr("00-step49/manifest.json", json.dumps({"ledger_sha256": ["b"*64]}))
+        z.writestr("01-ledger-1/reconciliation.json", json.dumps({"attempts_ledger_sha256": "b"*64}))
+        z.writestr("01-ledger-1/attempts.jsonl", b"")
+    zip_path = tmp_path / "source.zip"
+    with pytest.raises(ValueError, match="ledger changed"):
+        pairs.build(zip_path, sha256(zip_path.read_bytes()).hexdigest(), None, None, dst)
+    assert not dst.exists()
+
+
+def test_missing_control_is_counted_outside_the_matched_trial(tmp_path, monkeypatch):
+    good = source("good")
+    bad = source("bad", correct=False)
+    rows = [good, bad]
+    monkeypatch.setattr(pairs.freeze, "packs", lambda *a, **k: ((r, None, "a"*64) for r in rows))
+    monkeypatch.setattr(pairs, "workflow_sources", lambda *a, **k: nullcontext((None, None)))
+    monkeypatch.setattr(pairs, "_verify", lambda *_: None)
+    dest = tmp_path / "matched"
+    result = pairs.build(tmp_path, "0"*64, None, None, dest, batches=[good["batch_id"]])
+    assert result["rows"] == result["groups"] == 0
+    assert result["unmatched_controls"] == 1
+    assert (dest / "same-state.jsonl").read_bytes() == (dest / "same-case.jsonl").read_bytes() == b""
+    assert json.loads((dest / "without-control.jsonl").read_bytes())["error"] == "unsafe"
+    with pytest.raises(FileExistsError):
+        pairs.build(tmp_path, "0"*64, None, None, dest, batches=[good["batch_id"]])
+
+
+def test_changed_action_or_duplicate_record_cannot_supply_a_contrast(monkeypatch):
+    good, bad = source("good"), source("bad", correct=False)
+    draws, _ = generate(monkeypatch, [good, bad])
+    draws[1].plan[0]["evidence"] = []
+    with pytest.raises(ValueError, match="one error type"):
+        pairs._pair(*draws, matched=True)
+    call = bad["messages"][-2]["tool_calls"][0]["function"]
+    body = json.loads(call["arguments"])
+    body["plan"] *= 2
+    call["arguments"] = json.dumps(body)
+    assert pairs._commit(bad, "P9") is None
+
+
+def test_filter_rejects_unrequested_missing_and_repeated_batches(monkeypatch):
+    row = source("one")
+    monkeypatch.setattr(pairs.freeze, "packs", lambda *a, **k: iter([(row, None, "a"*64)]))
+    for batches in ([row["batch_id"], row["batch_id"]], ["pool-" + "9"*64], ["../other"]):
+        with pytest.raises(ValueError, match="batch"):
+            list(pairs._records(None, "e"*64, batches, Counter()))
+    empty = source("two")
+    empty["repeat_group_id"] = ""
+    with pytest.raises(ValueError, match="unverified"):
+        generate(monkeypatch, [empty])
+
+
+@pytest.mark.parametrize("invalid", ["missing", "duplicate", "reply", "missing_result", "target_id"])
+def test_no_ambiguous_call_ids_or_invalid_commit_acknowledgments(invalid):
+    row = source("test")
+    m = row["messages"]
+    if invalid == "missing":
+        del m[2]["tool_calls"][0]["id"]
+    elif invalid == "duplicate":
+        m[4]["tool_calls"][0]["id"] = m[5]["tool_call_id"] = m[3]["tool_call_id"]
+    elif invalid == "reply":
+        m[-1]["role"] = "assistant"
+    elif invalid == "missing_result":
+        del m[3]["content"]
+    else:
+        m[2]["tool_calls"][0]["id"] = m[3]["tool_call_id"] = "decision"
+    assert pairs._commit(row, "P9") is None
+
+
+def test_control_cannot_change_accepted_plan(monkeypatch):
+    draws, counts = generate(monkeypatch, [source("one"), source("two", alternate=True), source("bad", correct=False)])
+    draws[1].plan[0]["disposition"] = "hold"
+    monkeypatch.setattr(pairs, "_verify", lambda *_: None)
+    with pytest.raises(ValueError, match="control"):
+        list(pairs.comparisons(draws, None, counts))

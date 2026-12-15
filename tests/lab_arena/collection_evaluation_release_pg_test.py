@@ -11,7 +11,7 @@ import pytest
 from lab_arena.collection_icp_fit import SOURCE
 from lead_order_vault import icp_fit
 from tests.lab_arena.collection_ordered_fallback_pg_test import install, select
-from tests.lab_arena.collection_v3_governor_pg_test import A, claim as draw
+from tests.lab_arena.collection_v3_governor_pg_test import A, capacity, claim as draw
 from tests.lab_arena.ranked_evaluation_vault_postgres_test import (
     BATCH, OPUS, SONNET, _claim, _settle_original, current, db, pool, ranked_pool,
 )
@@ -170,7 +170,16 @@ def test_icp_isolated_errors_cooldown_one_funded_probe_and_sibling(ranked_pool):
     assert draw(p, "healthy-fallback", cost=200, models=(A, A), token=token, epoch=205)["slot"] == 0
 
 
-def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
+@pytest.fixture
+def roster_pool(ranked_pool):
+    # Thousands of serial queries can share a backend. Each SQL call still gets
+    # its own transaction and local role. Migrations keep separate connections.
+    with closing(ranked_pool.driver.connect(**ranked_pool.dsn)) as conn:
+        ranked_pool.sql_connection = conn
+        yield ranked_pool
+
+
+def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     from lab_arena import collection_icp_fit as icp_measure, ranked_campaign
     from lab_arena.collection_pool import POOL_TERMS_BY_RATE
     from lab_arena.collection_ranked_spec import batch_id, plan
@@ -178,7 +187,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     from tests.lab_arena.collection_rate_migration_pg_test import stack
     from tests.lab_arena.collection_standing_pool_pg_test import digest
 
-    p = ranked_pool
+    p = roster_pool
     stack(p)
     production_shape(p)
     for migration in (880, 882, 885, 888, 888):
@@ -195,6 +204,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
               (gate0, slot, g0_caps[g0_models[slot]]), owner=True)
 
     def claim_eval(batch, commit, cases, models, caps, routes, expected):
+        # As in the worker, validate the same epoch before issuing a lease.
+        # A long migration run can outlive the fixture's five-minute valuation.
+        assert capacity(p, epoch=205, amount=1_000_000_000)
         return p.rpc("governed_claim", str(uuid4()), token, batch, "live", commit,
                      Json(cases), Json(models), Json(dict.fromkeys(routes, 0)), Json(caps),
                      POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
@@ -262,6 +274,10 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(ranked_pool):
     settle_eval(j_mini, "primeintellect/flex", "g0-mini-0")
     assert claim_eval(gate0, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
                       g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.MINI) is None
+    # Simulate a slow runner crossing the valuation window between two funded canaries.
+    p.sql("UPDATE collection_epoch_capacity SET validated_at=now()-interval '6 minutes' WHERE epoch=205",
+          owner=True)
+    assert capacity(p, epoch=205, read=True) is False
     j_sol = claim_eval(gate0, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
                        g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.SOL)
     assert j_sol["slot"] == 1

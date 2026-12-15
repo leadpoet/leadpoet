@@ -94,6 +94,11 @@ P_PANEL_OFF_ROUTE_SETS = tuple({model: P_PANEL_OFF_ROUTES[model] for model in pa
 # only those rosters may price its safety-retention endpoint (collection_prices.SAFETY_RETENTION_ROSTERS).
 P_PANEL_OPUS_ROUTES = {OPUS: ALL_ROUTES[OPUS]}
 P_PANEL_SOL_ROUTES = {SOL: ALL_ROUTES[SOL]}
+# Sol's azure route stalled on December 14 (its backoff reached 900 s with 82 selected slots unclaimed), so
+# Gavin extended the same allowance to Sol's openai route for these three panels only (December 15): the
+# unrun units move to three more Sol rosters on "openai" (sol_openai_p10, sol_openai_p9, sol_openai_p8).
+# Every other Sol lane keeps ALL_ROUTES[SOL]; no other model or roster gains a route.
+P_PANEL_SOL_OPENAI_ROUTES = {SOL: "openai"}
 # The open-teacher read's wave 1, roster A (Poet-26B docs/component-gap-read.md, amended by Poet PR 687):
 # DeepSeek V4 Pro alone, reasoning off, on its standing route, one roster per panel.
 P_PANEL_PRO_ROUTES = {DEEPSEEK_V4_PRO: ALL_ROUTES[DEEPSEEK_V4_PRO]}
@@ -131,7 +136,7 @@ EVALUATION_ROUTE_SETS = (
     ICP_SMALL_FLASH_ROUTES, ICP_MINI_LUNA_ROUTES, GTM_SONNET_ROUTES,
     GTM_SOL_SONNET_ROUTES, GTM_OPUS_SOL_ROUTES, GTM_OPEN27B_ROUTES, GTM_KIMI_MISTRAL_ROUTES,
     GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, *EMAIL_RL_ROUTE_SETS,
-    *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, P_PANEL_PRO_ROUTES,
+    *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, P_PANEL_SOL_OPENAI_ROUTES, P_PANEL_PRO_ROUTES,
     P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES, P_PANEL_FLASH_1214_PARASAIL_ROUTES, P_PANEL_FLASH_1214_CRUSOE_ROUTES,
     *P_PANEL_FLASH_1214_PICK_ROUTES[1:], P_PANEL_KIMI_ROUTES, ALL_ROUTES,
 )

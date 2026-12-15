@@ -116,7 +116,9 @@ def test_every_roster_model_keeps_the_reviewed_ranked_policy_and_no_other_model_
     assert (flash["only"], flash["zdr"], flash["data_collection"], flash["allow_fallbacks"]) == (
         ["parasail/fp8"], True, "deny", False)
     assert ranked_campaign.DEEPSEEK_V41_FLASH_1214 not in ranked_campaign.ALL_ROUTES
-    assert campaign.provider_policy(ranked_campaign.SOL) == ranked_campaign.provider_policy(ranked_campaign.SOL)
+    # Sol's P-panel requests name openai (December 15); everything else in its ranked policy is unchanged.
+    assert campaign.provider_policy(ranked_campaign.SOL) == {
+        **ranked_campaign.provider_policy(ranked_campaign.SOL), "only": ["openai"]}
     assert campaign.provider_policy(ranked_campaign.SOL)["zdr"] is True
     for outside in (ranked_campaign.SOL, ranked_campaign.OPUS, ranked_campaign.LUNA):
         assert outside not in campaign.ROSTER_MODELS

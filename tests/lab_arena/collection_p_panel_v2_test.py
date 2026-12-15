@@ -36,6 +36,8 @@ WITHDRAW = SCRIPTS / "939-withdraw-p-panel-remainder-brief-sonnet-draws.sql"
 RERUN = SCRIPTS / "940-p-panel-rerun-evaluation-roster.sql"
 NAMED_ROSTERS = SCRIPTS / "953-p-panel-frontier-and-reasoning-off-rosters.sql"
 SOL_ROSTERS = SCRIPTS / "954-p-panel-sol-safety-retention-rosters.sql"
+# The three azure Sol rosters migration 954 registered (retired December 15 for the openai ones).
+SOL_954 = ("sol_p10", "sol_p9", "sol_p8")
 SINGLE_ROSTERS = SCRIPTS / "963-p-panel-single-model-open-teacher-rosters.sql"
 PARASAIL_KIMI_ROSTERS = SCRIPTS / "965-p-panel-parasail-flash-kimi-open-teacher-rosters.sql"
 CRUSOE_ROSTERS = SCRIPTS / "966-p-panel-crusoe-flash-open-teacher-rosters.sql"
@@ -729,10 +731,10 @@ def test_954_chains_onto_953_and_registers_only_the_three_sol_rosters():
     # 954's marker is the tail of 953's predicate list; it appends exactly the three Sol batches.
     assert _predicates(_sql(NAMED_ROSTERS))[1].endswith(marker)
     assert marker.startswith("'" + spec.batch_id("opus_p10") + "'")
-    assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in spec.SOL_STAGES) + ")"
-    assert {names["pp_" + stage] for stage in spec.SOL_STAGES} == {spec.batch_id(stage) for stage in spec.SOL_STAGES}
+    assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOL_954) + ")"
+    assert {names["pp_" + stage] for stage in SOL_954} == {spec.batch_id(stage) for stage in SOL_954}
     assert all(names["pp_" + stage] == spec.batch_id(stage)
-               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + spec.SOL_STAGES)
+               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954)
     # Sol on azure at 300,000 micro-USD per job; multi-turn by name like the Opus rosters.
     assert "pp_caps:=jsonb_build_object(sol,300000);" in sql and "pp_routes:=jsonb_build_object(sol,'azure');" in sql
     assert names["sol"] == "openai/gpt-6.2-sol"
@@ -745,7 +747,7 @@ def test_954_chains_onto_953_and_registers_only_the_three_sol_rosters():
     assert "<> 3 THEN" in sql and "approved 954 evaluation scopes differ" in sql
     assert approvals.count("SN71 P-panel GPT-6.2-Sol") == 3 == approvals.count("safety retention in effect")
     from scripts.collection_p_panel import preview
-    for stage in spec.SOL_STAGES:
+    for stage in SOL_954:
         receipt, summary = preview(stage, "canary")
         assert (summary["selected_slots"], summary["maximum_inference_microusd"]) == (2, 600_000)
         assert f"('{summary['scope_sha256']}',2,600000::bigint)" in sql
@@ -829,7 +831,7 @@ def test_963_chains_onto_954_and_registers_only_the_eight_single_model_rosters()
     assert marker == _concat(re.search(r"^\s*extended text:=(.*);$", _sql(SOL_ROSTERS), re.M)[1], sol_names)
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_963) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
-               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + spec.SOL_STAGES + SOLO_963)
+               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963)
     assert spec.SOLO_STAGES[:22] == SOLO_963 + SOLO_965 + SOLO_966
     assert set(SOLO_970) < set(spec.SOLO_STAGES[22:])
     # Each roster's units, model and route are the plan's.
@@ -921,8 +923,8 @@ def test_965_chains_onto_963_and_registers_only_the_eight_parasail_flash_and_kim
                              _constants(_sql(SINGLE_ROSTERS)))
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_965) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
-               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + spec.SOL_STAGES + SOLO_963 + SOLO_965)
-    assert spec.SOLO_STAGES[8:16] == SOLO_965 and set(spec.RETIRED_STAGES) == set(SOLO_963[2:] + SOLO_965[:6] + SOLO_966)
+               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965)
+    assert spec.SOLO_STAGES[8:16] == SOLO_965 and set(spec.RETIRED_STAGES) - set(SOL_954) == set(SOLO_963[2:] + SOLO_965[:6] + SOLO_966)
     # Each roster's units, model and route are the plan's: Flash 1214 on parasail/fp8, Kimi on deepinfra/bf16.
     alias = {ranked_campaign.DEEPSEEK_V41_FLASH_1214: "flash_1214", ranked_campaign.KIMI_K31_PRO: "kimi"}
     for stage in SOLO_965:
@@ -980,7 +982,7 @@ def test_966_chains_onto_965_and_registers_only_the_six_crusoe_flash_rosters():
                              _constants(_sql(PARASAIL_KIMI_ROSTERS)))
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_966) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
-               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + spec.SOL_STAGES + SOLO_963 + SOLO_965 + SOLO_966)
+               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965 + SOLO_966)
     assert spec.SOLO_STAGES[16:22] == SOLO_966
     for stage in SOLO_966:
         _, batch, slots = spec.plan(stage)
@@ -1063,7 +1065,7 @@ def test_970_chains_onto_966_and_registers_only_the_four_route_canary_rosters():
                              _constants(_sql(CRUSOE_ROSTERS)))
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_970) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
-               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + spec.SOL_STAGES + SOLO_963 + SOLO_965
+               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965
                + SOLO_966 + SOLO_970)
     assert SOLO_970 + SOLO_971 == tuple(stages[0] for stages in spec.PICK_STAGES.values())
     routes = ("parasail/fp8", "cohere/fp8", "makora/fp8", "inference-net/fp8/us")
@@ -1117,7 +1119,7 @@ def test_971_chains_onto_970_and_registers_only_the_five_more_route_canary_roste
                              _constants(_sql(PICK_ROSTERS)))
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_971) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
-               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + spec.SOL_STAGES + SOLO_963 + SOLO_965
+               for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965
                + SOLO_966 + SOLO_970 + SOLO_971)
     assert SOLO_970 + SOLO_971 == tuple(stages[0] for stages in spec.PICK_STAGES.values())
     routes = ("featherless/fp8", "inference-net/fp8", "pareto-inference/fp8", "relace/prime", "relace/fp4")

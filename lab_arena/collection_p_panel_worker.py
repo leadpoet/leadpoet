@@ -158,8 +158,10 @@ def report_jobs(harness, jobs, objects, stage):
         if off:
             row.update(dict.fromkeys(_REASONING_FIELDS))
         if retention:
-            # Every Sol row ran (or would run) on an endpoint whose tier keeps safety retention.
+            # Every Sol row ran (or would run) on an endpoint whose tier keeps safety retention, on the
+            # route its roster froze (azure, or openai since December 15).
             row["safety_retention"] = "in_effect"
+            row["route"] = p_spec.stage_routes(stage)[model]
         job = by_slot.get(slot)
         status = job["status"] if job else "running"
         if status == "accepted":

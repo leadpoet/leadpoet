@@ -62,16 +62,19 @@ def test_each_frontier_stage_runs_its_panel_once_per_model_at_stage_1_settings(s
         preview(stage, "slots:1-51")
 
 
-def test_sol_runs_only_on_its_own_three_stages():
+def test_sol_runs_only_on_its_own_stages():
     assert campaign.FRONTIER_MODELS == (OPUS,) and campaign.SOL_MODELS == (SOL,)
     assert [stage for stage in spec.ALL_STAGES if SOL in spec.stage_models(stage)] == list(spec.SOL_STAGES)
-    assert spec.SOL_STAGES == ("sol_p10", "sol_p9", "sol_p8")
+    # Three panels on azure (retired December 15), then the same three on openai.
+    assert spec.SOL_STAGES == ("sol_p10", "sol_p9", "sol_p8", "sol_openai_p10", "sol_openai_p9", "sol_openai_p8")
+    assert set(spec.SOL_STAGES[:3]) <= set(spec.RETIRED_STAGES)
 
 
 def test_frontier_requests_name_exactly_one_stage():
     assert spec.protocol_stage("v1", OPUS, P10) == "opus_p10"
-    assert spec.protocol_stage("v1", OPUS, P9) == "opus_p9" and spec.protocol_stage("v1", SOL, P9) == "sol_p9"
-    assert spec.protocol_stage("v1", SOL, P10) == "sol_p10" and spec.protocol_stage("v2", SOL, P8) == "sol_p8"
+    assert spec.protocol_stage("v1", OPUS, P9) == "opus_p9" and spec.protocol_stage("v1", SOL, P9) == "sol_openai_p9"
+    assert spec.protocol_stage("v1", SOL, P10) == "sol_openai_p10"
+    assert spec.protocol_stage("v2", SOL, P8) == "sol_openai_p8"
     assert spec.protocol_stage("v1", SOL, P8) is None and spec.protocol_stage("v1", SOL, BRIEF) is None
     assert spec.protocol_stage("v2", OPUS, P8) == "opus_p8"
     assert spec.protocol_stage("v2", SONNET, P8) == "rerun"
@@ -106,7 +109,7 @@ def _doc(model, unit, protocol, *, turn=0, request_hash=None):
     doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request=f"eval-{turn}", job="job",
                lease="lease", boot="boot", envelope_hash="b" * 64, hotkey="miner",
                request_hash=request_hash or _fake_hash(unit, model, history, protocol), model=model,
-               route=ranked_campaign.ALL_ROUTES[model], limits=ranked_campaign.provider_policy(model)["max_price"],
+               route=campaign.route(model), limits=ranked_campaign.provider_policy(model)["max_price"],
                tokens=campaign.MAX_OUTPUT_TOKENS, wire_bytes=4096,
                initial_messages_sha256="sha256:" + cases.case(unit, protocol)["initial_messages_sha256"],
                response_schema_sha256="sha256:" + cases.case(unit, protocol)["action_schema_sha256"],
@@ -139,7 +142,7 @@ def test_a_frontier_request_is_bound_to_its_panel_batch(gate, model, unit, proto
 
 
 @pytest.mark.parametrize("model,unit,protocol,stage", [
-    (SOL, P10, "v1", "sol_p10"), (SOL, P9, "v1", "sol_p9"), (SOL, P8, "v2", "sol_p8"),
+    (SOL, P10, "v1", "sol_openai_p10"), (SOL, P9, "v1", "sol_openai_p9"), (SOL, P8, "v2", "sol_openai_p8"),
     (OPUS, P10, "v1", None), (OPUS, P8, "v2", None)])
 def test_only_a_sol_request_is_priced_under_its_rosters_safety_retention_allowance(
         gate, monkeypatch, model, unit, protocol, stage):
@@ -166,7 +169,9 @@ REFUSALS = {
     "sol_brief_unit": (lambda: _doc(SOL, BRIEF, "v1"), "policy"),
     "sol_v1_on_p8": (lambda: _doc(SOL, P8, "v1"), "policy"),
     "sol_on_the_opus_route": (lambda: {**_doc(SOL, P9, "v1"), "route": "google-vertex/global"}, "policy"),
-    "opus_on_the_sol_route": (lambda: {**_doc(OPUS, P9, "v1"), "route": "azure"}, "policy"),
+    "opus_on_the_sol_route": (lambda: {**_doc(OPUS, P9, "v1"), "route": "openai"}, "policy"),
+    "sol_on_its_retired_azure_route": (lambda: {**_doc(SOL, P9, "v1"), "route": "azure"}, "policy"),
+    "sol_on_openai_fast": (lambda: {**_doc(SOL, P9, "v1"), "route": "openai/fast"}, "policy"),
     "opus_wrong_request": (lambda: _doc(OPUS, P9, "v1", request_hash=_fake_hash(P9, OPUS, [], "v2")), "wire"),
 }
 

@@ -138,11 +138,13 @@ def full_text_segments(call: Mapping[str, Any], role: str, registry: Any = None,
                                    "storage_failed", "size_limited", "unavailable"}):
         return [], status
     allowed = set(call["reasoning_capture"]["full_text_fields"])
-    full = [segment for segment in segments if _approved_segments([segment], allowed)]
-    # A summary is ancillary. Other unapproved readable text has no verified
-    # full-text route and must not enter the generated-thinking target.
-    if any(segment not in full and "summary" not in segment["field"] for segment in segments):
-        return [], status
+    full = []
+    for segment in segments:
+        if _approved_segments([segment], allowed):
+            full.append(segment)
+        elif "summary" not in segment["field"]:
+            # Only ancillary summaries may lack an approved full-text route.
+            return [], status
     return full, status
 
 
@@ -1664,13 +1666,17 @@ def readable_trace(example: Mapping[str, Any], *, worker_proofs=None) -> dict:
             if (_judge_exception(example, call) is not None
                     or _judge_frozen_route_error(example, call)):
                 full = []
+            # Each primary path identifies one occurrence, including repeated
+            # text. Compare the complete segment so aliases must still match.
+            verified = {tuple(part["source_paths"][0]): part for part in full}
+
             def add_segments(values):
                 for segment in values:
+                    sources = segment["source_paths"]
                     classification = ("summary" if "summary" in segment["field"] else
                                       "full_generated_thinking" if (delivery == "selected_terminal"
-                                                                     and segment in full) else
+                                                                     and verified.get(tuple(sources[0])) == segment) else
                                       "unverified_reasoning_text")
-                    sources = segment["source_paths"]
                     add(classification, path + sources[0], segment["text"], delivery=delivery,
                         reasoning_field=segment["field"],
                         alias_paths=[path + source for source in sources[1:]])
@@ -1697,6 +1703,9 @@ def readable_trace(example: Mapping[str, Any], *, worker_proofs=None) -> dict:
                         for tool_index, tool in enumerate(message.get("tool_calls") or []):
                             add("tool_call", base + ["tool_calls", tool_index], tool, delivery=delivery)
             elif operation == "openrouter.responses":
+                by_output = defaultdict(list)
+                for segment in segments:
+                    by_output[segment["source_paths"][0][1]].append(segment)
                 for output_index, item in enumerate(response.get("output") or []):
                     kind = item.get("type") if isinstance(item, Mapping) else None
                     hosted = kind in training_steps._HOSTED_SEARCH_TYPES
@@ -1710,8 +1719,7 @@ def readable_trace(example: Mapping[str, Any], *, worker_proofs=None) -> dict:
                     # wire order; no internal tool response is synthesized.
                     add(event_kind, path + ["output", output_index], item, delivery=delivery,
                         execution="provider" if hosted else None)
-                    add_segments([segment for segment in segments
-                                  if segment["source_paths"][0][:2] == ["output", output_index]])
+                    add_segments(by_output.get(output_index, ()))
 
             # Retain fields outside the typed events (for example native Chat
             # finish reasons and reasoning-detail format/index). Skip whole

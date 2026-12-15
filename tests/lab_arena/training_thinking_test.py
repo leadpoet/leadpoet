@@ -860,3 +860,59 @@ def test_invalid_neighbor_with_claimed_hash_cannot_poison_valid_source():
     assert forward[0]["analysis"] == [{"source_example_hash": valid["example_hash"],
                                         "reason": "example_hash_mismatch"}]
     assert forward[1]["coverage"]["distinct_verified_exports"] == 1
+
+
+def test_responses_trace_indexes_segments_once_in_native_order(monkeypatch):
+    from tests.lab_arena.training_cap_eof_test import cap_example
+    from tests.lab_arena.training_eligibility_test import refresh_response_links
+
+    example = cap_example("openrouter.responses")
+    call = example["provider_calls"][0]
+    response = call["response"]
+    count = 48
+    response["output"] = [
+        {"type": "reasoning", "id": f"r{i}", "status": "completed",
+         "summary": [{"type": "summary_text", "text": "Short."}],
+         "content": [{"type": "reasoning_text", "text": "Repeated."},
+                     {"type": "reasoning_text", "text": f"Step {i}"}]}
+        for i in range(count)]
+    response["output"].insert(1, {"type": "message", "id": "answer", "content": []})
+    response["usage"]["output_tokens"] -= 1
+    refresh_response_links(example, 0)
+    seal(example)
+
+    # Count path lookups and segment comparisons, independent of processor speed.
+    work = 0
+    original = training_thinking._segments
+
+    class Segment(dict):
+        def __getitem__(self, key):
+            nonlocal work
+            work += key == "source_paths"
+            return super().__getitem__(key)
+
+        def __eq__(self, other):
+            nonlocal work
+            work += 1
+            return super().__eq__(other)
+
+    def measured(*args):
+        segments, summary, opaque = original(*args)
+        return list(map(Segment, segments)), summary, opaque
+
+    monkeypatch.setattr(training_thinking, "_segments", measured)
+    events = training_thinking.readable_trace(example)["calls"][0]["events"]
+    actual = [(e["kind"], e["source_path"][3:]) for e in events
+              if e.get("source_path", [])[:3] == ["provider_calls", 0, "response"]
+              and e["source_path"][3] == "output"]
+    expected = []
+    for i, item in enumerate(response["output"]):
+        path = ["output", i]
+        if item["type"] == "message":
+            expected.append(("assistant_output", path))
+        else:
+            expected.extend([("reasoning_item", path), ("summary", path + ["summary", 0, "text"]),
+                             ("full_generated_thinking", path + ["content", 0, "text"]),
+                             ("full_generated_thinking", path + ["content", 1, "text"])])
+    assert actual == expected
+    assert work < 20 * count * 3

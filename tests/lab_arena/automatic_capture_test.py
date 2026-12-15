@@ -63,6 +63,13 @@ class QuietHTTPServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def start_capture_server(server):
+    # Poll for shutdown more often without changing any request or socket deadline.
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    return thread
+
+
 @pytest.fixture
 def endpoint():
     class Handler(BaseHTTPRequestHandler):
@@ -131,8 +138,7 @@ def endpoint():
     server = QuietHTTPServer(("127.0.0.1", 0), Handler)
     server.paths = []
     server.response_gate = threading.Event()
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    thread = start_capture_server(server)
     yield "http://127.0.0.1:" + str(server.server_port), server
     server.shutdown()
     server.server_close()
@@ -826,8 +832,7 @@ def test_real_local_tls_identical_requests_on_and_off(endpoint, tmp_path, via_co
     server = QuietHTTPServer(("127.0.0.1", 0), endpoint[1].RequestHandlerClass)
     server.paths = []
     server.socket = context.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    thread = start_capture_server(server)
     trusted = ssl.create_default_context(cafile=str(cert))
     url = "https://127.0.0.1:" + str(server.server_port) + "/text"
     proxy = None
@@ -867,8 +872,7 @@ def test_real_local_tls_identical_requests_on_and_off(endpoint, tmp_path, via_co
 
         proxy = Proxy(("127.0.0.1", 0), Tunnel)
         proxy.targets = []
-        proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
-        proxy_thread.start()
+        proxy_thread = start_capture_server(proxy)
 
     def fetch():
         if not via_connect:
@@ -1741,3 +1745,18 @@ def test_full_queue_releases_payload_and_keeps_staged_file(tmp_path):
     assert json.loads(files[0].read_bytes())["data"]["body"] == "third"
     assert [row["body"] for row in checkpoint.web] == ["first", "second"]
     assert summary["counts"]["queue_overflow"] == 1
+
+
+def test_capture_server_shutdown_poll_is_short(request, monkeypatch):
+    intervals = []
+    serve = QuietHTTPServer.serve_forever
+
+    def observe(server, poll_interval=0.5):
+        intervals.append(poll_interval)
+        return serve(server, poll_interval=poll_interval)
+
+    monkeypatch.setattr(QuietHTTPServer, "serve_forever", observe)
+    url, _ = request.getfixturevalue("endpoint")
+    with urlopen(url + "/text", timeout=3) as response:
+        assert response.read() == BODY
+    assert len(intervals) == 1 and 0 < intervals[0] <= 0.01

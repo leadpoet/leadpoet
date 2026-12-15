@@ -378,7 +378,7 @@ def test_mixed_training_delivery_selects_exact_model_without_touching_qwen(tmp_p
                         lambda _, index, key, model: {"node-digest": checked} if index == "nodes.json" else {})
 
     def signed_inputs(nodes, restatements, agent, poet):
-        assert nodes == [checked] and restatements == []
+        assert nodes == [delivery.SignedBundle(checked, "node-digest")] and restatements == []
         return (), ()
 
     monkeypatch.setattr(delivery.training, "signed_inputs", signed_inputs)
@@ -623,8 +623,9 @@ def test_paired_refresh_freezes_paid_rows_once_and_matches_standalone(tmp_path, 
         return {model: model}
 
     def signed(nodes, restatements, agent, poet):
-        model, = nodes
+        selected, = nodes
         assert restatements == nodes
+        model = selected.path
         label = "qwen" if model == training.STUDENT else "inkling"
         student = row(label, model, 1, True, student=True)
         student["model_revision"] = training.APPROVED_STUDENTS[model.lower()]
@@ -724,3 +725,27 @@ def test_last_background_write_failure_preserves_both_downloads(tmp_path, monkey
         list(delivery.refresh_models(tmp_path, tmp_path, snapshot="a" * 64))
     assert len(writers) == 1 and not writers[0].is_alive()
     assert all(path.read_bytes() == b"previous" for path in outputs)
+
+
+@pytest.mark.parametrize("name", ["nodes", "restatements"])
+def test_replaced_index_cannot_publish_under_planned_digest(tmp_path, monkeypatch, freeze_bundle, name):
+    from scripts.collection_review import write_new
+
+    monkeypatch.setenv("LAB_ARENA_COLLECTION_TRAINER_PUBLIC_KEY_FILE", "unused")
+    folder = tmp_path / "admitted"
+    folder.mkdir()
+    index = folder / (name + ".json")
+    write_new(index, {"version": 1})
+    address = sha256(index.read_bytes()).hexdigest()
+
+    def discover(directory, filename, key, model):
+        return {address: folder} if filename == index.name else {}
+
+    monkeypatch.setattr(delivery, "signed_student_inputs", discover)
+    output = tmp_path / "previous.tar.gz"
+    output.write_bytes(b"previous")
+    plan = delivery._plan_download(tmp_path, output, delivery.training.STUDENT, "a" * 64)
+    index.write_bytes(b'{"version": 2}')
+    with pytest.raises(ValueError, match="signed node index changed"):
+        plan.publish()
+    assert output.read_bytes() == b"previous"

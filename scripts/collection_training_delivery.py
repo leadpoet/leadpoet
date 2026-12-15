@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 import tarfile
 import zlib
 
+from lab_arena.collection_node_runs import SignedBundle
 from scripts import freeze_sales_sandbox as training
 from scripts.collection_review import MAX_PRIVATE_FILE_BYTES, open_bounded_file, read_file
 from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
@@ -399,8 +400,8 @@ class _Download:
     output: Path
     identity: dict
     exports: Path
-    nodes: list
-    restatements: list
+    nodes: list[SignedBundle]
+    restatements: list[SignedBundle]
     agent: Path
     poet: Path
 
@@ -441,7 +442,8 @@ def _plan_download(root, output, student_model, snapshot):
     if optional_hosted and not hosted_student_released(paid / "offers", exports, snapshot, student_model):
         return None
     restatements = signed_student_inputs(paid / "restatement-bundles", "restatements.json", key, student_model)
-    nodes, restated = list(found.values()), list(restatements.values())
+    nodes = [SignedBundle(path, address) for address, path in found.items()]
+    restated = [SignedBundle(path, address) for address, path in restatements.items()]
     node_ids, restatement_ids = sorted(found), sorted(restatements)
     agent, = (root / "sources").glob("sales-agent-*.git")
     poet, = (root / "sources").glob("poet-workflows-*.git")

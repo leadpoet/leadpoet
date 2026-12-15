@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import base64
+from dataclasses import dataclass
+from hashlib import sha256
 import json
 from pathlib import Path
 import tempfile
@@ -296,18 +298,39 @@ def _node_registry(body):
     return family, digest
 
 
+@dataclass(frozen=True)
+class SignedBundle:
+    """The exact index selected for this download, even if the folder is replaced."""
+
+    path: Path
+    index_sha256: str
+
+
+def _signed_index(bundle, public_key, schema):
+    path = bundle.path if isinstance(bundle, SignedBundle) else Path(bundle)
+    name = "nodes.json" if schema == NODES else "restatements.json"
+    raw = read_file(path / name)
+    selected = SignedBundle(path, sha256(raw).hexdigest())
+    if isinstance(bundle, SignedBundle) and selected != bundle:
+        raise ValueError(f"signed node index changed: {name}")
+    return selected, authenticated(json.loads(raw), public_key, schema)
+
+
+def pinned_node_registry(bundle, public_key):
+    """Bind the replay to the index that selected its source checkout."""
+    selected, body = _signed_index(bundle, public_key, NODES)
+    return selected, _node_registry(body)
+
+
 def node_registry(bundle, public_key):
-    body = authenticated(json.loads(read_file(Path(bundle) / "nodes.json")), public_key, NODES)
-    return _node_registry(body)
+    return pinned_node_registry(bundle, public_key)[1]
 
 
 def verified_node_runs(
     bundle, *, harness, builders, public_key, extra_student_revisions=()
 ):
-    bundle = Path(bundle)
-    body = authenticated(
-        json.loads(read_file(bundle / "nodes.json")), public_key, NODES
-    )
+    selected, body = _signed_index(bundle, public_key, NODES)
+    bundle = selected.path
     seen = set()
     draws = set()
     fields = {
@@ -367,7 +390,6 @@ def verified_node_runs(
 def restatement_verifier(builders):
     """Use the separately reviewed node verifier with the original task builder on sys.path."""
     import subprocess, sys, types
-    from hashlib import sha256
 
     pin = "f4f006eb556f839b42d9f90b823654230cb627a1"
     source = subprocess.check_output(
@@ -411,10 +433,8 @@ def verified_restatements(
     builders_for_teacher=None,
     extra_student_revisions=(),
 ):
-    bundle = Path(bundle)
-    body = authenticated(
-        json.loads(read_file(bundle / "restatements.json")), public_key, RESTATEMENTS
-    )
+    selected, body = _signed_index(bundle, public_key, RESTATEMENTS)
+    bundle = selected.path
     seen = set()
     groups = {}
     for digest, run_id in body["records"].items():

@@ -792,6 +792,12 @@ def test_prepared_export_binds_inputs_and_can_be_consumed_once(tmp_path, monkeyp
     records = [(r, p) for r, p, _ in correction_rows(f.CLOSE, "funded_failure")]
     records[-1][0]["tokens"]["reasoning_tokens"] = 10
     records.append((row("teacher", f.CLOSE, 1, True), None))
+    # The tied action excludes only the pair. A separate student correction
+    # carries model and revision facts across the reader boundary.
+    records[0][1]["rejected"] = dict(records[0][1]["chosen"], reasoning="student rationale")
+    student_run, student_pair, _ = next(correction_rows(f.STUDENT, "node_student"))
+    student_pair.update(run_id="student-pair", student_model_revision=f.STUDENT_REV)
+    records.append((dict(student_run, run_id="student-pair"), student_pair))
     snapshot = _case_snapshot(tmp_path, records)
     monkeypatch.setattr(f, "_ROWS_PER_PART", part_size)
 
@@ -799,6 +805,11 @@ def test_prepared_export_binds_inputs_and_can_be_consumed_once(tmp_path, monkeyp
     monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 2)
     monkeypatch.setattr(f, "_WRITE_BATCH_BYTES", 2048)
     paid = f.prepare_export(tmp_path, snapshot, tmp_path / "paid.zip")
+    assert paid.inputs.pair_revisions["student-pair"] == f.STUDENT_REV
+    with ZipFile(paid.path) as z:
+        assert z.testzip() is None
+        assert "diagnostics/pairs/alpha.jsonl" in z.namelist()
+        assert "runs/alpha.jsonl" in z.namelist()
     dest = tmp_path / "freeze"
     for mismatch in ({"snapshot": "2" * 64}, {"snapshot": snapshot, "short_words": 12}):
         with pytest.raises(ValueError, match="paid export inputs differ"):
@@ -815,6 +826,48 @@ def test_prepared_export_binds_inputs_and_can_be_consumed_once(tmp_path, monkeyp
             assert (dest / path.relative_to(standalone)).read_bytes() == path.read_bytes()
     with pytest.raises(ValueError, match="already consumed"):
         f.freeze(tmp_path, tmp_path / "reused", prepared_export=paid, **options)
+
+
+def test_precompressed_members_match_zipfile_across_zip64_boundaries(tmp_path, monkeypatch):
+    from hashlib import shake_256
+    from io import BytesIO
+    import zipfile
+
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 1024)
+    monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 3)
+    source = [
+        ("empty", b""),
+        ("large", b"x" * 4096),
+        ("near-limit", shake_256(b"test").digest(990)),
+        ("incompressible", shake_256(b"zip").digest(8192)),
+        ("résumé", b"last"),
+    ]
+    baseline, prepared = tmp_path / "baseline.zip", tmp_path / "prepared.zip"
+    with ZipFile(baseline, "x") as z:
+        f._write_entries(z, source)
+    staged = BytesIO()
+    spans = [f._Span.write(staged, name, data) for name, data in source]
+    staged.seek(0)
+    with ZipFile(prepared, "x") as z:
+        f._write_export(z, (span.read(staged) for span in spans))
+    assert prepared.read_bytes() == baseline.read_bytes()
+    with ZipFile(prepared) as z:
+        assert [(info.filename, z.read(info)) for info in z.infolist()] == source
+
+
+def test_precompressed_members_respect_zip_file_count_limit(tmp_path, monkeypatch):
+    from io import BytesIO
+    import zipfile
+
+    monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 1)
+    staged = BytesIO()
+    span = f._Span.write(staged, "second", b"entry")
+    staged.seek(0)
+    with ZipFile(tmp_path / "small.zip", "x", allowZip64=False) as z:
+        f.archive_entry(z, "first", b"entry")
+        with pytest.raises(zipfile.LargeZipFile):
+            f.archive_entry(z, *span.read(staged))
+        assert z.namelist() == ["first"]
 
 
 @pytest.mark.parametrize("damage", ["trajectory", "pair", "truncated", "trailing"])

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from hashlib import file_digest, sha256
+from io import BytesIO
 from itertools import zip_longest
 import json
 import math
@@ -69,6 +70,7 @@ SUBNET_ARM_NAMES = (
     "subnet eight-run frontier reward groups",
 )
 MAX_ROW = 128 << 20
+MAX_BUFFERED_PACK = 1 << 20
 INPUT_SHA = re.compile(r"[0-9a-f]{64}")
 POOL_ID = re.compile(r"(?:pool|dv)-[0-9a-f]{64}")
 ARM_ORDER = tuple(f"A{n}" for n in range(1, 15))
@@ -517,15 +519,39 @@ def read_export_index(root, snapshot, *, member_ids_only=False):
     return index
 
 
+def _source_version(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _pack_input(source, limit, error):
+    """Keep a snapshot of small packs and a version stamp for larger ones."""
+    info = os.fstat(source.fileno())
+    if info.st_size > limit:
+        return source, _source_version(info)
+    # Bound the read even if the file grows after fstat.
+    snapshot = BytesIO(source.read(info.st_size + 1))
+    if snapshot.getbuffer().nbytes != info.st_size:
+        raise ValueError(error)
+    return snapshot, None
+
+
 @contextmanager
-def _verified_zip(path, expected, error):
-    """Parse the very same file that passed the digest check."""
-    with path.open("rb") as stream:
+def _verified_zip(path, expected, error, *, buffer_limit=0):
+    """Verify before decoding. Frozen bundles keep their own publication checks."""
+    with path.open("rb") as source:
+        stream, version = _pack_input(source, buffer_limit, error) if buffer_limit else (source, None)
+
+        def check_streamed_pack():
+            if version is not None and _source_version(os.fstat(source.fileno())) != version:
+                raise ValueError(error)
+
         if file_digest(stream, "sha256").hexdigest() != expected:
             raise ValueError(error)
+        check_streamed_pack()
         stream.seek(0)
         with ZipFile(stream) as archive:
             yield archive
+        check_streamed_pack()
 
 
 def packs(root, snapshot, *, batches=None):
@@ -557,7 +583,9 @@ def _read_packs(root, offers, batches, *, consume):
             if not re.fullmatch(r"[0-9a-f]{64}\.zip", name):
                 raise ValueError("invalid private archive path")
             path = root / batch / name
-            with _verified_zip(path, group["archive_sha256"], "immutable archive hash mismatch") as z:
+            with _verified_zip(
+                path, group["archive_sha256"], "immutable archive hash mismatch", buffer_limit=MAX_BUFFERED_PACK
+            ) as z:
                 if (
                     read_member(z, "metadata.json")["dataset_sha256"]
                     != group["dataset_sha256"]
@@ -1387,10 +1415,6 @@ def freeze(
                 file.chmod(0o600)
         bundle.rename(dest)
     return primary
-
-
-def _source_version(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _check_output(arm, output, control):

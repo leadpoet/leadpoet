@@ -964,6 +964,40 @@ def _replay_target_service() -> Service:
     return service
 
 
+def test_route_and_funding_read_each_run_once_per_replay_proof():
+    service = _replay_target_service()
+    service._saved_output_replay["score_provider_route"] = scoring_provider_compat.COMPATIBILITY_VERSION
+    reads = []
+    reservation = {
+        "entry_kind": "reservation", "operation_id": "scrapingdog.scrape",
+        "provider": "deepline", "funding_source": "host",
+        "entry_doc": {
+            "compatibility_version": scoring_provider_compat.COMPATIBILITY_VERSION,
+            "effective_operation_id": scoring_provider_compat.EFFECTIVE_OPERATION_ID,
+            "adapter": "firecrawl_raw_html",
+        },
+    }
+
+    def ledger(*, run_id):
+        reads.append(run_id)
+        return [reservation]
+
+    service.store.list_ledger = ledger
+    run_ids = [run["run_id"] for run in service.store.runs]
+    evidence = verification._evidence(service, ROUND_ID)
+    assert evidence["proof"] == {"complete": True, "errors": []}
+    assert evidence["ledger_funding"] == {"entry_count": 4, "sources": ["host"], "all_host": True}
+    assert evidence["replay_score_route_ledger"]["host_compat_reservations"] == 2
+    assert reads == run_ids
+
+    reads.clear()
+    reservation["funding_source"] = "miner"
+    changed = verification._evidence(service, ROUND_ID)
+    assert {"ledger_funding_source", "replay_score_provider_route"} <= set(changed["proof"]["errors"])
+    assert changed["replay_score_route_ledger"]["mismatched_reservations"] == 2
+    assert reads == run_ids
+
+
 def test_replay_evidence_requires_exact_outputs_and_zero_execute_provider_use():
     service = _replay_target_service()
 

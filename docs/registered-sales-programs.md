@@ -20,6 +20,12 @@ The daily case map counts prospective recipe entries from released gateway traje
 
 ## Starting a program
 
+### Direct hosted student runs
+
+For `prepare-v3 C3`, specify `--student-model thinkingmachines/inkling-2-mini`. The approved hosted route uses FP4. The Qwen student checkpoint is available through signed node imports. The overnight and pilot presets keep their existing model selection.
+
+Reasoning defaults to `low`. For approved reasoning-off draws, add `--student-reasoning-effort none`. The export still checks actual token usage and eligibility. Use `--followups` for correction candidates. Preparing a pack does not authorize spending or start a paid job.
+
 ### Inkling 2 Small on Mini qualification errors
 
 Small is an opt-in P8 correction teacher. The owner approved the direct

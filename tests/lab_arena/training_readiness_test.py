@@ -79,6 +79,46 @@ def test_duplicate_exports_conflicting_versions_and_bad_hash_are_not_counted_twi
     assert report == readiness.build([invalid, version, first, first])
 
 
+def test_qualification_reuses_one_source_graph_for_separate_scorers(monkeypatch):
+    exports = [document(str(i)) for i in range(4)]
+    for i, item in enumerate(exports):
+        item["configuration"]["scorer_image_digest"] = "sha256:" + str(i) * 64
+        item["submission_id"] = f"submission-{i}"
+        seal(item)
+    visited = []
+    dataset = readiness.training_dataset
+    original = dataset._SourceSplitGroups.add
+
+    def count(self, source, **kwargs):
+        visited.append(source["run_id"])
+        return original(self, source, **kwargs)
+
+    monkeypatch.setattr(dataset._SourceSplitGroups, "add", count)
+    shared_scorer = copy.deepcopy(exports)
+    for item in shared_scorer:
+        item["configuration"]["scorer_image_digest"] = "sha256:" + "a" * 64
+        seal(item)
+    readiness.build(shared_scorer)
+    baseline = sorted(visited)
+    visited.clear()
+    report = readiness.build(exports)
+    assert len(report["qualification"]["cohorts"]) == 4
+    assert report["qualification"]["candidate_records"] == 4
+    assert report["qualification"]["cohorts_must_not_be_combined_for_training"]
+    assert set(baseline) == {"0", "1", "2", "3"}
+    assert sorted(visited) == baseline
+
+    # Each dataset version binds the full source graph and record hashes by split.
+    cohorts = {c["scorer_image_digest"]: c for c in report["qualification"]["cohorts"]}
+    for item in exports:
+        cohort = cohorts[item["configuration"]["scorer_image_digest"]]
+        splits, manifest = dataset.build([item], split_sources=exports)
+        assert cohort["dataset_version"] == manifest["dataset_version"]
+        assert cohort["records"] == {name: len(rows) for name, rows in splits.items()}
+        assert cohort["selection"] == manifest["counts"]
+        assert cohort["evaluation_checks"] == manifest["evaluation_checks"]
+
+
 def test_mixed_scorer_cohorts_are_separate_instead_of_combined():
     first, second = document("one"), document("two")
     second["configuration"]["scorer_image_digest"] = "sha256:" + "c" * 64

@@ -254,10 +254,12 @@ def test_optional_coverage_preserves_files_and_counts_only_matched_states(monkey
     cases = [source("good"), source("bad", correct=False), source("other", alternate=True),
              source("alone", ordinal=12), source("failed", ordinal=12, cited=False)]
     bank = {"P9": {10: ("later_withdrawal", "other_channel_only", "future_block")}}
-    builder = SimpleNamespace(sandbox_v3=SimpleNamespace(BANK=bank))
+    task = {"state": {"records": [{"record": "R9", "person": "C8"}]}}
+    controls = SimpleNamespace(expected=lambda _: {"R9": {"disposition": "suppress"}})
+    builder = SimpleNamespace(sandbox_v3=SimpleNamespace(BANK=bank, controls=controls))
     monkeypatch.setattr(pairs, "workflow_sources", lambda *a, **k: nullcontext((None, builder)))
     monkeypatch.setattr(pairs.freeze, "packs", lambda *a, **k: ((r, None, "a"*64) for r in cases))
-    monkeypatch.setattr(pairs, "_verify", lambda *_: None)
+    monkeypatch.setattr(pairs, "_verify", lambda *_: task)
     old, new = tmp_path / "old", tmp_path / "new"
     kwargs = dict(batches=[cases[0]["batch_id"]])
     pairs.build(tmp_path, "2"*64, None, None, old, **kwargs)
@@ -272,6 +274,7 @@ def test_optional_coverage_preserves_files_and_counts_only_matched_states(monkey
     assert cell["changed_tool_paths"] == 1
     assert cell["corrections"] == {"release -> suppress": 1}
     assert cell["teachers"][MODEL]["comparisons"] == 1
+    assert report["unsafe_releases"]["P9"]["matched"]["unsupported_people"] == 1
     assert sorted(cell["history_types"]) == sorted(bank["P9"][10])
     assert "messages" not in report and cases[0]["scenario_id"] not in json.dumps(report)
 
@@ -306,3 +309,60 @@ def test_coverage_keeps_cases_states_primitives_and_actions_separate(monkeypatch
     assert len(cell["history_types"]) == 3 and cell["changed_tool_paths"] == 0
     assert cell["corrections"] == {"citation_only": 4}
     assert pairs._coverage([], {}) == {}
+
+
+@pytest.mark.parametrize("family", ["P9", "P10"])
+def test_person_coverage_exposes_dropped_failures_without_changing_selection(monkeypatch, tmp_path, family):
+    active, stopped = ("release", "suppress") if family == "P9" else ("keep", "cancel")
+    gold = {"R1": active, "R2": stopped, "R3": stopped, "R4": stopped}
+    roster = [{"record": k, "person": person} for k, person in zip(gold, ["A", "A", "B", "B"])]
+    task = {"state": {"records": roster}}
+    controls = SimpleNamespace(expected=lambda t: {k: {"disposition": v} for k, v in gold.items()})
+    builder = SimpleNamespace(sandbox_v3=SimpleNamespace(BANK={family: {10: ("a", "b")}}, controls=controls))
+    monkeypatch.setattr(pairs, "workflow_sources", lambda *a, **k: nullcontext((None, builder)))
+    monkeypatch.setattr(pairs, "_verify", lambda *_: task)
+
+    def attempt(name, releases, *, ordinal=10, other=False, mixed=False):
+        row = source(name, family=family, correct=releases == {"R1"}, cited=not mixed,
+                     ordinal=ordinal, alternate=other)
+        plan = [dict(record=k, disposition=active if k in releases else stopped,
+                     evidence=["E4" if mixed else "E5"]) for k in gold]
+        row["messages"][-2]["tool_calls"][0]["function"]["arguments"] = json.dumps(dict(op="commit", plan=plan))
+        return row
+
+    rows = [
+        attempt("a-alias", {"R2"}), attempt("b-forbidden", {"R3", "R4"}),
+        attempt("c-forbidden", {"R4"}), attempt("mixed", {"R3"}, mixed=True),
+        attempt("ok", {"R1"}), attempt("control", {"R1"}, other=True),
+        attempt("no-pass", {"R3"}, ordinal=12),
+        attempt("alternate-only", {"R4"}, ordinal=14), attempt("pass-alt", {"R1"}, ordinal=14, other=True),
+        attempt("double", {"R1", "R2"}, ordinal=16), attempt("pass", {"R1"}, ordinal=16),
+        attempt("heldout", {"R3"}, ordinal=15),
+    ]
+    monkeypatch.setattr(pairs.freeze, "packs", lambda *a, **k: ((r, None, "a"*64) for r in reversed(rows)))
+    old, new = tmp_path / "old", tmp_path / "new"
+    for target in (old, new):
+        pairs.build(tmp_path, "a"*64, None, None, target, batches=[rows[0]["batch_id"]], coverage=target == new)
+    for path in old.iterdir():
+        assert path.read_bytes() == (new / path.name).read_bytes()
+    report = json.loads((new / "coverage.json").read_bytes())
+    counts = report["unsafe_releases"][family]
+    assert set(counts) == {"matched", "duplicate_prefix", "mixed_failure", "no_case_pass",
+                           "no_state_pass", "without_control"}
+    assert counts["matched"]["wrong_alias_records"] == 1
+    assert counts["matched"]["unsupported_people"] == 0
+    assert counts["without_control"]["duplicate_records"] == 1
+    lost = counts["duplicate_prefix"]
+    assert lost["plans"] == lost["unsupported_plans"] == lost["unsupported_people"] == 2
+    assert lost["unsupported_states"] == 1
+    assert lost["unsupported_records"] == 3
+    assert all(counts[k]["unsupported_people"] == 1 for k in ("mixed_failure", "no_state_pass", "no_case_pass"))
+    assert sum(t["plans"] for t in counts.values()) == 7
+    assert "a-alias" not in json.dumps(report)
+    assert report["families"][family]["comparisons"] == 1
+
+    del roster[-1]
+    dest = tmp_path / "corrupt"
+    with pytest.raises(ValueError, match="coverage roster"):
+        pairs.build(tmp_path, "a"*64, None, None, dest, batches=[rows[0]["batch_id"]], coverage=True)
+    assert not dest.exists()

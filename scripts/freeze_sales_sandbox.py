@@ -21,7 +21,9 @@ import re
 import shutil
 import tempfile
 from typing import NamedTuple
+import zipfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+import zlib
 
 from lab_arena.collection_intake import HOSTED_STUDENT_ROUTES
 from lab_arena.collection_judge import digest
@@ -107,11 +109,42 @@ def encoded(value):
     return (_JSON.encode(value) + "\n").encode()
 
 
+@dataclass(frozen=True, slots=True)
+class _Deflated:
+    data: bytes
+    original_size: int
+    crc: int
+
+    def __len__(self):
+        return len(self.data)
+
+    def append_to(self, z, info):
+        """Append one verified raw DEFLATE stream to the new, single-writer ZIP."""
+        # zipfile has no writestr equivalent for compressed bytes. Keep its
+        # header, ZIP64 sizing rule and directory bookkeeping together here.
+        info.file_size = self.original_size
+        info.compress_size = len(self.data)
+        info.CRC = self.crc
+        info.header_offset = z.fp.tell()
+        z._writecheck(info)
+        zip64 = self.original_size * 1.05 > zipfile.ZIP64_LIMIT
+        if zip64 and not z._allowZip64:
+            raise zipfile.LargeZipFile("Filesize would require ZIP64 extensions")
+        z.fp.write(info.FileHeader(zip64))
+        z.fp.write(self.data)
+        z.start_dir = z.fp.tell()
+        z.filelist.append(info)
+        z.NameToInfo[info.filename] = info
+
+
 def archive_entry(z, name, data):
     info = ZipInfo(name)
     info.compress_type = ZIP_DEFLATED
     info.external_attr = 0o600 << 16
-    z.writestr(info, data)
+    if isinstance(data, _Deflated):
+        data.append_to(z, info)
+    else:
+        z.writestr(info, data)
 
 
 def _write_entries(z, entries):
@@ -123,7 +156,7 @@ _WRITE_BATCH_BYTES = 1 << 20
 
 
 def _write_export(z, entries):
-    """Overlap DEFLATE with validation, keeping one batch in flight and one filling."""
+    """Overlap ordered ZIP writes with validation, with only one batch in flight."""
     with ThreadPoolExecutor(max_workers=1) as writer:
         pending = None
         batch = []
@@ -1206,8 +1239,42 @@ def _comparison_dir(bundle, index):
     return bundle if index == 0 else bundle / f"comparison-{index}"
 
 
-def _prepare_run(row, short_words, revisions=(), *, node=False):
-    """Validate a single trajectory without mutating the snapshot-wide selection indexes."""
+class _Correction(NamedTuple):
+    kind: str
+    plain_fork: str
+    bounded_fork: str
+    distinct: bool
+    student_model: str | None
+    revision: str | None
+
+
+def _prepare_pair(row, pair, reason, short_words):
+    """Validate against the original row while the reader still holds both inputs."""
+    pair = strip_pair_reasoning(pair)
+    # A flipped student's action can never be the chosen target, even when its run trains.
+    if not reason and (flip := student_side_flip(pair)):
+        return flip, encoded(pair)
+    kind = validate_pair(row, pair)
+    if reason:
+        return reason, encoded(pair)
+    return _Correction(
+        kind,
+        correction_fingerprint(pair, 0, row["tools"]),
+        correction_fingerprint(pair, short_words, row["tools"]),
+        _stripped_assistant_turn(pair["chosen"]) != _stripped_assistant_turn(pair["rejected"]),
+        pair["student_model"].lower() if kind == "student" else None,
+        pair.get("student_model_revision"),
+    ), encoded(pair)
+
+
+class _PreparedRun(NamedTuple):
+    facts: _RunFacts
+    source: _RunSource
+    correction: _Correction | str | None  # Selected pair, exclusion reason or no pair.
+
+
+def _prepare_run(row, pair, source, short_words, revisions=(), *, node=False):
+    """Separate the compact selection facts from the canonical archive bytes."""
     fields = _run_fields(
         row, short_words, node=node, student_revisions=revisions, for_archive=not node
     )
@@ -1217,48 +1284,61 @@ def _prepare_run(row, short_words, revisions=(), *, node=False):
         _validate_unmatched(row, facts)
     else:
         facts = _selection_observation(row, fields, initial_context(row))
-    return facts, reason, encoded(row)
+    data = encoded(row)
+    provenance = _RunSource(
+        source, sha256(data).hexdigest(), reason, mixed_checkpoint=facts.origin == "verified_node_mixed_checkpoint"
+    )
+    prefix = "diagnostics/" if reason else ""
+    entries = [(prefix + "runs/" + facts.run + ".jsonl", data)]
+    correction = None
+    if pair is not None:
+        correction, payload = _prepare_pair(row, pair, reason, short_words)
+        prefix = "diagnostics/" if isinstance(correction, str) else ""
+        entries.append((prefix + "pairs/" + facts.run + ".jsonl", payload))
+    return _PreparedRun(facts, provenance, correction), entries
 
 
-# Leave a core for the ZIP writer. Only facts and verified byte ranges cross
-# the process queue, even for a pack with unusually large transcripts.
-_EXPORT_READERS = 3
+# Each reader validates, encodes and compresses whole batches. Transcripts
+# stay off the process queue, even for unusually large cases.
+_EXPORT_READERS = 6
 _ROWS_PER_PART = 256
 
 
 class _Span(NamedTuple):
+    name: str
     size: int
     checksum: bytes
+    original_size: int
+    crc: int
 
     @classmethod
-    def write(cls, stream, data):
-        stream.write(data)
-        return cls(len(data), sha256(data).digest())
+    def write(cls, stream, name, data):
+        packed = zlib.compress(data, wbits=-zlib.MAX_WBITS)
+        stream.write(packed)
+        return cls(name, len(packed), sha256(packed).digest(), len(data), zlib.crc32(data))
 
     def read(self, stream):
         data = stream.read(self.size)
         if len(data) != self.size or sha256(data).digest() != self.checksum:
             raise ValueError("prepared export bytes changed")
-        return data
+        return self.name, _Deflated(data, self.original_size, self.crc)
 
 
 def _prepare_part(root, offers, path):
     records = []
     with path.open("xb") as stream:
         for row, pair, source in packs_from_index(root, {"offers": offers}):
-            facts, reason, data = _prepare_run(row, DEFAULT_SHORT_WORDS)
-            trajectory = _Span.write(stream, data)
-            correction = _Span.write(stream, encoded(strip_pair_reasoning(pair))) if pair is not None else None
-            records.append((facts, reason, source, trajectory, correction))
+            record, entries = _prepare_run(row, pair, source, DEFAULT_SHORT_WORDS)
+            records.append((record, [_Span.write(stream, name, data) for name, data in entries]))
     return path, records
 
 
 def _part_entries(inputs, path, records):
     with path.open("rb") as stream:
-        for facts, reason, source, trajectory, pair in records:
-            data = trajectory.read(stream)
-            correction = (json.loads(data), json.loads(pair.read(stream))) if pair else None
-            yield from inputs.index_run(facts, reason, source, data, trajectory.checksum.hex(), correction)
+        for record, spans in records:
+            inputs.index_run(record)
+            for span in spans:
+                yield span.read(stream)
         if stream.read(1):
             raise ValueError("prepared export bytes changed")
 
@@ -1273,8 +1353,8 @@ def _paid_entries(inputs, root, snapshot, directory):
                 yield from inputs.add_run(row, pair, source, node=False)
         return
 
-    # One pending part per reader plus the one being drained. Join all
-    # readers before the caller forks the two independent model builds.
+    # A large batch can delay later parts. Queue at most two per reader
+    # and join the pool before the caller forks the two model builds.
     with tempfile.TemporaryDirectory(dir=directory) as scratch, ProcessPoolExecutor(
         _EXPORT_READERS, mp_context=multiprocessing.get_context("spawn")
     ) as pool:
@@ -1282,7 +1362,7 @@ def _paid_entries(inputs, root, snapshot, directory):
             pool.submit(_prepare_part, root, part, Path(scratch) / str(i))
             for i, part in enumerate(chain(first, parts))
         )
-        for path, records in ordered_results(jobs, _EXPORT_READERS):
+        for path, records in ordered_results(jobs, 2 * _EXPORT_READERS):
             yield from _part_entries(inputs, path, records)
             path.unlink()
 
@@ -1311,49 +1391,34 @@ class _FreezeInputs:
             yield from self.add_run(row, pair, source, node=False)
 
     def add_run(self, row, pair, source, *, node):
-        """Index one run and return its archive entries in publication order."""
-        facts, reason, blob = _prepare_run(row, self.short_words, self.allowed_revisions, node=node)
-        correction = (row, strip_pair_reasoning(pair)) if pair is not None else None
-        return self.index_run(facts, reason, source, blob, sha256(blob).hexdigest(), correction)
-
-    def index_run(self, o, reason, source, blob, row_hash, correction):
-        """Apply snapshot-wide checks in order, including duplicates across reader boundaries."""
-        if o.run in self.provenance:
-            raise ValueError("duplicate source ID")
-        if reason:
-            self.case_map.add(o, reason)
-        else:
-            self.eligible.append(o)
-        prefix = "diagnostics/" if reason else ""
-        entries = [(prefix + "runs/" + o.run + ".jsonl", blob)]
-        if correction:
-            entries.append(self._add_pair(*correction, reason))
-        self.lineage.update(encoded([o.run, source, row_hash]))
-        self.provenance[o.run] = _RunSource(
-            source, row_hash, reason, mixed_checkpoint=o.origin == "verified_node_mixed_checkpoint"
-        )
+        record, entries = _prepare_run(row, pair, source, self.short_words, self.allowed_revisions, node=node)
+        self.index_run(record)
         return entries
 
-    def _add_pair(self, row, pair, reason):
-        run = row["run_id"]
-        if not reason and (flip := student_side_flip(pair)):
-            # The student's action is never a chosen target. The run trains, the pair does not.
-            self.diagnostic_pairs[flip] += 1
-            return "diagnostics/pairs/" + run + ".jsonl", encoded(pair)
-        kind = validate_pair(row, pair)
-        if reason:
-            self.diagnostic_pairs[reason] += 1
+    def index_run(self, record: _PreparedRun):
+        """Apply snapshot-wide checks in order, including duplicates across reader boundaries."""
+        facts, source, correction = record
+        run = facts.run
+        if run in self.provenance:
+            raise ValueError("duplicate source ID")
+        if source.exclusion:
+            self.case_map.add(facts, source.exclusion)
         else:
-            self.corrections[run] = kind
-            self.plain_forks[run] = correction_fingerprint(pair, 0, row["tools"])
-            self.bounded_forks[run] = correction_fingerprint(pair, self.short_words, row["tools"])
-            if _stripped_assistant_turn(pair["chosen"]) != _stripped_assistant_turn(pair["rejected"]):
+            self.eligible.append(facts)
+        self.lineage.update(encoded([run, source.archive, source.trajectory]))
+        self.provenance[run] = source
+
+        if isinstance(correction, str):
+            self.diagnostic_pairs[correction] += 1
+        elif correction is not None:
+            self.corrections[run] = correction.kind
+            self.plain_forks[run] = correction.plain_fork
+            self.bounded_forks[run] = correction.bounded_fork
+            if correction.distinct:
                 self.distinct_pair_runs.add(run)
-            if kind == "student":
-                self.pair_student_models[run] = pair["student_model"].lower()
-                self.pair_revisions[run] = pair.get("student_model_revision")
-        prefix = "diagnostics/" if reason else ""
-        return prefix + "pairs/" + run + ".jsonl", encoded(pair)
+            if correction.kind == "student":
+                self.pair_student_models[run] = correction.student_model
+                self.pair_revisions[run] = correction.revision
 
     def add_restatements(self, z, restated, selected_student):
         def teacher_by_id(run):

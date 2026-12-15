@@ -1,7 +1,7 @@
 """Publish a private daily count of native outcomes from one immutable export snapshot."""
 
 import argparse
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from scripts.collection_export_index import ordered_results, scan_parts
 from scripts.collection_review import read_file
 from scripts.freeze_sales_sandbox import (
     MATCHED_ARMS,
@@ -60,30 +61,12 @@ def _scan_part(root, offers):
 
 
 def _scan_parts(offers):
-    """Group adjacent batches by released rows, never splitting an archive."""
-    part = {}
-    size = 0
-    for batch in sorted(offers):
-        cases = offers[batch]
-        part[batch] = cases
-        # Empty batches still need identity checks and take space in the work queue.
-        size += max(1, sum(len(group.get("released", ())) for group in cases.values()))
-        if size >= _ROWS_PER_SCAN:
-            yield part
-            part = {}
-            size = 0
-    if part:
-        yield part
+    return scan_parts(offers, _ROWS_PER_SCAN)
 
 
 def _ordered_observations(pool, root, parts, capture):
-    # Executor.map on Python 3.11 would submit the entire snapshot. Keep two
-    # parts per reader in flight and consume results in the serial scan order.
     jobs = (pool.submit(_scan_part, root, part) for part in parts)
-    pending = deque(islice(jobs, 2 * _SCAN_WORKERS))
-    while pending:
-        observations, totals = pending.popleft().result()
-        pending.extend(islice(jobs, 1))
+    for observations, totals in ordered_results(jobs, 2 * _SCAN_WORKERS):
         capture.update(totals)
         yield from observations
 

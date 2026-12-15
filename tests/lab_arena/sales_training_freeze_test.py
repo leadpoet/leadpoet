@@ -783,14 +783,21 @@ def test_correction_recipes_count_distinct_supervised_forks(tmp_path, monkeypatc
         assert sum(name.startswith("runs/") for name in source.namelist()) == 4
 
 
-def test_prepared_export_binds_inputs_and_can_be_consumed_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("part_size", [1, 256])
+def test_prepared_export_binds_inputs_and_can_be_consumed_once(tmp_path, monkeypatch, part_size):
     import zipfile
+
+    from tests.lab_arena.collection_daily_case_map_test import _case_snapshot
+
+    records = [(r, p) for r, p, _ in correction_rows(f.CLOSE, "funded_failure")]
+    records[-1][0]["tokens"]["reasoning_tokens"] = 10
+    records.append((row("teacher", f.CLOSE, 1, True), None))
+    snapshot = _case_snapshot(tmp_path, records)
+    monkeypatch.setattr(f, "_ROWS_PER_PART", part_size)
 
     monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 1024)
     monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 2)
     monkeypatch.setattr(f, "_WRITE_BATCH_BYTES", 2048)
-    monkeypatch.setattr(f, "packs", lambda *_: correction_rows(f.CLOSE, "funded_failure"))
-    snapshot = "1" * 64
     paid = f.prepare_export(tmp_path, snapshot, tmp_path / "paid.zip")
     dest = tmp_path / "freeze"
     for mismatch in ({"snapshot": "2" * 64}, {"snapshot": snapshot, "short_words": 12}):
@@ -808,6 +815,23 @@ def test_prepared_export_binds_inputs_and_can_be_consumed_once(tmp_path, monkeyp
             assert (dest / path.relative_to(standalone)).read_bytes() == path.read_bytes()
     with pytest.raises(ValueError, match="already consumed"):
         f.freeze(tmp_path, tmp_path / "reused", prepared_export=paid, **options)
+
+
+@pytest.mark.parametrize("damage", ["trajectory", "pair", "truncated", "trailing"])
+def test_prepared_part_rejects_changed_bytes(tmp_path, damage):
+    from tests.lab_arena.collection_daily_case_map_test import _case_snapshot
+
+    record, pair, _ = next(correction_rows(f.CLOSE, "funded_failure"))
+    snapshot = _case_snapshot(tmp_path, [(record, pair)])
+    offers = f.read_export_index(tmp_path, snapshot)["offers"]
+    path, records = f._prepare_part(tmp_path, offers, tmp_path / "part")
+    data = path.read_bytes()
+    path.write_bytes({
+        "trajectory": b"!" + data[1:], "pair": data[:-1] + b"!",
+        "truncated": data[:-1], "trailing": data + b"!",
+    }[damage])
+    with pytest.raises(ValueError, match="prepared export bytes changed"):
+        list(f._part_entries(f._FreezeInputs(f.DEFAULT_SHORT_WORDS, ()), path, records))
 
 
 def test_export_overlaps_validation_but_drains_large_entries_in_order(tmp_path, monkeypatch):

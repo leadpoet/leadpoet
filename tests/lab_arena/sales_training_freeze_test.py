@@ -327,12 +327,40 @@ def test_training_reader_releases_finished_batches_and_preserves_shared_index(tm
 
     finished = weakref.ref(offers[first])
     omitted = weakref.ref(offers[skipped])
-    monkeypatch.setattr(f, "read_export_index", lambda *_: shared)
+
+    def load_private_index(root, snapshot, *, member_ids_only):
+        assert member_ids_only
+        return shared
+
+    monkeypatch.setattr(f, "read_export_index", load_private_index)
     rows = f.packs(tmp_path, "snapshot", batches={first, last})
     assert next(rows)[0]["run_id"] == "a"
     assert next(rows)[0]["run_id"] == "c"
     assert finished() is None and omitted() is None
     assert list(rows) == []
+
+
+def test_index_keeps_pending_and_held_ids_before_release(tmp_path):
+    from hashlib import sha256
+
+    batch = "pool-" + "c" * 64
+    cases = {
+        "P9-s10000001": {"queued": True, "members": {"pending": {"state": "running"}}},
+        "P9-s10000002": {"held": {"members": "quarantine"}, "members": {"members": {"state": "failed"}}},
+    }
+    raw = f.encoded({"schema": "collection.private-export-index.v1", "offers": {batch: cases}})
+    snapshot = sha256(raw).hexdigest()
+    (tmp_path / "snapshots").mkdir()
+    path = tmp_path / "snapshots" / (snapshot + ".json")
+    path.write_bytes(raw)
+    path.chmod(0o600)
+
+    compact = f.read_export_index(tmp_path, snapshot, member_ids_only=True)
+    assert compact["offers"][batch] == {
+        "P9-s10000001": {"queued": True, "members": ["pending"]},
+        "P9-s10000002": {"held": {"members": "quarantine"}, "members": ["members"]},
+    }
+    assert list(f.packs_from_index(tmp_path, compact)) == []
 
 
 def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path, monkeypatch):
@@ -355,6 +383,7 @@ def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path, monkey
         "file": archive.name,
         "archive_sha256": sha256(archive.read_bytes()).hexdigest(),
         "dataset_sha256": "sha256:" + "a" * 64,
+        "members": {"good": {"state": "settled"}, "held": {"state": "failed"}},
         "released": ["good"],
         "held": {"held": "quarantine"},
     }
@@ -368,7 +397,16 @@ def test_private_index_rechecks_archive_and_excludes_quarantine(tmp_path, monkey
     index = root / "snapshots" / (ident + ".json")
     index.write_bytes(idx)
     index.chmod(0o600)
+    assert f.encoded(f.read_export_index(root, ident)) == idx
+    compact = f.read_export_index(root, ident, member_ids_only=True)
+    assert compact["offers"][batch][row1["scenario_id"]] == dict(group, members=["good", "held"])
     assert [record[0]["run_id"] for record in f.packs(root, ident)] == ["good"]
+
+    # The reader must authenticate even the ledger fields it won't retain.
+    index.write_bytes(idx.replace(b"settled", b"changed"))
+    with pytest.raises(ValueError, match="snapshot hash"):
+        list(f.packs(root, ident))
+    index.write_bytes(idx)
 
     digest = f.file_digest
 

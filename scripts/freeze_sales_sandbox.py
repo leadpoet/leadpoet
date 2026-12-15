@@ -453,13 +453,30 @@ def _run_fields(row, short_words, *, node=False, student_revisions=(), for_archi
     )
 
 
-def read_export_index(root, snapshot):
+def _verified_index_bytes(root, snapshot):
     if not INPUT_SHA.fullmatch(snapshot):
         raise ValueError("invalid snapshot digest")
     raw = read_index_bytes(root / "snapshots" / (snapshot + ".json"))
     if sha256(raw).hexdigest() != snapshot:
         raise ValueError("private snapshot hash mismatch")
-    index = json.loads(raw)
+    return raw
+
+
+def _keep_member_ids(fields):
+    # JSON objects arrive from the inside out. Release ledger details one group
+    # at a time, retaining every ID for held and pending membership checks.
+    members = fields.get("members")
+    # Pending groups can have only a queue marker or a hold map before release.
+    if isinstance(members, dict) and ("released" in fields or "held" in fields or "queued" in fields):
+        fields["members"] = list(members)
+    return fields
+
+
+def read_export_index(root, snapshot, *, member_ids_only=False):
+    """Keep the full roster by default. Training and reporting only need member IDs."""
+    hook = _keep_member_ids if member_ids_only else None
+    # Hand the bytes directly to the decoder so they can be freed after decoding to text.
+    index = json.loads(_verified_index_bytes(root, snapshot), object_hook=hook)
     if index["schema"] != "collection.private-export-index.v1":
         raise ValueError("unknown capture format")
     return index
@@ -478,7 +495,7 @@ def _verified_zip(path, expected, error):
 
 def packs(root, snapshot, *, batches=None):
     """Stream a private snapshot, releasing its roster as the training archive grows."""
-    offers = read_export_index(root, snapshot)["offers"]
+    offers = read_export_index(root, snapshot, member_ids_only=True)["offers"]
     yield from _read_packs(root, offers, batches, consume=True)
 
 

@@ -315,13 +315,63 @@ def test_changed_comparison_cannot_replace_the_last_download(tmp_path, monkeypat
     assert dest.read_bytes() == b"previous download"
 
 
+def test_training_archive_is_one_gzip_member_with_the_exact_tar_bytes(tmp_path, monkeypatch):
+    import zlib
+    from hashlib import shake_256
+
+    monkeypatch.setattr(delivery, "_COPY_BYTES", 4096)
+    payloads = [b"", b"one", shake_256(b"zip").digest(131073), b"repeat" * 50000]
+
+    def populate(archive):
+        for i, data in enumerate(payloads):
+            archive.addfile(delivery._private_member(str(i), len(data)), BytesIO(data))
+
+    reference = BytesIO()
+    with open_tar(fileobj=reference, mode="w") as archive:
+        populate(archive)
+    output = tmp_path / "download.tar.gz"
+    with delivery._training_archive(output) as archive:
+        populate(archive)
+
+    # Single-member readers must see the entire tar, including the end padding.
+    decoder = zlib.decompressobj(wbits=31)
+    assert decoder.decompress(output.read_bytes()) == reference.getvalue()
+    assert decoder.eof and not decoder.unused_data
+
+
+def test_gzip_backpressure_limits_unwritten_blocks_and_preserves_order(monkeypatch):
+    monkeypatch.setattr(delivery, "_GZIP_WORKERS", 2)
+    stream = BytesIO()
+    with delivery.ThreadPoolExecutor(2) as workers:
+        writer = delivery._GzipWriter(stream, workers)
+        for i in range(20):
+            writer.write(bytes([i]))
+            assert len(writer.pending) <= 4
+        writer.finish()
+        assert not writer.pending
+    assert gzip.decompress(stream.getvalue()) == bytes(range(20))
+
+
+def test_compressor_failure_cannot_replace_previous_download(tmp_path, monkeypatch, freeze_bundle):
+    dest = tmp_path / "download.tar.gz"
+    dest.write_bytes(b"previous download")
+
+    def fail(data):
+        raise OSError("compression failed")
+
+    monkeypatch.setattr(delivery, "_deflate_block", fail)
+    with pytest.raises(OSError, match="compression failed"):
+        delivery._write_download(tmp_path, dest, delivery.training.STUDENT, "1" * 64)
+    assert dest.read_bytes() == b"previous download"
+
+
 @pytest.mark.parametrize("relative", ["freeze/case-map.jsonl", "P9-P10-A5.jsonl"])
 def test_payload_changed_at_packaging_cannot_replace_download(tmp_path, monkeypatch, freeze_bundle, relative):
     dest = tmp_path / "download.tar.gz"
     dest.write_bytes(b"previous download")
 
     def change_before_copy(name=None, mode="r", **kwargs):
-        if mode == "w:gz":
+        if mode == "w" and Path(name).name == "ready.tar.gz":
             path = Path(name).parent / relative
             data = path.read_bytes()
             assert data

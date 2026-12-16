@@ -1891,6 +1891,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert prioritize(stages[0], "slots:31-52", True)["changed_count"] == 21
     resumed = claim_named(stages[0], ranked_campaign.SOL)
     assert resumed["slot"] == 31 and resumed["budget_microusd"] == 300_000
+    # Release the fourth worker lane before claiming the first recovery case.
+    settle_eval(resumed, "openai", "resumed-sol-31", roster=resumed["batch_id"], other_roster=rr_batch, plain_refused=True)
 
     # 983 registers separate receipts but selects no work on its own.
     # Keep the historical failed rosters and their selected rows untouched.

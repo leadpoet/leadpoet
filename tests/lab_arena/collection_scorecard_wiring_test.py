@@ -121,3 +121,50 @@ def test_vault_binds_scorecard_schema_to_the_frozen_wire(monkeypatch):
     with pytest.raises(VaultError):
         _authorize(monkeypatch, other, {(scorecard.MODEL, other_hash): ("SC-s1", schema)}, calls)
     assert calls == []
+
+
+def test_production_stage_requires_frozen_watcher_identity(tmp_path, monkeypatch):
+    from pathlib import Path
+    from lab_arena import collection_qualification
+    from scripts.collection_scorecard import cli
+
+    root = tmp_path / "collection"
+    monkeypatch.setattr("scripts.collection_scorecard._COLLECTION", root)
+    offers = root / "pilot/paid/offers"
+    offers.mkdir(parents=True)
+    watcher = root / "watch-runner"
+    roster = collection_qualification
+    monkeypatch.setattr(roster, "installed", lambda inputs: None)
+
+    def stage(directory):
+        return cli(["stage", "--batch", roster.batch_id(), "--directory", str(directory),
+                    "--inputs", str(tmp_path)], roster=roster)
+
+    # A separate build directory has no production watcher.
+    local = tmp_path / "offline"
+    local.mkdir()
+    assert stage(local) == 0
+    filename = roster.batch_id() + ".json"
+    with pytest.raises(ValueError, match="watch-runner"):
+        stage(offers)
+    assert not (offers / filename).exists()
+    # A stale watcher cannot inherit the pilot's newer imports.
+    module = watcher / "lab_arena"
+    module.mkdir(parents=True)
+    (module / "__init__.py").touch()
+    reader = module / "collection_experiment.py"
+    reader.write_text("def load_experiment(raw, prompt): raise ValueError('unknown roster')\n")
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[2]))
+    with pytest.raises(ValueError, match="watch-runner"):
+        stage(offers)
+    assert not (offers / filename).exists()
+    reader.write_text("def load_experiment(raw, prompt): return type('Batch', (), {'batch_id':'different'})\n")
+    with pytest.raises(ValueError, match="watch-runner"):
+        stage(offers)
+    assert not (offers / filename).exists()
+    reader.write_text(
+        "from types import SimpleNamespace\n"
+        f"def load_experiment(raw, prompt): return SimpleNamespace(batch_id={roster.batch_id()!r})\n"
+    )
+    assert stage(offers) == 0
+    assert (offers / filename).read_bytes() == (local / filename).read_bytes()

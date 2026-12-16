@@ -231,6 +231,7 @@ PRICE_LIMITS = {
     LUNA: (0.2, 0.75),
 }
 REQUIRED_PARAMETERS = {"response_format", "structured_outputs", "max_tokens"}
+_UTC_DAYS = frozenset(("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"))
 
 
 def provider_policy(model):
@@ -250,6 +251,27 @@ def _check_tariff_tier(tier, limits):
             raise ValueError("ranked endpoint exceeds its reviewed tariff")
 
 
+def _check_tariff_override_window(tier):
+    """Validate OpenRouter UTC schedule metadata without widening its price cap."""
+    days = tier.get("utc_days")
+    if (not isinstance(days, list) or not days or len(days) > len(_UTC_DAYS)
+            or any(not isinstance(day, str) or day not in _UTC_DAYS for day in days)
+            or len(set(days)) != len(days)):
+        raise ValueError("ranked endpoint has malformed UTC pricing schedule")
+    has_start = "utc_start" in tier
+    has_end = "utc_end" in tier
+    if has_start != has_end:
+        raise ValueError("ranked endpoint has incomplete UTC pricing schedule")
+    for key in ("utc_start", "utc_end"):
+        if key not in tier:
+            continue
+        value = tier[key]
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2400:
+            raise ValueError("ranked endpoint has malformed UTC pricing schedule")
+        if value % 100 >= 60:
+            raise ValueError("ranked endpoint has malformed UTC pricing schedule")
+
+
 def validate_catalog(model, endpoint):
     """Called after the public catalog reader matched the revision and strict ZDR inventory."""
     supported = set(endpoint.get("supported_parameters") or ())
@@ -265,16 +287,18 @@ def validate_catalog(model, endpoint):
     limits = provider_policy(model)["max_price"]
     overrides = prices.get("overrides")
     if overrides:
-        if model not in (SOL, LUNA) or not isinstance(overrides, list):
+        if model not in (SOL, LUNA, DEEPSEEK_V41_FLASH_1214) or not isinstance(overrides, list):
             raise ValueError("ranked endpoint has unknown or tiered pricing")
     try:
         _check_tariff_tier(prices, limits)
         for tier in overrides or ():
-            if not isinstance(tier, dict) or set(tier) - {
-                "min_prompt_tokens", "max_prompt_tokens", "prompt", "completion",
-                "input_cache_read", "input_cache_write",
-            }:
+            scheduled = model == DEEPSEEK_V41_FLASH_1214
+            fields = ({"utc_days", "utc_start", "utc_end"} if scheduled else
+                      {"min_prompt_tokens", "max_prompt_tokens", "input_cache_write"})
+            if not isinstance(tier, dict) or set(tier) - fields - {"prompt", "completion", "input_cache_read"}:
                 raise ValueError("ranked endpoint has unknown or tiered pricing")
+            if scheduled:
+                _check_tariff_override_window(tier)
             _check_tariff_tier({**prices, **tier}, limits)
     except (InvalidOperation, KeyError, TypeError) as exc:
         raise ValueError("ranked endpoint price is invalid") from exc

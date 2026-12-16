@@ -1,4 +1,4 @@
-"""The named safety-retention allowance: GPT-6.2 Sol on the contact-P10, contact-P9 and heldout-P8 panels only.
+"""The named safety-retention allowance: GPT-6.2 Sol on the contact-P10, contact-P9 and heldout-P8 panels and the frozen synthetic email batch.
 
 Gavin approved Sol's azure rosters (sol_p10, sol_p9, sol_p8) on December 14 and extended the allowance to
 Sol's openai route for the same three panels on December 15 (sol_openai_p10, sol_openai_p9, sol_openai_p8).
@@ -6,7 +6,7 @@ Each roster is tied to Sol and to the one route its manifest froze; no other rou
 
 Strict zero-data-retention stays the default. These three evaluation-only P-panel rosters, whose
 inputs are made-up cases and which are quarantined from training, may price Sol's endpoint whose tier
-reports safety retention. Every other roster (funding, training, correction, other evaluation
+reports safety retention. The email batch has a separate digest check. Every other roster (funding, training, correction, other evaluation
 rosters, anything with real or customer inputs) and every unknown tier still refuses it.
 collection_price_test.test_safety_retention_or_unknown_tier_cannot_admit_a_funding_job is unchanged.
 """
@@ -50,6 +50,20 @@ def _catalog(safety, *, models=None):
                "pricing": {"prompt": str(limits["prompt"] / 2_000_000), "completion": str(limits["completion"] / 2_000_000)}}
         return io.BytesIO(json.dumps({"data": {"id": model, "endpoints": [row]}}).encode())
     return read
+
+
+def test_only_frozen_synthetic_email_sol_may_use_safety_retention():
+    from lab_arena import collection_email_rl as email
+    bid = email.batch_id("sol")
+    def quote(roster, tier=True, routes=SOL_ROUTES, **kwargs):
+        return endpoint_prices(routes, roster=roster, open_url=_catalog(tier, models=routes), **kwargs)
+    assert quote(bid)["safety_retention"] == {"roster": bid, "models": [SOL]}
+    for other in (None, "sol", email.batch_id("luna"), bid + "x"):
+        with pytest.raises(CatalogError, match="strict zero-retention"):
+            quote(other)
+    for kwargs in (dict(tier=None), dict(routes=OPENAI_ROUTES), dict(correction=True)):
+        with pytest.raises(CatalogError, match="strict zero-retention"):
+            quote(bid, **kwargs)
 
 
 def test_the_allowlist_names_sol_on_three_panels_on_azure_and_openai_only():

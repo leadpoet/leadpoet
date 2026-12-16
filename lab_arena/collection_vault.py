@@ -113,14 +113,12 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
     from lead_order_vault import icp_fit
     if roster is not None:
-        # A P-panel roster priced on its own routes: a named safety-retention roster
-        # (collection_prices.SAFETY_RETENTION_ROSTERS), or a model off its ranked route (Flash 1214).
-        # endpoint_prices applies the allowance only to the named rosters; every other one is strict.
-        from lab_arena import collection_p_panel_spec
-        if correction or standing or collection_p_panel_spec.stage_routes(roster).get(model) != route:
+        from lab_arena import collection_email_rl, collection_p_panel_spec
+        routes = (collection_email_rl.routes("sol") if roster == collection_email_rl.SOL_SAFETY_BATCH
+                  else collection_p_panel_spec.stage_routes(roster))
+        if correction or standing or routes.get(model) != route:
             raise ValueError("standing_vault_invalid_route")
-        return endpoint_prices(collection_p_panel_spec.stage_routes(roster), models=[model],
-                               roster=roster)["models"][model]
+        return endpoint_prices(routes, models=[model], roster=roster)["models"][model]
     if not correction and not standing and icp_fit.ROUTES.get(model) == route:
         return endpoint_prices(icp_fit.ROUTES, models=[model])["models"][model]
     from lab_arena import ranked_campaign
@@ -367,7 +365,7 @@ def consume(database, document, caller):
     }:
         raise ValueError("standing_vault_invalid")
     model, route = document["model"], document["route"]
-    # Set only for a P-panel Sol request bound to its own roster (below).
+    # Derived from frozen evaluation requests, never from caller-supplied roster names.
     priced_roster = None
     if evaluation:
         from lab_arena import collection_gtm_workflows, collection_icp_fit, ranked_campaign, ranked_cases
@@ -435,6 +433,8 @@ def consume(database, document, caller):
                     or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             email_rl_batch = collection_email_rl.batch_id(cell)
+            if email_rl_batch == collection_email_rl.SOL_SAFETY_BATCH:
+                priced_roster = email_rl_batch
             matched = []
             strict_ranked = False
         elif icp_frontier:

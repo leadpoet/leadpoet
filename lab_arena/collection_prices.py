@@ -51,12 +51,9 @@ def _catalog(url, open_url):
         ) from exc
 
 
-# Strict zero-data-retention stays the default for every roster, model and lane. This is the one
-# named exception to it, not a relaxation: GPT-6.2 Sol may be priced on an endpoint whose tier
-# reports safety retention (explicitly True; an unknown tier is still refused) only on these three
-# P-panel rosters. They are evaluation-only, their inputs are made-up cases, and they are quarantined
-# from every training store (Poet-26B docs/component-gap-read.md, "Opus 5.5 and Sol arms on
-# heldout-P8, contact-P9 and contact-P10", amended by Poet PR 569; pending Gavin's explicit approval).
+# Strict retention by default. Only approved synthetic Sol evaluations can
+# accept an explicit safety-retention tier. The P-panel names below and the
+# email batch digest (Dec 15) are independently bound to their frozen routes.
 # Every new exemption needs its own named decision and its own test; never widen this mapping in place.
 # Gavin approved it on December 14 ("Yes, allow Sol", azure rosters sol_p<n>) and extended it to Sol's
 # openai route for the same three panels on December 15 ("Yes, allow openai", rosters sol_openai_p<n>).
@@ -73,7 +70,13 @@ SAFETY_RETENTION_ROSTERS = {
 
 def safety_retention_allowed(roster, routes, model, *, correction=False):
     """Whether `model` on `routes` falls under the named allowance for `roster`; False for anything else."""
-    if correction or not isinstance(roster, str) or SAFETY_RETENTION_ROSTERS.get(roster) != model:
+    if correction or not isinstance(roster, str):
+        return False
+    from lab_arena import collection_email_rl as email
+    if roster == email.SOL_SAFETY_BATCH:
+        return (email.batch_id("sol") == roster and email.routes("sol") == dict(routes)
+                and model in routes)
+    if SAFETY_RETENTION_ROSTERS.get(roster) != model:
         return False
     from lab_arena import collection_p_panel_spec as p_spec
     manifest = p_spec.plan(roster)[0]

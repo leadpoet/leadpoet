@@ -16,7 +16,7 @@ hash of that model's cell.
 
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import lru_cache, partial
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -329,6 +329,12 @@ def batch_id(cell: str) -> str:
     return "pool-" + digest(manifest(cell))
 
 
+# Dec 15: safety retention is permitted for the synthetic, evaluation-only Sol
+# briefs. Bind the decision to the original manifest, including its exact request
+# hashes, revision, route, role and budget. A new batch needs its own review.
+SOL_SAFETY_BATCH = "pool-3b82e91511b113d6ff9db044f4884881830ea486571969be08ba820db07d7bb9"
+
+
 def roster_for_batch(bid: str) -> str:
     for cell in ROSTERS:
         if bid == batch_id(cell):
@@ -399,6 +405,9 @@ def run(
     on_settled: Any = None,
 ) -> int:
     from lab_arena.collection_private_evaluation import run_private_evaluation
+
+    if spec.batch_id == SOL_SAFETY_BATCH and callable(pricing):
+        pricing = partial(pricing, roster=spec.batch_id)
 
     def prepare(job):
         cell = spec.raw["roster"]

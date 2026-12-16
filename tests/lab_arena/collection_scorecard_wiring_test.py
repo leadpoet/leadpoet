@@ -53,6 +53,39 @@ def test_scorecard_manifest_round_trips_through_experiment_loader():
     assert len(spec.slots) == scorecard.COUNT
 
 
+def test_qualification_is_bound_to_its_own_roster_and_schema(monkeypatch):
+    from lab_arena import collection_qualification as sec
+    from lab_arena.collection_experiment import load_experiment
+    from scripts import collection_scorecard as planner
+
+    raw = sec.manifest()
+    spec = load_experiment(raw, "")
+    assert spec.batch_id == "pool-7b62bb0bad4f3963ca8c75bda46d27476010582c84374d8b6fdda78edbe669b4"
+    assert scorecard.roster_for(spec.batch_id) is sec
+    assert len(spec.slots) == len(sec.request_index()) == 800
+    windows = list(planner.windows(sec.COUNT))
+    assert windows[0] == (0, 2) and windows[-1] == (782, 800)
+    assert sum(planner.plan(spec, lo)["selected_slots"] for lo, _ in windows) == 800
+    assert not set(sec.slot_hashes()).intersection(scorecard.slot_hashes())
+    with pytest.raises(ValueError, match="frozen"):
+        load_experiment(dict(raw, id=scorecard.ID), "")
+    with pytest.raises(ValueError, match="frozen"):
+        load_experiment(dict(raw, protocol_sha256=scorecard.manifest()["protocol_sha256"]), "")
+
+    body = sec.request_for({"instruction": "Use only the records.", "input": {"policy": [], "records": []}})
+    wire = ranked_campaign.digest(body)
+    schema = ranked_campaign.digest(body["response_format"])
+    assert schema not in scorecard.RESPONSE_SCHEMA_HASHES
+    assert body["provider"]["zdr"] and body["provider"]["only"] == ["google-vertex/global"]
+    calls = []
+    with pytest.raises(VaultError):
+        _authorize(monkeypatch, body, {(sec.MODEL, wire): ("SC-s1", schema)}, calls)
+    assert not calls
+    monkeypatch.setattr(sec, "request_index", lambda: {(sec.MODEL, wire): ("SEC-s1", schema)})
+    assert _authorize(monkeypatch, body, {}, calls) is False
+    assert calls == [("collection_consume_evaluation_request_v1", spec.batch_id, "SEC-s1", sec.ROUTES[sec.MODEL])]
+
+
 def test_broker_rejects_a_request_from_another_scorecard_slot(monkeypatch):
     from lab_arena.collection_broker import CollectionBroker, CollectionCallError
 

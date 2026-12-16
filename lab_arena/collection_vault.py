@@ -399,25 +399,25 @@ def consume(database, document, caller):
         )
         from lab_arena import collection_email_rl
         email_rl = document.get("response_schema_sha256") == "sha256:" + collection_email_rl.RESPONSE_SCHEMA_SHA256
-        from lab_arena import collection_scorecard
+        from lab_arena import collection_qualification, collection_scorecard
         scorecard_schema = document.get("response_schema_sha256")
-        scorecard = (isinstance(scorecard_schema, str)
-                     and scorecard_schema.startswith("sha256:")
-                     and scorecard_schema[7:] in collection_scorecard.RESPONSE_SCHEMA_HASHES)
+        scorecard = next((r for r in (collection_scorecard, collection_qualification)
+                          if isinstance(scorecard_schema, str) and scorecard_schema.startswith("sha256:")
+                          and scorecard_schema[7:] in r.RESPONSE_SCHEMA_HASHES), None)
         if scorecard:
-            scenario, expected_schema = collection_scorecard.request_index().get(
+            scenario, expected_schema = scorecard.request_index().get(
                 (model, document["request_hash"]), (None, None)
             )
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or scenario is None or not isinstance(expected_schema, str)
                     or "sha256:" + expected_schema != scorecard_schema or turn != 0
-                    or collection_scorecard.ROUTES.get(model) != route
-                    or document["tokens"] != collection_scorecard.MAX_TOKENS
+                    or scorecard.ROUTES.get(model) != route
+                    or document["tokens"] != scorecard.MAX_TOKENS
                     or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             if not isinstance(history, list) or history:
                 raise ValueError("standing_vault_invalid_evaluation_wire")
-            scorecard_batch = collection_scorecard.batch_id()
+            scorecard_batch = scorecard.batch_id()
             matched = []
             strict_ranked = False
         elif email_rl:

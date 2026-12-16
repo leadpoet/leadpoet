@@ -342,6 +342,10 @@ def main(argv=None):
     if argv and argv[0] == "gtm-workflows":
         from scripts.collection_gtm_workflows import cli
         return cli(argv[1:])
+    if argv and argv[0] == "qualification":
+        from lab_arena import collection_qualification
+        from scripts.collection_scorecard import cli
+        return cli(argv[1:], roster=collection_qualification)
     if argv and argv[0] == "scorecard":
         from scripts.collection_scorecard import cli
         return cli(argv[1:])

@@ -13,6 +13,7 @@ from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 from lab_arena.evaluation_request_options import with_options
 
 SCHEMA = "collection.scorecard-eval.v1"
+ID = "sales-call-scorecard-v1"
 SOURCE = "7dcfda27f1431c311430390c48f394d829bbd95c"
 BLOCK_SHA = "811561e461a824acdc3d5c9467e37368e5ae49946c175fc0811a9d3a8b25bfd1"
 MODEL = ranked.OPUS
@@ -43,21 +44,29 @@ def request_for(row):
     rules = row["input"]["scorecard"]["rules"]
     if not all(rule.startswith(f"Q{i+1}. ") for i, rule in enumerate(rules)):
         raise ValueError("unexpected scorecard items")
+    return request_body(row, response_format(len(rules)))
+
+
+def request_body(row, schema):
     # Same two strings as Poet block_run.messages_for. Only the JSON shape is constrained.
     return with_options({
         "model": MODEL, "max_tokens": MAX_TOKENS, "usage": {"include": True},
         "messages": [{"role": "system", "content": row["instruction"]},
                      {"role": "user", "content": json.dumps(row["input"], sort_keys=True, ensure_ascii=False)}],
-        "response_format": response_format(len(rules)), "provider": ranked.provider_policy(MODEL),
+        "response_format": schema, "provider": ranked.provider_policy(MODEL),
     }, {"reasoning": {"effort": "low"}})
 
 
 def read_block(directory):
+    return checked_rows(directory, BLOCK_SHA, COUNT)
+
+
+def checked_rows(directory, block_sha, count):
     raw = (Path(directory) / "requests.jsonl").read_bytes()
-    if hashlib.sha256(raw).hexdigest() != BLOCK_SHA:
+    if hashlib.sha256(raw).hexdigest() != block_sha:
         raise ValueError("scorecard block digest mismatch")
     rows = sorted(map(json.loads, raw.splitlines()), key=lambda row: row["id"])
-    if len(rows) != COUNT or len({row["id"] for row in rows}) != COUNT:
+    if len(rows) != count or len({row["id"] for row in rows}) != count:
         raise ValueError("incomplete scorecard block")
     return rows
 
@@ -95,14 +104,18 @@ def request_index():
 
 
 def manifest():
+    return frozen_manifest(ID, BLOCK_SHA, SOURCE, COUNT, scenario_for, pins())
+
+
+def frozen_manifest(name, block_sha, source, count, scenario, hashes):
     return {
-        "schema": SCHEMA, "id": "sales-call-scorecard-v1", "mode": "live",
-        "block_requests_sha256": BLOCK_SHA, "source": SOURCE,
-        "cases": [{"scenario_id": scenario_for(i)} for i in range(COUNT)],
+        "schema": SCHEMA, "id": name, "mode": "live",
+        "block_requests_sha256": block_sha, "source": source,
+        "cases": [{"scenario_id": scenario(i)} for i in range(count)],
         "arms": [{"id": MODEL.split("/")[1], "model": MODEL, "role": "evaluation", "repeats": 1,
                   "reasoning_effort": "low", "max_tokens": MAX_TOKENS, "budget_microusd": CAP_MICROUSD}],
         "revisions": {MODEL: ranked.REVISIONS[MODEL]}, "routes": dict(ROUTES),
-        "protocol_sha256": ranked.digest(pins()), "payment_rule": POOL_PAYMENT_RULE, "terms_sha256": POOL_TERMS_HASH,
+        "protocol_sha256": ranked.digest(hashes), "payment_rule": POOL_PAYMENT_RULE, "terms_sha256": POOL_TERMS_HASH,
     }
 
 
@@ -111,12 +124,27 @@ def batch_id():
     return "pool-" + ranked.digest(manifest())
 
 
+def roster_for(batch):
+    from lab_arena import collection_qualification, collection_scorecard
+    if batch == batch_id():
+        return collection_scorecard
+    if batch == collection_qualification.batch_id():
+        return collection_qualification
+    raise ValueError("unknown scorecard batch")
+
+
 def load(raw):
+    from lab_arena import collection_qualification
+    if raw.get("id") == collection_qualification.ID:
+        return collection_qualification.load(raw)
+    return load_for(raw, manifest(), batch_id())
+
+
+def load_for(raw, frozen, bid):
     from lab_arena.collection_experiment import Experiment
     from lab_arena.collection_judge import BatchPolicy
 
-    bid = batch_id()
-    if raw != manifest() or ranked.digest(raw) != bid[5:]:
+    if raw != frozen or ranked.digest(raw) != bid[5:]:
         raise ValueError("scorecard offer differs from its frozen roster")
     slots = tuple((case, raw["arms"][0], 1) for case in raw["cases"])
     policy = BatchPolicy(bid, bid[5:], raw["protocol_sha256"])
@@ -124,10 +152,11 @@ def load(raw):
 
 
 def assigned(spec, job):
+    roster = roster_for(spec.batch_id)
     identity = (job["batch_id"], job["mode"], job["harness_commit"], job["scenario_id"], job["model"],
                 job["budget_microusd"])
-    expected = (batch_id(), "live", SOURCE, scenario_for(job["slot"]), MODEL, CAP_MICROUSD)
-    if identity != expected or spec.batch_id != batch_id():
+    expected = (spec.batch_id, "live", roster.SOURCE, roster.scenario_for(job["slot"]), MODEL, CAP_MICROUSD)
+    if identity != expected:
         raise ValueError("scorecard lease differs from its frozen slot")
 
 
@@ -167,38 +196,43 @@ def run(spec, inputs, intake, database, objects, transport, pricing, owner_looku
     # Verify the full private input before any claim or reservation.
     if inputs is None:
         raise ValueError("scorecard inputs required")
-    rows = installed(inputs)
+    roster = roster_for(spec.batch_id)
+    rows = roster.installed(inputs)
 
     def prepare(job):
         slot = job["slot"]
         row = rows[slot]
-        return request_for(row), slot_hashes()[slot], dict(request_id=row["id"], model=MODEL)
+        return roster.request_for(row), roster.slot_hashes()[slot], dict(request_id=row["id"], model=MODEL)
 
     return run_private_evaluation(
         spec, intake, database, objects, transport, pricing, owner_lookup, epoch, before_claim, on_settled,
-        source=SOURCE, assigned=assigned, prepare=prepare, send=lambda adapter, body: adapter.scorecard_decision(body),
-        parse=parse, artifact_kind=ARTIFACT_KIND, answer_field="answer",
+        source=roster.SOURCE, assigned=assigned, prepare=prepare, send=lambda adapter, body: adapter.scorecard_decision(body),
+        parse=roster.parse, artifact_kind=roster.ARTIFACT_KIND, answer_field="answer",
     )
 
 
 def attempts(jobs, objects, inputs):
+    return export_attempts(jobs, objects, inputs, roster_for(batch_id()))
+
+
+def export_attempts(jobs, objects, inputs, roster):
     """Export every attempt, including unsettled jobs, before offline scoring."""
     from lab_arena.collection_journal import WorkflowJournal
     from lab_arena.collection_workflow import read_artifact
 
-    spec = load(manifest())
-    rows = installed(inputs)
+    spec = roster.load(roster.manifest())
+    rows = roster.installed(inputs)
     for job in sorted(jobs, key=lambda j: (j["slot"], j.get("attempt", 1), j["job_id"])):
         assigned(spec, job)
         slot = job["slot"]
         rid = rows[slot]["id"]
-        row = dict(request_id=rid, batch_id=batch_id(), collection_job_id=job["job_id"], slot=slot,
-                   collection_scenario_id=scenario_for(slot), status=job["status"], model=MODEL,
-                   model_revision=ranked.REVISIONS[MODEL], training_ok=False, request_sha256=slot_hashes()[slot],
+        row = dict(request_id=rid, batch_id=spec.batch_id, collection_job_id=job["job_id"], slot=slot,
+                   collection_scenario_id=roster.scenario_for(slot), status=job["status"], model=MODEL,
+                   model_revision=ranked.REVISIONS[MODEL], training_ok=False, request_sha256=roster.slot_hashes()[slot],
                    artifact_sha256=job.get("artifact_sha256"), billing_complete=False,
                    attempt=job.get("attempt", 1))
         if row["artifact_sha256"]:
-            artifact = read_artifact(objects, batch_id(), job["job_id"], ARTIFACT_KIND,
+            artifact = read_artifact(objects, spec.batch_id, job["job_id"], roster.ARTIFACT_KIND,
                                      {"sha256": row["artifact_sha256"]}, 2_000_000)
             if (artifact["job_id"] != job["job_id"] or any(artifact[k] != row[k] for k in
                     ("batch_id", "slot", "model", "request_id", "request_sha256"))):
@@ -217,7 +251,7 @@ def attempts(jobs, objects, inputs):
                 row["usage"] = artifact["usage"]
         if job["status"] in ("failed", "rejected") and job.get("unresolved") == 0:
             row.update(microusd=job["miner_cost_microusd"], billing_complete=True)
-            if (slot in (6, 21) and row["attempt"] == 1 and job["status"] == "failed"
+            if (spec.batch_id == batch_id() and slot in (6, 21) and row["attempt"] == 1 and job["status"] == "failed"
                     and row["microusd"] == 0 and "response" not in row):
                 evidence = WorkflowJournal(objects, batch_id(), job["job_id"]).read_interrupted_call(
                     "eval-0", row["request_sha256"])

@@ -2098,7 +2098,7 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     elif email_rl:
         agent = builder = collection_email_rl.SOURCE
     elif scorecard:
-        agent = builder = collection_scorecard.SOURCE
+        agent = builder = collection_scorecard.roster_for(experiment.batch_id).SOURCE
     elif measurement:
         from lab_arena import collection_icp_fit
         agent = builder = collection_icp_fit.SOURCE

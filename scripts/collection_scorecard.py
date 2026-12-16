@@ -1,29 +1,30 @@
-"""Plan, install, stage or export the frozen SN71 sales-call scorecard evaluation."""
+"""Plan, install, stage or export a frozen SN71 scorecard evaluation."""
 import argparse
 import json
 import os
 from pathlib import Path
 
-from lab_arena import collection_scorecard as roster
+from lab_arena import collection_scorecard as cards
 from scripts.collection_queue_receipts import experiment_summary
 
 
-def windows():
+def windows(count=cards.COUNT):
     yield (0, 2)
-    for start in range(2, roster.COUNT, 20):
-        yield (start, min(start + 20, roster.COUNT))
+    for start in range(2, count, 20):
+        yield (start, min(start + 20, count))
 
 
 def plan(spec, start, path=None):
-    stop = dict(windows())[start]
-    scope = f"sales-call-scorecard-v1-{start}-{stop}"
+    roster = cards.roster_for(spec.batch_id)
+    stop = dict(windows(roster.COUNT))[start]
+    scope = f"{roster.ID}-{start}-{stop}"
     return experiment_summary(spec, scope, slice(start, stop), roster.CAP_MICROUSD, path)
 
 
-def install(source, inputs):
+def install(source, inputs, roster=cards):
     from scripts.collection_queue_receipts import _publish
 
-    if roster.freeze(roster.read_block(source)) != [list(p) for p in roster.pins()]:
+    if roster.ranked.digest(roster.freeze(roster.read_block(source))) != roster.ranked.digest(roster.pins()):
         raise ValueError("private inputs differ from the signed-off scorecard wires")
     target = roster.inputs_directory(inputs) / "requests.jsonl"
     data = (source / "requests.jsonl").read_bytes()
@@ -35,11 +36,11 @@ def install(source, inputs):
     roster.installed(inputs)
 
 
-def cli(argv=None):
+def cli(argv=None, *, roster=cards):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     preview = commands.add_parser("plan")
-    preview.add_argument("--start", type=int, choices=list(dict(windows())), required=True)
+    preview.add_argument("--start", type=int, choices=list(dict(windows(roster.COUNT))), required=True)
     preview.add_argument("--receipt", type=Path)
     copy = commands.add_parser("install-inputs")
     copy.add_argument("--block-dir", type=Path, required=True)
@@ -57,7 +58,7 @@ def cli(argv=None):
     if args.command == "plan":
         summary.update(plan(spec, args.start, args.receipt))
     elif args.command == "install-inputs":
-        install(args.block_dir, args.inputs)
+        install(args.block_dir, args.inputs, roster)
         summary.update(requests_sha256=roster.BLOCK_SHA)
     elif args.command == "stage":
         from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json

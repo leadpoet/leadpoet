@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from lab_arena.collection_ranked_spec import plan
+from lab_arena.collection_ranked_spec import SONNET_KIMI_RECOVERY_COHORTS, plan
 from scripts.collection_queue_receipts import prepare
 
 
@@ -11,6 +11,8 @@ def preview(scope, *, path=None, public_actions=False, bounded_actions=False, ga
             open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False,
             mini_luna=False, submit_checks=False, qwen_submit_checks=False,
             sonnet_kimi_recovery=False, small_nemotron_recovery=False, cohort=None):
+    if sonnet_kimi_recovery and cohort in SONNET_KIMI_RECOVERY_COHORTS[2:]:
+        raise ValueError("use the single-draw ranked failover receipts")
     if scope not in ("canary", "remainder"):
         raise ValueError("unknown ranked campaign scope")
     if bounded_actions and scope != "canary":
@@ -92,7 +94,11 @@ def cli(argv=None):
                               help="untuned Qwen3.8-27B twice per campaign: the original loop and the one behind the submit checks")
         versions.add_argument("--bounded-actions", action="store_true", help="matched prompt with the explicit 24-action limit")
         versions.add_argument("--public-actions", action="store_true", help="select the provider-default public-action comparison")
+    for command in (stage, report):
+        command.add_argument("--recovery-cohort", choices=SONNET_KIMI_RECOVERY_COHORTS)
     args = parser.parse_args(argv)
+    if getattr(args, "recovery_cohort", None) and not args.sonnet_kimi_recovery:
+        parser.error("--recovery-cohort requires --sonnet-kimi-recovery")
     if args.command == "stage":
         from lab_arena import collection_ranked_campaign as native
         from lab_arena.collection_ranked_worker import installed_harness
@@ -108,6 +114,7 @@ def cli(argv=None):
             kimi_flash=args.kimi_flash,
             small_nemotron=args.small_nemotron,
             sonnet_kimi_recovery=args.sonnet_kimi_recovery,
+            cohort=args.recovery_cohort,
             small_nemotron_recovery=args.small_nemotron_recovery,
             mini_luna=args.mini_luna,
             submit_checks=args.submit_checks,
@@ -159,6 +166,7 @@ def cli(argv=None):
             kimi_flash=args.kimi_flash,
             small_nemotron=args.small_nemotron,
             sonnet_kimi_recovery=args.sonnet_kimi_recovery,
+            cohort=args.recovery_cohort,
             small_nemotron_recovery=args.small_nemotron_recovery,
             mini_luna=args.mini_luna,
             submit_checks=args.submit_checks,
@@ -182,6 +190,7 @@ def cli(argv=None):
             kimi_flash=args.kimi_flash,
             small_nemotron=args.small_nemotron,
             sonnet_kimi_recovery=args.sonnet_kimi_recovery,
+            cohort=args.recovery_cohort,
             small_nemotron_recovery=args.small_nemotron_recovery,
             mini_luna=args.mini_luna,
             mini_canary=mini,

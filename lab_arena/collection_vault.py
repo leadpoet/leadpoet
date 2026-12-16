@@ -129,11 +129,10 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
     if (not correction and not standing and model not in CORRECTION_TEACHERS
             and ranked_campaign.ALL_ROUTES.get(model) == route):
         return endpoint_prices(ranked_campaign.ALL_ROUTES, models=[model])["models"][model]
-    if (not correction and not standing
-            and ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES.get(model) == route):
-        return endpoint_prices(
-            ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES, models=[model]
-        )["models"][model]
+    if not correction and not standing:
+        for recovery_routes in ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_ROUTE_SETS[1:]:
+            if model in recovery_routes and recovery_routes[model] == route:
+                return endpoint_prices(recovery_routes, models=[model])["models"][model]
 
     if model in HOSTED_STUDENT_ROUTES or model in CORRECTION_TEACHERS:
         routes = {
@@ -581,7 +580,8 @@ def consume(database, document, caller):
             ranked_routes = {
                 route_name for route_name in (
                     ranked_campaign.ALL_ROUTES.get(model),
-                    ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES.get(model),
+                    *[recovery_routes.get(model)
+                      for recovery_routes in ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_ROUTE_SETS[1:]],
                 ) if route_name is not None
             }
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE

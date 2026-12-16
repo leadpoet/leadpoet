@@ -1069,11 +1069,10 @@ class CollectionBroker:
         model = self.job["model"]
         gate0_batch = collection_ranked_spec.batch_id(gate0=True)
         sol_sonnet_batch = collection_ranked_spec.batch_id(sol_sonnet=True)
-        sonnet_kimi_recovery_batch = collection_ranked_spec.batch_id(sonnet_kimi_recovery=True)
-        sonnet_kimi_recovery_v1_batch = collection_ranked_spec.batch_id(
-            sonnet_kimi_recovery=True,
-            cohort=collection_ranked_spec.SONNET_KIMI_RECOVERY_V1_COHORT,
-        )
+        sonnet_kimi_recovery_batches = {
+            collection_ranked_spec.batch_id(sonnet_kimi_recovery=True, cohort=cohort): routes
+            for cohort, routes in ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_ROUTES_BY_COHORT.items()
+        }
         checks_batch = collection_ranked_spec.batch_id(submit_checks=True)
         checks_v1_batch = collection_ranked_spec.plan(submit_checks=True, cohort="mini_submit_checks_v1")[1]
         checks_v2_batch = collection_ranked_spec.plan(submit_checks=True, cohort="mini_submit_checks_v2")[1]
@@ -1096,10 +1095,8 @@ class CollectionBroker:
         batch = self.job.get("batch_id")
         if batch == gate0_batch:
             expected_routes = ranked_campaign.GATE0_ROUTES
-        elif batch == sonnet_kimi_recovery_batch:
-            expected_routes = ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES
-        elif batch == sonnet_kimi_recovery_v1_batch:
-            expected_routes = ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_V1_ROUTES
+        elif batch in sonnet_kimi_recovery_batches:
+            expected_routes = sonnet_kimi_recovery_batches[batch]
         elif batch == sol_sonnet_batch:
             expected_routes = ranked_campaign.RANKED_SOL_SONNET_ROUTES
         elif batch in (checks_batch, checks_v1_batch, checks_v2_batch):
@@ -1124,7 +1121,7 @@ class CollectionBroker:
                 collection_ranked_spec.batch_id(), collection_ranked_spec.batch_id(True),
                 collection_ranked_spec.batch_id(bounded_actions=True), gate0_batch, sol_sonnet_batch,
                 checks_batch, checks_v1_batch, checks_v2_batch, qwen_checks_batch, open27b_batch, qwen_sol_batch,
-                sonnet_kimi_recovery_batch, sonnet_kimi_recovery_v1_batch,
+                *sonnet_kimi_recovery_batches,
                 mini_qwen_batch, mini_qwen_v1_batch, mini_qwen_v2_batch, mini_qwen_v3_batch, mini_qwen_v4_batch,
                 kimi_flash_batch, kimi_flash_v1_batch, kimi_flash_v2_batch,
                 small_nemotron_batch, small_nemotron_v1_batch, small_nemotron_v2_batch,

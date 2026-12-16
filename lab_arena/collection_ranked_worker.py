@@ -84,7 +84,7 @@ def _report_attempts(results, attempts):
 def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
                 open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False,
                 mini_luna=False, mini_canary=None, small_nemotron_recovery=False,
-                sonnet_kimi_recovery=False):
+                sonnet_kimi_recovery=False, cohort=None):
     from lab_arena.collection_ranked_spec import load, plan
     manifest, batch, _ = plan(
         public_actions=public_actions,
@@ -99,6 +99,7 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
         mini_luna=mini_luna,
         small_nemotron_recovery=small_nemotron_recovery,
         sonnet_kimi_recovery=sonnet_kimi_recovery,
+        cohort=cohort,
     )
     routes = _provider_route_overrides(load(manifest).routes)
     episode_seconds = manifest["settings"]["seconds_per_campaign"]
@@ -343,7 +344,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             batch_id(bounded_actions=True),
             batch_id(gate0=True),
             batch_id(sol_sonnet=True),
-            batch_id(sonnet_kimi_recovery=True),
+            *(batch_id(sonnet_kimi_recovery=True, cohort=name)
+              for name in ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_ROUTES_BY_COHORT),
             batch_id(open27b=True),
             batch_id(qwen_sol=True),
             batch_id(mini_qwen=True),

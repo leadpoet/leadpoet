@@ -190,18 +190,23 @@ _DOMAIN_TYPES = {
 }
 
 
-def _domain_rosters():
-    raw = Path(__file__).with_name("base_skill_domain_pins.json").read_bytes()
-    if sha256(raw).hexdigest() != "47d87cfd08591b5820cf8827a44dfdff62a21c07544a44d9da15e80ad1617c82":
+def _domain_rosters(filename, checksum, source):
+    raw = Path(__file__).with_name(filename).read_bytes()
+    if sha256(raw).hexdigest() != checksum:
         raise ValueError("domain roster pins changed")
     for pin in json.loads(raw):
         schemas = tuple(pin["schemas"])
         yield Roster(pin["ID"], pin["prefix"], pin["block"], schemas[0], tuple(pin["hashes"]),
-                     SOURCE="bf1640edf4755de64fb3cbb6d8c162a3e13d255f", MODEL=pin["model"],
+                     SOURCE=source, MODEL=pin["model"],
                      MAX_TOKENS=pin["tokens"], CAP_MICROUSD=pin["cap"], lane=pin["lane"], arm=pin["arm"],
                      slot_schemas=schemas if len(schemas) > 1 else ())
 
 
 LEGACY_ROSTERS = (QUALIFICATION, WORKFLOW)
-DOMAIN_ROSTERS = tuple(_domain_rosters())
-ROSTERS = LEGACY_ROSTERS + DOMAIN_ROSTERS
+DOMAIN_ROSTERS = tuple(_domain_rosters(
+    "base_skill_domain_pins.json", "47d87cfd08591b5820cf8827a44dfdff62a21c07544a44d9da15e80ad1617c82",
+    "bf1640edf4755de64fb3cbb6d8c162a3e13d255f"))
+DECISION_ROSTERS = tuple(_domain_rosters(
+    "base_skill_decision_pins.json", "ab31a3b07f324362fcb6ee3288200e397cde116f0b015053d5a4ac73ad5704a3",
+    "6ddf696d279e6ecc85f8f5cfe23807e3cd145ce6"))
+ROSTERS = LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS

@@ -1,0 +1,254 @@
+[
+  {
+    "ID": "base-skills-decisions-research-a134",
+    "arm": "A134",
+    "block": "614f0289aa11b9ac07141f5255b1413d959772ad249a3375697feb45631e680a",
+    "cap": 1000,
+    "hashes": [
+      "b2e01d2568d5da2f2210d5a66ade7493193ff350f64b290e3a8c9a5cb88be5e7",
+      "1b9003c32bb409a31fd2965e69554a1d845297cc816e06b31532219f00a89c67",
+      "0283cded0d3b5534ff5885c5287fd113ada20329e1cca48aa9b67b015c928882",
+      "4b3c73eeb4b37a5da1a3a4304d01a53a5ca9bca5a3ac95a3a2ad324cdc7c8d1d",
+      "1fdbd6445cbbea01fa3b2f6c3b0eee4b7de40f5c19d5c4af810389f229cb9d4c",
+      "9b9e910cc4b3d666b5b0f8beee444b4484cf3894e255e124e5d91576e335a81c",
+      "ac02b8e7a968fed246d864b240c03f005b30b76224584213144cd529ca675013",
+      "0aa2171dd838ede41876cde8904f213943cd4d6e04cf7d42f3b295cc7919faec",
+      "1a4e2c3e291e610eb173996dfa13e7c0cfc726ae142f65b37ee5f41cab9cff19",
+      "8a3e79b6692c3a923f7879b726080bcb9dbd15345a000941ca8801e04ac92967"
+    ],
+    "lane": "research",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "YR134",
+    "schemas": [
+      "82309cedc3e257e0788033c10feb8d93f58778f6d292e14ac99d257ee8d91dc6"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-decisions-research-a135",
+    "arm": "A135",
+    "block": "9bf31aeb3a8f6e017140d21d36351252907ce2207956dbe80c5c84bc858eed4d",
+    "cap": 1000,
+    "hashes": [
+      "9ac10400b5dd37bf94d2fd0ee01ded0fed439291ae717fbd376b0873d85cb39a",
+      "0a0fa1cc457210c3994f92c9c4b642859065629039797be135872f9d340d40fa",
+      "824f1ed37ab00c6b98d8b77e21fc72b0be65b91d06c536260ae7afd5c44635ba",
+      "27f39c6f075c542591340385e77143c1b19e5a956578474a408e62bccd74ef19",
+      "7b44b043cca16913d56e2dc7fdaa8ab45bf83eee499d5c71e5b1e2ad28cbd235",
+      "93b8104214613c5ddfaff475f30fb4df8d6837f55b459bdb65bacd2eb74d3383",
+      "b3e37a3deb41cb2b43841fe97c36202a703871eea2fbaaff9979f200707353c1",
+      "a6b028e505fd7cf07ad485421df2d3595e52cd86f858f6959589aeb3a3fb518e",
+      "3329d01e757e32c0bc00908ab9398d643ffd59a8439c8e2feeb13797270c3e88",
+      "232a1f9f7e42513e588ff77d8898c17ee838d1175c852173e3dfee658e6f9d9c"
+    ],
+    "lane": "research",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "YR135",
+    "schemas": [
+      "82309cedc3e257e0788033c10feb8d93f58778f6d292e14ac99d257ee8d91dc6"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-decisions-research-a129",
+    "arm": "A129",
+    "block": "584f951569701a9b0310908c3b241404d715313df6a1742513511de146ffa79c",
+    "cap": 4500,
+    "hashes": [
+      "fccd985ea99211dbda43094bf14beede0b9ed2938021457c771c7d03f82340a2",
+      "ecc5c543e5dcfd698a3acf192f386c54bc564c15f5e321a832996c7b1094df03",
+      "1b191164647390d2c46ac4685beea2876dbf7bc2340a558743c53cb87b7ed469",
+      "f1bb4aa63f3de59f4659c72eea64256f17206f50a15a1ce6390aa8d79b3966c8",
+      "1a6c6cc6bd31638bce6013f0d2a45fcc165cf05439e4026ebf3b2936ffd0b40c",
+      "2cf604ee784169b7e44028dbd7ba87a786886217381528fadc18d1faeb4e5a16",
+      "561b0ca1ffd2f1dd28300bc0e91b6ec0798fb842ae5c7070e225566704e3efc4",
+      "80d7f233043c0c0fcd09290f07f77dd8016813a349f11dcb2e3d35258615dcda",
+      "eef70c09ce5a5e40476477123d77dcb746bedc46687ceacf63d5d34b2d3e2f73",
+      "f8240cf946cbe847fbb6dd5bd78d57a46367d0b2d45d7ab93d908ee7c22bdc17"
+    ],
+    "lane": "research",
+    "model": "openai/gpt-6-luna",
+    "prefix": "YR129",
+    "schemas": [
+      "82309cedc3e257e0788033c10feb8d93f58778f6d292e14ac99d257ee8d91dc6"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-decisions-messaging-a134",
+    "arm": "A134",
+    "block": "be94946a9878f43d0a417bca68efcb5b81cb247346e5bd66e528ae3fd97ae738",
+    "cap": 1000,
+    "hashes": [
+      "b9f3ef81adb829e9c5a0d5204f70d6e53ddba00384b14ed2347e326364a71989",
+      "7055cd80a4048779d0a910245ffce6ed4f906ea4bd5a3f63d8083767a8ebb774",
+      "b5efa9135034aa3ec1aadffc384f284d81d24d5e80f71bde3d24184094bf3ae0",
+      "9c31547c3e82a5c61cd0db6794168fe13af0ce8dffba0cccc3315760af33e1b6",
+      "6d8084a539179db99b5c4bb2b9ff10cb67c8e06a161205a9897859fa45c2fd16",
+      "143804e3c2804f42e2a9039b2618e6c1124df9387d5c1dcfae1a62599143431f",
+      "1a4922d895f9982b49e4a31715f05687905d51bf0fad19d938c0031957738958",
+      "7f7bdeee4c354b2b1ab63bc34fb1d782edb15d1d1666c2a8a52b5ca9d286d39b",
+      "57caca177e9a9067759e891182a24bd8b3308fd997bcf4b1d279b4eaebd5e3b4",
+      "a9882989527ef1ca734b600faa296bcdc5bb22c6fe822b1c07eb5f7be5b19dd5"
+    ],
+    "lane": "messaging",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "YM134",
+    "schemas": [
+      "08de878faffcc4f52aaaa9ee4d05c0d8c9bb5731baffaa95c6217542b888cc49"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-decisions-messaging-a135",
+    "arm": "A135",
+    "block": "fb6684d58a5bed044be9c3ed7e997f0e6809307958b7f46a037ae6395b65393e",
+    "cap": 1000,
+    "hashes": [
+      "bc603b8e5a8e814f6d7147abf2e1b36bb1af0dff900aa1dea1d70d814336e62e",
+      "fe439d2e04e6d7941d3c60e81200a3cdbb94b61d5bcbfecf5a0e9f0b576052ff",
+      "a3fe456a6094620b8e24a7d5e5916d5884a82e60cb02f6ce07e57788393360e8",
+      "0529ee39a2f9af4015b8938c0dac75cfb2eeaac4df71b2d4d1535675cda95f6c",
+      "4979db941d63765a4cc859a5420ab272b614204eda9cdfee185d0cb4aed76b46",
+      "f9d116a23549a8c1304f7510a9aa43aa1bcdfdc997be9bb47ef4f154a5991f07",
+      "cc74cd5afa42ef4a0492788c37ce9d31c05fab6f0084db963032fc3a9719640a",
+      "625ce0f72a036ede4459190c82330cb7c52c002e1952ef66b445793572c9cca2",
+      "f305f85fa7e94346af18348aac495dafdb0447c67960bfe5524f01162ec8ab18",
+      "122c3a9a1ca23158f2a7a3d2799f3ec42af38517284ff335e05a4295e106d083"
+    ],
+    "lane": "messaging",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "YM135",
+    "schemas": [
+      "08de878faffcc4f52aaaa9ee4d05c0d8c9bb5731baffaa95c6217542b888cc49"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-decisions-messaging-a129",
+    "arm": "A129",
+    "block": "0c14ca41281951ac6c5a3b1a3298fefc3a3f2f58bdc3ff96ab57447baa094de5",
+    "cap": 4500,
+    "hashes": [
+      "fa3117335df0238f0faa7ae1bdd111a4fa3e1c6a007fb32e170dc5e98ea88bd2",
+      "3917be0b81f3bfafc0abb421e11a47c38035dbc999ed28082888932add96d838",
+      "66f4f213481eb01fa6d8c77f29a43a4345de39ad5ca06a5c6faf7664b71c81b8",
+      "a82c3cd85ba9e30dd3766c1af58149af2b7d7153eb9722b6da88a4b6d7a0f771",
+      "a70f2d1efab7f42e0437d800d028c3ce0ee08321a54df51fb6bbdd1eb4a34bac",
+      "b4d5a500051c6313e271af66ebf5b1551abc08f7c1bc7656e5f667890952a913",
+      "782599ba386a0554328c402e7a36ba445e685ff70b4350ed0f2e6f56e091a947",
+      "69c54a48ed1d250b6bbfcc15c5de12510da49d11736e45c52845d32858f90ab1",
+      "ea372a8336454998379330dff4273f5ae25d22bd386a51c62e0601c57da39deb",
+      "7f2e3f974f59d11ebb16cc01c7d02c6008dbb6f941069c3180e4b6e8e25c3a65"
+    ],
+    "lane": "messaging",
+    "model": "openai/gpt-6-luna",
+    "prefix": "YM129",
+    "schemas": [
+      "08de878faffcc4f52aaaa9ee4d05c0d8c9bb5731baffaa95c6217542b888cc49"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-decisions-workflow-struct-a134",
+    "arm": "A134",
+    "block": "b255d30b3dee9fa65fc67952781cbfcd5996c61463dd2617effe893de2f8a690",
+    "cap": 1000,
+    "hashes": [
+      "cab8f9a106da2cc4abf8e78f05c85b1605d55d7c84eaa15e304bf003fe64ed32",
+      "2b865c15c7d1f56721933342176f4cb187c7e46efb8efa6203e2b3dfa94da1c3",
+      "842b41e2e705cab76287b61c8a328571b30a2cde89df65d9031f818829ca5451",
+      "05a9710e51e988c083176a4f28f1c9c6da8b6b07646cb4c7844f824735a22146",
+      "6081328b11008a7a33446beb95e801203b68fdecce888a20ad23bb8e2d87561c",
+      "15cc44d094d52ef9a9050fd134f42633761927597282dfddd03b093e1d7082e9",
+      "fa6bb893c6d220d65d3275a8f23f58a28fd9a983110cf7e590aadaec2e057d31",
+      "4b7167fa997d26c7419bc00ff4d04803552e6bace6995cc9ce95819cde93975c",
+      "0970a00ebecfde55ec63822c0a63ae2795260d24ddc48eaf1ca17a766e07745f",
+      "4df95b4b6c7dbf2f6a9951d59cb08ce4f788c422a34b79604da665fe60e50b93"
+    ],
+    "lane": "workflow_struct",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "YW134",
+    "schemas": [
+      "b053abe6ff359eb773e2f9140b55efb5b8249bfcd121128b1cca26a56717b878",
+      "da81aba37b37b92624bb3668603d95607221c861ebe609a5462b86375436e12a",
+      "722e4e6e7a6bba8bb93a3f54376ff44a7614c95f2b8f60adec949aee7b145994",
+      "d1b18a3d5dc37c30a08e7910e349cfd68c0e73d6d6c9225f8ff0481dced65c73",
+      "00a1357b2e9bc1ddb6a6b61be5a361df55a3651d43178607e12ae2f3fddba92d",
+      "64549008dd945bcbbcac7e16e4708d6246d54b4940fbc6413121ce4428bec1a5",
+      "63d6994009725f12c1b14de0a98d1aea70c0974204e4531a795c0c8a497bf86c",
+      "383269278b809f64f585f8c4ce4430111725ea3f03258e0796b8fd71571907dd",
+      "f44e9b7f3652a3d263adbc79464782bbbb549e2b5f584c1dcc2ce4f09cef061d",
+      "968b5c179d2b97681122fc785edb5060694d876be6d247a2dd1d7febfcbfc8c4"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-decisions-workflow-struct-a135",
+    "arm": "A135",
+    "block": "5f32492b7561f9d483f041e89e5250a4e6cca8fce39ea91157a8da098d08b592",
+    "cap": 1000,
+    "hashes": [
+      "3d7cabb66babe3be6809411e89babf1e3cde9efb4644432fcfd50529b58e8406",
+      "a9b7e7bab926144eab831919a0454196708414a08e7803d444bde9951040f102",
+      "ad2e155d0758d73161c853bcfe851a5742344dc070c8a4ecb58888f74f1b313a",
+      "c5b639edc0066e1d8cd5ac74e7eb94ae45ac2db166414f95afbeba28c7bb9c96",
+      "c695680f73d5aed37b50bc390b90dad0861146290dffd67bc3fe464b8ac41f61",
+      "1b7e6c7c9a12ee77a093a77b564b8fe25ee1580ada9e0f6e55b2441b29730557",
+      "d75a7bc0e657261fe55465f7679738c80e77cebbb75763277058e4c88c772c6a",
+      "1cfb39447ddae62fdda24bd494fe4496f4b2c55d2b072aeaad8dfbb1d0c67dfa",
+      "86a930af000dd253692e217c0d12c17dda0f710e2f83fafa6568a0cb75453533",
+      "2cebd60bdca7fd78b1abdb115b6245fe017c6fcd254ca85a81538349b46d6552"
+    ],
+    "lane": "workflow_struct",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "YW135",
+    "schemas": [
+      "b053abe6ff359eb773e2f9140b55efb5b8249bfcd121128b1cca26a56717b878",
+      "da81aba37b37b92624bb3668603d95607221c861ebe609a5462b86375436e12a",
+      "722e4e6e7a6bba8bb93a3f54376ff44a7614c95f2b8f60adec949aee7b145994",
+      "d1b18a3d5dc37c30a08e7910e349cfd68c0e73d6d6c9225f8ff0481dced65c73",
+      "00a1357b2e9bc1ddb6a6b61be5a361df55a3651d43178607e12ae2f3fddba92d",
+      "64549008dd945bcbbcac7e16e4708d6246d54b4940fbc6413121ce4428bec1a5",
+      "63d6994009725f12c1b14de0a98d1aea70c0974204e4531a795c0c8a497bf86c",
+      "383269278b809f64f585f8c4ce4430111725ea3f03258e0796b8fd71571907dd",
+      "f44e9b7f3652a3d263adbc79464782bbbb549e2b5f584c1dcc2ce4f09cef061d",
+      "968b5c179d2b97681122fc785edb5060694d876be6d247a2dd1d7febfcbfc8c4"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-decisions-workflow-struct-a129",
+    "arm": "A129",
+    "block": "59fe0b34bb4df1f86d105677772f30451d001cac5b4dca050126cf4b6666533d",
+    "cap": 4500,
+    "hashes": [
+      "12923274e47fa355811575b3c474c09ccd74328635c00a88651f02f97644af2f",
+      "ca7794c9cb8b9c64e017ab89cc3d2fbc0e8412fe340ba7259db41fb16b2c0c38",
+      "623d0ec0ee77d7f2388c9c6f02004e2ff25217b6ec10922a695b0fb9e52a479d",
+      "be2771e0d9f554d33c8b562402ee91ad44c929d5a436e7ce330e0d5e025e4340",
+      "c6a9c1e1cb2874fcba07bf29c1151022934213729757ed829a8202d6ceb90515",
+      "c00a1085a81bbb596ae5092c83bd42a5d2d7f39bdddd857409bb4d98ad805320",
+      "1307f512df6f5f21bdbdb00b1b0434d006828d43e295833459787a2946dd7f9e",
+      "f55c1213485d49434c181196b33ee378c529cb73113d2f87088067bf07d726c9",
+      "262c7973471f54f2f1c9742072d9a1e09731ce87b3c0f5850bea35875d2f3f78",
+      "d4d0bc50c85505ab860e3362677624a926c7d42ad58b9551a29d4ddac0cfb2ed"
+    ],
+    "lane": "workflow_struct",
+    "model": "openai/gpt-6-luna",
+    "prefix": "YW129",
+    "schemas": [
+      "b053abe6ff359eb773e2f9140b55efb5b8249bfcd121128b1cca26a56717b878",
+      "da81aba37b37b92624bb3668603d95607221c861ebe609a5462b86375436e12a",
+      "722e4e6e7a6bba8bb93a3f54376ff44a7614c95f2b8f60adec949aee7b145994",
+      "d1b18a3d5dc37c30a08e7910e349cfd68c0e73d6d6c9225f8ff0481dced65c73",
+      "00a1357b2e9bc1ddb6a6b61be5a361df55a3651d43178607e12ae2f3fddba92d",
+      "64549008dd945bcbbcac7e16e4708d6246d54b4940fbc6413121ce4428bec1a5",
+      "63d6994009725f12c1b14de0a98d1aea70c0974204e4531a795c0c8a497bf86c",
+      "383269278b809f64f585f8c4ce4430111725ea3f03258e0796b8fd71571907dd",
+      "f44e9b7f3652a3d263adbc79464782bbbb549e2b5f584c1dcc2ce4f09cef061d",
+      "968b5c179d2b97681122fc785edb5060694d876be6d247a2dd1d7febfcbfc8c4"
+    ],
+    "tokens": 4096
+  }
+]

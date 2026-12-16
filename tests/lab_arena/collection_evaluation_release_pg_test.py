@@ -2377,3 +2377,199 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         settle_eval(third, routes[model], "domain-" + roster.ID + "-2",
                     roster=batch, other_roster=q_batch, plain_refused=True, extra_turn_blocked=True)
         assert p.rpc("finish", third["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+
+    # 990 registers the nine frozen decision diagnostics after 987. Keep the
+    # registration separate from 987: it must add only named rows/scopes and
+    # the same v1-only single-turn admission, without opening the job-row path.
+    from lab_arena.collection_base_skills import DECISION_ROSTERS
+
+    decision_ids = [roster.batch_id() for roster in DECISION_ROSTERS]
+    assert len(decision_ids) == len(set(decision_ids)) == 9
+    assert not set(decision_ids).intersection(domain_ids)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
+                 (decision_ids,), owner=True) == 0
+
+    old_domain_rosters = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(r)) ORDER BY batch_id) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (domain_ids,), owner=True)
+    old_domain_batches = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(b)) ORDER BY batch_id) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (domain_ids,), owner=True)
+    old_domain_scopes = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE enabled AND scope_sha256=ANY(%s)",
+        (list(expected_scopes),), owner=True)
+
+    install(p, 990)
+    decision_rows = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(r)) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (decision_ids,), owner=True)
+    decision_batches = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(b)) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (decision_ids,), owner=True)
+    decision_scope_hashes = [
+        scorecard_plan(roster.load(roster.manifest()), start)["scope_sha256"]
+        for roster in DECISION_ROSTERS for start in (0, 2)
+    ]
+    assert len(decision_scope_hashes) == len(set(decision_scope_hashes)) == 18
+    decision_scope_rows = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE enabled AND scope_sha256=ANY(%s)",
+        (decision_scope_hashes,), owner=True)
+
+    assert len(decision_rows) == len(decision_batches) == 9
+    assert sum(roster.COUNT * roster.CAP_MICROUSD for roster in DECISION_ROSTERS) == 195000
+    expected_decision_scopes = {}
+    for roster in DECISION_ROSTERS:
+        batch = roster.batch_id()
+        manifest = roster.manifest()
+        row = decision_rows[batch]
+        assert row["namespace"] == "evaluation"
+        assert row["purpose"] == "evaluation_chat_v1"
+        assert row["route_map"] == roster.ROUTES
+        assert row["slot_caps"] == {roster.MODEL: roster.CAP_MICROUSD}
+        assert row["canary_slots"] == [0, 1]
+        assert row["max_unique_requests"] == 64
+
+        batch_row = decision_batches[batch]
+        assert batch_row["mode"] == "live"
+        assert batch_row["harness_commit"] == roster.SOURCE
+        assert batch_row["scenario_ids"] == [roster.scenario_for(i) for i in range(roster.COUNT)]
+        assert batch_row["models"] == [roster.MODEL] * roster.COUNT
+        assert batch_row["prices"] == {roster.MODEL: 0}
+        assert batch_row["budgets"] == {roster.MODEL: roster.CAP_MICROUSD}
+        assert batch_row["experiment_terms_hash"] == manifest["terms_sha256"]
+
+        spec = roster.load(manifest)
+        for start, count in ((0, 2), (2, 8)):
+            planned = scorecard_plan(spec, start)
+            expected_decision_scopes[planned["scope_sha256"]] = (
+                planned["selected_slots"], planned["selected_cap_microusd"], batch,
+                "canary" if start == 0 else "remainder",
+            )
+    assert len(expected_decision_scopes) == 18
+    observed_decision_scopes = {row[0]: tuple(row[1:]) for row in decision_scope_rows}
+    assert len(observed_decision_scopes) == 18
+    assert set(observed_decision_scopes) == set(expected_decision_scopes)
+    assert sum(row[1] for row in observed_decision_scopes.values()) == 90
+    assert sum(row[2] for row in observed_decision_scopes.values()) == 195000
+    for scope_hash, (slots, spend, batch, window) in expected_decision_scopes.items():
+        purpose, observed_slots, observed_spend, enabled = observed_decision_scopes[scope_hash]
+        assert purpose.startswith("SN71") and batch.split("pool-", 1)[-1][:8] in purpose
+        assert window in purpose and observed_slots == slots and observed_spend == spend and enabled
+
+    release = p.sql(
+        "SELECT pg_get_functiondef('public.collection_evaluation_release_v1(text)'::regprocedure)",
+        owner=True)
+    single_turn = p.sql(
+        "SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure)",
+        owner=True)
+    dispatch = p.sql(
+        "SELECT pg_get_functiondef('public.collection_dispatch_vault_reservation_v1(uuid,text,text,text,text,text,text,text,bigint,uuid)'::regprocedure)",
+        owner=True)
+    job_row = p.sql(v2_definition, owner=True)
+    mini_decision_ids = [roster.batch_id() for roster in DECISION_ROSTERS
+                         if roster.MODEL in (base_skill_ranked.MINI,)]
+    non_mini_decision_ids = [roster.batch_id() for roster in DECISION_ROSTERS
+                             if roster.MODEL not in (base_skill_ranked.MINI,)]
+    assert all(batch in release and batch in single_turn and batch in dispatch and batch not in job_row
+               for batch in mini_decision_ids)
+    assert all(batch in release and batch in single_turn and batch not in dispatch and batch not in job_row
+               for batch in non_mini_decision_ids)
+
+    # Re-applying 990 must not rewrite any new row, 987 row/scope, function
+    # definition or synthetic-key constraint.
+    first_decision_rosters = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(r)) ORDER BY batch_id) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (decision_ids,), owner=True)
+    first_decision_batches = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(b)) ORDER BY batch_id) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (decision_ids,), owner=True)
+    function_defs = (release, single_turn, dispatch, job_row)
+    constraint = p.sql(
+        "SELECT pg_get_expr(conbin,conrelid) FROM pg_constraint "
+        "WHERE conrelid='public.collection_jobs'::regclass "
+        "AND conname='collection_synthetic_key_scope' AND contype='c'",
+        owner=True)
+    install(p, 990)
+    assert p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(r)) ORDER BY batch_id) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (decision_ids,), owner=True) == first_decision_rosters
+    assert p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(b)) ORDER BY batch_id) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (decision_ids,), owner=True) == first_decision_batches
+    assert p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE enabled AND scope_sha256=ANY(%s)",
+        (decision_scope_hashes,), owner=True) == decision_scope_rows
+    assert tuple(p.sql(query, owner=True) for query in (
+        "SELECT pg_get_functiondef('public.collection_evaluation_release_v1(text)'::regprocedure)",
+        "SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure)",
+        "SELECT pg_get_functiondef('public.collection_dispatch_vault_reservation_v1(uuid,text,text,text,text,text,text,text,bigint,uuid)'::regprocedure)",
+        v2_definition,
+    )) == function_defs
+    assert p.sql(
+        "SELECT pg_get_expr(conbin,conrelid) FROM pg_constraint "
+        "WHERE conrelid='public.collection_jobs'::regclass "
+        "AND conname='collection_synthetic_key_scope' AND contype='c'",
+        owner=True) == constraint
+    assert p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(r)) ORDER BY batch_id) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (domain_ids,), owner=True) == old_domain_rosters
+    assert p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(b)) ORDER BY batch_id) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (domain_ids,), owner=True) == old_domain_batches
+    assert p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE enabled AND scope_sha256=ANY(%s)",
+        (list(expected_scopes),), owner=True) == old_domain_scopes
+
+    # Exercise the existing signed 2+8 selection/claim path for one new Mini
+    # roster without opening any additional execution route.
+    proof = next(roster for roster in DECISION_ROSTERS
+                 if roster.arm == "A134" and roster.lane == "research")
+    batch = proof.batch_id()
+    data = decision_batches[batch]
+    with TemporaryDirectory() as receipt_dir:
+        canary_path = Path(receipt_dir) / (proof.ID + "-canary.json")
+        remainder_path = Path(receipt_dir) / (proof.ID + "-remainder.json")
+        assert scorecard_plan(proof.load(proof.manifest()), 0, canary_path)["selected_slots"] == 2
+        assert scorecard_plan(proof.load(proof.manifest()), 2, remainder_path)["selected_slots"] == 8
+        for path, count in ((canary_path, 2), (remainder_path, 8)):
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                           (path.read_text(encoding="utf-8"),), owner=True)
+            assert result["changed_count"] == count
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (batch,), owner=True) == 10
+    model = proof.MODEL
+    routes = proof.ROUTES
+    caps = data["budgets"]
+    cases = data["scenario_ids"]
+    models = data["models"]
+    first = claim_eval(batch, data["harness_commit"], cases, models, caps, routes, model)
+    assert first and first["slot"] == 0
+    assert claim_eval(batch, data["harness_commit"], cases, models, caps, routes, model) is None
+    settle_eval(first, routes[model], "decision-" + proof.ID + "-0",
+                roster=batch, other_roster=q_batch, plain_refused=True)
+    second = claim_eval(batch, data["harness_commit"], cases, models, caps, routes, model)
+    assert second and second["slot"] == 1
+    settle_eval(second, routes[model], "decision-" + proof.ID + "-1",
+                roster=batch, other_roster=q_batch, plain_refused=True)
+    third = claim_eval(batch, data["harness_commit"], cases, models, caps, routes, model)
+    assert third and third["slot"] == 2
+    settle_eval(third, routes[model], "decision-" + proof.ID + "-2",
+                roster=batch, other_roster=q_batch, plain_refused=True, extra_turn_blocked=True)
+    assert p.rpc("finish", third["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"

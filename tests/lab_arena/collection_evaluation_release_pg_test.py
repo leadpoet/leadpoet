@@ -1840,3 +1840,24 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert failed_state["eligible_slots"] == [] and draw_sec() is None
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=%s AND attempt>1",
                  (sec_spec.batch_id,), owner=True) == 0
+
+    # 979 resumes the approved Sol batches without issuing an Azure case twice.
+    stages = ("sol_openai_p10", "sol_openai_p9", "sol_openai_p8")
+    with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+        prioritize(stages[0], "slots:31-52", True)
+    install(p, 979)
+    install(p, 979)
+    for stage in stages:
+        azure = stage.replace("openai_", "")
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(azure, "slots:2-52", True)
+        first = 31 if stage == stages[0] else 2
+        for start, end in ((first, 52), (52, 102), (102, 152), (152, 200)):
+            result = prioritize(stage, f"slots:{start}-{end}", False)
+            assert result["action_counts"] == {"add": end - start}
+    for forbidden in ("slots:2-52", "slots:30-52", "slots:31-102"):
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stages[0], forbidden, True)
+    assert prioritize(stages[0], "slots:31-52", True)["changed_count"] == 21
+    resumed = claim_named(stages[0], ranked_campaign.SOL)
+    assert resumed["slot"] == 31 and resumed["budget_microusd"] == 300_000

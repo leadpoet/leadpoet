@@ -206,6 +206,10 @@ def test_gateway_admits_only_the_frozen_email_rl_request(monkeypatch, cell):
                                                          job="job-1", lease="lease-1", request="eval-1"))):
         with pytest.raises(VaultError):
             _authorize(monkeypatch, cell, tampered, calls, scope)
+    if cell == "sol":
+        body["provider"]["only"] = ["openai"]
+        with pytest.raises(VaultError):
+            _authorize(monkeypatch, cell, ranked_campaign.wire_bytes(body), calls)
     assert len(calls) == 1
 
 

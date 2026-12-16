@@ -91,7 +91,7 @@ P_PANEL_OFF_ROUTES = {model: ALL_ROUTES[model] for pair in P_PANEL_OFF_PAIRS for
 P_PANEL_OFF_ROUTE_SETS = tuple({model: P_PANEL_OFF_ROUTES[model] for model in pair} for pair in P_PANEL_OFF_PAIRS)
 # The P-panel frontier arm runs Opus on its own rosters. GPT-6.2 Sol runs on three rosters of its
 # own (sol_p10, sol_p9, sol_p8): no Sol endpoint passes the lane's strict zero-retention filter, so
-# only those rosters may price its safety-retention endpoint (collection_prices.SAFETY_RETENTION_ROSTERS).
+# they need an explicit safety-retention allowance. Synthetic email has its own digest-bound approval.
 P_PANEL_OPUS_ROUTES = {OPUS: ALL_ROUTES[OPUS]}
 P_PANEL_SOL_ROUTES = {SOL: ALL_ROUTES[SOL]}
 # Sol's azure route stalled on December 14 (its backoff reached 900 s with 82 selected slots unclaimed), so

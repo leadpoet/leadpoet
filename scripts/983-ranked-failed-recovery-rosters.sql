@@ -132,6 +132,8 @@ BEGIN
     FROM pg_proc p
    WHERE p.oid='public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)'::regprocedure
      AND p.proowner='lab_arena_owner'::regrole;
+  IF (strpos(body,quote_literal(sonnet))=0) <> (strpos(body,quote_literal(small))=0)
+  THEN RAISE EXCEPTION 'partial recovery consume wrapper'; END IF;
   IF strpos(body,quote_literal(sonnet))=0 THEN
     old_marker:=quote_literal('pool-7d5a00261af76a0f2d5fc9d7e9ba6770a9c0d10e5d8ec8d3fc0e144504e98c26');
     IF cardinality(string_to_array(body,old_marker))<>2 OR strpos(body,small)>0
@@ -160,6 +162,8 @@ BEGIN
     FROM pg_constraint
    WHERE conrelid='public.collection_jobs'::regclass
      AND conname='collection_synthetic_key_scope' AND contype='c';
+  IF (strpos(body,sonnet)=0) <> (strpos(body,small)=0)
+  THEN RAISE EXCEPTION 'partial recovery constraint'; END IF;
   IF strpos(body,sonnet)=0 THEN
     ALTER TABLE public.collection_jobs DROP CONSTRAINT collection_synthetic_key_scope;
     EXECUTE format($constraint$ALTER TABLE public.collection_jobs

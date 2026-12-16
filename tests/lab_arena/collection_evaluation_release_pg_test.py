@@ -1894,9 +1894,10 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
 
     # 983 registers separate receipts but selects no work on its own.
     # Keep the historical failed rosters and their selected rows untouched.
-    recovery_pair = plan(sonnet_kimi_recovery=True)[1]
-    recovery_small = plan(small_nemotron_recovery=True)[1]
-    historical = tuple(plan(**flags)[1] for flags in (
+    from lab_arena.collection_ranked_spec import batch_id as ranked_id
+    recovery_pair = ranked_id(sonnet_kimi_recovery=True)
+    recovery_small = ranked_id(small_nemotron_recovery=True)
+    historical = tuple(ranked_id(**flags) for flags in (
         {"sol_sonnet": True}, {"kimi_flash": True}, {"small_nemotron": True}))
     before = p.sql(
         "SELECT count(*) FROM collection_selected_slots WHERE batch_id = ANY(%s)",

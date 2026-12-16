@@ -25,6 +25,9 @@ SMALL_NEMOTRON_COHORT = "small_nemotron_v3"
 SMALL_NEMOTRON_RECOVERY_COHORT = "small_nemotron_v4"
 SONNET_KIMI_RECOVERY_V1_COHORT = "ranked_sonnet_kimi_recovery_v1"
 SONNET_KIMI_RECOVERY_COHORT = "ranked_sonnet_kimi_recovery_v2"
+SONNET_KIMI_RECOVERY_V3_COHORT = "ranked_sonnet_kimi_recovery_v3"
+SONNET_KIMI_RECOVERY_V4_COHORT = "ranked_sonnet_kimi_recovery_v4"
+SONNET_KIMI_RECOVERY_COHORTS = tuple(route.RANKED_SONNET_KIMI_RECOVERY_ROUTES_BY_COHORT)
 LEGACY_SMALL_NEMOTRON_COHORTS = ("small_nemotron_v1", "small_nemotron_v2")
 MINI_LUNA_COHORT = "mini_luna_v1"
 SUBMIT_CHECKS_COHORT = "mini_submit_checks_v3"
@@ -43,8 +46,7 @@ STRICT_SCHEMA_COHORTS = (
     *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
     SMALL_NEMOTRON_RECOVERY_COHORT,
-    SONNET_KIMI_RECOVERY_V1_COHORT,
-    SONNET_KIMI_RECOVERY_COHORT,
+    *SONNET_KIMI_RECOVERY_COHORTS,
     *LEGACY_SMALL_NEMOTRON_COHORTS,
     MINI_LUNA_COHORT,
     SUBMIT_CHECKS_COHORT,
@@ -62,8 +64,7 @@ EXTENDED_OUTPUT_COHORTS = (
     *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
     SMALL_NEMOTRON_RECOVERY_COHORT,
-    SONNET_KIMI_RECOVERY_V1_COHORT,
-    SONNET_KIMI_RECOVERY_COHORT,
+    *SONNET_KIMI_RECOVERY_COHORTS,
     *LEGACY_SMALL_NEMOTRON_COHORTS,
     MINI_LUNA_COHORT,
     SUBMIT_CHECKS_COHORT,
@@ -72,8 +73,7 @@ EXTENDED_OUTPUT_COHORTS = (
 LONG_EPISODE_COHORTS = (
     MINI_QWEN_COHORT,
     SMALL_NEMOTRON_RECOVERY_COHORT,
-    SONNET_KIMI_RECOVERY_V1_COHORT,
-    SONNET_KIMI_RECOVERY_COHORT,
+    *SONNET_KIMI_RECOVERY_COHORTS,
     QWEN_SUBMIT_CHECKS_COHORT,
 )
 EXTENDED_EPISODE_COHORTS = (
@@ -118,7 +118,7 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
             raise ValueError("unknown small_nemotron ranked cohort")
         if small_nemotron_recovery and cohort != SMALL_NEMOTRON_RECOVERY_COHORT:
             raise ValueError("unknown small_nemotron recovery ranked cohort")
-        if sonnet_kimi_recovery and cohort not in (SONNET_KIMI_RECOVERY_V1_COHORT, SONNET_KIMI_RECOVERY_COHORT):
+        if sonnet_kimi_recovery and cohort not in SONNET_KIMI_RECOVERY_COHORTS:
             raise ValueError("unknown Sonnet + Kimi recovery ranked cohort")
         if mini_luna and cohort != MINI_LUNA_COHORT:
             raise ValueError("unknown mini_luna ranked cohort")
@@ -157,7 +157,7 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
     else:
         effective_cohort = None
     strict_schema = effective_cohort in STRICT_SCHEMA_COHORTS
-    sonnet_kimi_recovery_v1 = effective_cohort == SONNET_KIMI_RECOVERY_V1_COHORT
+    sonnet_kimi_recovery_routes = route.RANKED_SONNET_KIMI_RECOVERY_ROUTES_BY_COHORT.get(effective_cohort)
     models = (
         route.GATE0_MODELS
         if gate0
@@ -226,10 +226,9 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
         "settings": {"requested_leads": 20, "max_turns": 64, "max_output_tokens": max_output_tokens,
                      "seconds_per_campaign": episode_seconds, "provider_temperature": "provider_default"},
         "arms": [{"model": model, "revision": route.REVISIONS[model],
-                  "route": (route.RANKED_SONNET_KIMI_RECOVERY_V1_ROUTES[model]
-                            if sonnet_kimi_recovery and sonnet_kimi_recovery_v1
-                            else route.RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES[model]
-                            if sonnet_kimi_recovery else route.ALL_ROUTES[model]), "repeats": 1,
+                  "route": (sonnet_kimi_recovery_routes[model]
+                            if sonnet_kimi_recovery
+                            else route.ALL_ROUTES[model]), "repeats": 1,
                   "budget_microusd": route.CAPS_MICROUSD[model]} for model in models],
         "cases": [dict(asdict(case), scenario_id=f"RP-s{case.ordinal}") for case in cases],
     }
@@ -287,7 +286,7 @@ def load(raw):
     cohort = settings.get("cohort") if isinstance(settings, dict) else None
     gate0 = cohort in (GATE0_COHORT, *LEGACY_GATE0_COHORTS)
     sol_sonnet = cohort == SOL_SONNET_COHORT
-    sonnet_kimi_recovery = cohort in (SONNET_KIMI_RECOVERY_V1_COHORT, SONNET_KIMI_RECOVERY_COHORT)
+    sonnet_kimi_recovery = cohort in SONNET_KIMI_RECOVERY_COHORTS
     open27b = cohort == OPEN27B_COHORT
     qwen_sol = cohort == QWEN_SOL_COHORT
     mini_qwen = cohort in (MINI_QWEN_COHORT, *LEGACY_MINI_QWEN_COHORTS)
@@ -329,9 +328,7 @@ def load(raw):
         route.GATE0_ROUTES
         if gate0
         else (
-            (route.RANKED_SONNET_KIMI_RECOVERY_V1_ROUTES
-             if cohort == SONNET_KIMI_RECOVERY_V1_COHORT
-             else route.RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES
+            (route.RANKED_SONNET_KIMI_RECOVERY_ROUTES_BY_COHORT[cohort]
              if sonnet_kimi_recovery else route.RANKED_SOL_SONNET_ROUTES)
             if sol_sonnet or sonnet_kimi_recovery
             else (

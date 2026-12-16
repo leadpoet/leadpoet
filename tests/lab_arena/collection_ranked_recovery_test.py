@@ -48,12 +48,17 @@ def test_kimi_recovery_wire_matches_gateway_for_each_frozen_route(monkeypatch):
     original = gateway._ranked_wire_hash(case, model, [], strict_schema=True)
     updated = gateway._ranked_wire_hash(case, model, [], strict_schema=True, provider_route="fireworks")
     assert original != updated
-    for routes, expected in ((None, original), ({model: "fireworks"}, updated)):
+    hashes = set()
+    for route in (None, "fireworks", "inference-net/mxfp4", "nebius/fp4"):
+        routes = {model: route} if route else None
+        expected = gateway._ranked_wire_hash(case, model, [], strict_schema=True, provider_route=route)
+        assert expected not in hashes
+        hashes.add(expected)
         class Captured(Exception):
             pass
 
         def capture(body):
-            assert body["provider"]["only"] == (["fireworks"] if routes else ["deepinfra/bf16"])
+            assert body["provider"]["only"] == [route or "deepinfra/bf16"]
             assert policy.digest(body) == expected
             raise Captured
 
@@ -61,3 +66,28 @@ def test_kimi_recovery_wire_matches_gateway_for_each_frozen_route(monkeypatch):
             native.run_case(fixture, model, capture, public_actions=True, provider_routes=routes)
     with pytest.raises(ValueError, match="unregistered"):
         policy.provider_policy(policy.SONNET, "fireworks")
+
+
+def test_kimi_recovery_provider_trials_are_versioned_and_route_bound():
+    from lab_arena.collection_ranked_spec import plan
+
+    expected = {
+        "ranked_sonnet_kimi_recovery_v1": "deepinfra/bf16",
+        "ranked_sonnet_kimi_recovery_v2": "fireworks",
+        "ranked_sonnet_kimi_recovery_v3": "inference-net/mxfp4",
+        "ranked_sonnet_kimi_recovery_v4": "nebius/fp4",
+    }
+    batches = {}
+    for cohort, route in expected.items():
+        manifest, batch, _ = plan(sonnet_kimi_recovery=True, cohort=cohort)
+        batches[cohort] = batch
+        assert manifest["settings"]["cohort"] == cohort
+        assert manifest["arms"][0]["model"] == policy.KIMI_K31_PRO
+        assert manifest["arms"][0]["route"] == route
+        assert manifest["arms"][1]["route"] == "google-vertex/global"
+    assert len(set(batches.values())) == len(expected)
+    assert batches["ranked_sonnet_kimi_recovery_v2"] == (
+        "pool-c19195adda52fb71b1750193e0eead358c99bf2e0b730ff6aab415a9fec1d16e"
+    )
+    for route in expected.values():
+        assert policy.provider_policy(policy.KIMI_K31_PRO, route)["only"] == [route]

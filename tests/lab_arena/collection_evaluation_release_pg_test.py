@@ -2015,3 +2015,50 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert p.sql("SELECT has_function_privilege('lab_arena_service',"
                  "'public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)','execute')",
                  owner=True)
+
+    # Migration 985 registers alternate Kimi routes. Target selection requires
+    # matching v2 429 evidence and rejects an active duplicate across routes.
+    from scripts.collection_ranked_failover import receipt as failover_receipt
+    from lab_arena.collection_ranked_spec import SONNET_KIMI_RECOVERY_V3_COHORT, SONNET_KIMI_RECOVERY_V4_COHORT
+    install(p, 985)
+    install(p, 985)
+    v3 = ranked_id(sonnet_kimi_recovery=True, cohort=SONNET_KIMI_RECOVERY_V3_COHORT)
+    v4 = ranked_id(sonnet_kimi_recovery=True, cohort=SONNET_KIMI_RECOVERY_V4_COHORT)
+    assert p.sql("SELECT route_map->>%s FROM collection_evaluation_rosters WHERE batch_id=%s", (kimi, v3), owner=True) == "inference-net/mxfp4"
+    assert p.sql("SELECT route_map->>%s FROM collection_evaluation_rosters WHERE batch_id=%s", (kimi, v4), owner=True) == "nebius/fp4"
+    def select_failover(version, slot):
+        doc, meta = failover_receipt(version, slot)
+        result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                       (json.dumps(doc, sort_keys=True, indent=2) + "\n",), owner=True)
+        assert result["changed_count"] == meta["slot_count"]
+
+    with pytest.raises(pg_errors.RaiseException, match="matching v2 HTTP 429"):
+        select_failover(3, 34)
+    for slot in range(20, 36, 2):
+        source = claim_eval(recovery_pair_v2, data["harness_commit"], data["scenario_ids"], data["models"],
+                            data["budgets"], v2["route_map"], kimi)
+        assert source["slot"] == slot
+        if slot == 34:
+            refuse_eval(source, "fireworks", "fireworks-throttle", recovery_pair_v2, 429, None)
+        else:
+            settle_eval(source, "fireworks", f"fireworks-{slot}")
+    for version, batch, tag in ((3, v3, "inference-net/mxfp4"), (4, v4, "nebius/fp4")):
+        routes = {kimi: tag, ranked_campaign.SONNET: "google-vertex/global"}
+        select_failover(version, 0)
+        for slot, model in enumerate(data["models"][:2]):
+            job = claim_eval(batch, data["harness_commit"], data["scenario_ids"], data["models"],
+                             data["budgets"], routes, model)
+            assert job["slot"] == slot
+            settle_eval(job, routes[model], f"alternate-{version}-{slot}",
+                        refused=[(kimi, "fireworks", job["scenario_id"])])
+        select_failover(version, 34)
+        if version == 3:
+            with pytest.raises(pg_errors.RaiseException, match="already selected"):
+                select_failover(4, 34)
+        job = claim_eval(batch, data["harness_commit"], data["scenario_ids"], data["models"],
+                         data["budgets"], routes, kimi)
+        assert job["slot"] == 34
+        if version == 3:
+            refuse_eval(job, tag, "alternate-throttle", v3, 429, None)
+        else:
+            settle_eval(job, tag, "alternate-final")

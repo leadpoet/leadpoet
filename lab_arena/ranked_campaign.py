@@ -71,6 +71,23 @@ RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES = {
     **RANKED_SONNET_KIMI_RECOVERY_ROUTES,
     KIMI_K31_PRO: "fireworks",
 }
+# Additional, explicitly versioned provider trials. Each map is immutable once
+# its batch is registered, so a later throttle does not rewrite earlier bills.
+RANKED_SONNET_KIMI_RECOVERY_V3_ROUTES = {
+    **RANKED_SONNET_KIMI_RECOVERY_ROUTES,
+    KIMI_K31_PRO: "inference-net/mxfp4",
+}
+RANKED_SONNET_KIMI_RECOVERY_V4_ROUTES = {
+    **RANKED_SONNET_KIMI_RECOVERY_ROUTES,
+    KIMI_K31_PRO: "nebius/fp4",
+}
+RANKED_SONNET_KIMI_RECOVERY_ROUTES_BY_COHORT = {
+    "ranked_sonnet_kimi_recovery_v1": RANKED_SONNET_KIMI_RECOVERY_V1_ROUTES,
+    "ranked_sonnet_kimi_recovery_v2": RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES,
+    "ranked_sonnet_kimi_recovery_v3": RANKED_SONNET_KIMI_RECOVERY_V3_ROUTES,
+    "ranked_sonnet_kimi_recovery_v4": RANKED_SONNET_KIMI_RECOVERY_V4_ROUTES,
+}
+RANKED_SONNET_KIMI_RECOVERY_ROUTE_SETS = tuple(RANKED_SONNET_KIMI_RECOVERY_ROUTES_BY_COHORT.values())
 RANKED_MINI_LUNA_ROUTES = {model: ALL_ROUTES[model] for model in RANKED_MINI_LUNA_MODELS}
 SUBMIT_CHECKS_MODELS = (MINI, MINI)  # the same model twice: the original loop, then the checked one
 SUBMIT_CHECKS_ROUTES = {MINI: ALL_ROUTES[MINI]}
@@ -143,6 +160,7 @@ EVALUATION_ROUTE_SETS = (
     RANKED_OPEN27B_ROUTES, RANKED_QWEN_SOL_ROUTES, RANKED_MINI_QWEN_ROUTES, RANKED_KIMI_FLASH_ROUTES,
     RANKED_SMALL_NEMOTRON_ROUTES, RANKED_MINI_LUNA_ROUTES, ICP_FRONTIER_ROUTES, ICP_OPEN_QWEN_KIMI_ROUTES,
     RANKED_SONNET_KIMI_RECOVERY_ROUTES, RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES,
+    *RANKED_SONNET_KIMI_RECOVERY_ROUTE_SETS,
     ICP_SMALL_FLASH_ROUTES, ICP_MINI_LUNA_ROUTES, GTM_SONNET_ROUTES,
     GTM_SOL_SONNET_ROUTES, GTM_OPUS_SOL_ROUTES, GTM_OPEN27B_ROUTES, GTM_KIMI_MISTRAL_ROUTES,
     GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, *EMAIL_RL_ROUTE_SETS,
@@ -248,7 +266,8 @@ def provider_policy(model, frozen_route=None):
     prompt, completion = PRICE_LIMITS[model]
     route = ALL_ROUTES[model] if model in ALL_ROUTES else P_PANEL_FLASH_1214_ROUTES[model]
     if frozen_route is not None and frozen_route != route:
-        if model != KIMI_K31_PRO or frozen_route != RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES[model]:
+        recovery_routes = RANKED_SONNET_KIMI_RECOVERY_ROUTE_SETS[1:]
+        if model != KIMI_K31_PRO or frozen_route not in {routes[model] for routes in recovery_routes}:
             raise ValueError("unregistered ranked provider route")
         route = frozen_route
     return {"only": [route], "zdr": True, "data_collection": "deny", "allow_fallbacks": False,

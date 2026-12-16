@@ -612,6 +612,20 @@ def test_968_969_approve_dec15_fresh_qwen_p9_windows_in_run_order(refill):
         ) == [[2500, 112_500_000]] * 8  # Qwen P9 only
 
 
+def test_988_989_approve_dec16_fresh_qwen_p9_windows_in_run_order(refill):
+    p = refill
+    install(p, 878)
+    for n in (988, 988, 989, 989):
+        install(p, n)
+    for part in "AB":
+        assert p.sql(
+            "select jsonb_agg(jsonb_build_array(slot_count,max_spend_microusd) order by created_at,scope_sha256)"
+            " from arena_ops.approved_scopes where enabled"
+            f" and purpose like 'auto-refill: C1 base Dec 16 window {part}, reasoning-off lane,%%'",
+            owner=True,
+        ) == [[2500, 112_500_000]] * 16  # Qwen P9 only
+
+
 def test_942_approves_evening_reasoning_off_c1_base_windows_in_run_order(refill):
     p = refill
     install(p, 878)

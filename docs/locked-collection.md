@@ -217,6 +217,55 @@ waves. Canary, budget, tariff and lease checks can leave fewer places available.
 `collection_panel_settled` reports phase times only for accepted jobs. Broker time
 includes the provider, vault and receipt. Use independent scoring records for throughput.
 
+The refill target covers the largest of one funded wave, 144 minutes at the
+last half hour's pace, or 30 minutes at the last five minutes' pace. The burst
+term can raise the velocity estimate by at most 25%. When a full evaluation
+wave returns empty, the scheduler halves simultaneous previews of the same
+selection down to one per shard. A change in eligible work or a successful
+job restores the normal width. Each caller keeps its eight-probe limit.
+
+### Read the private capacity report
+
+Match the `observed_at` fields in the watch directory's `status.json` and
+`capacity.json`. The status carries totals. The second file contains details
+by batch, model and route. A missing or stale report means unknown.
+
+- `preview_slots` counts first-priority opportunities passing native hints and
+  worker filtering. It is an upper bound before signing, price, canary and
+  lease checks. `preview_minutes` uses the faster of the five- and thirty-minute
+  rates. No observed starts means no time estimate. `preview_shortfall` is a
+  warning only. The native refill independently rechecks its own supply.
+- `possible_overlap` flags a matching model and scenario in another accepted
+  evaluation batch. Check protocol, revision, reasoning mode and the signed
+  sampling plan before interpreting a match. Never transfer grades or retire
+  slots from this flag. `panel_routes` describes frozen alternatives only.
+  Each must pass its own selection, canary, privacy, capability and price gates.
+- Review `held_failures` before any recovery decision. Resolve missing receipts
+  against the original dispatch and bill. Preserve ambiguous attempts and all
+  holds. A healthy independent batch may still proceed.
+- `hour` groups jobs finished in the last hour and currently outstanding work.
+  Billed provider charges, recorded job rewards, unresolved reservations and
+  pending reward caps are separate views of subnet money in micro-USD. They
+  overlap. Held failure totals span the full affected batch and can overlap
+  the hour as well. Never sum these views into a spend figure.
+
+### Count paired benchmark completions offline
+
+Use `python -m scripts.collection_score_progress plan.json grades.jsonl --as-of 2026-12-16T01:00:00Z`
+on a single frozen [subskill QA v0.3](https://github.com/leadpoet/Poet-26B/tree/a08447687574cf7ae04e42242fecd840019aefdb/harness/subskill-qa)
+export. The plan contains an offset-aware `started_at`, a list of `models`,
+and `families` mapping each subskill to its list of distinct family IDs. Each
+trusted grader row contains `model`, `subskill`, `family`, `variant` (`a` or `b`),
+`request_id`, `status` and an offset-aware `finished_at`. Supply the current
+adjudicated snapshot, excluding raw answers. Conflicting attempts require
+reconciliation. The reader cannot authenticate input or authorize a run.
+
+A family completes on the later final grade and passes only on two passes.
+Missing or unresolved responses remain in the denominator. Rates use the last
+hour or the elapsed run if shorter. The slowest remaining cell determines the
+projection, assuming concurrent work at recent rates. A stalled cell makes it
+unknown. The live collection counters cannot substitute for this export.
+
 ### Ranked prospecting spend
 
 The $420 authorization applies to Claude inference and is cumulative: the earlier $0.029448 and the first public-action canaries' $1.011080 both count toward it. Review both verified Claude submissions and their miner bills before any proposal for the 70 remaining jobs (originally $408.10). The original full roster ceiling plus the amounts already spent exceeds $420, so those jobs need a new reviewed proposal that fits the remaining dollars.

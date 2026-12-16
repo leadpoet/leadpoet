@@ -641,6 +641,52 @@ def test_dispatch_distinguishes_retired_open_mixed_and_unrestricted_hints():
     assert watch.RESERVE_ALERT not in watch.notices({"reserve": reserve, "dispatch": read(None)})
 
 
+def test_capacity_reconciles_overlaps_holds_and_worker_filters_without_retries(tmp_path):
+    from types import SimpleNamespace
+    from scripts import collection_participation_watch as watch
+    from lab_arena import collection_p_panel_spec as panels
+
+    retired = panels.batch_id("sol_p10")
+    live = panels.batch_id("sol_openai_p10")
+    def pending(batch, n, candidates, overlap=0, reason="wave_open", kind=None):
+        return dict(batch_id=batch, model="x", unissued=n, candidates=candidates,
+                    possible_overlap=overlap, reason=reason, failure_kind=kind)
+
+    def rpc(name, args):
+        assert name == "collection_capacity_v1" and not args
+        return dict(starts_5m=50, lanes=256, fundable=True,
+                    inventory=[pending(retired, 446, 10, 446),
+                               pending("kimi", 26, 0, 0, "probe_failed_review", "http_429"),
+                               pending("small", 15, 0, 0, "probe_failed_review", "post_dispatch_failure"),
+                               pending("sonnet", 9, 0, 0, "probe_failed_review", "post_dispatch_failure"),
+                               pending(live, 50, 20, 4)],
+                    hour=[dict(batch_id=live, accepted=5, failed=1)],
+                    held_failures=[dict(batch_id=b, model="x", unresolved_calls=int(b == "sonnet"))
+                                   for b in ("kimi", "small", "sonnet")])
+
+    reserve = dict(starts_30m=50, draws=1, windows=1, unissued=5000)
+    db = SimpleNamespace(rpc=rpc)
+    observed = watch.capacity_snapshot(db, {live}, reserve)
+    assert (observed["retired_slots"], observed["review_slots"], observed["preview_slots"]) == (446, 50, 20)
+    assert (observed["target_slots"], observed["preview_shortfall"], observed["preview_minutes"]) == (300, 280, 2)
+    assert [x["disposition"] for x in observed["inventory"]] == [
+        "retired", "review_rate_limit", "review_dispatched_attempts", "reconcile_receipts", "preview"]
+    assert observed["hour"][0]["stage"] == "sol_openai_p10"
+    assert watch.notices(dict(reserve=reserve, capacity=observed))[watch.RESERVE_ALERT]
+    assert watch.capacity_snapshot(db, set(), reserve)["preview_slots"] == 0
+    assert watch.capacity_snapshot(db, None, None)["preview_slots"] == 20
+    assert watch.capacity_snapshot(db, {live}, dict(reserve, starts_30m=0))["preview_minutes"] is None
+    observed["hour"] = []
+    watch.save(tmp_path, dict(capacity=observed, reserve=reserve))
+    saved = json.loads((tmp_path / "status.json").read_text())
+    detail = json.loads((tmp_path / "capacity.json").read_text())
+    assert detail["observed_at"] == saved["observed_at"]
+    assert detail["capacity"]["inventory"] == observed["inventory"]
+    assert "inventory" not in saved["capacity"]
+    assert saved["capacity"]["held_unresolved_calls"] == 1
+    assert saved["signals"][watch.RESERVE_ALERT]
+
+
 def test_unavailable_environment_still_records_the_outage(tmp_path, monkeypatch):
     import sys
     from scripts import collection_participation_watch as watch

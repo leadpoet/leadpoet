@@ -1032,10 +1032,9 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
     # number of distinct packs attempted on one copy and resume from the cursor.
     finite_window = 8 if lane is not None and selected is not None else None
     offset = lane % len(groups) if lane and groups else 0
-    if (wave_rank is not None and finite_window and 1 < len(groups) <= finite_window
-            and _wave_width(groups)):
-        # Every group fits in the probe window. Start independent waves evenly
-        # even if all lanes just finished the same roster and saved its cursor.
+    if wave_rank is not None and finite_window and 1 < len(groups) and _wave_width(groups):
+        # Spread the first choice even when more than eight rosters are
+        # eligible. The per-lane preflight budget stays at eight.
         offset = wave_rank % len(groups)
     elif cursor.exists():
         previous = read_file(cursor, maximum=128).decode()
@@ -1289,12 +1288,14 @@ def _pack_selection(database):
     """Return eligible previews and the number of distinct retired packs filtered out."""
     from lab_arena.collection_broker import REFERENCE_MODEL
     from lab_arena.collection_intake import STANDING_ROUTES, STANDING_SUCCESSOR_TAGS
+    from lab_arena.ranked_campaign import EVALUATION_ROUTE_SETS
 
-    # The reference model can legitimately use an alternate approved provider.
-    # The scheduling hint may suppress only unambiguous model/route pairs.
-    # A rerouted model has two approved routes, so neither is unambiguous here either.
+    # A standing endpoint may differ from a frozen evaluation route (e.g.
+    # Mini FP4 versus Flex). Let the database use the exact batch history
+    # in that case, just as it does for reference and successor routes.
     single_routes = {model: route.tag for model, route in STANDING_ROUTES.items()
-                     if model != REFERENCE_MODEL and model not in STANDING_SUCCESSOR_TAGS}
+                     if model != REFERENCE_MODEL and model not in STANDING_SUCCESSOR_TAGS
+                     and all(arm.get(model, route.tag) == route.tag for arm in EVALUATION_ROUTE_SETS)}
     result = database.rpc("collection_routable_packs_v1", {"p_single_routes": single_routes})
     selected = _selected_pack_ids(result)
     return selected, None if selected is None else len(set(result) - selected)
@@ -1713,15 +1714,20 @@ def run_governed_lanes(
         # Charge on submission so parallel lanes cannot spend the same turn.
         ordinary = 0
         checking = set()
+        # Back off idle previews only for an unchanged set of released waves.
+        # Selection and progress are shard-local, admission remains global.
+        current_packs = first_poll[1] if first_poll else None
+        empty_waves = 0
+        had_work = False
 
         def submit(fn, lane):
             nonlocal ordinary
             options = argparse.Namespace(**vars(args))
             if endpoints:
                 options.shard_chain_reader = endpoints[lane]
-            if watch_for_work and lanes >= 8:
-                # At tier four keep cursor rotation for larger probe windows.
-                options.wave_rank = ranks[lane]
+            if watch_for_work and lanes >= 8 and current_packs and len(current_packs) <= lanes:
+                # With more rosters than callers preserve the saved cursor.
+                options.wave_rank = ranks[lane] + empty_waves
             options.regression_turn = ordinary >= 19
             if options.regression_turn:
                 ordinary -= 19
@@ -1818,6 +1824,12 @@ def run_governed_lanes(
                 progress |= bool(count)
                 if count and width:
                     last_wave = clock()
+                    had_work = True
+                    empty_waves = 0
+            if done and not running and width:
+                if not stopped and not had_work:
+                    empty_waves += 1
+                had_work = False
             if progress and not moved and clock() < deadline and timer_active():
                 busy = set(running.values())
                 ready = [lane for lane in order
@@ -1833,12 +1845,22 @@ def run_governed_lanes(
                     if refill_poll is not None:
                         hint = refill_poll()
                         if not hint[0] or not hint[1]:
+                            current_packs = None
+                            empty_waves = 0
                             continue
+                        if hint[1] != current_packs:
+                            current_packs = hint[1]
+                            empty_waves = 0
+                            had_work = False
                         width = dispatch_width(hint)
                         if width:
                             if last_wave is None:
                                 last_wave = clock()
-                            ready = ready[:max(0, width - len(running))]
+                            # Back off only after all callers returned empty.
+                            # A changed selection or one completion restores
+                            # full width. Each lane keeps its usual fallback.
+                            limit = max(1, width >> min(6, empty_waves))
+                            ready = ready[:max(0, limit - len(running))]
                         else:
                             last_wave = None
                         if not ready:

@@ -150,6 +150,63 @@ def test_full_wave_discovers_independent_work_before_any_job_finishes(monkeypatc
     assert [hint for _, hint in attempts] == [first] * 12 + [second] * 20
 
 
+def test_empty_frozen_wave_narrows_idle_lanes_then_restores_on_progress():
+    active = [True]
+    seen = []
+    selection = (1, {collection_scorecard.batch_id()})
+
+    def tick(args, lane, deadline, *, first_poll):
+        seen.append(lane)
+        if len(seen) == 10:
+            active[0] = False
+        return int(len(seen) > 4)
+
+    result = worker.run_governed_lanes(
+        Namespace(max_jobs=2, worker_shard=0), 4, executor=Immediate(), tick=tick,
+        first_poll=selection, refill_poll=lambda: selection,
+        timer_active=lambda: active[0], checkout_moved=lambda: False,
+        clock=lambda: 0, sleep=lambda _: None,
+    )
+    assert result == 6
+    assert seen == [0, 1, 2, 3, 0, 1, 0, 1, 2, 3]
+
+
+def test_more_than_eight_frozen_rosters_rotate_the_first_preview(tmp_path):
+    from scripts.prepare_collection_experiment import store_private_json
+
+    stages = (
+        "sol_openai_p10", "kimi_p10_off", "remainder", "sol_openai_p9",
+        "sol_openai_p8", "pro_p10_off", "pro_p9_off", "opus_p10", "opus_p9",
+    )
+    batches = set()
+    for stage in stages:
+        raw, batch, _ = panels.plan(stage)
+        store_private_json(tmp_path / (batch + ".json"), raw)
+        batches.add(batch)
+
+    class Running:
+        def __init__(self):
+            self.seen = []
+
+        def rpc(self, name, args):
+            assert name == "collection_pool_pack_state_v1"
+            self.seen.append(args["p_batch"])
+            return "running"
+
+    first_probes = []
+    for rank in range(len(batches)):
+        database = Running()
+        assert worker.poll_pool_experiments(
+            {}, tmp_path, database,
+            lambda *args, **kwargs: pytest.fail("running pack must not claim"),
+            lane=0, selected=batches, regression=False, wave_rank=rank,
+        ) == 0
+        assert len(database.seen) == 8
+        first_probes.append(database.seen[0])
+
+    assert len(set(first_probes)) == len(batches)
+
+
 def test_short_wave_rechecks_empty_then_drains_without_waiting_thirty_seconds():
     now = [0]
     attempts = []

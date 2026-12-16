@@ -292,14 +292,74 @@ def reserve_snapshot(db):
             "unissued": runway["ready"], "starts_30m": runway["starts_30m"]}
 
 
-def dispatch_snapshot(db):
+def dispatch_snapshot(db, *, selection=None):
     """Worker selection before native preview and admission. None means unrestricted."""
     from scripts.run_locked_collection import _pack_selection, _wave_width
 
-    selected, filtered = _pack_selection(db)
+    selected, filtered = selection if selection is not None else _pack_selection(db)
     return {"preview_batches": None if selected is None else len(selected),
             "filtered_batches": filtered,
             "wave_slot_ceiling": 0 if selected == set() else _wave_width(selected)}
+
+
+def capacity_snapshot(db, selected, reserve):
+    """Join the native release decision to the worker filter. Never claim or retry."""
+    from lab_arena.collection_p_panel_worker import stage_batches
+    from scripts.collection_queue_refill import target
+    from scripts.run_locked_collection import _evaluation_waves
+
+    report = db.rpc("collection_capacity_v1", {})
+    if (not isinstance(report, dict) or type(report.get("fundable")) is not bool
+            or any(not isinstance(report.get(k), list) for k in ("inventory", "hour", "held_failures"))
+            or any(type(report.get(k)) is not int or report[k] < 0 for k in ("starts_5m", "lanes"))):
+        raise ValueError("invalid capacity snapshot")
+    stages, waves = stage_batches(), _evaluation_waves()
+    failures = {(r["batch_id"], r["model"]): r for r in report["held_failures"]}
+    totals = Counter()
+    for row in report["inventory"]:
+        batch, n = row["batch_id"], row["unissued"]
+        if (any(type(row[k]) is not int or not 0 <= row[k] <= n
+                for k in ("unissued", "candidates", "possible_overlap")) or not n):
+            raise ValueError("invalid inventory counts")
+        totals["unissued"] += n
+        totals["possible_overlap"] += row["possible_overlap"]
+        row["stage"] = stages.get(batch)
+        row["preview_slots"] = 0
+        if waves.get(batch) == 0:
+            row["disposition"] = "retired"
+            totals["retired"] += n
+        elif row["reason"] == "probe_failed_review":
+            proof = failures.get((batch, row["model"]))
+            if not proof or proof["unresolved_calls"]:
+                row["disposition"] = "reconcile_receipts"
+            elif row["failure_kind"] == "http_429":
+                row["disposition"] = "review_rate_limit"
+            else:
+                row["disposition"] = "review_dispatched_attempts"
+            totals["review"] += n
+        elif not report["fundable"]:
+            row["disposition"] = "unfunded"
+        elif not row["candidates"] or (selected is not None and batch not in selected):
+            row["disposition"] = "held"
+        else:
+            row["disposition"] = "preview"
+            row["preview_slots"] = row["candidates"]
+            totals["preview"] += row["candidates"]
+    for row in report["hour"]:
+        row["stage"] = stages.get(row["batch_id"])
+    report.update(unissued=totals["unissued"], possible_overlap=totals["possible_overlap"],
+                  retired_slots=totals["retired"], review_slots=totals["review"],
+                  preview_slots=totals["preview"])
+    if reserve is not None:
+        # Counts come from adjacent read-only snapshots. A batch can drain
+        # between them. Cap the burst by the observed half-hour count.
+        starts = reserve["starts_30m"]
+        burst = min(starts, report["starts_5m"])
+        goal = target(report["lanes"], starts, burst)
+        rate = max(starts / 30, burst / 5)
+        report.update(target_slots=goal, preview_shortfall=max(0, goal - totals["preview"]),
+                      preview_minutes=round(totals["preview"] / rate, 2) if rate else None)
+    return report
 
 
 def reserve_short(runway):
@@ -411,7 +471,9 @@ def notices(data, *, observed=None):
     signals[LOW_USE_ALERT] = len(recent) == LOW_USE_EPOCHS and all(v < LOW_USE_SHARE for v in recent.values())
     if "reserve" in data:
         supply = data["reserve"]
-        if data.get("dispatch", {}).get("preview_batches") == 0:
+        if "capacity" in observed:
+            supply = dict(supply, unissued=observed["capacity"]["preview_slots"])
+        elif observed.get("dispatch", {}).get("preview_batches") == 0:
             supply = dict(supply, unissued=0)
         signals[RESERVE_ALERT] = reserve_short(supply)
     signals["private export indexes awaiting successful backup"] = data.get("snapshot_archives", {}).get("errors")
@@ -496,6 +558,36 @@ def notices(data, *, observed=None):
     return {key: value for key, value in signals.items() if value}
 
 
+def _write_snapshot(path, data):
+    temporary = path.with_name("." + path.stem + ".new")
+    with temporary.open("w") as stream:
+        json.dump(data, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+
+
+def _capacity_detail(directory, data, now):
+    # The desktop reads status.json in a single SSM response. Keep variable
+    # length per-route diagnostics in a separate private atomic readback.
+    capacity = data.get("capacity")
+    if capacity is None and "panel_routes" not in data:
+        return
+    details = {"observed_at": now, "panel_routes": data.pop("panel_routes", None),
+               "capacity": capacity}
+    if capacity is not None:
+        summary = {k: v for k, v in capacity.items() if k not in ("hour", "inventory", "held_failures")}
+        summary["hour"] = {k: sum(row[k] for row in capacity["hour"]) for k in (
+            "accepted", "receipted", "failed", "rejected", "expired", "outstanding", "http429",
+            "billed_microusd", "rewarded_microusd", "reserved_microusd", "pending_cap_microusd",
+            "unresolved_calls")}
+        summary["held_unresolved_calls"] = sum(row["unresolved_calls"] for row in capacity["held_failures"])
+        data["capacity"] = summary
+    if details["panel_routes"] is not None:
+        data["panel_route_gaps"] = details["panel_routes"]["requested_model_gaps"]
+    _write_snapshot(directory / "capacity.json", details)
+
+
 def save(directory, data):
     directory.mkdir(mode=0o700, exist_ok=True)
     path = directory / "status.json"
@@ -532,12 +624,13 @@ def save(directory, data):
                  "changes": {key: current.get(key, 0) for key in differences}}
         print(json.dumps(event), flush=True)
     result = dict(data, observed_at=now, last_read=last_read, signals=current, event=event)
-    temporary = directory / ".status.new"
-    with temporary.open("w") as stream:
-        json.dump(result, stream, sort_keys=True)
-        stream.flush()
-        os.fsync(stream.fileno())
-    temporary.replace(path)
+    try:
+        _capacity_detail(directory, result, now)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        result.pop("capacity", None)
+        result.pop("panel_routes", None)
+        result.setdefault("read_errors", {})["capacity"] = type(exc).__name__
+    _write_snapshot(path, result)
 
 
 def export_window(state_directory, db, env, previous, window, max_groups):
@@ -701,9 +794,21 @@ def main():
         data["read_errors"]["reserve"] = type(exc).__name__
     if db is not None:
         try:
-            data["dispatch"] = dispatch_snapshot(db)
+            from scripts.run_locked_collection import _pack_selection
+            selection = _pack_selection(db)
+            data["dispatch"] = dispatch_snapshot(db, selection=selection)
         except Exception as exc:
             data["read_errors"]["dispatch"] = type(exc).__name__
+        else:
+            try:
+                from lab_arena.collection_route_coverage import route_coverage
+                data["panel_routes"] = route_coverage(selection[0])
+            except Exception as exc:
+                data["read_errors"]["panel_routes"] = type(exc).__name__
+            try:
+                data["capacity"] = capacity_snapshot(db, selection[0], data.get("reserve"))
+            except Exception as exc:
+                data["read_errors"]["capacity"] = type(exc).__name__
     try:
         # Pay settled usage that a finish-time credit deferred (migration 907).
         if db is None:
@@ -767,6 +872,7 @@ def main():
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
     advisory = {"settlement", "exports", "logging_enforcement", "utilization", "reserve", "dispatch",
+                "panel_routes", "capacity",
                 "retention", "snapshot_archives", "training_sources", "settled_usage_sweep", "research_exports"}
     if "settlement_first_epoch" in data and "settlement" in data:
         # Keep the collection alert visible without suppressing ExecStartPost billing.

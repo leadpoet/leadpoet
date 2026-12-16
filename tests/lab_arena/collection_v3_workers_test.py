@@ -529,6 +529,23 @@ def test_new_producer_does_not_buy_a_second_slot_under_the_old_identity():
     assert set(slot_keys(changed_price)) == set(slot_keys(revised))
 
 
+def test_a_standing_route_cooldown_cannot_hide_a_different_frozen_eval_endpoint():
+    from lab_arena import ranked_campaign as ranked
+    from lab_arena.collection_intake import STANDING_ROUTES
+
+    assert STANDING_ROUTES[ranked.MINI].tag != ranked.ALL_ROUTES[ranked.MINI]
+    def rpc(name, params):
+        assert name == "collection_routable_packs_v1"
+        routes = params["p_single_routes"]
+        # Mini training is pinned to FP4, whereas its evaluation uses Flex.
+        assert ranked.MINI not in routes
+        assert routes and all(arm.get(model, route) == route
+                              for arm in ranked.EVALUATION_ROUTE_SETS for model, route in routes.items())
+        return []
+
+    assert worker._selected_packs(SimpleNamespace(rpc=rpc)) == set()
+
+
 def test_finite_selection_skips_other_pack_preflights(tmp_path):
     specs = []
     for family in ("P7", "P8"):

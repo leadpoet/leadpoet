@@ -38,7 +38,16 @@ def _episode_contract(seconds):
     return _ExtendedContract()
 
 
-def replay(fixture, model, exchanges, *, public_actions=False, checks=None, seconds_per_episode=None):
+def _provider_route_overrides(routes):
+    overrides = {
+        model: route for model, route in (routes or {}).items()
+        if ranked_campaign.ALL_ROUTES.get(model) != route
+    }
+    return overrides or None
+
+
+def replay(fixture, model, exchanges, *, public_actions=False, checks=None, seconds_per_episode=None,
+           provider_routes=None):
     remaining = iter(exchanges)
     seen = set()
 
@@ -55,8 +64,10 @@ def replay(fixture, model, exchanges, *, public_actions=False, checks=None, seco
     extra = {"contract": _episode_contract(seconds_per_episode)} if (
         seconds_per_episode is not None and seconds_per_episode != ranked_campaign.SECONDS_PER_EPISODE
     ) else {}
-    grade = native.run_case(fixture, model, original, public_actions=public_actions,
-                            **extra, **({"checks": checks} if checks else {}))
+    run_kwargs = {**extra, **({"checks": checks} if checks else {})}
+    if provider_routes:
+        run_kwargs["provider_routes"] = provider_routes
+    grade = native.run_case(fixture, model, original, public_actions=public_actions, **run_kwargs)
     if next(remaining, None) is not None or grade["counts"]["requests"] != len(exchanges):
         raise ValueError("ranked replay did not consume all original provider exchanges")
     return grade
@@ -74,7 +85,7 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
                 open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False,
                 mini_luna=False, mini_canary=None, small_nemotron_recovery=False,
                 sonnet_kimi_recovery=False):
-    from lab_arena.collection_ranked_spec import plan
+    from lab_arena.collection_ranked_spec import load, plan
     manifest, batch, _ = plan(
         public_actions=public_actions,
         bounded_actions=bounded_actions,
@@ -89,6 +100,7 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
         small_nemotron_recovery=small_nemotron_recovery,
         sonnet_kimi_recovery=sonnet_kimi_recovery,
     )
+    routes = _provider_route_overrides(load(manifest).routes)
     episode_seconds = manifest["settings"]["seconds_per_campaign"]
     sol_sonnet_mode = sol_sonnet
     kimi_flash_mode = kimi_flash
@@ -156,6 +168,8 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
                                  {"sha256": job["artifact_sha256"]}, 128 << 20)
         fixture = native.load_case(harness, case.market, case.seed, bounded_actions=bounded, strict_schema=strict_schema)
         replay_kw = {"seconds_per_episode": episode_seconds} if episode_seconds != ranked_campaign.SECONDS_PER_EPISODE else {}
+        if routes:
+            replay_kw["provider_routes"] = routes
         grade = replay(
             fixture, model, artifact["exchanges"], public_actions=public_actions or bounded, **replay_kw,
         )
@@ -379,13 +393,18 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         arm_rule = {"checks": checks} if checks else {}
         ext_run = {"contract": _episode_contract(episode_seconds)} if episode_seconds != ranked_campaign.SECONDS_PER_EPISODE else {}
         ext_replay = {"seconds_per_episode": episode_seconds} if episode_seconds != ranked_campaign.SECONDS_PER_EPISODE else {}
+        route_overrides = _provider_route_overrides(spec.routes)
+        native_kwargs = {**ext_run, **arm_rule}
+        if route_overrides:
+            native_kwargs["provider_routes"] = route_overrides
         grade = native.run_case(
-            fixture, model, generate, public_actions=public_actions, **ext_run, **arm_rule,
+            fixture, model, generate, public_actions=public_actions, **native_kwargs,
         )
         if grade["finish"] not in {"submitted", "step_limit", "invalid_actions", "output_limit"}:
             raise ValueError("ranked campaign ended with an operational failure")
         checked = replay(
-            fixture, model, exchanges, public_actions=public_actions, **ext_replay, **arm_rule,
+            fixture, model, exchanges, public_actions=public_actions, provider_routes=route_overrides,
+            **ext_replay, **arm_rule,
         )
         if any(checked[key] != grade[key] for key in grade if key != "seconds"):
             raise ValueError("ranked campaign grade differs from replay")

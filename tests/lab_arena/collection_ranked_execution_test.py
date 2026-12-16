@@ -346,7 +346,9 @@ def test_extended_ranked_episode_uses_reasoning_per_call_timeout_within_vault_ce
     objects = Objects()
     monkeypatch.setattr(worker.native, "load_case", lambda *args, **kwargs: case)
 
-    def native_loop(fixture, model, call, *, public_actions, contract=None, checks=None):
+    def native_loop(fixture, model, call, *, public_actions, contract=None, checks=None, provider_routes=None):
+        assert provider_routes == ({ranked_campaign.KIMI_K31_PRO: "fireworks"}
+                                   if plan_kwargs.get("sonnet_kimi_recovery") else None)
         assert public_actions is True
         assert contract is not None and contract.SECONDS_PER_EPISODE == expected_episode_seconds
         call({"model": model, "messages": ["start"]})

@@ -44,7 +44,15 @@ def test_ranked_recovery_rosters_are_versioned_and_round_trip(kwargs, models, se
     assert batch not in {spec.batch_id(), spec.batch_id(sol_sonnet=True), spec.batch_id(kimi_flash=True)}
     assert manifest["settings"]["seconds_per_campaign"] == seconds
     assert [arm["model"] for arm in manifest["arms"]] == models
-    assert manifest["settings"]["cohort"].endswith("recovery_v1") or manifest["settings"]["cohort"] == "small_nemotron_v4"
+    if kwargs.get("sonnet_kimi_recovery"):
+        assert manifest["settings"]["cohort"] == "ranked_sonnet_kimi_recovery_v2"
+        assert batch == "pool-c19195adda52fb71b1750193e0eead358c99bf2e0b730ff6aab415a9fec1d16e"
+        assert spec.load(manifest).routes[models[0]] == "fireworks"
+        old, original, _ = spec.plan(**kwargs, cohort="ranked_sonnet_kimi_recovery_v1")
+        assert original == "pool-cb959e5e53354895fe17245e42483d9a609f3e0289da4c82eead5db3f38b707c"
+        assert spec.load(old).routes[models[0]] == "deepinfra/bf16"
+    else:
+        assert manifest["settings"]["cohort"] == "small_nemotron_v4"
     assert len(slots) == 72
     assert spec.load(manifest).batch_id == batch
 

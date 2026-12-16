@@ -306,7 +306,7 @@ def load_case(
 
 def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
              *, public_actions: bool = False, checks: str | None = None,
-             contract: Any = None) -> dict[str, Any]:
+             contract: Any = None, provider_routes: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Execute the original tool loop against an injected, provider-neutral callback.
 
     ``checks`` puts the reviewed submit checks in front of the campaign: "block" sends a list that breaks
@@ -326,10 +326,10 @@ def run_case(case: FrozenCase, model: str, provider_call: Callable[[Mapping[str,
     )
     if model not in allowed_models or not callable(provider_call):
         raise RankedCampaignError("unsupported frontier model or provider callback")
-    return _run_case(case, model, provider_call, contract, public_actions, checks)
+    return _run_case(case, model, provider_call, contract, public_actions, checks, provider_routes)
 
 
-def _run_case(case, model, provider_call, contract, public_actions, checks=None):
+def _run_case(case, model, provider_call, contract, public_actions, checks=None, provider_routes=None):
     desk = case.harness.policy.Desk(case.task)
     desk.list_directory()
     gate = None
@@ -350,6 +350,9 @@ def _run_case(case, model, provider_call, contract, public_actions, checks=None)
             finish = "time_limit"
             break
         request = contract.build_request(case, model, messages, case.response_format)
+        frozen_route = provider_routes.get(model) if provider_routes else None
+        if frozen_route is not None:
+            request = {**request, "provider": contract.provider_policy(model, frozen_route)}
         wire_sha256.append(_digest(request))
         frozen_request = _freeze(request)
         try:
@@ -421,6 +424,9 @@ def _run_case(case, model, provider_call, contract, public_actions, checks=None)
     grade = case.harness.score.grade(case.task, desk.world)
     if not isinstance(grade, Mapping):
         raise RankedCampaignError("native scorer returned no grade")
+    provider_route = provider_routes.get(model) if provider_routes else None
+    provider = (contract.provider_policy(model, provider_route)
+                if provider_route is not None else contract.provider_policy(model))
     return {"schema": "collection.ranked-campaign-result.v1", "market": case.case.market,
             "seed": case.case.seed, "model": model, "finish": finish, "error": error,
             "accepted": grade["accepted"], "submitted": len(desk.world.submitted or []),
@@ -432,7 +438,7 @@ def _run_case(case, model, provider_call, contract, public_actions, checks=None)
             "input_sha256": case.case.public_brief_sha256,
             "initial_sha256": case.case.ranked_initial_messages_sha256,
             "model_revision": contract.REVISIONS[model], "evaluation_only": True,
-            "training_export": False, "provider": contract.provider_policy(model),
+            "training_export": False, "provider": provider,
             "settings": {"max_turns": contract.MAX_TURNS,
                          "seconds_per_episode": contract.SECONDS_PER_EPISODE,
                          "max_output_tokens_per_request": (

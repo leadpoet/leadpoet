@@ -12,7 +12,7 @@ import sys
 import time
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
-from functools import partial
+from functools import lru_cache, partial
 from contextlib import closing, contextmanager, nullcontext, redirect_stdout, ExitStack
 from pathlib import Path
 from uuid import UUID, uuid5
@@ -1273,6 +1273,32 @@ def _selected_packs(database):
     return _selected_pack_ids(result)
 
 
+@lru_cache(maxsize=1)
+def _evaluation_waves():
+    """Immutable batch IDs for this checkout. The database alone releases slots.
+
+    Migration 865 gates by absolute slot // 20. Interleaved two-arm panels
+    have ten slots per arm in each window. Unknown and mixed packs keep full width.
+    """
+    from lab_arena import collection_email_rl, collection_qualification, collection_scorecard
+    from lab_arena import collection_p_panel_worker as panels
+
+    waves = {collection_scorecard.batch_id(): 1, collection_qualification.batch_id(): 1}
+    waves.update({collection_email_rl.batch_id(cell): 1 for cell in collection_email_rl.ROSTERS})
+    for batch, stage in panels.stage_batches().items():
+        waves[batch] = int(panels.stage_runnable(stage))
+    return waves
+
+
+def _wave_width(packs):
+    if not packs:
+        return None
+    widths = _evaluation_waves()
+    if any(batch not in widths for batch in packs):
+        return None
+    return 20 * sum(widths[batch] for batch in packs)
+
+
 def _selected_pack_ids(result):
     if result is None:
         return None
@@ -1280,7 +1306,9 @@ def _selected_pack_ids(result):
         isinstance(b, str) and re.fullmatch(r"pool-[0-9a-f]{64}", b) for b in result
     ):
         raise ValueError("invalid standing pack selection")
-    return set(result)
+    # Keep historical rows for replay, but never fan a retired stage out to
+    # hundreds of lanes. None still means unrestricted discovery.
+    return {batch for batch in result if _evaluation_waves().get(batch) != 0}
 
 
 def _startup_poll(directory, database, *, shared):
@@ -1314,7 +1342,7 @@ def _pool_poll(database):
     return funds, _selected_packs(database) if funds else set()
 
 
-def _shared_pool_hint(folder, read):
+def _shared_pool_hint(folder, read, *, refill=False):
     """Coalesce the advisory read across the gateway's shard parents."""
     from scripts.collection_review import read_file
     from scripts.prepare_collection_experiment import lock_pool_directory
@@ -1332,7 +1360,9 @@ def _shared_pool_hint(folder, read):
                 if type(funds) is int and funds > 0 and packs is None:
                     return funds, None  # Unrestricted discovery, distinct from an empty selection.
                 if type(funds) is int and funds >= 0 and isinstance(packs, list) and bool(funds) == bool(packs):
-                    return funds, _selected_pack_ids(packs)
+                    selected = _selected_pack_ids(packs)
+                    if not refill or age < 1 or (selected and not _wave_width(selected)):
+                        return (funds, selected) if selected else (0, set())
         except (OSError, ValueError, TypeError):
             pass
         funds, packs = read()
@@ -1392,7 +1422,7 @@ def _auto_refill(directory, database, *, clock=time.time):
 
 
 def _finite_refill_poll(database, *, clock=time.monotonic, directory=None, before=None):
-    """Read advisory routing once per five seconds for finite worker refills."""
+    """Share finite routing hints, expiring empty and wave hints after one second on a sharded refill."""
     def read():
         try:
             funds, packs = _pool_poll(database)
@@ -1404,7 +1434,9 @@ def _finite_refill_poll(database, *, clock=time.monotonic, directory=None, befor
         return (funds, packs) if packs else (0, set())
 
     if directory is not None:
-        shared = partial(_shared_pool_hint, directory / ".shard-refill", read)
+        # Only a finite evaluation between waves needs sub-five-second discovery.
+        # All shard parents still share one read. Startup lease sweeps stay separate.
+        shared = partial(_shared_pool_hint, directory / ".shard-refill", read, refill=True)
         if before is None:
             return shared
 
@@ -1657,11 +1689,32 @@ def run_governed_lanes(
                 checking.add(lane)
             return workers.submit(fn, options, lane, deadline)
 
-        running = {
-            submit(opening_tick, lane): lane for lane in limits
-        }
         watch_for_work = shard is not None and refill_poll is not None
+        shard_count = (lanes + 31) // 32
+
+        def dispatch_width(hint):
+            width = _wave_width(hint[1]) if watch_for_work and hint else None
+            if width:
+                # At tier 40 the last shard owns only eight lanes.
+                if lanes == 40 and width == 20:
+                    return 12 if shard == 0 else 8
+                slots, extra = divmod(width, shard_count)
+                return slots + (shard < extra)
+            return None
+
+        width = dispatch_width(first_poll)
+        # Adjacent shards start 32 lanes apart. Stagger their first lane to
+        # use every preview queue even for a narrow selection.
+        order = list(limits)
+        if watch_for_work:
+            offset = shard % len(lane_ids)
+            order = order[offset:] + order[:offset]
+        running = {submit(opening_tick, lane): lane for lane in order[:width]}
+        # A wave closes until its last outstanding job settles. Briefly check
+        # for its successor, then return to the ordinary idle cadence.
+        rapid_until = clock() + 15 if width else 0
         while running or watch_for_work:
+            interval = 1 if clock() < rapid_until else 30
             if running:
                 timeout = None
                 if watch_for_work and clock() < deadline:
@@ -1670,7 +1723,9 @@ def run_governed_lanes(
                            for lane in limits):
                         # A sibling can still be executing the previous wave when
                         # an idle, unleased lane becomes fundable again.
-                        timeout = min(30, max(0, deadline - clock()))
+                        # Even a full wave must be able to discover new mixed work.
+                        poll_after = 30 if width and len(running) >= width else interval
+                        timeout = min(poll_after, max(0, deadline - clock()))
                 done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
                 progress = not done
             else:
@@ -1681,7 +1736,7 @@ def run_governed_lanes(
                     lane in stopped or counts[lane] >= limits[lane] for lane in limits
                 ):
                     break
-                sleep(min(30, remaining))
+                sleep(min(interval, remaining))
                 done = ()
                 progress = True
             for future in done:
@@ -1716,9 +1771,11 @@ def run_governed_lanes(
                     ordinary += count
                 counts[lane] += count
                 progress |= bool(count)
+                if count and width:
+                    rapid_until = clock() + 15
             if progress and not moved and clock() < deadline and timer_active():
                 busy = set(running.values())
-                ready = [lane for lane in limits
+                ready = [lane for lane in order
                          if lane not in busy and lane not in stopped and counts[lane] < limits[lane]]
                 if ready and checkout_moved():
                     # A release moved the checkout under this run. New ticks would import some modules from
@@ -1731,6 +1788,13 @@ def run_governed_lanes(
                     if refill_poll is not None:
                         hint = refill_poll()
                         if not hint[0] or not hint[1]:
+                            continue
+                        width = dispatch_width(hint)
+                        if width:
+                            ready = ready[:max(0, width - len(running))]
+                        else:
+                            rapid_until = 0
+                        if not ready:
                             continue
                         refill_tick = partial(tick, first_poll=hint)
                     if not done:

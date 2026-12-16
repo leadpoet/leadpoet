@@ -119,16 +119,40 @@ def _serve(pipes, stop, read):
     max_wait = 0.0
     report_at = time.monotonic()
     last_boundaries = {}
+
+    def send(pipe, tag, reply):
+        """Send one reply, isolating a lane whose pipe went away."""
+        try:
+            payload = json.dumps(reply, allow_nan=False).encode()
+        except (TypeError, ValueError):
+            payload = b""
+        if not payload or len(payload) > LIMIT:
+            payload = json.dumps([tag, "unavailable", None]).encode()
+        try:
+            pipe.send_bytes(payload)
+        except (OSError, EOFError):
+            pipe.close()
+            if pipe in pipes:
+                pipes.remove(pipe)
+
     while True:
-        for pipe in wait([stop, *pipes]):
-            if pipe is stop:
-                return
+        ready = wait([stop, *pipes])
+        if stop in ready:
+            return
+
+        # Drain the complete wait() snapshot before proving a boundary. A
+        # preparation boundary is the only read that can be shared safely:
+        # every request in this batch asks for the same current finalized
+        # boundary, while valuation, owner and weight reads stay per-lane.
+        requests = []
+        for pipe in ready:
             tag = None
             try:
                 packet = pipe.recv_bytes(512)
             except (EOFError, OSError):
                 pipe.close()
-                pipes.remove(pipe)
+                if pipe in pipes:
+                    pipes.remove(pipe)
                 continue
             try:
                 tag, sent, op, arg = json.loads(packet)
@@ -139,27 +163,33 @@ def _serve(pipes, stop, read):
                     raise ValueError("valuation differs from this lane's finalized boundary")
                 max_wait = max(max_wait, time.monotonic() - sent)
                 counts[op] += 1
-                result = read(op, arg)
+                requests.append((pipe, tag, op, arg))
+            except Exception:
+                send(pipe, tag, [tag, "unavailable", None])
+
+        boundary = None
+        cooling = False
+        for pipe, tag, op, arg in requests:
+            try:
                 if op == "boundary":
-                    last_boundaries[pipe] = result[1]
+                    if cooling:
+                        send(pipe, tag, [tag, "cooling", None])
+                        continue
+                    if boundary is None:
+                        boundary = read(op, arg)
+                    last_boundaries[pipe] = boundary[1]
+                    result = boundary
+                else:
+                    result = read(op, arg)
                 reply = [tag, "ok", result]
             except ChainHandshakeThrottled:
+                cooling |= op == "boundary"
                 reply = [tag, "cooling", None]
             except OwnerAdmissionError as exc:
                 reply = [tag, "owner", exc.code]
             except Exception:
                 reply = [tag, "unavailable", None]
-            try:
-                payload = json.dumps(reply, allow_nan=False).encode()
-            except (TypeError, ValueError):
-                payload = b""
-            if not payload or len(payload) > LIMIT:
-                payload = json.dumps([tag, "unavailable", None]).encode()
-            try:
-                pipe.send_bytes(payload)
-            except (OSError, EOFError):
-                pipe.close()
-                pipes.remove(pipe)
+            send(pipe, tag, reply)
         if time.monotonic() - report_at >= 60:
             print(json.dumps(dict(status="shard_chain_reads", calls=dict(counts), max_queue_seconds=round(max_wait, 3))),
                   flush=True)

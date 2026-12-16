@@ -1862,6 +1862,21 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         prioritize(stages[0], "slots:31-52", True)
     install(p, 979)
     install(p, 979)
+    # Read-only capacity accounting on the same ledger as the release gates.
+    install(p, 980)
+    install(p, 980)
+    capacity_report = p.sql("SELECT public.collection_capacity_v1()")
+    assert capacity_report["lanes"] > 0
+    assert sum(row["accepted"] for row in capacity_report["hour"]) == p.sql(
+        "SELECT count(*) FROM collection_jobs WHERE mode='live' AND network='finney' "
+        "AND netuid=71 AND batch_id LIKE 'pool-%%' AND status='accepted' "
+        "AND finished_at>=now()-interval '1 hour'", owner=True)
+    assert any(row["receipted"] for row in capacity_report["hour"])
+    assert all(row["candidates"] <= row["unissued"] and row["possible_overlap"] <= row["unissued"]
+               for row in capacity_report["inventory"])
+    for role in ("anon", "authenticated", "service_role"):
+        assert not p.sql("SELECT has_function_privilege(%s,'public.collection_capacity_v1()','execute')",
+                         (role,), owner=True)
     for stage in stages:
         azure = stage.replace("openai_", "")
         with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):

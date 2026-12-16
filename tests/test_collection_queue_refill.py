@@ -11,11 +11,11 @@ ROW = (SHA, RAW, 2)
 
 
 def run(*, starts=375, leased=False, ready=0, rate=13000, enabled=True, funds=True, locked=True,
-        rows=(ROW,), apply=True, actions=None, starts_10m=None):
+        rows=(ROW,), apply=True, actions=None, starts_10m=None, starts_5m=0):
     db = MagicMock()
     c = db.cursor.return_value.__enter__.return_value
     recent = starts if starts_10m is None else starts_10m
-    c.fetchone.side_effect = [(locked,), (256, rate, starts, ready, enabled, funds, leased, recent)]
+    c.fetchone.side_effect = [(locked,), (256, rate, starts, ready, enabled, funds, leased, recent, starts_5m)]
     c.fetchall.return_value = rows
     calls = []
 
@@ -31,6 +31,9 @@ def run(*, starts=375, leased=False, ready=0, rate=13000, enabled=True, funds=Tr
 def test_velocity_floor_rounding_and_boundary():
     assert q.target(256, 0) == 256
     assert q.target(1, 1) == 5
+    assert q.target(256, 375, 375) == 2250
+    burst, calls = run(ready=1800, starts_5m=375, apply=False)
+    assert burst["status"] == "preview" and calls == [False]
     result, calls = run(ready=1800)
     assert result["status"] == "covered" and not calls
     result, calls = run(ready=1799)

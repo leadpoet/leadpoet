@@ -12,8 +12,9 @@ from scripts.queue_priority import change_priority
 
 # A finite target even after outages. Use observed starts, not configured capacity,
 # for velocity. The floor keeps one full wave available after a cold start.
-def target(lanes, starts_30m):
-    return max(lanes, (starts_30m * 144 + 29) // 30)
+def target(lanes, starts_30m, starts_5m=0):
+    # Same baseline and bounded burst forecast as the native visit (981).
+    return max(lanes, (starts_30m * 144 + 29) // 30, 6 * starts_5m)
 
 
 SUPPLY = """
@@ -37,7 +38,8 @@ SELECT public.collection_worker_lanes_v1(),public.collection_pool_reward_rate_bp
  EXISTS(SELECT FROM public.collection_jobs WHERE mode='live' AND network='finney'
         AND netuid=71 AND batch_id LIKE 'pool-%' AND status='running'
         AND lease_expires_at>statement_timestamp()),
- count(*) FILTER (WHERE created_at>=statement_timestamp()-interval '10 minutes')
+ count(*) FILTER (WHERE created_at>=statement_timestamp()-interval '10 minutes'),
+ count(*) FILTER (WHERE created_at>=statement_timestamp()-interval '5 minutes')
 FROM public.collection_jobs WHERE mode='live' AND network='finney'
  AND netuid=71 AND batch_id LIKE 'pool-%' AND created_at>=statement_timestamp()-interval '30 minutes'
 """
@@ -65,8 +67,8 @@ def visit(db, priority, *, apply=False):
         if not c.fetchone()[0]:
             return {"status": "other_visit"}
         c.execute(SUPPLY)
-        lanes, rate, starts, ready, enabled, funds, leased, recent = c.fetchone()
-        goal = target(lanes, starts)
+        lanes, rate, starts, ready, enabled, funds, leased, recent, burst = c.fetchone()
+        goal = target(lanes, starts, burst)
         result = dict(ready=ready, starts_30m=starts, starts_10m=recent, target=goal, lanes=lanes)
         if not enabled or not is_reward_rate(rate) or not funds:
             return dict(result, status="paused_or_unfunded")

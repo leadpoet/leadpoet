@@ -314,6 +314,22 @@ def test_878_takes_correction_windows_first_and_reports_runway(refill):
         with pytest.raises(p.driver.errors.InsufficientPrivilege):
             runway(p, role=role)
 
+def test_acceleration_can_activate_only_one_fresh_approved_window(qualification_refill):
+    p = qualification_refill
+    for i in range(6):
+        select(p, "burst", i, 0, 100)
+    reserve(p, "next", range(3))
+    reserve(p, "later", range(3))
+    job = claim(p, "burst", token="sha256:" + digest("burst"), models=(A,) * 6)
+    assert job and visit(p) == dict(status="covered", ready=5, target=5)
+    install(p, 981)
+    install(p, 981)
+    result = visit(p)
+    assert (result["status"], result["ready"], result["target"], result["added"]) == ("refilled", 5, 6, 3)
+    assert visit(p) == dict(status="covered", ready=8, target=6)
+    assert len(audits(p)) == 1
+
+
 def test_native_stall_interval_preserves_the_reserved_window_and_30_minute_target(qualification_refill):
     p = qualification_refill
     for i in range(25):

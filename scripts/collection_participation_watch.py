@@ -538,6 +538,14 @@ def notices(data, *, observed=None):
                 signals["inspect post-cutover reward evidence"] = not (verified or valid_basis and pending)
     closed = data.get("distribution", {})
     settlement = (data.get("settlement") or {}).get("last_paid") or {}
+    # A valid receipt can still fall short. Use ALPHA on both sides to isolate
+    # allocation from price changes. Empty epochs retain the last paid quote.
+    actual = settlement.get("actual_rao")
+    reference = settlement.get("reference_target_rao")
+    if (settlement.get("result") == "collection_recipients_observed"
+            and type(actual) is int and type(reference) is int and reference > 0
+            and 0 <= actual * 100 < reference * 95):
+        signals["last paid quote below 95% of reference ALPHA (epoch)"] = settlement.get("quote_epoch")
     settled_here = (settlement.get("result") == "collection_recipients_observed"
                     and settlement.get("distribution_epoch") == closed.get("epoch"))
     signals["closed miner distribution requires inspection"] = closed.get("result") == "inspect" and not settled_here

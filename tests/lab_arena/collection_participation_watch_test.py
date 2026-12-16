@@ -720,3 +720,27 @@ def test_advisory_failures_reach_saved_signals_until_recovery(tmp_path):
         assert signals()[alert] == 1 and "research_exports read unavailable" not in signals()
     save(tmp_path, {"research_exports": {"unresolved": 0}})
     assert alert not in signals() and "research_exports read unavailable" not in signals()
+
+
+def test_finalized_alpha_shortfall_follows_the_paid_quote_and_clears_on_recovery(tmp_path):
+    label = "last paid quote below 95% of reference ALPHA (epoch)"
+
+    def observe(epoch, actual, reference, through=None, result="collection_recipients_observed"):
+        last = dict(quote_epoch=epoch, distribution_epoch=epoch + 1, result=result,
+                    actual_rao=actual, reference_target_rao=reference)
+        save(tmp_path, {"settlement": {"through": through or epoch, "last_paid": last}})
+        return json.loads((tmp_path / "status.json").read_text())
+
+    low = observe(27020, 25_493_904_790, 27_956_305_820)
+    assert low["signals"][label] == 27020
+    assert low["event"]["changes"][label] == 27020
+    assert "unreconciled paid collection distribution" not in low["signals"]
+    assert observe(27020, 25_493_904_790, 27_956_305_820, through=27021)["event"] == low["event"]
+    assert observe(27022, 31_058_416_012, 34_059_729_473)["event"]["changes"][label] == 27022
+    # A price move alone must not keep the allocation warning active.
+    assert observe(27023, 95, 100)["event"]["changes"][label] == 0
+    assert label not in observe(27024, 100, 100)["signals"]
+    assert label not in observe(27025, None, None)["signals"]  # shared supplier
+    assert label not in observe(27026, 0, 0)["signals"]
+    assert label not in observe(27027, 0, 100, result="inspect")["signals"]
+    assert observe(27028, 0, 100)["signals"][label] == 27028

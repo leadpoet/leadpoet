@@ -195,6 +195,17 @@ def test_replay_checks_runner_even_when_the_manifest_is_cached(tmp_path, monkeyp
             pytest.fail("modified replay code was accepted")
 
 
+@pytest.mark.parametrize("protocol,name", [("v1", "ENGINE"), ("v2", "ENGINE"), ("v2", "ENGINE_V2")])
+def test_replay_rechecks_engine_after_manifest_cache_hit(tmp_path, monkeypatch, protocol, name):
+    cases.manifest(protocol)
+    changed = tmp_path / "changed.py"
+    changed.write_bytes(b"raise AssertionError")
+    monkeypatch.setattr(cases, name, changed)
+    with pytest.raises(cases.PPanelError, match="engine differs"):
+        with cases.replay_session(tmp_path, protocol):
+            pytest.fail("modified engine was accepted")
+
+
 def test_replay_timeout_covers_incomplete_output_and_reaps_child(tmp_path, monkeypatch):
     stalled = tmp_path / "stalled.py"
     stalled.write_text("import time\nprint('{', end='', flush=True)\ntime.sleep(10)\n")

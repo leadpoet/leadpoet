@@ -70,6 +70,86 @@ def test_wide_shards_share_preview_work_without_reducing_mixed_capacity(packs, w
     assert {lane % 4 for lane in seen} == set(range(4))
 
 
+@pytest.mark.parametrize("tier,count", [(40, 2), (66, 3), (128, 4), (256, 4), (512, 4)])
+def test_concurrent_frozen_waves_fill_every_place_even_with_stale_cursors(tier, count, tmp_path):
+    from collections import Counter
+    from scripts.prepare_collection_experiment import store_private_json
+
+    by_batch = {}
+    for stage in ("sol_openai_p10", "kimi_p10_off", "remainder", "sol_openai_p9")[:count]:
+        raw, batch, _ = panels.plan(stage)
+        store_private_json(tmp_path / (batch + ".json"), raw)
+        by_batch[batch] = stage
+    previews = Counter()
+
+    def tick(args, lane, deadline, *, first_poll):
+        cursor = tmp_path / (f".last-pool-program-{lane}" if lane else ".last-pool-program")
+        cursor.write_text(min(by_batch))
+        cursor.chmod(0o600)
+        def preflight(raw, *, before_claim):
+            previews[raw["stage"]] += 1
+            return 1
+        return worker.poll_pool_experiments({}, tmp_path, SimpleNamespace(rpc=lambda *a: "open"),
+                                            preflight, lane=lane, selected=first_poll[1],
+                                            regression=False, wave_rank=args.wave_rank)
+
+    for shard in range((tier + 31) // 32):
+        worker.run_governed_lanes(
+            Namespace(max_jobs=2, worker_shard=shard), tier, executor=Immediate(), tick=tick,
+            first_poll=(1, set(by_batch)), refill_poll=lambda: pytest.fail("draining"),
+            timer_active=lambda: True, checkout_moved=lambda: True,
+        )
+    assert previews == {stage: 20 for stage in by_batch.values()}
+
+
+def test_repeated_held_provider_cannot_hide_an_independent_roster_or_backfill():
+    schema = panels.SCHEMA
+    groups = [str(i) for i in range(12)]
+    active = {key: (0, SimpleNamespace(raw={"schema": schema}, routes={"model": "held"}))
+              for key in groups}
+    active["11"][1].routes = {"model": "alternate"}
+    active["work"] = (0, SimpleNamespace(raw={"program": {"collection": "C2"}}))
+    ordered = worker._prioritize_gtm([*groups, "work"], active, False, evaluation_schemas=(schema,), window=8)
+    assert ordered[:2] == ["0", "11"] and ordered[7] == "work"
+    assert sorted(ordered) == sorted(active)
+
+
+def test_full_wave_discovers_independent_work_before_any_job_finishes(monkeypatch):
+    first = {collection_qualification.batch_id()}
+    second = first | {collection_scorecard.batch_id()}
+    attempts, waits = [], []
+    active = [True]
+
+    class Pending(Immediate):
+        def submit(self, fn, *args):
+            fn(*args)
+            return Future()
+
+    def tick(args, lane, deadline, *, first_poll):
+        attempts.append((lane, first_poll[1]))
+
+    def wait(futures, *, timeout, return_when):
+        if not waits:
+            waits.append(timeout)
+            assert len(futures) == 12
+            return set(), set(futures)
+        assert len(futures) == 32
+        active[0] = False
+        for future in futures:
+            future.set_result(1)
+        return set(futures), set()
+
+    monkeypatch.setattr("concurrent.futures.wait", wait)
+    assert worker.run_governed_lanes(
+        Namespace(max_jobs=2, worker_shard=0), 40, executor=Pending(), tick=tick,
+        first_poll=(1, first), refill_poll=lambda: (1, second),
+        timer_active=lambda: active[0], checkout_moved=lambda: False,
+    ) == 32
+    assert waits == [3]
+    assert len({lane for lane, _ in attempts}) == 32
+    assert [hint for _, hint in attempts] == [first] * 12 + [second] * 20
+
+
 def test_short_wave_rechecks_empty_then_drains_without_waiting_thirty_seconds():
     now = [0]
     attempts = []

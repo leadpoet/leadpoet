@@ -286,7 +286,20 @@ def reserve_snapshot(db):
     if not isinstance(runway, dict) or set(runway) != set(keys) or any(
             type(runway[k]) is not int or runway[k] < 0 for k in keys):
         raise ValueError("invalid auto-refill runway readback")
-    return runway
+    # Migration 878 counts all unissued rank-zero slots, including held
+    # waves and retired routes. Keep that count distinct from worker previews.
+    return {"windows": runway["windows"], "draws": runway["draws"],
+            "unissued": runway["ready"], "starts_30m": runway["starts_30m"]}
+
+
+def dispatch_snapshot(db):
+    """Worker selection before native preview and admission. None means unrestricted."""
+    from scripts.run_locked_collection import _pack_selection, _wave_width
+
+    selected, filtered = _pack_selection(db)
+    return {"preview_batches": None if selected is None else len(selected),
+            "filtered_batches": filtered,
+            "wave_slot_ceiling": 0 if selected == set() else _wave_width(selected)}
 
 
 def reserve_short(runway):
@@ -294,7 +307,9 @@ def reserve_short(runway):
     if not runway["windows"]:
         return True
     starts = runway["starts_30m"]
-    return bool(starts) and runway["draws"] + runway["ready"] < starts * 2 * RESERVE_HOURS
+    # Older saved snapshots used "ready" for the same gross count.
+    unissued = runway["unissued"] if "unissued" in runway else runway["ready"]
+    return bool(starts) and runway["draws"] + unissued < starts * 2 * RESERVE_HOURS
 
 
 def retention_snapshot(directory):
@@ -395,7 +410,10 @@ def notices(data, *, observed=None):
     recent = data.get("utilization", {}).get("epochs", {})
     signals[LOW_USE_ALERT] = len(recent) == LOW_USE_EPOCHS and all(v < LOW_USE_SHARE for v in recent.values())
     if "reserve" in data:
-        signals[RESERVE_ALERT] = reserve_short(data["reserve"])
+        supply = data["reserve"]
+        if data.get("dispatch", {}).get("preview_batches") == 0:
+            supply = dict(supply, unissued=0)
+        signals[RESERVE_ALERT] = reserve_short(supply)
     signals["private export indexes awaiting successful backup"] = data.get("snapshot_archives", {}).get("errors")
     signals["unverified training download sources"] = data.get("training_sources", {}).get("invalid")
     if "retention" in data:
@@ -681,6 +699,11 @@ def main():
             data["reserve"] = reserve_snapshot(db)
     except Exception as exc:
         data["read_errors"]["reserve"] = type(exc).__name__
+    if db is not None:
+        try:
+            data["dispatch"] = dispatch_snapshot(db)
+        except Exception as exc:
+            data["read_errors"]["dispatch"] = type(exc).__name__
     try:
         # Pay settled usage that a finish-time credit deferred (migration 907).
         if db is None:
@@ -743,7 +766,7 @@ def main():
         data["read_errors"]["research_exports"] = type(exc).__name__
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
-    advisory = {"settlement", "exports", "logging_enforcement", "utilization", "reserve",
+    advisory = {"settlement", "exports", "logging_enforcement", "utilization", "reserve", "dispatch",
                 "retention", "snapshot_archives", "training_sources", "settled_usage_sweep", "research_exports"}
     if "settlement_first_epoch" in data and "settlement" in data:
         # Keep the collection alert visible without suppressing ExecStartPost billing.

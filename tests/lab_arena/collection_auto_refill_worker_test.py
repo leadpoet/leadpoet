@@ -37,6 +37,25 @@ def test_one_visit_per_minute_across_shards(tmp_path, capsys):
     assert len(calls) == 2
 
 
+def test_only_a_positive_short_refill_accelerates_the_next_shared_visit(tmp_path):
+    calls = []
+    now = [1000]
+    def visit(result):
+        return worker._auto_refill(tmp_path, database(result, calls), clock=lambda: now[0])
+    short = dict(status="refilled", ready=10, added=20, target=31)
+    assert visit(short) == short
+    now[0] += 9
+    assert visit(short) is None
+    now[0] += 1
+    assert visit({"status": "reserve_needed"})
+    now[0] += 59
+    assert visit(short) is None
+    now[0] += 1
+    assert visit(dict(short, added=0))
+    now[0] += 10
+    assert visit(short) is None and len(calls) == 3
+
+
 def test_quiet_when_covered_and_never_raises(tmp_path, capsys):
     calls = []
     assert worker._auto_refill(tmp_path, database({"status": "covered"}, calls)) == {"status": "covered"}

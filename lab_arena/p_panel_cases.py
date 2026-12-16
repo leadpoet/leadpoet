@@ -224,6 +224,10 @@ def _replay_turn(child, data):
 def replay_session(root: str | os.PathLike, protocol: str = "v1"):
     """Share imports within one replay only. Each turn rebuilds the world from its history."""
     files = manifest(protocol)["files"]
+    # A cached manifest may predate a checkout change. v2 also executes v1.
+    if (_sha256(ENGINE.read_bytes()) != ENGINE_SHA256
+            or (protocol == "v2" and _sha256(ENGINE_V2.read_bytes()) != ENGINE_V2_SHA256)):
+        raise PPanelError("P-panel engine differs from the pinned release")
     if _sha256(REPLAY_RUNNER.read_bytes()) != REPLAY_RUNNER_SHA256:
         raise PPanelError("P-panel replay runner differs from the pinned release")
     expected_root, expected_protocol = root, protocol

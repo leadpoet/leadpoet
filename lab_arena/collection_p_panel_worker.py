@@ -4,6 +4,8 @@ A lease runs, replays and reports under its stage's action protocol (`p_spec.sta
 staged tree is the same for both protocols.
 """
 import json
+import sys
+import time
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -306,14 +308,23 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
 
         adapter.record_exchange = capture
 
+        broker_ns = 0
+
         def generate(body):
-            return adapter.p_panel_evaluation_call(len(exchanges), body, CALL_TIMEOUT_SECONDS)
+            nonlocal broker_ns
+            started = time.monotonic_ns()
+            reply = adapter.p_panel_evaluation_call(len(exchanges), body, CALL_TIMEOUT_SECONDS)
+            broker_ns += time.monotonic_ns() - started
+            return reply
 
         # Requests name the stage's frozen route (Flash 1214's candidate stages each froze their own).
         frozen = p_spec.stage_routes(spec.raw["stage"])[model]
+        opened = time.monotonic_ns()
         grade = campaign.run_case(harness, unit, model, generate, protocol=protocol, reasoning_off=off,
                                   frozen_route=frozen)
+        generated = time.monotonic_ns()
         checked = replay(harness, unit, model, exchanges, grade["finish"], protocol, off, frozen)
+        replayed = time.monotonic_ns()
         if not _same_grade(checked, grade):
             raise ValueError("P-panel grade differs from replay")
         total = sum(row["cost_microusd"] for row in exchanges)
@@ -322,9 +333,11 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
                 or usage["reserved_or_uncertain_microusd"] or usage["inflight_calls"]
                 or usage["providers"] != {"openrouter": {"used": len(exchanges), "inflight": 0}}):
             raise ValueError("P-panel evaluation has an incomplete miner bill")
+        billed = time.monotonic_ns()
         ref = store_artifact(objects, spec.batch_id, job["job_id"], EVALUATION_KIND,
                              {"job_id": job["job_id"], "slot": slot, "unit": unit, "grade": grade,
                               "exchanges": exchanges, "settled_microusd": total})
+        stored = time.monotonic_ns()
     except Exception:
         evidence = None
         try:
@@ -350,6 +363,19 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
         raise
     if on_settled:
         on_settled("accepted")
+    # Aggregate phase timing only, after settlement. Broker time includes
+    # vault, receipts and provider calls. Never expose prompts or job IDs.
+    try:
+        event = {"event": "collection_panel_settled", "calls": len(exchanges),
+                 "engine_ms": (generated - opened - broker_ns) // 1_000_000,
+                 "broker_ms": broker_ns // 1_000_000,
+                 "replay_ms": (replayed - generated) // 1_000_000,
+                 "usage_ms": (billed - replayed) // 1_000_000,
+                 "store_ms": (stored - billed) // 1_000_000,
+                 "settle_ms": (time.monotonic_ns() - stored) // 1_000_000}
+        sys.stderr.write(json.dumps(event, separators=(",", ":")) + "\n")
+    except (OSError, ValueError, AttributeError):
+        pass
     return 1
 
 

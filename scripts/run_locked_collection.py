@@ -1715,11 +1715,18 @@ def run_governed_lanes(
             offset = shard % len(lane_ids)
             order = order[offset:] + order[:offset]
         running = {submit(opening_tick, lane): lane for lane in order[:width]}
-        # A wave closes until its last outstanding job settles. Briefly check
-        # for its successor, then return to the ordinary idle cadence.
-        rapid_until = clock() + 15 if width else 0
+        # A partial wave can leave a shard with no completion of its own.
+        # Keep checking through a slow sibling's final settlement (about 50s
+        # on Sol), then return to the ordinary idle cadence.
+        last_wave = clock() if width else None
         while running or watch_for_work:
-            interval = 1 if clock() < rapid_until else 30
+            interval = 30
+            if last_wave is not None:
+                age = clock() - last_wave
+                if age < 15:
+                    interval = 1
+                elif age < 75:
+                    interval = 3
             if running:
                 timeout = None
                 if watch_for_work and clock() < deadline:
@@ -1777,7 +1784,7 @@ def run_governed_lanes(
                 counts[lane] += count
                 progress |= bool(count)
                 if count and width:
-                    rapid_until = clock() + 15
+                    last_wave = clock()
             if progress and not moved and clock() < deadline and timer_active():
                 busy = set(running.values())
                 ready = [lane for lane in order
@@ -1796,9 +1803,11 @@ def run_governed_lanes(
                             continue
                         width = dispatch_width(hint)
                         if width:
+                            if last_wave is None:
+                                last_wave = clock()
                             ready = ready[:max(0, width - len(running))]
                         else:
-                            rapid_until = 0
+                            last_wave = None
                         if not ready:
                             continue
                         refill_tick = partial(tick, first_poll=hint)

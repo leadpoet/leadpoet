@@ -91,8 +91,12 @@ def test_stale_empty_pool_recovers_while_the_expensive_job_is_still_running(
         p.rpc("route_backoff", model, priority.ROUTE, 120)
         held = priority.visit(conn, portfolio, pin, apply=True, refresh_epoch=refresh)
         assert not held.get("needs_epoch_refresh") and not calls
+        # Expire the hold at the witness's own start, so it counts as work proven
+        # since the hold however slowly this setup ran (migration 786).
         p.sql(
-            "update collection_route_backoff set unavailable_until=now()-interval '1 second'",
+            "update collection_route_backoff set unavailable_until="
+            "(select created_at from collection_jobs where job_id=%s)",
+            (witness["job_id"],),
             owner=True,
         )
         restored = priority.visit(conn, portfolio, pin, apply=True, refresh_epoch=refresh)

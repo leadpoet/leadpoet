@@ -50,23 +50,29 @@ def test_disjoint_receipts():
 
 
 @pytest.mark.parametrize("slot,valid", [(0, True), (1, False), (2, False)])
-def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slot, valid):
+@pytest.mark.parametrize("filing", [False, True])
+def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slot, valid, filing):
     from lab_arena.service import LocalObjectStore
     from lab_arena.collection_journal import WorkflowJournal
+    from lab_arena import collection_qualification
 
-    spec = sc.load(sc.manifest())
+    roster = collection_qualification if filing else sc
+
+    spec = sc.load(roster.manifest())
     job = dict(job_id="job-1", lease_token="lease", batch_id=spec.batch_id, mode="live", slot=slot,
-               harness_commit=sc.SOURCE, model=sc.MODEL, scenario_id=sc.scenario_for(slot),
+               harness_commit=roster.SOURCE, model=sc.MODEL, scenario_id=roster.scenario_for(slot),
                budget_microusd=sc.CAP_MICROUSD, price_microusd=0, reward_rate_bps=13000,
                miner_hotkey="hk", owner_coldkey="ck")
     prompt = fixture(3)
-    wire = sc.ranked.wire_bytes(sc.request_for(prompt))
+    wire = sc.ranked.wire_bytes(roster.request_for(prompt))
     digest = sha256(wire).hexdigest()
     objects = LocalObjectStore(tmp_path)
-    monkeypatch.setattr(sc, "installed", lambda _: [prompt] * 3)
-    monkeypatch.setattr(sc, "slot_hashes", lambda: [digest] * 3)
+    monkeypatch.setattr(roster, "installed", lambda _: [prompt] * 3)
+    monkeypatch.setattr(roster, "slot_hashes", lambda: [digest] * 3)
     monkeypatch.setattr(collection_prices, "claim_at_current_price", lambda *a, **k: (job, {}))
     result = {"items": {f"Q{i+1}": {"met": False, "turns": []} for i in range(3)}}
+    if filing:
+        result = dict(decision="exclude", cited_sources=["R1"], missing_criteria=[], fit_score=None)
     content = json.dumps(result) if valid else "bad"
     reply = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
     raw = json.dumps(reply).encode()
@@ -101,12 +107,12 @@ def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slo
         assert sc.run(*args) == 1
         assert finished[0][1]["training_status"] == "evaluation_only"
     [(status, _, link)] = finished
-    row, = sc.attempts([dict(job, status=status, artifact_sha256=link)], objects, tmp_path)
+    row, = roster.attempts([dict(job, status=status, artifact_sha256=link)], objects, tmp_path)
     assert row["response"].encode() == raw and row["training_ok"] is False
     assert row["billing_complete"] == (status == "accepted")
     assert row["attempt"] == 1 and "not_forwarded" not in row
     with pytest.raises(ValueError, match="lease"):
-        list(sc.attempts([dict(job, scenario_id="SC-s99")], objects, tmp_path))
+        list(roster.attempts([dict(job, scenario_id="SC-s99")], objects, tmp_path))
 
 
 def test_export_retains_first_failure_with_journal_evidence(monkeypatch, tmp_path):

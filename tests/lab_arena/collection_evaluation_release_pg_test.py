@@ -1780,3 +1780,63 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (path.read_text(),), owner=True)
     assert state(p, spec.batch_id, cards.MODEL)["reason"] == "receipt_review"
     assert draw_card() is None
+
+    # 977. The SEC qualification roster is an independent 800-slot one-call arm.
+    # It uses the same canary and 20-slot receipt waves, but the older 800-slot
+    # gap rerun remains multi-turn and is not widened by this batch exception.
+    from lab_arena import collection_qualification as sec
+
+    install(p, 977)
+    install(p, 977)
+    sec_spec = sec.load(sec.manifest())
+    sec_cases = [case["scenario_id"] for case, _, _ in sec_spec.slots]
+
+    def draw_sec():
+        return claim_eval(sec_spec.batch_id, sec.SOURCE, sec_cases, [sec.MODEL] * sec.COUNT,
+                          {sec.MODEL: sec.CAP_MICROUSD}, sec.ROUTES, sec.MODEL)
+
+    assert draw_sec() is None
+    approved = p.sql("SELECT jsonb_agg(scope_sha256) FROM arena_ops.approved_scopes "
+                     "WHERE enabled AND purpose LIKE %s", ("SN71 SEC qualification Opus 5.5 %",), owner=True)
+    assert set(approved) == {plan.plan(sec_spec, a)["scope_sha256"] for a, b in plan.windows(sec.COUNT)}
+    for start in (0, 2):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipt.json"
+            plan.plan(sec_spec, start, path)
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                           (path.read_text(),), owner=True)
+            assert result["applied"]
+        slot_count = 2 if start == 0 else 1
+        for slot in range(start, start + slot_count):
+            job = draw_sec()
+            assert job is not None, (slot, state(p, sec_spec.batch_id, sec.MODEL))
+            assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                sec_spec.batch_id, slot, sec.scenario_for(slot), sec.CAP_MICROUSD)
+            settle_eval(job, sec.ROUTES[sec.MODEL], f"sec-{slot}", roster=sec_spec.batch_id,
+                        other_roster=rr_batch, plain_refused=True)
+        if start == 0:
+            assert draw_sec() is None
+
+    consume = p.sql("SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure)",
+                    owner=True)
+    assert sec_spec.batch_id in consume
+    assert "total IN (96,160,200,600,1240)" in consume
+    release = p.sql("SELECT pg_get_functiondef('public.collection_evaluation_release_v1(text)'::regprocedure)",
+                    owner=True)
+    assert f"p_batch IN ('{spec.batch_id}','{sec_spec.batch_id}')" in release
+    assert "scorecard_budget_or_bill" in release and "<= 30000000" in release
+    jobs_check = p.sql("SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                       "WHERE conrelid='public.collection_jobs'::regclass AND conname='collection_jobs_check5'",
+                       owner=True)
+    assert sec_spec.batch_id not in jobs_check
+
+    # The one-call guard rejects eval-1, and a failed SEC job has no retry arm.
+    failed = draw_sec()
+    assert failed["slot"] == 3
+    settle_eval(failed, sec.ROUTES[sec.MODEL], "sec-failed", extra_turn_blocked=True,
+                roster=sec_spec.batch_id, other_roster=rr_batch, plain_refused=True)
+    assert p.rpc("finish", failed["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+    failed_state = state(p, sec_spec.batch_id, sec.MODEL)
+    assert failed_state["eligible_slots"] == [] and draw_sec() is None
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=%s AND attempt>1",
+                 (sec_spec.batch_id,), owner=True) == 0

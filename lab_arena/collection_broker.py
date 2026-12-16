@@ -1042,20 +1042,22 @@ class CollectionBroker:
     def scorecard_decision(self, body):
         from lab_arena import collection_scorecard, ranked_campaign
         job = self.job
-        if (job.get("batch_id") != collection_scorecard.batch_id()
-                or job.get("mode") != "live"
-                or self.routes != collection_scorecard.ROUTES
-                or job.get("budget_microusd") != collection_scorecard.CAP_MICROUSD):
+        try:
+            roster = collection_scorecard.roster_for(job.get("batch_id"))
+        except ValueError as exc:
+            raise CollectionCallError("wrong scorecard assignment") from exc
+        if (job.get("mode") != "live" or job.get("model") != roster.MODEL
+                or self.routes != roster.ROUTES or job.get("budget_microusd") != roster.CAP_MICROUSD):
             raise CollectionCallError("wrong scorecard assignment")
         slot = job.get("slot")
-        if type(slot) is not int or not 0 <= slot < len(collection_scorecard.slot_hashes()):
+        if type(slot) is not int or not 0 <= slot < len(roster.slot_hashes()):
             raise CollectionCallError("wrong scorecard assignment")
         wire = ranked_campaign.wire_bytes(body)
-        if hashlib.sha256(wire).hexdigest() != collection_scorecard.slot_hashes()[slot]:
+        if hashlib.sha256(wire).hexdigest() != roster.slot_hashes()[slot]:
             raise CollectionCallError("request differs from the scorecard lease")
         model = job["model"]
         reserve = broker.max_openrouter_cost_microusd(self.pricing, model, body, max_output_tokens=body["max_tokens"])
-        if reserve > collection_scorecard.CAP_MICROUSD:
+        if reserve > roster.CAP_MICROUSD:
             raise CollectionCallError("scorecard reservation exceeds the frozen job cap")
         # The shared vault queue and provider share one deadline. Two original
         # leases timed out in that queue at 120s without forwarding a request.

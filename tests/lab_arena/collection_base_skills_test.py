@@ -14,7 +14,7 @@ from scripts.collection_queue_receipts import review
 
 def test_disjoint_mini_wave_receipts(tmp_path):
     receipts, digests = [], set()
-    for r in skills.ROSTERS:
+    for r in skills.LEGACY_ROSTERS:
         spec = load_experiment(json.loads(json.dumps(r.manifest())), "")
         assert spec.batch_id == r.batch_id() and cards.roster_for(spec.batch_id) is r
         assert spec.routes == {MINI: "primeintellect/flex"}
@@ -78,3 +78,71 @@ def test_decision_shape_only():
             skills.WORKFLOW.parse(body)
     with pytest.raises(ValueError):
         skills.QUALIFICATION.parse(response(good))
+
+
+def test_domain_rosters_bind_all_slots_and_caps(tmp_path):
+    from lab_arena import ranked_campaign as ranked
+    from lab_arena.collection_broker import batch_versions
+
+    limits = {
+        "A134": (ranked.MINI, 1000), "A129": (ranked.LUNA, 4500),
+        "A132": (ranked.QWEN27B, 12000), "A099": (ranked.DEEPSEEK_V4_PRO, 20000),
+        "A121": (ranked.MISTRAL_LARGE_4, 18000), "A125": (ranked.KIMI_K31_PRO, 32500),
+        "A097": (ranked.OPUS, 29000), "A135": (ranked.MINI, 1000),
+    }
+    receipts = []
+    seen = {h for old in skills.LEGACY_ROSTERS for h in old.hashes}
+    all_pairs = {(arm, lane) for arm in limits for lane in ("research", "messaging", "workflow_struct")}
+    for r in skills.DOMAIN_ROSTERS:
+        all_pairs.remove((r.arm, r.lane))
+        assert (r.MODEL, r.CAP_MICROUSD) == limits[r.arm]
+        assert batch_versions(r.ROUTES) == {r.MODEL: ranked.REVISIONS[r.MODEL]}
+        assert ranked.gtm_workflow_max_tokens(r.MODEL) == r.MAX_TOKENS
+        manifest = r.manifest()
+        settings = manifest["arms"][0]
+        assert settings["reasoning"] == ("off" if r.arm == "A135" else "default")
+        spec = load_experiment(json.loads(json.dumps(manifest)), "")
+        assert r is cards.roster_for(spec.batch_id)
+        assert len(r.RESPONSE_SCHEMA_HASHES) == (10 if r.lane == "workflow_struct" else 1)
+        assert len(spec.slots) == len(r.hashes) == len(r.request_index()) == 10
+        for i, wire in enumerate(r.hashes):
+            assert wire not in seen
+            seen.add(wire)
+            assert r.request_index()[r.MODEL, wire] == (r.scenario_for(i), r.schema_for(i))
+            job = dict(batch_id=spec.batch_id, mode="live", slot=i, harness_commit=r.SOURCE,
+                       scenario_id=r.scenario_for(i), model=r.MODEL, budget_microusd=r.CAP_MICROUSD)
+            cards.assigned(spec, job)
+            with pytest.raises(ValueError):
+                cards.assigned(spec, dict(job, budget_microusd=r.CAP_MICROUSD+1))
+        for start, count in ((0, 2), (2, 8)):
+            path = tmp_path / f"{r.prefix}-{start}.json"
+            summary = planner.plan(spec, start, path)
+            assert summary["selected_slots"] == count
+            assert summary["selected_cap_microusd"] == count*r.CAP_MICROUSD
+            receipts.append(path)
+        settings["reasoning"] = "low"
+        with pytest.raises(ValueError):
+            load_experiment(manifest, "")
+    assert not all_pairs and len(seen) == 260
+    assert review(receipts)["max_spend_microusd"] == 3_540_000
+
+
+def test_domain_parser_rejects_coercions_and_duplicate_fields():
+    def response(raw):
+        return {"choices": [dict(message=dict(role="assistant", content=raw), finish_reason="stop")]}
+
+    research, messaging, workflow = skills.DOMAIN_ROSTERS[:3]
+    for roster, fields, patch in [
+        (research, dict(target_leaders=[], deployment_status="x", tier_comparison="y"),
+         dict(target_leaders=["a", "a"])),
+        (messaging, dict(unproven_sentence="x", weakness_diagnosis="y", stalled_action="z",
+                         selected_slot="w", booked=False), dict(booked=0)),
+        (workflow, dict(outcome_mode="x", selected_bands=["one"], size_band_widens=True,
+                        selected_tool="z", trigger_event="a", fallback_when_linkedin_unavailable="b"),
+         dict(selected_bands=[])),
+    ]:
+        assert roster.parse(response(json.dumps(fields))) == fields
+        for invalid in (json.dumps(dict(fields, **patch)), json.dumps(dict(fields, extra=True)),
+                        json.dumps(fields)[:-1] + ',"' + next(iter(fields)) + '":"duplicate"}'):
+            with pytest.raises(ValueError):
+                roster.parse(response(invalid))

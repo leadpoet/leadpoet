@@ -1,6 +1,7 @@
-"""Two immutable, single-turn synthetic evaluations. Only the evaluator holds labels."""
+"""Immutable, single-turn synthetic evaluations. Only the evaluator holds labels."""
 from dataclasses import dataclass
 from functools import lru_cache
+from hashlib import sha256
 import json
 from pathlib import Path
 
@@ -24,18 +25,27 @@ class Roster:
     schema_hash: str
     hashes: tuple
 
-    SOURCE = "1851d78b685886bc94320e3e76b2be539c2fcde4"
+    SOURCE: str = "1851d78b685886bc94320e3e76b2be539c2fcde4"
+    MODEL: str = ranked.MINI
+    MAX_TOKENS: int = 4096
+    CAP_MICROUSD: int = 5000
+    lane: str = ""
+    arm: str = ""
+    slot_schemas: tuple = ()
     SCHEMA = cards.SCHEMA
     COUNT = 10
-    MODEL = ranked.MINI
-    ROUTES = {MODEL: ranked.ALL_ROUTES[MODEL]}
-    MAX_TOKENS = 4096
-    CAP_MICROUSD = 5000
     ARTIFACT_KIND = "base-skill"
 
     @property
+    def ROUTES(self):
+        return {self.MODEL: ranked.ALL_ROUTES[self.MODEL]}
+
+    def schema_for(self, slot):
+        return self.slot_schemas[slot] if self.slot_schemas else self.schema_hash
+
+    @property
     def RESPONSE_SCHEMA_HASHES(self):
-        return frozenset((self.schema_hash,))
+        return frozenset(self.slot_schemas or (self.schema_hash,))
 
     def scenario_for(self, slot):
         if type(slot) is not int or not 0 <= slot < self.COUNT:
@@ -47,12 +57,12 @@ class Roster:
 
     slot_hashes = pins
 
-    @lru_cache(maxsize=2)
+    @lru_cache(maxsize=32)
     def request_index(self):
-        return {(self.MODEL, h): (self.scenario_for(i), self.schema_hash) for i, h in enumerate(self.hashes)}
+        return {(self.MODEL, h): (self.scenario_for(i), self.schema_for(i)) for i, h in enumerate(self.hashes)}
 
     def manifest(self):
-        return dict(schema=self.SCHEMA, id=self.ID, mode="live", block_requests_sha256=self.BLOCK_SHA,
+        manifest = dict(schema=self.SCHEMA, id=self.ID, mode="live", block_requests_sha256=self.BLOCK_SHA,
                     source=self.SOURCE, cases=[dict(scenario_id=self.scenario_for(i)) for i in range(self.COUNT)],
                     arms=[dict(id=self.MODEL.split("/")[1], model=self.MODEL, role="evaluation",
                                repeats=1, max_tokens=self.MAX_TOKENS, budget_microusd=self.CAP_MICROUSD)],
@@ -60,7 +70,12 @@ class Roster:
                     protocol_sha256=ranked.digest(self.pins()), payment_rule=POOL_PAYMENT_RULE,
                     terms_sha256=POOL_TERMS_HASH)
 
-    @lru_cache(maxsize=2)
+        if self.arm:
+            manifest["arms"][0].update(configuration=self.arm,
+                                       reasoning="off" if self.arm == "A135" else "default")
+        return manifest
+
+    @lru_cache(maxsize=32)
     def batch_id(self):
         return "pool-" + ranked.digest(self.manifest())
 
@@ -84,6 +99,15 @@ class Roster:
         rows = self.read_block(self.inputs_directory(inputs))
         if tuple(self.freeze(rows)) != self.hashes:
             raise ValueError("skill requests changed")
+        if self.lane:
+            for i, row in enumerate(rows):
+                body = row["request"]
+                if (body["model"] != self.MODEL or body["provider"] != ranked.provider_policy(self.MODEL)
+                        or body["max_tokens"] != self.MAX_TOKENS
+                        or ranked.digest(body["response_format"]) != self.schema_for(i)
+                        or (body.get("reasoning") != {"enabled": False} if self.arm == "A135"
+                            else "reasoning" in body)):
+                    raise ValueError("domain request differs from its slot")
         return rows
 
     def parse(self, reply):
@@ -97,6 +121,21 @@ class Roster:
             raise ValueError("incomplete skill decision")
         raw = message["content"]
         answer = json.loads(raw, object_pairs_hook=_unique)
+        if self.lane:
+            # The host alone grades semantic choices. Reject malformed envelopes
+            # and wrong field types even when the provider claims strict JSON.
+            fields = _DOMAIN_TYPES[self.lane]
+            if (not isinstance(answer, dict) or answer.keys() != fields.keys()
+                    or any(type(answer[k]) is not t for k, t in fields.items())):
+                raise ValueError("invalid domain response fields")
+            for value in answer.values():
+                if isinstance(value, list) and (
+                    (not value and self.lane == "workflow_struct")
+                    or any(not isinstance(v, str) or not v.strip() for v in value)
+                    or len(set(value)) != len(value)
+                ):
+                    raise ValueError("invalid domain response list")
+            return answer
         if self.schema_hash == RESPONSE_SCHEMA_SHA256:
             return parse_decision(raw)
         if (not isinstance(answer, dict) or set(answer) != {"W6a", "W6b"}
@@ -142,4 +181,27 @@ WORKFLOW = Roster(
         "1bd301b8d1905565f74411b8110d59451a7a7dbddaa46fba55f109d998bf6874",
     ),
 )
-ROSTERS = (QUALIFICATION, WORKFLOW)
+_DOMAIN_TYPES = {
+    "research": dict(target_leaders=list, deployment_status=str, tier_comparison=str),
+    "messaging": dict(unproven_sentence=str, weakness_diagnosis=str, stalled_action=str,
+                      selected_slot=str, booked=bool),
+    "workflow_struct": dict(outcome_mode=str, selected_bands=list, size_band_widens=bool,
+                            selected_tool=str, trigger_event=str, fallback_when_linkedin_unavailable=str),
+}
+
+
+def _domain_rosters():
+    raw = Path(__file__).with_name("base_skill_domain_pins.json").read_bytes()
+    if sha256(raw).hexdigest() != "47d87cfd08591b5820cf8827a44dfdff62a21c07544a44d9da15e80ad1617c82":
+        raise ValueError("domain roster pins changed")
+    for pin in json.loads(raw):
+        schemas = tuple(pin["schemas"])
+        yield Roster(pin["ID"], pin["prefix"], pin["block"], schemas[0], tuple(pin["hashes"]),
+                     SOURCE="bf1640edf4755de64fb3cbb6d8c162a3e13d255f", MODEL=pin["model"],
+                     MAX_TOKENS=pin["tokens"], CAP_MICROUSD=pin["cap"], lane=pin["lane"], arm=pin["arm"],
+                     slot_schemas=schemas if len(schemas) > 1 else ())
+
+
+LEGACY_ROSTERS = (QUALIFICATION, WORKFLOW)
+DOMAIN_ROSTERS = tuple(_domain_rosters())
+ROSTERS = LEGACY_ROSTERS + DOMAIN_ROSTERS

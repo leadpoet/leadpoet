@@ -2070,7 +2070,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     # 986 registers the two frozen base-skill Mini scorecards. Registration is
     # idempotent and creates no queue selection; the release function remains
     # the canary gate for the two verified opening slots.
-    from lab_arena.collection_base_skills import ROSTERS as base_skill_rosters
+    from lab_arena.collection_base_skills import LEGACY_ROSTERS as base_skill_rosters
     from lab_arena import ranked_campaign as base_skill_ranked
     from scripts.collection_scorecard import plan as scorecard_plan
 
@@ -2198,3 +2198,182 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert third["slot"] == 2
     settle_eval(third, "primeintellect/flex", "base-skill-qualification-2",
                 roster=q_batch, other_roster=workflow.batch_id(), plain_refused=True, extra_turn_blocked=True)
+
+    # The blocked extra turn leaves a running synthetic lease. Release it before the next arm.
+    assert p.rpc("finish", third["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+
+    # 987 registers the 24 model/lane domain scorecards. Keep this separate
+    # from 986: the two legacy rosters above must remain an immutable baseline.
+    from lab_arena.collection_base_skills import DOMAIN_ROSTERS
+
+    domain_ids = [roster.batch_id() for roster in DOMAIN_ROSTERS]
+    legacy_roster_rows = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(r)) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        ([roster.batch_id() for roster in base_skill_rosters],), owner=True)
+    legacy_batch_rows = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(b)) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        ([roster.batch_id() for roster in base_skill_rosters],), owner=True)
+    legacy_scope_rows = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE enabled AND scope_sha256=ANY(%s)",
+        ([row[0] for row in scopes],), owner=True)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
+                 (domain_ids,), owner=True) == 0
+
+    install(p, 987)
+    first_domain_rosters = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(r)) ORDER BY batch_id) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (domain_ids,), owner=True)
+    first_domain_batches = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(b)) ORDER BY batch_id) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (domain_ids,), owner=True)
+    domain_scope_rows = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE enabled AND scope_sha256=ANY(%s)",
+        ([scorecard_plan(r.load(r.manifest()), start)["scope_sha256"]
+          for r in DOMAIN_ROSTERS for start in (0, 2)],),
+        owner=True)
+    assert len(domain_ids) == 24
+    assert len(first_domain_rosters) == 24
+    assert len(first_domain_batches) == 24
+    assert len(domain_scope_rows) == 48
+
+    domain_rows = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(r)) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (domain_ids,), owner=True)
+    domain_batches = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(b)) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (domain_ids,), owner=True)
+    expected_scopes = {}
+    for roster in DOMAIN_ROSTERS:
+        batch = roster.batch_id()
+        manifest = roster.manifest()
+        row = domain_rows[batch]
+        assert row["namespace"] == "evaluation"
+        assert row["purpose"] == "evaluation_chat_v1"
+        assert row["route_map"] == roster.ROUTES
+        assert row["slot_caps"] == {roster.MODEL: roster.CAP_MICROUSD}
+        assert row["canary_slots"] == [0, 1]
+        assert row["max_unique_requests"] == 64
+
+        batch_row = domain_batches[batch]
+        assert batch_row["mode"] == "live"
+        assert batch_row["harness_commit"] == roster.SOURCE
+        assert batch_row["scenario_ids"] == [roster.scenario_for(i) for i in range(roster.COUNT)]
+        assert batch_row["models"] == [roster.MODEL] * roster.COUNT
+        assert batch_row["prices"] == {roster.MODEL: 0}
+        assert batch_row["budgets"] == {roster.MODEL: roster.CAP_MICROUSD}
+        assert batch_row["experiment_terms_hash"] == manifest["terms_sha256"]
+
+        spec = roster.load(manifest)
+        for start, count in ((0, 2), (2, 8)):
+            planned = scorecard_plan(spec, start)
+            expected_scopes[planned["scope_sha256"]] = (
+                planned["selected_slots"], planned["selected_cap_microusd"], batch,
+                "canary" if start == 0 else "remainder",
+            )
+    assert len(expected_scopes) == 48
+    observed_scopes = {row[0]: tuple(row[1:]) for row in domain_scope_rows}
+    assert set(observed_scopes) == set(expected_scopes)
+    for scope_hash, (slots, spend, batch, window) in expected_scopes.items():
+        purpose, observed_slots, observed_spend, enabled = observed_scopes[scope_hash]
+        assert purpose.startswith("SN71") and batch.split("pool-", 1)[-1][:8] in purpose
+        assert window in purpose and observed_slots == slots and observed_spend == spend and enabled
+
+    # Re-applying 987 must be a byte-for-byte no-op for its rows and scopes.
+    install(p, 987)
+    assert p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(r)) ORDER BY batch_id) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (domain_ids,), owner=True) == first_domain_rosters
+    assert p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(batch_id,to_jsonb(b)) ORDER BY batch_id) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (domain_ids,), owner=True) == first_domain_batches
+    assert p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE enabled AND scope_sha256=ANY(%s)",
+        (list(expected_scopes),), owner=True) == domain_scope_rows
+
+    # 987 may extend the named single-turn/release predicates and the dispatch
+    # allow-list, but must not change the legacy rows or open the v2 job path.
+    assert p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(r)) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        ([roster.batch_id() for roster in base_skill_rosters],), owner=True) == legacy_roster_rows
+    assert p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(b)) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        ([roster.batch_id() for roster in base_skill_rosters],), owner=True) == legacy_batch_rows
+    assert p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE enabled AND scope_sha256=ANY(%s)",
+        ([row[0] for row in scopes],), owner=True) == legacy_scope_rows
+    release = p.sql(
+        "SELECT pg_get_functiondef('public.collection_evaluation_release_v1(text)'::regprocedure)",
+        owner=True)
+    single_turn = p.sql(
+        "SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure)",
+        owner=True)
+    dispatch = p.sql(
+        "SELECT pg_get_functiondef('public.collection_dispatch_vault_reservation_v1(uuid,text,text,text,text,text,text,text,bigint,uuid)'::regprocedure)",
+        owner=True)
+    job_row = p.sql(v2_definition, owner=True)
+    mini_domain_ids = [roster.batch_id() for roster in DOMAIN_ROSTERS
+                       if roster.MODEL == base_skill_ranked.MINI]
+    non_mini_domain_ids = [roster.batch_id() for roster in DOMAIN_ROSTERS
+                           if roster.MODEL != base_skill_ranked.MINI]
+    assert all(batch in release and batch in single_turn and batch in dispatch and batch not in job_row
+               for batch in mini_domain_ids)
+    assert all(batch in release and batch in single_turn and batch not in dispatch and batch not in job_row
+               for batch in non_mini_domain_ids)
+    assert all(batch in release and batch in single_turn and batch in dispatch and batch not in job_row
+               for batch in (roster.batch_id() for roster in base_skill_rosters))
+
+    # Submit the signed 2+8 scopes exactly as the queue operator does, then
+    # cover every model arm once. The metadata/scope loop above covers all 24
+    # lane rosters; this keeps the synthetic gateway proof bounded to 8 arms.
+    end_to_end_rosters = [r for r in DOMAIN_ROSTERS if r.lane == "research"]
+    assert len({r.arm for r in end_to_end_rosters}) == len(end_to_end_rosters) == 8
+    for roster in end_to_end_rosters:
+        batch = roster.batch_id()
+        data = domain_batches[batch]
+        routes = roster.ROUTES
+        with TemporaryDirectory() as receipt_dir:
+            canary_path = Path(receipt_dir) / (roster.ID + "-canary.json")
+            remainder_path = Path(receipt_dir) / (roster.ID + "-remainder.json")
+            assert scorecard_plan(roster.load(roster.manifest()), 0, canary_path)["selected_slots"] == 2
+            assert scorecard_plan(roster.load(roster.manifest()), 2, remainder_path)["selected_slots"] == 8
+            for path, count in ((canary_path, 2), (remainder_path, 8)):
+                result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                               (path.read_text(encoding="utf-8"),), owner=True)
+                assert result["changed_count"] == count
+        assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (batch,), owner=True) == 10
+        model = roster.MODEL
+        caps = data["budgets"]
+        cases = data["scenario_ids"]
+        models = data["models"]
+        first = claim_eval(batch, data["harness_commit"], cases, models, caps, routes, model)
+        assert first and first["slot"] == 0, roster.prefix
+        assert claim_eval(batch, data["harness_commit"], cases, models, caps, routes, model) is None
+        settle_eval(first, routes[model], "domain-" + roster.ID + "-0",
+                    roster=batch, other_roster=q_batch, plain_refused=True)
+        second = claim_eval(batch, data["harness_commit"], cases, models, caps, routes, model)
+        assert second and second["slot"] == 1, roster.prefix
+        settle_eval(second, routes[model], "domain-" + roster.ID + "-1",
+                    roster=batch, other_roster=q_batch, plain_refused=True)
+        third = claim_eval(batch, data["harness_commit"], cases, models, caps, routes, model)
+        assert third and third["slot"] == 2, roster.prefix
+        settle_eval(third, routes[model], "domain-" + roster.ID + "-2",
+                    roster=batch, other_roster=q_batch, plain_refused=True, extra_turn_blocked=True)
+        assert p.rpc("finish", third["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"

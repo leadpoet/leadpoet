@@ -912,6 +912,16 @@ def _prioritize_gtm(groups, active, regression, *, evaluation_schemas=(), window
             fallback.append(group)
         else:
             primary.append(group)
+    # A long series on one route must not consume the entire bounded
+    # preflight window. Keep the rotated first choice and give each distinct
+    # frozen provider a turn before revisiting the same route.
+    if window and len(benchmarks) > 1:
+        distinct, repeats, seen = [], [], set()
+        for group in benchmarks:
+            routes = tuple(sorted(set(getattr(active[group][1], "routes", {}).values())))
+            (repeats if routes in seen else distinct).append(group)
+            seen.add(routes)
+        benchmarks = distinct + repeats
     first = checks + benchmarks if regression else benchmarks
     other = primary + fallback if regression else primary + fallback + checks
     if benchmarks and other and window and len(first) >= window:
@@ -921,7 +931,8 @@ def _prioritize_gtm(groups, active, regression, *, evaluation_schemas=(), window
     return first + other
 
 
-def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None, regression=None):
+def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None, regression=None,
+                          wave_rank=None):
     """Try a disjoint healthy program after a pre-lease refusal, never after an ambiguous claim."""
     from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec, collection_scorecard
     from lab_arena.collection_experiment import load_experiment, pool_program_id
@@ -1021,7 +1032,12 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
     # number of distinct packs attempted on one copy and resume from the cursor.
     finite_window = 8 if lane is not None and selected is not None else None
     offset = lane % len(groups) if lane and groups else 0
-    if cursor.exists():
+    if (wave_rank is not None and finite_window and 1 < len(groups) <= finite_window
+            and _wave_width(groups)):
+        # Every group fits in the probe window. Start independent waves evenly
+        # even if all lanes just finished the same roster and saved its cursor.
+        offset = wave_rank % len(groups)
+    elif cursor.exists():
         previous = read_file(cursor, maximum=128).decode()
         if finite_window is not None or previous in groups:
             # Funding hints can drop the last visited pack. Continue in sorted
@@ -1266,6 +1282,11 @@ def _vault_gate(args):
 
 
 def _selected_packs(database):
+    return _pack_selection(database)[0]
+
+
+def _pack_selection(database):
+    """Return eligible previews and the number of distinct retired packs filtered out."""
     from lab_arena.collection_broker import REFERENCE_MODEL
     from lab_arena.collection_intake import STANDING_ROUTES, STANDING_SUCCESSOR_TAGS
 
@@ -1275,7 +1296,8 @@ def _selected_packs(database):
     single_routes = {model: route.tag for model, route in STANDING_ROUTES.items()
                      if model != REFERENCE_MODEL and model not in STANDING_SUCCESSOR_TAGS}
     result = database.rpc("collection_routable_packs_v1", {"p_single_routes": single_routes})
-    return _selected_pack_ids(result)
+    selected = _selected_pack_ids(result)
+    return selected, None if selected is None else len(set(result) - selected)
 
 
 @lru_cache(maxsize=1)
@@ -1387,9 +1409,10 @@ AUTO_REFILL_SECONDS = 60
 def _auto_refill(directory, database, *, clock=time.time):
     """Let the database activate one owner-approved reserve window when supply is low.
 
-    At most one visit per minute across the host's shards; a busy visit is skipped,
-    never awaited. The database owns the supply estimate, the approvals and the
-    audit. The worker never chooses a draw or a receipt.
+    Visit once per minute across shards, or after ten seconds when a
+    successful addition still falls short. A busy visit is skipped.
+    The database owns the supply estimate, approvals and audit. The worker
+    never chooses a draw or a receipt.
     """
     from scripts.prepare_collection_experiment import lock_pool_directory
 
@@ -1412,6 +1435,13 @@ def _auto_refill(directory, database, *, clock=time.time):
             stamp.touch()
             os.utime(stamp, (now, now))  # The same clock decides the next visit.
             result = database.rpc("collection_auto_refill_v1", {})
+            if (isinstance(result, dict) and result.get("status") == "refilled"
+                    and all(type(result.get(k)) is int and result[k] >= 0 for k in ("ready", "added", "target"))
+                    and result["added"] and result["ready"] + result["added"] < result["target"]):
+                # Shorten only the next visit. The RPC rechecks approval and
+                # current supply under its visit lock before any activation.
+                stamp_time = clock() - AUTO_REFILL_SECONDS + 10
+                os.utime(stamp, (stamp_time, stamp_time))
     except TimeoutError:
         return None  # Another shard is visiting.
     except (OSError, ArenaStoreError) as exc:
@@ -1531,6 +1561,7 @@ def governed_tick(args, lane, deadline, *, first_poll=None):
             fundable=funds,
             selected=selected,
             regression=getattr(args, "regression_turn", None),
+            wave_rank=getattr(args, "wave_rank", None),
             successor_leader=args.successor_first_model,
         )
     except LaneDraining:
@@ -1688,6 +1719,9 @@ def run_governed_lanes(
             options = argparse.Namespace(**vars(args))
             if endpoints:
                 options.shard_chain_reader = endpoints[lane]
+            if watch_for_work and lanes >= 8:
+                # At tier four keep cursor rotation for larger probe windows.
+                options.wave_rank = ranks[lane]
             options.regression_turn = ordinary >= 19
             if options.regression_turn:
                 ordinary -= 19
@@ -1697,23 +1731,21 @@ def run_governed_lanes(
         watch_for_work = shard is not None and refill_poll is not None
         shard_count = (lanes + 31) // 32
 
-        def dispatch_width(hint):
-            width = _wave_width(hint[1]) if watch_for_work and hint else None
-            if width:
-                # At tier 40 the last shard owns only eight lanes.
-                if lanes == 40 and width == 20:
-                    return 12 if shard == 0 else 8
-                slots, extra = divmod(width, shard_count)
-                return slots + (shard < extra)
-            return None
-
-        width = dispatch_width(first_poll)
-        # Adjacent shards start 32 lanes apart. Stagger their first lane to
-        # use every preview queue even for a narrow selection.
         order = list(limits)
         if watch_for_work:
+            # Interleave adjacent shards. The last shard has only eight
+            # callers at tiers 40 and 66. Give its overflow to the others.
             offset = shard % len(lane_ids)
             order = order[offset:] + order[:offset]
+            tail = len(governed_lane_ids(lanes, shard_count - 1, preparing=True))
+            ranks = {lane: i * (shard_count - 1) + min(i, tail) + shard
+                     for i, lane in enumerate(order)}
+
+        def dispatch_width(hint):
+            width = _wave_width(hint[1]) if watch_for_work and hint else None
+            return sum(rank < width for rank in ranks.values()) if width else None
+
+        width = dispatch_width(first_poll)
         running = {submit(opening_tick, lane): lane for lane in order[:width]}
         # A partial wave can leave a shard with no completion of its own.
         # Keep checking through a slow sibling's final settlement (about 50s
@@ -1736,7 +1768,8 @@ def run_governed_lanes(
                         # A sibling can still be executing the previous wave when
                         # an idle, unleased lane becomes fundable again.
                         # Even a full wave must be able to discover new mixed work.
-                        poll_after = 30 if width and len(running) >= width else interval
+                        # Check for independent releases during a full wave.
+                        poll_after = 3 if width and len(running) >= width else interval
                         timeout = min(poll_after, max(0, deadline - clock()))
                 done, _ = wait(running, timeout=timeout, return_when=FIRST_COMPLETED)
                 progress = not done

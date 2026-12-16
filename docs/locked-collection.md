@@ -206,6 +206,16 @@ Through normal owner review and registration, opt in a fresh receipt by starting
 approved purpose with `auto-refill:`. Register its native offers first. Keep a spare window
 of distinct, approved scenarios ready. A scope already applied, disabled, partially issued,
 held or already selected cannot serve as a fresh window. Never relabel old approvals.
+Workers share one reserve check per minute. A successful addition that leaves supply
+below target shortens the next check to ten seconds. Each check verifies approvals again.
+
+In the watch status, `reserve.unissued` counts all unissued first-priority slots, including
+held work. `dispatch.preview_batches` counts batches the worker can inspect after filtering
+retired rosters. Zero means none and null means unrestricted discovery. For a known set
+of evaluation batches, `dispatch.wave_slot_ceiling` is the maximum across their current
+waves. Canary, budget, tariff and lease checks can leave fewer places available.
+`collection_panel_settled` reports phase times only for accepted jobs. Broker time
+includes the provider, vault and receipt. Use independent scoring records for throughput.
 
 ### Ranked prospecting spend
 

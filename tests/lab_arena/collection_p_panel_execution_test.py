@@ -1,4 +1,5 @@
 """The P-panel worker, its broker turn and its report, without provider calls."""
+from contextlib import nullcontext
 from hashlib import sha256
 import json
 from types import SimpleNamespace
@@ -58,7 +59,8 @@ def stub_engine(monkeypatch):
                 "state": "open", "messages": messages, "response_format": FORMAT, "tool_call_counts": {}}
 
     monkeypatch.setattr(campaign, "cases", SimpleNamespace(
-        advance=advance, case=registered, pins=cases.pins, scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
+        advance=advance, replay_session=lambda *_: nullcontext(advance), case=registered, pins=cases.pins,
+        scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
         HARNESS_COMMIT=cases.HARNESS_COMMIT, CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256))
 
 
@@ -134,11 +136,15 @@ def test_worker_does_not_plan_unrelated_stages(monkeypatch):
 
 
 @pytest.mark.parametrize("slot", [0, 1])
-def test_worker_replays_and_settles_only_a_complete_original_bill(monkeypatch, slot):
+def test_worker_replays_and_settles_only_a_complete_original_bill(monkeypatch, slot, capsys):
     from lead_order_vault import provider_inference
     job = lease(slot)
     args, completed, objects, timeouts = run_worker(monkeypatch, job)
     assert worker.execute(*args) == 1
+    timing = json.loads(capsys.readouterr().err)
+    assert timing.pop("event") == "collection_panel_settled" and timing.pop("calls") == 2
+    assert set(timing) == {"engine_ms", "broker_ms", "replay_ms", "usage_ms", "store_ms", "settle_ms"}
+    assert all(type(n) is int and n >= 0 for n in timing.values())
     assert len(completed) == 1 and completed[0][2] == "accepted"
     assert completed[0][3] == {"training_status": "evaluation_only", "payment_rule": EXPERIMENT.raw["payment_rule"]}
     assert timeouts == [worker.CALL_TIMEOUT_SECONDS] * 2

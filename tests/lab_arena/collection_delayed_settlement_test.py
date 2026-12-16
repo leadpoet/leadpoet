@@ -282,6 +282,7 @@ def test_optional_archive_failure_keeps_existing_billing_post_step_enabled(
             "open_hotkeys": 0, "forfeited_jobs": 0, "forfeited_microusd": 0, "early_forfeits": 0,
         },
         "collection_auto_refill_runway_v1": {"windows": 1, "draws": 2, "ready": 3, "starts_30m": 4},
+        "collection_routable_packs_v1": [],
         "collection_credit_settled_usage_sweep_v1": {"jobs": 0, "credited_calls": 0},
         "collection_research_export_jobs_v1": [],
     }
@@ -313,6 +314,10 @@ def test_optional_archive_failure_keeps_existing_billing_post_step_enabled(
     del responses["collection_logging_enforcement_status_v1"]
     assert not watch.main()
     # A missing or failed runway read is advisory, like the logging status read.
+    del responses["collection_routable_packs_v1"]
+    assert not watch.main()
+    assert observed["read_errors"]["dispatch"] == "KeyError"
+    assert observed["reserve"]["unissued"] == 3
     del responses["collection_auto_refill_runway_v1"]
     assert not watch.main()
     assert observed["read_errors"]["reserve"] == "KeyError"

@@ -612,10 +612,34 @@ def test_approved_queue_reserve_warns_a_day_before_it_runs_out(tmp_path):
     assert alert not in watch.notices({})
 
     good = {"windows": 1, "draws": 2, "ready": 3, "starts_30m": 4}
-    assert watch.reserve_snapshot(SimpleNamespace(rpc=lambda name, params: dict(good))) == good
+    assert watch.reserve_snapshot(SimpleNamespace(rpc=lambda name, params: dict(good))) == {
+        "windows": 1, "draws": 2, "unissued": 3, "starts_30m": 4}
     for bad in ({**good, "draws": -1}, {**good, "ready": "3"}, {"windows": 1}, [], None):
         with pytest.raises(ValueError, match="invalid auto-refill runway readback"):
             watch.reserve_snapshot(SimpleNamespace(rpc=lambda name, params, bad=bad: bad))
+
+def test_dispatch_distinguishes_retired_open_mixed_and_unrestricted_hints():
+    from types import SimpleNamespace
+    from scripts import collection_participation_watch as watch
+    from lab_arena import collection_p_panel_spec as panels
+
+    retired = panels.batch_id("sol_p10")
+    live = panels.batch_id("kimi_p10_off")
+
+    def read(packs):
+        def rpc(name, params):
+            assert name == "collection_routable_packs_v1" and params["p_single_routes"]
+            return packs
+        return watch.dispatch_snapshot(SimpleNamespace(rpc=rpc))
+
+    assert read([retired]) == {"preview_batches": 0, "filtered_batches": 1, "wave_slot_ceiling": 0}
+    assert read([live, retired, live]) == {"preview_batches": 1, "filtered_batches": 1, "wave_slot_ceiling": 20}
+    assert read([live, "pool-" + "b" * 64])["wave_slot_ceiling"] is None
+    assert read(None) == dict.fromkeys(("preview_batches", "filtered_batches", "wave_slot_ceiling"))
+    reserve = {"unissued": 576, "windows": 1, "draws": 1, "starts_30m": 10}
+    assert watch.notices({"reserve": reserve, "dispatch": read([retired])})[watch.RESERVE_ALERT]
+    assert watch.RESERVE_ALERT not in watch.notices({"reserve": reserve, "dispatch": read(None)})
+
 
 def test_unavailable_environment_still_records_the_outage(tmp_path, monkeypatch):
     import sys

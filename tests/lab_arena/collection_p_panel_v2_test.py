@@ -692,7 +692,16 @@ def test_940_chains_onto_929_922_and_leaves_the_v1_job_row_list_alone():
     assert "CREATE OR REPLACE FUNCTION" not in sql and "EXECUTE replace(body,v2_marker" not in sql
     for path in SCRIPTS.glob("[0-9]*-*.sql"):
         text = _sql(path)
-        if RERUN_BATCH in text:  # 953 carries it forward only as a predecessor in its predicate lists
+        if path == SCRIPTS / "986-base-skill-mini-evaluation-rosters.sql":
+            # 986 pins the exact end of 940's Mini Flex dispatch predicate.
+            # It may mention the rerun only there. The PG test checks v2 byte-for-byte.
+            suffix = _dispatch(sql, "new_dispatch").rsplit(",", 1)[1]
+            assert suffix == "'" + RERUN_BATCH + "'))"
+            dispatch = text.split("f := 'public.collection_dispatch_vault_reservation_v1(", 1)[1]
+            guard = dispatch.split("old_marker := format('%L,%L))',", 1)[1].split(";", 1)[0]
+            assert guard.strip().endswith("'" + RERUN_BATCH + "')")
+            assert text.count(RERUN_BATCH) == 1
+        elif RERUN_BATCH in text:  # 953 carries it forward only as a predecessor in its predicate lists
             assert path in (RERUN, NAMED_ROSTERS), path.name
     assert "the v1 job-row path names the v2 rerun batch" in sql
     # The single-turn size list is checked only where it lives (consume), never in the job guard.

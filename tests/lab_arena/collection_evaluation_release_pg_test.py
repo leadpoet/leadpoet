@@ -2077,6 +2077,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     base_skill_ids = [roster.batch_id() for roster in base_skill_rosters]
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
                  (base_skill_ids,), owner=True) == 0
+    v2_definition = ("SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v2("
+                     "uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)'::regprocedure)")
+    original_v2 = p.sql(v2_definition, owner=True)
     install(p, 986)
     install(p, 986)
     assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
@@ -2149,9 +2152,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     single_turn = p.sql(
         "SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure)",
         owner=True)
-    job_row = p.sql(
-        "SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)'::regprocedure)",
-        owner=True)
+    job_row = p.sql(v2_definition, owner=True)
+    assert job_row == original_v2
     evaluation_guard = p.sql(
         "SELECT pg_get_functiondef('public.collection_evaluation_job_guard_v1()'::regprocedure)",
         owner=True)

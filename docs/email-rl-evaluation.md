@@ -29,9 +29,13 @@ Rosters, routes and receipt digests are owned by [`lab_arena/email_rl_requests.j
   holds the roster meanwhile. The money gate stays unchanged: the 227 accepted
   drafts are the Kimi-off arm. If the provider's billing later proves that
   call's charge, settle it at that amount and the remaining 361 slots resume.
-- **Sol held (2026-12-11):** OpenRouter lists every GPT-6.2 Sol endpoint with
-  safety retention on, so no strict-ZDR route exists and the canary is never
-  leased. It stays held until a strict route appears.
+- **Sol synthetic evaluation (2026-12-15):** Gavin removed the strict retention
+  requirement for synthetic benchmarks. The December 11 hold ends only for the
+  frozen Sol closed-evaluation batch in migration 911. Azure may retain requests
+  for safety review. The frozen provider policy stays intact, including denial
+  of data collection. An unknown retention tier still blocks admission. Verify
+  the digest against `collection_email_rl.SOL_SAFETY_BATCH` before attributing
+  this exception. No real messages, training targets or additional slots qualify.
 - **Canaries:** slot 0 is the cell's Poet canary brief and slot 1 is the next
   brief. The remaining slots stay shut until both canaries settle `accepted`
   with verified bills. Since migration 926, one canary may instead be an

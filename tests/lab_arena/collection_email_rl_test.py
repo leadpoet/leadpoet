@@ -172,7 +172,11 @@ def _authorize(monkeypatch, cell, wire, calls, scope=None):
     token = "fixture-token" * 4
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
-    monkeypatch.setattr(gateway, "route_prices", lambda *a, **k: dict.fromkeys(broker.PRICED_COMPONENTS, "0"))
+    def prices(*args, **kwargs):
+        assert kwargs.get("roster") == (email_rl.batch_id("sol") if cell == "sol" else None)
+        return dict.fromkeys(broker.PRICED_COMPONENTS, "0")
+
+    monkeypatch.setattr(gateway, "route_prices", prices)
 
     def native(name, params):
         calls.append((name, params.get("p_batch"), params["p_scenario"], params["p_route"]))
@@ -202,7 +206,21 @@ def test_gateway_admits_only_the_frozen_email_rl_request(monkeypatch, cell):
                                                          job="job-1", lease="lease-1", request="eval-1"))):
         with pytest.raises(VaultError):
             _authorize(monkeypatch, cell, tampered, calls, scope)
+    if cell == "sol":
+        body["provider"]["only"] = ["openai"]
+        with pytest.raises(VaultError):
+            _authorize(monkeypatch, cell, ranked_campaign.wire_bytes(body), calls)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("cell", ["sol", "luna"])
+def test_only_synthetic_sol_worker_names_the_price_exception(cell):
+    spec = email_rl.load(email_rl.manifest(cell))
+    model = email_rl.CELLS[cell][2]
+    intake = SimpleNamespace(claim_pool=Mock(side_effect=[{"model": model}, None]))
+    price = Mock(return_value={})
+    assert email_rl.run(spec, None, intake, None, None, None, price, None, None) == 0
+    price.assert_called_once_with(model, **({"roster": email_rl.batch_id(cell)} if cell == "sol" else {}))
 
 
 def test_gateway_refuses_frozen_hash_for_another_model(monkeypatch):

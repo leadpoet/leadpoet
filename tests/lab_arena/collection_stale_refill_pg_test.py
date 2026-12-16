@@ -50,7 +50,6 @@ def test_stale_empty_pool_recovers_while_the_expensive_job_is_still_running(
         )
 
     witness = claim_student(token)
-    __import__("time").sleep(8)  # TEMP: delayed-setup proof, remove before merge
     assert p.reserve(witness, token, "first", 40) == "reserved"
     p.record(witness, token, "first", 20, "original-generation")
     p.finish(witness, token, passed=False)

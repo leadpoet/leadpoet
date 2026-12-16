@@ -111,3 +111,16 @@ def test_native_base_skill_same_schema_does_not_widen_to_an_unpinned_wire(monkey
     with pytest.raises(ValueError):
         _consume(monkeypatch, document, calls)
     assert calls == []
+
+
+@pytest.mark.parametrize("roster", [r for r in collection_base_skills.DOMAIN_ROSTERS if r.slot_schemas])
+def test_each_workflow_wire_requires_its_own_schema(monkeypatch, roster):
+    calls = []
+    doc = _document(roster, request_hash=roster.hashes[1])
+    assert roster.schema_for(1) != roster.schema_for(0)
+    with pytest.raises(ValueError, match="invalid_evaluation_policy"):
+        _consume(monkeypatch, doc, calls)
+    assert not calls
+    doc["response_schema_sha256"] = "sha256:" + roster.schema_for(1)
+    assert _consume(monkeypatch, doc, calls)["authorized"] is True
+    assert calls[0][1]["p_scenario"] == roster.scenario_for(1)

@@ -346,10 +346,13 @@ def main(argv=None):
         from lab_arena import collection_qualification
         from scripts.collection_scorecard import cli
         return cli(argv[1:], roster=collection_qualification)
-    if argv and argv[0] in ("base-skills-qualification-v2", "base-skills-workflow-v4"):
+    if argv and argv[0].startswith("base-skills-"):
         from lab_arena.collection_base_skills import ROSTERS
         from scripts.collection_scorecard import cli
-        return cli(argv[1:], roster=next(r for r in ROSTERS if r.ID == argv[0]))
+        roster = next((r for r in ROSTERS if r.ID == argv[0]), None)
+        if roster is None:
+            raise ValueError("unknown base-skill roster")
+        return cli(argv[1:], roster=roster)
     if argv and argv[0] == "scorecard":
         from scripts.collection_scorecard import cli
         return cli(argv[1:])

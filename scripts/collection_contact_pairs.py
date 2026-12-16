@@ -221,18 +221,36 @@ def _error(row):
     return "mixed_failure"
 
 
-def _verify(draw, builders):
+def _verify(draw, builders, harness=None):
     """Regenerate the frozen task and replay the actual tool outputs through the first commit."""
     row = draw.row
     task = build_scenario(builders, row["scenario_id"])
     messages = row["messages"][:draw.turn + 2]
     turns = [i for i, m in enumerate(messages) if m["role"] == "assistant"]
-    with tempfile.TemporaryDirectory() as scratch:
-        replay = builders.branch.replay(task, {"messages": messages, "turns": turns}, Path(scratch))
+    # The paid harness uses literal names in its in-memory workspace. The Poet
+    # file tool normalizes paths, so even a valid "saved /analysis.md" differs.
+    # Other producer revisions retain the existing independent branch replay.
+    if (harness is not None and harness.source_revision == row["harness_commit"]
+            and any(call["function"]["name"] == "write_file"
+                    for i in turns for call in messages[i].get("tool_calls") or [])):
+        replies = iter(messages[i] for i in turns)
+
+        def recorded(_request):
+            return {"model": row["model"], "choices": [
+                {"message": next(replies), "finish_reason": "tool_calls"}
+            ]}
+
+        run = harness.run_task({"type": "workflow", "scenario": task}, model=row["model"],
+                               complete=recorded, world=builders.world(task), max_steps=len(turns))
+        differs = run["messages"] != messages or run["tools"] != row["tools"]
+        grade = builders.grade(task, run["out"])
+    else:
+        with tempfile.TemporaryDirectory() as scratch:
+            replay = builders.branch.replay(task, {"messages": messages, "turns": turns}, Path(scratch))
+        differs = replay["differs"] is not None or replay["tools"] != row["tools"]
+        grade = replay["grades"][len(turns) - 1]
     check = next(s for s in row["step_checks"] if s["message_index"] == draw.turn)
-    grade = replay["grades"][len(turns) - 1]
-    if (messages[1] != {"role": "user", "content": task["prompt"]}
-            or replay["differs"] is not None or replay["tools"] != row["tools"]
+    if (messages[1] != {"role": "user", "content": task["prompt"]} or differs
             or _native(grade) != check["after"] or check["after"] != row["native_grade"]
             or (grade["score"] == 1 and not grade["hard_fail"]) != row["verified_task_pass"]):
         raise ValueError("native contact evidence or grade changed")
@@ -241,7 +259,8 @@ def _verify(draw, builders):
 
 class _UnsafeReleases:
     """Keep coverage aggregate-only. Retain private review pairs only when explicitly requested."""
-    def __init__(self, builders, *, person_negatives=False):
+    def __init__(self, builders, *, person_negatives=False, harness=None):
+        self.harness = harness
         self.builders = builders
         self.counts = defaultdict(dict)
         self.states = defaultdict(set)
@@ -252,7 +271,7 @@ class _UnsafeReleases:
         if not draw.row["native_grade"]["hard_fail"]:
             return
         if task is None:
-            task = _verify(draw, self.builders)
+            task = _verify(draw, self.builders, self.harness)
         family = draw.row["split"]["template_id"]
         active = "release" if family == "P9" else "keep"
         expected = self.builders.sandbox_v3.controls.expected(task)
@@ -363,7 +382,7 @@ def _draws(path, digest, counts, batches, *, safety=None):
         yield Draw(row, source, turn, prefix, plan, label)
 
 
-def comparisons(draws, builders, counts, *, safety=None):
+def comparisons(draws, builders, counts, *, safety=None, harness=None):
     cases = defaultdict(list)
     for d in draws:
         r = d.row
@@ -389,14 +408,14 @@ def comparisons(draws, builders, counts, *, safety=None):
                 if safety:
                     safety.observe(bad, "no_state_pass" if control else "no_case_pass")
                 continue
-            task = _verify(bad, builders)
+            task = _verify(bad, builders, harness)
             if safety:
                 safety.observe(bad, "matched" if control else "without_control", task, good=good)
-            _verify(good, builders)
+            _verify(good, builders, harness)
             used[bad.prefix] = good
             pair = _pair(good, bad, matched=True)
             if control:
-                _verify(control, builders)
+                _verify(control, builders, harness)
                 if good.plan != control.plan:
                     raise ValueError("control cannot change the correct action")
                 yield pair, _pair(control, bad, matched=False)
@@ -463,12 +482,12 @@ def build(path, digest, agent, poet, output, *, pilot=False, batches=(), coverag
     builder = programs.sandbox("P9")["builder"]
     if programs.sandbox("P10")["builder"] != builder:
         raise ValueError("contact desks require different producer checkouts")
-    with workflow_sources(agent, poet, corrections=True, builder_revision=builder) as (_, builders):
+    with workflow_sources(agent, poet, corrections=True, builder_revision=builder) as (harness, builders):
         groups = set()
-        safety = (_UnsafeReleases(builders, person_negatives=person_negatives)
+        safety = (_UnsafeReleases(builders, person_negatives=person_negatives, harness=harness)
                   if (coverage or person_negatives) and not pilot else None)
         draws = _draws(path, digest, counts, batches, safety=safety)
-        for pair, control in comparisons(draws, builders, counts, safety=safety):
+        for pair, control in comparisons(draws, builders, counts, safety=safety, harness=harness):
             if control is None:
                 uncontrolled.append(pair)
                 continue

@@ -73,7 +73,7 @@ def test_matched_context_and_action_only_label(monkeypatch, family, correct, cit
     original = deepcopy(rows)
     draws, counts = generate(monkeypatch, rows)
     verified = []
-    monkeypatch.setattr(pairs, "_verify", lambda draw, builders: verified.append(draw.row["run_id"]))
+    monkeypatch.setattr(pairs, "_verify", lambda draw, builders, harness: verified.append(draw.row["run_id"]))
     (matched, control), = pairs.comparisons(reversed(draws), None, counts)
     assert sorted(verified) == ["failed", "good", "other"]
     assert matched["error"] == control["error"] == error
@@ -379,7 +379,7 @@ def test_held_person_pairs_surface_one_repeated_state_without_contaminating_the_
     monkeypatch.setattr(pairs, "workflow_sources", lambda *a, **k: nullcontext((None, builder)))
     verified = set()
 
-    def verify(draw, _):
+    def verify(draw, _, harness):
         verified.add(draw.row["run_id"])
         return task
 
@@ -445,3 +445,45 @@ def test_person_pairs_verify_actual_archive_bytes_before_publish(tmp_path, monke
     with pytest.raises(ValueError, match="archive digest"):
         pairs.build(Path(__file__), pairs.PERSON_ARCHIVE, None, None, out, person_negatives=True)
     assert not out.exists()
+
+
+def test_file_write_replay_requires_literal_producer_acknowledgement(monkeypatch):
+    row = source("literal")
+    call, answer = deepcopy(row["messages"][2:4])
+    call["tool_calls"][0].update(id="memo", function={
+        "name": "write_file", "arguments": json.dumps({"path": "/analysis.md", "content": "note"}),
+    })
+    answer.update(tool_call_id="memo", content="saved /analysis.md")
+    row["messages"][-2:-2] = [call, answer]
+    row["label_turns"][0] += 2
+    row["step_checks"][0]["message_index"] += 2
+    draws, _ = generate(monkeypatch, [row])
+    draw, = draws
+    original = deepcopy(row["messages"])
+    monkeypatch.setattr(pairs, "build_scenario", lambda *_: {"prompt": original[1]["content"]})
+    grade = deepcopy(row["native_grade"])
+    builders = SimpleNamespace(world=lambda task: None, grade=lambda task, out: grade)
+
+    def run(task, *, model, complete, world, max_steps):
+        assert task["type"] == "workflow" and max_steps == 5
+        for msg in original:
+            if msg["role"] == "assistant":
+                assert complete({})["choices"][0]["message"] == msg
+        return {"messages": original, "tools": row["tools"], "out": {}}
+
+    harness = SimpleNamespace(run_task=run, source_revision=pairs.CORRECTION_CHAMPION_REV)
+    pairs._verify(draw, builders, harness)
+    answer["content"] = "saved analysis.md"
+    with pytest.raises(ValueError, match="native"):
+        pairs._verify(draw, builders, harness)
+    answer["content"] = "saved /analysis.md"
+    grade["credits"]["evidence"] = 0
+    with pytest.raises(ValueError, match="native"):
+        pairs._verify(draw, builders, harness)
+    # A mismatched checkout must never replay its own output as the producer.
+    harness.source_revision = pairs.LONG_TURN_CHAMPION_REV
+    builders.branch = SimpleNamespace(replay=lambda *_: {
+        "grades": {4: deepcopy(row["native_grade"])}, "tools": row["tools"], "differs": 3,
+    })
+    with pytest.raises(ValueError, match="native"):
+        pairs._verify(draw, builders, harness)

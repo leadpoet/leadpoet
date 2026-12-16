@@ -7,8 +7,7 @@ from pathlib import Path
 import sys
 
 from lab_arena.collection_pool import is_reward_rate
-from scripts.arena_rds_migration import connect
-from scripts.queue_priority import change_priority
+
 
 # A finite target even after outages. Use observed starts, not configured capacity,
 # for velocity. The floor keeps one full wave available after a cold start.
@@ -103,6 +102,11 @@ def visit(db, priority, *, apply=False):
 
 
 def main():
+    # Only the operator CLI opens a direct database connection. The watch
+    # reuses target() on the gateway with its existing service transport.
+    from scripts.arena_rds_migration import connect
+    from scripts.queue_priority import change_priority
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--local-port", type=int, required=True)
     parser.add_argument("--ca-file", type=Path, required=True)

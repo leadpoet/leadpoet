@@ -28,6 +28,15 @@ def run(*, starts=375, leased=False, ready=0, rate=13000, enabled=True, funds=Tr
     return q.visit(db, priority, apply=apply), calls
 
 
+def test_watch_can_import_the_target_without_operator_database_tools(monkeypatch):
+    import runpy
+    import sys
+
+    for name in ("psycopg2", "scripts.arena_rds_migration", "scripts.queue_priority"):
+        monkeypatch.setitem(sys.modules, name, None)
+    assert runpy.run_path(q.__file__)["target"](256, 375, 375) == 2250
+
+
 def test_velocity_floor_rounding_and_boundary():
     assert q.target(256, 0) == 256
     assert q.target(1, 1) == 5

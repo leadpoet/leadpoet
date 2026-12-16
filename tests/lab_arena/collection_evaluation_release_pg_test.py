@@ -247,6 +247,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             core2 = (job["job_id"], token, "eval-1", digest("req2-" + label), env_hash,
                      job["miner_hotkey"], job["model"], route, 50, str(uuid4()))
             assert p.sql(sql, (*core2, job["scenario_id"], "sha256:" + "1" * 64, "sha256:" + "2" * 64)) is None
+            if roster:
+                assert p.sql(named, (*core2, roster, job["scenario_id"],
+                                     "sha256:" + "1" * 64, "sha256:" + "2" * 64)) is None
             return
         if extra_turn_allowed:
             # Multi-turn roster: the second request, chained on the first receipt, is authorized.
@@ -268,6 +271,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         quality = {"training_status": "evaluation_only", "payment_rule": "verified_actual_cost_v1"}
         assert p.rpc("finish", job["job_id"], token, "accepted", Json(quality),
                      "sha256:" + digest("artifact-" + label), 205)["status"] == "accepted"
+        return receipt
 
     j_mini = claim_eval(gate0, "eb6e0f79399c87782ad12f0c1749a2e66efb9736", g0_cases, g0_models,
                         g0_caps, ranked_campaign.GATE0_ROUTES, ranked_campaign.MINI)
@@ -2062,3 +2066,133 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             refuse_eval(job, tag, "alternate-throttle", v3, 429, None)
         else:
             settle_eval(job, tag, "alternate-final")
+
+    # 986 registers the two frozen base-skill Mini scorecards. Registration is
+    # idempotent and creates no queue selection; the release function remains
+    # the canary gate for the two verified opening slots.
+    from lab_arena.collection_base_skills import ROSTERS as base_skill_rosters
+    from lab_arena import ranked_campaign as base_skill_ranked
+    from scripts.collection_scorecard import plan as scorecard_plan
+
+    base_skill_ids = [roster.batch_id() for roster in base_skill_rosters]
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
+                 (base_skill_ids,), owner=True) == 0
+    install(p, 986)
+    install(p, 986)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
+                 (base_skill_ids,), owner=True) == 0
+
+    roster_rows = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(r)) "
+        "FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (base_skill_ids,), owner=True)
+    assert set(roster_rows) == set(base_skill_ids)
+    assert all(row["route_map"] == {base_skill_ranked.MINI: "primeintellect/flex"}
+               and row["slot_caps"] == {base_skill_ranked.MINI: 5000}
+               and row["canary_slots"] == [0, 1]
+               and row["max_unique_requests"] == 64
+               for row in roster_rows.values())
+
+    batch_rows = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(b)) "
+        "FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (base_skill_ids,), owner=True)
+    for roster in base_skill_rosters:
+        row = batch_rows[roster.batch_id()]
+        manifest = roster.manifest()
+        assert row["mode"] == "live"
+        assert row["harness_commit"] == roster.SOURCE
+        assert row["scenario_ids"] == [case["scenario_id"] for case in manifest["cases"]]
+        assert row["models"] == [base_skill_ranked.MINI] * roster.COUNT
+        assert row["prices"] == {base_skill_ranked.MINI: 0}
+        assert row["budgets"] == {base_skill_ranked.MINI: 5000}
+        assert row["experiment_terms_hash"] == manifest["terms_sha256"]
+        spec = roster.load(manifest)
+        assert scorecard_plan(spec, 0) == {
+            "selected_slots": 2, "selected_cap_microusd": 10000,
+            "scope_sha256": {
+                "base-skills-qualification-v2":
+                    "4b668c374f990e5571392ef98be08d6436d641cffe6ff92c40961e36c861ecb6",
+                "base-skills-workflow-v4":
+                    "08d5b410c60a1841f8f33d22b4c951cab080d82b6b315353b0098b62a4993ad0",
+            }[roster.ID],
+        }
+        assert scorecard_plan(spec, 2) == {
+            "selected_slots": 8, "selected_cap_microusd": 40000,
+            "scope_sha256": {
+                "base-skills-qualification-v2":
+                    "898073f870b83e96f5a98263ad6e20273b1c8b3a48fde6efcd35f5b559f4e32b",
+                "base-skills-workflow-v4":
+                    "9622778637ad0b6e96f122f23a0c222cc7686147ba27b6e005c9a6b7199e4497",
+            }[roster.ID],
+        }
+
+    scopes = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,slot_count,max_spend_microusd) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE enabled AND scope_sha256=ANY(%s)",
+        ([
+            "4b668c374f990e5571392ef98be08d6436d641cffe6ff92c40961e36c861ecb6",
+            "898073f870b83e96f5a98263ad6e20273b1c8b3a48fde6efcd35f5b559f4e32b",
+            "08d5b410c60a1841f8f33d22b4c951cab080d82b6b315353b0098b62a4993ad0",
+            "9622778637ad0b6e96f122f23a0c222cc7686147ba27b6e005c9a6b7199e4497",
+        ],), owner=True)
+    assert {tuple(row) for row in scopes} == {
+        ("4b668c374f990e5571392ef98be08d6436d641cffe6ff92c40961e36c861ecb6", 2, 10000),
+        ("898073f870b83e96f5a98263ad6e20273b1c8b3a48fde6efcd35f5b559f4e32b", 8, 40000),
+        ("08d5b410c60a1841f8f33d22b4c951cab080d82b6b315353b0098b62a4993ad0", 2, 10000),
+        ("9622778637ad0b6e96f122f23a0c222cc7686147ba27b6e005c9a6b7199e4497", 8, 40000),
+    }
+    release = p.sql(
+        "SELECT pg_get_functiondef('public.collection_evaluation_release_v1(text)'::regprocedure)",
+        owner=True)
+    single_turn = p.sql(
+        "SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure)",
+        owner=True)
+    job_row = p.sql(
+        "SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)'::regprocedure)",
+        owner=True)
+    evaluation_guard = p.sql(
+        "SELECT pg_get_functiondef('public.collection_evaluation_job_guard_v1()'::regprocedure)",
+        owner=True)
+    assert all(batch in release and batch in single_turn and batch not in job_row
+               for batch in base_skill_ids)
+    assert "THEN total <> 10 ELSE total NOT IN (72,80,96,160,200,600,800,1240,1520) END" in single_turn
+    assert "THEN total <> 10 ELSE total NOT IN (72,80,96,160,200,600,800,1240,1520) END" in evaluation_guard
+
+    # Select both signed receipts as the queue operator would, then prove the
+    # database still admits only the two opening canaries until both eval-0
+    # grants settle. The migration itself made no selection.
+    qualification, workflow = base_skill_rosters
+    q_batch = qualification.batch_id()
+    q_data = batch_rows[q_batch]
+    q_routes = {base_skill_ranked.MINI: "primeintellect/flex"}
+    q_cases = q_data["scenario_ids"]
+    q_models = q_data["models"]
+    q_caps = q_data["budgets"]
+    with TemporaryDirectory() as receipt_dir:
+        canary_path = Path(receipt_dir) / "qualification-canary.json"
+        remainder_path = Path(receipt_dir) / "qualification-remainder.json"
+        assert scorecard_plan(qualification.load(qualification.manifest()), 0, canary_path)["selected_slots"] == 2
+        assert scorecard_plan(qualification.load(qualification.manifest()), 2, remainder_path)["selected_slots"] == 8
+        for path in (canary_path, remainder_path):
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                           (path.read_text(encoding="utf-8"),), owner=True)
+            assert result["changed_count"] == (2 if path == canary_path else 8)
+
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (q_batch,), owner=True) == 10
+    first = claim_eval(q_batch, q_data["harness_commit"], q_cases, q_models, q_caps, q_routes, base_skill_ranked.MINI)
+    assert first["slot"] == 0 and first["attempt"] == 1
+    assert claim_eval(q_batch, q_data["harness_commit"], q_cases, q_models, q_caps, q_routes, base_skill_ranked.MINI) is None
+    grant = settle_eval(first, "primeintellect/flex", "base-skill-qualification-0",
+                        roster=q_batch, other_roster=workflow.batch_id(), plain_refused=True)
+    assert grant["authorized"] is True and grant["request_hash"] == digest("req-base-skill-qualification-0")
+    second = claim_eval(q_batch, q_data["harness_commit"], q_cases, q_models, q_caps, q_routes, base_skill_ranked.MINI)
+    assert second["slot"] == 1
+    grant = settle_eval(second, "primeintellect/flex", "base-skill-qualification-1",
+                        roster=q_batch, other_roster=workflow.batch_id(), plain_refused=True)
+    assert grant["authorized"] is True and grant["request_hash"] == digest("req-base-skill-qualification-1")
+    third = claim_eval(q_batch, q_data["harness_commit"], q_cases, q_models, q_caps, q_routes, base_skill_ranked.MINI)
+    assert third["slot"] == 2
+    settle_eval(third, "primeintellect/flex", "base-skill-qualification-2",
+                roster=q_batch, other_roster=workflow.batch_id(), plain_refused=True, extra_turn_blocked=True)

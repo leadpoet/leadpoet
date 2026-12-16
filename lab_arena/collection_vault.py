@@ -238,6 +238,21 @@ def _evidence_grant_deployed():
     return isinstance(document, dict) and document.get("schema") == "collection.company-evidence-grant.v1"
 
 
+def _base_skill_request(rosters, model, request_hash):
+    """Find a native slot by its immutable wire digest, never by caller labels."""
+    matches = []
+    for roster in tuple(rosters):
+        index = roster.request_index()
+        row = index.get((model, request_hash))
+        if row is not None:
+            matches.append((roster, row))
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise ValueError("standing_vault_ambiguous_base_skill_wire")
+    return matches[0]
+
+
 def consume(database, document, caller):
     token = os.environ.get("LEAD_ORDER_VAULT_CALLER_TOKEN", "")
     if (
@@ -410,6 +425,16 @@ def consume(database, document, caller):
         scorecard = next((r for r in (collection_scorecard, collection_qualification)
                           if isinstance(scorecard_schema, str) and scorecard_schema.startswith("sha256:")
                           and scorecard_schema[7:] in r.RESPONSE_SCHEMA_HASHES), None)
+        from lab_arena import collection_base_skills
+        base_skill = _base_skill_request(
+            collection_base_skills.ROSTERS, model, document["request_hash"]
+        )
+        if base_skill:
+            # Use the existing scorecard admission below. Its exact request-index,
+            # schema, route, token, price, turn and empty-history checks apply to
+            # both native rosters. This also prevents Q6c's historical GTM schema
+            # from falling through to the legacy GTM prompt-hash admission.
+            scorecard = base_skill[0]
         if scorecard:
             scenario, expected_schema = scorecard.request_index().get(
                 (model, document["request_hash"]), (None, None)

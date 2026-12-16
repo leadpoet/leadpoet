@@ -52,7 +52,7 @@ def plan(spec, start, path=None):
 def install(source, inputs, roster=cards):
     from scripts.collection_queue_receipts import _publish
 
-    if roster.ranked.digest(roster.freeze(roster.read_block(source))) != roster.ranked.digest(roster.pins()):
+    if cards.ranked.digest(roster.freeze(roster.read_block(source))) != cards.ranked.digest(roster.pins()):
         raise ValueError("private inputs differ from the signed-off scorecard wires")
     target = roster.inputs_directory(inputs) / "requests.jsonl"
     data = (source / "requests.jsonl").read_bytes()

@@ -1,0 +1,145 @@
+"""Two immutable, single-turn synthetic evaluations. Only the evaluator holds labels."""
+from dataclasses import dataclass
+from functools import lru_cache
+import json
+from pathlib import Path
+
+from lab_arena import collection_scorecard as cards
+from lab_arena import ranked_campaign as ranked
+from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
+
+
+def _unique(items):
+    values = dict(items)
+    if len(values) != len(items):
+        raise ValueError("duplicate decision key")
+    return values
+
+
+@dataclass(frozen=True)
+class Roster:
+    ID: str
+    prefix: str
+    BLOCK_SHA: str
+    schema_hash: str
+    hashes: tuple
+
+    SOURCE = "1851d78b685886bc94320e3e76b2be539c2fcde4"
+    SCHEMA = cards.SCHEMA
+    COUNT = 10
+    MODEL = ranked.MINI
+    ROUTES = {MODEL: ranked.ALL_ROUTES[MODEL]}
+    MAX_TOKENS = 4096
+    CAP_MICROUSD = 5000
+    ARTIFACT_KIND = "base-skill"
+
+    @property
+    def RESPONSE_SCHEMA_HASHES(self):
+        return frozenset((self.schema_hash,))
+
+    def scenario_for(self, slot):
+        if type(slot) is not int or not 0 <= slot < self.COUNT:
+            raise ValueError("unassigned skill slot")
+        return f"{self.prefix}-s{slot+1}"
+
+    def pins(self):
+        return self.hashes
+
+    slot_hashes = pins
+
+    @lru_cache(maxsize=2)
+    def request_index(self):
+        return {(self.MODEL, h): (self.scenario_for(i), self.schema_hash) for i, h in enumerate(self.hashes)}
+
+    def manifest(self):
+        return dict(schema=self.SCHEMA, id=self.ID, mode="live", block_requests_sha256=self.BLOCK_SHA,
+                    source=self.SOURCE, cases=[dict(scenario_id=self.scenario_for(i)) for i in range(self.COUNT)],
+                    arms=[dict(id=self.MODEL.split("/")[1], model=self.MODEL, role="evaluation",
+                               repeats=1, max_tokens=self.MAX_TOKENS, budget_microusd=self.CAP_MICROUSD)],
+                    revisions={self.MODEL: ranked.REVISIONS[self.MODEL]}, routes=dict(self.ROUTES),
+                    protocol_sha256=ranked.digest(self.pins()), payment_rule=POOL_PAYMENT_RULE,
+                    terms_sha256=POOL_TERMS_HASH)
+
+    @lru_cache(maxsize=2)
+    def batch_id(self):
+        return "pool-" + ranked.digest(self.manifest())
+
+    def load(self, raw):
+        return cards.load_for(raw, self.manifest(), self.batch_id())
+
+    def inputs_directory(self, inputs):
+        return Path(inputs) / "scorecard" / self.BLOCK_SHA
+
+    def read_block(self, directory):
+        return cards.checked_rows(directory, self.BLOCK_SHA, self.COUNT)
+
+    @staticmethod
+    def request_for(row):
+        return row["request"]
+
+    def freeze(self, rows):
+        return [ranked.digest(self.request_for(r)) for r in rows]
+
+    def installed(self, inputs):
+        rows = self.read_block(self.inputs_directory(inputs))
+        if tuple(self.freeze(rows)) != self.hashes:
+            raise ValueError("skill requests changed")
+        return rows
+
+    def parse(self, reply):
+        from lab_arena.collection_gtm_workflows import RESPONSE_SCHEMA_SHA256, parse_decision
+        pick, = reply["choices"]
+        message = pick["message"]
+        if (pick["finish_reason"] != "stop" or message.get("role") != "assistant"
+                or pick.get("native_finish_reason") in ("length", "max_tokens", "content_filter")
+                or any(message.get(k) for k in ("refusal", "tool_calls", "function_call"))
+                or reply.get("error") or pick.get("error")):
+            raise ValueError("incomplete skill decision")
+        raw = message["content"]
+        answer = json.loads(raw, object_pairs_hook=_unique)
+        if self.schema_hash == RESPONSE_SCHEMA_SHA256:
+            return parse_decision(raw)
+        if (not isinstance(answer, dict) or set(answer) != {"W6a", "W6b"}
+                or any(v not in ("A", "B", "C", "D") for v in answer.values())):
+            raise ValueError("invalid workflow fields")
+        return answer
+
+    def attempts(self, jobs, objects, inputs):
+        return cards.export_attempts(jobs, objects, inputs, self)
+
+
+QUALIFICATION = Roster(
+    "base-skills-qualification-v2", "BQ",
+    "a89fc7f7b44425dd483edbffd7c3115b64448d3f62ce5780bd00920c13b4d09f",
+    "65b17cf3a7086daf1101fe62ac4b864ce4f5139b3e694d540a75b7a8125c1638",
+    (
+        "25bde727b2d5130d138cec11a7193295dafc20b89cc793f9a329fd44325a1fdc",
+        "71ab9c509c1197e39207d6282a5d85ebc655f7f510c44ac6e3cc98ff07e5d875",
+        "16ade5841a1ca07d88c895ac19d581ba67add6d3896e9e4f3e023390677fe37f",
+        "af61517431f1be4f3ed4adaa02d8a369e244646b7f066e6d927960020493b73b",
+        "de1fbabeb2ebd83917c6f48287ec830df107cb28c1c6211f920b45937658f80e",
+        "4eb837f12d67205c297cb198bc8c48f87c938f88f50180ff503682ac20d30f5e",
+        "31d1ca1052135b79429d12b47947cc9b8886095ae907a2765e350ae17c30e75d",
+        "613d724dafcf4068afe722ce6645666bf1edd27ddd8ad3fc12070bd7998b4f5b",
+        "234a8b037c6b645482365c9273cdfaa84a96c25db914b6ffee5329a6a462bad9",
+        "496d940c3c5de996b84fbc2bf8e34a9d767d211a6332a7c0aaef8bdd0ef1e665",
+    ),
+)
+WORKFLOW = Roster(
+    "base-skills-workflow-v4", "BW",
+    "f123a8b2ce995dad033d0fc4085d0e6fbc7f7b8e2214b8175ce8a7c2aaf23a25",
+    "da00697f518e35becd61730b7087abcf27f075f28c5256e8672a0a7b548a8c1f",
+    (
+        "39c5147ceed238a9075816d935f6a44dd90d50ef990ea63d2b62a6ddd6e3485a",
+        "c387d781f1d0bf85c0169e714f9ab6b0dd0495dcee551c1604c00a62bae4d4c0",
+        "e4751d84629651b455028a387b7252ecad7b2631ce9ab294db358d1a78153d9d",
+        "4c79e0d16862d1f0a7a8fdaa1b0157d8b73368056ebf16fb4283a9a07ea4fb49",
+        "fd06b65b610a143c38be4f328ad7f349c28254753e671c935d9957e731050a98",
+        "7ed7e6f21edcaeed1e27ffe7068016bb88b10471c1405f83ccfda5c28c3d28a8",
+        "f40867fcc4029a46d9d0a1874c23e766f2fdeebc9c86ae06c292452e7234afc2",
+        "852b48fd4d90f151d8c59989c7408d8ffa0c75a0c757e83f21c4cafbe56007da",
+        "38ab877135bb6da6bd21e536f8fca73053047dd153dda55eb712bddb58e3b778",
+        "1bd301b8d1905565f74411b8110d59451a7a7dbddaa46fba55f109d998bf6874",
+    ),
+)
+ROSTERS = (QUALIFICATION, WORKFLOW)

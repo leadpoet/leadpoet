@@ -130,6 +130,10 @@ def roster_for(batch):
         return collection_scorecard
     if batch == collection_qualification.batch_id():
         return collection_qualification
+    from lab_arena.collection_base_skills import ROSTERS
+    for roster in ROSTERS:
+        if batch == roster.batch_id():
+            return roster
     raise ValueError("unknown scorecard batch")
 
 
@@ -137,6 +141,10 @@ def load(raw):
     from lab_arena import collection_qualification
     if raw.get("id") == collection_qualification.ID:
         return collection_qualification.load(raw)
+    from lab_arena.collection_base_skills import ROSTERS
+    for roster in ROSTERS:
+        if raw.get("id") == roster.ID:
+            return roster.load(raw)
     return load_for(raw, manifest(), batch_id())
 
 
@@ -148,14 +156,15 @@ def load_for(raw, frozen, bid):
         raise ValueError("scorecard offer differs from its frozen roster")
     slots = tuple((case, raw["arms"][0], 1) for case in raw["cases"])
     policy = BatchPolicy(bid, bid[5:], raw["protocol_sha256"])
-    return Experiment(raw, "sha256:" + bid[5:], bid, dict(ROUTES), slots, policy)
+    return Experiment(raw, "sha256:" + bid[5:], bid, dict(frozen["routes"]), slots, policy)
 
 
 def assigned(spec, job):
     roster = roster_for(spec.batch_id)
     identity = (job["batch_id"], job["mode"], job["harness_commit"], job["scenario_id"], job["model"],
                 job["budget_microusd"])
-    expected = (spec.batch_id, "live", roster.SOURCE, roster.scenario_for(job["slot"]), MODEL, CAP_MICROUSD)
+    expected = (spec.batch_id, "live", roster.SOURCE, roster.scenario_for(job["slot"]),
+                roster.MODEL, roster.CAP_MICROUSD)
     if identity != expected:
         raise ValueError("scorecard lease differs from its frozen slot")
 
@@ -202,7 +211,7 @@ def run(spec, inputs, intake, database, objects, transport, pricing, owner_looku
     def prepare(job):
         slot = job["slot"]
         row = rows[slot]
-        return roster.request_for(row), roster.slot_hashes()[slot], dict(request_id=row["id"], model=MODEL)
+        return roster.request_for(row), roster.slot_hashes()[slot], dict(request_id=row["id"], model=roster.MODEL)
 
     return run_private_evaluation(
         spec, intake, database, objects, transport, pricing, owner_lookup, epoch, before_claim, on_settled,
@@ -227,8 +236,8 @@ def export_attempts(jobs, objects, inputs, roster):
         slot = job["slot"]
         rid = rows[slot]["id"]
         row = dict(request_id=rid, batch_id=spec.batch_id, collection_job_id=job["job_id"], slot=slot,
-                   collection_scenario_id=roster.scenario_for(slot), status=job["status"], model=MODEL,
-                   model_revision=ranked.REVISIONS[MODEL], training_ok=False, request_sha256=roster.slot_hashes()[slot],
+                   collection_scenario_id=roster.scenario_for(slot), status=job["status"], model=roster.MODEL,
+                   model_revision=ranked.REVISIONS[roster.MODEL], training_ok=False, request_sha256=roster.slot_hashes()[slot],
                    artifact_sha256=job.get("artifact_sha256"), billing_complete=False,
                    attempt=job.get("attempt", 1))
         if row["artifact_sha256"]:

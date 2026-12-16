@@ -128,3 +128,35 @@ def test_even_one_wave_fills_every_available_slot_up_to_the_tier(tier):
             clock=lambda: 0, sleep=lambda _: pytest.fail("expected checkout drain"),
         )
     assert len(set(seen)) == len(seen) == min(20, tier)
+
+
+def test_approved_evaluations_precede_generation_and_preserve_earned_checks():
+    schema = collection_scorecard.SCHEMA
+    active = {
+        "generation": (0, SimpleNamespace(raw={"program": {"collection": "C2"}})),
+        "repair": (0, SimpleNamespace(raw={"program": {"collection": "C4"}})),
+        "check": (0, SimpleNamespace(raw={"program": {"collection": "C1", "sandbox": "P9"}})),
+        "first": (0, SimpleNamespace(raw={"schema": schema})),
+        "second": (0, SimpleNamespace(raw={"schema": schema})),
+    }
+    def order(groups, earned=False):
+        return worker._prioritize_gtm(groups, active, earned, evaluation_schemas=(schema,), window=8)
+
+    # Start from each lane's rotated offer list. A paused or completed batch
+    # disappears from the database selection without leaving a priority flag.
+    rotated = ["repair", "second", "check", "first", "generation"]
+    assert order(rotated) == ["second", "first", "repair", "generation", "check"]
+    assert order(rotated, True) == ["check", "second", "first", "repair", "generation"]
+    assert order(["generation", "repair", "check"]) == ["generation", "repair", "check"]
+
+
+def test_unavailable_benchmarks_leave_one_bounded_preview_for_backfill():
+    schema = collection_scorecard.SCHEMA
+    batches = [str(i) for i in range(12)]
+    active = {g: (0, SimpleNamespace(raw={"schema": schema})) for g in batches}
+    active["fallback"] = (0, SimpleNamespace(raw={"program": {"collection": "C1", "sandbox": "P7"}}))
+    for groups in (batches, ["fallback", *batches]):
+        order = worker._prioritize_gtm(groups, active, False, evaluation_schemas=(schema,), window=8)
+        assert order[:7] == batches[:7]
+        assert order[7] == ("fallback" if "fallback" in groups else batches[7])
+        assert sorted(groups) == sorted(order)

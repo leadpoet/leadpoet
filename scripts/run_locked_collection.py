@@ -896,11 +896,15 @@ class _CorrectionCandidate(NamedTuple):
     raw: dict
 
 
-def _prioritize_gtm(groups, active, regression):
-    """Rotate within each priority. Keep non-C1 work ahead of fallback packs."""
-    primary, fallback, checks = [], [], []
+def _prioritize_gtm(groups, active, regression, *, evaluation_schemas=(), window=None):
+    """Order the lane's rotated, selected groups. All native gates still apply."""
+    benchmarks, primary, fallback, checks = [], [], [], []
     for group in groups:
-        program = active[group][1].raw.get("program") or {}
+        raw = active[group][1].raw
+        program = raw.get("program") or {}
+        if not program and raw.get("schema") in evaluation_schemas:
+            benchmarks.append(group)
+            continue
         family = program.get("sandbox") if program.get("collection") == "C1" else None
         if family in ("P9", "P10"):
             checks.append(group)
@@ -908,13 +912,14 @@ def _prioritize_gtm(groups, active, regression):
             fallback.append(group)
         else:
             primary.append(group)
-    if regression:
-        return checks + primary + fallback
-    # Keep a regression-only queue usable when all other routes are held. A
-    # listed pack can still be held (an evaluation roster whose route has no
-    # zero-retention endpoint), so order checks last instead of dropping them.
-    # A lane stops at its first claim, so open ordinary work still comes first.
-    return primary + fallback + checks
+    if regression and checks:
+        return checks + benchmarks + primary + fallback
+    other = primary + fallback + checks
+    if other and window and len(benchmarks) >= window:
+        # A listed roster can still fail preflight. Keep one ordinary probe
+        # reachable if every preceding evaluation refused without a lease.
+        benchmarks.insert(window - 1, other.pop(0))
+    return benchmarks + other
 
 
 def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None, regression=None):
@@ -1025,7 +1030,8 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
             offset = bisect_right(groups, previous)
     groups = groups[offset:] + groups[:offset]
     if finite_window is not None and regression is not None:
-        groups = _prioritize_gtm(groups, active, regression)
+        groups = _prioritize_gtm(groups, active, regression, evaluation_schemas=evaluation_schemas,
+                                 window=finite_window)
     def remember(group):
         with NamedTemporaryFile(dir=directory, delete=False) as out:
             out.write(group.encode())

@@ -887,6 +887,10 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         # Close the job so the next cell is not held by the live running-job cap.
         assert p.rpc("finish", e2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
 
+    # Migration 931 patches the grant map installed by 920. Use the same
+    # predecessor as the production hint projection verified in 978.
+    install(p, 920)
+
     # 18. Migration 922: the P-panel remainder, 760 more units on the same arms. The 1,520-slot
     # roster stays multi-turn: Sonnet's second request is authorized. Both canary arms settle.
     install(p, 922)

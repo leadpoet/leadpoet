@@ -9,7 +9,8 @@ from scripts.collection_queue_receipts import prepare
 
 def preview(scope, *, path=None, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
             open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False,
-            mini_luna=False, submit_checks=False, qwen_submit_checks=False):
+            mini_luna=False, submit_checks=False, qwen_submit_checks=False,
+            sonnet_kimi_recovery=False, small_nemotron_recovery=False):
     if scope not in ("canary", "remainder"):
         raise ValueError("unknown ranked campaign scope")
     if bounded_actions and scope != "canary":
@@ -27,17 +28,28 @@ def preview(scope, *, path=None, public_actions=False, bounded_actions=False, ga
         mini_luna=mini_luna,
         submit_checks=submit_checks,
         qwen_submit_checks=qwen_submit_checks,
+        sonnet_kimi_recovery=sonnet_kimi_recovery,
+        small_nemotron_recovery=small_nemotron_recovery,
     )
     slots = all_slots[:2] if scope == "canary" else all_slots[2:]
+    # The original studies covered all control cases. Keep the mandatory
+    # opening pairs separate and admit only previously unissued target draws.
+    if scope == "remainder":
+        if sonnet_kimi_recovery:
+            slots = [row for row in slots if row[1] in range(20, 72, 2) or row[1] in range(55, 72, 2)]
+        elif small_nemotron_recovery:
+            slots = [row for row in slots if row[1] in range(42, 72, 2)]
     prefix = ("ranked-prospecting-mini-submit-checks-v3-" if submit_checks else
               "ranked-prospecting-qwen-submit-checks-v1-" if qwen_submit_checks else
               "ranked-prospecting-gate0-mini-sol-v1-" if gate0 else
               "ranked-prospecting-frontier-sol-sonnet-v1-" if sol_sonnet else
+              "ranked-prospecting-sonnet-kimi-recovery-v1-" if sonnet_kimi_recovery else
               "ranked-prospecting-open27b-qwen-deepseek-v1-" if open27b else
               "ranked-prospecting-open27b-qwen-sol-v1-" if qwen_sol else
               "ranked-prospecting-open27b-mini-qwen-v5-" if mini_qwen else
               "ranked-prospecting-open-kimi-flash-v3-" if kimi_flash else
               "ranked-prospecting-open-small-nemotron-v3-" if small_nemotron else
+              "ranked-prospecting-open-small-nemotron-v4-" if small_nemotron_recovery else
               "ranked-prospecting-mini-luna-v1-" if mini_luna else
               "ranked-prospecting-bounded-actions-v3-" if bounded_actions else
               "ranked-prospecting-public-actions-v2-" if public_actions else "ranked-prospecting-20261204-")
@@ -64,11 +76,13 @@ def cli(argv=None):
         versions = command.add_mutually_exclusive_group()
         versions.add_argument("--gate0", action="store_true", help="matched Mini + Sol bounded-action Gate 0 roster")
         versions.add_argument("--sol-sonnet", action="store_true", help="matched Sol + Sonnet bounded-action frontier roster")
+        versions.add_argument("--sonnet-kimi-recovery", action="store_true", help="recover missing Kimi and Sonnet cases")
         versions.add_argument("--open27b", action="store_true", help="matched Qwen3.8-27B + DeepSeek-v4-Pro bounded-action open-weight roster")
         versions.add_argument("--qwen-sol", action="store_true", help="matched Qwen3.8-27B + Sol bounded-action comparison roster")
         versions.add_argument("--mini-qwen", action="store_true", help="matched Mini + Qwen3.8-27B bounded-action comparison roster")
         versions.add_argument("--kimi-flash", action="store_true", help="matched Kimi-k3.1-Pro + DeepSeek-v4.1-Flash bounded-action comparison roster")
         versions.add_argument("--small-nemotron", action="store_true", help="matched Inkling-2-Small + Nemotron-3.5-Super-VL bounded-action comparison roster")
+        versions.add_argument("--small-nemotron-recovery", action="store_true", help="versioned Inkling + Nemotron recovery roster with a 2400-second episode")
         versions.add_argument("--mini-luna", action="store_true", help="matched Inkling-2-Mini + GPT-6 Luna bounded-action comparison roster")
         versions.add_argument("--submit-checks", action="store_true",
                               help="untuned Mini twice per campaign: the original loop and the one behind the submit checks")
@@ -91,6 +105,8 @@ def cli(argv=None):
             mini_qwen=args.mini_qwen,
             kimi_flash=args.kimi_flash,
             small_nemotron=args.small_nemotron,
+            sonnet_kimi_recovery=args.sonnet_kimi_recovery,
+            small_nemotron_recovery=args.small_nemotron_recovery,
             mini_luna=args.mini_luna,
             submit_checks=args.submit_checks,
             qwen_submit_checks=args.qwen_submit_checks,
@@ -103,11 +119,13 @@ def cli(argv=None):
                 harness,
                 case["market"],
                 case["seed"],
-                bounded_actions=(args.bounded_actions or args.gate0 or args.sol_sonnet or args.open27b
+                bounded_actions=(args.bounded_actions or args.gate0 or args.sol_sonnet or args.sonnet_kimi_recovery or args.open27b
                                  or args.qwen_sol or args.mini_qwen or args.kimi_flash or args.small_nemotron
+                                 or args.small_nemotron_recovery
                                  or args.mini_luna or args.submit_checks or args.qwen_submit_checks),
-                strict_schema=(args.gate0 or args.sol_sonnet or args.open27b or args.qwen_sol
-                               or args.mini_qwen or args.kimi_flash or args.small_nemotron or args.mini_luna
+                strict_schema=(args.gate0 or args.sol_sonnet or args.sonnet_kimi_recovery or args.open27b or args.qwen_sol
+                               or args.mini_qwen or args.kimi_flash or args.small_nemotron
+                               or args.small_nemotron_recovery or args.mini_luna
                                or args.submit_checks or args.qwen_submit_checks),
             )
         with lock_pool_directory(args.directory):
@@ -138,6 +156,8 @@ def cli(argv=None):
             mini_qwen=args.mini_qwen,
             kimi_flash=args.kimi_flash,
             small_nemotron=args.small_nemotron,
+            sonnet_kimi_recovery=args.sonnet_kimi_recovery,
+            small_nemotron_recovery=args.small_nemotron_recovery,
             mini_luna=args.mini_luna,
             submit_checks=args.submit_checks,
             qwen_submit_checks=args.qwen_submit_checks,
@@ -159,6 +179,8 @@ def cli(argv=None):
             mini_qwen=args.mini_qwen,
             kimi_flash=args.kimi_flash,
             small_nemotron=args.small_nemotron,
+            sonnet_kimi_recovery=args.sonnet_kimi_recovery,
+            small_nemotron_recovery=args.small_nemotron_recovery,
             mini_luna=args.mini_luna,
             mini_canary=mini,
         ), sort_keys=True))
@@ -178,6 +200,8 @@ def cli(argv=None):
         mini_luna=args.mini_luna,
         submit_checks=args.submit_checks,
         qwen_submit_checks=args.qwen_submit_checks,
+        sonnet_kimi_recovery=args.sonnet_kimi_recovery,
+        small_nemotron_recovery=args.small_nemotron_recovery,
     )
     print(json.dumps(result, sort_keys=True))
     return 0

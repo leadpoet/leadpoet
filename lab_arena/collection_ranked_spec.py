@@ -22,6 +22,8 @@ LEGACY_MINI_QWEN_COHORTS = ("mini_qwen_v1", "mini_qwen_v2", "mini_qwen_v3", "min
 KIMI_FLASH_COHORT = "kimi_flash_v3"
 LEGACY_KIMI_FLASH_COHORTS = ("kimi_flash_v1", "kimi_flash_v2")
 SMALL_NEMOTRON_COHORT = "small_nemotron_v3"
+SMALL_NEMOTRON_RECOVERY_COHORT = "small_nemotron_v4"
+SONNET_KIMI_RECOVERY_COHORT = "ranked_sonnet_kimi_recovery_v1"
 LEGACY_SMALL_NEMOTRON_COHORTS = ("small_nemotron_v1", "small_nemotron_v2")
 MINI_LUNA_COHORT = "mini_luna_v1"
 SUBMIT_CHECKS_COHORT = "mini_submit_checks_v3"
@@ -39,6 +41,8 @@ STRICT_SCHEMA_COHORTS = (
     KIMI_FLASH_COHORT,
     *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
+    SMALL_NEMOTRON_RECOVERY_COHORT,
+    SONNET_KIMI_RECOVERY_COHORT,
     *LEGACY_SMALL_NEMOTRON_COHORTS,
     MINI_LUNA_COHORT,
     SUBMIT_CHECKS_COHORT,
@@ -55,6 +59,8 @@ EXTENDED_OUTPUT_COHORTS = (
     KIMI_FLASH_COHORT,
     *LEGACY_KIMI_FLASH_COHORTS,
     SMALL_NEMOTRON_COHORT,
+    SMALL_NEMOTRON_RECOVERY_COHORT,
+    SONNET_KIMI_RECOVERY_COHORT,
     *LEGACY_SMALL_NEMOTRON_COHORTS,
     MINI_LUNA_COHORT,
     SUBMIT_CHECKS_COHORT,
@@ -62,6 +68,8 @@ EXTENDED_OUTPUT_COHORTS = (
 )
 LONG_EPISODE_COHORTS = (
     MINI_QWEN_COHORT,
+    SMALL_NEMOTRON_RECOVERY_COHORT,
+    SONNET_KIMI_RECOVERY_COHORT,
     QWEN_SUBMIT_CHECKS_COHORT,
 )
 EXTENDED_EPISODE_COHORTS = (
@@ -79,9 +87,16 @@ EXTENDED_EPISODE_COHORTS = (
 
 def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False, open27b=False,
          qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, mini_luna=False,
-         cohort=None, submit_checks=False, qwen_submit_checks=False):
-    if sum(map(bool, (public_actions, bounded_actions, gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, small_nemotron, mini_luna, submit_checks, qwen_submit_checks))) > 1:
+         cohort=None, submit_checks=False, qwen_submit_checks=False,
+         small_nemotron_recovery=False, sonnet_kimi_recovery=False):
+    if sum(map(bool, (public_actions, bounded_actions, gate0, sol_sonnet,
+                      open27b, qwen_sol, mini_qwen, kimi_flash,
+                      small_nemotron, small_nemotron_recovery, sonnet_kimi_recovery, mini_luna, submit_checks,
+                      qwen_submit_checks))) > 1:
         raise ValueError("ranked campaign modes are mutually exclusive")
+    sol_sonnet_mode = sol_sonnet
+    kimi_flash_mode = kimi_flash
+    small_nemotron_mode = small_nemotron or small_nemotron_recovery
     if cohort is not None:
         if gate0 and cohort not in (GATE0_COHORT, *LEGACY_GATE0_COHORTS):
             raise ValueError("unknown gate0 ranked cohort")
@@ -97,60 +112,56 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
             raise ValueError("unknown kimi_flash ranked cohort")
         if small_nemotron and cohort not in (SMALL_NEMOTRON_COHORT, *LEGACY_SMALL_NEMOTRON_COHORTS):
             raise ValueError("unknown small_nemotron ranked cohort")
+        if small_nemotron_recovery and cohort != SMALL_NEMOTRON_RECOVERY_COHORT:
+            raise ValueError("unknown small_nemotron recovery ranked cohort")
+        if sonnet_kimi_recovery and cohort != SONNET_KIMI_RECOVERY_COHORT:
+            raise ValueError("unknown Sonnet + Kimi recovery ranked cohort")
         if mini_luna and cohort != MINI_LUNA_COHORT:
             raise ValueError("unknown mini_luna ranked cohort")
         if submit_checks and cohort not in (SUBMIT_CHECKS_COHORT, *LEGACY_SUBMIT_CHECKS_COHORTS):
             raise ValueError("unknown submit_checks ranked cohort")
         if qwen_submit_checks and cohort != QWEN_SUBMIT_CHECKS_COHORT:
             raise ValueError("unknown qwen_submit_checks ranked cohort")
-        if not (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or mini_luna or submit_checks or qwen_submit_checks):
+        if not (gate0 or sol_sonnet_mode or open27b or qwen_sol or mini_qwen or kimi_flash_mode or small_nemotron_mode or sonnet_kimi_recovery or mini_luna or submit_checks or qwen_submit_checks):
             raise ValueError(
                 "cohort requires gate0, sol_sonnet, open27b, qwen_sol, mini_qwen, kimi_flash, small_nemotron, mini_luna, submit_checks, or qwen_submit_checks"
             )
-    effective_cohort = (
-        (GATE0_COHORT if cohort is None else cohort)
-        if gate0
-        else (
-            SOL_SONNET_COHORT
-            if sol_sonnet
-            else (
-                OPEN27B_COHORT
-                if open27b
-                else (
-                    QWEN_SOL_COHORT
-                    if qwen_sol
-                    else (
-                        (MINI_QWEN_COHORT if cohort is None else cohort)
-                        if mini_qwen
-                        else (
-                            (KIMI_FLASH_COHORT if cohort is None else cohort)
-                            if kimi_flash
-                            else (
-                                (SMALL_NEMOTRON_COHORT if cohort is None else cohort)
-                                if small_nemotron
-                                else (
-                                    MINI_LUNA_COHORT
-                                    if mini_luna
-                                    else (
-                                        (SUBMIT_CHECKS_COHORT if cohort is None else cohort)
-                                        if submit_checks
-                                        else (QWEN_SUBMIT_CHECKS_COHORT if qwen_submit_checks else None)
-                                    )
-                                )
-                            )
-                        )
-                    )
-                )
-            )
-        )
-    )
+    if gate0:
+        effective_cohort = GATE0_COHORT if cohort is None else cohort
+    elif sonnet_kimi_recovery:
+        effective_cohort = SONNET_KIMI_RECOVERY_COHORT if cohort is None else cohort
+    elif sol_sonnet_mode:
+        effective_cohort = SOL_SONNET_COHORT
+    elif open27b:
+        effective_cohort = OPEN27B_COHORT
+    elif qwen_sol:
+        effective_cohort = QWEN_SOL_COHORT
+    elif mini_qwen:
+        effective_cohort = MINI_QWEN_COHORT if cohort is None else cohort
+    elif kimi_flash_mode:
+        effective_cohort = KIMI_FLASH_COHORT if cohort is None else cohort
+    elif small_nemotron_mode:
+        effective_cohort = (SMALL_NEMOTRON_RECOVERY_COHORT if small_nemotron_recovery else SMALL_NEMOTRON_COHORT)
+        if cohort is not None:
+            effective_cohort = cohort
+    elif mini_luna:
+        effective_cohort = MINI_LUNA_COHORT
+    elif submit_checks:
+        effective_cohort = SUBMIT_CHECKS_COHORT if cohort is None else cohort
+    elif qwen_submit_checks:
+        effective_cohort = QWEN_SUBMIT_CHECKS_COHORT
+    else:
+        effective_cohort = None
     strict_schema = effective_cohort in STRICT_SCHEMA_COHORTS
     models = (
         route.GATE0_MODELS
         if gate0
         else (
+            route.RANKED_SONNET_KIMI_RECOVERY_MODELS
+            if sonnet_kimi_recovery
+            else (
             route.RANKED_SOL_SONNET_MODELS
-            if sol_sonnet
+            if sol_sonnet_mode
             else (
                 route.RANKED_OPEN27B_MODELS
                 if open27b
@@ -162,10 +173,10 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
                         if mini_qwen
                         else (
                             route.RANKED_KIMI_FLASH_MODELS
-                            if kimi_flash
+                            if kimi_flash_mode
                             else (
                                 route.RANKED_SMALL_NEMOTRON_MODELS
-                                if small_nemotron
+                                if small_nemotron_mode
                                 else (
                                     route.RANKED_MINI_LUNA_MODELS
                                     if mini_luna
@@ -179,10 +190,10 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
                         )
                     )
                 )
-            )
+            ))
         )
     )
-    bounded = bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash or small_nemotron or mini_luna or submit_checks or qwen_submit_checks
+    bounded = bounded_actions or gate0 or sol_sonnet_mode or sonnet_kimi_recovery or open27b or qwen_sol or mini_qwen or kimi_flash_mode or small_nemotron_mode or mini_luna or submit_checks or qwen_submit_checks
     cases = bank.cases(bounded)
     schema_sha = bank.STRICT_ACTION_SCHEMA_SHA256 if strict_schema else bank.ACTION_SCHEMA_SHA256
     max_output_tokens = (
@@ -239,7 +250,8 @@ def plan(*, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet
 @lru_cache(maxsize=32)
 def batch_id(public_actions=False, *, bounded_actions=False, gate0=False, sol_sonnet=False, open27b=False,
              qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False, mini_luna=False,
-             submit_checks=False, qwen_submit_checks=False):
+             submit_checks=False, qwen_submit_checks=False, small_nemotron_recovery=False,
+             sonnet_kimi_recovery=False):
     return plan(
         public_actions=public_actions,
         bounded_actions=bounded_actions,
@@ -253,6 +265,8 @@ def batch_id(public_actions=False, *, bounded_actions=False, gate0=False, sol_so
         mini_luna=mini_luna,
         submit_checks=submit_checks,
         qwen_submit_checks=qwen_submit_checks,
+        small_nemotron_recovery=small_nemotron_recovery,
+        sonnet_kimi_recovery=sonnet_kimi_recovery,
     )[1]
 
 
@@ -263,16 +277,18 @@ def load(raw):
     cohort = settings.get("cohort") if isinstance(settings, dict) else None
     gate0 = cohort in (GATE0_COHORT, *LEGACY_GATE0_COHORTS)
     sol_sonnet = cohort == SOL_SONNET_COHORT
+    sonnet_kimi_recovery = cohort == SONNET_KIMI_RECOVERY_COHORT
     open27b = cohort == OPEN27B_COHORT
     qwen_sol = cohort == QWEN_SOL_COHORT
     mini_qwen = cohort in (MINI_QWEN_COHORT, *LEGACY_MINI_QWEN_COHORTS)
     kimi_flash = cohort in (KIMI_FLASH_COHORT, *LEGACY_KIMI_FLASH_COHORTS)
     small_nemotron = cohort in (SMALL_NEMOTRON_COHORT, *LEGACY_SMALL_NEMOTRON_COHORTS)
+    small_nemotron_recovery = cohort == SMALL_NEMOTRON_RECOVERY_COHORT
     mini_luna = cohort == MINI_LUNA_COHORT
     submit_checks = cohort in (SUBMIT_CHECKS_COHORT, *LEGACY_SUBMIT_CHECKS_COHORTS)
     qwen_submit_checks = cohort == QWEN_SUBMIT_CHECKS_COHORT
-    fixed = (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen or kimi_flash
-             or small_nemotron or mini_luna or submit_checks or qwen_submit_checks)
+    fixed = (gate0 or sol_sonnet or sonnet_kimi_recovery or open27b or qwen_sol or mini_qwen or kimi_flash
+             or small_nemotron or small_nemotron_recovery or mini_luna or submit_checks or qwen_submit_checks)
     bounded = not fixed and isinstance(settings, dict) and settings.get("prompt_policy") == "bounded_actions_v3"
     # plan(bounded_actions=True) also writes the public response policy, so a bounded
     # offer (the December 5 canary) carries both fields. It is one mode, not two.
@@ -292,6 +308,8 @@ def load(raw):
         cohort=cohort if fixed else None,
         submit_checks=submit_checks,
         qwen_submit_checks=qwen_submit_checks,
+        small_nemotron_recovery=small_nemotron_recovery,
+        sonnet_kimi_recovery=sonnet_kimi_recovery,
     )
     if raw != manifest:
         raise ValueError("ranked offer differs from the frozen experiment")
@@ -301,8 +319,8 @@ def load(raw):
         route.GATE0_ROUTES
         if gate0
         else (
-            route.RANKED_SOL_SONNET_ROUTES
-            if sol_sonnet
+            (route.RANKED_SONNET_KIMI_RECOVERY_ROUTES if sonnet_kimi_recovery else route.RANKED_SOL_SONNET_ROUTES)
+            if sol_sonnet or sonnet_kimi_recovery
             else (
                 route.RANKED_OPEN27B_ROUTES
                 if open27b
@@ -317,7 +335,7 @@ def load(raw):
                             if kimi_flash
                             else (
                                 route.RANKED_SMALL_NEMOTRON_ROUTES
-                                if small_nemotron
+                                if small_nemotron or small_nemotron_recovery
                                 else (
                                     route.RANKED_MINI_LUNA_ROUTES
                                     if mini_luna

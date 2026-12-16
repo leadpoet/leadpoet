@@ -72,7 +72,8 @@ def _report_attempts(results, attempts):
 
 def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
                 open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False,
-                mini_luna=False, mini_canary=None):
+                mini_luna=False, mini_canary=None, small_nemotron_recovery=False,
+                sonnet_kimi_recovery=False):
     from lab_arena.collection_ranked_spec import plan
     manifest, batch, _ = plan(
         public_actions=public_actions,
@@ -85,19 +86,25 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
         kimi_flash=kimi_flash,
         small_nemotron=small_nemotron,
         mini_luna=mini_luna,
+        small_nemotron_recovery=small_nemotron_recovery,
+        sonnet_kimi_recovery=sonnet_kimi_recovery,
     )
     episode_seconds = manifest["settings"]["seconds_per_campaign"]
-    bounded = (bounded_actions or gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen
-               or kimi_flash or small_nemotron or mini_luna)
-    strict_schema = (gate0 or sol_sonnet or open27b or qwen_sol or mini_qwen
-                     or kimi_flash or small_nemotron or mini_luna)
+    sol_sonnet_mode = sol_sonnet
+    kimi_flash_mode = kimi_flash
+    small_nemotron_mode = small_nemotron or small_nemotron_recovery
+    bounded = (bounded_actions or gate0 or sol_sonnet_mode or sonnet_kimi_recovery or open27b or qwen_sol or mini_qwen
+               or kimi_flash_mode or small_nemotron_mode or mini_luna)
+    strict_schema = (gate0 or sol_sonnet_mode or sonnet_kimi_recovery or open27b or qwen_sol or mini_qwen
+                     or kimi_flash_mode or small_nemotron_mode or mini_luna)
     cases = ranked_cases.cases(bounded)
     models = (
         ranked_campaign.GATE0_MODELS
         if gate0
         else (
-            ranked_campaign.RANKED_SOL_SONNET_MODELS
-            if sol_sonnet
+            (ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_MODELS
+             if sonnet_kimi_recovery else ranked_campaign.RANKED_SOL_SONNET_MODELS)
+            if sol_sonnet_mode or sonnet_kimi_recovery
             else (
                 ranked_campaign.RANKED_OPEN27B_MODELS
                 if open27b
@@ -109,10 +116,10 @@ def report_jobs(harness, jobs, objects, *, public_actions=False, bounded_actions
                         if mini_qwen
                         else (
                             ranked_campaign.RANKED_KIMI_FLASH_MODELS
-                            if kimi_flash
+                            if kimi_flash_mode
                             else (
                                 ranked_campaign.RANKED_SMALL_NEMOTRON_MODELS
-                                if small_nemotron
+                                if small_nemotron_mode
                                 else (
                                     ranked_campaign.RANKED_MINI_LUNA_MODELS
                                     if mini_luna
@@ -322,6 +329,7 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
             batch_id(bounded_actions=True),
             batch_id(gate0=True),
             batch_id(sol_sonnet=True),
+            batch_id(sonnet_kimi_recovery=True),
             batch_id(open27b=True),
             batch_id(qwen_sol=True),
             batch_id(mini_qwen=True),

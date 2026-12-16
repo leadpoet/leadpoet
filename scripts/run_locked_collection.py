@@ -912,14 +912,13 @@ def _prioritize_gtm(groups, active, regression, *, evaluation_schemas=(), window
             fallback.append(group)
         else:
             primary.append(group)
-    if regression and checks:
-        return checks + benchmarks + primary + fallback
-    other = primary + fallback + checks
-    if other and window and len(benchmarks) >= window:
+    first = checks + benchmarks if regression else benchmarks
+    other = primary + fallback if regression else primary + fallback + checks
+    if benchmarks and other and window and len(first) >= window:
         # A listed roster can still fail preflight. Keep one ordinary probe
         # reachable if every preceding evaluation refused without a lease.
-        benchmarks.insert(window - 1, other.pop(0))
-    return benchmarks + other
+        first.insert(window - 1, other.pop(0))
+    return first + other
 
 
 def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=None, lane=None, fundable=None, selected=None, regression=None):

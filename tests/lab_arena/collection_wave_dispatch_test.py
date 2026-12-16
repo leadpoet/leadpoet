@@ -160,3 +160,9 @@ def test_unavailable_benchmarks_leave_one_bounded_preview_for_backfill():
         assert order[:7] == batches[:7]
         assert order[7] == ("fallback" if "fallback" in groups else batches[7])
         assert sorted(groups) == sorted(order)
+
+    active["check"] = (0, SimpleNamespace(raw={"program": {"collection": "C1", "sandbox": "P9"}}))
+    groups = [*batches, "fallback", "check"]
+    order = worker._prioritize_gtm(groups, active, True, evaluation_schemas=(schema,), window=8)
+    assert order[:8] == ["check", *batches[:6], "fallback"]
+    assert sorted(groups) == sorted(order)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from functools import lru_cache
 import fcntl
 import hashlib
@@ -16,7 +16,7 @@ import tempfile
 from threading import Event, Lock
 import re
 import time
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
@@ -281,6 +281,29 @@ def _prior_source_free_rows(stack, directory, previous, members, reader):
     return prior_row
 
 
+@contextmanager
+def _checked_archive(path):
+    """CRC-check each entry without decompressing the parsed rows twice."""
+    try:
+        with ZipFile(path) as archive:
+            checked = set()
+
+            def read(name):
+                # Track entries, not names. A duplicate name can hide a corrupt earlier entry.
+                entry = archive.getinfo(name)
+                checked.add(entry)
+                return archive.read(entry)
+
+            yield archive, read
+            for entry in archive.infolist():
+                if entry not in checked:
+                    with archive.open(entry) as stream:
+                        while stream.read(1 << 20):
+                            pass
+    except BadZipFile as exc:
+        raise ValueError("invalid stored private trajectory archive") from exc
+
+
 def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
     """A missing or unsafe attempt must not hide its independently verified siblings."""
     ready = {rid for rid, row in members.items() if row["state"] in EXPORTABLE}
@@ -332,32 +355,32 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
                     raise ValueError("previous private archive differs from verified rows")
         diagnostic = {}
         export_excluded = {}
-        pair_runs = None
-        with ZipFile(target) as z:
-            if z.testzip() or json.loads(z.read("metadata.json")) != meta:
+        correction = (raw.get("program") or {}).get("collection") == "C4"
+        with _checked_archive(target) as (archive, read):
+            if json.loads(read("metadata.json")) != meta:
                 raise ValueError("invalid stored private trajectory archive")
+            if correction:
+                case = next(item for item in raw["cases"] if item["scenario_id"] == scenario)
+                files = set(archive.namelist())
+                result["inkling_pair_runs"] = []
+                result["inkling_decision_sha256"] = case["decision_sha256"]
             for rid in sorted(ready):
-                row = json.loads(z.read(f"trajectories/{rid}.jsonl"))
+                row = json.loads(read(f"trajectories/{rid}.jsonl"))
                 if row["run_id"] != rid or row["scenario_id"] != scenario:
                     raise ValueError("private archive contains a different assigned run")
                 if row.get("capture_hold"):
                     if row["messages"]:
                         raise ValueError("held transcript in private archive")
                     held[rid] = row["capture_hold"]
-                elif reason := row_training_exclusion(row):
+                    continue
+                if reason := row_training_exclusion(row):
                     diagnostic[rid] = reason
-                elif reason := reasoning_extraction_exclusion(row):
+                    continue
+                if reason := reasoning_extraction_exclusion(row):
                     # Kept and still a correction source or measurement; never a training row.
                     export_excluded[rid] = reason
-            if (raw.get("program") or {}).get("collection") == "C4":
-                case = next(item for item in raw["cases"] if item["scenario_id"] == scenario)
-                pair_runs = _inkling_pair_runs(z, {"released": sorted(ready - held.keys()),
-                                                   "diagnostic_runs": diagnostic}, case)
-        if pair_runs is not None:
-            result["inkling_pair_runs"] = pair_runs
-            result["inkling_decision_sha256"] = case["decision_sha256"]
-        if citation_desk(raw.get("program")):
-            result["label_review"] = CITATION_REVIEW
+                if correction and _inkling_repair(rid, case, files, read, row):
+                    result["inkling_pair_runs"].append(rid)
         if diagnostic:
             result["diagnostic_runs"] = diagnostic
         if export_excluded:
@@ -387,33 +410,33 @@ def _pack(raw, prompt, source, objects, directory, scenario, members, previous):
     return result
 
 
-def _inkling_pair_runs(archive, group, case):
-    """An exact-state repair must survive both the pair writer and training exclusions.
-
-    A correction kept out of training only by the reasoning-off check still repairs its
-    decision, so counting it here stops the same mistake from being bought again.
-    """
+def _inkling_repair(rid, case, files, read, row=None):
+    """Count reasoning-only exclusions as repairs so we don't buy the same correction twice."""
     from lab_arena.collection_programs import INKLING_STUDENT
     from lab_arena.collection_training_eligibility import EXPORT_EXCLUSION_FIELD, EXPORT_EXCLUSIONS
-    runs = []
+
+    path = f"pairs/{rid}.jsonl"
+    if path not in files:
+        path = f"diagnostics/pairs/{rid}.jsonl"
+        trajectory = f"trajectories/{rid}.jsonl"
+        if path not in files or trajectory not in files:
+            return False
+        if row is None:  # Backfilling a previously published archive.
+            row = json.loads(read(trajectory))
+        if row.get(EXPORT_EXCLUSION_FIELD) not in EXPORT_EXCLUSIONS:
+            return False
+    pair = json.loads(read(path))
+    if pair["run_id"] != rid or pair["scenario_id"] != case["scenario_id"] or pair["source_sha256"] != case["source_sha256"]:
+        raise ValueError("archived correction does not bind the frozen mistake")
+    return pair["student_model"].lower() == INKLING_STUDENT
+
+
+def _inkling_pair_runs(archive, group, case):
     files = set(archive.namelist())
-    for rid in group.get("released", ()):
-        if rid in group.get("diagnostic_runs", {}):
-            continue
-        path = f"pairs/{rid}.jsonl"
-        if path not in files:
-            path = f"diagnostics/pairs/{rid}.jsonl"
-            row = f"trajectories/{rid}.jsonl"
-            if path not in files or row not in files or (
-                json.loads(archive.read(row)).get(EXPORT_EXCLUSION_FIELD) not in EXPORT_EXCLUSIONS
-            ):
-                continue
-        pair = json.loads(archive.read(path))
-        if pair["run_id"] != rid or pair["scenario_id"] != case["scenario_id"] or pair["source_sha256"] != case["source_sha256"]:
-            raise ValueError("archived correction does not bind the frozen mistake")
-        if pair["student_model"].lower() == INKLING_STUDENT:
-            runs.append(rid)
-    return runs
+    return [
+        rid for rid in group.get("released", ())
+        if rid not in group.get("diagnostic_runs", {}) and _inkling_repair(rid, case, files, archive.read)
+    ]
 
 
 def _index_inkling_pairs(directory, group, case):

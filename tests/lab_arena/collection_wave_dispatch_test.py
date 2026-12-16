@@ -100,9 +100,9 @@ def test_quiet_wave_backs_off_and_keeps_the_drain_check():
         Namespace(max_jobs=2, worker_shard=0), 4, executor=Immediate(),
         tick=lambda *args, **kw: 0, first_poll=(1, {collection_scorecard.batch_id()}),
         refill_poll=lambda: (0, set()), clock=lambda: now[0], sleep=advance,
-        timer_active=lambda: now[0] < 20, checkout_moved=lambda: False,
+        timer_active=lambda: now[0] < 80, checkout_moved=lambda: False,
     ) == 0
-    assert sleeps == [1] * 15 + [30]
+    assert sleeps == [1] * 15 + [3] * 20 + [30]
 
 
 def test_cached_retired_routes_never_reopen_unrestricted_discovery(tmp_path):
@@ -166,3 +166,27 @@ def test_unavailable_benchmarks_leave_one_bounded_preview_for_backfill():
     order = worker._prioritize_gtm(groups, active, True, evaluation_schemas=(schema,), window=8)
     assert order[:8] == ["check", *batches[:6], "fallback"]
     assert sorted(groups) == sorted(order)
+
+
+def test_slow_sibling_does_not_leave_three_wave_slots_sleeping_for_thirty_seconds():
+    # Shard 1 lost the end of a partial wave. The seven busy siblings saw
+    # the next release together, but this shard slept through all 30 seconds.
+    now = [0]
+    starts = []
+    hint = (1, {collection_qualification.batch_id()})
+
+    def tick(args, lane, deadline, *, first_poll):
+        starts.append(now[0])
+        return int(now[0] >= 49)
+
+    def advance(delay):
+        now[0] += delay
+
+    assert worker.run_governed_lanes(
+        Namespace(max_jobs=64, worker_shard=1), 256, executor=Immediate(), tick=tick,
+        first_poll=hint, refill_poll=lambda: hint if now[0] >= 49 else (0, set()),
+        clock=lambda: now[0], sleep=advance, timer_active=lambda: True,
+        checkout_moved=lambda: len(starts) == 6,
+    ) == 3
+    assert starts[:3] == [0, 0, 0]
+    assert all(49 <= t <= 52 for t in starts[3:])

@@ -887,6 +887,10 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         # Close the job so the next cell is not held by the live running-job cap.
         assert p.rpc("finish", e2["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
 
+    # Migration 931 patches the grant map installed by 920. Use the same
+    # predecessor as the production hint projection verified in 978.
+    install(p, 920)
+
     # 18. Migration 922: the P-panel remainder, 760 more units on the same arms. The 1,520-slot
     # roster stays multi-turn: Sonnet's second request is authorized. Both canary arms settle.
     install(p, 922)
@@ -1755,6 +1759,15 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert draw_card() is None
     install(p, 976)
     install(p, 976)
+    # Install the advisory optimization while both exceptional retries are
+    # still outstanding, then check the native delivery and receipt gates below.
+    hints = "SELECT jsonb_agg(to_jsonb(h) ORDER BY batch_id,model) FROM public.collection_hint_slots_v1() h"
+    previous = p.sql(hints, owner=True)
+    install(p, 978)
+    install(p, 978)
+    assert p.sql(hints, owner=True) == previous
+    assert not p.sql("SELECT has_function_privilege('lab_arena_service',"
+                     "'public.collection_hint_slots_v1()', 'EXECUTE')", owner=True)
     assert p.rpc("pool_pack_state", spec.batch_id, 22) == "open"
     for slot in (6, 21):
         assert state(p, spec.batch_id, cards.MODEL)["eligible_slots"] == [slot]
@@ -1773,6 +1786,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert p.sql("SELECT count(*) FROM public.collection_jobs WHERE batch_id=%s AND attempt=2",
                  (spec.batch_id,), owner=True) == 2
     assert state(p, spec.batch_id, cards.MODEL)["eligible_slots"] == []
+    assert not p.sql("SELECT EXISTS (SELECT FROM public.collection_hint_slots_v1() WHERE batch_id=%s)",
+                     (spec.batch_id,), owner=True)
     assert draw_card() is None
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "receipt.json"

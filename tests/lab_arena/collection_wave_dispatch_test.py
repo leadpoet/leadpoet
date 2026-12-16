@@ -1,0 +1,130 @@
+"""Dispatch tests use real frozen identities and a simulated clock. No model requests."""
+from argparse import Namespace
+from concurrent.futures import Future
+from types import SimpleNamespace
+
+import pytest
+
+from lab_arena import collection_p_panel_spec as panels
+from lab_arena import collection_scorecard, collection_qualification
+from scripts import run_locked_collection as worker
+
+
+def test_retired_or_unbound_routes_cannot_wake_workers_or_hide_valid_work():
+    retired = [panels.batch_id("sol_p10"), panels.batch_id("pro_kimi_p9p10_off")]
+    current = [panels.batch_id("sol_openai_p10"), panels.batch_id("kimi_p10_off"),
+               "pool-" + "b" * 64]
+    assert worker._selected_pack_ids(retired) == set()
+    assert worker._selected_pack_ids(retired + current) == set(current)
+    assert worker._selected_pack_ids(None) is None
+    with pytest.raises(ValueError):
+        worker._selected_pack_ids(retired + ["broken"])
+
+
+def test_retired_only_startup_sweeps_leases_and_starts_no_lanes(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "_fundable_program", lambda *args: True)
+    calls = []
+    def rpc(name, args):
+        calls.append(name)
+        if name == "collection_worker_funding_v1":
+            return 100
+        assert name == "collection_routable_packs_v1"
+        return [panels.batch_id("sol_p10")]
+
+    assert worker._startup_poll(tmp_path, SimpleNamespace(rpc=rpc), shared=False) == (0, set())
+    assert calls == ["collection_worker_funding_v1", "collection_routable_packs_v1"]
+
+
+class Immediate:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def submit(self, fn, *args):
+        future = Future()
+        future.set_result(fn(*args))
+        return future
+
+
+@pytest.mark.parametrize("packs,width", [
+    ({collection_scorecard.batch_id()}, 20),
+    ({panels.batch_id("remainder")}, 20),
+    ({collection_qualification.batch_id(), collection_scorecard.batch_id()}, 40),
+    ({collection_scorecard.batch_id(), "pool-" + "1" * 64}, 264),
+])
+def test_wide_shards_share_preview_work_without_reducing_mixed_capacity(packs, width):
+    seen = []
+    def tick(args, lane, deadline, *, first_poll):
+        seen.append(lane)
+        return 0
+
+    for shard in range(8):
+        assert worker.run_governed_lanes(
+            Namespace(max_jobs=64, worker_shard=shard), 256, executor=Immediate(), tick=tick,
+            first_poll=(1, packs), refill_poll=lambda: pytest.fail("drain must stop polling"),
+            timer_active=lambda: True, sleep=lambda t: None, checkout_moved=lambda: True,
+        ) == 0
+    assert len(set(seen)) == len(seen) == width
+    assert {lane % 4 for lane in seen} == set(range(4))
+
+
+def test_short_wave_rechecks_empty_then_drains_without_waiting_thirty_seconds():
+    now = [0]
+    attempts = []
+    selection = (1, {collection_scorecard.batch_id()})
+    def tick(args, lane, deadline, *, first_poll):
+        attempts.append(now[0])
+        return 1
+    def refill():
+        return selection if now[0] >= 2 else (0, set())
+    def advance(delay):
+        now[0] += delay
+    result = worker.run_governed_lanes(
+        Namespace(max_jobs=2, worker_shard=0), 4, executor=Immediate(), tick=tick,
+        first_poll=selection, refill_poll=refill, clock=lambda: now[0], sleep=advance,
+        timer_active=lambda: True, checkout_moved=lambda: False,
+    )
+    assert result == 8
+    assert attempts == [0] * 4 + [2] * 4
+
+
+def test_quiet_wave_backs_off_and_keeps_the_drain_check():
+    now = [0]
+    sleeps = []
+    def advance(delay):
+        sleeps.append(delay)
+        now[0] += delay
+    assert worker.run_governed_lanes(
+        Namespace(max_jobs=2, worker_shard=0), 4, executor=Immediate(),
+        tick=lambda *args, **kw: 0, first_poll=(1, {collection_scorecard.batch_id()}),
+        refill_poll=lambda: (0, set()), clock=lambda: now[0], sleep=advance,
+        timer_active=lambda: now[0] < 20, checkout_moved=lambda: False,
+    ) == 0
+    assert sleeps == [1] * 15 + [30]
+
+
+def test_cached_retired_routes_never_reopen_unrestricted_discovery(tmp_path):
+    from scripts.prepare_collection_experiment import store_private_json
+
+    folder = tmp_path / ".shard-startup"
+    store_private_json(folder / "selection.json", [100, [panels.batch_id("sol_p10")]])
+    assert worker._shared_pool_hint(folder, lambda: pytest.fail("cache miss")) == (0, set())
+
+
+@pytest.mark.parametrize("tier", [4, 16, 40, 66, 128, 256, 512])
+def test_even_one_wave_fills_every_available_slot_up_to_the_tier(tier):
+    seen = []
+    def tick(args, lane, deadline, *, first_poll):
+        seen.append(lane)
+        return 1
+
+    for shard in range((tier + 31) // 32):
+        worker.run_governed_lanes(
+            Namespace(max_jobs=1, worker_shard=shard), tier, executor=Immediate(), tick=tick,
+            first_poll=(1, {collection_qualification.batch_id()}), refill_poll=lambda: (0, set()),
+            timer_active=lambda: True, checkout_moved=lambda: True,
+            clock=lambda: 0, sleep=lambda _: pytest.fail("expected checkout drain"),
+        )
+    assert len(set(seen)) == len(seen) == min(20, tier)

@@ -1,11 +1,78 @@
 """Wide collection workers share the approved parent-shard chain transport."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+import json
 import os
 
 import pytest
 
 from lab_arena import chain
+
+
+class _ReadyPipe:
+    def __init__(self, packet):
+        self.packet = packet
+        self.replies = []
+
+    def recv_bytes(self, _limit):
+        packet, self.packet = self.packet, None
+        return packet
+
+    def send_bytes(self, payload):
+        self.replies.append(json.loads(payload))
+
+    def close(self):
+        pass
+
+
+def _boundary_packet(tag):
+    return json.dumps([tag, 1.0, "boundary", None]).encode()
+
+
+def test_pending_boundary_preparations_share_one_finalized_proof(monkeypatch):
+    from lab_arena import collection_shard_chain as shard
+
+    pipes = [_ReadyPipe(_boundary_packet(f"{i:016x}")) for i in range(33)]
+    stop = object()
+    snapshots = iter((tuple(pipes), (stop,)))
+    monkeypatch.setattr(shard, "wait", lambda _ready: next(snapshots))
+    reads = []
+
+    def read(op, arg):
+        assert all(pipe.packet is None for pipe in pipes)
+        reads.append((op, arg))
+        return (27100, 99123, "0x" + "12" * 32)
+
+    shard._serve(pipes, stop, read)
+    assert reads == [("boundary", None)]
+    for i, pipe in enumerate(pipes):
+        assert pipe.replies == [[f"{i:016x}", "ok", [27100, 99123, "0x" + "12" * 32]]]
+
+
+def test_boundary_failure_is_not_cached_across_wait_snapshots(monkeypatch):
+    from lab_arena import collection_shard_chain as shard
+    from lab_arena.collection_chain_access import ChainHandshakeThrottled
+
+    first = _ReadyPipe(_boundary_packet("a" * 16))
+    second = _ReadyPipe(_boundary_packet("b" * 16))
+    third = _ReadyPipe(_boundary_packet("c" * 16))
+    stop = object()
+    snapshots = iter(((first, second), (third,), (stop,)))
+    monkeypatch.setattr(shard, "wait", lambda _ready: next(snapshots))
+    reads = []
+
+    def read(op, arg):
+        reads.append((op, arg))
+        if len(reads) == 1:
+            raise ChainHandshakeThrottled("cooling")
+        return (27101, 99124, "0x" + "34" * 32)
+
+    shard._serve([first, second, third], stop, read)
+
+    assert reads == [("boundary", None), ("boundary", None)]
+    assert first.replies == [["a" * 16, "cooling", None]]
+    assert second.replies == [["b" * 16, "cooling", None]]
+    assert third.replies == [["c" * 16, "ok", [27101, 99124, "0x" + "34" * 32]]]
 
 
 def test_distinct_worker_pipes_share_one_shard_and_preserve_each_fresh_read(tmp_path):

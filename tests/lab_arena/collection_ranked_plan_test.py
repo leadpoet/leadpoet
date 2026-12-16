@@ -28,6 +28,27 @@ def test_approved_priority_scopes_are_disjoint_and_cover_the_same_campaigns():
         assert a[4] == b[4] == 1
 
 
+@pytest.mark.parametrize(
+    "kwargs, models, seconds",
+    [
+        ({"sonnet_kimi_recovery": True},
+         ["moonshotai/kimi-k3.1-pro", "anthropic/claude-sonnet-5.5"], 2400),
+        ({"small_nemotron_recovery": True},
+         ["thinkingmachines/inkling-2-small", "nvidia/nemotron-3.5-super-vl"], 2400),
+    ],
+)
+def test_ranked_recovery_rosters_are_versioned_and_round_trip(kwargs, models, seconds):
+    from lab_arena import collection_ranked_spec as spec
+
+    manifest, batch, slots = spec.plan(**kwargs)
+    assert batch not in {spec.batch_id(), spec.batch_id(sol_sonnet=True), spec.batch_id(kimi_flash=True)}
+    assert manifest["settings"]["seconds_per_campaign"] == seconds
+    assert [arm["model"] for arm in manifest["arms"]] == models
+    assert manifest["settings"]["cohort"].endswith("recovery_v1") or manifest["settings"]["cohort"] == "small_nemotron_v4"
+    assert len(slots) == 72
+    assert spec.load(manifest).batch_id == batch
+
+
 def test_operator_preview_writes_native_receipt_once(tmp_path, capsys):
     receipt_path = tmp_path / "private" / "canary.json"
     argv = ["plan", "--scope", "canary", "--receipt", str(receipt_path)]

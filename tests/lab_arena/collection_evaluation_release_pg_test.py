@@ -1891,3 +1891,102 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert prioritize(stages[0], "slots:31-52", True)["changed_count"] == 21
     resumed = claim_named(stages[0], ranked_campaign.SOL)
     assert resumed["slot"] == 31 and resumed["budget_microusd"] == 300_000
+    # Release the fourth worker lane before claiming the first recovery case.
+    settle_eval(resumed, "openai", "resumed-sol-31", roster=resumed["batch_id"], other_roster=rr_batch, plain_refused=True)
+
+    # 983 registers separate receipts but selects no work on its own.
+    # Keep the historical failed rosters and their selected rows untouched.
+    from lab_arena.collection_ranked_spec import batch_id as ranked_id
+    recovery_pair = ranked_id(sonnet_kimi_recovery=True)
+    recovery_small = ranked_id(small_nemotron_recovery=True)
+    historical = tuple(ranked_id(**flags) for flags in (
+        {"sol_sonnet": True}, {"kimi_flash": True}, {"small_nemotron": True}))
+    before = p.sql(
+        "SELECT count(*) FROM collection_selected_slots WHERE batch_id = ANY(%s)",
+        (list(historical),), owner=True)
+    install(p, 983)
+    install(p, 983)
+    assert p.sql(
+        "SELECT count(*) FROM collection_selected_slots WHERE batch_id = ANY(%s)",
+        (list(historical),), owner=True) == before
+    assert p.sql(
+        "SELECT count(*) FROM collection_selected_slots WHERE batch_id = ANY(%s)",
+        ([recovery_pair, recovery_small],), owner=True) == 0
+
+    rosters = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(r)) FROM collection_evaluation_rosters r "
+        "WHERE batch_id = ANY(%s)", ([recovery_pair, recovery_small],), owner=True)
+    assert set(rosters) == {recovery_pair, recovery_small}
+    assert all(row["canary_slots"] == [0, 1] and row["max_unique_requests"] == 64
+               for row in rosters.values())
+    assert rosters[recovery_pair]["route_map"] == {
+        ranked_campaign.KIMI_K31_PRO: "deepinfra/bf16",
+        ranked_campaign.SONNET: "google-vertex/global",
+    }
+    assert rosters[recovery_small]["route_map"] == ranked_campaign.RANKED_SMALL_NEMOTRON_ROUTES
+
+    batches = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(b)) FROM collection_batches b "
+        "WHERE batch_id = ANY(%s)", ([recovery_pair, recovery_small],), owner=True)
+    assert batches[recovery_pair]["models"][0] == ranked_campaign.KIMI_K31_PRO
+    assert batches[recovery_pair]["models"][1] == ranked_campaign.SONNET
+    assert batches[recovery_small]["models"][0] == ranked_campaign.INKLING_SMALL
+    assert batches[recovery_small]["models"][1] == ranked_campaign.NEMOTRON_SUPER
+
+    scopes = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,slot_count,max_spend_microusd) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE enabled AND purpose LIKE %s", ("SN71 ranked %recovery%",), owner=True)
+    assert {tuple(row) for row in scopes} == {
+        ("ff0621c7cb60ab24c6972536087f441df2d89e01df12801e73dc259bf99b3a6a", 2, 6390000),
+        ("bed7384bdbe80fde0cf1e21142d3f488af4b52cd246deb2c99ce210ef9afb327", 35, 100010000),
+        ("a61aaa9d46df99dfbb7049edb47ac6392f3f4dfdf36ed5b0fc71f386e3788168", 2, 1000000),
+        ("1091bf76069e83db3bc6f28a935147eddb6534e27c5e7b8e97c8130de7b5fb26", 15, 7500000),
+    }
+
+    from scripts.collection_ranked_prospecting import preview as ranked_preview
+
+    for batch, flag in ((recovery_pair, "sonnet_kimi_recovery"), (recovery_small, "small_nemotron_recovery")):
+        data = batches[batch]
+        routes = rosters[batch]["route_map"]
+        for scope in ("canary", "remainder"):
+            receipt, meta = ranked_preview(scope, **{flag: True})
+            raw = json.dumps(receipt, sort_keys=True, indent=2) + "\n"
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (raw,), owner=True)
+            assert result["changed_count"] == meta["selected_slots"]
+        for slot, model in enumerate(data["models"][:2]):
+            job = claim_eval(batch, data["harness_commit"], data["scenario_ids"], data["models"],
+                             data["budgets"], routes, model)
+            assert job["slot"] == slot
+            assert not state(p, batch, model)["eligible_slots"]
+            settle_eval(job, routes[model], f"recovery-{flag}-{slot}")
+        assert p.sql("SELECT public.collection_evaluation_canary_complete_v1(%s)", (batch,), owner=True)
+    assert state(p, recovery_small, ranked_campaign.INKLING_SMALL)["eligible_slots"][0] == 42
+    kimi = ranked_campaign.KIMI_K31_PRO
+    data = batches[recovery_pair]
+    assert state(p, recovery_pair, kimi)["eligible_slots"] == [20]
+    job = claim_eval(recovery_pair, data["harness_commit"], data["scenario_ids"], data["models"],
+                     data["budgets"], rosters[recovery_pair]["route_map"], kimi)
+    assert job["slot"] == 20
+    assert state(p, recovery_pair, kimi)["eligible_slots"] == []
+    assert state(p, recovery_pair, ranked_campaign.SONNET)["eligible_slots"][0] == 55
+    settle_eval(job, "deepinfra/bf16", "recovery-kimi-20")
+    assert state(p, recovery_pair, kimi)["eligible_slots"] == [22]
+
+    release = p.sql("SELECT pg_get_functiondef('public.collection_evaluation_release_v1(text)'::regprocedure)",
+                    owner=True)
+    consume = p.sql("SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)'::regprocedure)",
+                    owner=True)
+    assert recovery_pair in release and recovery_small in release
+    assert recovery_pair in consume and recovery_small in consume
+    assert p.sql("SELECT proowner::regrole::text FROM pg_proc "
+                 "WHERE oid='public.collection_evaluation_release_v1(text)'::regprocedure",
+                 owner=True) == "lab_arena_owner"
+    assert p.sql("SELECT proowner::regrole::text FROM pg_proc "
+                 "WHERE oid='public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)'::regprocedure",
+                 owner=True) == "lab_arena_owner"
+    assert not p.sql("SELECT has_function_privilege('lab_arena_service',"
+                     "'public.collection_evaluation_release_v1(text)','execute')", owner=True)
+    assert p.sql("SELECT has_function_privilege('lab_arena_service',"
+                 "'public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)','execute')",
+                 owner=True)

@@ -2,10 +2,38 @@
 import argparse
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 from lab_arena import collection_scorecard as cards
 from scripts.collection_queue_receipts import experiment_summary
+
+
+_COLLECTION = Path("/home/ec2-user/.local/share/leadpoet/collection")
+
+
+def _check_export_reader(directory, raw, batch):
+    """A new evaluator must not make the shared training export unreadable."""
+    if directory.resolve() != (_COLLECTION / "pilot/paid/offers").resolve():
+        return
+    # Use the independent watch checkout. Its frozen roster may lag the pilot.
+    # Only public manifest bytes cross the boundary. No private inputs or keys.
+    check = """
+import os, sys, json
+sys.path.insert(0, os.getcwd())
+from lab_arena.collection_experiment import load_experiment
+print(load_experiment(json.load(sys.stdin), "").batch_id)
+"""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", check], cwd=_COLLECTION / "watch-runner",
+            input=json.dumps(raw), text=True, capture_output=True, env={"PATH": os.defpath}, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError("Cannot check the collection watch-runner before staging") from exc
+    if result.returncode or result.stdout.strip() != batch:
+        raise ValueError("The collection watch-runner must verify this frozen roster before staging")
 
 
 def windows(count=cards.COUNT):
@@ -66,6 +94,7 @@ def cli(argv=None, *, roster=cards):
         if args.batch != spec.batch_id:
             parser.error("wrong scorecard batch")
         roster.installed(args.inputs)
+        _check_export_reader(args.directory, raw, spec.batch_id)
         with lock_pool_directory(args.directory):
             store_private_json(args.directory / (spec.batch_id + ".json"), raw)
         summary["staged"] = True

@@ -31,3 +31,33 @@ def test_ranked_recovery_covers_only_missing_targets_after_initial_pairs(tmp_pat
         policy.SONNET, policy.KIMI_K31_PRO, policy.INKLING_SMALL, policy.NEMOTRON_SUPER,
     ])
     assert sum(row[-1] for row in opening + missing) == 114_900_000
+
+def test_kimi_recovery_wire_matches_gateway_for_each_frozen_route(monkeypatch):
+    import os
+    import pytest
+    from lab_arena import collection_ranked_campaign as native, collection_vault as gateway, ranked_cases
+
+    path = os.getenv("LEADPOET_RANKED_HARNESS")
+    if not path:
+        pytest.skip("requires the pinned ranked harness")
+    monkeypatch.setenv("LAB_ARENA_RANKED_HARNESS", path)
+    case = ranked_cases.cases(True)[0]
+    fixture = native.load_case(native.load_harness(path), case.market, case.seed,
+                               bounded_actions=True, strict_schema=True)
+    model = policy.KIMI_K31_PRO
+    original = gateway._ranked_wire_hash(case, model, [], strict_schema=True)
+    updated = gateway._ranked_wire_hash(case, model, [], strict_schema=True, provider_route="fireworks")
+    assert original != updated
+    for routes, expected in ((None, original), ({model: "fireworks"}, updated)):
+        class Captured(Exception):
+            pass
+
+        def capture(body):
+            assert body["provider"]["only"] == (["fireworks"] if routes else ["deepinfra/bf16"])
+            assert policy.digest(body) == expected
+            raise Captured
+
+        with pytest.raises(Captured):
+            native.run_case(fixture, model, capture, public_actions=True, provider_routes=routes)
+    with pytest.raises(ValueError, match="unregistered"):
+        policy.provider_policy(policy.SONNET, "fireworks")

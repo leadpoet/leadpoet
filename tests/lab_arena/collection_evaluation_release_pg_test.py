@@ -1897,7 +1897,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     # 983 registers separate receipts but selects no work on its own.
     # Keep the historical failed rosters and their selected rows untouched.
     from lab_arena.collection_ranked_spec import batch_id as ranked_id
-    recovery_pair = ranked_id(sonnet_kimi_recovery=True)
+    from lab_arena.collection_ranked_spec import SONNET_KIMI_RECOVERY_V1_COHORT
+    recovery_pair = ranked_id(sonnet_kimi_recovery=True, cohort=SONNET_KIMI_RECOVERY_V1_COHORT)
     recovery_small = ranked_id(small_nemotron_recovery=True)
     historical = tuple(ranked_id(**flags) for flags in (
         {"sol_sonnet": True}, {"kimi_flash": True}, {"small_nemotron": True}))
@@ -1950,7 +1951,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         data = batches[batch]
         routes = rosters[batch]["route_map"]
         for scope in ("canary", "remainder"):
-            receipt, meta = ranked_preview(scope, **{flag: True})
+            receipt, meta = ranked_preview(scope, cohort=(SONNET_KIMI_RECOVERY_V1_COHORT if flag == "sonnet_kimi_recovery" else None), **{flag: True})
             raw = json.dumps(receipt, sort_keys=True, indent=2) + "\n"
             result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (raw,), owner=True)
             assert result["changed_count"] == meta["selected_slots"]
@@ -1973,12 +1974,36 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     settle_eval(job, "deepinfra/bf16", "recovery-kimi-20")
     assert state(p, recovery_pair, kimi)["eligible_slots"] == [22]
 
+    # 984 registers a new Kimi/Sonnet roster on Fireworks. The v1 roster and
+    # its route remain available for replay, while v2 has a separate batch and
+    # signed scopes.
+    install(p, 984)
+    install(p, 984)
+    recovery_pair_v2 = ranked_id(sonnet_kimi_recovery=True)
+    for scope in ("canary", "remainder"):
+        receipt, meta = ranked_preview(scope, sonnet_kimi_recovery=True)
+        assert meta["batch"] == recovery_pair_v2
+        assert p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                     (json.dumps(receipt, sort_keys=True, indent=2) + "\n",), owner=True)["changed_count"] == meta["selected_slots"]
+    v2 = p.sql("SELECT to_jsonb(r) FROM collection_evaluation_rosters r WHERE batch_id=%s",
+               (recovery_pair_v2,), owner=True)
+    assert v2["route_map"] == {kimi: "fireworks", ranked_campaign.SONNET: "google-vertex/global"}
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=%s", (recovery_pair_v2,), owner=True) == 37
+    for slot, model in enumerate(data["models"][:2]):
+        job = claim_eval(recovery_pair_v2, data["harness_commit"], data["scenario_ids"], data["models"],
+                         data["budgets"], v2["route_map"], model)
+        assert job["slot"] == slot
+        refused = [(kimi, "deepinfra/bf16", job["scenario_id"])] if model == kimi else []
+        settle_eval(job, v2["route_map"][model], f"fireworks-{slot}", refused=refused)
+    assert state(p, recovery_pair_v2, kimi)["eligible_slots"] == [20]
+    assert state(p, recovery_pair_v2, ranked_campaign.SONNET)["eligible_slots"][0] == 55
+
     release = p.sql("SELECT pg_get_functiondef('public.collection_evaluation_release_v1(text)'::regprocedure)",
                     owner=True)
     consume = p.sql("SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v2(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text)'::regprocedure)",
                     owner=True)
     assert recovery_pair in release and recovery_small in release
-    assert recovery_pair in consume and recovery_small in consume
+    assert recovery_pair in consume and recovery_small in consume and recovery_pair_v2 in consume
     assert p.sql("SELECT proowner::regrole::text FROM pg_proc "
                  "WHERE oid='public.collection_evaluation_release_v1(text)'::regprocedure",
                  owner=True) == "lab_arena_owner"

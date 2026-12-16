@@ -46,7 +46,7 @@ def _ranked_harness(path):
     return native.load_harness(path)
 
 
-def _ranked_wire_hash(case, model, history, checks=None, *, strict_schema=False):
+def _ranked_wire_hash(case, model, history, checks=None, *, strict_schema=False, provider_route=None):
     from lab_arena import collection_ranked_campaign as native, ranked_campaign
     path = os.getenv("LAB_ARENA_RANKED_HARNESS")
     if not path:
@@ -73,7 +73,11 @@ def _ranked_wire_hash(case, model, history, checks=None, *, strict_schema=False)
             "role": "assistant", "content": content}}], "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
 
     try:
-        native.run_case(fixture, model, replay, **({"checks": checks} if checks else {}))
+        native.run_case(
+            fixture, model, replay,
+            provider_routes={model: provider_route} if provider_route else None,
+            **({"checks": checks} if checks else {}),
+        )
     except AtRequestedTurn as result:
         return result.args[0]
     raise ValueError("ranked_evaluation_already_terminal")
@@ -125,6 +129,11 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
     if (not correction and not standing and model not in CORRECTION_TEACHERS
             and ranked_campaign.ALL_ROUTES.get(model) == route):
         return endpoint_prices(ranked_campaign.ALL_ROUTES, models=[model])["models"][model]
+    if (not correction and not standing
+            and ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES.get(model) == route):
+        return endpoint_prices(
+            ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES, models=[model]
+        )["models"][model]
 
     if model in HOSTED_STUDENT_ROUTES or model in CORRECTION_TEACHERS:
         routes = {
@@ -569,9 +578,15 @@ def consume(database, document, caller):
                 "sha256:" + ranked_cases.ACTION_SCHEMA_SHA256,
                 "sha256:" + ranked_cases.STRICT_ACTION_SCHEMA_SHA256,
             )
+            ranked_routes = {
+                route_name for route_name in (
+                    ranked_campaign.ALL_ROUTES.get(model),
+                    ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_V2_ROUTES.get(model),
+                ) if route_name is not None
+            }
             if (research_responses or document.get("purpose") != EVALUATION_PURPOSE
                     or len(matched) != 1
-                    or model not in ranked_campaign.ALL_ROUTES or ranked_campaign.ALL_ROUTES[model] != route
+                    or model not in ranked_campaign.ALL_ROUTES or route not in ranked_routes
                     or document.get("response_schema_sha256") not in allowed_ranked_schemas
                     or document["tokens"] != ranked_campaign.ranked_max_output_tokens(model)
                     or document["limits"] != ranked_campaign.provider_policy(model)["max_price"]):
@@ -582,8 +597,9 @@ def consume(database, document, caller):
                     or any(not isinstance(content, str) for content in history)):
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             terminal = None
+            route_kw = {"provider_route": route} if ranked_campaign.ALL_ROUTES.get(model) != route else {}
             try:
-                plain = _ranked_wire_hash(matched[0], model, history, **wire_kwargs)
+                plain = _ranked_wire_hash(matched[0], model, history, **route_kw, **wire_kwargs)
             except ValueError as exc:
                 if exc.args != ("ranked_evaluation_already_terminal",):
                     raise
@@ -594,7 +610,8 @@ def consume(database, document, caller):
                 # the checks roster below.
                 submit_checks = (strict_ranked and model in (ranked_campaign.MINI, ranked_campaign.QWEN27B)
                                  and matched[0] in ranked_cases.cases(True)
-                                 and _ranked_wire_hash(matched[0], model, history, "block", **wire_kwargs)
+                                 and _ranked_wire_hash(matched[0], model, history, "block",
+                                                       **route_kw, **wire_kwargs)
                                  == document["request_hash"])
                 if not submit_checks:
                     raise terminal or ValueError("standing_vault_invalid_evaluation_wire")

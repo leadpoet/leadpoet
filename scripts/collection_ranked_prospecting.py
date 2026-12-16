@@ -10,7 +10,7 @@ from scripts.collection_queue_receipts import prepare
 def preview(scope, *, path=None, public_actions=False, bounded_actions=False, gate0=False, sol_sonnet=False,
             open27b=False, qwen_sol=False, mini_qwen=False, kimi_flash=False, small_nemotron=False,
             mini_luna=False, submit_checks=False, qwen_submit_checks=False,
-            sonnet_kimi_recovery=False, small_nemotron_recovery=False):
+            sonnet_kimi_recovery=False, small_nemotron_recovery=False, cohort=None):
     if scope not in ("canary", "remainder"):
         raise ValueError("unknown ranked campaign scope")
     if bounded_actions and scope != "canary":
@@ -30,6 +30,7 @@ def preview(scope, *, path=None, public_actions=False, bounded_actions=False, ga
         qwen_submit_checks=qwen_submit_checks,
         sonnet_kimi_recovery=sonnet_kimi_recovery,
         small_nemotron_recovery=small_nemotron_recovery,
+        cohort=cohort,
     )
     slots = all_slots[:2] if scope == "canary" else all_slots[2:]
     # The original studies covered all control cases. Keep the mandatory
@@ -43,7 +44,8 @@ def preview(scope, *, path=None, public_actions=False, bounded_actions=False, ga
               "ranked-prospecting-qwen-submit-checks-v1-" if qwen_submit_checks else
               "ranked-prospecting-gate0-mini-sol-v1-" if gate0 else
               "ranked-prospecting-frontier-sol-sonnet-v1-" if sol_sonnet else
-              "ranked-prospecting-sonnet-kimi-recovery-v1-" if sonnet_kimi_recovery else
+              ("ranked-prospecting-sonnet-kimi-recovery-v1-" if cohort == "ranked_sonnet_kimi_recovery_v1"
+               else "ranked-prospecting-sonnet-kimi-recovery-v2-") if sonnet_kimi_recovery else
               "ranked-prospecting-open27b-qwen-deepseek-v1-" if open27b else
               "ranked-prospecting-open27b-qwen-sol-v1-" if qwen_sol else
               "ranked-prospecting-open27b-mini-qwen-v5-" if mini_qwen else

@@ -2576,7 +2576,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
 
     # Mini calibration and workflow evaluation share the capped one-turn path. Installing
     # the roster twice must neither select a draw nor change earlier batches.
-    from lab_arena.collection_base_skills import BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, FRAGMENT_ROSTERS, MOPD_ROSTERS
+    from lab_arena.collection_base_skills import (
+        BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, CONTRAST_ROSTERS, FRAGMENT_ROSTERS, MOPD_ROSTERS,
+    )
 
     def check_skill_registration(migration, cohort, count):
         cohort_ids = [r.batch_id() for r in cohort]
@@ -2602,10 +2604,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     install(p, 993)
     check_skill_registration(994, CHALLENGE_ROSTERS, 24)
 
-    # Exercise every route on a real local lease. Refuse both a different roster and a second turn.
-    samples = [r for r in CHALLENGE_ROSTERS if not r.lane]
-    assert len({r.MODEL for r in samples}) == len(samples) == 6
-    for sample in [MOPD_ROSTERS[0], *samples]:
+    def check_skill_lease(sample):
         with TemporaryDirectory() as receipt_dir:
             receipt = Path(receipt_dir) / f"{sample.prefix}-canary.json"
             scorecard_plan(sample.load(sample.manifest()), 0, receipt)
@@ -2618,6 +2617,12 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         settle_eval(job, sample.ROUTES[sample.MODEL], f"{sample.prefix}-0", roster=sample.batch_id(),
                     other_roster=decision_ids[0], plain_refused=True, extra_turn_blocked=True)
         assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+
+    # Exercise every route on a real local lease. Refuse both a different roster and a second turn.
+    samples = [r for r in CHALLENGE_ROSTERS if not r.lane]
+    assert len({r.MODEL for r in samples}) == len(samples) == 6
+    for sample in [MOPD_ROSTERS[0], *samples]:
+        check_skill_lease(sample)
 
     # Migration 993: the open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16). Four
     # single-model rosters at provider-default reasoning, each on its one strict zero-retention route. Only the
@@ -2652,3 +2657,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     # the original 993 replay and its checks for unapproved slots.
     install(p, 995)
     check_skill_registration(996, FRAGMENT_ROSTERS, 8)
+    install(p, 997)
+    check_skill_registration(998, CONTRAST_ROSTERS, 160)
+    routes = {r.MODEL: r for r in CONTRAST_ROSTERS}
+    assert len(routes) == 10
+    for sample in routes.values():
+        check_skill_lease(sample)

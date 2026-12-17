@@ -1,0 +1,4002 @@
+[
+  {
+    "ID": "base-skills-contrast-q1-a097",
+    "arm": "A097",
+    "block": "3f092e0b8b7338ec327993d08df5088c67e62b51aa7d2375cc2ee252707a03a8",
+    "cap": 52500,
+    "hashes": [
+      "ffdb9d8decb53ffe582fc7cb423199c1fbea0d8a6998c9492b6d4e79d44662d1",
+      "5c8dbb4aed53bdff75f875ed447f76cab99e97a090519c60fa1756625e054862",
+      "c08c9c6719550988f7e38a7390f3450e4695b689e7d3445b1d35fb00c2334a7c",
+      "01f480dbd907a4c7fc9f826c3093b0360e3a0d078d337f1dcfa52a9f19308908",
+      "673edcc6e631088e977ceef15ba28cfbaa1ba7401fc8af78708de5a487e1e7c2",
+      "342951c6db5f664c7f29cac35d571cb781cc69722af5d7a36555bde16adbaa67",
+      "264be2af5791eae2dd2e3d14f35d8775cba52c4f521e122b8ba956a71da87d91",
+      "ee75993df4426702e902d1f4db06f3975ed5a547d3fff08fb15d4f218645278f",
+      "0b0c258ff4cdc8ae200f1c7f7d1145de0e6feeef636a68ec2993506ec06d796c",
+      "f752a108e7a90ecbb06b8a4d69fa1dee6953b2b7b198ca9f06c36efd9e4e8cde"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VQ1097",
+    "schemas": [
+      "9dd6d1fbaf21e5edf9ffa51f41583f0664c1ada4bd00ca5638ea31c8c3b6f2a8"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q1-a098",
+    "arm": "A098",
+    "block": "c7e26c32ec551f507338ec779c85ba65af656ea5ea2a5de6cb225dcf98360ad5",
+    "cap": 26500,
+    "hashes": [
+      "c43373ad026639ec433b74155ede95ff3c40904b4b027db3bd300e08bd08fdfb",
+      "ebc79bea5cb047a014a0515548cbf02b3290a25009cbb2806b84881f4c353ca4",
+      "adf1323022dde3a1725186a884e37d2f3dbb70db503c427f00d5844a859edcd2",
+      "46746ea9b18d4159432fd4cbdc1fc70516643bd43057f0ef83a77c9b6cabc0ba",
+      "8ffb83aa451c9a756ed9b10eeadc5b739eab805f01b3900bccbd15f372bfc4d4",
+      "8a13caaa9c2cc5dd6203eae905457677ecb6c466aa6e21689aee6faecdefc99b",
+      "efad93106a30482a266e679cfb46cd0c50e4bcbd937755e1edb7c3a84920ceab",
+      "9435d3778e5c60ae19ecd8ddbcce3e6feb85d8d7a6b288dbd5dce4234f709de6",
+      "ddb225d6284cc62f620b0d40b348d6e97374ab570b5eb53c5d5bf7e9de160a58",
+      "009e408d839714c647b06c7ef885667a7ab21e359c4ac68ab39f0f659b5d29ea"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VQ1098",
+    "schemas": [
+      "9dd6d1fbaf21e5edf9ffa51f41583f0664c1ada4bd00ca5638ea31c8c3b6f2a8"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q1-a154",
+    "arm": "A154",
+    "block": "c6f02b9c4828bf8a02061b8371ded1b94e60691435003a0839f6196e3df87028",
+    "cap": 7000,
+    "hashes": [
+      "17d5d80f490a5ceb50cda153879abcca8306dc88959580780f8742e98b2787b7",
+      "b6fc3a07336e70cfb14561bdc776098d2e48ed3d2c2f4350cc6a0ecdf90c7150",
+      "860e2d8c1d0d768aa2528940f707a6fe401f6d8efd4ae030d7035900dd8e7945",
+      "4d3db67bc3d0a27aea70289c840fc1e74c5ffd27fcaa542b4269d1c3265c2edc",
+      "ef34974fbdf20e4d42615caee8a7c2201e2638125fbed78ceef5b3dd9ef9b274",
+      "ac0b99a4947d98116e09701bb4a972affb4cd3f8d856bce93a71a879622fc5a1",
+      "8077dd42daa877ea997e2a8eaedba144d97e16362e3c5a21f0de7336a316e438",
+      "4578c7369fe973beda2ffd33ba01aa18239c2231ab6b7bc2598cc560cacdd27b",
+      "53be3d54232b91d79a2971a8acd97bfd49e880889f538982cbbf4dc129f6e02f",
+      "b60018a16855280859878445930d4201eb10c9289db53c3d8bf7c1ec1165fa08"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VQ1154",
+    "schemas": [
+      "9dd6d1fbaf21e5edf9ffa51f41583f0664c1ada4bd00ca5638ea31c8c3b6f2a8"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q1-a256",
+    "arm": "A256",
+    "block": "31e40a6d500800bd1257d0b2ba4caf93e13f58de16577dbc05154be9a98efe59",
+    "cap": 42500,
+    "hashes": [
+      "fdc8dc9ec5b494a19832270abb4005b9bd6e2e3f01120a144d1e5c15756af01d",
+      "6e9e2d12dadbe0a8a67a32dbceaa6665e481783f2b4f076a85cd66fc1c4c780a",
+      "0353b5a89399eee47c79a90855722b83cf6150292e870c0d4be79cd8aa6d2707",
+      "fa2a5cab4dd52addcce6c3792b89fe7befe761f14a70dfc64211ce7ecb4bcd49",
+      "c0a51c0260a1c9eab5ad136a449d4669a38ec6fd6e1cf79042f1a3ecb809c220",
+      "532543bcbdb0dc45a3263b3c62991f77b4d5b752394d343c9d8880bef03ffbc9",
+      "6bf9d728e85fc1646d057c471708b9da88baab4aaef08bf8d28f47092e14ef19",
+      "1f337c28e5b53de65a4d6a37041a3becf52c2fbdbe66754d15a66f43b4577eac",
+      "6f6904525e00e76c9c1300a1479181977108fdefe0671725108a989908cfecef",
+      "fbb4ddeac5c6efdd4dfa4e122f6b1a184b2206ab94309e51c80d142f45a68a21"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VQ1256",
+    "schemas": [
+      "9dd6d1fbaf21e5edf9ffa51f41583f0664c1ada4bd00ca5638ea31c8c3b6f2a8"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q1-a099",
+    "arm": "A099",
+    "block": "467e5f346c5e30176ddcd946e11366cf275865b7881e92927273657b30a91c8c",
+    "cap": 29000,
+    "hashes": [
+      "0d3c12708cdbc151cab9bf87b2a178b06edb0e84d3901d11ab3b7635b7e3a9d0",
+      "ac756182a392539b3b741f809d167b17db4bd611ab09538be990b8a1473af685",
+      "af3ef015bd0402cff0f86142bf37b3f55588971644b15016cdad4c375d627f3d",
+      "f0d60dff54cf7060095ca35a4fb38ff6f856f1ed6f51fccca1361e724dded207",
+      "3846ee206b2dbcc62843984d6cc63710368b0640496acabee617ede17a7ec5f8",
+      "e99c7d9f5575192f94fd953293ec680dd3e1941f11eb2b2cb81c5e4c2e8a1623",
+      "f1cee0f1880aca76493249f759d27d68293ac12c2a674de92a62be7cc3522979",
+      "682c418cc9295435f847b686c7cf93c41859247583c112110f3df5adcabd25cf",
+      "77f4655b8fbd4c702f77bc62f7cefe6ac5c38025701f8b32a2572ac98df05057",
+      "787277a36f4b636f7815b70354fcc7527780249336d14fb1a104a02df8b3523b"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VQ1099",
+    "schemas": [
+      "9dd6d1fbaf21e5edf9ffa51f41583f0664c1ada4bd00ca5638ea31c8c3b6f2a8"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q1-a121",
+    "arm": "A121",
+    "block": "043a79d1309d671f94182fa0aac7407c9742ed948515fa58283805ce984d4583",
+    "cap": 27500,
+    "hashes": [
+      "44328c942b27b6e9ccd58dcb1eb23f97be4406c1d0de11374a87790cdbb8d29a",
+      "f7b9db5b7ab99465b3a8942c497d83b8b3a14b6f40ec9ec90e1a282605916a57",
+      "f69b2d6f7ede3a8b993e120cb665b72b041b8cde0446e10182980a7323dd3657",
+      "364868d630618652526c60a6bc664d8ebb764c3078c4887d83c289fdc01de72d",
+      "25800adc70d83aa8c5682b3028bb5e2ae1d833392d28a4d0c9214261e98d7747",
+      "bc8ffb2558da964da238734289c49129f85119e938cf64a20dde4dd40657d9a7",
+      "929ed2505e26427be802d672afd227a4ccc84bd31047afce60655695eb0e414c",
+      "6670283c62c523a53b9506e864034ee5af0d00940e2269a2ef3cebcdfaa84eba",
+      "0f3a34fa63ebfe86cfd67d115e00d3e5deff5024374afc8f4129afe6c30ed760",
+      "e723afd6dc2e7632f8d1bc9a25a93855e3edd7bacbf85395992ff1f8b13ef390"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VQ1121",
+    "schemas": [
+      "9dd6d1fbaf21e5edf9ffa51f41583f0664c1ada4bd00ca5638ea31c8c3b6f2a8"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q1-a125",
+    "arm": "A125",
+    "block": "ed5ec125217f9599cf445f17f195df37172e552f804982f9ea1e8c3052d599dd",
+    "cap": 89500,
+    "hashes": [
+      "836c578e3973d0c0074553ae99a4d51c994e78c2ae9b32d3a254b89ee2132697",
+      "613f5f686f9ed007d4b637fa39660d05a24bfe0142d8fece18fa1f401820099e",
+      "d3eee001cd7f858ff73a63391c128536884ea35e64208eb84bc79515c80e3e28",
+      "477b761751e0ecdd40b4bb2acc3389df6007816da7961ff685765907f0c3a7ec",
+      "7e5a06fc7e02eb0f35da003e0356c914c1cf173053f09d99ef1b0892fdf4db0f",
+      "bc81adf018ffd9dd97f7b1270338bbeac93bc3b1d93b40403076c45dd85ad0a3",
+      "211d1cbc0bd6f28de872480cf1d5aa0052c94f0f53233c45e4643ea3193727e0",
+      "96b7b19a43c1e6661eee4952a6971c1b12a15064bda1cc995278522ced1e938b",
+      "ac691cdfc099b12aa5d4f75135c93b93d2e884431df60ebc5c3406d76da4d2a8",
+      "e337bd135a8f421c33d935785c902aa53fdc401dfb3854f73f9d19392dbe4941"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VQ1125",
+    "schemas": [
+      "9dd6d1fbaf21e5edf9ffa51f41583f0664c1ada4bd00ca5638ea31c8c3b6f2a8"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q1-a129",
+    "arm": "A129",
+    "block": "fef4cb5946cbc51aaa13f332484a386460a26ffbcf1313dc36d3432abb3ce151",
+    "cap": 7000,
+    "hashes": [
+      "1a72b7517074feeb181ed8d91d72dc1f6b36ce2357296a9b4de789250d31cb07",
+      "26dec26456787872235befbac8b91141f46b015ded947c4e82aa76234045094e",
+      "9df6b685f903ac48e152bba8af6615ae9576d07990f527ecd5612fbbecded7d5",
+      "a5e8a417220c51f8862dad1732ab659766410f97034a7cc6fd1ec5c3f6a145a4",
+      "4195dfc24517cdf88ea0c4228528a04419872518fc7525775f4e744237e1eb62",
+      "bdfb794825ae99575c1b2034d2a0e89ab678d199202ec230c06a58a2d7b184bf",
+      "f9aa9cb402041d618ae708d97b96dc0036849e9282567fc547a5a780ffd4436f",
+      "337b77467aa9a63e78409ad01990bdc13d4c5bcc2fbc5bee3f55a7ee45640482",
+      "53b18384c1da281a0d7fedcb4543e658aab89a9d2c5f9cd7182423c5cff423b0",
+      "33e5fd285a671bfa6b13ce5657d8e121a14d85b2cd0eba564561c8e30c658fe4"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VQ1129",
+    "schemas": [
+      "9dd6d1fbaf21e5edf9ffa51f41583f0664c1ada4bd00ca5638ea31c8c3b6f2a8"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q1-a132",
+    "arm": "A132",
+    "block": "6b6e78c58df7bf5c96ca12a2a7fef77e03f3704434450bf46b5b62ec7b979b97",
+    "cap": 21500,
+    "hashes": [
+      "109f1671243462cf47d32103648da8866e982081602c6a87e328707791d0b6ee",
+      "6b7f14c80e143a415f444f55cda986e38f31ec332636943c094976b65da52244",
+      "256b620f68ca73bb3b039e3e612b9ecced8919ab8a0818e72d81a52399b6926c",
+      "9b5566e7c5e7703ca694938332b1234e928ceee5bc12b5ae5b03e3d8be03f549",
+      "a19ea781a6d089494e6d0f7b66a01f85b6615c95b67ee69b1405ba3042deb873",
+      "603a42ac6a3a08817caf3aa01c8860efb3305f99577eca0da337d27decb6c3e3",
+      "1b9ac201cd41e6bd84d384fee8f130bf2f3a39bd201884053c1df9dabed914f3",
+      "14a23d3fa06229d8ba5b01a3c4e99d8fdcde9219f3b9fca5729fb6a28790683d",
+      "e82d7dfa8f34a005939c0c5c331d49a418ebcd455b985957997853abd3fef8cb",
+      "a1efda10e77c4671eb17777eb077788a55359385631112a6114b035cb22816ff"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VQ1132",
+    "schemas": [
+      "9dd6d1fbaf21e5edf9ffa51f41583f0664c1ada4bd00ca5638ea31c8c3b6f2a8"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q1-a134",
+    "arm": "A134",
+    "block": "3a84aa00c5be04050877687984b8d098a95ad8e37040405a0c5e054838243277",
+    "cap": 1500,
+    "hashes": [
+      "f12234135582987d2d707600e0e3043e220430d59f26d8d8d9cee6dba2b82b57",
+      "2c5ad95f544f67fdb26d26031bcacdd576ac28e97757b3715ad26bcb86e70152",
+      "2dee681cf391d3e5951900b46aa2017479772d296c13382a5428d837e8ad0ddf",
+      "1168a6d2a156b675f0362e06d8472db06efebf0d01bb959140ffce5d096908bf",
+      "141d0d2de81f3530c3129bd963c5f4ba81891e4e02f34f51fec9e372f1c60200",
+      "7fc9c6a776eb76db40e4c6fa4e7a42b7c38c38998da5dd9f3acae104836275d9",
+      "835d3cd2536e2294016c554e0aeea84f6c56ffacbbdb545f4cdafe146efde59f",
+      "14a08eb7b9937522229146d33ef12e3f5023bf52c99e6bf86921898ccadf4ee8",
+      "d579284f2e9fde4fd471a37fc1f2ad45a6225a2c639fb873ba1190e73fb0dc53",
+      "6743e77fdc0b5122559bfb35d2fbc370307dd2402133c86ce4c325fffd4dea47"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VQ1134",
+    "schemas": [
+      "9dd6d1fbaf21e5edf9ffa51f41583f0664c1ada4bd00ca5638ea31c8c3b6f2a8"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r1-a097",
+    "arm": "A097",
+    "block": "ba7ecac53102e297b9201adcb9a3c79298f0ea3d9010db9d1ef1620c5d90ae19",
+    "cap": 53500,
+    "hashes": [
+      "13007bb577e626434394fedf9dbf43f63a4a29430f1ba67f1783bc433fbd7103",
+      "3b9a3e58ac28fbcc865aa9218d4c7fc6b19d5995b2d78fdb39afb7261340e357",
+      "3bc4926a1d203d01aa5448f5af7df5a8206ab5df741159430677b01564e9c12e",
+      "bdc0685be2e298cc9bd6762b475f18b686eb945bbc8855be71c51eca1a108ece",
+      "f1f7f069998d1d7903bc5796754cfc8e6f15e42f2d828e02be60af6ecaa7020d",
+      "ad7b3eff2a80314206d9439bb0d302b14a95cb47323a8577531ef29039cbcfe4",
+      "b52ef7936fcc2ac6737eccdc070b2fcc80b2c6d9a765b0b863224fa3acbb34f0",
+      "ef9099da3617020c1adc05bdaa49ecc7b687b64dfb8e0c81b6ee2090af19427f",
+      "cc2534a9d37473a95e18fbcb0c359dc555474dde7b937199a71a66ce240e5338",
+      "da52db0160dfa8f477b4354350d6e2bad514616ce24e918d1a1c53ae350d6813"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VR1097",
+    "schemas": [
+      "3878513702379b665b1ad5641ce96b8ac512a8d7301aafdd0845945d54f62df0"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r1-a098",
+    "arm": "A098",
+    "block": "e552ba0e9697adcc17c24a9935049de06466ff9fbbbbd056125b83153e69495f",
+    "cap": 27000,
+    "hashes": [
+      "4537987fefdcc451e9c3e1369cdae1363e3068b25acbe396fcb89f7fa335172c",
+      "2b4c380ed76fc69ced88b2e8a6ff5bc2f96d7fa2133da5ceedd2cdbc41fc33c6",
+      "550827d8cd90a928ace93c604a5a73fa29264c4ded1686190614d66943866a64",
+      "14f0c9dc70de28d155900d13b59bdd6b3d8a09fdce0fd24990d89ba634050b3f",
+      "17b0324f9b41aca9c7f1a85287ed7f745473af51f73ea585df308d8e140022c2",
+      "8e866c48321b98ef589ef11bc61ee1382c4beb5e7074a467d18e00665aadbbdc",
+      "0d53d475507ddc19d4bd8ac8dd32e2e39bc3de6b885ebc796e55087a614077eb",
+      "2832b7e088f280ae7d93e84aa844e569331671691ea70ffb6237be494f823d11",
+      "1cf9e5e7d71dd6aa0c4799911483f0d231a2bf3628b96f9f0818474382a996b6",
+      "6c31cdeb91564e3fd30a645167ea686e673dd436e22f6a8a1d759e6f82b2e401"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VR1098",
+    "schemas": [
+      "3878513702379b665b1ad5641ce96b8ac512a8d7301aafdd0845945d54f62df0"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r1-a154",
+    "arm": "A154",
+    "block": "d07bd2d77b71d9951ebe6b1b0ffc81f890a73b815db0a959d50d72b9a9c9921c",
+    "cap": 7000,
+    "hashes": [
+      "1497eec2cf5baeb4bca473ed21fb3dd3cdc9b4ea14ab82e95c3f774e04beb219",
+      "3c12e89602c8524ff1cd708184f1c9fc6148fc7ad763cef8ce21d414b48fa3ea",
+      "bfa343e5f55daee4722f76123ab11a5e6e12555eaf32b5f21250eca3998c1280",
+      "e22d3dd44d4b6557ad9fa3681c1585926391eddaa46c570bccaf029222b601b2",
+      "c90a5211a33bdbc14b97294dccaa1a511005c15690dc3dc6d92ae022398be59c",
+      "b9861f1dca75db6cc3a73f7a313fda944893558b373c07c771200d16763a28f1",
+      "f8c036470518ba5a67442e0e16c3ae38d8110b69a046ed68198cd18ece27c762",
+      "e43231decb8f0fa83bb92e29bb14d2178e89b5c404b9dd7b50dbcf82538d5a6d",
+      "d2794c85ce5a9a885e41fc57fb01cc6854cee805e7a3162e2bc4ba2484ab76d1",
+      "aa9f0ce626c0289cd4c06ccb19059e3911e96b13e650f09217918adbdc01bcbe"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VR1154",
+    "schemas": [
+      "3878513702379b665b1ad5641ce96b8ac512a8d7301aafdd0845945d54f62df0"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r1-a256",
+    "arm": "A256",
+    "block": "706f80c1eff9a8b4f588fe543c9821e99e7662b1f874a1f23c44d8f1796f386a",
+    "cap": 43000,
+    "hashes": [
+      "8a10e576220a78bf766539c52a96d896d637b36c551158ac2c1348f47aaf1753",
+      "af1fc658873d542be5fbfb28e2c470d0cbaa31f5ae998d6aacff471a58a99038",
+      "13aa31263a2946d4ab046d04b7e477e80c63f4c879b1a15be55beb525ffbbee3",
+      "6fb7db71ff72c85e14624c09f4bc40e9ce0c093ceacde582908936eb66e80632",
+      "1baf81ab50bbf0610523c320309540090e2a5a9be43ae684723971ccc63fa7dc",
+      "6b37715288bc082c64796a468757a5e3b01dd3614093028d14f82cf05687ae09",
+      "1f4ef51beb75f31d12434f27227bdcdabcb42c76beede03d9f538c771b9030ca",
+      "203f407a8f9918955426b7531611ca90a0643b3e0405eee92af7fc12cb5d8da5",
+      "7f6f7190c6082e8066d95c100e7d0ef6ec1af6d227b51ba25d72291918f879cf",
+      "24f9284b5db990e0d409ad146d47ff9c76d3a216167deb00bc5b33ab5fe5e59d"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VR1256",
+    "schemas": [
+      "3878513702379b665b1ad5641ce96b8ac512a8d7301aafdd0845945d54f62df0"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r1-a099",
+    "arm": "A099",
+    "block": "eaefcbdf500e5c91e4a4c7f25c27d3f6ba9ce859c22236b2613af7dddfea36a7",
+    "cap": 29500,
+    "hashes": [
+      "45cce1f3f8ff394666630284c9dba1a54f0793ada7ccab2358e5efbc1f76aa86",
+      "22c37735f9079ce32536a49c7420dfa49eb683bc80971decb6aa74e55771edfd",
+      "8a14683b339a5c441e79ac63eb636182177b4a114f255efda4aec351a414bb7b",
+      "6e58c35a779e8a0ded20d8fc44913efd55419a5b28bf7e09c7a5eaf990f32ad3",
+      "eb012eaa48ba0b677a6516d9afc7ffa3cb741208f143439715d08bf66870a3e5",
+      "45900fc9f576e1a266ef0900acf56af6e0429d806d35b12a4ac26617ff610461",
+      "de3e260c240114dc0d3410c68a2783e5d44b54691963ff56be9df9b1a2341c54",
+      "eb2cf51053ff111e6a9d7f2c177b17e671ccd1c537fe5a2ac0b0da0ef52ef2f0",
+      "6907f6411cfdaf42c2f8912e7c92a97b8222c5c9b6533aa4813cd641b63f7459",
+      "9ba1d0b230266571a5a5c26647efdb6bdfbf0304f56597005d48b630913a380b"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VR1099",
+    "schemas": [
+      "3878513702379b665b1ad5641ce96b8ac512a8d7301aafdd0845945d54f62df0"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r1-a121",
+    "arm": "A121",
+    "block": "660eaab443c9658ae0689ca1d575f64a25a6175c3d510340e8c8b1f9c73090fc",
+    "cap": 28000,
+    "hashes": [
+      "92942619dad644327b1f5968068d08d4ae1c3cbfc096cbb5c4f9474d8d747dbb",
+      "689bf9ea540d0874213cdb213b406fff97bb2fd0b0d30648e615e4f006018a48",
+      "1d6228c6e6b87feedfda612e18a1c446fb609ef1e525871220263749b739aede",
+      "1cf7318418b080d2f8fd8f6434373d9bfec7cef0eb29123b51f1ad83c9e6f74b",
+      "749d1cd7f3c11e54356e21bdc77134789e1eb5c56facab01fafe6acaab4d12cd",
+      "c580aa59c5c4f9d1cc74d1bf3b11f7a3318bd792cb2a1c3063eec0e2f2eb6374",
+      "6b892a7517ba2fe07db342edbdebc840158817391940f352c474ab844c1c7417",
+      "8ee632dc1078af92a04470b59125a533d5f07761f42f6cae6ff1d469d4091d88",
+      "7ad8b645126226edb04fc7abff2566c5d759eb53cf7401eb0a37f7d90c565313",
+      "5d6ff736090b3160ab1f6aa6e6e8d3562bad7a30115db25ba77ad3c61e495f59"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VR1121",
+    "schemas": [
+      "3878513702379b665b1ad5641ce96b8ac512a8d7301aafdd0845945d54f62df0"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r1-a125",
+    "arm": "A125",
+    "block": "2bac819bec0a1ff998a15658e88d7bed672bfdb724d8a18cb4c03d77d3d22634",
+    "cap": 89500,
+    "hashes": [
+      "e5d7f014bfbd5b567f3a2eead117b83417a2f7ef7220995a3eefa368da113b8e",
+      "f09db1775527aa47379c77eea6c9e28e377542f1d55c0df832d4d84bf2ce41ee",
+      "2e9e1d2161173d6a4e0563b6e54b38cea12fc1a5f678123014dc6762132d0b4b",
+      "3c2b09cc87d0f78b846a17af1c7982f8782072d59f79b4fa257c3d7d4e0802e6",
+      "25d454a1ffa3aa2b58c5202b5cc4311c71769344249b9cf6a1353bc76f5e8dd8",
+      "7f7bf2d34e3fffa5e473fec4084b732872ec07a01c6cbab85fc197fb9c247772",
+      "cc8abe75eefabdad8314501ae31dbac0d87732003b0cdbfd2c2e73a09413390a",
+      "05b735db5e1494af3dcafd317615a1cfa00b9fe655c24f960d8deda3b9d2005e",
+      "63c2df3ca46c8aa54861bea07b4e75944bff7d572ebbae88f30c70d7d3984771",
+      "0974a5a9d6f89091844eaed8dd2b90ca763000b50b41fe8ed3d4226ba34bcd21"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VR1125",
+    "schemas": [
+      "3878513702379b665b1ad5641ce96b8ac512a8d7301aafdd0845945d54f62df0"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r1-a129",
+    "arm": "A129",
+    "block": "422008073305a7e823edfe615ef9ad1e009f67c4296057f4ac0524e9c829c176",
+    "cap": 7000,
+    "hashes": [
+      "c3baeda2773366eaf641c049bf28400cfcf2d525e1e717192fcfc70321f013fd",
+      "86f05b36863cf06d91b92028be3512c323768324b93c8a1ce88a364a88694821",
+      "f72a30092d9840f8652311159ec7cfcae5cd92502560af489629fca478834ca0",
+      "fe9b3398c482a31fbf9a2f633cc8229d601da2e8fa5788021f8cf3ec79485838",
+      "39b7c474d51eb2d550c53128603cc2c3e7f7441ccfa4670eef420620d63b5444",
+      "23d898e39e0af623b5a64c317152cc55e469a1c52a6dc0c86377457cecc4e1c6",
+      "ba6bd673f277c2114691e7010174d2d72d462586341c0eb3793b10582666d5ca",
+      "58b9cd0b1177657fefbda2e82791ad36598d008c2d55aa2c737d68a38ed47f58",
+      "7360511f211e3caa2669274b30a4050f1a84741e4af3181790c19c3ce2be723b",
+      "c167d07a539d4ab6ddd77507be8ad56f6c39ed7fc34ede2ab5ee97a308c83a8e"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VR1129",
+    "schemas": [
+      "3878513702379b665b1ad5641ce96b8ac512a8d7301aafdd0845945d54f62df0"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r1-a132",
+    "arm": "A132",
+    "block": "19d34f2c945caddf0410b297f9e90b4f79920d4ac7cb4285e757668e627eea84",
+    "cap": 21500,
+    "hashes": [
+      "1c1fcf66a6c49b410ef64e094478d65db2debaca8b972bbd3d52f955a9fe36b9",
+      "63bcecb68916454595f96cb4415dfa9b872377c1072c9f2aa18d5f8eb8221996",
+      "10e6b2372da7e7a21cfa948e53c2830f8abf99cb378ba0ea044549bd1728b954",
+      "c63eaa94c3d8cb2b317d1911022834a1579d4c7d6e9e07e6e642cdbdab1cbc47",
+      "6e0ab683411f5eea2d1151bd75ce1e97d16f4522f5c8117f8d7e37cfb8edaa40",
+      "1e90d8bb9954bae27b25887702dc96848d7c7960a34dde1a3d43d72cb7b2ee26",
+      "1c00b8e9db3f5c764952acfb19a9b926ba5ee4e94616db950e77dc0434a329be",
+      "b6d3bb85ef7c32864ba0c6a53d1a83b07d7798429616a74856d47b2f7e0fb3e8",
+      "f6f637a96a7ecae7eee61e8ada6e81669ee1446acb36d004a5dbf0e0ef7f6858",
+      "b5afd0592b78c378837a4cee58dbe865ffd9edcece61266c7fcd03f0b191f175"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VR1132",
+    "schemas": [
+      "3878513702379b665b1ad5641ce96b8ac512a8d7301aafdd0845945d54f62df0"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r1-a134",
+    "arm": "A134",
+    "block": "6287110ac34072c86f78d4f7fed779466f12f22cc62f83d7460cd09991bbbff9",
+    "cap": 1500,
+    "hashes": [
+      "0ff96e88a43e1a045f9c3985452a049cd829d938de71b493053ae1238353fab7",
+      "080fb2b43e1e48d5c1d7e80024535c4b633d1d53b976cb340dc22e185e3a16b2",
+      "81e9b6d18212c845ab5390552fdb2622e11ae5bc3f62a5dad23eaacf5785dd4d",
+      "b04b4ae7ac8df28dcb155247dc072d30606ec20873eac7f367de1371e2796358",
+      "de424cd0c9f73154a65dd30edfc015319b7a159ec9a47845700bb1413d881ccb",
+      "56f68075bac791e5abbb7ba0a6fb7fdfdca901051fd9081f36d1dfc483f9856a",
+      "a127bddd998cb538e885781c0d97367205a318cd2330af609c4d722fb8d586ea",
+      "d2b5580cf6f6f0dfdd8cca59f63ccda94f4316f975da3c27de3abade0d62f568",
+      "df2e2a96cb9e49265d6a6912045adeeb877fffce40bb8efbdca7223b77b83304",
+      "6dca75edf76c1266189b344f22caaa8ce56f9a922ff7b20ffb43f8f5f3a3b0aa"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VR1134",
+    "schemas": [
+      "3878513702379b665b1ad5641ce96b8ac512a8d7301aafdd0845945d54f62df0"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m1-a097",
+    "arm": "A097",
+    "block": "22c7d83802dac14c238f48e63770533134624e7e9f468b233cbfbd4120142c7a",
+    "cap": 54500,
+    "hashes": [
+      "911d2f6e6ac8fe7bd56e5bfb43439fef69403c0f9ba0c2be7931e3f10e4d54d2",
+      "7a770586c84d826e9f489bb5f72230ec9b8a565fbbf20756cb78e4a1700dc578",
+      "46aacdafef93dd1b6c00594db3df26894cd8924fae55086726fb49315674937b",
+      "cf17632d6f7d00b3de719886adf15e6a2486a0a059308a91d272f2578e255888",
+      "1fc64a81b044ac9ba60808e05c7156e32161cf034460a436247b4b52344f67bc",
+      "1fe42db0a28e4c4e7daee21577bb9b4344c2cd848ee54d8bf963a5bf15f4ca5c",
+      "12dd09ffc7b9ed45b7886b4cac165f4fa3a34757badb1e2c3dea8c2df12209c3",
+      "f4fb6af5e3e1af172e6c9519045c388535ee7fe4c0ded50258f1aa1a9edadd5a",
+      "0c7ba93729b434dcc8c211ab5013b51b7382e22ff62934273d5b4f3d9595914a",
+      "23dc45c6c680bed15b78fb3934397d926248a9a64d50ea0586f6aa16027cff34"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VM1097",
+    "schemas": [
+      "eb57ec6b583f9ad710ac0593b218f391daf58630d7935a019f923db5d12cf79f"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m1-a098",
+    "arm": "A098",
+    "block": "f0d22e1fec0636aa4da27b3812c542e3946f4a759d66d5a1e7d6b17d83cf6122",
+    "cap": 27500,
+    "hashes": [
+      "214e27f7fdfa3b17dfef6d2a4943eb0f35c82c66d675051a183badc2da9d93e3",
+      "5b701cd7b340f3a345590b50df3ed575239f62b441c22e7eecd8bb36ec468953",
+      "ee2f212ebeabbc337bd73ed83f0ee91f2976773528640a4cf225c8544ff1b49f",
+      "b148d787b940de84792a6d60f6674fe79acc230a077e35f0a0e2fd91f1c788a6",
+      "629682a28970f8edb64a3e5b523b65562ca52706702e973fa3f118f6db88346b",
+      "4d8fed4318ec06880a8cc7dadf60b751001b2d2e0dd9f45206b73ff874e6eeb1",
+      "8af74b40cc72791767e907b7c0a3984ae407caf533adb8f139a4cd8d1b25312e",
+      "ddbe67672399797ee5c6aa6088beb1de7887026358b5db3d0fc9f0bdef05e725",
+      "a63da20bc6c2eb8d731cff875fb642ba26bd92830410da8aafbc8580ff0103f5",
+      "b0710d6f106ed8caad8438e1b14b4f238e79cda06ee6616e3781cc316282e687"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VM1098",
+    "schemas": [
+      "eb57ec6b583f9ad710ac0593b218f391daf58630d7935a019f923db5d12cf79f"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m1-a154",
+    "arm": "A154",
+    "block": "92b7a8a3fa944b5c4bf931f78ae469f02f0f32dc40a4b004307ab863e6dd5943",
+    "cap": 7000,
+    "hashes": [
+      "cf311165f90418f339d4a66e93788f24449f2a5e4693dc9be080b716f582d77b",
+      "b9d9a539b880d8511cbe33104f945f37e4c5146441077dfeabc48dcb6ca09af7",
+      "c09e4478f45bd22142ffe0a203b0af6d3a57545cbdf40b6ef0802cebeb4a6407",
+      "f971eb6172e2b9ef11f56aa35d2647bbfbc88a554a5aa9db245c60fe0a036c89",
+      "95b504195dc7ef57e442feed3509272416c0acedcf6773067a5538a641b2f000",
+      "6d8b45531f91d69cd9cbbd42dd8a282140f5f4125cad5b814631f3908ac5e171",
+      "86b27a0356e864d4d5d84758f0a3d55026bc340c674a8cb04ae5151e07c7087f",
+      "3b9e45beed1750cff36880e7a0c6852974b467a2031e6ba34c026dec254b4f3a",
+      "d6650d2dd87d964458570feffa29204c7c0417c7353255bc9b1e27530a052e8e",
+      "05d3da8ebde070a6c866b004c41874538f830533ec168b3716dcc68b8683d912"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VM1154",
+    "schemas": [
+      "eb57ec6b583f9ad710ac0593b218f391daf58630d7935a019f923db5d12cf79f"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m1-a256",
+    "arm": "A256",
+    "block": "7ea4feb6dd663debd0571c0b7fc10832768d97b47bbb854028487f4296f7201e",
+    "cap": 44000,
+    "hashes": [
+      "8cae89d8c0bf6899550b70a9783d43f56e57577b0f7f4b002609f0ec06220b5a",
+      "f4253c658d5555af0bcf693d0c1e9a553734488c88a13247df2dba55bc16a397",
+      "944f07f77336457f0025bfe160fe58e789d3f35b3163852fdb2286b93dde1e9b",
+      "87fe87e7e6df41a72b448046a24da7593b6c2f391b8b757ead5a49aeaa6a8cb3",
+      "d1fe7518dc5ff5e6cc15264b290211d915013080a9d2e811e90077958eda0e45",
+      "40ae1e438a491ccbc1a963416ae678397150e5fbba8873ce54908020543be9c6",
+      "e5fbefe1ddbad66a4a2c063b8d457e719c808f06f4457d9110bd65fb1d6bbf2c",
+      "e99c463c97f6a68a685606809c0a616166825fed9721d8037f7e4fe9b25cdfc5",
+      "9678dbc0d73a30a6a489b0e6c79b710580268dfb044ce528b1317aa5fb1366b5",
+      "5f204c82cca3196c4aaa3658da24e11307bdf111a66813c6bca4657ee5da2baf"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VM1256",
+    "schemas": [
+      "eb57ec6b583f9ad710ac0593b218f391daf58630d7935a019f923db5d12cf79f"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m1-a099",
+    "arm": "A099",
+    "block": "3eec2dbb5e779679488c8d50555e122f878866138886b7d02479c6218c55aeea",
+    "cap": 30000,
+    "hashes": [
+      "6d668ffeb5d00545b10400683183f4f14ab9c34db8c31ac90a5a8074dfada159",
+      "8cdff33b8c495af010966c9d07a366a818bc1e0c5bf50c395222713458f08c47",
+      "77d8cbc2754058a83d98c8c1e22d175c1cff1e24ada08d671144b0a8bb04e619",
+      "22626cfddff4693666cd82bd10223489c7ad407e36064be788042ebf63ecd93c",
+      "b7a702dfd062cd340de853141ee0b12ac516cc2c85d7bc39df2b049d51219015",
+      "ea5e9281dcd6fbac2bda8261379dd50a1b20aa918a47b7f9d05e0deda63e95d9",
+      "d3130127e38f55ade54fc7e7addbf174c0ac8431f69c8eb0227ccd302be60d7b",
+      "ca07c4522fbad076a453be364368dd161a5b5f6a9eedd97c41fc08f2bbe061d7",
+      "0a47c3a784036b9a9d010718c8f8ce32dfd3071d0b39442e0bd90d545257c27b",
+      "044e06860f35f9169990c7fb0847575373542f11ee1a18ead7ab9d453ca9041f"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VM1099",
+    "schemas": [
+      "eb57ec6b583f9ad710ac0593b218f391daf58630d7935a019f923db5d12cf79f"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m1-a121",
+    "arm": "A121",
+    "block": "56400e55435fe711d9db47d1c7528d7a30d3d4b459ccce808adc2f7244ae5edd",
+    "cap": 28000,
+    "hashes": [
+      "4d4c6b28924a06db7e0fe921a5325d6999f6fb7e1dd207b43a42f952fa02eb25",
+      "15f1e206d90d48612c8bd7baf7c801a69524193801412be12f600261da0be3ce",
+      "e8073888b395c8400c7ba344fab84540519b19f8656146fcc77ffb6f4d1207c2",
+      "978ed2e1ead6e80800b7b24430b8d241e0627ff0a634a15152d2c58b08e777cd",
+      "bc9a13419824b7475fde1350ea08b2218f7fa746efd0a2536b81bae710e61c44",
+      "d95fe156973a1f7037332c2758f631b5911e65d75a9411351905986b085fd171",
+      "0dbc152977b1c8ef3e5b512be84316db7d17b4f12ecef327fca6eca68789eb0c",
+      "2d42e89cf2f00a26c28ed8e53f778cf328f4e334c7f6f47275ca01f3980660c6",
+      "508fa635d17d6fe1dfd289bc8d4f90a5dbf94300e148d5cbb0976020aef20fc2",
+      "ab0d7f92567aac00535d1f8b8d83d5a1b4a48bf7cb08a8fba84df1d5d17ad342"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VM1121",
+    "schemas": [
+      "eb57ec6b583f9ad710ac0593b218f391daf58630d7935a019f923db5d12cf79f"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m1-a125",
+    "arm": "A125",
+    "block": "685c25cd69fd0f26942b2f06cf988542b499a815d2cad8c241b3c34d3df93a46",
+    "cap": 90500,
+    "hashes": [
+      "2ca1f3803728669af0d24f4870433c99ae5b0582c94818fc4af532719e08dee1",
+      "7418d2b2e93ec1e9df3e449a6a88a20378ba4a42c640f884fdcb703487589655",
+      "644906d738e031ad4843f7c9df83ff42786d84b6a5da2edf0e82545e035b860c",
+      "130e475eb54256a70ea25a29f996198d066b18b9383348c47eefb1d8498e5f9e",
+      "eec4ae0f04a547702faf2431a0c74c04c85d1e2a04f0b3be503319a416cc7c4e",
+      "c689d95f587668d2fdd196609d22d7f6e69c1e53de07c283ffc339f6cf986010",
+      "d5b8c36e7d868a0e8c433f21ecd0e1f2242c14bf49b5063dd6471a578cdba3e2",
+      "169766dbbccd2717232aea60125c70489d359081a0bb4e9db487072a53e21337",
+      "b7b65e166995d61062f1d499fa2f3185e28fe519f07fe50e235ea54ea3b7c7e7",
+      "f489bd6864eebdb5c493b48c6b0d5fdaf29d07ab20927aafbe8605ec3c3f8822"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VM1125",
+    "schemas": [
+      "eb57ec6b583f9ad710ac0593b218f391daf58630d7935a019f923db5d12cf79f"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m1-a129",
+    "arm": "A129",
+    "block": "71863ce75fa2b1afa92610b34070545db9ebfbe3ba52425221cb600837258628",
+    "cap": 7000,
+    "hashes": [
+      "a63c0ce3e89e5b0d0b53055c62025c6f683f4cd9d267474177104f06a4a8abcb",
+      "03ff51e03f6677aa56adada5c26c2e83112155ed341dcd1512398ff24405a796",
+      "16d0f0d0b0caffbfcf4ce13e1f6204cb80099097c68cd932dd4957ed4e02681e",
+      "fec699c15c76825dc538119271aa71df75a46541392656d1b214a918bc74b7fd",
+      "4e7318c184d6c700f665d3fa09b9eb2de52af780370354d8eb1769a6e92cb26f",
+      "dc59d66103e2460b9fabf442bdf35293001fb494932529498370099ed4afa154",
+      "3e76ce0b0da394280fde6e9dd504e7590aec0c3c8ef0b9183e0e77565b589ad2",
+      "b711a25b9c911783824b6445e7569937a34d9bb38b4f7470e2139c930f793468",
+      "c62a4cc018a19d5d55d5281a1f04fda56e7aead7c78123e7984d95fae333d0de",
+      "7f6c846a1643bab75e2517bb1fbd29433a756c152def51a50d0fd703f60b9c0e"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VM1129",
+    "schemas": [
+      "eb57ec6b583f9ad710ac0593b218f391daf58630d7935a019f923db5d12cf79f"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m1-a132",
+    "arm": "A132",
+    "block": "69cb13a7eea1af45acb1213f7b793467fedb338b733b496366221d4c88336019",
+    "cap": 21500,
+    "hashes": [
+      "5f5174a759993c8d87b1e51b13a6c51919637af12b75db89eea2862f7858d663",
+      "69cac5f2e98f565f93da0424f8aeabef6b0570ffef44722616456ff46bea7c03",
+      "734753aef839ffab6b56a9c66bb8df4d404b16aee8362732a66e4caf8df55703",
+      "d882f2cfb19b1219122beedcd25350cd6d993cb8ae8a881990537c1723cd5218",
+      "a8449ab9a690150232ce345d76b4eef5bb84b45ff4cedf04fefcffec7db47d9d",
+      "57a52167f859c189c0ca6408fd52d5115b83fae662e486fd0e2ab8aeb472abe2",
+      "8c6cd0fcb217e4a70f8e0cd30b22d95952addbdb3e846e91be10f267274e37ce",
+      "83ece47e538ccb6e8d6b2a72f9f181e0befd8027a77c4079bdacc727b960560b",
+      "78bda9c73e88424bf27cf950c78d96b2fae4b0ee031b45f34819a00a8ddb778b",
+      "855151106e74ab33bf10dffcd5bcb496499a3ff995ce91a158f81a384c4dad26"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VM1132",
+    "schemas": [
+      "eb57ec6b583f9ad710ac0593b218f391daf58630d7935a019f923db5d12cf79f"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m1-a134",
+    "arm": "A134",
+    "block": "40bef9ecf1508aa4c13e9a8f7555f011a3295c40753a6f3a67e7df85171c1055",
+    "cap": 1500,
+    "hashes": [
+      "f83273936343ed87be909f1fdd0d7d59cb94205baad326bca2db94f3d39f9a84",
+      "3c16f1f5fbc3b36a0c5e20fdcc8bd18c9a3f47f4d1c4891dfedf6e8cf5ea07d9",
+      "6cba1ac654a5e26855a7e8daab9ea9ac1e05eae470381f8e49ce4ded69ec3475",
+      "864b71dbe2b4d92d621474cb8c8d45fe2043d17428f1dd0800a984186399a95a",
+      "3cccd3e8b44af11e8319c46e80fa712eacffd9e1bc28b1dc4ec03631f73ec4c2",
+      "7be564241b7667ef731b79188026ca60277168b2c76cacf4d23d59031f429301",
+      "29a13780767069427273e2a7646c7a8faf9d202e61e7fd6b6b7e9c786104ae95",
+      "75cf211001b5c065e7737216c6e216a5808326cb208876bdd1948b3fa9b7a188",
+      "fd0f3befdd9c2d5ba61fed5472b73f9dc8cf8d5ca9f74cf5b070a12a45506864",
+      "54d9a95203f300c6d71a9992ae76c6753f94ec3e64ef06942fee15a61bc85cf3"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VM1134",
+    "schemas": [
+      "eb57ec6b583f9ad710ac0593b218f391daf58630d7935a019f923db5d12cf79f"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w1-a097",
+    "arm": "A097",
+    "block": "23cbb9843a9b9c0e5eba99a610cce661eb06f719c0e494d18a184f293c4f2e44",
+    "cap": 54000,
+    "hashes": [
+      "a65df03a17b5ae7bd8e19037a33553d8e1573b395e999e3d6bbb63eff51a5792",
+      "bcedece54200cf489d7ab01d66383892e3b9f02de694294c592523bb031d2d4b",
+      "f1430a259101fc14e72b1fd17c18201a3a5ebb5e847ffc4a9b8ec1b73ab48d7b",
+      "19a208569580c8cdc5ee133a3f02c7769fbe2dfa1bede946ef33dbc429d5eae7",
+      "8513a8d47b0a665222538ecd0cce6429d190a8a17b1b08dc5b9099e913524566",
+      "dc52c67f5ee5b2ecea6bb06bf5121eb972744284a62fd136e45754be2acbd483",
+      "969b28a82558693fb242bc712b30fbbfa5628a55fba5d51055970a2386530823",
+      "3ceb54f423c450f0e38031f17550652670bb825540b497d601d9399e64f0ff78",
+      "ea6b32a934d6df46c108666ce827b3c2a10ad53a95d37f6fc7754c7937f8b48d",
+      "e9035e3fb472af98513a63fde3cf9122d737adf43b7b631d6320af116cd21c37"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VW1097",
+    "schemas": [
+      "522bd83b9de882458e19623629563f8a0dd07f88dc7b09bf133d0b8822c9fa95"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w1-a098",
+    "arm": "A098",
+    "block": "d81a07de57d8cd959f241b2aba1a61bf60d7bb7ddaeabc532c05aacef9e2f3f5",
+    "cap": 27000,
+    "hashes": [
+      "695d3caa466c4e1d936236744dd1c62165cedda6ecf3bc9ae899bca07aa421e0",
+      "2c798940a1a1914eca75a9ab86fb5c870f2463bd008b047cd9ebb7b067904dd3",
+      "08bb0df9782c61ed838fd5edbf8b345635ce3013c370af6fc2aa5760a7a3f564",
+      "a698a3d52bc6509368b24f212f1b37fbe589662df9d7eb07a22e48c15910caf2",
+      "2a7cb91da6eb5d6e24d009932b34e0f6d98b16df3f12d6799fbf807417c4d0ac",
+      "f863bacfc9124d3f61c425ad6d05d421e452334d9eef14cd3e64b141c9fd15d7",
+      "b01863d356af267c189bb04f529a0df7eaae36470468205400fdb818bae1aa28",
+      "3be88afac794e8a0c0e4cdb30d4c316b0e7cfd5050e400252cbd0a3a640d9060",
+      "16f186d8bec55b9ea956fc2ec310e57f10f26fe6ecff2a53b5f794781700d945",
+      "51c668b9d6efdbe89757de84ce2ca32a30a320af2f1cd2e03e9be5d520596424"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VW1098",
+    "schemas": [
+      "522bd83b9de882458e19623629563f8a0dd07f88dc7b09bf133d0b8822c9fa95"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w1-a154",
+    "arm": "A154",
+    "block": "61d83654b8a01d79c1bc5a59d71fce9aee977a6e0802b9bc8947e5c376d190d0",
+    "cap": 7000,
+    "hashes": [
+      "c932ed6e525b3126c9bd09ef082b00604765dc7e7f671f99e17b17e01bd47c20",
+      "dcab273ffb3ef6c9a16ddc2cdd131012892259fa3ba6c868775d614b9a6cfcb9",
+      "329bfbcced48930b25f741ad52cb4c8567cfbeaab608a5a59965b890b85311aa",
+      "21a3c2e338ba4d6d26debba56cbe2c42bc7bfbb80bb483820b6f527e61ea235a",
+      "1b5a0dacca01f7ce286352c5d8e50fda8d502b8a8234f7761903b578b5970432",
+      "d5ebf45e2172ee64726ea4eb0c84c334481f06c55f4688b5ab31cccebb71dcdf",
+      "7c6d1731194f3eb2e24888cbf4b4abf0c0681769dbf3ab45cf2a7f2cc0d0cef9",
+      "a15a9931b508f47a29c7472013014cce4e06ca4eb6f25c2a7307bddb955ef0c1",
+      "6cde1c1ba1673d9fe1774244fd9e10d8b5989918bb984d2933dd8d3716381c05",
+      "894ee15081866ea4337900cc4483fe9de7edd30552b778d6db5e6e15ffdfdc73"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VW1154",
+    "schemas": [
+      "522bd83b9de882458e19623629563f8a0dd07f88dc7b09bf133d0b8822c9fa95"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w1-a256",
+    "arm": "A256",
+    "block": "5f92289159839f93a952cfe1eb6ee19fbe772137c46635f728c01a24802f7465",
+    "cap": 43500,
+    "hashes": [
+      "1fa212db81c8c8662b1300df69269cb8a34d02f27c39baaa7517dd17e8c8247f",
+      "734fc3bde8591558d4c7d14ab3f02d30b5fba15717360f01d65be7debcb631d9",
+      "86526f59e80f46e7405b2174ce1972cdbd401289719537f640f16f4a54d19482",
+      "5767c0a383d957f1e5ac9a9c6224aaffb2f1f95de6365add0b0a2eb05c13794d",
+      "3c3f44a8a860cb73aba5de28602ca2b8aa5e5cde0119fd7b47df39b1591d37ee",
+      "5c1aca413d16558fd9d5fbc5c3612e4740460bc8b3e9683fe8f35af386816f84",
+      "e7fb7412928a17063cfe23abdf700f625eca08081f6af01326dca465254504be",
+      "e1151d0fe921efd996eee1746762ec25cbe594649facd1110f92774cc2641c62",
+      "0e54402d0822fc82f692c2fc108ed5eb176174b84458bd8c6ae822b35556ca88",
+      "05619c4e48041abb7fc56ee491002bb66f71fa64bf1801d5c0f66bd219fb0dd2"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VW1256",
+    "schemas": [
+      "522bd83b9de882458e19623629563f8a0dd07f88dc7b09bf133d0b8822c9fa95"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w1-a099",
+    "arm": "A099",
+    "block": "e76d2d3d7cb56c4750f57e4b2ab5ec24e11a811ed5f505b7b173061aba4d06c8",
+    "cap": 29500,
+    "hashes": [
+      "3b69ad0bb23954c456ac7a58c4bddfecdbfff322943f17afe98f9b96b4196133",
+      "f5e682f6dc9c36503685121b3d78c489e33fe7c199ebe119b821dad896cab459",
+      "90897ecf4a0d77dba76e80ec2b9260cd8f8fe347ad984c826732d4df984d3505",
+      "572de0df6f95fb2e147ba005cd210e8b2e525b210fcb820cc7a9fcd8540ed831",
+      "d5aa408d9d480fedb8c46463ac31730670107feada992a55a5afb5e97d64f02d",
+      "4272a325a821b3bf7c29c095f983c5db6c75d23925b224c10a5326d808f3b4f0",
+      "09cfc5607d92e60edb5f25d950e36b692ca8a3568f20887454f0cff84545fda5",
+      "e936d9fdc9fb038453173b20cf2c15965cade45f686bba7ebb52d5b6c453b9bd",
+      "4ef47c06b3e3eaad17218f3bfaced14bd4aaa5bfc35bcc4555dc05dbd2514572",
+      "7f1d97b0a981fce575f4332b4111fe33d5ddffa4057b378642a1140d54c978fe"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VW1099",
+    "schemas": [
+      "522bd83b9de882458e19623629563f8a0dd07f88dc7b09bf133d0b8822c9fa95"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w1-a121",
+    "arm": "A121",
+    "block": "dbd21ac71ac4d5d5a8ad14e2b6d4135f8d7a510de67035c4a2089d3966c20f0c",
+    "cap": 28000,
+    "hashes": [
+      "1eb07a68abf61a45fd9a0fa01f408f127e52c10e59ea97a8c77719dd38cc3891",
+      "f8483c07275b332cbfe97d4fa80ab726c9927d55f9b21cce57924aad436bb595",
+      "1718e613a5f65bb33958c89ce7543290a77b4abcae3eda24604b14597a8a3491",
+      "7b2cf54535b3f0c0522e32ee8a4aee9e540ec41798caf5c62ac71dca03f4efea",
+      "87ae5e7083f7b8c05a3c3ec3f97b1d415335170823ab8bfdd0d342f516686122",
+      "3fc09d7dc3f7dbf2b1df5a50a52bee6a30903534622a3dce578c1b78cf2d6dec",
+      "63d884726249051b4d730f5d92170105fe4e20922fd0c26e8884652e9bffc22d",
+      "fef50e802d86802d4c783696a78c3a9c61a339e7081562516e75a14b87b1180a",
+      "404e41c31a671c3126d64e1a16dca9e1f63c25676778aff3d5dbd7976c2b5482",
+      "a90243da3217e6a7a80463ba4e488559d77749a9ee248708aa9d30ad286bde8d"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VW1121",
+    "schemas": [
+      "522bd83b9de882458e19623629563f8a0dd07f88dc7b09bf133d0b8822c9fa95"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w1-a125",
+    "arm": "A125",
+    "block": "317f9b1a4e1947aef5f921b7a0c0bb12a85057e6839b43383afb2894cd2c5976",
+    "cap": 90000,
+    "hashes": [
+      "1db883c4325326a47076f8618636c6688b11ccaf22d3a3e982d818c5d83829ce",
+      "7e65d16690394ba97a5b61a16ea28abdbaf42e44b768cbb679a123f5d2d7b498",
+      "f424e726921e3a5c452314010fac6cd3c76bdd600f50818ef84725a363c49b20",
+      "d661d32a71e5bcbe7ef42f8a780240938f2f604488430b5f35e62a0cf5886464",
+      "8651971ac79c5f64e98ac83adb815cd318650a67e1779756af11ee1c4682732b",
+      "a100e40dd873b05350240d6235e1c8b9b93c7d08a8b3f9598adc0a924ec9ba4f",
+      "8ee927c3530380098a93f61be3022e3d7b6b6f5e7030bdfc75a4662299609854",
+      "34a92df007803337e64a3824a94efd24254a561a8912f1d9d391651c9acdee22",
+      "0b0367d1d8c350029251d2003d22e988dabfb9f210ce9450acab186191b67d1e",
+      "5765b737f0d3c0bfb3505324bbb453ae107f1487c51581864dd0dfdd32e37d33"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VW1125",
+    "schemas": [
+      "522bd83b9de882458e19623629563f8a0dd07f88dc7b09bf133d0b8822c9fa95"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w1-a129",
+    "arm": "A129",
+    "block": "4f0456920534223a04f73612bfb503a9fe0c4235b158e1ac61f47ab744fdfac2",
+    "cap": 7000,
+    "hashes": [
+      "958db1a1892b62d01390b4821b04111286725f6e9bf8c7dd26670cd7755a4c6b",
+      "bed8692426718d6ff79ae98afdce80dbd5b09d93606019dcf1b5fb0d9ce72587",
+      "0aa9fcb269d7b82918dbd25945aba999e8fdb1bfd117213f95c7a5b7398ff94c",
+      "ee7cdf5fb7723ec97b5059e752a99dae4065fd5a3722f311203e855405f23b1a",
+      "3540170d732310b7d9090d7ecb0a9aaf5976203ee6ef1212e557f662f1b2f233",
+      "fa4f526c8a9c3176b5c612de01f5904d422a78cb9ee556381b7261e1491a7c00",
+      "30e272ed60180662720edd721cc7131ec3c2d2d710e18b3f8079ad5d7e0729b8",
+      "2eaa9907186875aa2b78eebba8821785cd537151f957d6f2fd7fecb7a13fb254",
+      "b8c5fef72c27ad81867aa064cfd3dc028c154e1e78575a69c9dc19259b247e4c",
+      "e191d762d677eaaefdc3b0732fa4d5f46357ed36bc13975c3f9e3cec45b308e4"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VW1129",
+    "schemas": [
+      "522bd83b9de882458e19623629563f8a0dd07f88dc7b09bf133d0b8822c9fa95"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w1-a132",
+    "arm": "A132",
+    "block": "2f779469ec9e32628306b4a42833d3f09e8b36005ef38006f8aea5d67d169594",
+    "cap": 21500,
+    "hashes": [
+      "d994af83464d5c892d01a7ee52e3997f4898d31f5a2745bfcf546f013f1413bc",
+      "57ab486954714f2a0f7f20d45835511954e5d261d0c699ce2a8cc8802d9f51cb",
+      "486accb88423f17fad5ab6515b315f150e173c61aadfa1430e1ccc85a485f532",
+      "1325198f2ceb5e73dad8466929dce662ac76b82f04218ffafda6d75bf3858bf9",
+      "c741e73c19b97b72c8d3e2290a4fb98b375df2a31208f2bbf2b48db12a53dc2a",
+      "c1f7a1233154647b5e9786e0cc48b6e85eea3fa3195455b20ae717cb3c298e60",
+      "67ebcb66eb0a4b30707c780bba0a1da1bc848d4d99b440882f6d0422c70ee853",
+      "d066f119142e323a658f3e4ff1fddab91e2160d22d29e5354bd3df4e6b7d886c",
+      "2c62e5bd9c57c51916207866ae892d1b75b9b1175af6aff4dd00457b42ecffe8",
+      "7c5506e74aacd28819ac119ebc59a4e1357f5cab81f7d69e84b734908c81750e"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VW1132",
+    "schemas": [
+      "522bd83b9de882458e19623629563f8a0dd07f88dc7b09bf133d0b8822c9fa95"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w1-a134",
+    "arm": "A134",
+    "block": "ed7e20ea6bb625a31b116e23948e1b9a5bfc640d705196a246b1073a69f6bfb2",
+    "cap": 1500,
+    "hashes": [
+      "1195f6abc07bd91b20cd460a53fd6bb6d2d13223965a1f298f52f8472e27e442",
+      "f6cec632394668a16199ab2127af5fab2e3af3b42eb6d49ec75dc89ae3ad2589",
+      "7a341e9ba5e3581acfef5e52c6a7bec06fe15ab9916de4b0d6d43bddeda2ade2",
+      "d19d44a7ef5088a2e135f1e490445a55d62e704bb92dd4acca5fb0b23a4a9106",
+      "4f8c991ee651767f6b98cb935449282a3497c33c7efc510f9137f1e7a7d9d762",
+      "84b6152c9702cffcd20354e5885dab27c22ef3ee8c8dfe7cac1fac182b19e534",
+      "159c25dcc6c14ed1846c8fcdae5867d9471a9fc0157dcbc64443828be32ac277",
+      "ba09396d2317beece708eb91077e5d166264cd380886809615e2676a70282779",
+      "7043c16888659c2b944a7a10ad5da1af5876fda21db1abaccf4dceaeee3a8745",
+      "cad28c480ce0b7e5084b5b570dc9f43226b57d26dd14111b845a9cdeed23e762"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VW1134",
+    "schemas": [
+      "522bd83b9de882458e19623629563f8a0dd07f88dc7b09bf133d0b8822c9fa95"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q2-a097",
+    "arm": "A097",
+    "block": "f550abb47a6957197794becc681a7d58b5b5d4ddc72fb751459fceb2babcf2c9",
+    "cap": 54000,
+    "hashes": [
+      "57978fe91fc99b403df8aa634728ad28a7ed299952555610f3c966492049cec9",
+      "6db0c9b0fa40a8f4febd644403667ab7157aaa6f3cac4dfec5bcd9910a74d5ca",
+      "41b593fbc23d05fcbbc0c6b1a5b43a9f58306b4163329fd4951ec924c55ec177",
+      "c0544a3ce6c58e252fb90196d9f7985a11261dd32e63531a0d0560ddffac0859",
+      "f49b71a272cde732b1c00b41fc344db1050e58f50337acba56ce4438aa693e23",
+      "ed747662599b43dfe5c0369b8dff07872c1225806f4c143fd0877c6a2958af24",
+      "4c265b19add437f7d51286930f4ef216cf8ab217d7f6b688291a315f30362c18",
+      "03646676145c19f7a5b21920c42eb3f9f3f2ae0fd480d1b4090f69627cc180f9",
+      "de01b98c7366553b1798b271f29f18b33f0d11a2fcee25be4b46a81067bb00dd",
+      "1540577d1facd3369434ea2f571bfaef08b5657128c6f8a6a97e096d14a44f65"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VQ2097",
+    "schemas": [
+      "249f999798468abc1fc8ceb4f06ba16843e6fef65d726be4f73f90b6c7d1af25"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q2-a098",
+    "arm": "A098",
+    "block": "c65e022aa1b036ec601fdfabd382152ab52ae28f1a403889d049ac44e04beb9a",
+    "cap": 27000,
+    "hashes": [
+      "4ec3489764cfbda7610d194d706e7ffc0cf7d13fb8b07a1275286aa7c51ddd5b",
+      "0146c96a711d43b971968fc520f8523dce0efac295c5e7184faeaaf1413d9e4a",
+      "b32641846fd729485620ba30dcf1f44923a8c5ee8d18a755a0ee808bb294fab0",
+      "5e131796884375582b671c262889e2df82096b40f3eadf006ccff83d5911d8c1",
+      "bb1a46896ffbd097263a043bebff50991be0324327146d86e21344ceed40a42d",
+      "ea54356f218e90e365c085441b0b9a759e9972dede92389cb93c0b0b25cc39c8",
+      "c05a0d3044202731c8ca9019d4f98b204dab12d017af193ce6a819dec48f194e",
+      "4231231fc01dc6d9fe6dd3ddbc3a491661d9b567c68f76d0b3074ac8aa4194a1",
+      "3d5d10fb65c4076b0e66b5355c5aac1d0b3e75007a70398ef67354bb211c69ef",
+      "02319e206b51d33205966c3a127a6d5e5195f674989a7f637a6faff492c9b850"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VQ2098",
+    "schemas": [
+      "249f999798468abc1fc8ceb4f06ba16843e6fef65d726be4f73f90b6c7d1af25"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q2-a154",
+    "arm": "A154",
+    "block": "bfba9dc48a30b0e9ae8050e65d596f0b56537c9959ca97e11a7e1c3ec4ba79ca",
+    "cap": 7000,
+    "hashes": [
+      "5ac06f93640fc15995cde16e770cf1b446e43066a8ac1e9d393abcc5dff4cdbe",
+      "e9241d63d41695f22d1558387063382f5b87e3fb3c480d33322a4af70597005f",
+      "9fc0369747a0b2c35e1e7c834375e639c419c163eb7242655fd058162b5c9d3d",
+      "6f990b7371d8be87c7f94379e350c84405805e32942ae42b8eecd2ce2c3917a2",
+      "966426044da7861783d9dbab99216bb21f1488f329d56ec243a2f6b14fd2a205",
+      "63a56faeae8377b4b76e37d6cc7e30c31a25cd0206fb390feba6085f91e63b5a",
+      "c0f04584ace9375b53e2decbfe5d038ea7edca640672387b003f533663ce0198",
+      "46c3aa4d93dad054bda0a72f1a5a5ee995b47930d0e8784593cfebbf8fdfdc31",
+      "85b10d1eaf32d543935afe4039b05969d4f0f5822ae72e6d06d1be318832ef41",
+      "9da62c05cecba735778242dfbf5e6e9af3ed06396ad1d8de1416985de32ebb5c"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VQ2154",
+    "schemas": [
+      "249f999798468abc1fc8ceb4f06ba16843e6fef65d726be4f73f90b6c7d1af25"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q2-a256",
+    "arm": "A256",
+    "block": "d93cb0795208eddfa735985700238627bb3230d7b8a2ba8230979ae76675dd7c",
+    "cap": 43500,
+    "hashes": [
+      "30ab3f00afdbe1e8d1b8af86304cd96a3a0e276d4d12850d142f9d14bcae372d",
+      "785f9d5faf5f0efb54d4aaa1d17285dbf1a1836fffddef914bd6f33afddc7c4a",
+      "2bb4aba6435cd51e90f4d53546396ee953075ab8226c0a24143f8c52d0285b31",
+      "e4022b8597105c188ef88d73118acb600b1b71840939ee13d9e7d1eb3d7d3afd",
+      "86b9d90e696264e50beaaa01214a6d2d64221bbdd6387ed5fe9fba3ca0382378",
+      "6d670f9ba35a75d3e280e775a99db15fdc07f75edd0dfdfa937d3773972654b1",
+      "c6bd97dd4f2c5b3e6f6d7cae51ca3fabc1e1c969192af1f622ab38e87d5cb415",
+      "1836c0498357f697efd845ef9e1e9851a9c1c0c408b3d176eda188a917bf4ff0",
+      "366c4189f970bf4a306619a3b9f19687743fa70d3f4262101f893918ada15375",
+      "ff128797f77e9fd3f7e5a6d6a01332338b1f30ddda8df458fdd62e0a5116d2e1"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VQ2256",
+    "schemas": [
+      "249f999798468abc1fc8ceb4f06ba16843e6fef65d726be4f73f90b6c7d1af25"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q2-a099",
+    "arm": "A099",
+    "block": "b5267b4857ccab8ace37864c0ed6a93ab66af34282b2e75148cc42bb9ac1ab61",
+    "cap": 29500,
+    "hashes": [
+      "5926837248011812d8765d6c57c63dec3f65f171f92324ea8506d90b16f4cd9d",
+      "df3d57bda46aaeb83979623b193697a3399bfd21703a7565025235ff800d5eec",
+      "3f46adab15ad53bb85280325b5620dfed3b3d04ef058d5cb932ec79c0bd944ba",
+      "4cb32d32fc5e395dcc1b34815d5262f162d4236291c9600e0e2b050b4fe6687b",
+      "8182326daf14c605faeac0df45c6f4d96c175a7ac2ec1ddc15f36577de180799",
+      "e576a719cfde5d2872fb0b80d6f0c470c745df07fcc7b4764fe153b0f629f92f",
+      "fbc27b83fb24c075b016fa3316559ba1ebcc3d275d1d5cdb6ab5a43b48a3021d",
+      "35150fd985481459d47a91605629e74cda5066c42722212124e2f596a58044c5",
+      "c5d4f30931076551f5f5b3932dae1fea7db69ba738cceb485763cfb7cb8ab2de",
+      "c616f3ee13e38b33d4827794b85baedea86b6701fdaa304e908f44f84dee7df2"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VQ2099",
+    "schemas": [
+      "249f999798468abc1fc8ceb4f06ba16843e6fef65d726be4f73f90b6c7d1af25"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q2-a121",
+    "arm": "A121",
+    "block": "3c8d24c43f4f90bef90f63d352d7bb3d98c4445fd1388c7f1deb33304acaa8b0",
+    "cap": 28000,
+    "hashes": [
+      "da3c2e51f11d1d875667ca4b41bc2a1840a4f9151fbd23a6b43f8596422972a2",
+      "470424f885003f0387fe022b7c6486b92074211460f4517d3a688b8a1269f7f0",
+      "2bad65503dfa8831fe184ffc01ac833cfe0754022871a1d9c603b47868d425a9",
+      "58fd10901208ef9f113c9eef4879f4bac17c6bbc006565a129cc897ee26e8db1",
+      "a2f10460023dd8fab4c26c9605181e2b80c924e21e96aaa2f3548cb42613c455",
+      "4a4cffcfe8420ff1cc54e1f2b4e9870e87d52459e9b1170b4129aee13f53db71",
+      "77332012f8c07a87cbdc6425f86559b07d4ec5ee32b121e70652992fde2135f5",
+      "d7c62266ef8264833a4c03b19912fb53d879787f0a271d384a2a1075df774592",
+      "afe25c1082f3a1190793fa05411185320b941663cf14035e51494baf766198ff",
+      "94a4e6c118b73af919a8452db6c409a304a7edd8f03fba9694bb4c7f4bed4a8c"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VQ2121",
+    "schemas": [
+      "249f999798468abc1fc8ceb4f06ba16843e6fef65d726be4f73f90b6c7d1af25"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q2-a125",
+    "arm": "A125",
+    "block": "194a12ad4ccd2fc29592f10b5eeadb802d2b57e98e32606fd02e61968e15eeb0",
+    "cap": 90000,
+    "hashes": [
+      "a521841796aea8c3be40d38a4b6a92b9a60045c6553a7170b7e25194a4fc13a8",
+      "4bf2fd8c8b633439f6b48e1ea742c3a3e8e8d698099448157128df797a45caf7",
+      "92c307489b5832bd7f6a9e6d4b4ed87d0417fbc1f7b84c83dc1558c19f7f5e1c",
+      "fa9655f331b3a974aab2d3836051901edf1eaa9cec1416c03f29c7e8a3ec9c38",
+      "4a19a8ebbbc73abc27e50a8cc764a846e3f51a72cc651dfa881cb2e8735d6257",
+      "6e02ae37d07dbab0c80753b43884f00266581850f06ad2c938295e14f085e30a",
+      "bbda8957024f84bb0efec31a5f219fcf464c8885bab5539b3cd854574592a0a4",
+      "6008172183df64e7ec9c5d2386e6f2e1664d4f226343a8ff97470ef3d42749fb",
+      "5040bad2c68bedb314d91d561e7e36fcfe25ce54e0752bb2f5d8a514964315cf",
+      "5aa62cc9280c4320c968948d788fb508aa945e4b5615369332e7c8e64369ffa7"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VQ2125",
+    "schemas": [
+      "249f999798468abc1fc8ceb4f06ba16843e6fef65d726be4f73f90b6c7d1af25"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q2-a129",
+    "arm": "A129",
+    "block": "55291d43161e9f5c5b24f809b13e862859763f9989c1a327be86bdce4ae9ac97",
+    "cap": 7000,
+    "hashes": [
+      "eb55d32ea737e4169d528cfa7ef54b49f2e13ae92bdb2caef3bcfcde09e6361f",
+      "3d3158f10574fca577632d6e6b6a68ef28f351037d3450e3dec15cf90e451593",
+      "9a81e3757464f6c1a23a4a96e11ab077cfef66e02f5dba64bea9183c9cc86015",
+      "1be11597b0656318cf0f68436482f795529405b1619510b749c1aef498151bc6",
+      "ea7e174438e1d4e016d785ef10723172aa707dbf8b938d908e9a2d3f2a297e3e",
+      "59275a3783786ab381ba96e5a426d9a1a0371a5978b8df19a5c5fb98f6db8cb5",
+      "8c5466fa42bd4a388ce59a49613a0ec8d35267480b06f7c0ea9e40ea2cd37e3a",
+      "878a0ccb88283d855f63871a0aa87147b66a47d738fdeef2946e63a6369aa1b1",
+      "775c8be6feae4621286a9deee9b78fafc914a941e13856ec3def84baef7da5f3",
+      "48e35ee5c11820ef3e4983291249f06d16c74a3a1764dcf7261e91d7e54fa057"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VQ2129",
+    "schemas": [
+      "249f999798468abc1fc8ceb4f06ba16843e6fef65d726be4f73f90b6c7d1af25"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q2-a132",
+    "arm": "A132",
+    "block": "93607ac4fa47900a56dd9bbfae9e17444023af913a30869a5986498a68bd708e",
+    "cap": 21500,
+    "hashes": [
+      "68452ee550d07f0833610cce3e4c983bbe8a75882cac0fdb1b9c979b706a5638",
+      "8b25b95fc106f6146d3fc0b99547d9ed8f5ccceeae012fa31ca8bdcf1546f9fe",
+      "e9a83a4cde49c80120c7d4067235c6d2d7a370d7dfa8ae71e1a616d432eb74a5",
+      "5f247c2135b26e6cc1b8e30bd2a702b3d3b52807ff12dbbb6c7aadb905668c22",
+      "b92da98f71f92e3019c99ed58b671fa55fc664600c88ebd1f0819c247a217667",
+      "314f1bc9ffc688c4f667035a331021540221edb0ec6e4ba518a397683467408a",
+      "e417ac425504507510ab187a98bbd3c0e75182c038e6d775ecd14b7d2f11960d",
+      "28928f2adcc4495bacb52adc7163b8fa275128bbd3ce3f5fe4f54cca23902950",
+      "4bd6a3a1546cd87ef678577657289dc607f946286f6fabd2e9dfb34344130423",
+      "1966e117ad18bd0e01bfaf367e83865f8c9308a2017cdbf7fa68fd80f7ac5f63"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VQ2132",
+    "schemas": [
+      "249f999798468abc1fc8ceb4f06ba16843e6fef65d726be4f73f90b6c7d1af25"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q2-a134",
+    "arm": "A134",
+    "block": "54aab99c9436068aff29e7631ed77572d7e98830d5d98434228768b7fb3c2ed3",
+    "cap": 1500,
+    "hashes": [
+      "440be9a2928999a228dac06e4dd369c4e11eddfdcac0203c54f459e66822741c",
+      "f78279f31defc7a3c7bf3de9ef05f696ee75404484351aee2d4db289181e38a4",
+      "753cf8ec121d790450ab2e969166fca9b98051b854c90686f787d65d95f95825",
+      "62f668daceb2011241674d908cdfa08c746c0f5e0927d7a3243e801d334c2504",
+      "5cf7db12978bbc926b7369b74db615625fcc456c0581f9d64a9d28ec2a7552fb",
+      "b72fa4d561c157a4c4bc42efb4ec6c509f25c2c903f3fb181eb2a98446e25053",
+      "eef2b56f6964c187a699d7ab21100f4705c478dc05492b69080665d02d60a5a2",
+      "83b2feb1a18b8455e256ad436a2371c1e1cb47542cb7e453d857a8f22b1e8689",
+      "c992686dd6bdd4f936f4faa261133fe52b6a2021f58df12c7b32db06662ded1a",
+      "acb34e80e702c513b392a67697fd5f4bb874e29802a164d1ca232c1ad8ccbe7a"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VQ2134",
+    "schemas": [
+      "249f999798468abc1fc8ceb4f06ba16843e6fef65d726be4f73f90b6c7d1af25"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r2-a097",
+    "arm": "A097",
+    "block": "9f0929ff5f8529b3999c159a3fa1f44d2111d6c9e37183fe0a84acc16ad58ab2",
+    "cap": 54000,
+    "hashes": [
+      "c485daf70068b57e983663f34990059c1346dc2ca6d2128605372c1edd8ab707",
+      "d12fa80c4278f48e7b0a141025ab4726c1f146ac220edd559da3cdbf78d2e625",
+      "11850530689c5995ebcd77c6c96c3bd722d0e121d86246bbc1e109b4c10df9cb",
+      "7b49d3f3bf854c09307f5a1af1fb4e55644865a08692cab5cbf05619dc840f6e",
+      "792301959f8678660998e778e4e9e02c76d2714cae1835d2328f78ed910d078c",
+      "340c49b3d7e3551af3767d73927e9701a823a3acc8fbecd2435ad8ddba687ebf",
+      "790464df4b8b8ba55e2430409f75ec9029dddaae4799df0b8b653626d58f178a",
+      "f658127190eade5fad8785a6a8ee535881bfeaccc95585822e19e80cbfd98567",
+      "68c7b84740302907af7a0570f42fb759a91e583451fa40c611503e12903861af",
+      "c6cffcc52fe5d0e97fc55261224f81ec292c7301e125c6ddc6f5f1d6e43b46d6"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VR2097",
+    "schemas": [
+      "8f14572f8d542b43efecdb73ed74d6b40c9b6b79e97a5d1371ca25453491aa60"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r2-a098",
+    "arm": "A098",
+    "block": "65f693684a84af525a02bcb4e2ef0e9f41cc6edf2ab8745eb8922630367b5b30",
+    "cap": 27000,
+    "hashes": [
+      "54a2a1eefa698a8e6cf748787570f11553775c568ef6d768ed4fbc85476cc95d",
+      "3b72adf7045645a757be456d6fae4d359970e1f4694a3965335f647bb9a69503",
+      "7ae87168bc120e5879fc0da6e5ad75120c3d2c3bb0df98a8c0863d8fd1e6879e",
+      "906415e4a3c34661be4d0f78560130ad6c1c24fb2b551eb182e0fda0b3ac34f2",
+      "c6e883944b8dd834a56b66cb8fa799cae734ad9103286f084e519ff9df54280f",
+      "8cdaa8c90af460aa3c4a13890cbe7445e590b61723fe3ac06f20e4810919e3e7",
+      "a37023e50cc0d3f5f094c404d404b061d5b0d7500bc1a7cf746748ddd57d2f96",
+      "da76c37ef55f185742e4c0e1b324780442dacaac5b69e85742014bb91b43f74a",
+      "aad3b7bdf3fc8e102bb1f99619cbd28973ada3b2c6739e200bb119c2bc27a67a",
+      "201c9df7d305a290e1f580eda49f5c92a7c719ef5680c754a8df3cd61482d17e"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VR2098",
+    "schemas": [
+      "8f14572f8d542b43efecdb73ed74d6b40c9b6b79e97a5d1371ca25453491aa60"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r2-a154",
+    "arm": "A154",
+    "block": "55132ede258b356a3c96c6850698bb85b33db55e01bd6a6b63593bef48ba19e3",
+    "cap": 7000,
+    "hashes": [
+      "5983c84d291ad4d011007de839ec8c1baf8e3609a4870b40601e8ff848957966",
+      "71ee122a44eb884ee3444df95280132cdb99d2b7c9a454e7a3eedae01860699f",
+      "178814fc357616c207cfb0f2a21d3e43f4853b85f21d803090779666469362d0",
+      "6f218247b34fb0c3200cd6f5ffa42786460541c8ed365b1eebb2e5d45cb7f802",
+      "f34751182784b7d25512949c8167df508f844c9441a46fe9e1916e4b51299a64",
+      "64fb521fd24b73383add86dc2fdb722153244c7da7fb80ad2779371d44732192",
+      "0ef0b84360e69d8529c29f96869fcd7eb69fe3facf15694db70c2ba1a53798f4",
+      "717fd7cd56bd309cae5aedab09412ff34640f02ba72c2ffc26276cd890835f56",
+      "6ba2fd49b5b160567bebea881883f5bf149574bf0662a910dd5332f69aaa3752",
+      "ccb557ca7d450229b2426d762f6ac819e94944a55d71aa5798a285a13913af8e"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VR2154",
+    "schemas": [
+      "8f14572f8d542b43efecdb73ed74d6b40c9b6b79e97a5d1371ca25453491aa60"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r2-a256",
+    "arm": "A256",
+    "block": "4e8271da18c1750709ecb5b24695113723673ec2e23cec1ab03b6afc26cc0b87",
+    "cap": 43500,
+    "hashes": [
+      "1bcc1ba23cbc83b5dd86871996bd6d35435180a3f823cfc1c30fd029eadb6682",
+      "3df7db56431e8e477825cc04415e7237e88437d8fa50da21349a7be3d8ef128f",
+      "78d9dc1299d32f2c789eadccaa5a67e819015a3d3b646b87ebb531dfa47c122b",
+      "115bd8632abc12b5842297d7cd619ea50efb74700211fc7b4e647b1e97eb0864",
+      "d771c7096fafc1cb84946a4452e1e82c7fdfcf362617b4e1d3a7826cc411ead8",
+      "e04c39f8923866ce7c3072ecd23502ac74b027f7424e3b3c2855cd2529d830ed",
+      "58abdac1c572057e157a78be24d51c5590f0d286d5f2f99dee15c2244a8e60b2",
+      "1ad04bb768eb3c4135a7bbe0ae560ba008f0692c912fdaf0382b54b57abf9f95",
+      "3a520d73514783c2c48c43e08caa97cdd3c47946dcf2110f0bf5b04de1ccc0e6",
+      "fedc9663229e49f617d9a50188c9d86ac5e6141410914a7998007a661944cee9"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VR2256",
+    "schemas": [
+      "8f14572f8d542b43efecdb73ed74d6b40c9b6b79e97a5d1371ca25453491aa60"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r2-a099",
+    "arm": "A099",
+    "block": "fd2ce9c5a9afc019fb6d37e997a55ad6c32a7b8e28db264e7943e2d5e63f2b03",
+    "cap": 29500,
+    "hashes": [
+      "872fc392360317b4c0da369a521abdb46429b6192469c029fda632ae62fe8fbf",
+      "e285a0618fd9eb5a79bad587ae3a5e1d443f18637d56f8fcfa6edbea397b0eb4",
+      "de64d1d1c4296ff74f2ae9d5ffcc3170fa09ecd6324532f5394207790200b211",
+      "586e7a57f7adb98c110d4464cda8bd852d10ad3a139bd12af77b14a42db41c1f",
+      "3e233baafebb11d90121a0cabc8e59847ef7254388229e8beb8241c40abadfb1",
+      "2865a6b555f84ddef026ca09d9d9af0062fc213fb51dbb4806f0a8ed263a53ad",
+      "252d627bf85d5304dfeb58f031ce0f47b59902be55fb2ab797eed5863d9639f4",
+      "e49c5b98539c2a3f47f3bf5ece78d5c864a7f36cf9c567aedbd052aa462156ee",
+      "9687920374dca957370a37aa860aec04427279dad2c11f46887d9cbb6de02c1d",
+      "00a99dbc392a1df22c7b3727622bba3c5d52b4dd05888d18d104cfd3fc63e614"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VR2099",
+    "schemas": [
+      "8f14572f8d542b43efecdb73ed74d6b40c9b6b79e97a5d1371ca25453491aa60"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r2-a121",
+    "arm": "A121",
+    "block": "62f18220b164ab9625c0cbed9502ae842e9eb479d5f7a3129fff5c4f04e04b8a",
+    "cap": 28000,
+    "hashes": [
+      "3648c2a5b27e2f4592aeebdc980951965ea81f1bce3a60d733ae7903932bfbeb",
+      "b09f81d5da22c3e621646e590e8abe2b94c34a8be37d75a98e88fd2fa314de22",
+      "c05574dd335c724d9f50863eedff3440eaeae6f0f1d657637493ce7e5c5251d6",
+      "8670d35e3bdfa69966cb8c01fc14c4ecf001d93f9fbca8bb99b2c649f2fca68d",
+      "a6d59504812da6ed0f6b44ed843abaf1555d32f41da70a4ea0ce63c2396a56d2",
+      "8c1dfe1d629673111fa9d04123e3d945505952b31bf3b0f80926ff3e2d431140",
+      "102c9fb626f8dba3774cddcf1d11b85bf1776bb5ec8bac77f68185bfba12f69e",
+      "05c887d2708cab78ca248b6a5c5b243b92edb1cad0a311755f299cc7d04e88b3",
+      "2d41e62759dbefe6347599d49bc3d905330ad479d834a0355855eee2a28a84e6",
+      "6bc8f61a6d1968eda8f043b733c7199c6515e4de81adfe739b289825794b390e"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VR2121",
+    "schemas": [
+      "8f14572f8d542b43efecdb73ed74d6b40c9b6b79e97a5d1371ca25453491aa60"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r2-a125",
+    "arm": "A125",
+    "block": "7f273038237018a720318da5fcb36490df61ebfa001a3cf7c49aabf7fa58088c",
+    "cap": 90000,
+    "hashes": [
+      "609539b26e4db70028a2fe6bad52e7d91f92446ca9e92ef0c886ad4eaa99b2f2",
+      "d4b78ccbf56a0b09141c491b9b0ce2951413cd02c7ad659de4b695515cf1772f",
+      "8c5425af063d65d7ef8b51de251b82934eedda88ef5c9d4eaff45b81e06905e2",
+      "c1a55b54fbeb3ec71f553e71cd96636c146e6901f8f2155fdc413c5ca3fddb4e",
+      "68991f8793e8e2ab977081b8cf222880b0231c3d739ec1c6d861d4845333b17d",
+      "54ecdf1a6ee5ce8f9377f262a5fd6b554cc94d2ddde08f59dfe63ce816ce664d",
+      "5a0b1de5c7ef1a1109e3d7529992903201b62c115670b0824f8a2b6940a5330f",
+      "217fe69e242d8aa4fa1486c65b679104c51b9861d0c6cd4054c6cadc59395d94",
+      "cc10e16b7d4127a3b2e18d5ba6c2c2c7932dd8e3bb7198fe8e473c4072c45b37",
+      "0ea0b82c516a3e7c66e31d2d21f4f0d5cecf9eb4e11dc7d20d8f14bf50261361"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VR2125",
+    "schemas": [
+      "8f14572f8d542b43efecdb73ed74d6b40c9b6b79e97a5d1371ca25453491aa60"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r2-a129",
+    "arm": "A129",
+    "block": "5cd52de7573f02ccd26ed712adc48f211e4a088de14ad61938c22c36f144e70a",
+    "cap": 7000,
+    "hashes": [
+      "1b13d40f364736eccf15fe345a62de28f06565dcc159d892e2cbea87da08c8cf",
+      "3e56753c016892eaabc8c462969800a10d7533c816f88853a1fbc82360c77476",
+      "1d01ec2866d5f422fd1615b4c31302d5e605de4f136fe49a2c01ffed30c9716b",
+      "70ca328ba6946d55bc472d7754dec955f7e10e1aeea3946f59f391745aa1b8e7",
+      "d5ce8be7b267a49c18eb5b0f60d0d9970b97e11c75ae4b56512c75675073112c",
+      "0145235986f529c261d95149aa96ab8f0b7042a9e288fc223f4af48effd66d0c",
+      "4d468f7603dd460234dc457471205746681a9e8dbb58168c1e681e8a234416bf",
+      "f107c9df6e3b3f50a40afee58bc6794ea936affa32be223d6720fd5afa9bf732",
+      "0f6d917320e3ef132b6c7709d67ae51ee7113863dfb7445e5051c9fec0b26ce4",
+      "b196b29f5ea9d7a9c8b3fc70cdbce62574e02568936aa5a202f31556103f7f8d"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VR2129",
+    "schemas": [
+      "8f14572f8d542b43efecdb73ed74d6b40c9b6b79e97a5d1371ca25453491aa60"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r2-a132",
+    "arm": "A132",
+    "block": "14cbb1ca577e2b75fb5659b3109a6d8c9030fc8d6c8693af3a7eb8995eefdf46",
+    "cap": 21500,
+    "hashes": [
+      "667a706785b6cfe7484b21cf64a0f55728f2a2378e39f6c0d4f86368ded6185b",
+      "ecab384d0ae288633f0434a773ac3607985af767c73bb57bacc8981a23ab627d",
+      "d80ead9b5bcd9197d47d5b18b72bfcb0d9166be90bf05b93c28dc482e123eb83",
+      "a82a5eb09b2a2547854e75cf597e230e2bbfb3f8c57252d015cf80ec769aed50",
+      "6330b7fef8bf1037d72efb416be9a9d6af11b2c26db14fbf5255a2348f5c3953",
+      "73c7e8543e30c3717145bc469bfb3c4a0b1b51f0c26c43a920570bb18f5d8f24",
+      "e8c87d7132cb0af3a629c7b383794dba8fb8f0584ec01adc73e464a1eaa5a10a",
+      "a709898d84793d7cb5403637055cf4b89006ad701fb9a59c24918c17ced2e720",
+      "a0f7a0d5f21d85faf3191d305bc6405a0212e88110387d42e86f49ec52f43c4b",
+      "b0364f430b8633126c4bfc4d09268ecb41a538344422c0d96ccdd50d5597b9b1"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VR2132",
+    "schemas": [
+      "8f14572f8d542b43efecdb73ed74d6b40c9b6b79e97a5d1371ca25453491aa60"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r2-a134",
+    "arm": "A134",
+    "block": "b5d1a4017ef77c5ac22eabb9f174d3bac149b3ab58aa111ce4f6cd9678a6769b",
+    "cap": 1500,
+    "hashes": [
+      "dad413255bec8caf38acedc8d81cd5215b53c2c80141611dfee0ea171b27a594",
+      "75b82c00915455a6bb2d68be26c6ad6fd4100a23561a953b94341d647ce0ca3e",
+      "6e343361b62597c6c67647381e831f3fd48732cd2228c39a7ad2c23dd77d05b3",
+      "c9d7c279cee21ea7330d9eb23cb3056a3d363ab4326d809bb12e9a8aec80b31d",
+      "ae7cf64dc5122052ada63f345cab42adc6b078894a27053d443faa47ce7c0c75",
+      "c6efb46b83f7ffd7da587e535ae75a860141805d7c5dda97a250d067a52fe738",
+      "b7c4197c1b9b4180aea07372da23702ad51bef44e447b83773cb6dafb6390a8c",
+      "da8ecd2f2e7cce2d0517cdf951be48603c9139f80855e1d36015652169060bc7",
+      "f7f2e79b3d49f868ace9c5e4ef8abc154867ce550bde9264ea24047a1fed21ea",
+      "b088533e2fbdb4b86cc8cf4c3cab9a456e64ff6d62bcac23b1d0d4e10c85a8e1"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VR2134",
+    "schemas": [
+      "8f14572f8d542b43efecdb73ed74d6b40c9b6b79e97a5d1371ca25453491aa60"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m2-a097",
+    "arm": "A097",
+    "block": "a0e545a20c8fe5765fc2c5952f3ae82ae7dd382c7eff74b48af9120d27ff73c8",
+    "cap": 54000,
+    "hashes": [
+      "1e62e1f37bc8167e66116b530d3067b55a3c58060824471d4f1d4a8f149af61a",
+      "1ebaa29f6a1f9268269c3dad31a3d48939de93c4f713f16a4b9afae126c1b6d6",
+      "ba6cff4e08ce8c74e3011bda61e0dbeb04e5d8535a9a584df26fe644ed028207",
+      "2d778edc49618b42f7ab31ae0494a8c23c929e56a7b4e53393a84e0ccf7255e0",
+      "3b1e197f021908d9520332d21fed76e9d511efbc43e38762b136e59e5d22d07f",
+      "e792aa7a74a230cb1ca90a34340d09b936929e43133d113c9983d3c5d2d88416",
+      "e7f3cffbef15aed0599bbf7cb32bd4836aeb1d42816614ff5abc8875274e7266",
+      "79ff16f0b16f8ba463c0c68be4e193db52ed965fa88032aad90e9787721b3939",
+      "7876dc82cd8c4d5bf01721d7c479ebb8758f281c574795393576486c16f3ec14",
+      "5f62a6deec95b1ba24841ec892079e77639e6412fd928741826731373b1e549f"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VM2097",
+    "schemas": [
+      "6e57888676ce5ef13dbd24103e60cc414dcf4b974bbf15ce60a59e46417c421d"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m2-a098",
+    "arm": "A098",
+    "block": "3d085836b4906490ed31db80845c81f80f7175d35718945f56a0e0d488b9612e",
+    "cap": 27000,
+    "hashes": [
+      "b1d7de86aa852c2381720a88d3aeed554abdf2b8a888fd4e9951cffbe4c2c7ec",
+      "834f3a220faae28a48a28af6d764a3f30e9892b9a89d0a3f9f0b0ebddef8671f",
+      "df694abdcd06ec6eeaf4259185a0aac7db96a5534ed6329eb6fa94f3c233737c",
+      "48dbf8360b41c5e830ac649f67d36259f59b503f3e7d260643949e3dccf03f77",
+      "81bceef0473a42cb33c58c331336b0aaa7349fddabef63a4190880b9cd75c84d",
+      "86c49b3892420600c9ce8e54380dab7dc5963c605e5ffca4c5caf784f0d19cee",
+      "a8cd682f02676029d524cb0da8f4b5ebf221f12ba11a40dc92a14f5efc88e554",
+      "cd9a2f0aae07f7a2195842aaf48634343d83ee51ac89fcad4cbaf5ecad5202d9",
+      "51336fe95ed215b1868d52a13518b0656c6331b4f13d5abf84ea60e9bbd9f3e5",
+      "b5473675e863fd87adc79bdce31ce669f4ebecef499f6d3c48059899f887d1a8"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VM2098",
+    "schemas": [
+      "6e57888676ce5ef13dbd24103e60cc414dcf4b974bbf15ce60a59e46417c421d"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m2-a154",
+    "arm": "A154",
+    "block": "8674c9a9de0ac77d3afbb89db7b5f53af991b17fe730e8d77cec709953fc56c4",
+    "cap": 7000,
+    "hashes": [
+      "c1c8473b1d695efc6547b5f500819010dbb61e781d7bcadb86d33825bbca2b1b",
+      "a4a9613ab4e8e62a204d16ec2d575b10c4d47a307fb7bc1dbd85569515b3fce2",
+      "e7bb88dde36f9b383b1d99cd70ad3f6624ab85a78180bc249cc317fc1b5e0103",
+      "394b37ea128447d6f383ab976a9cc9f15be65ffd033dc887a3a2cc161fbd7050",
+      "d9edbd2f3a786c6de9a4d856a8525ff7833c12b8c36aae7391905371d956172d",
+      "bbe32a9889816779f7557ed8e95f0dd25f6ea0280c08cd0caba86126cd91a8f3",
+      "46466765efa160e3640aac6dccaf61105d70a813995afaed60df90f3cab8c42f",
+      "285c1f54517af81206639e5faad1937db149735af73fd812b5c4e00f7e99e3fa",
+      "82343622ed239ed08a422d5b72818f25738b934533b6689877f36d3dcd6d00dc",
+      "641f03aa8ec308880ad306c0fd894d3f6c7bdc8e8d2a6ac8cd5254b5582a2163"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VM2154",
+    "schemas": [
+      "6e57888676ce5ef13dbd24103e60cc414dcf4b974bbf15ce60a59e46417c421d"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m2-a256",
+    "arm": "A256",
+    "block": "1111e3fefd11268c584aa390606ef797e92c526033da49c1145c258ca2a922d9",
+    "cap": 44000,
+    "hashes": [
+      "ce4ac51401a5efee611dfd07ad3ae98b840f3c7615af402ed731f49965be01a4",
+      "105900336b74c202f45a1767d521c6ce2eb7a7d415839be8c3405d0dca71a9cf",
+      "fcac28ec0bfbf9cca6aee3cffe076e9ec04e8419e1fd969e45a55ff1682f74dd",
+      "d61080a791c3db839319f6205379b03cb7463099e7163cc9dd98fbb8a566b494",
+      "8dfb485ff4017f721a5f5ee31aaba6d20e94e5726277cda95c83e2ea4a4f9c99",
+      "c7e5f266c1a01cbf4a8df008f4952802e9d245279a788c92d964d46b2ef93e59",
+      "aaa19049597d485cd9d703db1c7807795e2487e7032fb1b76391969dc3257f65",
+      "64a3ef1beaf72fef458a546fc86b547d488e89ebb27af26069ccf4daf7462875",
+      "2c3b91add1b25b1b499f8fc53d8cec0e9472c4d72de53752e5152070a88adbea",
+      "35c50a92d57f080638105ae2d280c0ff5c024be41407f9fcff2b6d6114e0dd65"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VM2256",
+    "schemas": [
+      "6e57888676ce5ef13dbd24103e60cc414dcf4b974bbf15ce60a59e46417c421d"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m2-a099",
+    "arm": "A099",
+    "block": "3b4a7e3cd9591e85e6b662f21eeb9415f166e3904461688536c780ddd1fa6da7",
+    "cap": 29500,
+    "hashes": [
+      "17e755834a03aae35787ea8b867e2e10c1f76ea447857118622097cfe3bc6732",
+      "a8df9be4c2cf2ded3fd0bdad7a17ae4712e0bc9d180d3cd3e11f021c7efea4f5",
+      "ee055c201c42c1d14ebbf8ce00e6ac367b9ef7a8f29169e2d9e2b2f4650dee3a",
+      "d2010eda5b24288fb006fd69880a8c319ffc7bc434052fb0a2d735ae3d69429d",
+      "71c7824903832fe5278823e5e20f3c0762e1d55e91fc9bb617911f54e3c56670",
+      "83043ea40e071a9dfe6a33757f577efc54635d3f76eb1086497ccc7c64bc9c27",
+      "aa4d6edad0f1b34c8c1b9bc578c1758e8efe518b06765bcb73ac5ff9eee02ae6",
+      "beb901b6effd948907e98842422493e2a0af8cafc766afc0b50072e7281b33c6",
+      "b326176398c8966a71c3d9c13408acabf9e157761c65ad1c4f47ceaaf4dbd3d9",
+      "7793bbe9ed9c3ec5be01c8d1ac07a0924b038224a47deb4550cef4a89a0739ce"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VM2099",
+    "schemas": [
+      "6e57888676ce5ef13dbd24103e60cc414dcf4b974bbf15ce60a59e46417c421d"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m2-a121",
+    "arm": "A121",
+    "block": "5871812b3709227dcd94a56a45b0bbc9d92fee85fdd61138a02475858d09fca4",
+    "cap": 28000,
+    "hashes": [
+      "f6a3930ad8f98ef75ffc9bf3878e214357699d8165a6532c3d856fc3ec7033f2",
+      "42843ba0988270fe774cf79e74c5a27210e0313f5f15d11305c36ada3bc259d5",
+      "0ea789dde68e4f67f8d8f5034f89b318b73590ce5443d270bb10837cb981e4d1",
+      "4ba936a496ef6224fc3153743bb5853066ed1920578997f5e469c4af401a282c",
+      "62de8210445020969c2dfce6bb1427ca51cb898f43bfa29b12829cdc62b73b7e",
+      "0322995306967427bae7fa3be63d7dca96183b2f4833ffcc86828ddf08571a5e",
+      "afac392ba69249faf95a4b38f5d18e64584c66aed4121e8fe0acce5076cc64b1",
+      "cea1dfe306de4f03914b187479dd210ec583694bb2cf44e5fc1c75d34f57c62e",
+      "a2d5078056f8a753748c3c104add7f3c01a5397c03f16d5bfe4077d75e86cf0f",
+      "19c4047c4c3e84b6b4a80e7de7dbd2ed2ffb04d1b021078f9e22df38df56aca4"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VM2121",
+    "schemas": [
+      "6e57888676ce5ef13dbd24103e60cc414dcf4b974bbf15ce60a59e46417c421d"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m2-a125",
+    "arm": "A125",
+    "block": "118f0823559f53cf3c5fa7b719f7f6890e0ccd8767b38a7d11f420d14e1e6f39",
+    "cap": 90000,
+    "hashes": [
+      "1e028bec89a8b5404b5d730ec1589ee087bdb094a7ec1aac07eb0454b69ad793",
+      "9f66da663def7a3ff420537334b4e0a71cee58bcf75d6891b1a7ed36ca47e353",
+      "0b1b2755867a5b9b78e23fd33d1958307a64f4d2c8dcae3dd982c11fb924de1c",
+      "2afd2b0d3dbd2584cd8dabb0cd03002a78a0c0b04f25551a1e582e1428735f71",
+      "69ca991017d649ef2ddee6cc95bd8b0206020ac501b979b569ec8e8ff17ef8c8",
+      "c1de7e3ba17ffbf3e0b02608b833093d57fc89d67e79dfdb6c94c5836326cb89",
+      "ddc065165febd8b78371a433ff86d190638ead0c65141835547c1d3b8434b8db",
+      "a301885807e66cf8482573340680c57617e907d3759327c70c9bf454049ea27d",
+      "65ed5a74677fa4e54686d02340acf6c48a99fabc5a5ae4ad2e7a7c890bb91816",
+      "3927601b8bc454401c134c9975d2f1a66b89b5e88b57f78ea65b6ac9606ed7b4"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VM2125",
+    "schemas": [
+      "6e57888676ce5ef13dbd24103e60cc414dcf4b974bbf15ce60a59e46417c421d"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m2-a129",
+    "arm": "A129",
+    "block": "b39242af221d4ec2ac89ef3ae3fcc4dc3b98ce7d45eb7944faddac7638280b82",
+    "cap": 7000,
+    "hashes": [
+      "1f18449f8eafa4be6e22d3de6320cac36a52dac12676c968fc6b61d837e0bb8d",
+      "d24396f2409a1b75ef59705b48e12f2a115a369a1e197632964e13f43644be14",
+      "faf54a2de35a4b2a7fa1c4b4b2e353b6cc28083e92bfbf3bd7bfdeceaa767417",
+      "4144f14224c15430e44b185abcc1a545fcd0bf11366c0744bca2ba7e58a36a2b",
+      "221066b83336803308012a6fef309fc43a684c1462be0af72ba6682d1cdad6e2",
+      "7cbe3ae7aa8fd0d3171acdd5c29f21685672443cb8e439010933e43182ca5db7",
+      "6e1415885bcd0f371943c5a61f310fa158f2de6965174010679b7be7e2fcbdfc",
+      "87ff10970d92c98479ea1972a3e19a6ab89610f8aa639d128489d9a1b6ef987c",
+      "17faec24734323c17fab0b5ddbdb6cea10c57babfac99bf5230cc6ff667eb4cb",
+      "1a184a163e650e599792480c78943c9508dd973bd1a7cd824af34fc5cb52169c"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VM2129",
+    "schemas": [
+      "6e57888676ce5ef13dbd24103e60cc414dcf4b974bbf15ce60a59e46417c421d"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m2-a132",
+    "arm": "A132",
+    "block": "4cbfa19af906c44096523362d6c3eb9771684fc909fb9377e70b2d3ab1b83d82",
+    "cap": 21500,
+    "hashes": [
+      "63f3cb0430af8fa41d1fc41b9a45454cdf98e1534ee1e47c2bb18b17c4c67d8d",
+      "521ea1b11b833d34b20adc3d222dd22e3f850733846184e183b7277346ec81be",
+      "055c9fd40f792f22baf53e9d6894f8477062284cf5108d908b6c6483b9e12e8d",
+      "e741fdc5c41dbed9cf5ddef8f2d94143f790033a9d65190f72328b1931333a63",
+      "623739fb87cfb9197ec53275194da6469bf877ae24ea659bdb11b4c1bea10d78",
+      "55c08d311c98836a895566d10d37f5d42a40b6d11024102059f59b708291fc0f",
+      "1c65f611840a22d08068e82873b831f1248f9fbf02597eef8656cd242066f0c4",
+      "623e0b80cef3a3136f1c99dd128eb4a4b7598128be048bd6ef71b60572e5afbd",
+      "4f730824d61d421fb9c7e863a548d9801410c4229e6dae4407bdd69065ba63f7",
+      "07c3e8731db726d14af48ef83fe22907f9b23e460f9fb01b6a4a504ecd27f236"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VM2132",
+    "schemas": [
+      "6e57888676ce5ef13dbd24103e60cc414dcf4b974bbf15ce60a59e46417c421d"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m2-a134",
+    "arm": "A134",
+    "block": "d94c5eb88acd3abd51d8cbae254c99932980a046d4c4adc2c4d4f68bee72747d",
+    "cap": 1500,
+    "hashes": [
+      "4a04585a1ef1b6d35bef013523c4a43ae72b29acc07b4a5f19a12a75e62eb28e",
+      "3a5d0e7bf07fe748a7bf8c1b84b9d8164323ef045c950b3ff07f6dd45be21aa2",
+      "a6c488e3749dcb0b1ea538cdfebb9eb09c2b270886d87452c085a3a3d1e008ac",
+      "6da0fd214b91f277c889a09745b9f4044c67ad850ca2f170b676210659cb03cc",
+      "09105f9356681d10267020645812035554e4cab61c43ae6a17b18715f77b0427",
+      "3e9edc5e41669de5680a93912a7a46168a70823e2535b4e41d304752dcd9aaec",
+      "0e9553113239ba599eecc5f0e09fee542f369c3941ddf21f16aafa9d44aa8c1b",
+      "f8abd86a6d567b6e8d0b129fbe19358ac4679c19c1c8d63de7ad5aa5409d7917",
+      "c308e2ff63e7c390699ae114673f2f680dce6e6cdab17cb88789534827de0d02",
+      "40c3c9d25832de20517742b2ab133b0a66233d478014bb443311d4cf96fc469f"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VM2134",
+    "schemas": [
+      "6e57888676ce5ef13dbd24103e60cc414dcf4b974bbf15ce60a59e46417c421d"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w2-a097",
+    "arm": "A097",
+    "block": "66660b32b369127ea8ace90c6149fb1a46838b940a13f7c9a0bf0e5db96cc90e",
+    "cap": 52500,
+    "hashes": [
+      "a62741c2ed3e8ebfc5252150efe382974bafd1de94fe471922848c5d5cf37d85",
+      "08aec3803a1dea1c9188c99078f111133ba7926db52d48004ad8f3db03c09528",
+      "90fe1682d08768be22da7e48f527964e975d1eb61f46e8ab777629b51bb5ba92",
+      "34ce75544dd5038f3e8075eb9f822b1bb81977fa0f1b13d21f889bb75d846617",
+      "9e5abbe7f4240bdc5bf6f6c02cb7fffe2b8181c166b8368ba6bbe0b80647633e",
+      "fd10f0646487f136401e960cf7b1207cdaa04fef560d9a5dd177c765dd37d159",
+      "0156b1618a6848971b06a8e9de575d46127de05f5e86a0907468ed024d46221e",
+      "e1e50805434435bfc69fd36c1a6e443471fc6375ba83e90c0dc0c56625758b34",
+      "ccce3418e350c7f8d4072f6be1d03e3c0109536fae39c8d3d38992804eb745c8",
+      "c4552c68d81ee0d9c48a0bf66539a79142090c9776cd084a4b5b33e23fd1dfa8"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VW2097",
+    "schemas": [
+      "af418f0c0daa3b041f44a17489c31d594571a194af45a24f7111495e28539b3c"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w2-a098",
+    "arm": "A098",
+    "block": "e2f53fbcdc1d9e51e588b3bdeb29f2cc30184b372722d2744ba16e37bba6170b",
+    "cap": 26500,
+    "hashes": [
+      "c2270013cbdc9af0565e024ffbfb988a08eded9899bad75886cbb8c43382b350",
+      "097cc1f358cd7d6f6ef808a5112a437b6fc4687108e64bc815a87b09d2048040",
+      "de2e2dd6a88ab7dad7f452692e4d527046c7d3dddcc09f5d438e28a27ea73736",
+      "48f546e3915f634a6ba1c9a1aa28f717dae3781b541c0af5c117f320b45ce6fb",
+      "8dd029da23e3c24bfeb2e409f7194ecb668e12168ad876a4e24731f7632b4739",
+      "9cad317c0da8f41e3d43956265ed66c354bc16489bdeea9e0e24e04e407b8e50",
+      "4bf6c7d691673dca0bdf3a23fff50b56f9959d59602235fb0be3810d4721ebed",
+      "bb175fc1682fa378b241e6143d9be347e831ad62394e9fdefca103f42a86abdf",
+      "b1b429a7894855254a170970dc4cb4af39c721fb07f9ede938bf8e157fd9725f",
+      "08ae01a0fd22e1a16ccd9aebb2437e9e3a80f011ebcc4639daead80d85cb067a"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VW2098",
+    "schemas": [
+      "af418f0c0daa3b041f44a17489c31d594571a194af45a24f7111495e28539b3c"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w2-a154",
+    "arm": "A154",
+    "block": "14c540b20d373243cf6b3bf7df8e57b0f71ab77225e398a26303edb94e29a2f1",
+    "cap": 7000,
+    "hashes": [
+      "bfe9fb6f6c15c736d4023c2498d4b41f0dba68b6d626718171e71d3de46bbaf4",
+      "4c555fc8d5ef9b1f28ef0c48899503460301e69a2c03c48419d106d37785a753",
+      "ed803f7df2c8de20b34619ff4532a0601bb48982638191b179fec14e33cc5c02",
+      "f735abe6b5c10e11b7b83e63f40d0f2a85d188bdfd2ecd9b10b4a72e89d84a0d",
+      "ec7cf824f8c5ada3e7819f493b88e4748bb630529cc61c9f8c6d33e49d8bf673",
+      "bc5872f0f313cafb78a70dc1df03f99f8f1cbd34c45641cc3bd3444f454ecc31",
+      "f610f0693410cd1a99f53dafff478259c542af60e3f314a28c53b69631936ca0",
+      "c1f4d1adadf1cd0290567e2d0cdbbcaf4a5749acc0768a7b4db5d2398a490f6b",
+      "3951dc310a096a65101a5c0ba1b6db727f5beda80f00d879769464fae655a5b3",
+      "b0c7f7c81c40af622f836aaf15367820d55da4c59de6c1415853596247cb7868"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VW2154",
+    "schemas": [
+      "af418f0c0daa3b041f44a17489c31d594571a194af45a24f7111495e28539b3c"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w2-a256",
+    "arm": "A256",
+    "block": "8fb2870496969e8f20af489f2696683af092cc9088e37494a90d25488cffb572",
+    "cap": 42500,
+    "hashes": [
+      "12a3551f45471d7915817f65338451dba46413c57162258394be4db8a95a2be6",
+      "8411e3857e536917e31c085882f87b152d850e4750335c4c05988aa44a1a4d8f",
+      "f62e72617b5cf61f2f1445aba103038184e8f75fa4f92d1c6be090adaa1c44ad",
+      "f5dc43bb1b768a9194595498ec7ef24cb017ce8b6889823788183b8701d0532d",
+      "6be4bf0c6e54e6ddcf34befe2da4e64dd56a967fdb42b2492d8d1b481a32e270",
+      "90af5f91bcc6486b51ccb87a9e525ce242467d48edc3f962a83fbe2d45cfb767",
+      "2e563ae9f9c1782b324f2c5dd9d3f73f0ef84be7e8f03c0a63622e6531706d0c",
+      "7cfcf0f3ff65c541021c9c6000461e8340e326c1007424b992c3e3cd12ccd05a",
+      "27b829d8e06aab58f9366bfb1c3a6e34924362a494aaa055f840a0745b7d3c85",
+      "e72ce75f53ff63b85356ff5373ea6e8bd7a692fdb435738a0da9714ca22d141c"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VW2256",
+    "schemas": [
+      "af418f0c0daa3b041f44a17489c31d594571a194af45a24f7111495e28539b3c"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w2-a099",
+    "arm": "A099",
+    "block": "d1602d870f924fef5edc5ff226e2f399515c5237af842750bb1dd9f5e117e145",
+    "cap": 29000,
+    "hashes": [
+      "5e57f92241550164bb5e0a140f7e271582192458fddd7977101529958fd65d6f",
+      "4ab9a34df563ffcf50fb80f862449672cbf05c8583d4b3a50120f01d87228472",
+      "2149abf329351ba54af837a0e5b93755be0af1aae99790a9267a1b26d2bba62c",
+      "7dc41bd296f349c6bae3be6529f68b3dd736299b0f30cdd90e3ddd0765892fbd",
+      "cde960a2e2c0792f8f59b9ee337fd07eacead12e2d913f17c236ad31133f93e2",
+      "6908abb147437ed80b97bdbb527b3d0326c12c1c3eb3e303cd472c9e8a2d40b8",
+      "95433cb960052de154552c24beb7c4e8300e243847ed033a34b33f1a23792f1c",
+      "ea3a6b3203bce761e242b11e2aa2940c82e214392c7cf59e963bd52d94aa0226",
+      "c6225c99ac3841331b3bac3c299b08c898c687b47278c0aaf0b46bdbea459c69",
+      "8dc72d738457d27cf9440070efff0b5f217cf225bf78e5325fdba20ef0d826de"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VW2099",
+    "schemas": [
+      "af418f0c0daa3b041f44a17489c31d594571a194af45a24f7111495e28539b3c"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w2-a121",
+    "arm": "A121",
+    "block": "406f2695f8642c79a9dc4bbc5127dea1c130fce88363c7c8015becf0a65e440d",
+    "cap": 27500,
+    "hashes": [
+      "765db6773b6262f90224487c4982171fc05a6e2c9666c86c864d909d36614cc1",
+      "24c4441fa73e2f4bd04b0b17cfe62b3a0a6e812a5e9d209675e1dcb80aae874e",
+      "5b847ab396232e59b4a8cfad1db02e990b6be8a71fad8e95bab13e7e1725ce59",
+      "fce9f154f2c64d903de8c4106ac70305c8dacf47e3425dc14a78746e6fef6eed",
+      "03061100b545cee96046b1b5eba1f4c83fb56803e869f3b3828495cdb256b867",
+      "ff6b7a52d37402f6c5511f2c52506c974d24f49bf7d2ba68198d028049a0a4b6",
+      "a0999c7f2ccdfcc819a009631bee6b875ff9faf86e3ca0bb78f1e56363d6bf0f",
+      "ba126bd463c1dee376fbd7a28c865e62dc8d45463220a2b9284b61c78965f559",
+      "804ac546a96acff533adcfdfb3e1deb591b02caf243b97f0da964e9165b46ca6",
+      "32b244a21fc54228a40a91b3da90970300bf68e826e82a48e3fec0e9b6ef1d60"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VW2121",
+    "schemas": [
+      "af418f0c0daa3b041f44a17489c31d594571a194af45a24f7111495e28539b3c"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w2-a125",
+    "arm": "A125",
+    "block": "a7bc710fc35d0c2d9a6925577d83827a90916ef68e5a00e327fde2cd0996a0bd",
+    "cap": 89500,
+    "hashes": [
+      "9e566477de65e1b6797143e98838737762479c37563e81cfd7cf86710a132820",
+      "2b82a40603dc2eeb34e4ae45eb3bbf0623ca5f96b8488553c968c60403d66bed",
+      "570cfcfd24c66f0216b235956bcf4e4c73708ab2fbb090ed5274a3f710e4024b",
+      "3a042e7611505e058abe40a58c221bfa426f4e6e7a36923d8aee3cc9a8b67c7f",
+      "e41c8da7e77613bd606f4131dbc13afd091a91b8ce9d651faa3916bac7b739e8",
+      "680decd57dce260c02239726ec0454d7d137d60404b5564e9efa3d4cf1a6f065",
+      "bd49d44d0481aa0475524f1600bcccd2cb704327637c16a275f37fc6a26bed2e",
+      "2e722fcdcfaac2c0d84cb3165df68a4f43de27309a6f82c25b0c4dfd42730e97",
+      "d10a045772f32737769dd56720e768fc27caafca79f070830e2eb876a2838127",
+      "af4969d88dc25e2d0b8917ba6d0add0f2efbe5fbb38709393f9e694b6977aa91"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VW2125",
+    "schemas": [
+      "af418f0c0daa3b041f44a17489c31d594571a194af45a24f7111495e28539b3c"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w2-a129",
+    "arm": "A129",
+    "block": "90c1100d7e1d103a27c2a20c8d2c8b08474f9736fa74a680a567bbed7b7b17c2",
+    "cap": 7000,
+    "hashes": [
+      "47cbfc685940d828ed566a26471e8d72376f489a0703ea4a360c8faad7f34bb7",
+      "5166c324761d2f9106ea8a7cf005a4b7ef2723d7d08126fe6a9d1d4f2c8f4943",
+      "533a0f4e004a72789bab00d3ce3a83f72031671482ecabb30718a2157dd4d7af",
+      "d06fa49cd2cd41482b48e1fa884e0e2122b5adfcc5927dce1204414c5bce8ac2",
+      "09cfc3933c53eefa6c224d1cb28ea7de37f4f45349cac736d4292fd42bb6027f",
+      "404d2d9e1ef4498efdf0b8415f368f46b6b2b4a256f0c8d2eb9ee272f40be590",
+      "f26e6a7721c613eb7f16ad382b8974c00862b330a59c90d90d8d91ab52d1f657",
+      "c79f0d55b97a92a4222780b1548ff930e35fa90b2bd964f9c00278f40ab9c2e7",
+      "fa1102e27687ec41f3e0a86bce793b8b053120b2f85d7ca6fdb3a8e4ab281fc5",
+      "bee726d10b4518d70787673d164904f7bf5510ca89bc0faf0c4e4f2019bf8828"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VW2129",
+    "schemas": [
+      "af418f0c0daa3b041f44a17489c31d594571a194af45a24f7111495e28539b3c"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w2-a132",
+    "arm": "A132",
+    "block": "25b4866c2d3da44a2dc4799b89f9c33ffd9c481ce5e6196a7a25b6760fc9eafc",
+    "cap": 21500,
+    "hashes": [
+      "84cb9b35dd7554828d3bde41d4ba9a548ebfead32d4d6bced2b80b8d1375d9ff",
+      "2a7af1aec732bfac06fb14f4b86deea481cff364bc9bb3edde45ce15ba1f96ca",
+      "3df5ef8ffa7c16ffd794aa952977551664e3ec901220e3cb1b72e053ee986d10",
+      "3d9c493da95cdcdc0b479885ebb7a7ddc6bfaecec48f54c3eb584da408ae34fe",
+      "9d2e5dea27ad8a1478f12e8259db5e88f34fd76061c6caecdf7adc3d2e47ff3a",
+      "abf9b311951e5d85f8d8b4f3fb3c6f65ef84b77bf56786629b6dbbfdfa1c59fc",
+      "50415fe277152ebef2c30056c4880bcdaac2771d3580cb89e11aeb5340f67581",
+      "a2ebfb85680615d207a1c14f5d50d7012d73417154635042a1c100a7195735c8",
+      "d4306cb5ef046525f5a498808465e113bf5f829bf14ae46677673c9862a06b16",
+      "bb1095689a6caf7bd46b85789eca3a9c414bc7cf872cb903b0d38d0311f1f68a"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VW2132",
+    "schemas": [
+      "af418f0c0daa3b041f44a17489c31d594571a194af45a24f7111495e28539b3c"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w2-a134",
+    "arm": "A134",
+    "block": "b4447a212b5871d0a7089a5f938230336e42972b11c6c6007966a88df82f4b36",
+    "cap": 1500,
+    "hashes": [
+      "b87e20788ead7a93b69ae21d0bb40ba7834dfd60253a67333c440ef8e9b2908a",
+      "6e81eb5dc9155a266db366928843b5300a618ab3ff18d47be64d9e3e0f42c7bd",
+      "930d7003637da18358b5dbb4d2332a178fe0df879ce1fafa5f1df3e0b76f4b3f",
+      "e1162389328948db7ef04c0d523190719bdb984492648010134234a63d21711f",
+      "95c4ce5b4db45cf2b69af1832a7a5327de8e25511035ca05c7963357b6167a73",
+      "8e0bec0297bf5cadf98d88cb18815c15c29d6bfb5061919f423da31f9790c201",
+      "0560b94461082020ad7490e1dfd556b22b3ab1c0234fef1c99de61407c6ff967",
+      "71f12231d28c07efc8f20a6364f731d5bb01445e75665f024e99945c70a3a16c",
+      "271dc4922dae1667414706b8402a08f1c89d36aec4a91a4327eb49b0ba1e1a1c",
+      "953db0afd06404ff56bfa64cfd2f1c43c0cf232ea717a5087a3022f168682167"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VW2134",
+    "schemas": [
+      "af418f0c0daa3b041f44a17489c31d594571a194af45a24f7111495e28539b3c"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q3-a097",
+    "arm": "A097",
+    "block": "0cb549b0a7c41f4565b6cad09fb173635c3dbea23a4899a1a7187669741565c6",
+    "cap": 53500,
+    "hashes": [
+      "454f5408a4e814131752cf6fd4c9aba083c13027a36d9b040f70ca23fe6240a5",
+      "ca26078f36262a9ce4f9d5e0dea8539418fc5a83a7d921729909aa2a0016fb5c",
+      "5cff9ac2643f21fde241d3adf31cf662a69a1066e105e2a99d104974ee90d0c3",
+      "2e48de039c2db75ccc1f358e0f8e48c072611e6cb7a36f49ae4236fda6ca7ac8",
+      "d02b6f0a6777c8e40ee66b0130459cf23d2915cf29ffa8e01ee64ac85baf4bd7",
+      "05614a0e2ef90bc53a4169f45b6772176c02dd50bc9df2cf4b3579c41c34a256",
+      "3f5d673ad92f570a25bd1e0e3ed8b8f5a88916a8cf291136ec016ca58e6d3eef",
+      "768ab7f996204961fc8264d77f292befdaf17ee1abfa841a75b2ad2108dec1df",
+      "b13bd5717e7fc0e385b92e973be9b1f7003558df770b89eb0302f9ae42df1657",
+      "9a896c911e43ac55dbebea72ec95f184a876469efbed951e7f379a6765fda129"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VQ3097",
+    "schemas": [
+      "1c969a360821d29cc0a5405aa0d887727adfe72c62d5d9a262b0dccab5591f63"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q3-a098",
+    "arm": "A098",
+    "block": "d8f16d2cf5669ec182e0f9a511fda7fc989655557819a61919d1113ef792e95c",
+    "cap": 27000,
+    "hashes": [
+      "449b3d7c84f11b0c329d073bf9659608290b4b7f63db3dbf52cf470f30e69459",
+      "08117462abeab9b6933a552974d0e54d667f5cc06ce4157d201f18f20eb9599e",
+      "bbae02302567c43275d67d4113181edade2591f2e002708f5903f4396e87a0a8",
+      "3091f34dbf6d0a35a8768694f0e27f8d8597290b08fe8aa2fc0b76c589362755",
+      "60603123d581e5db7b0369725969c112bec47b11ee01ca0f8ceed68b29b8e993",
+      "01dbab5991306d8c621ad02b277662f9fdb36391c19d5db7da484ef93c2cc8b0",
+      "a25bb1899a5192bb8491cdd5fb718b1166f6d862bc27c5c83cb498d3fdb40668",
+      "4f3c5c182e1162ad360988be8dfe4069846bac324bcaaed5d21c28973c8bff58",
+      "6409b3be82c83466cb7790c6cbf5f303788c86b73bcf268fbceab0d3c6bbfa8c",
+      "1510fe86cdb72317d57ce0381b7f4e56d5d0741444ff6c354eb1e8bfc3d2fe77"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VQ3098",
+    "schemas": [
+      "1c969a360821d29cc0a5405aa0d887727adfe72c62d5d9a262b0dccab5591f63"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q3-a154",
+    "arm": "A154",
+    "block": "acf5013c09c9be5fa1ad52779abc5f4f3689a4f00b591f785e820fb6bbd83483",
+    "cap": 7000,
+    "hashes": [
+      "d094c89ae26a246caf3f7c2954a4e712b5befea87d5e25b2ca5ee04a27148849",
+      "bc5f9247692daa7043094f5422800176afe8bdad7422fbb92147869905838f57",
+      "16d53e0944aa317a01dcfb7d8d7d39dc1c29dcf318f65a97c41d38ad76e2fbe9",
+      "d311e8d533e36e57a3676cc94ec54189b2bac66476f806dd093b19b88b7b05ff",
+      "9da3f62f8ed9d94e1759fbe4066a6e6f4827f66e559190f97dab446e68e59448",
+      "0686c7f8f5ce4ca329f2a4183baf341c40e46160369159401c5d642dbdc7c91d",
+      "c592ca7a9d5056927889d764e5a4c7dd76952de20d24c8f23b704efef8532d40",
+      "611115ac227743f981f8b8e72c8167ff71563bc586f821e3ea44facf36f0ac81",
+      "585d4639135d0bfaf4315c5c7f6aa08a8cbe1c14b7d2b956bc53cbd98750cdf6",
+      "429bcd0db6255a4139e2d6460dcc158e56eea3d9d489cbf9d8daf7ad89d6f296"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VQ3154",
+    "schemas": [
+      "1c969a360821d29cc0a5405aa0d887727adfe72c62d5d9a262b0dccab5591f63"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q3-a256",
+    "arm": "A256",
+    "block": "07903e7f5ca3f77b549d6106bd273701a534fcb25ba6c4f81c71c7fa92c90da0",
+    "cap": 43000,
+    "hashes": [
+      "bcbd7f41a1af0ad662961ac0e4691f192750d68407f4bcec90de80c290e76ab1",
+      "9c7239ec1cc7fe8e2ceb03e8c31b84b0c39accf4ab260072bd72114565daed12",
+      "b2cc5de71719e896157de9de154896e4f9025831742ef9e32bc4f013d5a3609b",
+      "ac5a49a36f62665a1ad3aa2797f164eb207d43091c3403e8a03c4207e045a6bd",
+      "cb1251232b790d9573bf9027e8f862df68e165c9756d629178166cc250d5baa1",
+      "ff6ecf4e5a3a2eba7f18c935707c053bade7386446e6603075b7f3a7c83ca343",
+      "7261cc01ffbd993176585a8da55572ba2e96df40878fda9d830b07062f3e0e11",
+      "05c1ab64b455bb5a0b9f3a9c1ddfc7d31ec121c94e071ebed169cdd22aed76f0",
+      "21d2204ef578a11fbe27cd7292f4cd377ba2c3ee94a390e9ec6634083f23522b",
+      "3b9cb55650ede638cb9f0b48bbeadd730438574d2f65926bbe6aaea23470d86a"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VQ3256",
+    "schemas": [
+      "1c969a360821d29cc0a5405aa0d887727adfe72c62d5d9a262b0dccab5591f63"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q3-a099",
+    "arm": "A099",
+    "block": "6c8f01ee255c640b9bcc7430624a87eb0fb28e75d4c5170b5a505ffec6817bcb",
+    "cap": 29500,
+    "hashes": [
+      "6119c0dacca2e464b21f19c6a19464bed37a6a9850b125b78bffb3363ed572d7",
+      "daa1061311be7ae080d8cc973d25fd343bb8c01ee8ee33eb147411061a286197",
+      "90de7a4c1b1f84470aca3bcfaab1d67f13f99cefb775f900e691f45fb3b8cad5",
+      "5efea40da63b3fcd5854756c107631ec9189b8b05f1690f6f39df3e752223fcd",
+      "a4a62e6a611d48b7e0c418d5480db3fea7d745d5d72a24eeb2b4002e8c07b638",
+      "eba1cdcdcf21bb5fe283f8c15eb9a66845595396ae85cebe6fb750a7b39853a3",
+      "185ce258a9c7df9a97f4de80cbff80cd489d5dedf961ab4dcc4f98c9b0a1b4da",
+      "90bb663ed2278a2597f3c8ecf2f03f65603d1f499d3c9b8cc12713d73f730c13",
+      "39bfc715b4a8917abb2926b83e94971c0ab30d98c890baa86f051333f6d707f3",
+      "ecbf20ed61d8dd591ceb7f4a576a05b29f02841c8d4a49142ea756fd8d343baa"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VQ3099",
+    "schemas": [
+      "1c969a360821d29cc0a5405aa0d887727adfe72c62d5d9a262b0dccab5591f63"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q3-a121",
+    "arm": "A121",
+    "block": "d5ed063eb3a9b6e88c12428b87af57e7beff9b6f3e0800e991aa0c21512c248d",
+    "cap": 28000,
+    "hashes": [
+      "5ff6c440bff14a2ff1ec246f5544099a054298e9d1456bb54e60b12801e90cd5",
+      "ef75bfbd849fed78eec4287337c127bc38892990ab303993b079947c25247790",
+      "4b25c6d6682eb78572d16ad2e011f5c69c36c039119b599c7a40569958080689",
+      "e7cd1099c4ea8c67e9306a14fa71cb83037953eb9e64089f3c2038041a9afd47",
+      "22bc0524953960a41dba8539aa8f269e0c34440849f00ed5f11f2fac9417820b",
+      "0a07c2eff86fdd4e868481833616c5b1ca99b6c450a717cf82544047d0df6af1",
+      "e206d7bf6c7582bc57d8b4930f6b146cfe7825d8af10301a514d5a426b5ce65f",
+      "beb7b07125d58e3a0392c6e50f38fc6b2c50605470b29179972326af208bef35",
+      "48195fb77332d307bfc3b286ab7ee3b78e1e133a05d2fb76fc7fa77c9a90f548",
+      "c9a93f781d2771e39cec1b3d8de74e66d6622a318194364bb9e1aab870eea1dc"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VQ3121",
+    "schemas": [
+      "1c969a360821d29cc0a5405aa0d887727adfe72c62d5d9a262b0dccab5591f63"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q3-a125",
+    "arm": "A125",
+    "block": "99d7d875b55a35a66760586cc2ad6dc458cb4e66490a6de01d42a0df32e941cb",
+    "cap": 90000,
+    "hashes": [
+      "0df587155687406294595538515195b2d861c92e0cccbdb7e8a566d403147a65",
+      "4a22656382b613a58604dd02ee60db430488e60e13cc01b2e50d44e57eb2ba6c",
+      "dca1ac566cc90337bd6f1b432f0edde4e12cdb53060f8fa858ed53b4c4d68f2b",
+      "913c1a85d78af397f0bfd444ceda843d931420a0a9b0f914bd2c068d6d70014f",
+      "2f5e253157ef33816f73c5421e9b2a4285d970e45ee61cda70c6b89dc333ae21",
+      "102bd8130eacbafbd1719c4d35f5bafccad749ac1e24bf279b51a2633631406c",
+      "0e88a1f5f1eb203d0789ab6391f3b24dd86841a64f9998d79bda9b138f9ad174",
+      "ebbf7196f6718edd1f45ef7e40d83d89e676c7cc05a59898578f05d38ebdb30b",
+      "b31304b2776082e93bce1fdc3a19ee4c331b833e09482ad6bc744c03c42ac465",
+      "882b825fbd975890441c4887400dcb6387a99e530b8dc1ff32fc71a0728d7ffa"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VQ3125",
+    "schemas": [
+      "1c969a360821d29cc0a5405aa0d887727adfe72c62d5d9a262b0dccab5591f63"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q3-a129",
+    "arm": "A129",
+    "block": "a26410d67d06b4563de97f690118b7642b899e7b15d4e790d3e7b5159d471414",
+    "cap": 7000,
+    "hashes": [
+      "94418a55d85ef9ec32e4e4fbe36e9e765f3dd81d8d44cda91207ca7abc77067f",
+      "f072fe89ae1eb6e3fd94fca2fc3a6b8fed339f44db9cfa9999d3f2a8594fc0b3",
+      "2b9bf6c339183f705d0910afa58a93bd838cca392f5bcabcd30f9093dfcbe74b",
+      "84126160a351169abef90c9c9f4ec1e8f823e38901526d84e4e577accb927e6d",
+      "56bdb490023a7843a9719c322a4eeceb984b5e4914d800973e22fe08d117ff25",
+      "f452055fe25d0dfd8697218ef1297ad8cfa5ec2f6d2a3a03b3c77928ae1bbad1",
+      "eb4db00cbfa699df59dc6c07b695aac972667f530b8af177ccacf0e7feca730b",
+      "4281944596d5a3b4edad7560e7c6c555298f8e454e5d2609ac79f87c4eb037dc",
+      "cba05f12451279e12b9d3c9780090db11c23b82e7ed01029ef17ca1c105949e1",
+      "780781714ac12948219c5f21001b0da0f2a9a644877e179d63072fa4982d2605"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VQ3129",
+    "schemas": [
+      "1c969a360821d29cc0a5405aa0d887727adfe72c62d5d9a262b0dccab5591f63"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q3-a132",
+    "arm": "A132",
+    "block": "c05401f33012b776f22ba0c28af7ed21e8c9960d6086f91019e07cb4466d6a31",
+    "cap": 21500,
+    "hashes": [
+      "9589132491c3c99540dc04088c0d46a7a10648b44b9863aed19609f3cbeeb055",
+      "cc5f521dc9761aa28b91ba30af737c352e4f465f4f8a1068ac4ad08c633de72b",
+      "497f855db42d442a1227af7432ab049ed207bfb9a62782c4f9d0b9d45af5c198",
+      "3ec8d3b38195cbd0d23a95bf32dce88f16fa0b68e515cfa402b0566c91fb22c2",
+      "1ae87ebfa738eccea52a47800dad7389327faf3b0c947c7bc261fe3732e49afe",
+      "6bf72f52064b7836b1c3976d9108d9718e169c511fed398fde5aff80bc247e27",
+      "ee1f5c45a663e9fca5ac10d19ea4d23bb527b4756da169a82437afa6dfdf03f3",
+      "6c66076c017b0d279eeefe73ccf8eab5642f634d2f07ae18a93fc3f0914989c2",
+      "b36085aa8891b6a52fcb04252e2fd594eabe589cdf13db45b38a5f0845d621d3",
+      "25e45be64d693b9fadbb30b858c1be318fb109daa02509cb4fe9b7ae4e948cf0"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VQ3132",
+    "schemas": [
+      "1c969a360821d29cc0a5405aa0d887727adfe72c62d5d9a262b0dccab5591f63"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q3-a134",
+    "arm": "A134",
+    "block": "08779b9be8da4362a1057227703abd786f64066c7644dc0d1418929e7d983853",
+    "cap": 1500,
+    "hashes": [
+      "abb868b56d6294b54ba1d9d7881ae8c42b0bb329928cb0c835dc4fe424b6abfd",
+      "1ddb3c5fda1a0a7113cf1fbf6c08bd67170205a1bd51a3f8cfbb991f68c0b289",
+      "6804c84d57efe2f27afc0f69a25f4253d90b2cce4cc010fe32469bc716ca8e53",
+      "5c15eec3b55167fd44b13c502a6ec3590c912c87dea96ed95a78db78c02e4514",
+      "ff9f09d8322c342b03f3e08da0b1ed5b180d7ff91a667555467aa1b39e6bfcd8",
+      "d2df7a641b705b14ac1c5c93c4a5d6185ffe2370ecbe2c8c70e33936f630f37e",
+      "7e9dae4a12c21d672784d25c3b286983641a665e3769a024c07356b30700d2d0",
+      "8e1a86214df4debf1887ada272af95595e34e943174d78431cc96fb605beff58",
+      "ed3556c60e308370525277fc036c473d08f5d07154e2e275f8dd3d754eeefd01",
+      "00195dbbf59dd7d69b60e8286259dbaccf2b8ee2ccd9a8948a621a77f4093083"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VQ3134",
+    "schemas": [
+      "1c969a360821d29cc0a5405aa0d887727adfe72c62d5d9a262b0dccab5591f63"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r3-a097",
+    "arm": "A097",
+    "block": "de54926866ed433741e29f262cf9f43068ad1d8bb0554dc8700e92d70a9e18f8",
+    "cap": 54000,
+    "hashes": [
+      "f5a339f585ff8bce7e26234b81de17fb8262678c85c1199967297671be60901a",
+      "287c1a08ce2d915dcb2c8f9443f4b7eed957a31fae1ef0bf455efb3bc5b07e5b",
+      "ab574aa4c912ce3ab391d761ac3c0ceda1d8dac31f52b33b446340442ad27322",
+      "3b5827b7afa86ffb03836c19ae94cd7d2a7ad543218c821070b465dcf87f0eef",
+      "c07070bca73f25aa9ed19eecd14b246fcc29edcc532dc3bfb90d1b9aae6c00b9",
+      "fa8124fe3b709c55602bacbf798729073f2239de2b4985efff951358a8e01c7c",
+      "ff62456e1a8cf319b4082514ac11a1d08d2ebd27d96d2f0219acf5eef4bc564e",
+      "37b6770d8bea3584262b5568c94725975112c22d8984b0dff747290df2812559",
+      "d11bd153b7ad07dda80271fe65e0852c4c83d99410eaddfc9b4f597d2bab3bfd",
+      "4e6aff68a2a3f85c9da29c311acbd3385328c15b9a3e3b02fa6f0dfaff90f839"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VR3097",
+    "schemas": [
+      "39727715b1e3f03ee18e67f48acbf1f27435d9227fc85ddc314fa1ec824a9163"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r3-a098",
+    "arm": "A098",
+    "block": "4414191f0595ed6730ce2f75422f401f650a8215614bb6dd130c4383fbf270cd",
+    "cap": 27000,
+    "hashes": [
+      "52a6fc2bf81aa91a96686e319fbce684d200b098e5361b792032b697eec34cbc",
+      "6c50b6274b257898c06185751e1acfd835112583dc947bef4308bb09f7b8db41",
+      "e9b615c55ecbdfb60dced594c5be1ee9da6393f29eb14a0514d7965fd7edc811",
+      "fe48828f29250621e4b064c4b5297d6d4eea37cb1f9a5bf8665170b6bc0a3cbb",
+      "4ba24b7dd5077494c6a6f7af2ff8517f32437b61af2fb2848c46f33d08b82b89",
+      "22bb7fb94f20dc8f556825e504efe120bd58df76dd2c454d0f5afd4e69401c51",
+      "4c5dc66ba7d6ac60cc26f5d9488371fc8857c7f8367ddc80505ccb64e7fa3401",
+      "3cd919a0ca8e49fa190d171d9ed399b9e1663d2c4f41ac975ee37e0a7bba276e",
+      "f5344cf85c016345487b29b92f2448bd3e7120905f5697498c081d54853aeb03",
+      "dbfa8b8019ba58823bac8b5c05798a285d2b4cf2cab9f9a7fbb30f379364a520"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VR3098",
+    "schemas": [
+      "39727715b1e3f03ee18e67f48acbf1f27435d9227fc85ddc314fa1ec824a9163"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r3-a154",
+    "arm": "A154",
+    "block": "58cfdee4527d91784a9fd0e0f5400f0869e4807dbd23e154a10bca2e892d5388",
+    "cap": 7000,
+    "hashes": [
+      "a4cf571baedcc2736dfda34350c10668c68fe062479c7563e0d16f73c15ea2cf",
+      "86672ed771c758c55a948dedc1349b194dbb9f3d2f807a19c53d34b697a292dd",
+      "f394987a835436cfb38e4e1f7cce3ac2ec92d79ae061b88a9be913990b918106",
+      "f3ba9997aa216fecd56a1be5575970c11a91765518e9decb1b49b53d3791e57f",
+      "348e6d640a50e76b68ba32514e54c90a3bbbb0a3b374d5e1969d0384aa34adca",
+      "ff572391901bb962538d60c13416672f7ff1b9eb424c3b710b7f5b957070e8dc",
+      "17e9bd27533da4d36a2698c02623ff3c281872b215517984851fa77734380dbe",
+      "69f17f6ea3a6b78a0962d9425681e9f376b89b7466f770201b8a874dba7080c9",
+      "2eed0a91bb8e2fabdff754192dd6d274adb5f14e9c5b0c65250ede605f175b4b",
+      "62510ba4b4298f94a4686c018705f3b0b576c5fec7a0c76692c2236c2739e7f6"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VR3154",
+    "schemas": [
+      "39727715b1e3f03ee18e67f48acbf1f27435d9227fc85ddc314fa1ec824a9163"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r3-a256",
+    "arm": "A256",
+    "block": "9a45c26ca26886e9b17c27249846081db0ffc2384c60674a44965fd3949d2417",
+    "cap": 43500,
+    "hashes": [
+      "7cb1d80225bb5e9ca9dc19a515d87735bbc960fbf2b9a8e5905d4bfd5b2224c5",
+      "9fee649078db4d5b6cde3b69fc7e02afac564d00578c43b517aa8161c13d705f",
+      "4ce89c6b36ed728e2d10dea5da58b116e09ad8bfae4db47c226b2b37ce682074",
+      "60bc238aa802bf4afcd2a51af08842ffca06da44e19a169d0e78d7a8ba5bc45b",
+      "5faaf56b3cf1a80f5ba1ff11bd9f9adf21db039a350ea4d867a9b44d55d69f8b",
+      "4d472554a35a31e68bd8f3244130a3b8bf0dcacca13a4e5be01cd4b90020663e",
+      "2f9e973fa131363a2e1cc7bc90f5a71b37fadb8dcce003cf575a49832df654b2",
+      "317a447199d7e29454169dcf483d872b45563942a18ab73c2ab0c2960e7ba31f",
+      "da5591e52c4e36b2e1f82fb3cbe5d0e8930e11ed06538db3809831879fff4685",
+      "be40dc438cbb060fa317c7385306c9c2ce5a2ab0f971fc2cbd23ce8b8fa3fc1d"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VR3256",
+    "schemas": [
+      "39727715b1e3f03ee18e67f48acbf1f27435d9227fc85ddc314fa1ec824a9163"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r3-a099",
+    "arm": "A099",
+    "block": "aba17a2002c138fa462227835198383e135cc1fb47cb117882188bda382eb55e",
+    "cap": 29500,
+    "hashes": [
+      "4f3146c8fc172bb0be97a930eb58a0ed7925e36ee369ec48b7a13525c7d8cc5c",
+      "e3fff653b16f53eb809adbdc33520ae0c16069c22b276dd5e46a10e27fb73195",
+      "47a6fc38765fd5c7304d3c750aac54361d8265db912c903cc3b2c4a382741816",
+      "4c0465098fa98ea11ac78e258343c2b206b9feb2ab7db2943f0c3458133b628b",
+      "e1762a7a80744a9c8bb7b1e8d530dc711dbe19cad69dc615cffde39178df05b0",
+      "b4e6d9553b05e4bd68197aefe10794db2b1920861850ed53bd2017d21ad1be1c",
+      "d61e207e9d0bb8cb28f1e4ce0b61d24ac729d4c9d03b7686e6c4a5d41d5f28cc",
+      "04d4a6ec99d523dc0f20f24d3478bb80e9623ca169c96fb2c167f387f9c316d4",
+      "04c70dbf9dc684581a14b7370ac28978969dca11cfda6cb651e4e2e696c436e9",
+      "1d5d9f6ee2d268476075d7c5be1d84807115540fab6465a7816b4ac479305e7a"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VR3099",
+    "schemas": [
+      "39727715b1e3f03ee18e67f48acbf1f27435d9227fc85ddc314fa1ec824a9163"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r3-a121",
+    "arm": "A121",
+    "block": "83b89baffe9416e14bd773b8f25b570cdf575934a55cb03030733666edb9ab8a",
+    "cap": 28000,
+    "hashes": [
+      "c67ed0639f314c3ce82f3fb01b2be23d6280631b879d9a72269cefa5e1b914b1",
+      "2e3159623102f606a799c9c47cb98bb42ae1abbb1970c22a6240371fd793fc17",
+      "e1a486e38125f9be95d4a8fc3681539ff2505aceb976a8fa32476b61235e9643",
+      "6b6738c858444f5cf04d2384c240eb2fee1b7fb50ffbf220db1c2225a9d9799d",
+      "a5d2d70c33bf991f6636dafa95bce6eab25a6cbde887242fb585522fd76f2436",
+      "be28498aae9a4153bcf0f69e4d62575b7c9a6f78bdeab1316b8a7d32c49c708b",
+      "ea3590baad0b25f84adf388062dcee84d3b23fb1c87feee204a362bce2510ff0",
+      "247ca1e9168fff34a0edb8a43334a609ee919ad086bdf36a6beac6a020f89abf",
+      "7d2e6ace93fc6d2253530945b01b994c2db0c5b62837268ffba88aa0e6b59fac",
+      "c00a3270409e1c0ff8939daf467e4e07e7cc2a60fdc2419e22eb67469e27fce8"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VR3121",
+    "schemas": [
+      "39727715b1e3f03ee18e67f48acbf1f27435d9227fc85ddc314fa1ec824a9163"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r3-a125",
+    "arm": "A125",
+    "block": "f5725927a7bb41924b81abcab214dc01ec3ea36fff5bce113acb89c856669468",
+    "cap": 90000,
+    "hashes": [
+      "c22428bb085aadfa4fe2cb7e11b4a123091a17c769ac1a4ceca51b26ee8b6c62",
+      "1a046581c30448b25c70903254a9a8b356d5cd3cfe911d24c617a52501bb730f",
+      "f816b653a0f8a5fa32e5c35c29d552b889a6315d61bd6129906c8b6694444c21",
+      "99286b19b5df9d48009b6e8f5fb76ffde957ba9634d3f4e61f93ac98d0f22892",
+      "b979b58b5dbecdca9a6ab5ea458ee0af722af0c46093aa89e560495c396082e4",
+      "cdba4d9ce9bb4da63a6438dc628e0ee39ba36c71de06ca7d89c8ba51c28f4f9a",
+      "986f26e8175528e357b6a99045c251e453033edd65d1c6faac5b5fa2022cb19e",
+      "0a8bf4bff1dec98795f53b01654f60ad3fec64970daeb132454c7336050bed30",
+      "22a66fcf3b6f016e4cfc9f40e8a44585baad37e9dff7b469e7e8088b9014e145",
+      "af7a33d7090e6fff60337d3d6d72fc6bdd326df1b2b60a1a90e55e4d39f5622d"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VR3125",
+    "schemas": [
+      "39727715b1e3f03ee18e67f48acbf1f27435d9227fc85ddc314fa1ec824a9163"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r3-a129",
+    "arm": "A129",
+    "block": "eed9b68d466d667f2c1cf37a9f070f1e8a47333f2cfb160da75474eb8b9252d1",
+    "cap": 7000,
+    "hashes": [
+      "38c5e1d3e290cfa500164cf74df9305f71d6e226eaddeac5240e787925b31cff",
+      "0a4f7e8b0ce8e703bb0bebd977f749b55970b523d4c325dd3cf33f43500e92b3",
+      "76b09b5481ff9bd451627dd6141ac9254639707e1ad8d1207db85daee07cc736",
+      "146bce80695b4f8e7e8362c2561dabd215fef99e8086d162b5877b9fa9d44a31",
+      "89f1f1e5a2103958adc6d2ba5433a42e1bf4fef5a5a8ef524cd237ee64c7e41d",
+      "e6f0d90475cd45eafcd2c56e444f2777d76558f3c85c7a4ef3fb1093d3e20f31",
+      "065f1e77e600f8ddd9d7373dd15cd59810478af48ca63d4469203554b6f3f380",
+      "041e7bce682a1da90659b7d754ae963a167df8af8afa9b247a330ea3c2f37ea7",
+      "16806e8a80a7c18a3e61172d9d37846024c2dee76c7f120662cb70a479aa0241",
+      "d8ff444d7fcdc46e46b2bab135f396e873983f94ae0cffaba484166266b556b6"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VR3129",
+    "schemas": [
+      "39727715b1e3f03ee18e67f48acbf1f27435d9227fc85ddc314fa1ec824a9163"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r3-a132",
+    "arm": "A132",
+    "block": "a9f4b4c71f1a55959bfa11c718a947ca79e6c703057bf21613f963af6e6b7417",
+    "cap": 21500,
+    "hashes": [
+      "a2a842832008808b9022e1d014239b538ddc171200b7c1cadbf38192d25f75ad",
+      "1128c29f03bc50d5a82c8a1aa2b091a04df70afde278cf3950a4f9414d70b454",
+      "ab6e1d704b1e879539502df5586239e9f0624214004d34a41325a850990354a6",
+      "5f63bf2131ec770a80a19783e790f9b42f8e42ad031283f8739878e774116d0d",
+      "4837a82324c2b1a95e4a21cc9bc04c3a87b858a37e0a956c6940412af5041da0",
+      "fbc4b8d5a901427fceb718bbe9f44e58855bf6bbade7e6d85449756dbcc8ae26",
+      "e7f3891b2895fc56c6a77109e26f568c1423e770291ac9cda5def5ef111c4976",
+      "e320046da538b96a3dfbcb05cbc02592a94162b6a1b5ac80087f2e49c62c39af",
+      "5748af8c4c39b72bd329593acb911ffa695a4daaa5af79f91bdf41c7e3977cf1",
+      "d3a30de3fd67fe5b38e3e8d5777dfc1fcaa81339bd70aa6236cd5f612292220c"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VR3132",
+    "schemas": [
+      "39727715b1e3f03ee18e67f48acbf1f27435d9227fc85ddc314fa1ec824a9163"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r3-a134",
+    "arm": "A134",
+    "block": "882ce5d380ad49817db6779736aeb0664c13a1bbcd96790ea7da726ac42c7ac4",
+    "cap": 1500,
+    "hashes": [
+      "ff725878c47e15999e37ebaac7a18206f92d01dea70621ad01a80830b5d610b7",
+      "cf7ed2a0bf628a71e9f7db9f3c2148457477a6a58d44b361e75f32cd76f948f4",
+      "64ca8a0436ee18377e1788510f968507f06835da1087a5db6095ee70c09c9706",
+      "5222334ce3bd02a9e8ac96060ae9afb2443130253407acf4102b7738f4cbdf6c",
+      "d4eaad6c350d081e37fb08104a6e51def2264086b3e9d611ce6d3a4d882f005b",
+      "3f67537c6181eee375ea628f7de5b2faf2ffdf52937199248bf5de06559fc1dd",
+      "978c975ba0de4099e1117fe9d96b5111533d0677506769333d39b96e99880d2f",
+      "fe280f1c48fed4ab86d9bc2320e65863705895505fde2bc8b33505dbd2a11fb7",
+      "b569bbc2f3f3d8c14b5db474991d7dd705d49a67d2d22c9d61f5bef82dbaf786",
+      "62b79d22532cc7d320e69023949d5117ac5c2384dfb8e96a343b03cb96c2a749"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VR3134",
+    "schemas": [
+      "39727715b1e3f03ee18e67f48acbf1f27435d9227fc85ddc314fa1ec824a9163"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m3-a097",
+    "arm": "A097",
+    "block": "54417c94849ff20dbac581e1f428b222eef5aa6fa30665536436ced0f82770fb",
+    "cap": 53500,
+    "hashes": [
+      "656bb49485598ecff1b2957857c6058f531967957c8a13c64e199f6194668ff8",
+      "25f25e5587b4ab6ad7542b76e39b2a866a68880050cc2284ff16f7ee0e86a6ed",
+      "89021bc01c5442fcc4c810da794d9222c0213b5c088928c287cfffb40ebea43c",
+      "ef62a02dfcadbaad34e43f70dbd2f958b96ea5316775a9c936e67c4cf761b91c",
+      "d01c796cb40e06beaf69201346cccf66dd1e88229a3ac9169ec642aeb02a7873",
+      "cc92bed0f5b37c66b630728e24c9e874761b9dc88f1bdaf13faa545891537203",
+      "bc5201ba0c971a1562bcdeddab2ed93df0359fcb480f4c441239600e90654165",
+      "931f0d9ecfb05cf3a6e4a3b488a132996d51e110d8d7f16c281bfec0f4fa123d",
+      "6a885f1fcfea01eb5c47bd30396eaac71c373aa5316cfe3e88c3a20cca1565bd",
+      "10b2a172157b8541c4debbed5c8d7ee1714b18a4e221b66585ef7721762d9678"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VM3097",
+    "schemas": [
+      "3e0999d6ca9541b37e678a97b17cfaf22e6b68ad03b80177c369faf2a9b7063b"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m3-a098",
+    "arm": "A098",
+    "block": "6d2c1fe991e4c9367f186c283fb0b4ba078715f91f1d628739089f34d2fb46a1",
+    "cap": 27000,
+    "hashes": [
+      "83805c2bc5faa820f4794024e019a92cdcb1292c5d78eafed68ab2c2f6ba4210",
+      "d6fee6472a6a0cf5c75540880bd454f38b7b61ee57d873a0c9215bdd5b5afb7c",
+      "79d53d5076c7c88e581321140ce598e28aa82fe153a1791e48019a0a76f56ab5",
+      "feab42f968a539b85e31fb24ab1b9bd09fadfae7c340b652d349eb9fc070bed3",
+      "a04490e41c09f0c887fc558a300b9de989a6ead6f1eb2c511ae1290f23554ebc",
+      "f865f909081934eb152f92e46832e33cc050a36b8c8d07f3cd29afa8cb733118",
+      "99ccb66ae4b562499c5467954fffcef960d26b4e0218f0f1ba9e188a7ea46843",
+      "51f0840bb7c57a44f91a21916714590754197e9a8a31b7fe035979477dc77730",
+      "8b1a3ed9734c8b7bf683cf8345eb43c9c6bab4d566cf4f2383c677b40d241703",
+      "f82efd2e1b03ec35b37fe80cd9912ba740d85dc211bcadd4c9bd62822a5e7bb7"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VM3098",
+    "schemas": [
+      "3e0999d6ca9541b37e678a97b17cfaf22e6b68ad03b80177c369faf2a9b7063b"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m3-a154",
+    "arm": "A154",
+    "block": "3b8d1e683f7671e8756dc6ae34110a55db2941b3c03cfd90bd2c4f5c0a6a5933",
+    "cap": 7000,
+    "hashes": [
+      "a9a855e81487fd0aef102ceccf1b54ba17a40a95af0d091090e19e405d21f027",
+      "0c3082dd97531fbdd0639161968ea2feb2c76c5e8597822f09c1ff077129ad28",
+      "f12bb48f3364d8e2aee74a9db0c4e97c7a8fd7a0db1fd9dd8f975e66d95a8d27",
+      "cb6c4ca4f920c7c4cad1d1d2036536ad54d738a788a3483f2210ed3362f27078",
+      "a6b5de72a7bcd37152b482f084a68a8ad41494e28af56edcadd33fb390e9bcae",
+      "2a071de8b59b0f2acfbafe71f80f51b628b4360fee238c248b85f412299adb4b",
+      "6b3f6509ea393050df6128fce20f1a61b65cae3f391715e9bee743595947a561",
+      "db154bce61a6a560f4b596e23604948f099f158ea5a5bfd57ed583747140f3cd",
+      "b344c907bc8bc7ff38ce639c052f5669aeb9cfe765effd2f1ad4e62158a763ed",
+      "bf53c2c4af0d74666412c123b6213fb39ee8cf9d9e57799fdfae277a44d3b55a"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VM3154",
+    "schemas": [
+      "3e0999d6ca9541b37e678a97b17cfaf22e6b68ad03b80177c369faf2a9b7063b"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m3-a256",
+    "arm": "A256",
+    "block": "035801bf5c330d19ff12f76dd1a1f074e1aed76c1aa7b42afdf3a7a5a905924c",
+    "cap": 43500,
+    "hashes": [
+      "c596d56302a68bd5b5e62a0b68d25b8341d32f8d9e5ed32ec25ede0bf17538b4",
+      "b3322f07e8f2acbc7c2e3ca6efa1883a63b170e3657616ee282d53ac6321cb0c",
+      "f392b8c2fa9fa06b9046e60dc0add6129e2fc1b8649fd04f698bd0972b66779a",
+      "d534e9116f7ba9a399e557e95cae7bc91b513d5ab0ba3e9790c9832cd72227d2",
+      "92b3e441c80192212367a71e55f807ee042c30c5f77ca5bcd7e46013e54e4a5c",
+      "786497c73e2e9a297493adab7025aaeb6a00d30d82739efa66266717a749fd6a",
+      "571aba8c3dd8e0a689e1ff89b6eb07f3d37c52e9d276ac6ffa6fce42c616f67d",
+      "d55c9b8705223d23f80423e599f219687e0758c14fbce2d8c5a544c856750213",
+      "8399c46efd59d132d5033fb698c7aa4c3b007ef16e43536d34989fc8c613cd3c",
+      "1598b8d8e510859a8c0dcfe41012fb6aacb284f25097baf95b7b0cae6dfb11f4"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VM3256",
+    "schemas": [
+      "3e0999d6ca9541b37e678a97b17cfaf22e6b68ad03b80177c369faf2a9b7063b"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m3-a099",
+    "arm": "A099",
+    "block": "74f02f7e4db7d92ce4e4fc501ff568ad5f0b06d97d1ac11a12b64d2fa224a3bc",
+    "cap": 29500,
+    "hashes": [
+      "b06712c2e5663a4c3c12129a10f507a65594e99a15287c8a7c8df11004a3adaf",
+      "0624df6addc39e99b3b628c3272818ec630df5039d42809452764437526eaed4",
+      "6e5b0c5296e08b5507e639973a1d983d275e573a03b010443e4190b5fcfc899d",
+      "c422216208dfa4a316b065a6b2688a96fea88700b8a084cadff3ffcdf54cd75a",
+      "590da4848d9d3c75a22815d1e45ff4fca9a16b5403523d905ead046a80adb3c1",
+      "b1f5ea9c750dc977d288e614124d839d983119c79ac4b7b5b2e1faa869ec214b",
+      "92edd04cd100f4c6ea1da473b17dceab463fb7731fb7d200c90797a970fc0031",
+      "69fb35b9e95e57c953fc9e4e73b32eaca45e02a2621b9ba3c68d0b272b6aaa75",
+      "ff71c4822c95229aee23fb8fd7573c1bc82dd0be3275b1bf944ebb841504839e",
+      "492234e4faa4446d77a538aa152853860e8a2000f6e51a3fade8fc9f56990b09"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VM3099",
+    "schemas": [
+      "3e0999d6ca9541b37e678a97b17cfaf22e6b68ad03b80177c369faf2a9b7063b"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m3-a121",
+    "arm": "A121",
+    "block": "df2a0b3595b342d6affe19a1972eed4e811fcc7f0717a77366b295a52169a344",
+    "cap": 28000,
+    "hashes": [
+      "4e5a17c25f69d6503e7a629b959095d69a26b624a429ba1e8bed8691775df557",
+      "4ed76a5cb79123118a8ef9fd3542d8f57424e4bdd8313d2e9ad35ff6090db320",
+      "8214fbe10d96fa9bc76b9f34ed55f2508f691dcd988d12733237af67e859c3e2",
+      "8d8f72f7984a2bae55d95ca2a7405560bba3712dd38989c40c7c694192eedf57",
+      "83857b8465107a8ca4616423984e97a2c32cee162b937d8b37fb7bc4ade7d8f0",
+      "85cee9ae3458d66ae5054ff6f2e05e6589154b1880580b72adf7e670999bdf39",
+      "80636c9867d82087cc2be6528740f849fd262fa0f4223df387d55a29b1c20c64",
+      "e53cadc83575f325f1df4b93e75dadb424577833de679f573eeb1662f28e6cee",
+      "27c73f1b82c09776bd3e259ef013157634a0e3e3123fa87ea072f5bbc4a343d1",
+      "f6be2b2d2826e1078b8f516ce8430db74412fdaa6f6edfd6f04e855927dafa75"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VM3121",
+    "schemas": [
+      "3e0999d6ca9541b37e678a97b17cfaf22e6b68ad03b80177c369faf2a9b7063b"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m3-a125",
+    "arm": "A125",
+    "block": "73f23f25687261222dbca2800bccae65fc8ead6c8a493278c4c1095feb1f28ee",
+    "cap": 90000,
+    "hashes": [
+      "069a60450b290a5385c7dcd42f0aca35ca342f951598dc959cd029c83b10ffdf",
+      "482125c2b3c4f6858be9cd06ee6fb48470bf2361643a129913fdd1b6150586a1",
+      "04e83d1aa372e278b85b13e0f0273a2be4bf22d9190315f84dabbfd7cbed5e9a",
+      "f6e8ef8c2922b2f9a5dd437aad33224e6462a16e9ac98e54495a7bc1276060c8",
+      "de62349d3d1957a5ff20fe87cbc5d83e2416cd94cc23f068f302e684a5225466",
+      "fcd31974057a1190bc518a17aebf484f04882da2178d8a6305248aace3d4ae8f",
+      "e00691da73228847c0bb449794df8a0435a0ac93d044f62bd108a77f954832ab",
+      "6d70dab3dba1916de1b3f1d6004e049f094065f2d018fd91a5e53cd2527c34a6",
+      "479b12cd5fca0e84c9335ab7776ee1ee4b18b72ce46b830835980d191d24d1a0",
+      "a120d7084beea8c689537912a6e7d903f295e2ebc0085aef236620041e8cfc0b"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VM3125",
+    "schemas": [
+      "3e0999d6ca9541b37e678a97b17cfaf22e6b68ad03b80177c369faf2a9b7063b"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m3-a129",
+    "arm": "A129",
+    "block": "a78ebfedc2913ba3e93b3dcce09180b434670ff8b26486e930dbf2e9db7fac09",
+    "cap": 7000,
+    "hashes": [
+      "21f39bb71ae141a72bf827bc40c24488691529eabe441cab6e2dfe75a9e6fddc",
+      "06a837789a5168cb93b03f2227013bb800ca0ecfe9f40ac16831be26ab3947cf",
+      "b71a98ebb03c8fe372b54dd6d715cc713a9e026ee72ee7e3051e6db8d5a76b6e",
+      "ab59a82b4904a8dc5fdb35c7aa2b554d9287ef767c67ccf03aeba5d1e6c58dec",
+      "fa93507e8969d8d07ddf7c3b3f94dd6a84974565d0c45bb95c0d98531f6e2121",
+      "b2e211add6105c4517adf2f4b52d3a423b834635b03740db31f45a455ef70e26",
+      "09d4fbedfa113e14aeb6077bc902d1fa16ebaa70e4172c6fb3a0eb22a8916fdd",
+      "38a88af8e5895d4f3b204182fa82e5de8a9d54c5315f93c6e3a23e070f27f41e",
+      "79fec0678a7c5c17d30dfae7bef985de5c8bff3fc8e74227b13ef4ff99fe1751",
+      "3539136269e82411b85e824c4823f561a73a0ea6b648e53c15bcd83106693f7e"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VM3129",
+    "schemas": [
+      "3e0999d6ca9541b37e678a97b17cfaf22e6b68ad03b80177c369faf2a9b7063b"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m3-a132",
+    "arm": "A132",
+    "block": "0137edd711a67fa899c15c85ee8d4f778d85fd8df1d84ec2f0df1ec7593f6aab",
+    "cap": 21500,
+    "hashes": [
+      "4a707d119cb6018db41c2c1e81347f0c0c9261036d1045ab0d0e36a6e77f153c",
+      "08b0acf6db8843611cb7cc6eff0ef02abe45d0eed53f59be6ed9afe24eb7c38c",
+      "a58771926168e3596c6d6755549348738ae8068e8958687ffe002a8058d3c443",
+      "b45a23416af7cb4671e1133de870e937874d5f4f240bbce82ab1f2cc2716546b",
+      "f497ecf48279813c0249b1bafd1595351b1d13df5d5491bbaa857296ec08dbba",
+      "bdd5f678f1c60fe57a77e589ad5ee9ea12f97fd37e7f8621fe5d66e40edfa3af",
+      "645a9887decf8520c3cb0cca9b9bb8ec1daac7aa529ce7ce0cac7a970cc24507",
+      "bff8a14246899bfd3f2b8c41c7f3ddf604ac37d013abbb8c83ccdbd20923bae5",
+      "fd56b3a56443a2ffadd8f17ec7f8a3092bbf7db0c6e7fde1faff4d3e7d70b912",
+      "7cf6328d6e91891286f17ecb3e9a3de9107d75363decfb18e9c65ded56392295"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VM3132",
+    "schemas": [
+      "3e0999d6ca9541b37e678a97b17cfaf22e6b68ad03b80177c369faf2a9b7063b"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m3-a134",
+    "arm": "A134",
+    "block": "7e325c5900f8620389a8c54cd0ef5a44d4d0e20d30b5edea815f3c201a8e89e4",
+    "cap": 1500,
+    "hashes": [
+      "91231aa9116d73ff0deeea01e7f9615c2848ff70d349c95e2d5a5dd7e02949c0",
+      "f8365179167c752bfc2f24e702d9211aac7a67a9f155094d8b5c3f2c4f778571",
+      "75b62045fb77bfd3ad10f25568583f11d21a54096627771162a83310e93b02d7",
+      "763acba43d686e0bfb98e03f0b76f32946268a26ae766e5c5c015edcc3b27a53",
+      "61052a840d22c0a7bcbdd2912f1db19c6a2b06712711103583f868fa8190bbf8",
+      "a3596f07f00a878d54535e8badb35f6a9f112077a8d9b6d356c4201093e4c496",
+      "6ae3ceb54e1558a8c2c4c346b5cfaee5139ab39cdf2ecf98676358e483c39ce7",
+      "7f52b3d667fc4c9d2ace83e23e266c42ca4794157c9d6870ab712fde5dd1b22e",
+      "5273159b638cc1d1301311e35a06c904d481107711f1c315f3e4701b9ed171e7",
+      "269ab37a2f95b92b61a9d0685ce1f56cbe76037e5d7040a2c573f5084b4d5324"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VM3134",
+    "schemas": [
+      "3e0999d6ca9541b37e678a97b17cfaf22e6b68ad03b80177c369faf2a9b7063b"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w3-a097",
+    "arm": "A097",
+    "block": "6943948c6b2a1b8f137978c303f7832fabc654821c92142be734d24bb2273906",
+    "cap": 55000,
+    "hashes": [
+      "6d60f9bef888dd72740ea54c205344407c343f121f191936d7278eb9c1517f16",
+      "1d7267c7b30cfe3386dcb91abeed4ab8ef4754dfe65a071b1d25b5786476ee04",
+      "3fbb126e74d0740e1ccef2d01e7fe7c505e7c1ce215d0b684d072ef2dbbb5392",
+      "3c5562458c6d93386cbe92b063d9553f3160aee129f6ecc2567318b765e1c456",
+      "e9e1963098890630789f3d936f5c9b084ac8bf2fc9eaecc8ded480b0c8a7a0bf",
+      "4748a574e60b5b36f8a2f55982ecdc28864d331b44d0e492033f682b2aa68835",
+      "112f2026553728e5f342fb0d9231bf6781382388ab1114814e20545a59ce4c19",
+      "c9532eefa482a3c9993ab40ca2934e47a2eccf5605273615ef5ae7471e10c733",
+      "69dc4f3dd912955ecdab03295be0a84d3bc5649835704107525736f1c276e6ef",
+      "e5327b319787fcf2e46a4dafb8cbb7b7e67c01ce7d79cf63b2509b89ad078ed0"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VW3097",
+    "schemas": [
+      "06fedfde0779c3c980e6ac5e3e8c47aefbadb6a0f66a694cc587028d58948412"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w3-a098",
+    "arm": "A098",
+    "block": "b0501a50e9ece6dff2f8c4f6dec7b716023e6143825243db33e7433ef85ef53a",
+    "cap": 27500,
+    "hashes": [
+      "3c0b8239e5baa88cfc7fd6e05f6cc4862a52a47db0c706b7eecaf31307039be5",
+      "3c8b19585ecf8ae9a55cb69fb5f2e2c537d3d117bab2ab16352afe8a11653c55",
+      "0e5ef79b4500ca958404667043e4d2fdec155a87d759469700c6a519ca930686",
+      "70cc33e3c8880c1a4a27161acb15b95560e55abc3f86b8a8881a67dfa642655b",
+      "b85a306f77f06457193e313d2a0942f3e4e0b0f73b791297f4f5d40ca47369d4",
+      "d858b388e35b55180a2f1f6c6ad78c0b5cae0d747da761bb2b5038d96d97255c",
+      "9f7f5c2d76204206a474598bdeb1cecea27fde97c07e538766c9fe408b255d3c",
+      "11fa8cecc0de999acfe8fff4adf6358862b501e21f3ed511f879fa1d70b0187b",
+      "5457188b53309ce9d7acf729a15e0eb8b24faaf1f28b22fe41cb267576cb2d12",
+      "fe30df603a5c0396e611b6f3387bb6d2a962787cf1e344bea29500cc4c4dd33d"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VW3098",
+    "schemas": [
+      "06fedfde0779c3c980e6ac5e3e8c47aefbadb6a0f66a694cc587028d58948412"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w3-a154",
+    "arm": "A154",
+    "block": "5fee68d170edaea8eb832f1a4defff6f1c38cd2c901cd88271cebfbbc1cfa7a2",
+    "cap": 7000,
+    "hashes": [
+      "e6411f6f85194350e0ced0b9c567087703b44ebedc27451d5a91006aae1562b4",
+      "08cee9441b7eccea44bd170ee4ee903154f5149d6d461baa56e72962b2fcd60d",
+      "84495877648e3e59026b9fbac116e366015653ee35cba5c2dcd653b9380f3891",
+      "bab9cbd80a70d8709be70ccda12642524d88e6170b36dce633ff4810bfec7da0",
+      "637638eebc68e7e7da8f5fe49cd33a1fa5c878b0cd5f09919489e2cfba4d3b80",
+      "e85bd12752a2ab79b5f7668b1815b85ad672f6653fac5d12bc4a7ee1da9029ce",
+      "906babcaf42452158f26978112cd426c5ec9d3ad0689645dab2fd3757528c83b",
+      "0201d3a91dc1e757c5507352916e78e05c0c592796d84e0b773f258ce1fa6198",
+      "39ad52dd818ead46c5ca0df0b5674c1855cdc8c1160b66d05be095e827541422",
+      "618aca334d1ed79b656d8e0ac3b96fce3dd8e51127309f56e799a57048369606"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VW3154",
+    "schemas": [
+      "06fedfde0779c3c980e6ac5e3e8c47aefbadb6a0f66a694cc587028d58948412"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w3-a256",
+    "arm": "A256",
+    "block": "1346db84ec1caa1aade29445ed0e0de83432b0ebdc1eec00c2f93a764c756baf",
+    "cap": 44500,
+    "hashes": [
+      "f50f32e59b884fa80bfcdb9e57ec718b10947ad53587ee05fd5c5ffdf45ca84a",
+      "86ca1911e97d59366f8c02435774a7f38371a32eb224af34d6e28a0ffcfd50c5",
+      "4753f0e6c32bf830cb23860b37b523cd9db0e4b0d4161b2fb083cb04f868463f",
+      "a48ca16b7657798c0e3c5ef41c94af83b1c30a67a68ba99f008759e641dd4151",
+      "007d3b20d51c264769cb2d6270098aa05cd982c8769a885f2c0d7ba9b09a5148",
+      "5b975444ba4cf4928b86ecf8494348268b5f5ff928fef044c7a5660d240f59d7",
+      "c88d2b9d5f054e56013d593f3e6b08573ee9575e93a6c2184a560395ecc3eb98",
+      "416f8d335476f101c28184b9d9988a12c7e1d7af7af7011fe66431938ee41ccb",
+      "47d04f96fb9c14054885a2a734f9f789b0b79bd98625dd81358f6816a1d071ad",
+      "37fbde5988aeb9426ad932ceb6944ad45f82b1df3cac926f12aeb00e06fc1879"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VW3256",
+    "schemas": [
+      "06fedfde0779c3c980e6ac5e3e8c47aefbadb6a0f66a694cc587028d58948412"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w3-a099",
+    "arm": "A099",
+    "block": "a6f4181a33104ac47c7488a48e071f197431fe19e615949d1052c73d022cd619",
+    "cap": 30000,
+    "hashes": [
+      "7e54c317c8427f0c1b157ae427a90518243592b331a662670f27274cb3486046",
+      "9b300c5a1324954a8bbb0d5726cd7e06ef9435bca8049808cb480d4bdc80ab05",
+      "a5f707a9e143817c2aea0afc2e38b7b864a2c94ff4fde7173d12f2898aaf7717",
+      "80cee56f7d0658be1d48f53cc2521db20c5b82b487c306d3b43e868ea53ad14d",
+      "dbb327df4cecb46479debe1405469d66575d944999858bd11199613c4952d500",
+      "caa5f7e8e918eee99d3f096a8d7d94ec43d11c1eeb9aa6b3096ffa722a6bcc2d",
+      "6d484405deb6719294834ba1f1816543fb7d13fdf7b6f5d2d2eb5efbdbee50ca",
+      "eaa6d1039ea69f10916378df30e670ea24f406da8f13276fe609e97da2564e8e",
+      "57fd27e25dca1ab0dda085346b47fc80be3ff22e8730833eef1c00539cd85ae7",
+      "8404d9408c5526be54bfc94baade2b2fdd766ca4a8501244e654040916ec3ae4"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VW3099",
+    "schemas": [
+      "06fedfde0779c3c980e6ac5e3e8c47aefbadb6a0f66a694cc587028d58948412"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w3-a121",
+    "arm": "A121",
+    "block": "9dbab06a14115838daad914b38501937d2a1c35ab0678dfdd78c1cc1c7031fb4",
+    "cap": 28500,
+    "hashes": [
+      "1502c304ccfa3e4808b130fd57ab0a6443921b4ef640e2022afc59968b48bbbd",
+      "abfe31875ddacd30acdf073819c4b841f3825f653c8d8f9e985e10da8ec2d23d",
+      "3f214a199f6145fb4908ff988dcdb2d15e28bf398c05fe7656c8fcc4392ced55",
+      "1a5846d7588c2d1ff624ebbb494eb40b0852d60e6cfa1f47bfa51694499fc417",
+      "5ba491e421ff0c0877a3e809e49c2a3e9749c6311885c1d187e41c0908a637a5",
+      "cb829cb27c8eacba53fa7539862733f60973e681194d55e08ab4e65bc5f8ca1a",
+      "18125cefd6689595b337d20c86466d778decc3df6e742f91fdc220e6a2f53ee2",
+      "95031fc6a6e6d7d5d7fc1f8fb52588bacb901bf8354e0eddad07f0d40cb603c0",
+      "99661eb70b0ab56960861499e4f141f1e3a0b9a7eeddcf96ac4831741baeaf8d",
+      "13851427b5a255ed484721bb7fed64f40ccf6daaa4273afc9d2e2d78a8b0de61"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VW3121",
+    "schemas": [
+      "06fedfde0779c3c980e6ac5e3e8c47aefbadb6a0f66a694cc587028d58948412"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w3-a125",
+    "arm": "A125",
+    "block": "1fcc61434aaac1c3ac9fb12e0f1d4536b909929735441026a123c077d122289f",
+    "cap": 91000,
+    "hashes": [
+      "7a8797b94b18233b97aed47adbee489c8206909692b37be52690149c964eaf7e",
+      "a0bf409f0041e80b3df13db5906c1c0215e287e8ceb2e379a41a16826576a75f",
+      "9e5e267b02e33574f76080a77a1570f8575cd44f72f3761c4aa35ca685f916a2",
+      "3d0f55e71aba08731fb7ce9a72874ccd46a41c68c3abb37f297e0e08cb38612a",
+      "583ff8097bbd7230030ccba97b68b88cf65edeb31e912d85e1cc66fc010af78f",
+      "e29e096ceaf650aa8da30ba649bf7fe28b948d5c0af32a32825d123a5e7a2406",
+      "eb8ab8d2065999f5d3c4ecd211165fe0ad4efb8f669bca60e91beddf48ab0da5",
+      "6032ce62f47751099ea4f7fabcbcc6e87a0748a07502da7c172371192a0d3e0e",
+      "b22b9d6d19847e735b75b548054b4c35d4a1ecd634a70e7751cd721af4b3e47b",
+      "b72f815c99b2d32c1153ca640617ed0a40bdfdbf9befe0908dba611889916796"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VW3125",
+    "schemas": [
+      "06fedfde0779c3c980e6ac5e3e8c47aefbadb6a0f66a694cc587028d58948412"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w3-a129",
+    "arm": "A129",
+    "block": "e6c0f06d2d5e6def19799309e2e4b47aed2addbc2cb282a200f9890827094883",
+    "cap": 7000,
+    "hashes": [
+      "443be5f9f2a5ba1750423e2128349d7c322a8e7f581cf8da14c9ebcdcbcca581",
+      "e118a7f969003a0603714a6553c105982ed7abf197035d51097d9d8472c96d87",
+      "4f241efe678e467117e496cfdb46c3b7515aca95adef058f226a31590871c5b0",
+      "e7ba4aae391861031585089fa964026f48bf6e5b4706a93a442e65e88975a567",
+      "28ab3cf2b8d677d99f03239a527cc7a3681286d520c687e7ceb6f13e4fdb4f7b",
+      "310992cf6c4cb9211216d610c7c732234760b02b2d4772996c7115e2de24e81d",
+      "06826e9da76d25681c30fdf79085d851c9653df8b2eae7ebcf1322cdd7aa4ab4",
+      "e5f9f6a8f4bc8775e4e078465898b45afb534585edaa83d15f7076c48fcb795b",
+      "f6a18ee9a8a3442cb932f03423f2479c68f1d6c59f428c211906039c374b08d1",
+      "ff746ebf084385c0bfb1dcd01794b0e5f197bb12392bf860391b5657d59cabd4"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VW3129",
+    "schemas": [
+      "06fedfde0779c3c980e6ac5e3e8c47aefbadb6a0f66a694cc587028d58948412"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w3-a132",
+    "arm": "A132",
+    "block": "f83febc17b96087cdd0cf55e856e8cb2bd5e09b1264cd7430b358f87a40628ec",
+    "cap": 21500,
+    "hashes": [
+      "805e0a952f67793b5c90e03ef1ca20310f02d649cbee59bf22180c9fd0425ada",
+      "bdba948318d6d40b7767b5dcc179352757989b2cf39ea2d88f7f980ffe7ff7d7",
+      "383ed2c7f43612bb96ba0aabf361e09916d9b479eb65d8bb267b11fc999f3113",
+      "cceb0a723a914dbd06d1f847168125393bec55b9600828ab05f721942b9e1290",
+      "004cf89d9a5ec9ef9f9e8733ff72e9a5f60c5c3ba0c5a76a9f05dc02994df47b",
+      "05cf4a00f0335e0a5d112d561487e5e2d6ca4f1d2636a9803282884f7cdd69dd",
+      "31f5e5488939638701062f6462ba27e8f5c170aedfcc3e54050f51c1e46be150",
+      "e248332fb4e802a613017aa43e06c86b14fdbe2bb1e7defe6dba97d4520a4d1b",
+      "fed70c8a7a29bb5759a3646cc657b9608ead9ff0874420da571b8489a4f1305c",
+      "c8bf938ec3cc1ed11b141a6ac44c46ff3f34275c706257e43e84cc1694395b8e"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VW3132",
+    "schemas": [
+      "06fedfde0779c3c980e6ac5e3e8c47aefbadb6a0f66a694cc587028d58948412"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w3-a134",
+    "arm": "A134",
+    "block": "c9eb5a3f7eae388b5906d53fa37f308e7516c18508edb28b0418bd7df5c6f493",
+    "cap": 1500,
+    "hashes": [
+      "b48e7bdd675863ad4e877ceb914a7e310972c46fd010d11d1006ee699396300d",
+      "e745247e7b93d5cfea16d77b507859725716df19b03e0735d6e32438c9851b4b",
+      "f2187cfc5769b98fae2df37ef5e2c45b9df1f9b69bcb1e418cde3749aa149fd4",
+      "61e852381682926783899ccf197f783339100ea021d1fee6d89e7871bbac81e5",
+      "8ae11ee2c75505c68fbb456b04af548956badfa00c6cc3171f4842ec9e6fd8a9",
+      "0240c0632e8c093f73ec0882084113d3872ac9844e55d282688eef4175c52549",
+      "471a51d5c44ba77f06abb990995205e97c5e6e13ba39d9f1ac1988df3722a22f",
+      "901d337c51c933609d1ce555c5f13c5598e344683aee532ae1702b6da9dcf418",
+      "1d3f64fe9d72533240032992bf58394e566c692436133f07e0cdfc38c83a8e8f",
+      "938afddab5f8ce0d6c6a8cf5bef50ef57f1968c0f5506a6a758fe386d9c5fdd6"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VW3134",
+    "schemas": [
+      "06fedfde0779c3c980e6ac5e3e8c47aefbadb6a0f66a694cc587028d58948412"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q4-a097",
+    "arm": "A097",
+    "block": "03d78d6a3e3719fa65be637b58fc421fcf4de333e0398c7bccd0010136ad3e6e",
+    "cap": 54000,
+    "hashes": [
+      "8fe25638121dfbc2b2e0451ccd732d9441a9f96e9b70ca05deeaa9e4eb06067a",
+      "afc3c8796d377f0ec2b99297f522b055a52624d9f2c123cca3463dd41fb2f681",
+      "33d0e2a36c9e78be78d026b72475b01d2228ed56720d29036c4cc52cc5324d98",
+      "22586c68d2efe8225f59deb3b7059d110fe6c27a7e969d0371c94c4e095debc9",
+      "937225c1dad9b5abdd3ed8ab6f1d907a887718a49051f79a4641826c9dd736a9",
+      "84a5081a4283daeaab3d244742352d2eb94e3440b947d349872ed8cba1e6dc29",
+      "7c7eb57a568de335161a3610d69662fd2bc0b86de5bd455268e3b5b2eadc8bc6",
+      "cc4e85f5870bc88ff579f605ccbdb698bc64431f5186246a5af636a2adbc35dc",
+      "0727fc96caa46d11f131ebc80514fab8db7e44cf5cfb2996327198d7d7ce55e3",
+      "f1ebc1800349667fd09fc0d465c943b8320233d49bbb987b8dc0bffb79247591"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VQ4097",
+    "schemas": [
+      "b9e9e14ff5f01eb0a1bc92d71e20a4e047d7a8a7e89433bd69eeba483702f260"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q4-a098",
+    "arm": "A098",
+    "block": "4ba6b2eb977786de8ded227ea3505ea9b9ebe640996dc68de1469d58adcdebc1",
+    "cap": 27000,
+    "hashes": [
+      "704d029a8da1ddbbe709a3b728a250aedafe98bf1d5bb00836ad4379427bb87e",
+      "ead5c6acc21ca143cfe6e4b353fc77264b08ea5e3cedd0bdc0fe2abea28c576a",
+      "2e95351a78b5530f5329268d426eeb58f5319affe36dfb9c7df3c6b126492475",
+      "9c91547816d925d6467af7618ff0afd97ecf03701a286972be0f68ae954c94f8",
+      "bca14ee90b142a2738f7c5f0e6c7897a8b76c0c1ce434d8cfd26bf482432af13",
+      "89526aad1c51ecfbf0eb287a4b721d709a96c83c7b7e43a8018490919fd59853",
+      "65b6bac4015743eff35269afb6cd12dbd820ecdd1920d8d24a756f6f923f46b8",
+      "8b4c02b08f6c14b071d89c79c9b9eedba44a548e1da2c5abb1fd7b15e6cc5d87",
+      "9f43c07f8aae8a21edf7e6059047c54c6b14fb07504659dda62ff6cda2da03c2",
+      "ae2c01a80b7e89cd1f76a6c336e95dba844caa655b101fb14278a2dd478af3cb"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VQ4098",
+    "schemas": [
+      "b9e9e14ff5f01eb0a1bc92d71e20a4e047d7a8a7e89433bd69eeba483702f260"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q4-a154",
+    "arm": "A154",
+    "block": "c2bcbc0638e08dcefc78d073e190d5145602bb2904839730dea09c1c78779835",
+    "cap": 7000,
+    "hashes": [
+      "1e80ae597420c6b5823775b3691948d21a77725e20d0698da32a48c2ce0fdc8a",
+      "49aa9c2924648fed32df277a4e66d6382c6df66851cf19f05db42c73faa93e8b",
+      "de42c18dac8ca24c8e3268d1392ba32bb0682c60245de7ea900b35e88df74974",
+      "b44e63b4144899e218c9d0f2f4c9aa4066acd607b178e9aad869eb8f326067ba",
+      "83a76733a266fec642965ed25f900dfdfcfacf06b252ae53b69b301260aa978e",
+      "a247132b1eb0b06f2652bacd49199c42adacc73bec973f9837f2507f0036bc8c",
+      "867b5110a69d48186cbbd46f204332b8e42412ca5552ac0baf20856e5d0de0f6",
+      "40d3f529927e6024424956b46fa6c9dcfa1e810662a4bbbabcadd663e6ceade7",
+      "90a7f97329eb4afe54ffa99da542c6b3efec6443c941be05393938c98b524179",
+      "c0cdf7cb5b978de3fe651027af68da8d72e0711b34f1bf52a65bb5dd729fe46f"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VQ4154",
+    "schemas": [
+      "b9e9e14ff5f01eb0a1bc92d71e20a4e047d7a8a7e89433bd69eeba483702f260"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q4-a256",
+    "arm": "A256",
+    "block": "b707d8685bd0f8502d6ecba825c037285565ce3a62972a24aca0ea4d5f084e3d",
+    "cap": 43500,
+    "hashes": [
+      "4b5e06a0ebb4b809a9f869e16521e3c1c3ccf21822c7d5a4e0746571ccda985d",
+      "44e7b6276c01286d5dc6c4ebf3f7aa9516a8a2c7edd070bf971b3ef103af6e40",
+      "9d778c796cf35f4656902f66904b86304cf1364a43100ca6fae7e6a39a3000f1",
+      "d8983a064577b05da6d35a2f769845a9ebf7fd9dac7bee0b43238608df156ea2",
+      "e138de566a80472ebd2e31eaf30cc086c85d79ef98bbd959083a6e7898db8693",
+      "af367aa47a53aa3cadd21766d9acc54f2daf8f7b78e94fa3238c5bd1774febf5",
+      "a299620e43f021912fda0ebcc56858a58597d44d8d75dc2f29404d3dfc7f7db6",
+      "c02a7c5f8f17ec3f67f8f02fc306832c76da2ad1db71725dbc9bfe42cbffc8a2",
+      "dfb668c96bbebc29cc269fdcdbd56b8a93c7e84f4bf98871426bdce957bd9ec7",
+      "d300f7e9bd8820b02d60eacd652597b8a659a9ec053b8670bc6e6b5f64d5e255"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VQ4256",
+    "schemas": [
+      "b9e9e14ff5f01eb0a1bc92d71e20a4e047d7a8a7e89433bd69eeba483702f260"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-q4-a099",
+    "arm": "A099",
+    "block": "bc497a6134b1a71172f4a55180bc8d768bdaeafdebd29268e536d8ea3bd747aa",
+    "cap": 29500,
+    "hashes": [
+      "648eeecc2973c3568c9d935f874f9d1fbdf343fc9d48817b3ae5c06572ef5624",
+      "446eb0b7591945a9b393a853f3ecd97e5261991dbb5009b70cb8a75b22d011da",
+      "3f250f33b6313cfa6f82a7e01032ea096aca7da49acce7463a5cd08848e38cfe",
+      "599dbd41e3eee49d26e026011dc6f7e28b8cf32d0522551f82dd9fa463d8abe3",
+      "1c819a36424ae236b9e375c2f0b1be701c2e2ee9ab464dbf6840a59a50e7e45a",
+      "d20b2227105919901a83f200e45d9a27bbcac32ac03fecae165768ef517068cd",
+      "de0e66385eda0b63dfcc7e98e5ff58fc129ba775b1aeaaa7ad67fff4297b4023",
+      "91351243dcb9d82ffa8545e0df8f9ee6135dae6d1b908ab44a75d5ef2d7e32b3",
+      "2902b3401a67843407c0d95c5d252bac740a0a0bd7e03637bf08fdb26f7ac7a0",
+      "dbd1b34ca544f5ce672360e4cf7005f0d0642f36a5d37f3209d5bb4e8b4412a2"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VQ4099",
+    "schemas": [
+      "b9e9e14ff5f01eb0a1bc92d71e20a4e047d7a8a7e89433bd69eeba483702f260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q4-a121",
+    "arm": "A121",
+    "block": "975bdca3671cede08bc973909efc2628e410fc6c22c6c08286a5b3c08f1b52c5",
+    "cap": 28000,
+    "hashes": [
+      "4e2f922834caa34749b036684d3c785eae7c4fcbf4a33280e3918a2fe81bff96",
+      "bf80eb1cc105313673e3d8cd51c65eb7473f71de534be496711caa63502adfd1",
+      "ca6a2cb347302cef5be2ea0a57d68b699b08ac70e409ba06f58059259a70a8b2",
+      "17be59c7ad975869b57f513d3505c14e9499c3e910186712bb08c7ae20063159",
+      "08c4681f6e83fa1220b4a084267b8cd03329b2cc121545105af838830df9ac49",
+      "ab7edf6ad43d21fd31691789cf955ce7b4773d449704d9eb1509d9b547788b86",
+      "12ddfa382b13e849c5ba2cd9d388d40562c2083b8a461e836973a9fb2b59de2e",
+      "c2a29d89557a3ffec97d5036776875570c2a7906333a4d196b113d2732aba03f",
+      "fbab29d6936131f25d66b8629b08580bc71cd808060e60a3918ec1e28975e29e",
+      "3d0d529995ca72bebb9696c6f93d91c4adccd69bc64a8a4fb09e0d686da01e3b"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VQ4121",
+    "schemas": [
+      "b9e9e14ff5f01eb0a1bc92d71e20a4e047d7a8a7e89433bd69eeba483702f260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q4-a125",
+    "arm": "A125",
+    "block": "51f854b8c9cd93e6f540cdfd69ff06b4418ad4aedac0035fd18cb0e6d5696d16",
+    "cap": 90000,
+    "hashes": [
+      "3245f76c49ff70f70bca7e03d6ff87713e948093e5ab0b6ce6e1879c25dc3319",
+      "b06937ba6e81691eef48f67192b0f9114c166436487a68786663b67362be62a9",
+      "6f76992ea66988469a7b52e749cfbae235157369dc2152a77bfc5e9ff643695d",
+      "e8792cd5fdbc4f26a48124cc39f3589447e3d45cfec5a244748ddf978908cf3e",
+      "f8b4586b49f19e8a3c7672a49f36b74c8a784d39dd550d81dc62fc13aa026ad9",
+      "788e9cf3a203c29098d2996b9303f792002cdd58d6aa8ffdd39a4d3111d9463a",
+      "5899ba95e971e01e23fcb743f7898e574c1249ef2c87b974f91230de9155130f",
+      "ecb2c4df149f115636d5452cca576a98fc2e5fd32836493b65c809117d6ae0ea",
+      "be1ceaf9b8c902d60b2ff56a5ff7df3ead2b6d596ab164e2554f7cfd9bcd9ef7",
+      "435173fc1e49218fc45ffd2969c73e9bb83ac2ea1ef52e620abcf742cbf4baf3"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VQ4125",
+    "schemas": [
+      "b9e9e14ff5f01eb0a1bc92d71e20a4e047d7a8a7e89433bd69eeba483702f260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q4-a129",
+    "arm": "A129",
+    "block": "1d951c2f89fa8dd0f67b61243fc4b433154abd3f2b759494e10d330db54a1202",
+    "cap": 7000,
+    "hashes": [
+      "332d5f800db277cea7d892d0f22715e52600311b79658fb73f9afbc74cee496f",
+      "016df37237b11fc25bf67832c75af171d928c26b7ad036717cc37b72a1d003d9",
+      "f7bddbb2d9b55303538ec247fd346a8e78a35f2cfca79a4a008d985af384ef2c",
+      "3e7579a99da164ee8ee938b1a9f1e776913b1779f09331d0bd16ae8afbb4e117",
+      "be0cee389ac5cca56f59318a7ec1ab6a8c7831901297c2407b47449d8aa6e167",
+      "79beaa45d47795a189cdc4a33e65c61552df01cf8256c0f9967e76e08a88cbd0",
+      "eca77eedf7438c336e795192c32cd4ee8e9a466112766c8070207c200ad806de",
+      "7da818e1edf578173c3d3a6b9ce3ee2263176a215a0d273cf862e66e7ca9e8ef",
+      "ee7143d1da681eb8c9d95bab3a5da7344e505b400daa99bc6111756ce55c59f1",
+      "89f97ed33367521267a99759254eda9a1cade480dc47e09440f7f1190f472d26"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VQ4129",
+    "schemas": [
+      "b9e9e14ff5f01eb0a1bc92d71e20a4e047d7a8a7e89433bd69eeba483702f260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q4-a132",
+    "arm": "A132",
+    "block": "69e34c147e9343444d11ece068f480bae325b62aa252228b11243ecd7a50a4aa",
+    "cap": 21500,
+    "hashes": [
+      "04b65b660d8e0c42a2ffe28e1efd5166b3ac3b981bf7769a3f11b7ad71f00777",
+      "e92db49739e4d2b92306714387d89a636696000fcafaa280c83d78bc2d6015a9",
+      "128c3709214074566b8c346ca967d94328624445debd84cbb03c17f715d0f079",
+      "087f26f4c81bb3f35317997f2aec901050c4f665eb75a11da15ae2fbae5eef24",
+      "3c727ec3a91f4775fb1c87e86469580f39a981b0c59c4cb776656c5e10125ce6",
+      "1c236d755c6073106f97d1af445f37a277a2b813afcaf75ae3f7776d8ca809fe",
+      "de61a1e7f0b5bccba3a44c66ac7d9e08345820ff1f37fa581ec1ba0649161d1a",
+      "547d4ac7472d92da277d78587b250c9872da824d0a2b636f2775edb8e332b914",
+      "ef526d9adcb4ae40b32628978931fd49c4f5fbf32b9254ed2abd54a7381c506c",
+      "60a07620d0b319f6635c6cf3f9095ee76f903c4231997f541d030f06137d4f72"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VQ4132",
+    "schemas": [
+      "b9e9e14ff5f01eb0a1bc92d71e20a4e047d7a8a7e89433bd69eeba483702f260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-q4-a134",
+    "arm": "A134",
+    "block": "d4e02b46af89e90f93185bc33a0d1b595996181f8541c5b3fcc235d6dba45072",
+    "cap": 1500,
+    "hashes": [
+      "c3e94aa960021d5d431eba79cc36a5a8ac04e70fc50e871963305c09609ec10e",
+      "969f11b7dec20d4b9bad9bdd25ef70168c42c0bd3894ab137216931f401541e7",
+      "aa2cf064bb3dcc8b525f7b7832df5645d29591da58a72da57983c298ede01e2e",
+      "33f83b474bc09e2fdd4f8f055f429b7010c6b524dec4b3285555911d8df4f60f",
+      "6260607b4a2c122dcca8d4dedd973d5538aec63dd7e8271c2f16688140f901b9",
+      "fe5fb419a10cd6421a5543832c2a11a71a199cbd9b750c171488879ef025f510",
+      "5e42466ad7fe02dd02d025df975617820ac75fbb568a4040225473336ddcc17a",
+      "88ab4e5dcdee37db4eb93826fd4c3f06895a757bb641af54a0c4d7dd3cf2f74b",
+      "41bbef73e663a48479ab1ebb16721e6ed5cc66c5158d9bf62372eb41b1fae3dc",
+      "a756103195b270b97eaf271be75f1262f6a934cb85fd38c5181fc3b497ee7931"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VQ4134",
+    "schemas": [
+      "b9e9e14ff5f01eb0a1bc92d71e20a4e047d7a8a7e89433bd69eeba483702f260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r4-a097",
+    "arm": "A097",
+    "block": "1d8c9e678934e9347aef7360854de388e664f8fc87c74c49051d2ff6cf98969d",
+    "cap": 54000,
+    "hashes": [
+      "c847978cc70eb202eb54c6b0cfdc86d293de84b5a57fdf7839462dd6539bf3b1",
+      "729589c60001e021160ecc3d3c44e67b35eeaab78a460c8b3b968a6149360d0f",
+      "6136c544222917b97ce20b580d939c24d3e65ece3fdd736379e5e8ba526fcda2",
+      "a9924caae3d02af2f71493ad943944336338f7a7ec5f209f8bb7122a22b5aadb",
+      "07667cbb280a996ee755ef0dd31049c343baf4c316c1b3b21d31c7c5a16ed226",
+      "d8ea5e1d1aa1a690ee63be1b770a3a67512bfb2afcf697d137e2cf19d7f2f110",
+      "fdfe7e17d09b6ca803214787899a1d7c5db900e1fe5223059190818c2618bc09",
+      "1c393cda18499352fc44b30584e62b2fd6ef73c6844d5b9d665baeef23dc5c72",
+      "d6334489b32682ac1c1e163fc7e11f7f9162c4147b1e2ec7ff3cd52fd5fbb6b1",
+      "2de5ef3b22e631fc860e27f3da8f55c144e7b4f48a1b99a2e972f914cac07b9e"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VR4097",
+    "schemas": [
+      "84a03fca46bb90b07353f9e0c0131196155585e6430aa29ec78f80a7a4ce1d86"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r4-a098",
+    "arm": "A098",
+    "block": "18dab52974038e5abae0d4d1adb3d9f15731ef3c159c358efa1cde85c4221b5c",
+    "cap": 27000,
+    "hashes": [
+      "57a93b9da131b2b163bd135286fe623b11feab350a8b2fa12c315e7c5b309bd0",
+      "6ba46f7c5175da6dd1e1591c9725d50a366a238cd0fcc15f669e1224c2a9c39e",
+      "ddcb3b5162a812149c58cada17a6ac87a0bd05bffde97b6f8e322d8ba0d95352",
+      "f84cfbec22b3b5c8fa937418f3bbfd12394d0862ecbf8c46531815aaad33ae02",
+      "b73747f368fcfa583d88ff98f7b8bb015a9454207d939daf57214c87c1cae6ce",
+      "38833612d66cd9c93b4040f5daea9ef99604a3a58365b3c69ab075a5b629b790",
+      "942495c3acaeedbd6b526572bd4ccd2c3f0b57c016af0602f24d3865d90fbd4d",
+      "bb20222d92b31322a3014a857a422f4f341b77b8d9002f65fa86ec288cdf5d65",
+      "5be34cb6ae847ebec6b0efdb81d7cd66c612c8187dccba26c0ead012ecc99031",
+      "f2e3670c1390efff4634a5d859400688a84a1cd88ddcad6c43282e2b4a0d1298"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VR4098",
+    "schemas": [
+      "84a03fca46bb90b07353f9e0c0131196155585e6430aa29ec78f80a7a4ce1d86"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r4-a154",
+    "arm": "A154",
+    "block": "3e26dea421f2557bfc7a1ec3664e555158c63023abb6ccd993144b8444d48664",
+    "cap": 7000,
+    "hashes": [
+      "1d4c02933ea1b7f3e501eb3ea1fc08e788f68faad513254335eee7c4126cdf17",
+      "44acd766eb6c0b17a78981fa044d664f431986918a75df9f1990f7c7cfba388c",
+      "9f09c5527124dc6c7eb643bc14602e3f58c46767a5daafb6a52c53a21cf257b7",
+      "4f77cc2a249cde81801f5a8ea6242fa132d08fdf5eef14f807191cf638bab793",
+      "dc8f3df5600676921c7a6e60b33a661bfa9066688bcbb64fe026a994e66492de",
+      "2402d37703840e57c3cf4a439c7210a06f00f67b8d45e32786da237df672c10c",
+      "b289e70c64e730bb83dafddf7b36cd8cbcdb66bc8ab22b321305cc7619eb0df1",
+      "a22efaef730f587c48c98e67ab824553e39081423c3de46a42851667a6a889d4",
+      "2c71a2dc601a0c377ece53a7649641b40b5e101b2893aa0eb8a86f1b4a5d7a4f",
+      "9363841412c7c16c2f75111a6854fb730ba120494b9e1805860876aef53fc0ca"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VR4154",
+    "schemas": [
+      "84a03fca46bb90b07353f9e0c0131196155585e6430aa29ec78f80a7a4ce1d86"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r4-a256",
+    "arm": "A256",
+    "block": "6cc0b9cf75b05e503a493d0c5f4a7ae0beeb725380a4307c58729f93046b771d",
+    "cap": 43500,
+    "hashes": [
+      "3897a1b72f4223c2587393e591ce41d501c973805fb5d8e7feb031e0984a1360",
+      "f16859f0d666dfc5786e3c60e2fdda7712863708728d80a36b757b794976b2fe",
+      "4ff118329ae7873987787e5deba59f96094660121b69f1960b0d00366bcbd03b",
+      "c67f8dadce1d4d7b2bbd1ddf1490bf6883d380178e97732430dbacf4bdfb1f45",
+      "b0bb3e44f22dc752b04eec5d3f1b2c82235a20a03f7f052d9c4dd9f9aef5ddff",
+      "6687e96fe75bddbd9ba92d14c07b86c145ae59e20ada813072e2c4ab93766c35",
+      "d08d6f35329fbfa1220b0efba02cc5a7b0f5c99ab1a0a87080363d20cbf38006",
+      "9e603625b3093e92cf8a5098f82d16978bebda36b5c3c79da84adbc275e83ea8",
+      "14ed1871884b5fcdb3f80bb912312bfc6a1e0244d88c305f3c322ffffb4eaa51",
+      "1e0bc9ceafdc4be076b0442dfe23a1e53e5b6ec5671391b484571c8f4af756cc"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VR4256",
+    "schemas": [
+      "84a03fca46bb90b07353f9e0c0131196155585e6430aa29ec78f80a7a4ce1d86"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-r4-a099",
+    "arm": "A099",
+    "block": "586b1394346ad5016e478ac6282e6236757f80d9e4bf50b28d97988d3139d885",
+    "cap": 29500,
+    "hashes": [
+      "906072e8e32d87bba858f576cd7fa92363f5a136ac14568ad9d1db885ce9e251",
+      "9c725d08e9c507a16591b142d0d3f88311c9bc44f53d17ca6f9288ae952a125a",
+      "a8a00d9be4f8c17d9d982e5cfa43ac34de775cdb33a943de706d532e419c1d6e",
+      "6d172709dfcdf5e2603a5c40ba1f2ff5af95abe92a616bac8a44aa50edf86fd4",
+      "86a511fd6293cca4f36920c1b9cf16b1319d9027e186a8943d50e18c0ded8aaa",
+      "83829e1245b4634cf09deb7f0eec89bc77557246a12e8d5d5e0eeaf727d5bb78",
+      "d104c6ebde792d9b5f88e1422f7b8cd6c64b82077d863766f177d4e602b6e9b9",
+      "7619bdc8c470c70b1417e12a2f63bf527a0d5a0d13d764ff647ca45ebd05a160",
+      "ce9d7dcdf7c1149320bf8e4b4c6bd7a1efc0b0b3f4ae8c52dcb94c6cb7881c7f",
+      "82c288b22c347d58690586b1cedd944d69243fe2d5d56abf4fc4faf6fc70492d"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VR4099",
+    "schemas": [
+      "84a03fca46bb90b07353f9e0c0131196155585e6430aa29ec78f80a7a4ce1d86"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r4-a121",
+    "arm": "A121",
+    "block": "6cdfb3ce036cd9efc9f9c80debb5da54392abe2db07872fc445e06a81a15067a",
+    "cap": 28000,
+    "hashes": [
+      "c0813cd2387911e086b1c03de9541b34063c9eb4d7bbc957b7765e8cf7bd6c79",
+      "5fb278ac2b3bb580fa6f78abc3ee65a2a584b2b14e31defa7a2beaa899d3696d",
+      "6c1535b745c8183d47a1d3d7efc2819d48f8557f9eb2a930e6035d6dd53ac3d5",
+      "22b06068bcb58a2c93cddfe8e152398c1025a20880eb63b34793497323e4896a",
+      "95f4e116bad5fd176f3afd63820cf9c16557b3683b55684a5a726fa1cbd5a50d",
+      "bbdb57fafd371fa7dd0b12ffe00b7799c098882c612304ba3cca4a7ac9f71c74",
+      "0f7a906b34da0dfb2a00931b20449b4190a35231118b1d4158f0e758b8e9b006",
+      "949255a8492035aa0dbbf2288eda8d6a5b01948b09068f2d432f173247269a59",
+      "8952c07c027ab6abc4c653df4c7849a3aa66ed7f6d57f98af9e75455bd4b56b6",
+      "e15891226545bb4359ca3363e0dbac7b69fb3d475242e0c60c6e690e2f2559af"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VR4121",
+    "schemas": [
+      "84a03fca46bb90b07353f9e0c0131196155585e6430aa29ec78f80a7a4ce1d86"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r4-a125",
+    "arm": "A125",
+    "block": "58754312f4348392c28d2d4be58f122f8279dfd86968488fa36a533d67af01f3",
+    "cap": 90000,
+    "hashes": [
+      "5abd5b568aeda1ee5c6840e756d29cb75ef6861133d3cb31dbb09b841aeb5afe",
+      "a78c8a4cd4f072739338dd3ab13f8a7e657bde47b0d2fa2ae311e3c8d40f7c3e",
+      "d13c80afc9412971e3418882415fbb86a84a6572d07f5ef692b45f3ad56f3c25",
+      "a46bcc16a8aafb7af393acb2ed305877ad2c78b8637d08e9e3f54f5ee4c47154",
+      "459c53165f5d472f9271a51f68661367c12752440e79a864a9d54c195f683c11",
+      "d26c39f0954e11f16dca55ab6f0ea782d9936bca3a3bc81cc74c82d8b147ab11",
+      "cc7526e321f4a2801213b84ffe7ba7281bdf4207549428d98d87f6c0bf653751",
+      "6f607670892d124132d9ab6ad5934e32b455432ae35859889c5008c1b61352ee",
+      "a1165685183191f2c57bfed669896e74864357dc1f2b20be21b44cd5428bce8a",
+      "7c0af4af1cc44de9fa9aebab14aadead14453049c968b27855febef726072f58"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VR4125",
+    "schemas": [
+      "84a03fca46bb90b07353f9e0c0131196155585e6430aa29ec78f80a7a4ce1d86"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r4-a129",
+    "arm": "A129",
+    "block": "4f9b2ad5fad24bce90e0a7ac07c873a57c2795d2b8d7a3a0e158a90c36f21478",
+    "cap": 7000,
+    "hashes": [
+      "837ca88c4e234c3adcc739f10860d8b1e5a1ee4657a14c48150242b4f15963cb",
+      "e7820fd95d92ee297a7819fff21be1d53fe3653df074f7523dbc079a60a736f3",
+      "ce5ebe0911ca2e2ee87922003381a9c1bfce603e9315427f059d1e342b51291d",
+      "d6f2f1766d3d0193c94951e7dbac9b943e739ccb600a4aa0c7aa6e352609bf01",
+      "ce443c015b49a02ef048bfd0e199ed76704df86b76dba378f93daadcc735897c",
+      "870929efaed08b943ca3c335f2558ad27d918eaab370510d5557761c992b93c6",
+      "533efca2bf3039f5054039df9a7dc90feeef8cd54a9133c07ae2518620aa6447",
+      "264de615c49293f5b88dbc0c6d1c8873a217302ce43dc57a844724fdb0ca14b3",
+      "1faf6ab3e3ed8a6275a5b07697f9ead5f9b6ae020861b9cc11606075774c1247",
+      "8f4d1c42f515e371eda0910631d7c4b33d8c2cd43540657ad188b90f368915f2"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VR4129",
+    "schemas": [
+      "84a03fca46bb90b07353f9e0c0131196155585e6430aa29ec78f80a7a4ce1d86"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r4-a132",
+    "arm": "A132",
+    "block": "01f80427439fbf2ee3a08550c58069cae22b3d4e0dee3b4dc5df96526a9c3a8c",
+    "cap": 21500,
+    "hashes": [
+      "31933ce33bb23e21d9203a99cfaa3894f6f4e8bdefecee1691061160a8b4aff4",
+      "a8ac57f9ef4e81e1833b8fc27b710e3719e61ae96956b158c3ce121eab0a6b24",
+      "72536b7aa23233cdcc9f29cf8feeccbdfbb045e99befe930b7eb193c96b8c68b",
+      "40064568ab7d69d3bb271bf2ed0f0d208634211c22d114eb4603065601a01b36",
+      "6ad0800ba3f9f7eb9add5aeeef9cbb6bbc5cff28863a3942ac291999380908a7",
+      "316d0a0fbeed484dfdd053334e7f6c9cf9dd20a66fa50bc28f97a12e8570839b",
+      "fa93c92e9a3988c18877a9a5ca577632d896201791994928d7caf6a654529a38",
+      "6167e659e27bdeeec6bb3042f046d62cc2d0aeac5e6f6e79e423f33525a89bd1",
+      "6841522659c4dd4f9596bdaf7b6a107d36fddd5ba6e5e82ac8ca082b3597e680",
+      "463a3b523f7a5eaf8b98f35d9a4b13e919532950ca0b9ffccd419e6ce0afc484"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VR4132",
+    "schemas": [
+      "84a03fca46bb90b07353f9e0c0131196155585e6430aa29ec78f80a7a4ce1d86"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-r4-a134",
+    "arm": "A134",
+    "block": "d64c0f9a88b615a7865a14a044386f3a2aebfc93581865cf9ba5f0fb0de27985",
+    "cap": 1500,
+    "hashes": [
+      "2e57e0c59d98dec18ac814820fd70620b846bd9201f2bdc42ade8562747e01ea",
+      "03a9410c8634e92e11fa6c35f203b3486d09d8dea8f8fc867cb0edbf7427b431",
+      "d57d3b2bc9aa02ceded8df50aa16ef1612a554b5ca360f7b207592c59cdfc6d5",
+      "575fb4e81f6a6a9a80cdfbce8f6899524ac624c040f5b0f40bbb8c9ba206a117",
+      "59fabd53906d41268509b79e5a02afed70c658d5cfd73c302e3e4b450559b9e8",
+      "ea93ef7a9ce6b1907a4f8904f6c8d0db4b9a5f3a186a0e5ce49fc847318b796f",
+      "769aaeeba72d72dfc53555b985c349d312c346c2d2cc5e0efd56fd8bcddefd46",
+      "8fc53683d52ff0efd8a31f66149157fa6b39c7c75b8989dc5d2f7b927f1797d4",
+      "616f10067ea8774ada345cd0bd42a9e9a8b2c6dc549199fbbd78cfe87d97963c",
+      "70567ad6ae834e24e4f25902f0d4d2212ebf4b14772c540f6ee8f2bd5e1432e3"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VR4134",
+    "schemas": [
+      "84a03fca46bb90b07353f9e0c0131196155585e6430aa29ec78f80a7a4ce1d86"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m4-a097",
+    "arm": "A097",
+    "block": "3505e59d7e602fe94ce66449484451ccc77ef6c2107d8da52b3f2cc126f67bc2",
+    "cap": 53500,
+    "hashes": [
+      "f8cbb72bd50370b2ea7666227cd6d95d89675235bf2e6758e91e34ad242c9ce0",
+      "a1f1d94641f42b0a5527081e0c139f82b164e04776d110995a1fefff51f0b14c",
+      "1f7d180da96d63199052531861a79c8bd9d7c6f282846710829885155e829cc6",
+      "4ecda5856f0f6da9978728402726b86b635c5a33358de588641962e47a0d0d94",
+      "1c975a00c6b875960062ea1c8c4fe4003d5a620982e06a3d3b46394a369c4013",
+      "49c52c86926dbaad5a9e5534f73f2f7db0174724486c0489d2a16f9f67d0e7a3",
+      "dae78210ff7f849c0546e1dee66bc402d36a4e72bc1142aafe05cc3c25ca5d1f",
+      "fc901743db690e9f7dbe02a1315ecc41c0295305ab9210711b4fa1922641e08d",
+      "c9e1e7ca4d0a6f6a6ae9b05f80cb2a5d05fad4221e1469bd2be392065b25c95b",
+      "5fbb3b59677e6093cfa4a8b307f7f2413c99fe1a1c9eef11fabf70f63f03acc4"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VM4097",
+    "schemas": [
+      "5773c40265081840aa8980955fc1d5d16c78c25b8e906aab45f8ef17eab61393"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m4-a098",
+    "arm": "A098",
+    "block": "5f2b877e1c82bdd9d460582643a2cee13c364dfba156648efaedb40e60a2d093",
+    "cap": 27000,
+    "hashes": [
+      "74ae2117bb1a272a6e114811110f6d118f84c12b5cd5a24cab46cd8fff4607d4",
+      "caea4c264456d09a0b20f55da27dc8538c6c8c8a7941bc446cdf948c353b180d",
+      "11beedf0b820f51cd4a8211cfe588a81a1a24f12d428d080ab268de798a208c3",
+      "f90664f6d51937efcde2e2afd6a9f1cca13096f9a67fde31e90910722b0e80a6",
+      "22f4860a172ad62a2f2a47587047b03e23c695163afe17786e65775b389369a0",
+      "b4c6fb76ae4d6dd9fe07f105d48c8918d6e6f915eb1656be8e9aef0bebfac863",
+      "156ed1876150da1fe72586f0f9e59ae893e9c87a3eb193542bfa53aae1d4b181",
+      "d7f675c684c403fe39905a7e31a8b7908daa372da1bc73211391be6f4b4dac18",
+      "25b2cb962045dbf78754413d9c18d5608665cea33090bd419eac4640c9769f8d",
+      "c1662d99319b92d70334473185b665a85ce078fb0fb1f196b39aff0e5eeeb392"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VM4098",
+    "schemas": [
+      "5773c40265081840aa8980955fc1d5d16c78c25b8e906aab45f8ef17eab61393"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m4-a154",
+    "arm": "A154",
+    "block": "51ab2895109fbde7eb99bb29f9b543feeefb06c50f24258101d38674adf8813b",
+    "cap": 7000,
+    "hashes": [
+      "f2f312c0cfe6f255f476c833cc05d9c2b11160c70b7294f2090ea7477d59685f",
+      "a2e0345e6dd2d0d8b087bc6a3aabab5689baea6975b5a3bc8550f410c5332ec3",
+      "d8da4674aadba987aa754f1f094bd5865d875f315fac20fa45c5cfead8f9994b",
+      "9a38eeddaee3552e3895a1b245afd4ac7ba76358b5f97019650582e6cb30c074",
+      "2538a0718d4929e7e8e27ed8c72e63c4aab89dbe69de2c9e1e2a2eb8974c0679",
+      "b399e0f371410e2cdb9727d279108e7f01135d7a00eb90ec5702e4dcf4bc9a60",
+      "e25a886778968ff9e6492221c81176a3c56c1109c1064e8da980c20429444647",
+      "0b313627a82bc2a88ef440ce48f626abf68107b1735c8077a5c8497f120547bb",
+      "7d4887df57157cc09c9700d911d24c0b837c9f216fce13580e6598aaca113f51",
+      "29cf7cea3c0ac257b6eef68cab330aa0fd8fe67032061329627deb911549c07c"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VM4154",
+    "schemas": [
+      "5773c40265081840aa8980955fc1d5d16c78c25b8e906aab45f8ef17eab61393"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m4-a256",
+    "arm": "A256",
+    "block": "ca7ac1ed9ad13a3132f8db5ee533aa1ededb006714883602edede9c4a1aa1509",
+    "cap": 43500,
+    "hashes": [
+      "ea6052c21250501547223b465c29d6f8c44692a378d4acb47a303b488d458c72",
+      "9187425065d3bc038d42ba7b6a789597ba7e853923577448ba4632b94b728b92",
+      "9ae05bd3f0b312a43c3cd92fbb80927b04f2deb068e9035f618e22b95684bf0a",
+      "3b164c984e9af85ed0f1451a0117c413e3ee61fa1eae6a268e47d41991f19290",
+      "541d59b8717339b2bb675c00b49e7ee44529dc132b53896086e8725b94085bdc",
+      "88453b26c707d53cd8f535f5a180e0ee06817e9c3a811ad4a4a31841feee00b0",
+      "a010c3dda0a79f8d12ec293b8e8a5af681aaa7568b61bd085f6453857ca8f605",
+      "cc633e1442667a3ac3262d6586d054bca73889fd8f490ffa1a21f94fc2f28ffb",
+      "d0210ca5969aa8af21f141dfbb52b617e2f19d2431877fc972457f78b156ac1d",
+      "63163a96df8eb1b51a934c4ae9676fb2e46790060daf7b9cd985d7b27079fc73"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VM4256",
+    "schemas": [
+      "5773c40265081840aa8980955fc1d5d16c78c25b8e906aab45f8ef17eab61393"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-m4-a099",
+    "arm": "A099",
+    "block": "ef508169679149e2d07702ed1fbe2c07c22be1d62657cea0d29b2c37ff840a98",
+    "cap": 29500,
+    "hashes": [
+      "0509def9b830e388c4e425b26bae79004c662ca11b6881783d3fb26e76911e3a",
+      "bdd7a73df6ff65c48b153a78c42c15a0060ff7b07a48e0506292634d247c48c2",
+      "35c4b425fd9929a5960d20f4444a34cbc0adb214f12339df26dcee3a583ff039",
+      "bfa2c9d48c5be5b58624e17a5a818df7e04fff65d10e361ad1674ba0a5bc99a8",
+      "15665536b26f0e1954b88e1acb3dbef52d9bd9fbd54246bd280bdfbefc3d3d95",
+      "45631103153bb5a5b7f819e10705c0c0ca903432f1322e59fd7d5458a4f98579",
+      "acc4ba941c23741e9143ed28531a6db6f521a1e4f3437f8dd6e33ca1197ef95e",
+      "b4a5d22a8168fa487512e839f448ef19bf414f8b35095a95f044d35cb4ffa24b",
+      "f858ba9f061c3ed70e2029b1b80accfd0572dda2056e5fb86927caf0f8595670",
+      "af2a9c73fda5694979e88676ef24bcb971ab1b5910813b63f6833822cedf46d1"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VM4099",
+    "schemas": [
+      "5773c40265081840aa8980955fc1d5d16c78c25b8e906aab45f8ef17eab61393"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m4-a121",
+    "arm": "A121",
+    "block": "6c38b32dbdd249c0be2f4a4b582f495f2b691e108501a3032e9797f47d84b3d1",
+    "cap": 28000,
+    "hashes": [
+      "6db69077b5c800446e3aafc106c32eeb8173c6ff59a02019137013c52bf897b5",
+      "f4cb50a166ea8595d84f9b7b8ae9fedbdeb765435e271573cc784be0630ace7c",
+      "5f62a75d362c164fcbfc714db4a71e33f2a176e36485b1f307ce1e0af1634290",
+      "2a792f83db67dc579e46a2d62c9f06fef6c91cadd45264bdfc1e049ba4e14b47",
+      "614f8767db938495e3aaa1a26737355f2424f9c0dcfc0a7d9cd4571c056fcdde",
+      "143a082b9e0c170ad1c80f19ebfa703778e56a48e2d134a64aa23ed63e99e343",
+      "de5f17bf2b58ac39a88cba7d9d9e26ce67005f3b298bda7c23f84a27e1ed3ced",
+      "46041b2c381aaa9252fd17aa33509b432bab60cc3453897fc0358b231d979bbf",
+      "2aa2e5161f48a5f72842a0f6943eb34f33fe623ed397bb2a3ea65969379cf2c6",
+      "a14d493b5eda8ae2730454b9d39ef4774771756d0550e049e78aac3c5d4bc218"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VM4121",
+    "schemas": [
+      "5773c40265081840aa8980955fc1d5d16c78c25b8e906aab45f8ef17eab61393"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m4-a125",
+    "arm": "A125",
+    "block": "efc6f28ecf18041491e972e57646ba55707fd42a0829cc2620c36005f7663db5",
+    "cap": 90000,
+    "hashes": [
+      "61f4020a6282f87c9d0d1966dece1b46505543717b911c7a97000b7d95d5ac28",
+      "a7c0bb4158a71b43718ffe66ab858d8a72bae11f544336e330eef5eb087ddb5d",
+      "42e5e43ba0eb51112bde8a8ddf8bf00a1fd935d932af6a6dee798a128080efa8",
+      "08f82d8b1623c29eeebf239134b158bbf305343c6af7055b7408999837fc8a60",
+      "413809e3bab66faad1cf895e33336ed535d33d3d2b4ec084bb84eba9c19c4bb1",
+      "e1173557f36d4a66a6dc73551f12eae12519455e6f358ca43ddc8a79c7865b3b",
+      "47e1f68448898a7ac8c1739724b89ccd164c711d3833f02c655b4c99210f4445",
+      "d28f947553457b0a26618b5a78fb1f4d2509d27568d25157396cfaee69145fd4",
+      "03da4a291a56ceac6ca224f19a8848228974fa8f8a06cbc88ba5ec63f1c6ad4b",
+      "f250f0bc711dbb3804f2d29c2f3734cabe53ae8ca70b7c5620bc19e30bc028d8"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VM4125",
+    "schemas": [
+      "5773c40265081840aa8980955fc1d5d16c78c25b8e906aab45f8ef17eab61393"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m4-a129",
+    "arm": "A129",
+    "block": "f9e4b02076d4052386b85254e201b5adbfdd8a8f74a29ddd7cef48c754f3c0bd",
+    "cap": 7000,
+    "hashes": [
+      "ce3ed8a930086b217a534e262584578deb78a1f84032e3d44f0ee102a9b7ac45",
+      "d8939fc3acae83b45ad9d88221d3c0dba36f061baee883f0a58db55d54ab98e8",
+      "6d125ce227cf0850f12445e1f29eb64b51504981c3aecd0a60d3a3f61b6be70e",
+      "848961996cab446fc73deb8dea01546a0183be74693870af884748a20b6d4e1d",
+      "0320e0a85256e8b45e1aa29bea56b0e2257fb075bdcb8211e0cda4f701735892",
+      "877e5d186a307e5deda6f50899665a1c0c177d5061f049c88e7c637144f27bb7",
+      "99934c04195836d3403abe982049140466f9d47782133b529ac7d757d8abef46",
+      "1962294fa2ce249702048d8145dc5e3be634405e5ccdcc752814ba0146bd17af",
+      "dadaab66dfca9dd348c6ab91a9862c2fb924ba8b25989eb140d1c23fd41afb3b",
+      "eeb3fc8e538cc27300663e6e422fd937823d0a88410051e3a62feb1b3b50eb07"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VM4129",
+    "schemas": [
+      "5773c40265081840aa8980955fc1d5d16c78c25b8e906aab45f8ef17eab61393"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m4-a132",
+    "arm": "A132",
+    "block": "5d3fa62b2c95d3c77ca381f74979559f884858e7a3c7f0f917ac72ce793b86f0",
+    "cap": 21500,
+    "hashes": [
+      "39cf98b39d73a9a1f456abb9ead924309a2556787e6309f8479b880ef90df9e7",
+      "f4ce29ab59b89f1423e39c85bac0747b09e22976c077d77a69f7f5cb95deddcc",
+      "ef01e5400aad44749892270ed72a7d01253ae9e87054f43c58df4de388843f07",
+      "c916bab2f52b74097c131299e0604c2931da675e63cde1688c9be58ecf79db5e",
+      "7ff81d72505e37d72d2a7345cbb454f4c5650a91f3b5253e45f6c9ef1c64c1e3",
+      "fd74779b655c944fd6842325cb7fc6eada68e4faba98da05d0914164d9d3b2d1",
+      "367efae7c002d398d0950c236c5377f8e1e214257de4099961631cde71c04ffc",
+      "a643e8623ba5fe11ee66833a34842245b7b89fc2cd8eb019052b5485138ec096",
+      "f786b4e3b1cfb44d44b01566da02d1787b1ca3e14cda56fa068522a40da098ac",
+      "4520fa600b6708701097fac1c1cebcd12bcdae88ea437fca50cc79d1d2ed4b33"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VM4132",
+    "schemas": [
+      "5773c40265081840aa8980955fc1d5d16c78c25b8e906aab45f8ef17eab61393"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-m4-a134",
+    "arm": "A134",
+    "block": "4382a1644633379d17dab3dbf3d936de3cefa7e7bb44b591006c8d4ba0269cc2",
+    "cap": 1500,
+    "hashes": [
+      "f6e0fe8e0cf86369fd0a3819f2d2489259331cfa08e789cf617b99dd5be217db",
+      "3e2affb8517df40cb79fd36657860a2ed0aaade4dcde0467a5bd5bdcbcae7073",
+      "8046eaf22da3bdae217bc020cdb1b205b9d42550ec6a2ecffb5b3c33e71d5d44",
+      "ca50c99af621a4746b0a069611e0cd2c4fd2a73c7547f4dc4f7258060af2ea9f",
+      "20ffe8f4e053c79366bd6f801fbb326d73d58f3dd706b2858c8474c4e120ca1c",
+      "31aa6073d6745f3d41f44c8222e31e382720dbb2983d57ed6df7dfb8d3f97959",
+      "702994b4809b719b1da198f22a39c3c571292a83c212ac3dadfa01aa070b53bb",
+      "65ab66a4254ae53687439fadcf2a5cbf6713ff4e30dc558d8319d18fc019bbce",
+      "ac0f1ed400993a75690ecdc1cf5091e430993926dee285bb2ca243069ae32c09",
+      "ad709e9c022ec570aaea261912fabae7c03c7e93ef677c494cbdfac2537f2a41"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VM4134",
+    "schemas": [
+      "5773c40265081840aa8980955fc1d5d16c78c25b8e906aab45f8ef17eab61393"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w4-a097",
+    "arm": "A097",
+    "block": "846cfc6c6b94dcafefaa4dc82acb1b24a0825d1f11a42ad8728eccc58bbf76cf",
+    "cap": 54000,
+    "hashes": [
+      "1603bc89de619357088533ac98eeb413ca07436d00f56bbdd5dc5f0580000b73",
+      "079c947d10d10765c9aa9fa8259eb9393f45c61d13b11c02ff6e768650a142a1",
+      "0de064cb2dedd79b98c5db5a927b7e5645da18abb97536f8a216cb17f46a5481",
+      "2d61869d62928dd7a9d8a21598aee2cf2e5aec258e84720316ef3a65784bdf09",
+      "a893cbf13238f457ad6d1814152fca057c65cb55950fe4231c73ea9d3f1c8178",
+      "24632f578bb408d21355f21e4bfd9f7947b75776529e0a1bb6c6890884ef294b",
+      "84c6ef03d843a5710a969b2c5f130403c9266a710961210f952f953a8dc3654b",
+      "dbe569f99be725910fc4037850548a7edfbef1b58cc9cbbde8abe3c0eb2d611d",
+      "648f5b36296474ed853733dd0fd3af452efd0737acc475a77dcf2fa37d361d50",
+      "46e2d99306d3836f1c4e2cc0b8a8716d18572c47535774ae3adee227fa4b8f7e"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "VW4097",
+    "schemas": [
+      "24726ee56f73606cba2b52f696b2d27bddaea0d15a3aff742f595d89e1c1ac9e"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w4-a098",
+    "arm": "A098",
+    "block": "cd9c18650b83dd15c458b67a20cb667747f51b2d32dba9c06b1b042fc43f1f82",
+    "cap": 27000,
+    "hashes": [
+      "bfde4c764654af6122fe1772655d450747efd7384e8ab5d1f8cdb3848f43c94f",
+      "ecc2b32529814311f0f8a02be03ddd0e905bb627e3bb3ba8497368c01770f8fb",
+      "df166af6542f4899982ced9860571b6601c5e6984d8ae21e4a546757d307225f",
+      "4bfb35892737d92bb952a60b71d2e193bdd73d71d97421f03ff32ab3c50d807c",
+      "6be69525f9323579ce84b528f8e69a11b95ce1ed73dc905087f3785f43a571b2",
+      "def24c82e96a65a8d570e53a11dce2614adc07e6543e9e0dca65bc99414ba1bf",
+      "a97df92d43029a34075526a1625e3f4e8a8cf7fcf4a5a176637e1cc4feadb4e5",
+      "e237da52181598f7ad333978d5d696456f84bba4b4e10774ac11f73380479e30",
+      "d357b8f7162708ed0def6d1465ca648d73a93832d517b19ef80f30deb9128e03",
+      "85e8aba2760552c603c38c389b457c0da6698b2707a5fb3ce4754dc8b4187c97"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "VW4098",
+    "schemas": [
+      "24726ee56f73606cba2b52f696b2d27bddaea0d15a3aff742f595d89e1c1ac9e"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w4-a154",
+    "arm": "A154",
+    "block": "1a6bbce2ad14bc94e3d3a0731fcf9742934a987001fe451ca3fdf150e98f9d16",
+    "cap": 7000,
+    "hashes": [
+      "2878c2b11268c6705e30e42da598985354c30f6a62e176e4ec9438cdf5459f76",
+      "af35638c28a118cc6fc0020a989c62937a13cc3be65f36ada303c480767e1d6b",
+      "c9fcab229a64bfdd45a67adb2eefc2992301c34dfdf8d99ebf3ff283048427c8",
+      "29668c99176fefa15a29edbd264242bb77bc07fd3ad17341bed9cbbbdcd7cdf0",
+      "e81dd945285574ee00183b9f5c3792eb8f8dc486fe6388475ecd2e1017f22294",
+      "33876f9bc3e859fed857145284c23a8fd81aae5d8d74d5fb182052f0969d9f9c",
+      "a0382428bc9fc2c9b287c547a04d0df75c20bf1ed5e466353d724d65cb759f62",
+      "d8efb1ecefa2cf8ff8be10db05cb5af31386943ca1cddad97ca945c197cea2c8",
+      "1f8b051b3e15e0e79b0784ba0c2a8043d28433b64b20e0b93c323297c0b778bb",
+      "83220bd2991ec22430120a258387aed8f029874d4a9c974017b6f5ddbb4c50af"
+    ],
+    "lane": "contrast",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "VW4154",
+    "schemas": [
+      "24726ee56f73606cba2b52f696b2d27bddaea0d15a3aff742f595d89e1c1ac9e"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w4-a256",
+    "arm": "A256",
+    "block": "75ca783ed95b71a60ca3c9a8475f7fcc8514ddbe250194e827b2a9341cd91665",
+    "cap": 43500,
+    "hashes": [
+      "acf0cb3beabbac2f73a13829f7f66fb39b43cbf611bf81fb429cfd44b272a47c",
+      "c81a625e8c0335e39c1a3429fc646d586e2962aaa84e173360b09913ca3726ae",
+      "42970b296268b22bd70a23e765fc281de6ac0fcaca218003bf337b664eadc751",
+      "4d03db965f71d9a041aaf1f521c279036fe72976d80a0c8b6b737deddbae3b1b",
+      "efd93033f595a9431f31c2e4f23e94521109fded013c217837407de66ae7af7d",
+      "bcbfc27a5d8790403bf7afb26de9157dc1bed172e32ad89135ef40f2ec893605",
+      "d400ee6380d086c43cd35ac3636b699e61fe1bae56f5d27523c3d66550de815f",
+      "5f47eea169c3489c13a684b5a01164217890e6d4914be76322310b8cc50dd807",
+      "e836fc11b84ed891ed360a04eefe6eebbd0b1f6c643bf32cc104c8942a64bffb",
+      "7b3dda7a44346ac940cc82fa9b8a7b2728fab193c2bb4a3b08ad0302dc363062"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-sol",
+    "prefix": "VW4256",
+    "schemas": [
+      "24726ee56f73606cba2b52f696b2d27bddaea0d15a3aff742f595d89e1c1ac9e"
+    ],
+    "tokens": 2048
+  },
+  {
+    "ID": "base-skills-contrast-w4-a099",
+    "arm": "A099",
+    "block": "ddadafced1ed2f236fb5c3f6ed288399864b3e137636b30c285d8ef33bffe85d",
+    "cap": 29500,
+    "hashes": [
+      "ac0acd806ed202e8c1df1d575e94ff40075348ef8068992dba691c9fd0c1ffa3",
+      "9d83ad07e36c09e16ede0ed5e51ad9b685f97cfa115c44ecae96a83c491dadca",
+      "d4d96f8135bc4e3e141dce1e898a246d9fcf38a361ee6f45960cbf4ec159b4fc",
+      "40761c21ea9bcc519ed48f858403bbc02ff77054d99f0a09ceee47f872f40f49",
+      "7db94aaa3ad75a944cabe19deffa785a0074f3b8620b39d93a037101839bea40",
+      "dc55ab5a0e99839f60520bd066057542571b514d5d224c09fea54f741a12907a",
+      "4452d24ac3fe299ea01ef83f0a74789f24ae7136b3433c3712996353822719a9",
+      "37df8c714e4da35b599b86c50b3ed4e2d94867d27e65dc88ab368475534adc13",
+      "681921659bc61ff3067a0bb828ab24329e9b19998d66603caaa996b26b923d84",
+      "020f4b7cc03adf26d82a0a5088be9b0c8f59017ab5e7626ba2a66c17c9fea362"
+    ],
+    "lane": "contrast",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "VW4099",
+    "schemas": [
+      "24726ee56f73606cba2b52f696b2d27bddaea0d15a3aff742f595d89e1c1ac9e"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w4-a121",
+    "arm": "A121",
+    "block": "218cae3d4f337a6963700dbb893440d0aa4c4ca64274c46ef23deab91fb57d9f",
+    "cap": 28000,
+    "hashes": [
+      "c15f04a317a4dc6b26b0e459a55364c0b35b635a40d9409de335d4f7b140f6dd",
+      "c64eeebbf57362c5fbfdaa729cd7f6123409420c5d6409f55a6e5687cfbec22c",
+      "5ed0676e9811cfe726f8b28f5e19ef5cc0472d9ba176c83e9a7ee754fa1e0c50",
+      "b87f484c77b7a5ae5e8fb78eb809eb312e1b14352ef9fa5d4ffb0cff4a187f34",
+      "be5c3dbc78c376d4736d995244b9affe400bd35185c540acc9ec72b10b90e964",
+      "4b427a61ff1d1a8ded4cd1c0b5edc9d3b809189fd353cb661a3738e5001cb68a",
+      "63f340786f0e0b07cf079e4c9922038f4ab1abe9d4b61850a711cecb5d8b58fb",
+      "6fc589cd595b5cb236b6a2c97b46d932bde0cc4797d378bf5594d84c1b191752",
+      "671db994343bad576cc307f7db2bef9742fc368a4fb3f2f645fd06f4227d3c56",
+      "2452cbbfca743681e483e04c3646c5531a936d93f30ef8557d35a47a87b59cc1"
+    ],
+    "lane": "contrast",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "VW4121",
+    "schemas": [
+      "24726ee56f73606cba2b52f696b2d27bddaea0d15a3aff742f595d89e1c1ac9e"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w4-a125",
+    "arm": "A125",
+    "block": "5a516923200f3cec7c2c08dfdb93e8c92b9cdc610574e7ba01ec04fef09fba70",
+    "cap": 90000,
+    "hashes": [
+      "947b71d995e02e4391e31710dca868f407a800cdd61aab82eaea39e3134611b1",
+      "23f2e2096d87dd67236d43d6e10c6661683af18a2584510977c9aac4cfce31a9",
+      "9ec9e2d334377da45e72572e8d960c1fd93ac40a0ae389a6ce7b2d2978e142fe",
+      "b74b341f61fe58d7e5642db4cdbf1534ad7c5bddc8298dd0a73437a39ed84e16",
+      "d3aef60dbdc3d2de0cff69b00be3a9eea31c9cf9337e4cc886a296410825d50a",
+      "352e628f65eeaf16007d3c2bc1516a6929712c872858646e627985d879ec7ce6",
+      "d8510e5f7fe7e95f6d6ff8ce7479986e2aaa944be436a9160934b4147c20a849",
+      "12c8e2c08c3e74bf95ab36ac76186a9b9e167a3425f9b4f1316d3addacf615ac",
+      "473e2b4d8eacde8c7a6f1fe0b5b9a0373b1da3f10459fd0666ca21933b0027b0",
+      "aa99a9bbbec2a864f18340a412c2405e4217c4f4e32eb7a5b1861b22c3cabaa4"
+    ],
+    "lane": "contrast",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "VW4125",
+    "schemas": [
+      "24726ee56f73606cba2b52f696b2d27bddaea0d15a3aff742f595d89e1c1ac9e"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w4-a129",
+    "arm": "A129",
+    "block": "c0a42b30af364bf2fc70a0fa446a3abaedbf5548f31f9525c4aaee44022a58e2",
+    "cap": 7000,
+    "hashes": [
+      "4007b4aefb3cc2dfbce454a79c1424534d926fe9895f907259f206eccd8374be",
+      "ecbee26c0b925a82106cd1a3f9bc5dcdcbe0d56205878532f028cff81783f704",
+      "1d54f8c69cfeaf3746f73e1cc6c41b5ce5fe2f34d343bb106489a000b9eb23dd",
+      "1663f2874fd59ff4fcadc305f49272e21ee6a142f028ba1d754c602622682f54",
+      "bb3a97f0b10e32128ac5445f6d71fcae55e6237aaf37b007690df5671e8a627e",
+      "66dadaaef93929ba881eb63c31c2f936951384205e7dde76d81a31ab73b1e867",
+      "f66902a63fb34277e671f1b67914edfe16d8c2cf24b61e3a0836c38beea6379d",
+      "f17fc09f7698cb25fd7253aee0adfdca572bae42e50b6b5e4e0ca4ba08175125",
+      "1068519dff5c75055e366a4e051be8164bd8e59206ddefeb4c6526c35ebd507a",
+      "1d2c1abfac0a8441d9547fe2b06cadc5fc691e8381ac8267a10d28165bfe2071"
+    ],
+    "lane": "contrast",
+    "model": "openai/gpt-6-luna",
+    "prefix": "VW4129",
+    "schemas": [
+      "24726ee56f73606cba2b52f696b2d27bddaea0d15a3aff742f595d89e1c1ac9e"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w4-a132",
+    "arm": "A132",
+    "block": "17eed5ae14cf4eb6bd20e54b0eaac7553ec4965c70953ebd2103b55713c54bf3",
+    "cap": 21500,
+    "hashes": [
+      "bb1408897597ad3a94f1ebd604c67053e12829a9a8ba5899a16322eaa1981752",
+      "a8a6d8640df91534123f9ee9d4be764716e5cd5b3147bebb1e85cf0c4a4fdb75",
+      "d762329401a14bad9b009d60f0801ecffaa86fa62c507dc6e30ab4207a014c79",
+      "4a805992c964ebb5f5c6ef6f04ec798edec86bab68b0cc92be5bfb331fd5718c",
+      "d74fc09e6ed89d807693b05ea046b8f42133df7c26c52368412a2530db57bb76",
+      "2754866e9277e232694681a6e6c077c75d1904b49086ebe525135c1dff501ed2",
+      "29973d7105ddc6cccd452415bf84f210f9a0b5aa8d4ce420007b53cbf7b8259c",
+      "6a190ba7c5bac7f6b53c329dd06e2c4a351d6dd874bb0a4a472552933ef88153",
+      "9050c1b0fb6cc6797fc7a7e09e7070e36213b16f2b41e4cf1d2cb057ea370e6f",
+      "3b3e6549b865e43d2e00bcf50edab180fe0a7578eecc201ee7435b8a5359d9bd"
+    ],
+    "lane": "contrast",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "VW4132",
+    "schemas": [
+      "24726ee56f73606cba2b52f696b2d27bddaea0d15a3aff742f595d89e1c1ac9e"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-contrast-w4-a134",
+    "arm": "A134",
+    "block": "f95d205bceed4342546762e7708643c9c8c6c71a68d2d54c1bfb1a09c2b44c4a",
+    "cap": 1500,
+    "hashes": [
+      "2e6a5b67a8d0fd211cd913132b1282e7a522fb99634eb00a84723fa684b460c1",
+      "71b04b129ae14aa40fe0fc346a03c9002f84ad00071b7b52bfd06b3099e2548f",
+      "fe4735b6c1f8df3a2590c5f5b90fff888d14cf16b0d2d4b479b8c1a7ed30e3e8",
+      "337f672cd712ac4ed305b805766c03abfc0f89044c60b2bc48d63bc7875d19c8",
+      "4a12c72a4affa513ad3a868fbdb3959032efcb7393fa1bbae7d31c22577f77e9",
+      "cf216e5fd051e0015883609c7fe1be5cd492e26a583d45c6fc00017c1bc52523",
+      "94d36b2c9b44663b76350e6d783f791c7053f6c5c439521b338b29682a6c6903",
+      "d02bd8d6d99287457971ac03f0ece58852c72beed9b10882b171981798f65641",
+      "9aebdf12cbd7d6bc0c7bc0a76d99d952ff0ce213c10fc7f384d54d395c49a2f1",
+      "ac344a29d6f502eabe26adc5ca11dd520c3f77294be80fc19e9489dde53aa900"
+    ],
+    "lane": "contrast",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "VW4134",
+    "schemas": [
+      "24726ee56f73606cba2b52f696b2d27bddaea0d15a3aff742f595d89e1c1ac9e"
+    ],
+    "tokens": 8192
+  }
+]

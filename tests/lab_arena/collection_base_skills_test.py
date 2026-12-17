@@ -285,3 +285,58 @@ def test_fragment_audit_requests_and_scopes(tmp_path):
     assert reviewed["max_spend_microusd"] == 80_000
     migration = (Path(__file__).parents[2] / "scripts" / "996-base-skill-fragment-rosters.sql").read_text()
     assert all(migration.count(scope["scope_sha256"]) == 1 for scope in reviewed["scopes"])
+
+
+def test_contrast_scopes_and_cost(tmp_path):
+    from lab_arena import ranked_campaign as ranked
+    from lab_arena.collection_broker import batch_versions
+
+    cohort = skills.CONTRAST_ROSTERS
+    small = {ranked.OPUS, ranked.SONNET, ranked.HAIKU, ranked.SOL_6}
+    large = {MINI, ranked.LUNA, ranked.MISTRAL_LARGE_4, ranked.DEEPSEEK_V4_PRO,
+             ranked.KIMI_K31_PRO, ranked.QWEN27B}
+    assert len(cohort) == 160
+    assert {(r.prefix[1:3], r.MODEL) for r in cohort} == {
+        (d + n, m) for d in "QRMW" for n in "1234" for m in small | large
+    }
+    assert len({r.batch_id() for r in skills.ROSTERS}) == len(skills.ROSTERS)
+    assert len({r.prefix for r in cohort}) == len(cohort)
+    migration = (Path(__file__).parents[2] / "scripts" / "999-base-skill-contrast-rosters.sql").read_text()
+    scopes = set()
+    for r in cohort:
+        manifest = r.manifest()
+        assert r.lane == "contrast" and r.prefix == "V" + r.prefix[1:3] + r.arm[1:]
+        assert r.MAX_TOKENS == (2048 if r.MODEL in small else 8192)
+        assert manifest["arms"][0]["reasoning"] == "default"
+        assert batch_versions(r.ROUTES) == {r.MODEL: ranked.REVISIONS[r.MODEL]}
+        policy = ranked.provider_policy(r.MODEL)
+        assert policy["only"] == [r.ROUTES[r.MODEL]] and policy["zdr"] and not policy["allow_fallbacks"]
+        spec = load_experiment(manifest, "")
+        assert cards.roster_for(spec.batch_id) is r
+        assert len(r.request_index()) == len(spec.slots) == 10
+        for start, n in ((0, 2), (2, 8)):
+            path = tmp_path / f"{r.prefix}-{start}.json"
+            summary = planner.plan(spec, start, path)
+            assert summary["selected_slots"] == n
+            assert summary["selected_cap_microusd"] == n * r.CAP_MICROUSD
+            digest = sha256(path.read_bytes()).hexdigest()
+            assert summary["scope_sha256"] == digest and migration.count(digest) == 1
+            scopes.add(digest)
+    assert len(scopes) == 320
+    assert sum(10 * r.CAP_MICROUSD for r in cohort) == 49_390_000
+
+
+def test_contrast_envelope():
+    r = skills.CONTRAST_ROSTERS[0]
+
+    def response(content):
+        return {"choices": [dict(message=dict(role="assistant", content=content), finish_reason="stop")]}
+
+    value = dict(decision="hold", resolution="unknown", items=[])
+    assert r.parse(response(json.dumps(value))) == value
+    for invalid in (dict(value, items=["a", "a"]), dict(value, items="A"), dict(value, items=[1]),
+                    dict(value, resolution=False), dict(value, extra=""), {"decision": "hold"}):
+        with pytest.raises(ValueError):
+            r.parse(response(json.dumps(invalid)))
+    with pytest.raises(ValueError):
+        r.parse(response('{"decision":"a","items":[],"decision":"b","resolution":"c"}'))

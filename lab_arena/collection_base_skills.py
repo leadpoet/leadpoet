@@ -58,7 +58,8 @@ class Roster:
 
     slot_hashes = pins
 
-    @lru_cache(maxsize=32)
+    # The vault checks every roster for duplicate requests before admission.
+    @lru_cache(maxsize=512)
     def request_index(self):
         return {(self.MODEL, h): (self.scenario_for(i), self.schema_for(i)) for i, h in enumerate(self.hashes)}
 
@@ -76,7 +77,8 @@ class Roster:
                                        reasoning="off" if self.arm == "A135" else "default")
         return manifest
 
-    @lru_cache(maxsize=32)
+    # roster_for scans the immutable roster list. Keep one digest per frozen batch.
+    @lru_cache(maxsize=512)
     def batch_id(self):
         return "pool-" + ranked.digest(self.manifest())
 
@@ -189,6 +191,7 @@ _DOMAIN_TYPES = {
     "workflow_struct": dict(outcome_mode=str, selected_bands=list, size_band_widens=bool,
                             selected_tool=str, trigger_event=str, fallback_when_linkedin_unavailable=str),
     "fragment": dict(fragment=str),
+    "contrast": dict(decision=str, resolution=str, items=list),
 }
 
 
@@ -223,5 +226,8 @@ CHALLENGE_ROSTERS = tuple(_domain_rosters(
 FRAGMENT_ROSTERS = tuple(_domain_rosters(
     "base_skill_fragment_pins.json", "550427369e7eeec469fbb733394504ace00e25ee65a0aba2452691fd588d5739",
     "220a85a11c8417f822994b8a8262d6d72b2f4742"))
+CONTRAST_ROSTERS = tuple(_domain_rosters(
+    "base_skill_contrast_pins.json", "9c0f5c576fdc8e4b70c99867e4229fb44201a933b0ed1006f5e8ade2e1e36a64",
+    "39ea6646b8738b42d2dec31bfe8f9ae8afe11bb8"))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
-           + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS)
+           + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS)

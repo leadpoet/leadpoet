@@ -171,6 +171,30 @@ def test_worker_replays_and_settles_only_a_complete_original_bill(monkeypatch, s
     assert "private grader text" not in json.dumps(report) and "Dana Reyes" not in json.dumps(report)
 
 
+def test_audited_report_carries_the_rescore_beside_the_frozen_grade(monkeypatch):
+    slot = next(i for i, (case, _, _) in enumerate(EXPERIMENT.slots) if case["unit"].startswith("contact-"))
+    job = lease(slot)
+    args, completed, objects, _ = run_worker(monkeypatch, job)
+    assert worker.execute(*args) == 1
+    accepted = [dict(job, status="accepted", artifact_sha256=completed[0][4])]
+    seen = []
+
+    def rescore(harness, requests, protocol="v1"):
+        seen.extend(requests)
+        return [{"frozen_passed": True, "frozen_hard_fail": False, "passed": True, "tie_excused": False,
+                 "serious": False, "serious_records": [], "summary_ok": False, "passed_with_summary": False}]
+
+    monkeypatch.setattr(worker, "rescore", rescore)
+    row = worker.report_jobs("root", accepted, objects, "price_check", audit=True)["rows"][slot]
+    assert row["passed"] is True and row["audited"]["passed_with_summary"] is False
+    [(unit, contents, end)] = seen
+    assert unit == EXPERIMENT.slots[slot][0]["unit"] and len(contents) == 2 and end is None
+    assert "audited" not in worker.report_jobs("root", accepted, objects, "price_check")["rows"][slot]
+    monkeypatch.setattr(worker, "rescore", lambda *a, **k: [dict(rescore(*a, **k)[0], frozen_passed=False)])
+    with pytest.raises(ValueError, match="differs from the replayed grade"):
+        worker.report_jobs("root", accepted, objects, "price_check", audit=True)
+
+
 @pytest.mark.parametrize("failure,changes,evidence", [
     ("uncertain", {}, True),
     ("duplicate_generation", {}, True),

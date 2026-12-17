@@ -165,7 +165,7 @@ def cli(argv=None):
         root = installed_root(args.experiment_inputs)
         database, objects = evidence_stores()
         jobs = evaluation_jobs(database, batch_id(args.stage))
-        report = report_jobs(root, jobs, objects, args.stage)
+        report = report_jobs(root, jobs, objects, args.stage, audit=True)
         # Grades go only to a private file for Poet's report, so the operator stays blinded.
         _write_private(args.out, report)
         print(json.dumps(blinded_summary(report), sort_keys=True))

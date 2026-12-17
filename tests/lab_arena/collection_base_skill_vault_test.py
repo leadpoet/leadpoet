@@ -67,7 +67,9 @@ def test_native_base_skill_roster_uses_exact_slot_and_signed_batch(monkeypatch, 
 
 
 @pytest.mark.parametrize("closed", collection_base_skills.CLOSED_ROSTERS)
-def test_closed_fragment_roster_is_refused_and_its_retry_admitted(monkeypatch, closed):
+def test_closed_fragment_wire_resolves_only_to_its_retry_batch(monkeypatch, closed):
+    # MF and MR share wires. The vault names only the MR batch, and the database binds
+    # a consume to the leased job's own batch, so an MF lease cannot be paid.
     retry, = [r for r in collection_base_skills.FRAGMENT_RETRY_ROSTERS if r.hashes == closed.hashes]
     assert retry.batch_id() != closed.batch_id()
     calls = []

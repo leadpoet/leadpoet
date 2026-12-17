@@ -72,7 +72,10 @@ for _name, _route in PICK.items():
 # The open-serving screen (Poet card open-serving-p9-screen-2026-12-16): provider-default reasoning on contact-P9.
 SERVING = {"serving_kimi_p9": (KIMI_K31_PRO, "deepinfra/bf16"), "serving_glm_p9": (GLM, "primeintellect"),
            "serving_pro_p9": (PRO, "deepinfra/fp8"), "serving_minimax_p9": (MINIMAX, "parasail/fast")}
-for _stage, (_model, _route) in SERVING.items():
+# V4 Pro's serving re-pilot (December 17): four more fp8 routes, one stage each, in order.
+PRO_PICK = {"serving_pro_nebius_p9": "nebius/fp8", "serving_pro_coreweave_p9": "coreweave/fp8",
+            "serving_pro_parasail_p9": "parasail/fp8", "serving_pro_pearl_p9": "pearl-research/fp8"}
+for _stage, (_model, _route) in (SERVING | {stage: (PRO, tag) for stage, tag in PRO_PICK.items()}).items():
     STAGES[_stage] = ("contact-P9", "v1", _model, _route, False, 2)
 RETIRED = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off", "flash1214_p10", "flash1214_p9", "flash1214_p8",
            "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
@@ -114,10 +117,10 @@ def test_each_single_model_stage_runs_its_panel_once_at_the_capped_slot(stage):
     reasoning = ("off (effort none)" if model == FLASH else "off") if off else "provider_default"
     assert manifest["settings"]["provider_reasoning"] == reasoning
     assert manifest["settings"]["action_protocol"] == cases.ACTION_PROTOCOLS[protocol]
-    experiment = spec.SERVING_EXPERIMENT if stage in SERVING else spec.OFF_EXPERIMENT
+    experiment = spec.SERVING_EXPERIMENT if stage in SERVING or stage in PRO_PICK else spec.OFF_EXPERIMENT
     assert (manifest["experiment"], manifest["use"], manifest["mode"], manifest["reward_rate_bps"]) == (
         experiment, "evaluation_only", "live", 13000)
-    assert manifest["split"] == ("open_serving_screen" if stage in SERVING else "open_teacher_reasoning_off_read"
+    assert manifest["split"] == ("open_serving_screen" if stage in SERVING or stage in PRO_PICK else "open_teacher_reasoning_off_read"
                                  if off else "open_teacher_provider_default_read")
     # Same units, in the same order, as the frontier arm's roster for this panel.
     assert [row[2] for row in slots] == [row[2] for row in spec.plan(OPUS[panel])[2]]
@@ -245,12 +248,12 @@ def gate(monkeypatch, tmp_path):
     return priced
 
 
-def _doc(model, unit, *, off, route, turn=0, protocol="v1"):
+def _doc(model, unit, *, off, route, turn=0, protocol="v1", limits=None):
     history = [f"visible reply {index}" for index in range(turn)]
     doc = dict(namespace="evaluation", purpose="evaluation_chat_v1", request=f"eval-{turn}", job="job",
                lease="lease", boot="boot", envelope_hash="b" * 64, hotkey="miner",
                request_hash=_fake_hash(unit, model, history, off, route), model=model, route=route,
-               limits=ranked_campaign.provider_policy(model)["max_price"],
+               limits=limits or ranked_campaign.max_price(model, route),
                tokens=campaign.MAX_OUTPUT_TOKENS, wire_bytes=4096,
                initial_messages_sha256="sha256:" + cases.case(unit, protocol)["initial_messages_sha256"],
                response_schema_sha256="sha256:" + cases.case(unit, protocol)["action_schema_sha256"],
@@ -281,8 +284,9 @@ def test_each_request_is_bound_to_its_own_stage_batch_and_priced_on_its_route(ga
     assert (args["p_scenario"], args["p_model"], args["p_hash"]) == (
         cases.scenario_id(UNIT_OF[panel]), model, doc["request_hash"])
     # Flash 1214, GLM 5.4 and MiniMax M3 are off any ranked route, so their own roster prices them (strict zero
-    # retention, no allowance). Kimi and V4 Pro run on their ranked routes, which price them as every ranked evaluation.
-    assert gate == [(model, route, stage if model in (FLASH, GLM, MINIMAX) else None)]
+    # retention, no allowance), as are V4 Pro's re-pilot routes. Kimi and V4 Pro on their ranked routes are priced as
+    # every ranked evaluation.
+    assert gate == [(model, route, stage if model in (FLASH, GLM, MINIMAX) or stage in PRO_PICK else None)]
 
 
 REFUSALS = {
@@ -310,6 +314,16 @@ REFUSALS = {
     "minimax_p8": (lambda: _doc(MINIMAX, P8, off=False, route="parasail/fast", protocol="v2"), "policy"),
     "minimax_fp8_without_structured_output": (lambda: _doc(MINIMAX, P9, off=False, route="parasail/fp8"), "policy"),
     "kimi_default_off_its_route": (lambda: _doc(KIMI_K31_PRO, P9, off=False, route="fireworks"), "policy"),
+    # V4 Pro's re-pilot routes carry provider-default reasoning on contact-P9 only; no other route is admitted.
+    "pro_pick_p10": (lambda: _doc(PRO, P10, off=False, route="nebius/fp8"), "policy"),
+    "pro_pick_off": (lambda: _doc(PRO, P9, off=True, route="coreweave/fp8"), "wire"),
+    "pro_unlisted_route": (lambda: _doc(PRO, P9, off=False, route="baidu/fp8"), "policy"),
+    "pro_fp4_route": (lambda: _doc(PRO, P9, off=False, route="baseten/fp4"), "policy"),
+    # A re-pilot request names its route's own ceiling, never the model's, and the deepinfra/fp8 wire keeps the model's.
+    "pro_pick_model_ceiling": (lambda: _doc(PRO, P9, off=False, route="nebius/fp8",
+                                            limits=ranked_campaign.provider_policy(PRO)["max_price"]), "policy"),
+    "pro_ranked_route_pick_ceiling": (lambda: _doc(PRO, P9, off=False, route="deepinfra/fp8",
+                                                   limits=ranked_campaign.max_price(PRO, "nebius/fp8")), "policy"),
 }
 
 
@@ -373,6 +387,34 @@ def test_the_serving_models_are_priced_only_under_the_strict_filter_at_their_rev
     with pytest.raises(ValueError, match="structured output"):
         ranked_campaign.validate_catalog(MINIMAX, {"supported_parameters": ["max_tokens"],
                                                    "pricing": {"prompt": "0.00000045", "completion": "0.0000018"}})
+
+
+def test_v4_pros_repilot_routes_carry_their_own_ceiling_and_no_other_lane_moves():
+    from lab_arena import collection_prices
+
+    assert list(spec.PRO_PICK_STAGES) == list(PRO_PICK) and campaign.live_routes(PRO) == (
+        "deepinfra/fp8", *PRO_PICK.values())
+    assert campaign.live_routes(PRO, True) == ("deepinfra/fp8",)
+    ceiling = {"prompt": 1.32, "completion": 3.96, "request": 0}
+    for stage, route in PRO_PICK.items():
+        assert not collection_prices.safety_retention_allowed(stage, spec.stage_routes(stage), PRO)
+        assert spec.stage_routes(stage) == {PRO: route} in ranked_campaign.EVALUATION_ROUTE_SETS
+        assert campaign.provider_policy(PRO, False, route)["max_price"] == ranked_campaign.max_price(PRO, route) == ceiling
+    # The model's own ceiling, and so every other V4 Pro lane's wire, is unchanged.
+    for policy in (ranked_campaign.provider_policy(PRO), campaign.provider_policy(PRO),
+                   campaign.provider_policy(PRO, True), campaign.provider_policy(PRO, False, "deepinfra/fp8")):
+        assert policy["max_price"] == {"prompt": 1.5, "completion": 3.0, "request": 0}
+    supported = ["response_format", "structured_outputs", "max_tokens", "reasoning"]
+    listed = {"prompt": "0.00000132", "completion": "0.00000396"}
+    for route in PRO_PICK.values():
+        ranked_campaign.validate_catalog(PRO, {"supported_parameters": supported, "pricing": listed}, route)
+    with pytest.raises(ValueError, match="tariff"):
+        ranked_campaign.validate_catalog(PRO, {"supported_parameters": supported, "pricing": listed})
+    with pytest.raises(ValueError, match="tariff"):
+        ranked_campaign.validate_catalog(PRO, {"supported_parameters": supported, "pricing": listed}, "deepinfra/fp8")
+    with pytest.raises(ValueError, match="tariff"):
+        ranked_campaign.validate_catalog(PRO, {"supported_parameters": supported,
+                                               "pricing": {**listed, "completion": "0.000004"}}, "nebius/fp8")
 
 
 def test_the_runner_never_claims_a_roster_whose_frozen_route_no_request_names():

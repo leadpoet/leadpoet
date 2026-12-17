@@ -1280,3 +1280,42 @@ def test_the_open_serving_screen_registers_four_rosters_and_approves_only_their_
             assert f"{end - first},{150_000 * (end - first)}::bigint)" in sql
             digests.append(summary["scope_sha256"])
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+
+
+def test_v4_pros_repilot_registers_four_route_rosters_and_approves_its_pilots_and_the_next_blocks():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-open-serving-p9-pro-repilot-rosters.sql")
+    (serving,) = SCRIPTS.glob("*-open-serving-p9-screen-rosters.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql = _sql(path)
+    assert number > int(serving.name.split("-", 1)[0]) and _numbers().count(number) == 1
+    names = _constants(sql)
+    stages = spec.PRO_PICK_STAGES
+    assert stages == ("serving_pro_nebius_p9", "serving_pro_coreweave_p9", "serving_pro_parasail_p9",
+                      "serving_pro_pearl_p9")
+    assert all(names["pp_" + stage] == spec.batch_id(stage) for stage in stages + spec.SERVING_STAGES)
+    # It appends to the tail 993 left and needs 993's rosters.
+    assert f"THEN RAISE EXCEPTION 'migration {number} requires migration 993'; END IF;" in sql
+    assert all(spec.batch_id(stage) in _sql(serving) for stage in spec.SERVING_STAGES)
+    units = re.search(r"^ units constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+    for stage in stages:
+        _, batch, slots = spec.plan(stage)
+        assert json.loads(units) == [slot[2] for slot in slots] == [slot[2] for slot in spec.plan("serving_pro_p9")[2]]
+        (model, route), = spec.stage_routes(stage).items()
+        assert f"(pp_{stage},'{model}','{route}')" in sql and f"(pp_{stage},'{model}')" in sql
+        assert not spec.stage_reasoning_off(stage) and spec.canary_size(stage) == 2
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    assert "DELETE " not in sql.upper() and "UPDATE " not in sql.upper()
+    expected = [(stage, scope) for stage in stages for scope in ("canary", "slots:2-6", "slots:6-10")]
+    expected += [(stage, f"slots:{a}-{min(a + 25, 200)}") for stage in ("serving_kimi_p9", "serving_glm_p9")
+                 for a in range(10, 200, 25)]
+    assert "<> 28 THEN" in sql
+    digests = []
+    for stage, scope in expected:
+        receipt, summary = preview(stage, scope)
+        n = len(receipt["slots"])
+        assert f"('{summary['scope_sha256']}','SN71 P-panel open-serving screen " in sql
+        assert f"{n},{150_000 * n}::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)

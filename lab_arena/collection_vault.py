@@ -548,13 +548,16 @@ def consume(database, document, caller):
                     or (model in p_panel_campaign.FRONTIER_MODELS + p_panel_campaign.SOL_MODELS
                         + p_panel_campaign.FLASH_1214_MODELS + p_panel_campaign.SERVING_MODELS
                         and stage is None and off_stage is None)
+                    # A request on a route other than the model's own (a candidate route) runs only on the stage
+                    # that froze it, never on the job-row path.
+                    or (route != p_panel_campaign.DEFAULT_ROUTES.get(model) and stage is None and off_stage is None)
                     or "sha256:" + p_panel_cases.case(unit, protocol)["action_schema_sha256"]
                     != document["response_schema_sha256"]
                     or (stage is not None and (model not in collection_p_panel_spec.stage_models(stage)
                                                or unit not in collection_p_panel_spec.stage_units(stage)))
                     or not policies
                     or document["tokens"] != p_panel_campaign.MAX_OUTPUT_TOKENS
-                    or any(document["limits"] != p_panel_campaign.provider_policy(model, off)["max_price"]
+                    or any(document["limits"] != p_panel_campaign.provider_policy(model, off, route)["max_price"]
                            for off in policies)):
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             if (not isinstance(history, list) or len(history) != turn

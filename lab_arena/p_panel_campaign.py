@@ -91,6 +91,9 @@ _FLASH_PICK = tuple(routes[ranked_campaign.DEEPSEEK_V41_FLASH_1214]
 EXTRA_LIVE_ROUTES = {
     (ranked_campaign.DEEPSEEK_V41_FLASH_1214, False): _FLASH_PICK,
     (ranked_campaign.DEEPSEEK_V41_FLASH_1214, True): _FLASH_PICK,
+    # V4 Pro's four serving re-pilot routes, provider-default reasoning only, each with its own ceiling.
+    (ranked_campaign.DEEPSEEK_V4_PRO, False): tuple(
+        routes[ranked_campaign.DEEPSEEK_V4_PRO] for routes in ranked_campaign.P_PANEL_PRO_SERVING_PICK_ROUTES),
 }
 # The off switch each model's frozen requests carry. Flash 1214's card switches it off with effort "none".
 REASONING_OFF_OPTIONS = {ranked_campaign.DEEPSEEK_V41_FLASH_1214: {"reasoning": {"effort": "none"}}}
@@ -119,6 +122,7 @@ def provider_policy(model: str, reasoning_off: bool = False, frozen_route: str |
                                 + RETIRED_ROUTES.get((model, reasoning_off), ())):
             raise PPanelCampaignError("route outside the P-panel roster")
         policy["only"] = [frozen_route]
+        policy["max_price"] = ranked_campaign.max_price(model, frozen_route)
     return policy
 
 

@@ -109,7 +109,16 @@ def test_every_roster_model_keeps_the_reviewed_ranked_policy_and_no_other_model_
     # Opus and Sol run only as the frontier arms, on their own named stages.
     assert campaign.FRONTIER_MODELS == (ranked_campaign.OPUS,) and campaign.SOL_MODELS == (ranked_campaign.SOL,)
     assert campaign.DEFAULT_MODELS == (campaign.ROSTER_MODELS + campaign.FRONTIER_MODELS + campaign.SOL_MODELS
-                                       + campaign.FLASH_1214_MODELS)
+                                       + campaign.FLASH_1214_MODELS + campaign.SERVING_MODELS)
+    # The open-serving screen's two new models run on their own named stages only, on strict zero-retention routes.
+    assert campaign.SERVING_MODELS == (ranked_campaign.GLM_54, ranked_campaign.MINIMAX_M3)
+    for model, tag in (((ranked_campaign.GLM_54, "primeintellect"), (ranked_campaign.MINIMAX_M3, "parasail/fast"))):
+        policy = campaign.provider_policy(model)
+        assert model not in ranked_campaign.ALL_ROUTES and policy == ranked_campaign.provider_policy(model)
+        assert (policy["only"], policy["zdr"], policy["data_collection"], policy["allow_fallbacks"]) == (
+            [tag], True, "deny", False)
+        with pytest.raises(campaign.PPanelCampaignError):
+            campaign.provider_policy(model, True)
     # Flash 1214 names parasail/fp8 by default (the first of Poet PR 724's four routes; each stage names its
     # own), with the same zero-retention, no-fallback policy
     # as every arm.

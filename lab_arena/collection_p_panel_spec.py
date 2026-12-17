@@ -75,6 +75,11 @@ slot per unit, each bound to its batch by name:
 * Wave 1, roster B (Poet PR 687): Kimi K3.1 Pro alone on deepinfra/bf16 with reasoning off, on contact-P10
   and contact-P9 (`kimi_p10_off`, `kimi_p9_off`), as roster A. Kimi's reasoning-off requests bind to these
   stages now, never again to pro_kimi_p9p10_off.
+* The open-serving screen (Poet card open-serving-p9-screen-2026-12-16, `SERVING_STAGES`): Kimi K3.1 Pro, GLM 5.4,
+  DeepSeek V4 Pro and MiniMax M3, each alone at provider-default reasoning on contact-P9, one route each, with the
+  solo stages' settings, 0.15 USD slot cap and two-unit canary. Evaluation only; no reply enters a training store.
+  These are the only named default-reasoning contact-P9 stages for these models, so Kimi's and V4 Pro's
+  default contact-P9 requests bind to them, never to the open-teacher ceiling read's job-row rosters.
 """
 
 from __future__ import annotations
@@ -137,6 +142,15 @@ _FLASH_PANELS = (("p10_off", "contact-P10", "v1", True), ("p9_off", "contact-P9"
                  ("p8_off", "heldout-P8", "v2", True), ("p10", "contact-P10", "v1", False),
                  ("p9", "contact-P9", "v1", False), ("p8", "heldout-P8", "v2", False))
 _KIMI_ROUTE = route.P_PANEL_KIMI_ROUTES[route.KIMI_K31_PRO]
+SERVING_EXPERIMENT = "open-serving-p9-screen-v1"
+# The open-serving screen's stages, in the card's model order: stage -> (model, route).
+SERVING_TABLE = {
+    "serving_kimi_p9": (route.KIMI_K31_PRO, route.ALL_ROUTES[route.KIMI_K31_PRO]),
+    "serving_glm_p9": (route.GLM_54, route.P_PANEL_GLM_ROUTES[route.GLM_54]),
+    "serving_pro_p9": (route.DEEPSEEK_V4_PRO, route.ALL_ROUTES[route.DEEPSEEK_V4_PRO]),
+    "serving_minimax_p9": (route.MINIMAX_M3, route.P_PANEL_MINIMAX_ROUTES[route.MINIMAX_M3]),
+}
+SERVING_STAGES = tuple(SERVING_TABLE)
 SOLO_STAGES_TABLE = {
     "pro_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
     "pro_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
@@ -164,6 +178,7 @@ SOLO_STAGES_TABLE = {
     f"flash1214_pick_{name}_{suffix}": (panel, protocol, route.DEEPSEEK_V41_FLASH_1214, off, tag)
     for name, tag in PICK_ROUTES.items() for suffix, panel, protocol, off in _FLASH_PANELS
 }
+SOLO_STAGES_TABLE |= {stage: ("contact-P9", "v1", model, False, tag) for stage, (model, tag) in SERVING_TABLE.items()}
 # Each route's six Poet PR 724 stages, contact-P10 reasoning off (its canary) first.
 PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _FLASH_PANELS) for name in PICK_ROUTES}
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
@@ -292,6 +307,8 @@ def stage_arms(stage: str):
         return FRONTIER_EXPERIMENT, "frontier_arms_read", FRONTIER_PANELS[stage][0], campaign.FRONTIER_MODELS
     if stage in SOL_STAGES:
         return FRONTIER_EXPERIMENT, "frontier_arms_read", SOL_PANELS[stage][0], campaign.SOL_MODELS
+    if stage in SERVING_STAGES:
+        return SERVING_EXPERIMENT, "open_serving_screen", "contact-P9", (SERVING_TABLE[stage][0],)
     if stage in SOLO_STAGES:
         panel, _, model, off, _ = SOLO_STAGES_TABLE[stage]
         split = "open_teacher_reasoning_off_read" if off else "open_teacher_provider_default_read"
@@ -449,7 +466,7 @@ def load(raw):
 
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
-           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
+           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
            "SOL_PANELS", "SOL_STAGE_ROUTES", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES",
            "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",

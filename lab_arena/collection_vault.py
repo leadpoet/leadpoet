@@ -130,6 +130,8 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
             and ranked_campaign.ALL_ROUTES.get(model) == route):
         return endpoint_prices(ranked_campaign.ALL_ROUTES, models=[model])["models"][model]
     if not correction and not standing:
+        if model in ranked_campaign.SKILL_ROUTES and ranked_campaign.SKILL_ROUTES[model] == route:
+            return endpoint_prices({model: route})["models"][model]
         for recovery_routes in ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_ROUTE_SETS[1:]:
             if model in recovery_routes and recovery_routes[model] == route:
                 return endpoint_prices(recovery_routes, models=[model])["models"][model]

@@ -190,3 +190,57 @@ def test_mopd_calibration_requests_and_scopes(tmp_path):
             load_experiment(manifest, "")
     assert len(hashes) == 80 and hashes.isdisjoint(previous)
     assert review(receipts)["max_spend_microusd"] == 80_000
+
+
+def test_challenge_windows_and_identity():
+    from lab_arena import ranked_campaign as ranked
+    from lab_arena.collection_broker import batch_versions
+
+    all_hashes = [h for r in skills.ROSTERS for h in r.hashes]
+    assert len(all_hashes) == len(set(all_hashes))
+    cohort = skills.CHALLENGE_ROSTERS
+    assert len(cohort) == 24
+    assert {(r.MODEL, r.lane) for r in cohort} == {
+        (m, lane) for m in (ranked.MINI, ranked.SONNET, ranked.HAIKU, ranked.SOL_6,
+                            ranked.LUNA, ranked.MISTRAL_LARGE_4)
+        for lane in ("", "research", "messaging", "workflow_struct")
+    }
+    scopes = []
+    for r in cohort:
+        spec = load_experiment(json.loads(json.dumps(r.manifest())), "")
+        assert cards.roster_for(spec.batch_id) is r
+        assert batch_versions(r.ROUTES) == {r.MODEL: ranked.REVISIONS[r.MODEL]}
+        assert r.MODEL != ranked.SOL
+        assert len(r.hashes) == len(spec.slots) == 10
+        for start, n in ((0, 2), (2, 8)):
+            receipt = planner.plan(spec, start)
+            assert receipt["selected_slots"] == n
+            assert receipt["selected_cap_microusd"] == n * r.CAP_MICROUSD
+            scopes.append(receipt["scope_sha256"])
+    assert len(set(scopes)) == 48
+    assert sum(r.CAP_MICROUSD * 10 for r in cohort) == 3_400_000
+
+
+def test_challenge_routes_remain_scoped():
+    from lab_arena import ranked_campaign as ranked, collection_vault as vault
+    from lab_arena.collection_broker import batch_versions
+
+    for model, route in ranked.SKILL_ROUTES.items():
+        assert model not in ranked.ALL_ROUTES
+        assert ranked.provider_policy(model)["only"] == [route]
+        assert ranked.provider_policy(model)["zdr"]
+        assert ranked.provider_policy(model)["allow_fallbacks"] is False
+        with pytest.raises(ValueError):
+            batch_versions({model: "unregistered"})
+        with pytest.raises(ValueError):
+            vault.route_prices(model, "unregistered", 0)
+        tier = {"min_prompt_tokens": 100000, "prompt": "0.001", "completion": "0.0000025"}
+        endpoint = dict(supported_parameters=list(ranked.REQUIRED_PARAMETERS),
+                        pricing=dict(prompt="0.0000001", completion="0.0000005", overrides=[tier]))
+        with pytest.raises(ValueError):
+            ranked.validate_catalog(model, endpoint)
+        tier.update(prompt="0.0000005")
+        ranked.validate_catalog(model, endpoint)
+        tier.update(unreviewed=True)
+        with pytest.raises(ValueError):
+            ranked.validate_catalog(model, endpoint)

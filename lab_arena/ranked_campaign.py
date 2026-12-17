@@ -23,6 +23,10 @@ INKLING_SMALL = "thinkingmachines/inkling-2-small"
 GLM_54 = "z-ai/glm-5.4"
 MINIMAX_M3 = "minimax/minimax-m3"
 LUNA = "openai/gpt-6-luna"
+# Only the hashed skill requests use these. Preserve every prior campaign's route map.
+HAIKU = "anthropic/claude-haiku-5.5"
+SOL_6 = "openai/gpt-6-sol"
+SKILL_ROUTES = {HAIKU: "google-vertex/global", SOL_6: "azure"}
 MODELS = (SONNET, OPUS)
 GATE0_MODELS = (MINI, SOL)
 RANKED_SOL_SONNET_MODELS = (SOL, SONNET)
@@ -170,6 +174,7 @@ P_PANEL_SERVING_ROUTES = {**P_PANEL_GLM_ROUTES, **P_PANEL_MINIMAX_ROUTES}
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
 EVALUATION_ROUTE_SETS = (
+    {SONNET: ALL_ROUTES[SONNET]}, *({m: tag} for m, tag in SKILL_ROUTES.items()),
     ROUTES, GATE0_ROUTES, SUBMIT_CHECKS_ROUTES, QWEN_SUBMIT_CHECKS_ROUTES, RANKED_SOL_SONNET_ROUTES,
     RANKED_OPEN27B_ROUTES, RANKED_QWEN_SOL_ROUTES, RANKED_MINI_QWEN_ROUTES, RANKED_KIMI_FLASH_ROUTES,
     RANKED_SMALL_NEMOTRON_ROUTES, RANKED_MINI_LUNA_ROUTES, ICP_FRONTIER_ROUTES, ICP_OPEN_QWEN_KIMI_ROUTES,
@@ -196,6 +201,8 @@ REVISIONS = {
     DEEPSEEK_V41_FLASH_1214: "deepseek/deepseek-v4.1-flash-20261214",
     INKLING_SMALL: "thinkingmachines/inkling-2-small-20261107",
     LUNA: LUNA + "-20260922",
+    HAIKU: HAIKU + "-20261007",
+    SOL_6: SOL_6 + "-20260922",
     GLM_54: "z-ai/glm-5.4-20261202",
     MINIMAX_M3: "minimax/minimax-m3-20260531",
 }
@@ -273,6 +280,9 @@ PRICE_LIMITS = {
     INKLING_SMALL: (0.5, 1.5),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.
     LUNA: (0.2, 0.75),
+    # Include the higher prompt-length tiers, even on the short skill packets.
+    HAIKU: (0.5, 2.5),
+    SOL_6: (4, 15),
     # primeintellect lists 1.2/4.0 and most other GLM 5.4 routes 1.4/4.4 on December 16; the ceiling is the latter.
     GLM_54: (1.4, 4.4),
     # parasail/fast lists 0.45/1.8 on December 16.
@@ -284,7 +294,8 @@ _UTC_DAYS = frozenset(("monday", "tuesday", "wednesday", "thursday", "friday", "
 
 def provider_policy(model, frozen_route=None):
     prompt, completion = PRICE_LIMITS[model]
-    route = (ALL_ROUTES[model] if model in ALL_ROUTES else P_PANEL_SERVING_ROUTES[model]
+    route = (SKILL_ROUTES[model] if model in SKILL_ROUTES else ALL_ROUTES[model]
+             if model in ALL_ROUTES else P_PANEL_SERVING_ROUTES[model]
              if model in P_PANEL_SERVING_ROUTES else P_PANEL_FLASH_1214_ROUTES[model])
     if frozen_route is not None and frozen_route != route:
         recovery_routes = RANKED_SONNET_KIMI_RECOVERY_ROUTE_SETS[1:]
@@ -329,7 +340,7 @@ def _check_tariff_override_window(tier):
 def validate_catalog(model, endpoint):
     """Called after the public catalog reader matched the revision and strict ZDR inventory."""
     supported = set(endpoint.get("supported_parameters") or ())
-    if model in (SOL, LUNA) and "max_completion_tokens" in supported:
+    if model in (SOL, SOL_6, LUNA) and "max_completion_tokens" in supported:
         supported = supported | {"max_tokens"}
     if not REQUIRED_PARAMETERS.issubset(supported):
         raise ValueError("ranked endpoint is missing structured output or token limits")
@@ -341,7 +352,7 @@ def validate_catalog(model, endpoint):
     limits = provider_policy(model)["max_price"]
     overrides = prices.get("overrides")
     if overrides:
-        if model not in (SOL, LUNA, DEEPSEEK_V41_FLASH_1214) or not isinstance(overrides, list):
+        if model not in (SOL, SOL_6, LUNA, HAIKU, DEEPSEEK_V41_FLASH_1214) or not isinstance(overrides, list):
             raise ValueError("ranked endpoint has unknown or tiered pricing")
     try:
         _check_tariff_tier(prices, limits)
@@ -349,6 +360,9 @@ def validate_catalog(model, endpoint):
             scheduled = model == DEEPSEEK_V41_FLASH_1214
             fields = ({"utc_days", "utc_start", "utc_end"} if scheduled else
                       {"min_prompt_tokens", "max_prompt_tokens", "input_cache_write"})
+            if model == HAIKU:
+                # No cache controls on these requests. Only the public catalog names this extra field.
+                fields.add("input_cache_write_1h")
             if not isinstance(tier, dict) or set(tier) - fields - {"prompt", "completion", "input_cache_read"}:
                 raise ValueError("ranked endpoint has unknown or tiered pricing")
             if scheduled:

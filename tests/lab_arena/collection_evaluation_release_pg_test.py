@@ -2576,10 +2576,13 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
 
     # Mini calibration and workflow evaluation share the capped one-turn path. Installing
     # the roster twice must neither select a draw nor change earlier batches.
-    from lab_arena.collection_base_skills import BOUNDARY_ROSTERS, MOPD_ROSTERS
-    for migration, cohort in ((991, MOPD_ROSTERS), (992, BOUNDARY_ROSTERS)):
+    from lab_arena.collection_base_skills import BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, MOPD_ROSTERS
+    for migration, cohort, count in ((991, MOPD_ROSTERS, 8), (992, BOUNDARY_ROSTERS, 8),
+                                     (994, CHALLENGE_ROSTERS, 24)):
+        if migration == 994:
+            install(p, 993)  # Match the live registration order.
         cohort_ids = [r.batch_id() for r in cohort]
-        assert len(set(cohort_ids)) == 8
+        assert len(set(cohort_ids)) == count
         for _ in range(2):
             install(p, migration)
             assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
@@ -2595,19 +2598,22 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                                  "WHERE enabled AND scope_sha256=%s AND slot_count=%s",
                                  (receipt["scope_sha256"], receipt["selected_slots"]), owner=True
                                  ) == receipt["selected_cap_microusd"]
-    sample = MOPD_ROSTERS[0]
-    with TemporaryDirectory() as receipt_dir:
-        receipt = Path(receipt_dir) / "calibration-canary.json"
-        scorecard_plan(sample.load(sample.manifest()), 0, receipt)
-        result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
-                       (receipt.read_text(encoding="utf-8"),), owner=True)
-        assert result["changed_count"] == 2
-    job = claim_eval(sample.batch_id(), sample.SOURCE, [sample.scenario_for(i) for i in range(10)],
-                     [sample.MODEL]*10, {sample.MODEL: sample.CAP_MICROUSD}, sample.ROUTES, sample.MODEL)
-    assert job and job["slot"] == 0
-    settle_eval(job, sample.ROUTES[sample.MODEL], "calibration-0", roster=sample.batch_id(),
-                other_roster=decision_ids[0], plain_refused=True, extra_turn_blocked=True)
-    assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+    # Exercise every route on a real local lease. Refuse both a different roster and a second turn.
+    samples = [r for r in CHALLENGE_ROSTERS if not r.lane]
+    assert len({r.MODEL for r in samples}) == len(samples) == 6
+    for sample in [MOPD_ROSTERS[0], *samples]:
+        with TemporaryDirectory() as receipt_dir:
+            receipt = Path(receipt_dir) / f"{sample.prefix}-canary.json"
+            scorecard_plan(sample.load(sample.manifest()), 0, receipt)
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                           (receipt.read_text(encoding="utf-8"),), owner=True)
+            assert result["changed_count"] == 2
+        job = claim_eval(sample.batch_id(), sample.SOURCE, [sample.scenario_for(i) for i in range(10)],
+                         [sample.MODEL]*10, {sample.MODEL: sample.CAP_MICROUSD}, sample.ROUTES, sample.MODEL)
+        assert job and job["slot"] == 0
+        settle_eval(job, sample.ROUTES[sample.MODEL], f"{sample.prefix}-0", roster=sample.batch_id(),
+                    other_roster=decision_ids[0], plain_refused=True, extra_turn_blocked=True)
+        assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
 
     # Migration 993: the open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16). Four
     # single-model rosters at provider-default reasoning, each on its one strict zero-retention route. Only the

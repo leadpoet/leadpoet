@@ -1319,3 +1319,25 @@ def test_v4_pros_repilot_registers_four_route_rosters_and_approves_its_pilots_an
         assert f"{n},{150_000 * n}::bigint)" in sql
         digests.append(summary["scope_sha256"])
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+
+
+def test_v4_pros_nebius_blocks_only_approve_receipts_on_its_repilot_roster():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-open-serving-p9-pro-nebius-blocks.sql")
+    (repilot,) = SCRIPTS.glob("*-open-serving-p9-pro-repilot-rosters.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql = _sql(path)
+    assert number > int(repilot.name.split("-", 1)[0]) and _numbers().count(number) == 1
+    assert f"THEN RAISE EXCEPTION 'migration {number} requires migration 995'; END IF;" in sql
+    assert spec.batch_id("serving_pro_nebius_p9") in sql and spec.batch_id("serving_pro_nebius_p9") in _sql(repilot)
+    for forbidden in ("CREATE ", "ALTER ", "DROP ", "DELETE ", "UPDATE ", "GRANT ", "REVOKE "):
+        assert forbidden not in sql.upper()
+    digests = []
+    for a in range(10, 200, 25):
+        receipt, summary = preview("serving_pro_nebius_p9", f"slots:{a}-{min(a + 25, 200)}")
+        n = len(receipt["slots"])
+        assert f"('{summary['scope_sha256']}','SN71 P-panel open-serving screen DeepSeek-V4-Pro nebius/fp8 " in sql
+        assert f"{n},{150_000 * n}::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+    assert "<> 8 THEN" in sql and sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)

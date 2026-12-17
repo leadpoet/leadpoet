@@ -112,6 +112,30 @@ def test_offline_approval_cannot_select_a_stale_api(monkeypatch, tmp_path):
     check.side_effect = None
     assert queue.change_windows(windows, 9999, ca, True) == [r for r, in results]
     assert conn.__exit__.call_args.args[0] is None
+    # Selection may already be durable when the remote lock disappears.
+    # Confirm the same channel both before and after the commit. Never repeat SQL.
+    events = []
+    conn.__exit__.side_effect = lambda *args: events.append("commit")
+    cur.fetchone.side_effect = results
+
+    def lost_after_commit():
+        events.append("ping")
+        if "commit" in events:
+            raise BrokenPipeError("private diagnostic")
+
+    check.side_effect = lost_after_commit
+    cur.execute.reset_mock()
+    with pytest.raises(queue.SelectionCommitted, match="committed.*Do not resubmit") as failure:
+        queue.change_windows(windows, 9999, ca, True)
+    assert "private diagnostic" not in str(failure.value)
+    assert events == ["ping", "commit", "ping"]
+    assert conn.__exit__.call_args.args[0] is None
+    assert sum("prioritize_registered_draws" in c.args[0] for c in cur.execute.call_args_list) == 2
+    events.clear()
+    check.side_effect = lambda: events.append("ping")
+    cur.fetchone.side_effect = results
+    assert queue.change_windows(windows, 9999, ca, True) == [r for r, in results]
+    assert events == ["ping", "commit", "ping"]
     guard.reset_mock()
     with pytest.raises(ValueError, match="Unknown skill roster"):
         queue.change_priority(raw.replace(roster.batch_id(), "pool-" + "0" * 64), 9999, ca, True)

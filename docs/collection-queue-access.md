@@ -25,7 +25,11 @@ eligibility, holds and prior work.
 ## Base-skill launch check
 
 On apply, the operator checks the current gateway over `leadpoet-gateway-ssm`.
-The deployment locks stay held while the native transaction selects the reviewed windows.
+The same gateway process must confirm both deployment locks immediately before
+and after the native transaction commits. A failed first check rolls back selection.
+A lost confirmation after commit raises `SelectionCommitted`. The database has already
+selected those windows. Do not submit them again. Check the native audit and confirm
+the live release against the original receipts before proceeding.
 The gateway must serve the expected release and recognize every request, model, scenario
 and schema. Both readers must load the same roster, with the approved inputs installed
 and offers staged. A preview alone does not run or replace this check.

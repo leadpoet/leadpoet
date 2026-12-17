@@ -75,12 +75,21 @@ tick: `advance_billing_read`, `advance_admission`, `advance_lock_wait`
 `advance_score_stage`, `advance_publish`. They carry the same five attributes
 and the same fail-closed envelope as every other stage.
 
-`collection_miners_served_stale` is the one public-read stage. The miners page
-holds a reading per cursor and refreshes it in the background; when the store
-read behind it stops finishing, the page keeps answering from what it has for up
-to an hour rather than refusing readers. Each of those answers reports the age of
-the reading it served in `duration_ms`, so a stalled store read is visible as
-growing staleness instead of as a 503.
+Two stages cover the public miners page. The page holds a reading per cursor and
+refreshes it in the background; when the store read behind it stops finishing, the
+page keeps answering from what it has for up to an hour rather than refusing
+readers.
+
+`collection_miners_served_stale` reports an answer served past the refresh
+ceiling, carrying the age of the reading it served in `duration_ms`, so a stalled
+store read is visible as growing staleness instead of as a 503.
+
+`collection_miners_refresh` times the background read itself --
+`collection_public_miners_v1`, one span per refresh, `ok` or `failed` with the
+exception type in `error_type`. Because the page answers from the reading in hand,
+the route's own duration measures the cache and not the query; this stage is the
+only place the query's cost is observable. Read it, not the HTTP route, to say
+whether that query is cheap.
 
 **`arena.provider`** — one INTERNAL span per outbound provider call. The
 Arena's cost, latency and failure all originate upstream at OpenRouter,

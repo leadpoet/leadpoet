@@ -1,0 +1,163 @@
+"""Keep the live API, collector and export reader on the verified release during selection."""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+from threading import Thread
+
+from scripts.collection_scorecard import _COLLECTION, _check_export_reader
+
+OFFERS = _COLLECTION / "pilot/paid/offers"
+INPUTS = _COLLECTION / "pilot/paid/experiment-inputs"
+CONFIG = Path("/home/ec2-user/.config/leadpoet")
+PYTHON = "/home/ec2-user/venv311/bin/python3"
+
+
+def _check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def _batches(ids):
+    ids = tuple(sorted(ids))
+    _check(ids and len(set(ids)) == len(ids) and all(re.fullmatch("pool-[a-f0-9]{64}", b) for b in ids),
+           "Invalid readiness scope")
+    return ids
+
+
+def _live_release():
+    """Use the actual ingress slot, never a Git checkout or passive candidate."""
+    from scripts.arena_ingress_config import render, slot_ports
+
+    state = json.loads(subprocess.check_output(
+        ["sudo", "-n", "cat", "/etc/caddy/arena-ingress-state.json"], timeout=10))
+    slot, sha = state["slot"], state["sha"]
+    _check(state["mode"] == "dual" and state["backend"] == "ready"
+           and type(slot) is int and slot in (0, 1) and re.fullmatch("[0-9a-f]{40}", sha),
+           "No ready Arena slot")
+    expected = render(arena_edge_port=slot_ports(slot)[1], backend="ready", direct=True)
+    _check(Path("/etc/caddy/Caddyfile").read_bytes() == expected.encode(), "Ingress config drift")
+    build = json.loads(subprocess.check_output([
+        "curl", "-fsS", "--max-time", "15", "--resolve", "gateway.subnet71.com:443:127.0.0.1",
+        "https://gateway.subnet71.com/build-info"], timeout=20))
+    _check(build["git_commit"] == sha, "Gateway build differs from active slot")
+    return CONFIG / "arena-runtime" / f"slot{slot}-{sha}", sha
+
+
+def _check_api(archive, expected):
+    # Import from the serving archive alone. Only hashes and public identifiers
+    # cross the checkout boundary, never prompts, private answers or credentials.
+    code = """
+import json, os, sys
+sys.path.insert(0, os.getcwd())
+from lab_arena import collection_base_skills as skills, collection_vault as vault
+for batch, scenario, model, wire, schema in json.load(sys.stdin):
+    roster, match = vault._base_skill_request(skills.ROSTERS, model, wire)
+    if roster.batch_id() != batch or match != (scenario, schema):
+        raise ValueError("unrecognized wire")
+print("ready")
+"""
+    result = subprocess.run([PYTHON, "-I", "-B", "-c", code], cwd=archive,
+                            input=json.dumps(expected), text=True, capture_output=True,
+                            env={"PATH": os.defpath}, timeout=30)
+    _check(result.returncode == 0 and result.stdout.strip() == "ready", "Active Arena API lacks the exact roster")
+
+
+def _rosters(ids):
+    from lab_arena.collection_base_skills import ROSTERS
+
+    catalog = {r.batch_id(): r for r in ROSTERS}
+    for batch in _batches(ids):
+        _check(batch in catalog, "Unknown collector roster")
+        yield catalog[batch]
+
+
+def _wires(rosters):
+    return sorted([r.batch_id(), r.scenario_for(i), r.MODEL, h, r.schema_for(i)]
+                  for r in rosters for i, h in enumerate(r.slot_hashes()))
+
+
+def probe_local(ids, *, staged=True):
+    from lab_arena.collection_experiment import load_experiment
+    from lab_arena.ranked_campaign import digest
+
+    rosters = list(_rosters(ids))
+    for r in rosters:
+        batch = r.batch_id()
+        raw = json.loads((OFFERS / (batch + ".json")).read_bytes()) if staged else r.manifest()
+        _check(load_experiment(raw, "").batch_id == batch, "Collector manifest drift")
+        r.installed(INPUTS)
+        _check_export_reader(OFFERS, raw, batch)
+    expected = _wires(rosters)
+    archive, release = _live_release()
+    _check_api(archive, expected)
+    return dict(batches=sorted(ids), release=release, wires_sha256=digest(expected))
+
+
+@contextmanager
+def host_guard(ids, *, staged=True):
+    """The controller and reader deployment both take exclusive locks in this order."""
+    import fcntl
+    with (CONFIG / "gateway-restart.lock").open("rb") as gateway, (
+            _COLLECTION / "watch-runtime-deployment.lock").open("rb") as reader:
+        for lock in (gateway, reader):
+            fcntl.flock(lock, fcntl.LOCK_SH)
+        yield probe_local(ids, staged=staged)
+
+
+def _readline(process, timeout):
+    # Windows operator sessions cannot use select on an SSH pipe.
+    lines = []
+    thread = Thread(target=lambda: lines.append(process.stdout.readline()), daemon=True)
+    thread.start()
+    thread.join(timeout)
+    _check(lines and lines[0], "Gateway readiness channel lost or timed out")
+    return lines[0].strip()
+
+
+@contextmanager
+def ready_batches(ids):
+    """Hold the server-side locks until transaction commit or rollback."""
+    from lab_arena.ranked_campaign import digest
+
+    ids = _batches(ids)
+    expected = digest(_wires(_rosters(ids)))
+    args = [PYTHON, "-E", "-s", "-B", "-m", "scripts.collection_evaluation_readiness", *ids]
+    command = f"cd {_COLLECTION}/pilot/runner && exec {shlex.join(args)}"
+    argv = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "ForwardAgent=no", "-o", "ConnectTimeout=25", "leadpoet-gateway-ssm", command]
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True, bufsize=1) as process:
+        try:
+            payload = json.loads(_readline(process, 120))
+            _check(payload.get("batches") == list(ids) and re.fullmatch("[a-f0-9]{40}", payload.get("release", ""))
+                   and payload.get("wires_sha256") == expected, "Invalid gateway probe")
+
+            def ensure_live():
+                process.stdin.write("ping\n")
+                process.stdin.flush()
+                _check(_readline(process, 10) == "pong", "Gateway readiness lock lost")
+                return payload
+
+            yield ensure_live
+        finally:
+            try:
+                process.stdin.close()
+                process.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                process.kill()
+
+
+if __name__ == "__main__":
+    import select
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("batches", nargs="+")
+    with host_guard(parser.parse_args().batches) as proof:
+        print(json.dumps(proof), flush=True)
+        while select.select([sys.stdin], [], [], 60)[0] and sys.stdin.readline() == "ping\n":
+            print("pong", flush=True)

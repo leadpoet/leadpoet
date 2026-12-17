@@ -22,6 +22,21 @@ can already include its canary. The check has no database access. The
 owner still approves exact scopes and the live preview checks current
 eligibility, holds and prior work.
 
+## Base-skill launch check
+
+On apply, the operator checks the current gateway over `leadpoet-gateway-ssm`.
+The deployment locks stay held while the native transaction selects the reviewed windows.
+The gateway must serve the expected release and recognize every request, model, scenario
+and schema. Both readers must load the same roster, with the approved inputs installed
+and offers staged. A preview alone does not run or replace this check.
+
+If a check fails, inspect the native audit before continuing. Deploy missing support
+through the existing release controllers. Keep all earlier attempts. Never select a
+window again to repair an interrupted launch. For a pack, the operator can use
+`change_windows` with one exact receipt and expected addition count per window.
+A changed window rolls back the whole selection. Each provider call still requires
+its own funded claim under the live capacity and incentive controls.
+
 ## Use
 
 From the subnet checkout, with the normal local RDS tunnel, regional CA and the

@@ -1,5 +1,6 @@
 """Plan, install, stage or export a frozen SN71 scorecard evaluation."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 import subprocess
@@ -94,8 +95,14 @@ def cli(argv=None, *, roster=cards):
         if args.batch != spec.batch_id:
             parser.error("wrong scorecard batch")
         roster.installed(args.inputs)
-        _check_export_reader(args.directory, raw, spec.batch_id)
-        with lock_pool_directory(args.directory):
+        from lab_arena.collection_base_skills import Roster
+        guard = nullcontext()
+        if isinstance(roster, Roster) and args.directory.resolve() == (_COLLECTION / "pilot/paid/offers").resolve():
+            from scripts.collection_evaluation_readiness import host_guard
+            guard = host_guard([spec.batch_id], staged=False)
+        else:
+            _check_export_reader(args.directory, raw, spec.batch_id)
+        with guard, lock_pool_directory(args.directory):
             store_private_json(args.directory / (spec.batch_id + ".json"), raw)
         summary["staged"] = True
     elif args.command == "attempts":

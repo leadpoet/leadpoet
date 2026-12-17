@@ -99,7 +99,7 @@ class Roster:
         rows = self.read_block(self.inputs_directory(inputs))
         if tuple(self.freeze(rows)) != self.hashes:
             raise ValueError("skill requests changed")
-        if self.lane:
+        if self.arm:
             for i, row in enumerate(rows):
                 body = row["request"]
                 if (body["model"] != self.MODEL or body["provider"] != ranked.provider_policy(self.MODEL)
@@ -209,4 +209,7 @@ DOMAIN_ROSTERS = tuple(_domain_rosters(
 DECISION_ROSTERS = tuple(_domain_rosters(
     "base_skill_decision_pins.json", "ab31a3b07f324362fcb6ee3288200e397cde116f0b015053d5a4ac73ad5704a3",
     "6ddf696d279e6ecc85f8f5cfe23807e3cd145ce6"))
-ROSTERS = LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS
+MOPD_ROSTERS = tuple(_domain_rosters(
+    "base_skill_mopd_pins.json", "6cdc060d3d831f04efc17e773c860f44fb224a2c076f88edd9c4146786daf502",
+    "8f6c9ab53b3c4620a4b47ff008a686759bdf3edc"))
+ROSTERS = LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS

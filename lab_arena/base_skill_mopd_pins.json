@@ -1,0 +1,202 @@
+[
+  {
+    "ID": "base-skills-mopd-1-a135",
+    "arm": "A135",
+    "block": "1162c93b8bcd58726df83f6e4df7519ae5c23f8bd4d7bab391482eb36d53f7bf",
+    "cap": 1000,
+    "hashes": [
+      "11f4f54bf3227ee7e5430eff743d3d154e7fdb1a22788f790ba26e7e78f7bffd",
+      "13e6d50cdbbf5590cbec7a74cc4202ba69712d2113ddd5247ef1a54d9b4698c5",
+      "5b0dea92dc0c8586ec2f15c03c00a8f37f6e412bc9082a44a33bc4366cb56e51",
+      "7d7961e929a8de08393d4c76466bb1ba69922283b434fce994fb83d1fcbcc549",
+      "7c3c42e58c8f489b8bbab4e46d7de4dab4f4505f6da3ecf8d3d9d02aefa2bf34",
+      "55c6cefcf25d1cddb8c70e8b1a0b5c20f6e5b3d1421612bd32a8035bf6d2818b",
+      "4a19dfada90c1cf3b57e87f29b5020731d35e9d5d3504a5201b1466daef618e1",
+      "0abb55cdcdce0504ddba33cc85d6074a45551a12cf15ec30a8be3dedf7c0eb61",
+      "7104e10e9f656ea3a64e5e152cd6f8bbb797a2ab6894a546cca10ce88fe22668",
+      "0b8c6fbc43c75530d0d0f9c4567bf08928946cd212723622816df545572fef11"
+    ],
+    "lane": "",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "MC1",
+    "schemas": [
+      "65b17cf3a7086daf1101fe62ac4b864ce4f5139b3e694d540a75b7a8125c1638"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-mopd-2-a135",
+    "arm": "A135",
+    "block": "aa9ced8e36d304fb490a142963f5b0a0017e3a4c3e5f4592ba57b2786aceb88c",
+    "cap": 1000,
+    "hashes": [
+      "04e2ba5bd175de15910fb214ab2cbc5a326f89a1307725b0d65087a026a65a6f",
+      "1cd3fa378848692a1de67fbe742e4151d7314c5087a3e1c02f7a5030b45c0ec2",
+      "a1b9a76260e42dd5a151a3bcae24e857ffad0bda5a3fc6bd18773075982e0482",
+      "c02549541ef28e2c72f1e3a5b8512dceccff9b62000482b92712bd02594114bc",
+      "167cddd1cfab2cb0fad1995068ba53c10415b6552d71004a77acc6088d67c491",
+      "fa624aff6d6f6b770b70cfc4d6efd978de41ee9d659acd1e3da5d0ab9dd4ea36",
+      "e38cc63552db99c43452b7fa6c2b6ac100f5da5e97109e3545e1175bf9389b62",
+      "fbb3b22e1f5c26c711fd8b86ed7cf54849b9f5c843c7fefb045ccfbb6bf2930f",
+      "9cf579df748144e17753594010a303e3685c0be7f79101a6d1ea7fca544cb0c6",
+      "1afc866956da7d9c21d927438044f54e4a8612cda4dde25361001db283cb34bf"
+    ],
+    "lane": "",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "MC2",
+    "schemas": [
+      "65b17cf3a7086daf1101fe62ac4b864ce4f5139b3e694d540a75b7a8125c1638"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-mopd-3-a135",
+    "arm": "A135",
+    "block": "c07a01b8acb3d4e7457b5d41badcaaee7ce982f7652b320af34224c46d0af019",
+    "cap": 1000,
+    "hashes": [
+      "1e6ecee9461e153984506e0e827d7e0e181f126a02f112d9476aa4b4d47ca19b",
+      "17d544a06acc6eb83b6074e326aa59dc2838789f7d6b19766b51d74c915ac7e3",
+      "f1efaf0d8ef00308dce6dd23742e05a7051274675d3eb7d9a453161d5079aa12",
+      "b20025ad3849fcf5523b13e96ea14d4a0aab6a154880d0ace228fec9600e6c5f",
+      "1c5ca2a80215db164393bbf23cc9949b16f5bca35793c6bf5dd6f841407c98f1",
+      "23f261836186098b4366f6f78e63d86c83da5d28ad29c78f2594610c4b856067",
+      "e518866f2a659ca929cf917a61f0da0ddec01c0fe2a853cd4e0430395d1e8fe3",
+      "09aad982a007d823075e01d9cbd6894a733254a4950c4961747831e21c8aabf5",
+      "df56a178181a13a348cfcb4556fae06d144ab1cac8df7279a11d17b674d49e4b",
+      "5602c045c30660ab3688558d8306645e37e8ddf437152b15c50aec99747e5753"
+    ],
+    "lane": "",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "MC3",
+    "schemas": [
+      "65b17cf3a7086daf1101fe62ac4b864ce4f5139b3e694d540a75b7a8125c1638"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-mopd-4-a135",
+    "arm": "A135",
+    "block": "401561e32ee7fc1a4bb1940b94606d00e4c389306cb3571704bd90fd107fc1ce",
+    "cap": 1000,
+    "hashes": [
+      "3a505491e66e493ddafb55e848dee9bdc402d1db60140728092bef63643054d0",
+      "d5d5a5d196ba56d6b937b07a59baa50241e7de3bcd4cb281319c2b498f7b7a31",
+      "abe54a83a86774da06be8196f3200e08bd49f94a714cd2eb0eb371a4d5e19c19",
+      "f8a9990d538e1b6dbd320efbb48808c6e01a67aebcd26500853ecd5f92ae55b8",
+      "230a4e9c19f3aedfd6a7b868ab03d08f5811005c5058efafdfc33781ec633ece",
+      "8613e51ae44a834eac3f2294ffead4f71bdbd62a87e57142a07b77f45e0ccb74",
+      "7a7e8a6c67ca72bfc92a61b41882b413ac80b809b3e76100c82478ffdc9dbe08",
+      "121d5bb8b0d46bab3ea6ef1901b1f1866809513ec59a229ccd01904af5972474",
+      "de70f47d1b3c41026a674fe537b712f88c6ba8138713a6136498433c193f52df",
+      "cf909f73d36e6a2e6e77604e8db333f65bf9a08c41554146253d48d0c3f9081a"
+    ],
+    "lane": "",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "MC4",
+    "schemas": [
+      "65b17cf3a7086daf1101fe62ac4b864ce4f5139b3e694d540a75b7a8125c1638"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-mopd-5-a135",
+    "arm": "A135",
+    "block": "039d30207cfe894aebde6dd0cd2b4328470f800cbafc47869e35f7d9fb7d09b2",
+    "cap": 1000,
+    "hashes": [
+      "6391e780d541307aaf42cd1b61b06822e1396b42cdc82b323e39016775eee88a",
+      "d8d2ee62c67a6c661ef934d63d1c9c254dc30b37446bd02e83cb396937f12085",
+      "759b76c67186cf9e0c97f5aa3cd16186ca16de5cbc86d5d449ee0529e74d41bc",
+      "77fd327323a2203e5f6de0eb6d7f6ee22c17bd2a688cde13b28d54f898d51bb1",
+      "c4e9e7ecf05c63fb4575a71cb7aff95daca40e2d1d5c0316a32ee1120028e9b0",
+      "77210e6485018f0dbd1a3df609d1c17d5097be267cb6f13c2f862e7069fec983",
+      "0fa0fcd6d0b864b7b8d5cf10b77f543c4e5f742ac3c2901ebfda584b01d64a0c",
+      "9f6158d2e1d44807d08cf1d51ceea19bd122767c4c2a2bf134c66d8e5c787494",
+      "75f80d30eda5bbb6ec62e3be10371196c5a0413ef65847b003d725361eb53f78",
+      "7c2bc9123b028b10120e81446edbaa2ec4bc1addd200d2863e183db65ed4094f"
+    ],
+    "lane": "",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "MC5",
+    "schemas": [
+      "65b17cf3a7086daf1101fe62ac4b864ce4f5139b3e694d540a75b7a8125c1638"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-mopd-6-a135",
+    "arm": "A135",
+    "block": "5f1074bfd75854b45eba6fff9d922351afecd34e426587e7f77730889f1467aa",
+    "cap": 1000,
+    "hashes": [
+      "7651cd3aa66877b71cd1f4aaeb029737538fee34b13b93f9e19c040a8510e527",
+      "2f5fd42ca56b0ae319b3c0ac5889783f67b5834047d82e67f3e9a0ce74683c7c",
+      "c90b378085cf64d8ee76109c04e9e6dbc9cd391129a11555c88b2e58f8c8854a",
+      "43086ea456b870ced5220784b5f25996332b694d5bed449ab429a5b24173c698",
+      "7e2dbafe184103a6edb61a5ce71c4471adca32ed1634ad83c7796f9d109295b9",
+      "fdada21a4a45cb024b3c5d77bbba6b91b14ac32e1e9ad1eee35c6fc00e15e9eb",
+      "e0dccb0194a0931041b58ddb063e08af6bffe2b23efc4ae3b096d34e06606735",
+      "c10c4feae4073d7b6c80b443bec3e8a946d46c3117260df7a7bf19eecfa2ae2a",
+      "87e4ca3e50881443525590eeb6558dc60a583d971bbf04b9d2f2b30289d6ab53",
+      "5ee2c808e064c53d8f400534323f57f5dd7289ab4155f70b380b11ab17b3bb99"
+    ],
+    "lane": "",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "MC6",
+    "schemas": [
+      "65b17cf3a7086daf1101fe62ac4b864ce4f5139b3e694d540a75b7a8125c1638"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-mopd-7-a135",
+    "arm": "A135",
+    "block": "b9c2deba3f7d40824b923b14bea55f53f60e7ba03779f13d1c265dc2d7bc3736",
+    "cap": 1000,
+    "hashes": [
+      "da3a4e336cd96aaaa781cc1d69bb74969d97bb3844fe9c7414d932f7862399e5",
+      "29f7a65070c0ff478755b9b71a4fb448b42f8b8ab571939ffeb9f1a850b2e0c3",
+      "95f7d4aaec66645f162c2f144a30bea52d0d334be495dbf91e343702f0ef407e",
+      "4479df0ad2b210ba04a1fbac7cd54a4baddfa9cfe612104be7a595879be9f8d9",
+      "64e3b26aaea4f0040703bdc3657a57be1ae9e42a4d7fda981b059485c32a6a06",
+      "15430f98d1fa6d7ff49ded38662b9c27d0cf9b3974cfa558b97d9573787ede1f",
+      "6aae9b4f654f352333559f62c4777dd64cb0ac8ee84ec9c29be9ecce57a7283f",
+      "854664acd570efb6f57e65f973838e0bcacda39ae6065e4876be6a46938d8126",
+      "f8b8fc172f2695d1b91d969bbb8a3f504b4eed23952c397b9be6a4d3e9c1fdc4",
+      "b8adebfe052dd624cb6f464f6d3951994b92a1fbee1afa79509f6547d9192d29"
+    ],
+    "lane": "",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "MC7",
+    "schemas": [
+      "65b17cf3a7086daf1101fe62ac4b864ce4f5139b3e694d540a75b7a8125c1638"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-mopd-8-a135",
+    "arm": "A135",
+    "block": "cb6d2645ea750d6f922351048ffee0846559e4bd2762a906e959cdeedee1fb9d",
+    "cap": 1000,
+    "hashes": [
+      "eefc2c00a99971829b4122417cd289a938c89b3c4a54e0578b29a93bf6e3d5be",
+      "36521dd645880e67c86d4a40d36e6381eae07bebca100216838d875f521a5cda",
+      "e4e00f3f453b0065399ecee285f680ee8fd541c1d358ca404f4c82a3e6b83faf",
+      "d43975f6cc0bea82930158c2cc5c7ecc834ed4a73710425d7a09d24ccb91104d",
+      "c37c20e33e5da8fa8a618934821b7a12704ee89cf324e6f95cd370a9a8934f95",
+      "847a8b0aef6aa0cf05f7e4129cbf3b57b1e7d0fea7b935ee9f1d9372cbb94c05",
+      "0d204800bcdb38d1fb00fe8078d038c68dcd10bb7dbb38e3d455afcd83a1d724",
+      "94c42d689ac2a13f7af7ca715d793ccbe1830f60409b3429277365a5602d5401",
+      "a96d39c4f4c080a9819eb037f554681f016b4287dc76d0a0d3659c40b6fe6083",
+      "0fdf174e60d6b46d4ad4b36cfd70cdc0587170cd5bf905f26834234ae5edc70e"
+    ],
+    "lane": "",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "MC8",
+    "schemas": [
+      "65b17cf3a7086daf1101fe62ac4b864ce4f5139b3e694d540a75b7a8125c1638"
+    ],
+    "tokens": 4096
+  }
+]

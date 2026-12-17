@@ -154,3 +154,34 @@ def test_domain_parser_rejects_coercions_and_duplicate_fields():
                         json.dumps(fields)[:-1] + ',"' + next(iter(fields)) + '":"duplicate"}'):
             with pytest.raises(ValueError):
                 roster.parse(response(invalid))
+
+
+def test_mopd_calibration_requests_and_scopes(tmp_path):
+    from lab_arena.collection_gtm_workflows import RESPONSE_SCHEMA_SHA256
+
+    previous = {h for r in skills.ROSTERS if r not in skills.MOPD_ROSTERS for h in r.hashes}
+    hashes = set()
+    receipts = []
+    assert len(skills.MOPD_ROSTERS) == 8
+    for r in skills.MOPD_ROSTERS:
+        assert r.arm == "A135" and not r.lane and r.MODEL == MINI
+        assert r.RESPONSE_SCHEMA_HASHES == {RESPONSE_SCHEMA_SHA256}
+        assert r.ROUTES == {MINI: "primeintellect/flex"}
+        assert r.MAX_TOKENS == 4096 and r.CAP_MICROUSD == 1000
+        manifest = r.manifest()
+        assert manifest["arms"][0]["reasoning"] == "off"
+        spec = load_experiment(json.loads(json.dumps(manifest)), "")
+        assert cards.roster_for(spec.batch_id) is r
+        assert len(r.request_index()) == len(spec.slots) == len(r.hashes) == 10
+        hashes.update(r.hashes)
+        for start, count in ((0, 2), (2, 8)):
+            path = tmp_path / f"{r.prefix}-{start}.json"
+            summary = planner.plan(spec, start, path)
+            assert summary["selected_slots"] == count
+            assert summary["selected_cap_microusd"] == count * 1000
+            receipts.append(path)
+        manifest["arms"][0]["reasoning"] = "default"
+        with pytest.raises(ValueError):
+            load_experiment(manifest, "")
+    assert len(hashes) == 80 and hashes.isdisjoint(previous)
+    assert review(receipts)["max_spend_microusd"] == 80_000

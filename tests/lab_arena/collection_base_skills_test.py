@@ -197,7 +197,7 @@ def test_challenge_windows_and_identity():
     from lab_arena import ranked_campaign as ranked
     from lab_arena.collection_broker import batch_versions
 
-    all_hashes = [h for r in skills.ROSTERS for h in r.hashes]
+    all_hashes = [h for r in skills.ADMITTED_ROSTERS for h in r.hashes]
     assert len(all_hashes) == len(set(all_hashes))
     cohort = skills.CHALLENGE_ROSTERS
     assert len(cohort) == 24
@@ -248,7 +248,8 @@ def test_challenge_routes_remain_scoped():
 
 
 def test_fragment_audit_requests_and_scopes(tmp_path):
-    previous = {h for r in skills.ROSTERS if r not in skills.FRAGMENT_ROSTERS for h in r.hashes}
+    retired = skills.FRAGMENT_ROSTERS + skills.FRAGMENT_RETRY_ROSTERS
+    previous = {h for r in skills.ROSTERS if r not in retired for h in r.hashes}
     hashes = set()
     receipts = []
     assert len(skills.FRAGMENT_ROSTERS) == 8
@@ -285,3 +286,31 @@ def test_fragment_audit_requests_and_scopes(tmp_path):
     assert reviewed["max_spend_microusd"] == 80_000
     migration = (Path(__file__).parents[2] / "scripts" / "996-base-skill-fragment-rosters.sql").read_text()
     assert all(migration.count(scope["scope_sha256"]) == 1 for scope in reviewed["scopes"])
+
+
+def test_fragment_retry_rosters_reuse_wires_under_new_batches(tmp_path):
+    closed, retry = skills.FRAGMENT_ROSTERS, skills.FRAGMENT_RETRY_ROSTERS
+    assert skills.CLOSED_ROSTERS == closed
+    assert not set(closed) & set(skills.ADMITTED_ROSTERS)
+    assert set(retry) <= set(skills.ADMITTED_ROSTERS)
+    assert [r.prefix for r in retry] == [f"MR{i}" for i in range(1, 9)]
+    receipts = []
+    for old, new in zip(closed, retry):
+        assert (new.hashes, new.BLOCK_SHA, new.SOURCE, new.MODEL, new.ROUTES, new.MAX_TOKENS,
+                new.CAP_MICROUSD, new.lane, new.arm, new.RESPONSE_SCHEMA_HASHES) == (
+            old.hashes, old.BLOCK_SHA, old.SOURCE, old.MODEL, old.ROUTES, old.MAX_TOKENS,
+            old.CAP_MICROUSD, old.lane, old.arm, old.RESPONSE_SCHEMA_HASHES)
+        assert new.ID == old.ID + "-r2" and new.batch_id() != old.batch_id()
+        spec = load_experiment(json.loads(json.dumps(new.manifest())), "")
+        assert cards.roster_for(spec.batch_id) is new and cards.roster_for(old.batch_id()) is old
+        for start, count in ((0, 2), (2, 8)):
+            path = tmp_path / f"{new.prefix}-{start}.json"
+            assert planner.plan(spec, start, path)["selected_cap_microusd"] == count * 1000
+            receipts.append(path)
+    reviewed = review(receipts)
+    # Each card (MR1-MR4 rank 9, MR5-MR8 rank 10) is 40 requests at most $0.04 of subnet emissions.
+    assert reviewed["max_spend_microusd"] == 80_000
+    migration = (Path(__file__).parents[2] / "scripts" / "998-base-skill-fragment-retry-rosters.sql").read_text()
+    assert all(migration.count(scope["scope_sha256"]) == 1 for scope in reviewed["scopes"])
+    assert all(migration.count(r.batch_id()) == 1 for r in retry)
+    assert all(migration.count(r.batch_id()) == 1 for r in closed)

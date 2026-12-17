@@ -2576,7 +2576,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
 
     # Mini calibration and workflow evaluation share the capped one-turn path. Installing
     # the roster twice must neither select a draw nor change earlier batches.
-    from lab_arena.collection_base_skills import BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, FRAGMENT_ROSTERS, MOPD_ROSTERS
+    from lab_arena.collection_base_skills import (BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, FRAGMENT_ROSTERS,
+                                                  FRAGMENT_RETRY_ROSTERS, MOPD_ROSTERS)
 
     def check_skill_registration(migration, cohort, count):
         cohort_ids = [r.batch_id() for r in cohort]
@@ -2652,3 +2653,4 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     # the original 993 replay and its checks for unapproved slots.
     install(p, 995)
     check_skill_registration(996, FRAGMENT_ROSTERS, 8)
+    check_skill_registration(998, FRAGMENT_RETRY_ROSTERS, 8)

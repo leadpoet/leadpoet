@@ -429,7 +429,7 @@ def consume(database, document, caller):
                           and scorecard_schema[7:] in r.RESPONSE_SCHEMA_HASHES), None)
         from lab_arena import collection_base_skills
         base_skill = _base_skill_request(
-            collection_base_skills.ROSTERS, model, document["request_hash"]
+            collection_base_skills.ADMITTED_ROSTERS, model, document["request_hash"]
         )
         if base_skill:
             # Use the existing scorecard admission below. Its exact request-index,

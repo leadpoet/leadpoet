@@ -1,4 +1,5 @@
 """Immutable, single-turn synthetic evaluations. Only the evaluator holds labels."""
+import dataclasses
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
@@ -223,5 +224,15 @@ CHALLENGE_ROSTERS = tuple(_domain_rosters(
 FRAGMENT_ROSTERS = tuple(_domain_rosters(
     "base_skill_fragment_pins.json", "550427369e7eeec469fbb733394504ace00e25ee65a0aba2452691fd588d5739",
     "220a85a11c8417f822994b8a8262d6d72b2f4742"))
+# Second fragment collection: the same frozen wires under new batch identities.
+# The first collection (MF1-MF8) is closed: its canaries were refused while the
+# gateway still lacked these rosters, and its held slots never run.
+# R1-R4 serve the mini-decision-brief card, R5-R8 the mini-recipe-match card.
+FRAGMENT_RETRY_ROSTERS = tuple(
+    dataclasses.replace(r, ID=r.ID + "-r2", prefix="MR" + r.prefix[2:]) for r in FRAGMENT_ROSTERS)
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
-           + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS)
+           + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + FRAGMENT_RETRY_ROSTERS)
+# Each frozen wire is admitted for exactly one roster. Closed rosters stay
+# known for their recorded jobs, but the vault no longer authorizes them.
+CLOSED_ROSTERS = FRAGMENT_ROSTERS
+ADMITTED_ROSTERS = tuple(r for r in ROSTERS if r not in CLOSED_ROSTERS)

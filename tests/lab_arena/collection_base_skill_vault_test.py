@@ -52,7 +52,7 @@ def _consume(monkeypatch, document, calls):
     return collection_vault.consume(db, document, caller)
 
 
-@pytest.mark.parametrize("roster", collection_base_skills.ROSTERS)
+@pytest.mark.parametrize("roster", collection_base_skills.ADMITTED_ROSTERS)
 def test_native_base_skill_roster_uses_exact_slot_and_signed_batch(monkeypatch, roster):
     document = _document(roster)
     calls = []
@@ -64,6 +64,17 @@ def test_native_base_skill_roster_uses_exact_slot_and_signed_batch(monkeypatch, 
     assert calls[0][1]["p_batch"] == roster.batch_id()
     assert calls[0][1]["p_scenario"] == roster.scenario_for(0)
     assert calls[0][1]["p_hash"] == roster.hashes[0]
+
+
+@pytest.mark.parametrize("closed", collection_base_skills.CLOSED_ROSTERS)
+def test_closed_fragment_roster_is_refused_and_its_retry_admitted(monkeypatch, closed):
+    retry, = [r for r in collection_base_skills.FRAGMENT_RETRY_ROSTERS if r.hashes == closed.hashes]
+    assert retry.batch_id() != closed.batch_id()
+    calls = []
+    result = _consume(monkeypatch, _document(closed), calls)
+    assert result["authorized"] is True
+    assert calls[0][1]["p_batch"] == retry.batch_id()
+    assert calls[0][1]["p_scenario"] == retry.scenario_for(0)
 
 
 def test_native_base_skill_rejects_mutated_route_or_options_before_database(monkeypatch):

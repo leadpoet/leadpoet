@@ -23,6 +23,10 @@ class QueuePriorityError(ValueError):
     """Operator-facing messages containing only public configuration details."""
 
 
+class SelectionCommitted(QueuePriorityError):
+    """The database committed but the release hold could not be confirmed."""
+
+
 def _ready_batches(batches):
     from scripts.collection_evaluation_readiness import ready_batches
     return ready_batches(batches)
@@ -93,7 +97,17 @@ def change_windows(windows, port, ca_file, apply):
                 results.append(outcome)
             if ensure_live is not None:
                 ensure_live()
-            return results
+        # A pong before COMMIT cannot attest to the lock during COMMIT. The
+        # same process must still hold both locks after the transaction exits.
+        if ensure_live is not None:
+            try:
+                ensure_live()
+            except (OSError, ValueError):
+                raise SelectionCommitted(
+                    "Selection committed but the release lock is unconfirmed. "
+                    "Do not resubmit. Check the native audit and live release."
+                ) from None
+        return results
 
 
 def main():

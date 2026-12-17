@@ -301,7 +301,7 @@ def test_contrast_scopes_and_cost(tmp_path):
     }
     assert len({r.batch_id() for r in skills.ROSTERS}) == len(skills.ROSTERS)
     assert len({r.prefix for r in cohort}) == len(cohort)
-    migration = (Path(__file__).parents[2] / "scripts" / "998-base-skill-contrast-rosters.sql").read_text()
+    migration = (Path(__file__).parents[2] / "scripts" / "999-base-skill-contrast-rosters.sql").read_text()
     scopes = set()
     for r in cohort:
         manifest = r.manifest()

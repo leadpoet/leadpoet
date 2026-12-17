@@ -7,22 +7,98 @@ SET LOCAL statement_timeout='60s';
 SELECT pg_advisory_xact_lock(hashtextextended('lab-arena-claim-control',0));
 SELECT pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
 
-CREATE TEMP TABLE eval_998_acl ON COMMIT DROP AS
+CREATE TEMP TABLE eval_999_acl ON COMMIT DROP AS
  SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE') AS had_create
  FROM pg_namespace WHERE nspname='public';
 GRANT CREATE ON SCHEMA public TO lab_arena_owner;
 
 DO $register$
 DECLARE
+  -- Full ordered 986-996 skill cohort. Later Mini recovery guards remain separate.
   prior constant text[] := ARRAY[
-    'pool-4558b964bc1b1575c2e744eeb47d4b6b1b4fba74ecb21adc3009302c3fbf9b73',
-    'pool-40b4d9f63cfd8be3c9b817ff3f889d56738669793fd4be0dadf3dbd9c642750b',
-    'pool-b41d42568c87dcc80b554405b42e69a526fe26f80db07b3986c6ab8ac6d8f3c7',
-    'pool-61d58a7b280668ea3e9c1faa4a8c420e7f23713b0f3c08376add5950f1d17d22',
-    'pool-c97f11eda118320a5ea910b2c411c3cd1d7853a669178296a924f86bd38046ad',
-    'pool-84b067d693785dd0c8d76d95c58086128157c287c15ebc19741231b6d0485df5',
-    'pool-319f53ced020a9feb38e760025c5ed686a967717f9134292ad3fb74bd92e0bdc',
-    'pool-89132d7b6914d14ecb00d054776dd8d932f365c21e612bff5572f11026737293'];
+    'pool-d7a28778da9dc48513c81f348e2f425706791f7ec3434abf7eb2187410f898d7', -- BQ
+    'pool-c790079fbfcfef2e748a1dd7c95fb62aa607b379c0e3198fa556273d26fc22bd', -- BW
+    'pool-0304d7427a587869a8d9f0970dfd6d17862af481270c13fe55a9760e397fe3e7', -- DR134
+    'pool-ba46a79f3b1d8ac8ef823818f132bc9feba794fc0d21463b32f3cee214a981fb', -- DM134
+    'pool-165aec7602819046fee865be4e43d87fd99be9122d8ea59f82bfc88cfe2fcb26', -- DW134
+    'pool-fc11a2e07d1ba79acd6dd57ee54d93556d9ad1a718a1752b46d41f6600bb9d2f', -- DR129
+    'pool-b23983a3df17ca093179d8b1ad27b913035bf42149c3311be360e072050ea018', -- DM129
+    'pool-d1bcb6c47a0f8878311e6abf40de5af4b5be9a0847d8f5d70baed0d9f9850b63', -- DW129
+    'pool-6387e36885251826d0a2ed183bf71b4734fd34be197212893ac2530474243b19', -- DR132
+    'pool-469ba07c8a55142b9231c88982b6a638773613db890bb1e9b4be6bc26c0ffc3c', -- DM132
+    'pool-871e40c1493b81245f2a14462ad83e6ea287ba387d119cd12d78f5461cbfe72c', -- DW132
+    'pool-8d3bbc249b81de23df746dc3541a68c35af0bd3875239de90695ee4cf29a4577', -- DR099
+    'pool-9c723c945fffe8328a2195e787859c30b8aad1b3239200e80ecca546b816dad5', -- DM099
+    'pool-6b0add7dc71081ca7e357a80523bb1285518c23bbae5308a9b1f5189cf287e8f', -- DW099
+    'pool-178a1e8f1361d39667beedbdbebcb0d29bc1f927c93a7979b982c850dbb7c941', -- DR121
+    'pool-ab2c79240988eb47d6bc76e5481b973d2b25e9b2bc0dcb33d34cee189a04f4bb', -- DM121
+    'pool-9d190674187a04a98086d29fbd855a62a3de2bf87d05f379060d443de2f856b6', -- DW121
+    'pool-60f3892f09aeabf5471d24f8fe29efbf40fec2618cfc517d0b9ab1e9addfc90e', -- DR125
+    'pool-4511fa2d35fb42db96fe8ad5dc0959e1af81918d90ad5eed33d8d8d29bf579b6', -- DM125
+    'pool-bbc98ef53507fe2f55ab93cb9a76cdba44e1215da33c5ddd3f765a444d81ef03', -- DW125
+    'pool-644e96c8f4f5d6116801e8f41533af76b8a385061fd67ae6a8d621dfc5f1a646', -- DR097
+    'pool-b2234e5242714d0405fd7784df34135456828fcd3828738748aeea60c58919dc', -- DM097
+    'pool-e3e1778b19122e1f9423253e7170b0d31726e7365b683758370a4e6bbac90f4c', -- DW097
+    'pool-f8d76cab3376bfa37f43df39d95db3f3177a4bb0638451492a60ef76b203fa46', -- DR135
+    'pool-81eadb0733c0c5e41ba37615aa1227666f6988ac681034e3957d7d9f03dd2a09', -- DM135
+    'pool-aabe5f72f79c86fe157462b24a5478f6c8e92ae406505cfb770bdc5538d45338', -- DW135
+    'pool-385d7725cf66b9ef9c77a55a9cf8e294a59480c77a68e5a61dffe50d56f5329b', -- YR134
+    'pool-d6beb05c6a53ccf9eb03ca87a220045b72d9940977dbbea9a0a9f10b2f2020b1', -- YR135
+    'pool-be8e1261cc76d53d6e8ecc887864d6c0c9a7fd1a368d59a6b3c1e7eb8c49902c', -- YR129
+    'pool-516ba5acf2c7c19f9b69d961824ffce06088bf404fcbf95233417bdb41f9c947', -- YM134
+    'pool-ea52753605949767bdacb0a3bb44bea5a31dc08330ca86fbc065b11460ef5158', -- YM135
+    'pool-28533f5b641c3d722727b258c73957aad8ae2c869695c014b85178e7ec51b18c', -- YM129
+    'pool-5e7157aedc83fa8f0bec09634abbb23eaf647d483e379ef9824c84e9da261463', -- YW134
+    'pool-6c75559e49e57c4a99a1443c469a93f615a49b0bde35c906dcf27b9de115b017', -- YW135
+    'pool-d8e1159bb71036eaf38d03468cd968d2dabc7099e7a5cce5c50462604a08a473', -- YW129
+    'pool-74940dad096696efc6cabeb4e080f5983d7d94c9899ecfab05bc78a532e182d4', -- MC1
+    'pool-867e5dbd1f5cfd8e056ea7a3416fe9c682e0f1f03060f667732ac604bf11352a', -- MC2
+    'pool-53c0ab5542e501f9d25eb40bbbd372b17b10f115e0771547c82e7ab0dd4f0a6a', -- MC3
+    'pool-6e1bc0f918a2011e9524df23a363147c06d7e970410837b9e6f85e8b59539c16', -- MC4
+    'pool-d4c51b888317732b33d6cada70bbf0d9a908fba7f2cdf3cbc203a21eb18f488a', -- MC5
+    'pool-79aa6ef7b0ccb73903ce1c35c566f7066825703abdee6c2264ae823874b5020b', -- MC6
+    'pool-5b74bad92ed32e68a438d091a6d503b445b5f2f6b54c0da62e9cc1ca5203641c', -- MC7
+    'pool-9ab6d22e6430cd5a16ef6163479ab7bede151f1bc17e8a02864bcc849e50563b', -- MC8
+    'pool-2ee5324005ba9aa39d890b738a1b020226d575fa10745336875b09ff035ac303', -- FW097
+    'pool-8a5ff081e55299d3d23d4a2d4606d427ddfd0dc3e27ce98ba7b80412cb157b55', -- FW099
+    'pool-1bd461066075b6d437f7a472337e18799666de4aa07522d69453f9db52f688d3', -- FW121
+    'pool-124d25d63b462a367199a700195b6a2c532f906821c0300b334dcbfaa1944ddf', -- FW125
+    'pool-f1ff47a72bc53a6fa78d0882727bdcc4e4b2c451f2d88bbb0faa35b5d603e814', -- FW129
+    'pool-64fc6e22a6faa88203f7c62be36487e3c8f85f561ea17e49b6e71c721c0f197d', -- FW132
+    'pool-21cf6bd95ab96e784d8b4653b91e06e05e6290fd184c8f399576c125100215df', -- FW134
+    'pool-a055c8776dbd0db97ad51f363e41926f7f48debe455ddd252418d1aa27a44eea', -- FW135
+    'pool-a4542421d40a494c56a9d32e5241e6ef035c0f1f0ae07dc14695c815af6b5246', -- CQ134
+    'pool-dd54c5bd47877283776b9267cc70376f496f97bac727f70c832bc0ceb29d19d5', -- CQ098
+    'pool-4aaa913eaa8de89ed9565c5f19aeb19cba3aeb799c9c604e76f547680cb0da11', -- CQ154
+    'pool-0e2ee58ad6ecf54b86c4fbffde498a17a1662ca8c57e5acfb5e76582c37f831a', -- CQ256
+    'pool-2a3b9cf9ca3196469640fa3768ea7c9785dd43962be1aea1aaea57b2b4a8b160', -- CQ129
+    'pool-5dc946a56e197002bbac297a9e2901476c610816ff5e7346052f005b91e8420f', -- CQ121
+    'pool-48b1a09327db1c109c11bc25b6eed47086146f9779e2b3f67d159ca7901c9aba', -- CR134
+    'pool-f35ecb82aa7a2f47f0a8ec2bd7de240b665547df6f7c3f7fb5ce4b184f566590', -- CR098
+    'pool-79e3ce18e77f88610988251364e193a1d0c4ded04bebab812ba2db383026aadb', -- CR154
+    'pool-a431adbbc9f3490ca558443eac789f6d784c49f776834e47dcbd240e51d7568a', -- CR256
+    'pool-2f1eb3194452a03bea68b458e3e75cef551dabdd13e967ec91d08883a2615f4b', -- CR129
+    'pool-379482cce06bafdf6f9b43fed35be2dd03addd37110563ffb67abe8d3fbcb238', -- CR121
+    'pool-a94c812f72779d2d4bb7ae68d8ef38bfa5a1337f27b349f0858ca634761ba9be', -- CM134
+    'pool-5056b827ce376359b9976dd3731b1a8ee061754e883cb8ddb9ccab6965970dcb', -- CM098
+    'pool-8eecbcd72169e80ef618c2c052314ca1125f7991edba364a77b4b3fde83016dd', -- CM154
+    'pool-809d7010f2c411bfec942eb55af421eabe1c0490c7ab656e5b80ce4ec0630a6c', -- CM256
+    'pool-613c826bc98a1ad479a72439cc3f7ec2534b535874a57b43920a4d9b016bf18a', -- CM129
+    'pool-d1415311164e8db0f6abbde1b892544b30deabb641f20ac57c9231dd1d71b6b4', -- CM121
+    'pool-38a027e38317e02f67cf132ca078615ebc0936050373523eda020d5e5123bf6d', -- CW134
+    'pool-772cacf9f6277d6ac256ca745dd40523c07397143049b51ea7a50fdb07c1d2a4', -- CW098
+    'pool-9771d87ba259f1e5cfdb015dbec3305ad5ed51b6cf87a4c79169bd3fbfaf937e', -- CW154
+    'pool-62216ff56a1f66ec564b19ef1c931ce1275383eb2de2c96e644efbf8e2f64cbb', -- CW256
+    'pool-610e99da8c5d7cc33989d36797b90b5c9cb56aeaf263bc3f18062886b099d730', -- CW129
+    'pool-f67e81cbde9882ae97501d07c23d1e37faa25fa844b5b1f5b7f37c19c5e85d06', -- CW121
+    'pool-4558b964bc1b1575c2e744eeb47d4b6b1b4fba74ecb21adc3009302c3fbf9b73', -- MF1
+    'pool-40b4d9f63cfd8be3c9b817ff3f889d56738669793fd4be0dadf3dbd9c642750b', -- MF2
+    'pool-b41d42568c87dcc80b554405b42e69a526fe26f80db07b3986c6ab8ac6d8f3c7', -- MF3
+    'pool-61d58a7b280668ea3e9c1faa4a8c420e7f23713b0f3c08376add5950f1d17d22', -- MF4
+    'pool-c97f11eda118320a5ea910b2c411c3cd1d7853a669178296a924f86bd38046ad', -- MF5
+    'pool-84b067d693785dd0c8d76d95c58086128157c287c15ebc19741231b6d0485df5', -- MF6
+    'pool-319f53ced020a9feb38e760025c5ed686a967717f9134292ad3fb74bd92e0bdc', -- MF7
+    'pool-89132d7b6914d14ecb00d054776dd8d932f365c21e612bff5572f11026737293']; -- MF8
   harness constant text := '39ea6646b8738b42d2dec31bfe8f9ae8afe11bb8';
   terms constant text := 'sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1';
   r record;
@@ -36,7 +112,6 @@ DECLARE
   mini_ids text[] := '{}';
   digests text[] := '{}';
   bindings text[] := '{}';
-  expected_pools text;
   predicates text := '';
   predecessor text;
   extended text;
@@ -430,36 +505,24 @@ BEGIN
            FROM unnest(bindings) b) <> '3270896a61e030294372a8d95012649caed1d4491fbf0c297da79ab6417dc682'
   THEN RAISE EXCEPTION 'contrast registration binding, count or ceiling changed'; END IF;
 
-  -- Migration 996 ended every protected list with the same eight Mini batches.
-  -- Dispatch extends the Mini exception only. The remaining lists require all new IDs.
-  SELECT string_agg(quote_literal(v),',' ORDER BY i) INTO predecessor
-    FROM unnest(prior) WITH ORDINALITY AS t(v,i);
-  -- Check every earlier pool ID in occurrence order, including repeats. Ignore
-  -- only this registration's own IDs on re-application. Preserve unrelated code.
-  FOR f,expected,expected_pools IN SELECT * FROM (VALUES
-    ('public.collection_governed_claim_v1(uuid,text,text,text,text,jsonb,jsonb,jsonb,jsonb,text,text,bigint,jsonb)'::regprocedure,1,
-     'd5fcc5cf867be9d29d0e9f6a01fc8443740545d0febc6a7dfa02ec8a0f170fee'),
-    ('public.collection_verified_generator_bill_v1(uuid)'::regprocedure,1,
-     '04c0ff3292c7231c256ea72c3d6017cdc76a5aaae8592209987dc47a4b62c6aa'),
-    ('public.collection_reward_job_guard_v1()'::regprocedure,2,
-     '8f5544966e184f52d3a561fb9cdcb85c561ce2c7456cfc1a42473b0c0abe9987'),
-    ('public.collection_evaluation_release_v1(text)'::regprocedure,2,
-     '141e47ea1f369b52fe1d28b960609773835809c11bcde864b05135695710fcdb'),
-    ('public.collection_held_evaluation_draws_v1()'::regprocedure,1,
-     '41212d1f11c7b5185fe4048a5cc685e6edbc88d8ee3061552ff32ccff0ce3010'),
-    ('public.collection_evaluation_job_guard_v1()'::regprocedure,1,
-     '534386a84d1334f7a8ebfa2bd50bc9eeb3c736fae345bbebf0d4f66df66d8d5f'),
-    ('public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure,2,
-     '56ea225a56ad6bc6a83961ed6b7e8188ca2c3e09661cbe81f16f25cb4b2a4e61'),
-    (dispatch,1,
-     'ae8f391be88e9b4aafec56f03002ba44b9a1b6eb84e6dbc0a1307b8098987294')
-  ) AS target(fn,n,pools_hash) LOOP
+  -- Require the full earlier skill list in each guard, even where unrelated
+  -- recovery predicates reference some of the same IDs. Never edit those.
+  FOR f,expected IN SELECT * FROM (VALUES
+    ('public.collection_governed_claim_v1(uuid,text,text,text,text,jsonb,jsonb,jsonb,jsonb,text,text,bigint,jsonb)'::regprocedure,1),
+    ('public.collection_verified_generator_bill_v1(uuid)'::regprocedure,1),
+    ('public.collection_reward_job_guard_v1()'::regprocedure,2),
+    ('public.collection_evaluation_release_v1(text)'::regprocedure,2),
+    ('public.collection_held_evaluation_draws_v1()'::regprocedure,1),
+    ('public.collection_evaluation_job_guard_v1()'::regprocedure,1),
+    ('public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure,2),
+    (dispatch,1)
+  ) AS target(fn,n) LOOP
+    SELECT string_agg(quote_literal(v),',' ORDER BY i) INTO predecessor
+      FROM unnest(prior) WITH ORDINALITY AS t(v,i)
+     WHERE f<>dispatch OR i=ANY(ARRAY[1,2,3,4,5,24,25,26,27,28,30,31,33,34,36,37,38,39,40,41,42,43,50,51,52,58,64,70,76,77,78,79,80,81,82,83]);
     SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs
       FROM pg_proc p WHERE p.oid=f AND p.proowner='lab_arena_owner'::regrole;
-    IF (SELECT encode(sha256(convert_to(string_agg(m[1],',' ORDER BY i),'UTF8')),'hex')
-          FROM regexp_matches(body,'pool-[0-9a-f]{64}','g') WITH ORDINALITY AS t(m,i)
-         WHERE NOT (m[1]=ANY(ids))) IS DISTINCT FROM expected_pools
-       OR cardinality(string_to_array(body,predecessor))<>expected+1
+    IF cardinality(string_to_array(body,predecessor))<>expected+1
     THEN RAISE EXCEPTION 'unexpected 996 predecessor in %',f; END IF;
     IF f=dispatch AND strpos(body,format('(p_model=%L AND p_route=%L AND j.batch_id NOT IN (',
         'thinkingmachines/inkling-2-mini','primeintellect/flex'))=0
@@ -487,9 +550,6 @@ BEGIN
      AND conname='collection_synthetic_key_scope' AND contype='c';
   SELECT count(*) INTO registered FROM unnest(ids) v WHERE strpos(body,v)>0;
   IF registered NOT IN (0,160) OR EXISTS (SELECT FROM unnest(prior) v WHERE strpos(body,v)=0)
-     OR (SELECT encode(sha256(convert_to(string_agg(m[1],',' ORDER BY i),'UTF8')),'hex')
-          FROM regexp_matches(body,'pool-[0-9a-f]{64}','g') WITH ORDINALITY AS t(m,i)
-         WHERE NOT (m[1]=ANY(ids))) IS DISTINCT FROM '03abf5a28e0bc48f02ef6bcfaf58afc18ede66eab9509e154490fd9b0f9ed055'
   THEN RAISE EXCEPTION 'unexpected contrast synthetic-key predecessor'; END IF;
   IF registered=0 THEN
     ALTER TABLE public.collection_jobs DROP CONSTRAINT collection_synthetic_key_scope;
@@ -501,7 +561,7 @@ END $register$;
 DO $restore_acl$
 DECLARE state record;
 BEGIN
- SELECT * INTO STRICT state FROM eval_998_acl;
+ SELECT * INTO STRICT state FROM eval_999_acl;
  IF NOT state.had_create THEN REVOKE CREATE ON SCHEMA public FROM lab_arena_owner; END IF;
  IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM state.nspacl THEN
    RAISE EXCEPTION 'public schema privileges changed';

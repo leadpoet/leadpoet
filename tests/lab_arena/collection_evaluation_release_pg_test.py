@@ -2658,7 +2658,134 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     install(p, 995)
     check_skill_registration(996, FRAGMENT_ROSTERS, 8)
     install(p, 997)
-    check_skill_registration(998, CONTRAST_ROSTERS, 160)
+    # 998 is deliberately inert until the owner presents the independent
+    # resume/journal/API digests in one activation transaction.  Applying it
+    # twice must not select or create any Mini work.
+    install(p, 998)
+    install(p, 998)
+    assert not p.sql("SELECT arena_ops.mini_fragment_recovery_active_v1()", owner=True)
+    assert p.sql("SELECT count(*) FROM public.collection_selected_slots WHERE batch_id=ANY(%s)",
+                 ([r.batch_id() for r in FRAGMENT_ROSTERS],), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM public.collection_jobs WHERE batch_id=ANY(%s)",
+                 ([r.batch_id() for r in FRAGMENT_ROSTERS],), owner=True) == 0
+    assert p.sql("SELECT jsonb_agg(convalidated ORDER BY conname) FROM pg_constraint "
+                 "WHERE conrelid='public.collection_jobs'::regclass "
+                 "AND conname IN ('collection_jobs_check5','collection_synthetic_key_scope')",
+                 owner=True) == [True, True]
+    with pytest.raises(p.driver.Error, match="SQL evidence is incomplete"):
+        p.sql("SELECT arena_ops.activate_mini_fragment_recovery_v1(%s,%s,%s)",
+              ("116a4fb2ff1128c2dcdf0df7b9b727bf727ee9a2e737f2bd6ea915ebbefff7a0",
+               "fe4e3cb739b5ce94bd56453f94b0e704d6a490de283599858b71bcec0ed5c5df",
+               "ec11ba02f52dce10e3a8c247820403594864c93aafc5a6f8f605e533b97b3ad3"), owner=True)
+
+    # Build the SQL proof in this disposable database with native leases.  The
+    # job hashes are fixture-local; every other target field stays pinned to
+    # the 998 manifest so this exercises the same exact-row proof.
+    targets = p.sql(
+        "SELECT jsonb_agg(to_jsonb(t) ORDER BY batch_id,slot) "
+        "FROM arena_ops.mini_fragment_recovery_targets_v1() t", owner=True)
+    target_by_slot = {(row["batch_id"], row["slot"]): row for row in targets}
+    local_jobs = {}
+    for roster in FRAGMENT_ROSTERS:
+        with TemporaryDirectory() as receipt_dir:
+            receipt = Path(receipt_dir) / f"{roster.prefix}-canary.json"
+            scorecard_plan(roster.load(roster.manifest()), 0, receipt)
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                           (receipt.read_text(encoding="utf-8"),), owner=True)
+            assert result["changed_count"] == 2
+        cases = [roster.scenario_for(i) for i in range(roster.COUNT)]
+        models = [roster.MODEL] * roster.COUNT
+        caps = {roster.MODEL: roster.CAP_MICROUSD}
+        for slot in (0, 1):
+            job = claim_eval(roster.batch_id(), roster.SOURCE, cases, models, caps,
+                             roster.ROUTES, roster.MODEL)
+            assert (job["batch_id"], job["slot"], job["attempt"]) == (roster.batch_id(), slot, 1)
+            target = target_by_slot[(roster.batch_id(), slot)]
+            assert p.rpc("reserve_call", job["job_id"], token, target["request_id"],
+                         "openrouter", target["request_hash"], target["reserved_microusd"])["status"] == "reserved"
+            assert p.rpc("record_vault_call", job["job_id"], token, target["request_id"],
+                         digest(""), None, None, 0, None)
+            assert p.rpc("finish", job["job_id"], token, "failed", Json({}),
+                         target["artifact_sha256"], 205)["status"] == "failed"
+            local_jobs[(roster.batch_id(), slot)] = job["job_id"]
+
+    body = p.sql(
+        "SELECT pg_get_functiondef("
+        "'arena_ops.mini_fragment_recovery_targets_v1()'::regprocedure)", owner=True)
+    for key, job_id in local_jobs.items():
+        old_hash = target_by_slot[key]["job_sha256"]
+        body = body.replace("'" + old_hash + "'", "'" + digest(job_id) + "'")
+    p.sql(body, owner=True)
+    assert p.sql("SELECT count(*) FROM arena_ops.mini_fragment_recovery_targets_v1()", owner=True) == 16
+
+    activated = p.sql(
+        "SELECT arena_ops.activate_mini_fragment_recovery_v1(%s,%s,%s)",
+        ("116a4fb2ff1128c2dcdf0df7b9b727bf727ee9a2e737f2bd6ea915ebbefff7a0",
+         "fe4e3cb739b5ce94bd56453f94b0e704d6a490de283599858b71bcec0ed5c5df",
+         "ec11ba02f52dce10e3a8c247820403594864c93aafc5a6f8f605e533b97b3ad3"), owner=True)
+    assert activated["status"] == "activated" and activated["target_count"] == 16
+    assert p.sql("SELECT arena_ops.activate_mini_fragment_recovery_v1(%s,%s,%s)",
+                 ("116a4fb2ff1128c2dcdf0df7b9b727bf727ee9a2e737f2bd6ea915ebbefff7a0",
+                  "fe4e3cb739b5ce94bd56453f94b0e704d6a490de283599858b71bcec0ed5c5df",
+                  "ec11ba02f52dce10e3a8c247820403594864c93aafc5a6f8f605e533b97b3ad3"), owner=True)["status"] == "existing"
+
+    # Activation exposes the canary batch as one deduplicated hint row; no
+    # remainder is admitted until its ordinary signed remainder receipt.
+    probe = FRAGMENT_ROSTERS[0]
+    assert p.sql("SELECT count(*) FROM public.collection_hint_slots_v1() WHERE batch_id=%s",
+                 (probe.batch_id(),), owner=True) == 1
+
+    # One retry is paid and accepted; the second retry is deliberately failed.
+    # The canary must stay closed, and no remainder may be claimed or selected.
+    cases = [probe.scenario_for(i) for i in range(probe.COUNT)]
+    models = [probe.MODEL] * probe.COUNT
+    caps = {probe.MODEL: probe.CAP_MICROUSD}
+    retry0 = claim_eval(probe.batch_id(), probe.SOURCE, cases, models, caps, probe.ROUTES, probe.MODEL)
+    assert (retry0["slot"], retry0["attempt"]) == (0, 2)
+    settle_eval(retry0, probe.ROUTES[probe.MODEL], "fragment-retry-paid", roster=probe.batch_id(),
+                other_roster=FRAGMENT_ROSTERS[1].batch_id(), plain_refused=True)
+    retry1 = claim_eval(probe.batch_id(), probe.SOURCE, cases, models, caps, probe.ROUTES, probe.MODEL)
+    assert (retry1["slot"], retry1["attempt"]) == (1, 2)
+    assert p.rpc("finish", retry1["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+    assert p.sql("SELECT public.collection_evaluation_canary_complete_v1(%s)", (probe.batch_id(),), owner=True) is False
+    assert claim_eval(probe.batch_id(), probe.SOURCE, cases, models, caps, probe.ROUTES, probe.MODEL) is None
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s) AND slot>=2",
+                 ([r.batch_id() for r in FRAGMENT_ROSTERS],), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s) AND slot>=2",
+                 ([r.batch_id() for r in FRAGMENT_ROSTERS],), owner=True) == 0
+
+    # A separate batch proves the positive branch. Both recovered canaries are
+    # accepted, but slots 2 through 9 still need their separate signed receipt.
+    success = FRAGMENT_ROSTERS[1]
+    cases = [success.scenario_for(i) for i in range(success.COUNT)]
+    models = [success.MODEL] * success.COUNT
+    caps = {success.MODEL: success.CAP_MICROUSD}
+    retry0 = claim_eval(success.batch_id(), success.SOURCE, cases, models, caps,
+                        success.ROUTES, success.MODEL)
+    assert (retry0["slot"], retry0["attempt"]) == (0, 2)
+    settle_eval(retry0, success.ROUTES[success.MODEL], "fragment-success-0",
+                roster=success.batch_id(), other_roster=probe.batch_id(), plain_refused=True)
+    retry1 = claim_eval(success.batch_id(), success.SOURCE, cases, models, caps,
+                        success.ROUTES, success.MODEL)
+    assert (retry1["slot"], retry1["attempt"]) == (1, 2)
+    settle_eval(retry1, success.ROUTES[success.MODEL], "fragment-success-1",
+                roster=success.batch_id(), other_roster=probe.batch_id(), plain_refused=True)
+    assert p.sql("SELECT public.collection_evaluation_canary_complete_v1(%s)",
+                 (success.batch_id(),), owner=True) is True
+    assert claim_eval(success.batch_id(), success.SOURCE, cases, models, caps,
+                      success.ROUTES, success.MODEL) is None
+    with TemporaryDirectory() as receipt_dir:
+        remainder_path = Path(receipt_dir) / f"{success.prefix}-remainder.json"
+        assert scorecard_plan(success.load(success.manifest()), 2, remainder_path)["selected_slots"] == 8
+        result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                       (remainder_path.read_text(encoding="utf-8"),), owner=True)
+        assert result["changed_count"] == 8
+    remainder = claim_eval(success.batch_id(), success.SOURCE, cases, models, caps,
+                           success.ROUTES, success.MODEL)
+    assert (remainder["slot"], remainder["attempt"]) == (2, 1)
+    assert p.rpc("finish", remainder["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+
+    check_skill_registration(999, CONTRAST_ROSTERS, 160)
     routes = {r.MODEL: r for r in CONTRAST_ROSTERS}
     assert len(routes) == 10
     for sample in routes.values():

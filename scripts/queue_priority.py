@@ -1,7 +1,7 @@
 """Preview or prioritize a reviewed collection receipt with the caller's usual LabOperator SSO session."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -23,7 +23,41 @@ class QueuePriorityError(ValueError):
     """Operator-facing messages containing only public configuration details."""
 
 
+def _ready_batches(batches):
+    from scripts.collection_evaluation_readiness import ready_batches
+    return ready_batches(batches)
+
+
+def _guard(windows, apply):
+    if not apply:
+        return nullcontext()
+    from lab_arena.collection_base_skills import ROSTERS
+    from scripts.collection_queue_receipts import _unique, _reject_constant
+
+    known = {r.batch_id() for r in ROSTERS}
+    check = set()
+    for receipt, _ in windows:
+        doc = json.loads(receipt, object_pairs_hook=_unique, parse_constant=_reject_constant)
+        if not isinstance(doc, dict) or not isinstance(doc.get("slots"), list) or any(
+                not isinstance(row, list) or not row or not isinstance(row[0], str) for row in doc["slots"]):
+            raise QueuePriorityError("Invalid receipt slots")
+        batches = {row[0] for row in doc["slots"]}
+        # A stale local checkout cannot turn a new skill scope into an ordinary draw.
+        if str(doc.get("scope", "")).startswith("base-skills-") and not batches <= known:
+            raise QueuePriorityError("Unknown skill roster. Sync the operator checkout first.")
+        check.update(known & batches)
+    return _ready_batches(check) if check else nullcontext()
+
+
 def change_priority(receipt, port, ca_file, apply, *, expected_additions=None):
+    return change_windows([(receipt, expected_additions)], port, ca_file, apply)[0]
+
+
+def change_windows(windows, port, ca_file, apply):
+    """Hold the live release steady until all reviewed sibling windows commit together."""
+    windows = tuple(windows)
+    if not windows or (len(windows) > 1 and any(type(n) is not int or n <= 0 for _, n in windows)):
+        raise QueuePriorityError("A pack needs exact per-window limits")
     if not 1 <= port <= 65535 or not ca_file.is_file():
         raise QueuePriorityError("An existing localhost tunnel and regional RDS CA file are required")
     session = gateway_iam_session(profile=DEFAULT_PROFILE)
@@ -34,7 +68,7 @@ def change_priority(receipt, port, ca_file, apply, *, expected_additions=None):
     value = secrets.get_secret_value(SecretId=SECRET, VersionStage="AWSCURRENT")
     if value.get("Name") != SECRET or not value.get("SecretString"):
         raise QueuePriorityError("Queue credential is unavailable")
-    with closing(psycopg2.connect(
+    with _guard(windows, apply) as ensure_live, closing(psycopg2.connect(
         host=HOST, hostaddr="127.0.0.1", port=port, user=DB_USER, dbname="postgres",
         password=value["SecretString"], sslmode="verify-full", sslrootcert=str(ca_file.resolve()),
         connect_timeout=10, application_name="arena_queue_" + identity["Arn"].rsplit("/", 1)[1],
@@ -43,18 +77,23 @@ def change_priority(receipt, port, ca_file, apply, *, expected_additions=None):
         with conn, conn.cursor() as cur:
             cur.execute("SET LOCAL lock_timeout='4s'")
             cur.execute("SET LOCAL statement_timeout='30s'")
-            cur.execute("SELECT arena_ops.prioritize_registered_draws(%s, %s)", (receipt, apply))
-            outcome = cur.fetchone()[0]
-            # Validate under the same transaction so a race rolls back the audit and writes.
-            if expected_additions is not None and (
-                not apply or expected_additions <= 0 or not outcome["applied"]
-                or outcome["scope_sha256"] != hashlib.sha256(receipt.encode()).hexdigest()
-                or outcome["slot_count"] != expected_additions
-                or outcome["changed_count"] != expected_additions
-                or outcome["action_counts"] != {"add": expected_additions}
-            ):
-                raise QueuePriorityError("Refill window changed before commit")
-            return outcome
+            results = []
+            for receipt, expected_additions in windows:
+                cur.execute("SELECT arena_ops.prioritize_registered_draws(%s, %s)", (receipt, apply))
+                outcome = cur.fetchone()[0]
+                # Validate under the same transaction so a race rolls back the audit and writes.
+                if expected_additions is not None and (
+                    type(expected_additions) is not int or expected_additions <= 0 or outcome["applied"] is not apply
+                    or outcome["scope_sha256"] != hashlib.sha256(receipt.encode()).hexdigest()
+                    or outcome["slot_count"] != expected_additions
+                    or (apply and outcome["changed_count"] != expected_additions)
+                    or outcome["action_counts"] != {"add": expected_additions}
+                ):
+                    raise QueuePriorityError("Refill window changed before commit")
+                results.append(outcome)
+            if ensure_live is not None:
+                ensure_live()
+            return results
 
 
 def main():

@@ -58,3 +58,63 @@ def test_connection_diagnostics_do_not_expose_private_values(monkeypatch, tmp_pa
     monkeypatch.setattr(queue, "change_priority", MagicMock(side_effect=ValueError("private-value")))
     assert queue.main() == 1
     assert "private-value" not in capsys.readouterr().err
+
+
+def test_offline_approval_cannot_select_a_stale_api(monkeypatch, tmp_path):
+    """The gateway may lag both the collector and export reader, even after staging."""
+    from lab_arena.collection_base_skills import FRAGMENT_ROSTERS
+    from scripts.collection_queue_receipts import prepare
+    import json
+
+    roster = FRAGMENT_ROSTERS[0]
+    slots = [[roster.batch_id(), i, roster.scenario_for(i), roster.MODEL, 1, roster.CAP_MICROUSD]
+             for i in (0, 1)]
+    raw = json.dumps(prepare(roster.ID + "-0-2", slots)[0], sort_keys=True, indent=2) + "\n"
+    ca = tmp_path / "ca.pem"
+    ca.touch()
+    session = MagicMock()
+    session.client.return_value.get_caller_identity.return_value = {"Arn": queue.ROLE_PREFIX + "gavin"}
+    session.client.return_value.get_secret_value.return_value = {"Name": queue.SECRET, "SecretString": "example"}
+    monkeypatch.setattr(queue, "gateway_iam_session", lambda profile: session)
+    connect = MagicMock()
+    monkeypatch.setattr(queue.psycopg2, "connect", connect)
+    guard = MagicMock(side_effect=ValueError("active API missing roster"))
+    monkeypatch.setattr(queue, "_ready_batches", guard, raising=False)
+    with pytest.raises(ValueError, match="active API"):
+        queue.change_priority(raw, 9999, ca, True)
+    guard.assert_called_once_with({roster.batch_id()})
+    connect.assert_not_called()
+
+    # A live probe must survive the SQL transaction. Both a lost lock and a changed
+    # second window roll back the entire pack, including the first audit entry.
+    import hashlib
+    guard.side_effect = None
+    check = guard.return_value.__enter__.return_value
+    conn = connect.return_value
+    cur = conn.cursor.return_value.__enter__.return_value
+    other = FRAGMENT_ROSTERS[1]
+    sibling = raw.replace(roster.batch_id(), other.batch_id()).replace(roster.prefix, other.prefix)
+    sibling = sibling.replace(roster.ID, other.ID)
+    windows = [(raw, 2), (sibling, 2)]
+    results = [(dict(applied=True, slot_count=2, changed_count=2, action_counts={"add": 2},
+                     scope_sha256=hashlib.sha256(r.encode()).hexdigest()),) for r, _ in windows]
+    cur.fetchone.side_effect = [results[0], results[0]]
+    with pytest.raises(queue.QueuePriorityError, match="before commit"):
+        queue.change_windows(windows, 9999, ca, True)
+    assert conn.__exit__.call_args.args[0] is queue.QueuePriorityError
+    guard.assert_called_with({roster.batch_id(), other.batch_id()})
+    cur.fetchone.side_effect = results
+    check.side_effect = ValueError("readiness lock lost")
+    with pytest.raises(ValueError, match="lock lost"):
+        queue.change_windows(windows, 9999, ca, True)
+    assert conn.__exit__.call_args.args[0] is ValueError
+    cur.fetchone.side_effect = results
+    check.side_effect = None
+    assert queue.change_windows(windows, 9999, ca, True) == [r for r, in results]
+    assert conn.__exit__.call_args.args[0] is None
+    guard.reset_mock()
+    with pytest.raises(ValueError, match="Unknown skill roster"):
+        queue.change_priority(raw.replace(roster.batch_id(), "pool-" + "0" * 64), 9999, ca, True)
+    with pytest.raises(ValueError, match="ambiguous receipt"):
+        queue.change_priority('{"slots": [], "slots": []}', 9999, ca, True)
+    guard.assert_not_called()

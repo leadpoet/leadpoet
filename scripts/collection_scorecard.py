@@ -1,5 +1,6 @@
 """Plan, install, stage or export a frozen SN71 scorecard evaluation."""
 import argparse
+from contextlib import nullcontext
 import json
 import os
 import subprocess
@@ -21,9 +22,12 @@ def _check_export_reader(directory, raw, batch):
     # Only public manifest bytes cross the boundary. No private inputs or keys.
     check = """
 import os, sys, json
+from pathlib import Path
 sys.path.insert(0, os.getcwd())
-from lab_arena.collection_experiment import load_experiment
-print(load_experiment(json.load(sys.stdin), "").batch_id)
+from lab_arena import collection_experiment as reader
+if Path(reader.__file__).resolve() != Path.cwd() / "lab_arena" / "collection_experiment.py":
+    raise ValueError("Reader loaded from outside the watch checkout")
+print(reader.load_experiment(json.load(sys.stdin), "").batch_id)
 """
     try:
         result = subprocess.run(
@@ -94,8 +98,14 @@ def cli(argv=None, *, roster=cards):
         if args.batch != spec.batch_id:
             parser.error("wrong scorecard batch")
         roster.installed(args.inputs)
-        _check_export_reader(args.directory, raw, spec.batch_id)
-        with lock_pool_directory(args.directory):
+        from lab_arena.collection_base_skills import Roster
+        guard = nullcontext()
+        if isinstance(roster, Roster) and args.directory.resolve() == (_COLLECTION / "pilot/paid/offers").resolve():
+            from scripts.collection_evaluation_readiness import host_guard
+            guard = host_guard([spec.batch_id], staged=False)
+        else:
+            _check_export_reader(args.directory, raw, spec.batch_id)
+        with guard, lock_pool_directory(args.directory):
             store_private_json(args.directory / (spec.batch_id + ".json"), raw)
         summary["staged"] = True
     elif args.command == "attempts":

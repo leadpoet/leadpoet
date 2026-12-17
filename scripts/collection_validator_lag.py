@@ -6,9 +6,12 @@ allocation rises, that lowers the miner's paid share.
 
 For each recent epoch boundary, this tool compares every permitted validator's
 weight vector in effect at that boundary with the reference validator's vector
-at the same boundary and at earlier boundaries. A lag of 0 means current. A lag
-of k means the vector equals the reference vector from k boundaries earlier.
-When the reference vector did not change, the lag cannot be determined.
+at the same boundary and at up to three earlier boundaries. A lag of 0 means
+current. A lag of k means the vector equals the reference vector from k
+boundaries earlier. When the matching reference vector repeats, the lag is
+reported as "undetermined" (it may be current) or ">=k" (it is behind by at
+least k). A vector that matches none of them, or no weights, is "unmatched".
+Stale stake counts only validators known to be behind, so it is a lower bound.
 
     python -m scripts.collection_validator_lag --epochs 8
 
@@ -33,28 +36,38 @@ def normalize(raw) -> Vector:
     return tuple(sorted((int(uid), int(weight)) for uid, weight in value))
 
 
-def classify(vector: Vector, history: Sequence[Vector]) -> Optional[int]:
-    """Return the lag of ``vector`` against ``history`` (newest first), or None.
+def classify(vector: Vector, history: Sequence[Vector]) -> Tuple[Optional[int], bool]:
+    """Return ``(lag, exact)`` for ``vector`` against ``history`` (newest first).
 
-    ``history[0]`` is the reference vector at this boundary. The result is the
-    smallest k with ``vector == history[k]``, provided that no newer reference
-    vector equals the same value. Otherwise the lag is undetermined.
+    ``history[0]`` is the reference vector at this boundary. ``lag`` is the smallest k up to
+    ``MAX_LAG`` with ``vector == history[k]``, or None when nothing matches or the vector is empty.
+    ``exact`` is False when the vector also equals another reference vector in that range, because
+    the reference repeated and the true lag could be any of the matching k.
     """
-    if not history:
-        return None
-    for k, reference in enumerate(history[:MAX_LAG + 1]):
-        if vector == reference:
-            return k if all(history[j] != reference for j in range(k)) else None
-    return None
+    if not vector:
+        return None, False
+    matches = [k for k, reference in enumerate(history[:MAX_LAG + 1]) if vector == reference]
+    if not matches:
+        return None, False
+    return matches[0], len(matches) == 1
 
 
-def determinable(history: Sequence[Vector]) -> bool:
-    """A lag is informative only when the current reference differs from the previous one."""
-    return len(history) > 1 and history[0] != history[1]
+def label(lag: Optional[int], exact: bool):
+    """The reported lag: an integer, "undetermined", ">=k" or "unmatched"."""
+    if lag is None:
+        return "unmatched"
+    if exact:
+        return lag
+    return "undetermined" if lag == 0 else f">={lag}"
+
+
+def stale(value) -> bool:
+    """True only for validators known to be behind."""
+    return (isinstance(value, int) and value > 0) or (isinstance(value, str) and value.startswith(">="))
 
 
 def boundaries(subtensor, netuid: int, count: int) -> List[int]:
-    """Return the latest ``count`` epoch boundary blocks, newest first."""
+    """Return the latest ``count`` epoch boundary blocks plus ``MAX_LAG`` older ones, newest first."""
     head = subtensor.get_current_block()
     block = int(getattr(subtensor.query_subtensor("LastMechansimStepBlock", block=head, params=[netuid]),
                         "value", 0))
@@ -62,7 +75,10 @@ def boundaries(subtensor, netuid: int, count: int) -> List[int]:
     while block > 0 and len(found) < count + MAX_LAG:
         found.append(block)
         previous = subtensor.query_subtensor("LastMechansimStepBlock", block=block - 1, params=[netuid])
-        block = int(getattr(previous, "value", 0))
+        previous = int(getattr(previous, "value", 0))
+        if previous >= block:
+            raise RuntimeError(f"epoch boundary did not decrease below block {block}")
+        block = previous
     return found
 
 
@@ -84,15 +100,15 @@ def report(epochs: Sequence[Mapping[str, object]], reference_uid: int, count: in
     for index, epoch in enumerate(epochs[:count]):
         history = references[index:]
         total = sum(epoch["stake"].values()) or 1.0
+        usable = bool(history and history[0])
         validators = []
         for uid in epoch["uids"]:
-            lag = classify(epoch["vectors"][uid], history)
+            lag = label(*classify(epoch["vectors"][uid], history)) if usable else "undetermined"
             validators.append(dict(uid=uid, hotkey=epoch["hotkeys"][uid],
-                                   stake_share=round(epoch["stake"][uid] / total, 6),
-                                   lag=lag if determinable(history) else "undetermined"))
-        stale = sum(v["stake_share"] for v in validators if isinstance(v["lag"], int) and v["lag"] > 0)
-        rows.append(dict(boundary=epoch["block"], determinable=determinable(history),
-                         stale_stake_share=round(stale, 6), validators=validators))
+                                   stake_share=round(epoch["stake"][uid] / total, 6), lag=lag))
+        behind = sum(v["stake_share"] for v in validators if stale(v["lag"]))
+        rows.append(dict(boundary=epoch["block"], reference_usable=usable,
+                         stale_stake_share=round(behind, 6), validators=validators))
     return rows
 
 
@@ -111,6 +127,8 @@ def main(argv=None) -> int:
 
     subtensor = bt.Subtensor(network=args.network)
     blocks = boundaries(subtensor, args.netuid, args.epochs)
+    if not blocks:
+        parser.exit(2, f"no epoch boundaries found for netuid {args.netuid} on {args.network}\n")
     epochs = [read_epoch(subtensor, args.netuid, block) for block in blocks]
     rows = report(epochs, args.reference_uid, args.epochs)
     if args.json:
@@ -118,12 +136,12 @@ def main(argv=None) -> int:
         print()
         return 0
     for row in rows:
-        if not row["determinable"]:
-            print(f"{row['boundary']}: reference vector unchanged; lag undetermined")
+        if not row["reference_usable"]:
+            print(f"{row['boundary']}: reference uid {args.reference_uid} has no weights; lag undetermined")
             continue
-        late = [f"uid {v['uid']} lag {v['lag']} ({100 * v['stake_share']:.2f}% stake)"
-                for v in row["validators"] if v["lag"] != 0]
-        print(f"{row['boundary']}: stale stake {100 * row['stale_stake_share']:.2f}%"
+        late = [f"uid {v['uid']} " + (v["lag"] if isinstance(v["lag"], str) else f"lag {v['lag']}")
+                + f" ({100 * v['stake_share']:.2f}% stake)" for v in row["validators"] if v["lag"] != 0]
+        print(f"{row['boundary']}: stale stake at least {100 * row['stale_stake_share']:.2f}%"
               + (": " + "; ".join(late) if late else ""))
     return 0
 

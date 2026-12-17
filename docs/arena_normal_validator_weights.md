@@ -95,10 +95,12 @@ python -m scripts.collection_validator_lag --epochs 8
 ```
 
 It compares each permitted validator's weights at each boundary with UID 0's
-vectors at that boundary and earlier ones. Lag 0 is current. A lag of 1 or more
-means the validator submitted an older epoch's vector. When UID 0's vector did
-not change between two boundaries, that boundary's lag is reported as
-undetermined.
+vectors at that boundary and up to three earlier ones. Lag 0 is current. A lag
+of 1 or more means the validator submitted an older epoch's vector. When UID
+0's matching vector repeats, the lag is "undetermined" (possibly current) or
+">=k" (behind by at least k). A vector that matches none of them, or no
+weights, is "unmatched". Stale stake counts only validators known to be behind,
+so it is a lower bound.
 
 Success requires finalized commitment/reveal readback,
 `LastUpdate`, the exact revealed vector, and unchanged rewarded UID ownership.

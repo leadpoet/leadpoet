@@ -65,9 +65,14 @@ node has fails the cycle, which retries on the next poll.
 Subnet 71 uses commit-reveal with a one-epoch reveal period. Weights that are
 visible on chain were committed for an earlier epoch. A validator that copies
 another validator's revealed weights therefore submits a vector that is at
-least one epoch old. When miners' current allocation rises, the old vector
-gives them a lower share and they are underpaid. When it falls, the old vector
-pays miners whose work has stopped.
+least one epoch old.
+
+Yuma consensus clips each validator's weights at the stake-weighted consensus,
+so an old vector never gives a miner more than the current validators do. When
+a miner's allocation rises, the old vector gives it a lower share and it is
+underpaid. When an allocation falls, the clipped weight is renormalized across
+all miners, so the payout runs slightly above its reference. The copier also
+loses validator trust and dividends.
 
 In December 2026, UIDs 72 and 250 held about 16% of validator stake. At every
 boundary from 9,738,756 to 9,740,556 (quotes 27038 to 27043), UID 72 submitted
@@ -77,12 +82,26 @@ received 97.5% of its 1.30× reference over those six quotes. Most of the
 shortfall fell in the epochs where volume rose. The quotes and the 1.30×
 terms were unchanged; only the lagged vectors reduced the payout.
 
+Over quotes 27038 to 27052, a replay of Yuma's clipping and normalization from
+chain weights matched the on-chain incentive at every boundary. Making UIDs 72
+and 250 current in that replay removed each payout's deviation from its
+reference: from −15.9% to +2.1% per payout, −1.1% net over the 15 payouts.
+Their validator trust was 0.83 to 0.98, and their dividends per unit of stake
+were about 10% (UID 72) and 12% (UID 250) below those of the current validators.
+
 To be current, use one of these:
 
 - Run the official client (`neurons/validator.py`). It fetches the signed
   state for the current settlement epoch, commits inside that state's
-  window, and verifies the reveal.
-- Delegate through a child hotkey to a validator that runs it.
+  window, and verifies the reveal. Weights run even on a host without the
+  scoring sandbox.
+- Point a child hotkey at a validator that is current. A parent that already
+  delegates its SN71 stake through a child replaces it from the parent's
+  coldkey with
+  `btcli stake child set --netuid 71 --children CHILD --proportions 1.0 --hotkey PARENT`.
+  The change takes effect after one tempo (360 blocks). The child then sets
+  weights for the parent's stake and keeps its child take from the parent's
+  dividends. Use the check below to confirm that the child is current.
 
 Do not copy weights from the chain, from a metagraph snapshot or from another
 validator, even with a short delay. Each epoch's state is signed by the

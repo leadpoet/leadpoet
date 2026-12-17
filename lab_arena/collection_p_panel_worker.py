@@ -4,6 +4,7 @@ A lease runs, replays and reports under its stage's action protocol (`p_spec.sta
 staged tree is the same for both protocols.
 """
 import json
+import subprocess
 import sys
 import time
 from functools import partial
@@ -14,6 +15,7 @@ from lab_arena import collection_p_panel_spec as p_spec
 from lab_arena import p_panel_engine as engine
 from lab_arena import p_panel_campaign as campaign
 from lab_arena import p_panel_cases as cases
+from lab_arena import p_panel_rescore as rescore_rules
 from lab_arena.collection_broker import CollectionBroker
 from lab_arena.collection_experiment import finish_pool_job
 from lab_arena.collection_journal import CampaignExchanges, interrupted_usage
@@ -156,8 +158,29 @@ def blinded_summary(report):
     return summary
 
 
-def report_jobs(harness, jobs, objects, stage):
+def rescore(harness, requests, protocol="v1"):
+    """Audited grades for stored contact P-panel runs, one per (unit, contents, end) request, in order."""
+    if not requests:
+        return []
+    files = cases.manifest(protocol)["files"]
+    runner = Path(cases.__file__).with_name("p_panel_rescore_runner.py")
+    body = "".join(json.dumps({"unit": unit, "contents": contents, "end": end, "files": files}) + "\n"
+                   for unit, contents, end in requests)
+    done = subprocess.run([sys.executable, "-I", "-S", "-B", str(runner), str(harness)], input=body,
+                          capture_output=True, text=True, timeout=cases.ENGINE_TIMEOUT_SECONDS * len(requests),
+                          check=False)
+    results = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
+    if done.returncode or len(results) != len(requests) or any("error" in r for r in results):
+        raise ValueError("P-panel audited re-score failed")
+    return results
+
+
+def report_jobs(harness, jobs, objects, stage, *, audit=False):
     """One row per slot of the stage, in slot order. Poet computes pass rates and gaps from it.
+
+    With `audit`, v1 contact-P9 and contact-P10 rows also carry `audited`: the frozen grader's pass and hard fail
+    beside the audited re-score (`p_panel_rescore`): wrong-alias releases as failures, the closing-summary flag
+    and, on P10, the tie ruling.
 
     `accepted` rows come only from a replay-verified artifact. `failed` is a lease that ended
     without one; `not_run` is a slot with no finished lease. No verdict text or model content.
@@ -175,7 +198,7 @@ def report_jobs(harness, jobs, objects, stage):
         if (job["batch_id"], job["model"], job["scenario_id"]) != (batch, slots[slot][3], slots[slot][2]):
             raise ValueError("P-panel report job differs from the frozen roster")
         by_slot[slot] = job
-    rows = []
+    rows, pending = [], []
     for slot, (_, _, scenario, model, _, _) in enumerate(slots):
         unit = roster.unit_for_slot(slot)
         row = {"slot": slot, "unit": unit, "scenario_id": scenario, "model": model, "status": "not_run",
@@ -209,10 +232,17 @@ def report_jobs(harness, jobs, objects, stage):
                        settled_microusd=settled)
             if off:
                 row.update(reasoning_off_check(artifact["exchanges"]))
+            if audit and protocol == "v1" and unit.rpartition(":")[0] in rescore_rules.CONTACT_PANELS:
+                contents, end = rescore_rules.contents_from_exchanges(artifact["exchanges"], grade["finish"])
+                pending.append((row, (unit, contents, end)))
         elif status != "running":
             settled, complete = _failed_bill(objects, batch, job)
             row.update(status="failed", settled_microusd=settled, billing_complete=complete)
         rows.append(row)
+    for (row, _), audited in zip(pending, rescore(harness, [request for _, request in pending], protocol)):
+        if (audited["frozen_passed"], audited["frozen_hard_fail"]) != (row["passed"], row["hard_fail"]):
+            raise ValueError("P-panel audited re-score differs from the replayed grade")
+        row["audited"] = audited
     report = {"schema": REPORT_SCHEMA, "batch": batch, "stage": stage, "use": "evaluation_only",
               "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.pins(protocol)[0], "rows": rows}
     if retention:

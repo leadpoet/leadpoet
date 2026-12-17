@@ -28,6 +28,7 @@ from lab_arena import p_panel_cases as cases
 from lab_arena import ranked_campaign
 from lab_arena.evaluation_request_options import with_options
 from lab_arena.ranked_campaign import DEEPSEEK_V41_FLASH_1214 as FLASH, DEEPSEEK_V4_PRO as PRO, KIMI_K31_PRO, digest
+from lab_arena.ranked_campaign import GLM_54 as GLM, MINIMAX_M3 as MINIMAX
 from lead_order_vault import envelope
 from scripts.collection_p_panel import preview
 
@@ -68,6 +69,11 @@ for _name, _route in PICK.items():
                                              ("p8_off", "heldout-P8", "v2", True), ("p10", "contact-P10", "v1", False),
                                              ("p9", "contact-P9", "v1", False), ("p8", "heldout-P8", "v2", False)):
         STAGES[f"flash1214_pick_{_name}_{_suffix}"] = (_panel, _protocol, FLASH, _route, _off, 1)
+# The open-serving screen (Poet card open-serving-p9-screen-2026-12-16): provider-default reasoning on contact-P9.
+SERVING = {"serving_kimi_p9": (KIMI_K31_PRO, "deepinfra/bf16"), "serving_glm_p9": (GLM, "primeintellect"),
+           "serving_pro_p9": (PRO, "deepinfra/fp8"), "serving_minimax_p9": (MINIMAX, "parasail/fast")}
+for _stage, (_model, _route) in SERVING.items():
+    STAGES[_stage] = ("contact-P9", "v1", _model, _route, False, 2)
 RETIRED = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off", "flash1214_p10", "flash1214_p9", "flash1214_p8",
            "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
            "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8",
@@ -108,9 +114,11 @@ def test_each_single_model_stage_runs_its_panel_once_at_the_capped_slot(stage):
     reasoning = ("off (effort none)" if model == FLASH else "off") if off else "provider_default"
     assert manifest["settings"]["provider_reasoning"] == reasoning
     assert manifest["settings"]["action_protocol"] == cases.ACTION_PROTOCOLS[protocol]
+    experiment = spec.SERVING_EXPERIMENT if stage in SERVING else spec.OFF_EXPERIMENT
     assert (manifest["experiment"], manifest["use"], manifest["mode"], manifest["reward_rate_bps"]) == (
-        spec.OFF_EXPERIMENT, "evaluation_only", "live", 13000)
-    assert manifest["split"] == ("open_teacher_reasoning_off_read" if off else "open_teacher_provider_default_read")
+        experiment, "evaluation_only", "live", 13000)
+    assert manifest["split"] == ("open_serving_screen" if stage in SERVING else "open_teacher_reasoning_off_read"
+                                 if off else "open_teacher_provider_default_read")
     # Same units, in the same order, as the frontier arm's roster for this panel.
     assert [row[2] for row in slots] == [row[2] for row in spec.plan(OPUS[panel])[2]]
     receipt, summary = preview(stage, "canary")
@@ -272,9 +280,9 @@ def test_each_request_is_bound_to_its_own_stage_batch_and_priced_on_its_route(ga
     assert name == "collection_consume_evaluation_request_v1" and args["p_batch"] == spec.batch_id(stage)
     assert (args["p_scenario"], args["p_model"], args["p_hash"]) == (
         cases.scenario_id(UNIT_OF[panel]), model, doc["request_hash"])
-    # Flash 1214 is off its ranked route, so its own roster prices it (strict zero retention, no allowance).
-    # Kimi runs on its ranked route, which prices it as every ranked evaluation.
-    assert gate == [(model, route, stage if model == FLASH else None)]
+    # Flash 1214, GLM 5.4 and MiniMax M3 are off any ranked route, so their own roster prices them (strict zero
+    # retention, no allowance). Kimi and V4 Pro run on their ranked routes, which price them as every ranked evaluation.
+    assert gate == [(model, route, stage if model in (FLASH, GLM, MINIMAX) else None)]
 
 
 REFUSALS = {
@@ -295,6 +303,13 @@ REFUSALS = {
                                      off=True, route="cohere/fp8", protocol="v2"), "policy"),
     # DeepSeek V4 Pro has no reasoning-off stage on heldout-P8.
     "pro_off_p8": (lambda: _doc(PRO, P8, off=True, route="deepinfra/fp8", protocol="v2"), "policy"),
+    # The serving screen's new models run only on their own contact-P9 stage, on its one route, reasoning on.
+    "glm_p10": (lambda: _doc(GLM, P10, off=False, route="primeintellect"), "policy"),
+    "glm_other_route": (lambda: _doc(GLM, P9, off=False, route="mistral/nvfp4"), "policy"),
+    "glm_off": (lambda: _doc(GLM, P9, off=True, route="primeintellect"), "wire"),
+    "minimax_p8": (lambda: _doc(MINIMAX, P8, off=False, route="parasail/fast", protocol="v2"), "policy"),
+    "minimax_fp8_without_structured_output": (lambda: _doc(MINIMAX, P9, off=False, route="parasail/fp8"), "policy"),
+    "kimi_default_off_its_route": (lambda: _doc(KIMI_K31_PRO, P9, off=False, route="fireworks"), "policy"),
 }
 
 
@@ -336,6 +351,28 @@ def test_flash_1214_is_priced_only_under_the_strict_filter(monkeypatch):
     with pytest.raises(ValueError, match="structured output"):
         ranked_campaign.validate_catalog(FLASH, {**endpoint, "supported_parameters": ["max_tokens"]})
     assert ranked_campaign.REVISIONS[FLASH] == "deepseek/deepseek-v4.1-flash-20261214"
+
+
+def test_the_serving_models_are_priced_only_under_the_strict_filter_at_their_reviewed_tariffs():
+    from lab_arena import collection_prices
+
+    for stage, (model, route) in SERVING.items():
+        assert model not in collection_prices.SAFETY_RETENTION_ROSTERS.values()
+        assert not collection_prices.safety_retention_allowed(stage, spec.stage_routes(stage), model)
+        assert spec.stage_routes(stage) == {model: route} in ranked_campaign.EVALUATION_ROUTE_SETS
+    assert (ranked_campaign.REVISIONS[GLM], ranked_campaign.REVISIONS[MINIMAX]) == (
+        "z-ai/glm-5.4-20261202", "minimax/minimax-m3-20260531")
+    supported = ["response_format", "structured_outputs", "max_tokens", "reasoning"]
+    ranked_campaign.validate_catalog(GLM, {"supported_parameters": supported,
+                                           "pricing": {"prompt": "0.0000012", "completion": "0.000004"}})
+    ranked_campaign.validate_catalog(MINIMAX, {"supported_parameters": supported,
+                                               "pricing": {"prompt": "0.00000045", "completion": "0.0000018"}})
+    with pytest.raises(ValueError, match="tariff"):
+        ranked_campaign.validate_catalog(MINIMAX, {"supported_parameters": supported,
+                                                   "pricing": {"prompt": "0.0000005", "completion": "0.0000018"}})
+    with pytest.raises(ValueError, match="structured output"):
+        ranked_campaign.validate_catalog(MINIMAX, {"supported_parameters": ["max_tokens"],
+                                                   "pricing": {"prompt": "0.00000045", "completion": "0.0000018"}})
 
 
 def test_the_runner_never_claims_a_roster_whose_frozen_route_no_request_names():

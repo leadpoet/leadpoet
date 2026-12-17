@@ -544,7 +544,8 @@ def consume(database, document, caller):
                     or unit is None
                     or (protocol != "v1" and stage is None)
                     or (model in p_panel_campaign.FRONTIER_MODELS + p_panel_campaign.SOL_MODELS
-                        + p_panel_campaign.FLASH_1214_MODELS and stage is None and off_stage is None)
+                        + p_panel_campaign.FLASH_1214_MODELS + p_panel_campaign.SERVING_MODELS
+                        and stage is None and off_stage is None)
                     or "sha256:" + p_panel_cases.case(unit, protocol)["action_schema_sha256"]
                     != document["response_schema_sha256"]
                     or (stage is not None and (model not in collection_p_panel_spec.stage_models(stage)
@@ -580,7 +581,8 @@ def consume(database, document, caller):
                 stage = off_stage
             p_panel_batch = collection_p_panel_spec.batch_id(stage) if stage is not None else None
             if p_panel_batch is None and model in (p_panel_campaign.FRONTIER_MODELS + p_panel_campaign.SOL_MODELS
-                                                   + p_panel_campaign.FLASH_1214_MODELS):
+                                                   + p_panel_campaign.FLASH_1214_MODELS
+                                                   + p_panel_campaign.SERVING_MODELS):
                 # These models run only on their own named stages, never on the job-row path.
                 raise ValueError("standing_vault_invalid_evaluation_policy")
             # Sol is priced only through its own roster's named safety-retention allowance. A model off

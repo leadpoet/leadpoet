@@ -2608,3 +2608,32 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     settle_eval(job, sample.ROUTES[sample.MODEL], "calibration-0", roster=sample.batch_id(),
                 other_roster=decision_ids[0], plain_refused=True, extra_turn_blocked=True)
     assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
+
+    # Migration 993: the open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16). Four
+    # single-model rosters at provider-default reasoning, each on its one strict zero-retention route. Only the
+    # ten-unit audit pilot is approved: the canary (slots 0-1) first, then slots 2-5 and 6-9; nothing after.
+    install(p, 992)  # the base-skill boundary rosters, which production applied first
+    install(p, 993)
+    install(p, 993)
+    serving = collection_p_panel_spec.SERVING_STAGES
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s", ("SN71 P-panel open-serving screen %",), owner=True) == [
+                     12, 40, 6_000_000]
+    run_solo_canaries(serving)
+    for stage in serving:
+        (model, _), = collection_p_panel_spec.stage_routes(stage).items()
+        nb_batch, nb_cases = named_rosters[stage][:2]
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "slots:2-10", True)
+        for first, end in ((2, 6), (6, 10)):
+            selected = prioritize(stage, f"slots:{first}-{end}", True)
+            assert (selected["applied"], selected["slot_count"]) == (True, end - first)
+            for slot in range(first, end):
+                job = claim_named(stage, model)
+                assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                    nb_batch, slot, nb_cases[slot], 150_000)
+                settle_eval(job, named_rosters[stage][4][model], f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                            roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+        assert claim_named(stage, model) is None
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "slots:10-26", True)

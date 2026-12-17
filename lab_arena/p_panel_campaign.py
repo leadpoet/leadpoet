@@ -53,7 +53,11 @@ ROSTER_CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in
 # route. The Cloudflare, parasail/fp8 and crusoe/fp8 stages before them are retired
 # (collection_p_panel_spec.RETIRED_STAGES).
 FLASH_1214_MODELS = (ranked_campaign.DEEPSEEK_V41_FLASH_1214,)
-DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS + SOL_MODELS + FLASH_1214_MODELS
+# The open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16) adds GLM 5.4 and MiniMax M3 at
+# provider-default reasoning, each on its own named stage only (ranked_campaign.P_PANEL_SERVING_ROUTES). Kimi K3.1
+# Pro and DeepSeek V4 Pro are already roster models and keep their ranked routes.
+SERVING_MODELS = tuple(ranked_campaign.P_PANEL_SERVING_ROUTES)
+DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS + SOL_MODELS + FLASH_1214_MODELS + SERVING_MODELS
 # A P-panel request's route where it differs from the model's ranked route: GPT-6.2 Sol's P-panel requests
 # name "openai" (December 15, Gavin), its azure route having stalled; Sol's ranked lanes keep azure.
 DEFAULT_ROUTE_OVERRIDES = dict(ranked_campaign.P_PANEL_SOL_OPENAI_ROUTES)
@@ -303,5 +307,5 @@ def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, s
 
 __all__ = ["CAPS_MICROUSD", "DEFAULT_MODELS", "DEFAULT_ROUTE_OVERRIDES", "DEFAULT_ROUTES", "EXTRA_LIVE_ROUTES", "FLASH_1214_MODELS", "FRONTIER_MODELS", "GRADED_ENDS", "MAX_OUTPUT_TOKENS", "MODELS", "OFF_CAP_MICROUSD", "OFF_MODELS",
            "OFF_ROUTES", "OFF_TEACHER_PAIRS", "PPanelCampaignError", "REASONING_OFF_OPTIONS", "RETIRED_ROUTES", "ROSTER_CAPS_MICROUSD", "ROSTER_MODELS",
-           "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT", "SOL_MODELS", "TEACHER_PAIRS", "build_request",
+           "ROSTER_ROUTES", "ROUTES", "SCHEMA", "SECONDS_PER_UNIT", "SERVING_MODELS", "SOL_MODELS", "TEACHER_PAIRS", "build_request",
            "live_routes", "provider_policy", "reasoning_trace", "replay", "route", "run_case", "wire_hash"]

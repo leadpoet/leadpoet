@@ -18,6 +18,10 @@ DEEPSEEK_V41_FLASH = "deepseek/deepseek-v4.1-flash-1017"
 # ALL_ROUTES: every route map that equals ALL_ROUTES keeps its exact keys.
 DEEPSEEK_V41_FLASH_1214 = "deepseek/deepseek-v4.1-flash-1214"
 INKLING_SMALL = "thinkingmachines/inkling-2-small"
+# The open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16) runs these two only on
+# their own P-panel rosters (P_PANEL_SERVING_ROUTES), so they are not in ALL_ROUTES either.
+GLM_54 = "z-ai/glm-5.4"
+MINIMAX_M3 = "minimax/minimax-m3"
 LUNA = "openai/gpt-6-luna"
 MODELS = (SONNET, OPUS)
 GATE0_MODELS = (MINI, SOL)
@@ -153,6 +157,16 @@ P_PANEL_FLASH_1214_ROUTES = P_PANEL_FLASH_1214_PICK_ROUTES[0]
 # The open-teacher read's wave 1, roster B (Poet PR 687): Kimi K3.1 Pro alone, reasoning off, on its
 # ranked route deepinfra/bf16 (structured output), not on the pair stage's baseten/fp8 (none).
 P_PANEL_KIMI_ROUTES = {KIMI_K31_PRO: ALL_ROUTES[KIMI_K31_PRO]}
+# The open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16): four open models at provider-
+# default reasoning, one route each, every one in OpenRouter's strict zero-retention list without safety retention,
+# status 0, with structured output and token limits (December 16). Kimi K3.1 Pro (deepinfra/bf16) and DeepSeek V4
+# Pro (deepinfra/fp8) keep their ranked routes. GLM 5.4 has no eligible fp8-or-better route that publishes its
+# precision (baseten/fp8 lacks structured output, z-ai/fp8 is not zero-retention), so it takes primeintellect, whose
+# precision is unpublished, ahead of mistral/nvfp4. MiniMax M3 takes parasail/fast (fp8): its other fp8 routes lack
+# structured output.
+P_PANEL_GLM_ROUTES = {GLM_54: "primeintellect"}
+P_PANEL_MINIMAX_ROUTES = {MINIMAX_M3: "parasail/fast"}
+P_PANEL_SERVING_ROUTES = {**P_PANEL_GLM_ROUTES, **P_PANEL_MINIMAX_ROUTES}
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
 EVALUATION_ROUTE_SETS = (
@@ -166,7 +180,7 @@ EVALUATION_ROUTE_SETS = (
     GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, *EMAIL_RL_ROUTE_SETS,
     *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, P_PANEL_SOL_OPENAI_ROUTES, P_PANEL_PRO_ROUTES,
     P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES, P_PANEL_FLASH_1214_PARASAIL_ROUTES, P_PANEL_FLASH_1214_CRUSOE_ROUTES,
-    *P_PANEL_FLASH_1214_PICK_ROUTES[1:], P_PANEL_KIMI_ROUTES, ALL_ROUTES,
+    *P_PANEL_FLASH_1214_PICK_ROUTES[1:], P_PANEL_KIMI_ROUTES, P_PANEL_GLM_ROUTES, P_PANEL_MINIMAX_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -182,6 +196,8 @@ REVISIONS = {
     DEEPSEEK_V41_FLASH_1214: "deepseek/deepseek-v4.1-flash-20261214",
     INKLING_SMALL: "thinkingmachines/inkling-2-small-20261107",
     LUNA: LUNA + "-20260922",
+    GLM_54: "z-ai/glm-5.4-20261202",
+    MINIMAX_M3: "minimax/minimax-m3-20260531",
 }
 CAPS_MICROUSD = {
     SONNET: 3_890_000,
@@ -257,6 +273,10 @@ PRICE_LIMITS = {
     INKLING_SMALL: (0.5, 1.5),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.
     LUNA: (0.2, 0.75),
+    # primeintellect lists 1.2/4.0 and most other GLM 5.4 routes 1.4/4.4 on December 16; the ceiling is the latter.
+    GLM_54: (1.4, 4.4),
+    # parasail/fast lists 0.45/1.8 on December 16.
+    MINIMAX_M3: (0.45, 1.8),
 }
 REQUIRED_PARAMETERS = {"response_format", "structured_outputs", "max_tokens"}
 _UTC_DAYS = frozenset(("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"))
@@ -264,7 +284,8 @@ _UTC_DAYS = frozenset(("monday", "tuesday", "wednesday", "thursday", "friday", "
 
 def provider_policy(model, frozen_route=None):
     prompt, completion = PRICE_LIMITS[model]
-    route = ALL_ROUTES[model] if model in ALL_ROUTES else P_PANEL_FLASH_1214_ROUTES[model]
+    route = (ALL_ROUTES[model] if model in ALL_ROUTES else P_PANEL_SERVING_ROUTES[model]
+             if model in P_PANEL_SERVING_ROUTES else P_PANEL_FLASH_1214_ROUTES[model])
     if frozen_route is not None and frozen_route != route:
         recovery_routes = RANKED_SONNET_KIMI_RECOVERY_ROUTE_SETS[1:]
         if model != KIMI_K31_PRO or frozen_route not in {routes[model] for routes in recovery_routes}:

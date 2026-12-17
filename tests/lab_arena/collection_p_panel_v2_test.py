@@ -1242,3 +1242,41 @@ def test_973_chains_onto_972_and_runs_all_six_rosters_on_the_picked_route():
         assert f"('{summary['scope_sha256']}',199,29850000::bigint)" in sql
         digests.append(summary["scope_sha256"])
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+
+
+def test_the_open_serving_screen_registers_four_rosters_and_approves_only_their_ten_unit_pilots():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-open-serving-p9-screen-rosters.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql = _sql(path)
+    assert number > 992 and _numbers().count(number) == 1
+    names = _constants(sql)
+    stages = spec.SERVING_STAGES
+    assert stages == ("serving_kimi_p9", "serving_glm_p9", "serving_pro_p9", "serving_minimax_p9")
+    assert all(names["pp_" + stage] == spec.batch_id(stage) for stage in stages)
+    # It appends to the tail 977 left on the named-batch lists and to 973's multi-turn list, and needs 991.
+    assert names["fl8"] == spec.batch_id("flash1214_pick_parasail_p8") and names["fl8"] in _sql(PARASAIL_PICK_ROSTERS)
+    assert f"THEN RAISE EXCEPTION 'migration {number} requires migration 991'; END IF;" in sql
+    assert names["mc8"] in (SCRIPTS / "991-mini-calibration-rosters.sql").read_text(encoding="utf-8")
+    units = re.search(r"^ units constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+    for stage in stages:
+        _, batch, slots = spec.plan(stage)
+        assert json.loads(units) == [slot[2] for slot in slots] and len(slots) == 200
+        assert [slot[2] for slot in slots] == [slot[2] for slot in spec.plan("flash1214_pick_parasail_p9")[2]]
+        (model, route), = spec.stage_routes(stage).items()
+        assert f"(pp_{stage},'{model}','{route}')" in sql and f"(pp_{stage},'{model}')" in sql
+        assert not spec.stage_reasoning_off(stage) and spec.canary_size(stage) == 2
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    assert "DELETE " not in sql.upper() and "UPDATE " not in sql.upper()
+    # Three receipts per roster: the canary (slots 0-1), slots 2-5 and slots 6-9. Nothing after slot 9.
+    assert "<> 12 THEN" in sql and sql.split("approved_scopes(", 1)[1].count("SN71 P-panel open-serving screen") == 24
+    digests = []
+    for stage in stages:
+        for scope, first, end in (("canary", 0, 2), ("slots:2-6", 2, 6), ("slots:6-10", 6, 10)):
+            receipt, summary = preview(stage, scope)
+            assert [row[1] for row in receipt["slots"]] == list(range(first, end))
+            assert f"('{summary['scope_sha256']}','SN71 P-panel open-serving screen " in sql
+            assert f"{end - first},{150_000 * (end - first)}::bigint)" in sql
+            digests.append(summary["scope_sha256"])
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)

@@ -199,12 +199,18 @@ def test_an_off_request_is_bound_to_its_own_stage_batch(gate, stage, unit, turn)
 
 
 def test_a_default_request_on_a_shared_route_keeps_the_job_row_path(gate):
-    # DeepSeek V4 Pro has one route for both; its default request never names an off batch.
+    # DeepSeek V4 Pro has one route for both; its default request never names an off batch. On contact-P10 it
+    # keeps the job-row path; on contact-P9 it binds to the open-serving screen's named stage (December 16).
     calls = []
-    _consume(_doc(DEEPSEEK_V4_PRO, off=False), calls)
+    _consume(_doc(DEEPSEEK_V4_PRO, P10, off=False), calls)
     [(name, args)] = calls
     assert name == "collection_consume_evaluation_request_v2" and "p_batch" not in args
-    assert gate == [(P9, DEEPSEEK_V4_PRO, False)]
+    assert gate == [(P10, DEEPSEEK_V4_PRO, False)]
+    calls.clear()
+    _consume(_doc(DEEPSEEK_V4_PRO, off=False), calls)
+    [(name, args)] = calls
+    assert name == "collection_consume_evaluation_request_v1"
+    assert args["p_batch"] == spec.batch_id("serving_pro_p9") != spec.batch_id("pro_p9_off")
 
 
 OFF_REFUSALS = {

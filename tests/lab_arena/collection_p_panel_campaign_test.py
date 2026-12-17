@@ -110,9 +110,11 @@ def test_every_roster_model_keeps_the_reviewed_ranked_policy_and_no_other_model_
     assert campaign.FRONTIER_MODELS == (ranked_campaign.OPUS,) and campaign.SOL_MODELS == (ranked_campaign.SOL,)
     assert campaign.DEFAULT_MODELS == (campaign.ROSTER_MODELS + campaign.FRONTIER_MODELS + campaign.SOL_MODELS
                                        + campaign.FLASH_1214_MODELS + campaign.SERVING_MODELS)
-    # The open-serving screen's two new models run on their own named stages only, on strict zero-retention routes.
-    assert campaign.SERVING_MODELS == (ranked_campaign.GLM_54, ranked_campaign.MINIMAX_M3)
-    for model, tag in (((ranked_campaign.GLM_54, "primeintellect"), (ranked_campaign.MINIMAX_M3, "parasail/fast"))):
+    # The open-serving screen's new models (and GLM 5.3 Flash's headroom read) run on their own named stages only,
+    # on strict zero-retention routes.
+    assert campaign.SERVING_MODELS == (ranked_campaign.GLM_54, ranked_campaign.MINIMAX_M3, ranked_campaign.GLM_53_FLASH)
+    for model, tag in ((ranked_campaign.GLM_54, "primeintellect"), (ranked_campaign.MINIMAX_M3, "parasail/fast"),
+                       (ranked_campaign.GLM_53_FLASH, "near-ai/fp8")):
         policy = campaign.provider_policy(model)
         assert model not in ranked_campaign.ALL_ROUTES and policy == ranked_campaign.provider_policy(model)
         assert (policy["only"], policy["zdr"], policy["data_collection"], policy["allow_fallbacks"]) == (

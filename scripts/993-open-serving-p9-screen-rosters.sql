@@ -27,7 +27,7 @@ SET LOCAL statement_timeout='60s';
 SELECT pg_advisory_xact_lock(hashtextextended('lab-arena-claim-control',0));
 SELECT pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
 
-CREATE TEMP TABLE eval_992_acl ON COMMIT DROP AS
+CREATE TEMP TABLE eval_993_acl ON COMMIT DROP AS
  SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE') AS had_create
  FROM pg_namespace WHERE nspname='public';
 GRANT CREATE ON SCHEMA public TO lab_arena_owner;
@@ -77,7 +77,7 @@ DECLARE
  f regprocedure; body text; attrs jsonb; expected integer; scope text;
 BEGIN
  IF NOT EXISTS (SELECT FROM public.collection_evaluation_rosters WHERE batch_id=mc8)
- THEN RAISE EXCEPTION 'migration 992 requires migration 991'; END IF;
+ THEN RAISE EXCEPTION 'migration 993 requires migration 991'; END IF;
  SELECT string_agg(quote_literal(v),',' ORDER BY i) INTO STRICT new_list FROM unnest(ids) WITH ORDINALITY t(v,i);
  -- 977 left this tail on each evaluation function's named-batch list; this migration appends its rosters.
  marker:=quote_literal(fl8)||','||quote_literal(t1)||','||quote_literal(t2)||')';
@@ -221,14 +221,14 @@ BEGIN
        ('f498def761a1f4f822d013270472999bb6a9b84126a8d89f5cff005ec1c0d788','SN71 P-panel open-serving screen MiniMax-M3 parasail/fast (fp8) provider-default contact-P9 units 3-6 (4 slots, PC9-s40000002..PC9-s40000005)',4,600000::bigint),
        ('27c47b0737a665c2b1871fe5632c2299dc5b2114f2677fa375ee0061ad353ae0','SN71 P-panel open-serving screen MiniMax-M3 parasail/fast (fp8) provider-default contact-P9 units 7-10 (4 slots, PC9-s40000006..PC9-s40000009)',4,600000::bigint)))
     <> 12 THEN
-  RAISE EXCEPTION 'approved 992 evaluation scopes differ';
+  RAISE EXCEPTION 'approved 993 evaluation scopes differ';
  END IF;
 END $register$;
 
 DO $restore_acl$
 DECLARE state record;
 BEGIN
- SELECT * INTO STRICT state FROM eval_992_acl;
+ SELECT * INTO STRICT state FROM eval_993_acl;
  IF NOT state.had_create THEN REVOKE CREATE ON SCHEMA public FROM lab_arena_owner; END IF;
  IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM state.nspacl THEN
    RAISE EXCEPTION 'public schema privileges changed';

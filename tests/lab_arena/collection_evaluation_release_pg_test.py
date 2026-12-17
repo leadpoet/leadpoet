@@ -2609,11 +2609,12 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                 other_roster=decision_ids[0], plain_refused=True, extra_turn_blocked=True)
     assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
 
-    # Migration 992: the open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16). Four
+    # Migration 993: the open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16). Four
     # single-model rosters at provider-default reasoning, each on its one strict zero-retention route. Only the
     # ten-unit audit pilot is approved: the canary (slots 0-1) first, then slots 2-5 and 6-9; nothing after.
-    install(p, 992)
-    install(p, 992)
+    install(p, 992)  # the base-skill boundary rosters, which production applied first
+    install(p, 993)
+    install(p, 993)
     serving = collection_p_panel_spec.SERVING_STAGES
     assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
                  "WHERE enabled AND purpose LIKE %s", ("SN71 P-panel open-serving screen %",), owner=True) == [

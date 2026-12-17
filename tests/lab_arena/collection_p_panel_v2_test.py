@@ -1250,7 +1250,7 @@ def test_the_open_serving_screen_registers_four_rosters_and_approves_only_their_
     (path,) = SCRIPTS.glob("*-open-serving-p9-screen-rosters.sql")
     number = int(path.name.split("-", 1)[0])
     sql = _sql(path)
-    assert number > 991 and _numbers().count(number) == 1
+    assert number > 992 and _numbers().count(number) == 1
     names = _constants(sql)
     stages = spec.SERVING_STAGES
     assert stages == ("serving_kimi_p9", "serving_glm_p9", "serving_pro_p9", "serving_minimax_p9")

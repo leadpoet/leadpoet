@@ -54,8 +54,12 @@ def _check_api(archive, expected):
     # cross the checkout boundary, never prompts, private answers or credentials.
     code = """
 import json, os, sys
+from pathlib import Path
 sys.path.insert(0, os.getcwd())
 from lab_arena import collection_base_skills as skills, collection_vault as vault
+for module in (skills, vault):
+    if Path(module.__file__).resolve() != Path.cwd() / "lab_arena" / (module.__name__.split(".")[-1] + ".py"):
+        raise ValueError("Arena code loaded from outside the serving release")
 for batch, scenario, model, wire, schema in json.load(sys.stdin):
     roster, match = vault._base_skill_request(skills.ROSTERS, model, wire)
     if roster.batch_id() != batch or match != (scenario, schema):

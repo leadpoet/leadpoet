@@ -22,9 +22,12 @@ def _check_export_reader(directory, raw, batch):
     # Only public manifest bytes cross the boundary. No private inputs or keys.
     check = """
 import os, sys, json
+from pathlib import Path
 sys.path.insert(0, os.getcwd())
-from lab_arena.collection_experiment import load_experiment
-print(load_experiment(json.load(sys.stdin), "").batch_id)
+from lab_arena import collection_experiment as reader
+if Path(reader.__file__).resolve() != Path.cwd() / "lab_arena" / "collection_experiment.py":
+    raise ValueError("Reader loaded from outside the watch checkout")
+print(reader.load_experiment(json.load(sys.stdin), "").batch_id)
 """
     try:
         result = subprocess.run(

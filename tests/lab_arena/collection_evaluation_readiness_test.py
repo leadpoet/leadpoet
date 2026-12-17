@@ -29,6 +29,32 @@ def test_actual_api_resolver_must_match_every_wire(monkeypatch):
             readiness._check_api(checkout, changed)
 
 
+def test_probe_rejects_code_resolved_outside_the_release(tmp_path, monkeypatch):
+    from scripts import collection_scorecard as operator
+
+    monkeypatch.setattr(readiness, "PYTHON", sys.executable)
+    monkeypatch.setattr(operator, "_COLLECTION", tmp_path)
+    watcher = tmp_path / "watch-runner"
+    watcher.mkdir()
+    # Reproduce an editable installation supplying the right code from the
+    # wrong directory, even under python -I.
+    package = tmp_path / "other-release" / "lab_arena"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "collection_experiment.py").write_text(
+        "from types import SimpleNamespace\n"
+        f"def load_experiment(*a): return SimpleNamespace(batch_id={BASE!r})\n")
+    (package / "collection_base_skills.py").write_text("ROSTERS = []\n")
+    (package / "collection_vault.py").write_text(
+        "from types import SimpleNamespace\n"
+        f"def _base_skill_request(*a): return SimpleNamespace(batch_id=lambda: {BASE!r}), ('s', 'schema')\n")
+    (watcher / "lab_arena").symlink_to(package, target_is_directory=True)
+    with pytest.raises(ValueError, match="Active Arena API"):
+        readiness._check_api(watcher, [[BASE, "s", ROSTER.MODEL, ROSTER.hashes[0], "schema"]])
+    with pytest.raises(ValueError, match="watch-runner"):
+        operator._check_export_reader(tmp_path / "pilot/paid/offers", ROSTER.manifest(), BASE)
+
+
 def test_running_api_that_predates_the_pack_blocks_stage(tmp_path, monkeypatch):
     from scripts import collection_scorecard as operator
 

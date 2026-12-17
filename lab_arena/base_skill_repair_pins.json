@@ -1,0 +1,502 @@
+[
+  {
+    "ID": "base-skills-repair-b1-a097",
+    "arm": "A097",
+    "block": "095538440dbf6b9b0897d5385184b58c7232d52e3c7ac081ac8184c4d3e6a0dc",
+    "cap": 101000,
+    "hashes": [
+      "7c8f07904b6052e8ecf07da8c9b20637ae0f26d2b58ff76e191239b3119d58d6",
+      "377eba7f229d7465498cbccc06436292add8c5c405a96f426fd277a41bb53a7b",
+      "a73474bbe73235d205317d4da7faf0172bb435dc5a6979849dc066b271330aec",
+      "9b1b6c69f2db7409fc32d478a43c179b8e2d962b96ecb1842e53d90ab512c577",
+      "92a8d123daa7b51662b24599d8160ce9f593dd04df738f210e9fb330d111693e",
+      "a9fc3d4214a98b710b649d242657f88da88509b436b589d6a23c217d63faf856",
+      "63bbf548bf6046f0ada600b6fba2362032e3c165a04ef2355311ccd34ff64a60",
+      "187694089b9888261936c96cb080c4e82b4a22e8f98764340fb76eb3d457f15b",
+      "dda3c3daf4550a389c0bc185e22233e28f8fe66d614f3e71b2bb31a1198adcbd",
+      "e94a0a6a55d7a17a1e4f2dc34bf3d45359851f88484bb6deb38fe79ef016334e"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "YB1097",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-repair-b1-a098",
+    "arm": "A098",
+    "block": "21716692589311bedfaca58277157bfb9638965d515037c3e3c4b856eed3cbea",
+    "cap": 50500,
+    "hashes": [
+      "cc433e5ad8548b09240d4d4cfc438116e6e02f278a184b6642f8873d4745c24c",
+      "fc26f65dac946225ee1ba55e1a2c130a7765ee1825ab0f1daa96c25e20840ccc",
+      "4b6d5c370d694cf428d5225f206b29299591f47e36c1a69e7fc01691ef879e24",
+      "53f9bde776600ae0c962f1481eb23709a8f8a36f34b1aa5e4a9a20b02c75b5ea",
+      "83db32592b87641f89fcfc175d2b09bd5eb210ffd83ebe9463fa8af099cd4855",
+      "784fffeeab8eeeeb3bdbdc8fce4be746fa5dda4eda9b55d5427f96323b24843b",
+      "b40815361fca9a3f35323cbba2f6b0b10ad74e801f6d280963d220f07ae2376e",
+      "1b8ff9d67ccf802ef04d78ccc96002799f3f48c8e8836ba1dfb5601fc30b6f42",
+      "f5220ace2fd114e285def32f75e921bbd8afe4ecc577dcebea0ed75001d59a88",
+      "6b3c8fe09cf1b3a676a8e675632e5e35c9f6a48ce0dfed597749be5394baf5a7"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "YB1098",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-repair-b1-a154",
+    "arm": "A154",
+    "block": "18ba043406f7dea24440077e7db2398cddd61e3377e54692bf65728b88a1acdd",
+    "cap": 13000,
+    "hashes": [
+      "28b57ef4af40af75bf9b19b0a6195fba1008ca3ef92fb3c26398b09f8c28ad90",
+      "e42e750a9644956ec13ce3a773a742802faf142f3d82d4912234b87d76a4efd0",
+      "4d98e65b28c3660ea678ab120b3864e440a965c3e08f6e711dde376618bc7d32",
+      "57d28e3aaf3f887de98c3bcd1138d4e0db8804ae7269575a37b4ae4b2b7a14ea",
+      "6e124b031303c86e7974f92b594ad8d4e05771466c63d4948ecbec3c44419c26",
+      "b8485e3bb9b14136e24b999c6dd88eaf2affd416497fb950e033efde6ab60cd9",
+      "00596eac79b1425e87af068dc46151b7912e969c66efc2b399fa386363f30b32",
+      "3cab09dc5c7701813e2f7e36e52363d7841a4a8c4b2e79b2c1e8a935ea560b5f",
+      "4f6500a3f5bedff844511f18a4b5731e0edbf7deeaff55a4df828db3fcb718d5",
+      "3c9f9a89c425b02e74c724d7fedcef2f1785ebcae3557a470937768d91887401"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "YB1154",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-repair-b1-a256",
+    "arm": "A256",
+    "block": "618ad9d95b55913d5946893c72c86f2c6964e65227e9d2b2d2f57c3bdf214ada",
+    "cap": 80500,
+    "hashes": [
+      "cd0d43963f3c99ed20b849697e3910117981d015166ea5316866e3d36fc42cb5",
+      "b9c8be4e1b1ff14ea98fcbf220a2d12000d70bfb9b54c89362a7a64dd8e9edc5",
+      "7f100fe0468a630b7cb2dbb6e70bd8b50c9dc14f64d4cfe975cebf6c9347e47d",
+      "01cdf55705505871f8db99f8d4e8239a13325e617faed2999c17085b22df5e72",
+      "0f02a3b1eb20fe7c74f3e2575f0c77785613d54ef140bf3e81c3315175319cdd",
+      "645be722bda4fc5c0e69b545d025e1a694c49da4c1382716321d6b1095595375",
+      "b50af04cc7d5437a1060364f6053b567e10c41c55d5b47de09296340825f7464",
+      "dd043b4ae80b994493017452f84bec673924a25c6aeca1922419d3c997b0c533",
+      "d60fd4b5fea29927ac96c0000df9c514151f79e3540af82233fc20ccb4879e2a",
+      "dc8f9e2e423325bec9c3b118b231579d334eb35a98823370c68689bb3cba4db0"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-sol",
+    "prefix": "YB1256",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-repair-b1-a099",
+    "arm": "A099",
+    "block": "431fd2954d207a96fbb0621ec17846dd417e8e9701a8878b3a74c4a6771d9b37",
+    "cap": 32000,
+    "hashes": [
+      "176ce2a20563237b4d66e13404f0762a1a5069882e1901a9ef6e9517f9ac43d2",
+      "f529d7a60c221a1687418f93a2ff01fa88c86bf1931a7e491dde7e878d3d2c7e",
+      "1640b697f2ff4291f118acf424022e5f47773fe51766ac06cae73b44aead991c",
+      "5a0cf7cd72a6f55acc412599174e9b52782514c5f755e16b5b00752672ed71d4",
+      "45886f496ef03851cb7d3fb70b00e0d9abb8a0d682f9bb65ef09e88392088a57",
+      "22feee5b2c734d8e9757aa1b672777ffa37478a9629165c3c90b863a1753ffd0",
+      "d48325f7defb297269398f33329a7c3af26d82af1f8ae1bd7c1511b96782c68f",
+      "6e63f06d8f438b0625662bd76a25159ba4cd00eb16263238dc8cdf0aba3b546f",
+      "6d3c808a3b85f2a1d91ef08c4e9404df2e9ca5a70ea9899ebc57b404e54cf4a4",
+      "6c9d74163bf15f1cc3c7f6ee5c6c1318a8c54dc6af02511caf5f7baa5d3ce58e"
+    ],
+    "lane": "workflow_ops",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "YB1099",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b1-a121",
+    "arm": "A121",
+    "block": "ff839a7408f364b520a516b627345a0ede2c87dc7fae4a6d6f19ae6a8889923f",
+    "cap": 29500,
+    "hashes": [
+      "cbb60922170b44168dc70eb0221433b9ac7f703744f30452da9701e22b13be7a",
+      "9c84bfa34389c721077533cd07fc3202ce248eb8c76284be8c52b5abf42c280f",
+      "887850061944d27244ffa8028fb9cc70ba120a0b721bca559dfa998773db66a6",
+      "ae135056362841a978dec053e473efeeb6a0f842e9bcaaca7f82913be5ba7192",
+      "1a9d55280afc6b3993da31e5517dd35def991a195fab8cc9a32017b500561cbc",
+      "c6e11af00d705d8bc686d014a5d418cfc8340e3ef27eda9939586f63df1ddd9b",
+      "bceb34c0a4bac6ceb0f911b86938d3c21c76b7d766efd013e96957cfc6ed4c3c",
+      "c467d42451f175316f2200e8452c094d7d5a3b93b48114186340786a2350a11a",
+      "27f45bf7d6c17e6ea435db8557fb6b51b52e76666757d55d99c6edf0ab4e0bf9",
+      "a78a1582ace0209a71be2090d753b7b66daf6ff84ebdfa31ae7bd37eb3c2fe28"
+    ],
+    "lane": "workflow_ops",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "YB1121",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b1-a125",
+    "arm": "A125",
+    "block": "54d3830a82689ccceb27cca909b36949f67a7fdd998d01a206cb89a3603e22c8",
+    "cap": 94000,
+    "hashes": [
+      "f0efa6f8f7092ccf4712b12d1dac2501a7f63e36294a717d263519193c60ff8c",
+      "79ac489d348f08db452a6337aa7de70fa6347d1194356b007eaac94f8bd22f9c",
+      "959dfc11a9543dcd1d801bbe4492f8df433b23a098e417fcf485eaec1a6add86",
+      "78658f71744eef51b285318032ac3d1cea208b3e29e315d4a9f16ee5e8e2b8a3",
+      "551d200eb5500c41e5480f528d0cf19cfcc9ced4928fb1adc9d0a807c274ae9c",
+      "1eb027c7f1832ae2c3050df0f666753074cd9e29de87a21069d31a8c562d1e42",
+      "ff8a84ca4d4b9c9c35baf7b3415afb7e5750ae585cb8e8e0f89560c7b155fa76",
+      "e7d7fc85beef2c4f09bf38ae7ca6c9d181422a9d55abb6bb2f95ef4d03418e12",
+      "39ae0b30cc80c838be22773b7b70e80df257784b1b1fc3271676d6100aef81fb",
+      "375157601c80c43d7c93c93e99ba1a91c23d6dac6684a9e293c462cde800c8a2"
+    ],
+    "lane": "workflow_ops",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "YB1125",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b1-a129",
+    "arm": "A129",
+    "block": "1562a8fad2012b6018f970cdc02baa9db985de8197af00739954554a67e749be",
+    "cap": 7500,
+    "hashes": [
+      "43add460214187be26c024b8e0510625c7392d147216f9235240dcb03e46b7c7",
+      "19f4ea1825fa2704578587eb986c7c47d7d34c56918854cffe4ec92a12599eb4",
+      "193bbc76c79d4ae7a7b275504be6458823a65d7387ba9f666c0cbb2941c18f45",
+      "dace181d05ed9ed564f01a62f02d21553e3820934383d65a1dfbf7754459e449",
+      "0213ca689952f0a903f780497505a2b27e2192461f5aa0199307ddceb57828af",
+      "d11a7bd314d49c4a282dea07e101985dbc71d36d337bcef4be8ddbc8b297ed32",
+      "7a2129589a638c2411151b8efa2a8ac676816d33bdd5714730f5a265552686e8",
+      "9adf775049acf6e7642bfff7841653a3356adc10380833ab905c5beaebe2c955",
+      "01fffe587202654c28a36c3f403e833b28a61559a6036d56c0a91128730edf0d",
+      "f7172e857a7f7e8e456cc31623f30800f57e772b718285cf2a5443bb10de0d96"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-luna",
+    "prefix": "YB1129",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b1-a132",
+    "arm": "A132",
+    "block": "86702d65ff7bef9de1f6c14cf1d22e465cdddae9dccdbd1a8b77ae11803f1d05",
+    "cap": 22000,
+    "hashes": [
+      "77ac26ac35ddbfa385b4eba83a7f062a54cc3e0ba66fcb4d874e310f6e256a96",
+      "9c20899dff28d41c169e7a162fb0fc9d2f3a2d891926410f3c84182f82786731",
+      "a4900193f59ea636a316bcf98dd1a4be9603b234d3c85a63408d3ae3869da762",
+      "4d447bfe8b213dfff947271e31171c866781b9b058d77c39254977487f5aab4f",
+      "386fa54046d0e08ac7121d696fbd9014a0010100a14c76e7f6673e5b89086b01",
+      "7939233089ac12afc163dc27f01d21402b491516059b77b498fe739369952859",
+      "0b477cc95d53701aa1ac0f6fcb72b593e6fa8e341f3eee260bdd61aad13d946b",
+      "3acee85efb4c534416125c5b852f5310a78009d7c290067abd0bb4376b96b37f",
+      "13c05dc36f2939f27da53582badb9646659c59b16a4549e680d923faf9308166",
+      "2e3fc3f8f02ba16a1326c9281736b87b5e2a7dec1300f12c84be704d9678a3b3"
+    ],
+    "lane": "workflow_ops",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "YB1132",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b1-a134",
+    "arm": "A134",
+    "block": "5f9bc531189ab573341ed86bb890e6b6aaec85c37db8df49a480c489e26d49de",
+    "cap": 1500,
+    "hashes": [
+      "6463fc0c0687757f9a24773bd581086e5a2b9b93a8534c402f20d2540de92b6f",
+      "3a2240debb9547fedfa89e67e9cffd4713ec64bfcd7337857b3dffb784f3fb12",
+      "1b7ce55d168440f2d244b92746ee4590a755b8cc7150e70a2ea7eb42dbea7cde",
+      "f8e39313c377de10754dae23f398b115fc4dbf82fe349ef6ef42927267099ac1",
+      "d759fd4f86493d407e421009590f5774d72d78f288f48282606f73ca8046732d",
+      "a04b55ce219d5b7bb20d720e6142fc0d95719331d7fed1aff4bf81c41d3b17ff",
+      "f5859e7bb559fe79328753b8896def3291ee2e9c7d95056c1457912311fbd971",
+      "e5d98a64946918c18a585f881b9d254a1e0a32ce6205b5483780e1dfc83ad003",
+      "660becbe06c594f3e594e94ae2b5c8f8a8aa5fb28b891ba16aec4a19386a4f04",
+      "01b2512863b02dfc974258fb621c68cc33c03ccf6aa1830bf810f3054ffd80cf"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "YB1134",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b2-a097",
+    "arm": "A097",
+    "block": "1b4b9d077f6cea3e5a8f8d99ab65f294b1d780d2941ef035a2321843cc4fbd6e",
+    "cap": 102000,
+    "hashes": [
+      "57f1577d686b6ab4282be72fe92ddd90c8760ca5b465d7c50e0743d4320594cf",
+      "fc47695c811d806193043c4c07e820a1c10d07819d6f47d137437c2c540d5319",
+      "6bb39cc4963e01a56942e1a662fa51971a643a3b34924c4702a9ece59d16ee93",
+      "58a5ce4edcdfea051bd3719387967a5a2b171c468f6f5d826de31a05eb1f0046",
+      "404474309afa5d0e2f3e029b1258b1ec47e8a65e25a3bcb1d85c36aaf3074418",
+      "f3c32201fad84a03aed0c0b25f580a061372f161846b229ae82a1339a7299097",
+      "1e599b8e25929a68a495c64e16c67caa5c31ced14aac7f109e0a399fa164486d",
+      "0827ee69a2c3bbd92ad9e403c7a46c72eae191354fcd5295897cf8e16913bfa9",
+      "32b8e54bd64439588495dc121470eba941639eac7663e358028e037ac6354457",
+      "3ca8838ce03396ad539b7d17b8a4aeb958124517dd9322cb5b2366a97432dad3"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "YB2097",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-repair-b2-a098",
+    "arm": "A098",
+    "block": "5de9b1f070dab4cd5d5b7aff8d921a4840f5d1988c27fa52eb76a52f83f5f46f",
+    "cap": 51000,
+    "hashes": [
+      "73090b63c1e121ca769d71e66b645b1e93a376eeffb0a20e54632bf071f49355",
+      "0999bfe25941b3c3b3041560ff87ade0bcd012c958653b39f9a82ce408f26347",
+      "0a22385e1ffe575b8bdb3e3dcceb0f905268f9c4fd6fe20b0c06d01994ec2cbc",
+      "7a50a87fe53ec68209de72945816316241d3b2e785a79ab60ddb6a839ebafbd1",
+      "80d1fe8425a824cdd0c65ac819ff16bff1b765caae5ed67ba0c6b9d62c661554",
+      "7cc38784bf2edc15685a4b4fe206a2588ad3d1fe8742897e7b2dd181c770b04c",
+      "062c0009637ef00e7543811af04102055d94b920860eeb525c859ef8c07150d8",
+      "6e667abb741ef60e46dff02c9c3083e621c7d10e5a47a176e19a0fb7d92c1b8a",
+      "bf84019452971f677d7471cb2f571091d902b3e26f34942a57d6be42a9da4ab0",
+      "cda841a615854e976d01d19301215c2870b91326741c1d520a6e503b466fae9d"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "YB2098",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-repair-b2-a154",
+    "arm": "A154",
+    "block": "43bd661136a05c1435696c3efd4215e9c428b73f507d242a952ed04b068d557e",
+    "cap": 13000,
+    "hashes": [
+      "f017636a9d99e2699a8a90ebfb558df003ff0fe58b8efb3d9f7c4ddc9f2096bd",
+      "a0a79228b043efc78e2b881fea99bfae1a67f522c5143d3e031fc81675b74a67",
+      "cfe0ac976d6a8611ac681557f64933d85ddf856e9e88a051234f4d92e8a505f5",
+      "73ab6f72932f012282709f5f979659e461f3b0efbf5a7ec8ebc4b42fac111653",
+      "15e3097e166f0f5a501b762f4cbb8e989094a4c10782182381f0a1c6f7515299",
+      "bb44d98b2c8c654c67d9f6bea08f935fb9c073d5238036de9e1d13e045859c49",
+      "ae07707989908d6d4b455522a3e903d0fd857ff741ea74aa106b4d6da661a2c8",
+      "4cde0d13669e686d0ecc4a037828dc962c6f66ed04b1823ed42f0ed9b1cbb8a6",
+      "c25ff62169a45b2d76c822f311b397d9ba462ea1ba66676f194cbbfde76905cf",
+      "aa7cd136fd9c1a2329cd9f79172c337d37cf96fbae043438b987a2afc862d4e0"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "YB2154",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-repair-b2-a256",
+    "arm": "A256",
+    "block": "e07183d0ce1daef06109f9a71efce954abc5342e77db9336be281fae81eb5b78",
+    "cap": 81500,
+    "hashes": [
+      "e3427f707d2b57a7dd294cc6a664dfbb765a45bdd6f4988772b5631f4059b6c5",
+      "b2f386b38f8bdf923fddd4a05d2756f94d3688e6af5358fe8aef2de8f6af3837",
+      "1c6da5fe33d648f21113a7827c2bbfd0276f23ee0ca4649dd3968bce558d61a2",
+      "7b8ad2e7fc23fa778ee3cc55650668e60d7ec9d18f4af176752625cd13f86689",
+      "64d72cf7c976b170d3cde18348830513a13057b83fa81e188ce3bf619f4c3217",
+      "3dbc32deb283450489d4339bdf5e6f89be809f9a1525f8275ebb2740fe99b4e0",
+      "84793b598cb962cf5fafc2fa805482f4462d3698c2a77ef7803b87836c29c4e6",
+      "1450d69ef5d2ed0d079d6575402a38508b42ca86aea610fbc15aa921e3bf6356",
+      "b3056bc0c4b4c4d56cea79ddc10388db32b90663d776239829bed890501beca1",
+      "56050ff4bd8bbbe8eab338bcc6b1002e75f1f62b8893a1a122579c438a24ea72"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-sol",
+    "prefix": "YB2256",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-repair-b2-a099",
+    "arm": "A099",
+    "block": "08992d99b34d27c963d6e63c78ee68013296bcf28b3f03cb4aae8e56ce5784db",
+    "cap": 32000,
+    "hashes": [
+      "3b4db71a6fa201507bb47fa4e590dd749ac15c5f95512a00e70521aac419d3e7",
+      "3187a55287b86e0ad622487b4827f7e5718a325b926fe613e505cf5e6f98246a",
+      "494c4b467d3236200bd35b77ff3bdf4c837d75bf2b904056f9bf7884bce11416",
+      "f9f1890a55120ed3d3e0c1727f072960e2449f5868bc257ccb2d3ff7dc7a25b2",
+      "0ab8d4b08c6771a9b9dfb60f80fa2aaa546e55d515fb8f4081335af830fbbca6",
+      "174234b2f4f82ff05eb6c04b01d735f349065ebc77aff799193f02ddca6233ef",
+      "4ff1798ba3e9eaee35467dd75fd2977c2c5d59a58576996d840d692640224b3e",
+      "a0fd06f6b192839661a5bbda6ec4e2a31bde803567a38fd6494d627858f7aa94",
+      "8ee7b4e66826bacb7488a104cd234763f847ba41c773d914f882a4ddc9332f10",
+      "4ed9a1330c759946a81a261fc4955637534fbde7c43174ebf1571aa498df31cf"
+    ],
+    "lane": "workflow_ops",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "YB2099",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b2-a121",
+    "arm": "A121",
+    "block": "98fdbdbde135b1126e0c6a63ce233c728b6e7fc65640a35c8da906813315ca8e",
+    "cap": 30000,
+    "hashes": [
+      "f8aa524c06be426eb8d7ede6c9ec8efd4543e7d6100c4f4886b3b99fe8be5d57",
+      "05297ae0f2df04e59be425c71d89dd1e9623ff31288e3f33b7efd6ea16aa96ce",
+      "c09e46d737faa47f25e912c26789af48aed0d57e16519ee6f452b3bdcbb794f4",
+      "722e21edf8550221c2a7c049cacaf5a45bae6112b56bcd651ffa44e60cab06e0",
+      "4b9b072042a2231add98f1c709fe4bbaa76b186179b13d94400f55eaac23393f",
+      "435513877309c2a8f9052cc72dd429a8a7ce0bf66a0a73ac6037931eaee7bf25",
+      "af9f2ded6c9af44ec82a8158f0f591b0fb0b924e9ccc54c88d45251f6fe71ee8",
+      "afacc09e3ef3ed7c08ec0519bbb913859ba4a7e3ecac29745fd931a1ff381729",
+      "5ae4ca0c362c22dbb8cfe25599baba32bc37dff17956121dff178397a47f4729",
+      "f18370a987adc0d4f3005de4916a00dd1d58f3715e4f6ce5f1196a5c28534e55"
+    ],
+    "lane": "workflow_ops",
+    "model": "mistralai/mistral-large-4-0",
+    "prefix": "YB2121",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b2-a125",
+    "arm": "A125",
+    "block": "983af0fab754d2a8d2854cca0d76ef20265a7449ca0d5cefd91fbc56d1b24670",
+    "cap": 94500,
+    "hashes": [
+      "3f8e022d81bfa85e5385165359442591821dd41dd9c2d208b8273540472010d1",
+      "279938d764073e85034a7c899618a20cf2d064e945f3864ee79880f2f51feda1",
+      "bcf8303f8a222f2f4fb9435fa2aae3d65155d81e441690b0bc13b591aed842b8",
+      "c45c2f1b9fb2777d0068e88c6cec6373753a53db14c88f9b0f0831675f5d40c6",
+      "987f3cfae14f037860273b9075fb1f81b62bbe9a640efc9737a3f528f12fc664",
+      "5955dab9aaeea56ebb3a400696adaf589bbbbef74081f13e57487dc15a3ac605",
+      "11695e3d2c0657a6aa15779132a12bd236f0f24d75f463f06c20e033231cd61d",
+      "ecdfa185994337978394f6ffde4213f5bf690ebe43cbfa69fa3d124213483d06",
+      "1ea893740ab3f3b42bcc3acb66fac83350436352cba2a00b47628d6fcbee82a9",
+      "3976036aac335ebc543dea47386e99032ae1ea32a9d7cbe5d4f2249769649521"
+    ],
+    "lane": "workflow_ops",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "YB2125",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b2-a129",
+    "arm": "A129",
+    "block": "52a06944210bd48c7b6151371bde7ecdbdc38edec580d1b3968ec790d698edc6",
+    "cap": 7500,
+    "hashes": [
+      "e28e09dd8a01712fff2a3f45d240a1a85f5eb95cf13a99ba7ea9731e9bbc846a",
+      "4c0de38124d7be1049545db481cb680d82caf488c546a0de3d8b93db85e50567",
+      "56a081a976817a87f105a8f3b62d897101231cfe66fc971c68cb522abd3ab1cd",
+      "e260f70e2e7dc071005385df2b93ecdbaa28bd98cdcbbae407df57c1db03743e",
+      "deb7b9746b4ac5af5887407973dca52de53abeb06fb635a3aa4e0c176dc327d4",
+      "2d7d7b874293f9080e6393c3e1ddddaf66e55757822a46fd2d9aa96a44af26a3",
+      "fee01be76ae7e7441444c280e0f91736edb5241ea2caf9f3209098080e037ffc",
+      "589eb702df502bae93a80bc59fd797364f7e05ada84e2312cdee59c4affd3288",
+      "486635e973d6585891318b20608c54f9188f8faf70dc2c782b0a978970152c5b",
+      "ae2360d1c496131165ef9e2012645a9a74dd32462f56fc79428d27676bacafdc"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-luna",
+    "prefix": "YB2129",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b2-a132",
+    "arm": "A132",
+    "block": "53aea057f0bc2dd7266db880550aeb8729a28dc2cf5b4590bdf479ea412f69e2",
+    "cap": 22000,
+    "hashes": [
+      "eea43ee521ff882a458e82a88e098f1fd9c1c2211fa2770d14115a54546c9bcb",
+      "5f0713083660e3170223b8222f01fc4752ffc3b69b98d2cfc1f8bbc50b85fb3f",
+      "cd58f1893c33276f33358d915fe4e2fac6a402b7181731a07f02cf03dcfca868",
+      "6adcc380309179e63ae1a09acbc5de2ce61b55a591657a8f5cff038adaf0edc3",
+      "d90f940df6d9a2a5190be4b43d61ae8ff167fdc1716ac0de263fc8022ac99c48",
+      "d63f767258e20c89028490a01177ff26eff0802561b8b4ab8a33fc6604f1ad39",
+      "8acea2d2c1393607b6dd792c3238107611ee5e5200c8ea079103839588410d93",
+      "55f8c6299102371deab4ba0dab2af41f008f11c8ecc4f486cfcec29d7be8e9a8",
+      "3f8a00b951216f3386fac1b4e5ee8701ec95778fc085092defe7f81e53d073e4",
+      "242930e9598a51663d9865ed9e1c4714ac0255bd33f810937664f7f2ca5e9afc"
+    ],
+    "lane": "workflow_ops",
+    "model": "qwen/qwen3.8-27b",
+    "prefix": "YB2132",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-repair-b2-a134",
+    "arm": "A134",
+    "block": "e7deab769351bba27852caec95d7a0ec3b7636deaf138de60702f2250bb3f7d0",
+    "cap": 1500,
+    "hashes": [
+      "4e77e274a367f849adfde90c3c955ee06a886125f6e0c136d753a8caac6e8702",
+      "96cd5a91813972b815c310db7b444365d9ef06ebaec3b28eebe54b798b719a41",
+      "b532cf87e1e9ff810dcc4c0cdf8d3b339ab79fe86910a76a6b3367c9b3841521",
+      "99ba76d35d45c548e3719e6bfee1647c7be8de08a14b1f7d2652f7d7f16e4b2a",
+      "1ef47d3840f9e4fdb6fbaa39d066f4b95823ddd8f36f2630a457a4b2fec7acd4",
+      "7f97b6293025fd4c56dbb3a032cb61b6afeffb2174cf6a2de2187ff93e9a49b5",
+      "4469e3566d7793394507c98c2baaadd755e4ec11112a99568fedb6e2295c88ac",
+      "ccb406a0b5313a079a3dd23ef5f973bbfe70222ef2de4b10cb36e28bcdde5094",
+      "3e52e2f6dada698118847bdb892c1d4b5019545515eaf911cc91cc41cfe44854",
+      "3aa7a2727636f0f783870a9370abf4580bb8c1d5cc91728a4dc19c5fa33a42ee"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "YB2134",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  }
+]

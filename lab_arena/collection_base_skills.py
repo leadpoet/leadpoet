@@ -233,6 +233,9 @@ CONTRAST_ROSTERS = tuple(_domain_rosters(
 WORKFLOW_ROSTERS = tuple(_domain_rosters(
     "base_skill_workflow_pins.json", "9215a75bfba949f587e2745678227ada0bf8e102f988e0ff5e74ca7bd39e58cf",
     "e6546820cbe3f7978c6c933ffbbf3209ea6a2a07"))
+REPAIR_ROSTERS = tuple(_domain_rosters(
+    "base_skill_repair_pins.json", "b06eef799ec025ebe716a77a2cd6ca1fde966f72a5a98f99d2b4638df10fe7e4",
+    "944ac83b57bd1cbec674d897b1227909f6dda813"))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
-           + WORKFLOW_ROSTERS)
+           + WORKFLOW_ROSTERS + REPAIR_ROSTERS)

@@ -300,6 +300,12 @@ def test_workflow_scopes_and_cost(tmp_path):
     assert sum(10 * ((13 * r.CAP_MICROUSD + 9) // 10) for r in skills.WORKFLOW_ROSTERS) == 56_680_000
 
 
+def test_workflow_repair_scopes_and_cost(tmp_path):
+    _verify_scopes(tmp_path, skills.REPAIR_ROSTERS, "workflow_ops", "Y", {"B1", "B2"},
+                   4096, "1004-base-skill-repair-rosters.sql", 8_665_000)
+    assert sum(10 * ((13 * r.CAP_MICROUSD + 9) // 10) for r in skills.REPAIR_ROSTERS) == 11_264_500
+
+
 def _verify_scopes(tmp_path, cohort, lane, prefix, panels, short_tokens, filename, provider_total):
     from lab_arena import ranked_campaign as ranked
     from lab_arena.collection_broker import batch_versions

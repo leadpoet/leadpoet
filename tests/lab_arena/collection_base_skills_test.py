@@ -83,6 +83,7 @@ def test_decision_shape_only():
 @pytest.mark.parametrize("cohort,wire_count,cap", [
     (skills.DOMAIN_ROSTERS, 260, 3_540_000),
     (skills.DECISION_ROSTERS, 350, 195_000),
+    (skills.BOUNDARY_ROSTERS, 510, 1_180_000),
 ])
 def test_domain_rosters_bind_all_slots_and_caps(tmp_path, cohort, wire_count, cap):
     from lab_arena import ranked_campaign as ranked
@@ -96,11 +97,15 @@ def test_domain_rosters_bind_all_slots_and_caps(tmp_path, cohort, wire_count, ca
     }
     receipts = []
     prior = skills.LEGACY_ROSTERS
+    lanes = ("research", "messaging", "workflow_struct")
     if cohort is skills.DECISION_ROSTERS:
         prior += skills.DOMAIN_ROSTERS
         limits = {name: limits[name] for name in ("A134", "A135", "A129")}
+    elif cohort is skills.BOUNDARY_ROSTERS:
+        prior += skills.DOMAIN_ROSTERS + skills.DECISION_ROSTERS + skills.MOPD_ROSTERS
+        lanes = ("workflow_struct",)
     seen = {h for old in prior for h in old.hashes}
-    all_pairs = {(arm, lane) for arm in limits for lane in ("research", "messaging", "workflow_struct")}
+    all_pairs = {(arm, lane) for arm in limits for lane in lanes}
     for r in cohort:
         all_pairs.remove((r.arm, r.lane))
         assert (r.MODEL, r.CAP_MICROUSD) == limits[r.arm]

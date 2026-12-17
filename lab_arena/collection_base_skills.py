@@ -192,6 +192,7 @@ _DOMAIN_TYPES = {
                             selected_tool=str, trigger_event=str, fallback_when_linkedin_unavailable=str),
     "fragment": dict(fragment=str),
     "contrast": dict(decision=str, resolution=str, items=list),
+    "workflow_ops": dict(actions=list, recovery=list),
 }
 
 
@@ -229,5 +230,9 @@ FRAGMENT_ROSTERS = tuple(_domain_rosters(
 CONTRAST_ROSTERS = tuple(_domain_rosters(
     "base_skill_contrast_pins.json", "9c0f5c576fdc8e4b70c99867e4229fb44201a933b0ed1006f5e8ade2e1e36a64",
     "39ea6646b8738b42d2dec31bfe8f9ae8afe11bb8"))
+WORKFLOW_ROSTERS = tuple(_domain_rosters(
+    "base_skill_workflow_pins.json", "9215a75bfba949f587e2745678227ada0bf8e102f988e0ff5e74ca7bd39e58cf",
+    "e6546820cbe3f7978c6c933ffbbf3209ea6a2a07"))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
-           + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS)
+           + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
+           + WORKFLOW_ROSTERS)

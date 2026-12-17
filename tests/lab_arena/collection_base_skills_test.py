@@ -288,25 +288,37 @@ def test_fragment_audit_requests_and_scopes(tmp_path):
 
 
 def test_contrast_scopes_and_cost(tmp_path):
+    panels = {d + n for d in "QRMW" for n in "1234"}
+    _verify_scopes(tmp_path, skills.CONTRAST_ROSTERS, "contrast", "V", panels,
+                   2048, "999-base-skill-contrast-rosters.sql", 49_390_000)
+
+
+def test_workflow_scopes_and_cost(tmp_path):
+    panels = {"D0"} | {d + n for d in "ROQC" for n in "12"}
+    _verify_scopes(tmp_path, skills.WORKFLOW_ROSTERS, "workflow_ops", "X", panels,
+                   4096, "1003-base-skill-workflow-rosters.sql", 43_600_000)
+    assert sum(10 * ((13 * r.CAP_MICROUSD + 9) // 10) for r in skills.WORKFLOW_ROSTERS) == 56_680_000
+
+
+def _verify_scopes(tmp_path, cohort, lane, prefix, panels, short_tokens, filename, provider_total):
     from lab_arena import ranked_campaign as ranked
     from lab_arena.collection_broker import batch_versions
 
-    cohort = skills.CONTRAST_ROSTERS
     small = {ranked.OPUS, ranked.SONNET, ranked.HAIKU, ranked.SOL_6}
     large = {MINI, ranked.LUNA, ranked.MISTRAL_LARGE_4, ranked.DEEPSEEK_V4_PRO,
              ranked.KIMI_K31_PRO, ranked.QWEN27B}
-    assert len(cohort) == 160
+    assert len(cohort) == len(panels) * 10
     assert {(r.prefix[1:3], r.MODEL) for r in cohort} == {
-        (d + n, m) for d in "QRMW" for n in "1234" for m in small | large
+        (p, m) for p in panels for m in small | large
     }
     assert len({r.batch_id() for r in skills.ROSTERS}) == len(skills.ROSTERS)
     assert len({r.prefix for r in cohort}) == len(cohort)
-    migration = (Path(__file__).parents[2] / "scripts" / "999-base-skill-contrast-rosters.sql").read_text()
+    migration = (Path(__file__).parents[2] / "scripts" / filename).read_text()
     scopes = set()
     for r in cohort:
         manifest = r.manifest()
-        assert r.lane == "contrast" and r.prefix == "V" + r.prefix[1:3] + r.arm[1:]
-        assert r.MAX_TOKENS == (2048 if r.MODEL in small else 8192)
+        assert r.lane == lane and r.prefix == prefix + r.prefix[1:3] + r.arm[1:]
+        assert r.MAX_TOKENS == (short_tokens if r.MODEL in small else 8192)
         assert manifest["arms"][0]["reasoning"] == "default"
         assert batch_versions(r.ROUTES) == {r.MODEL: ranked.REVISIONS[r.MODEL]}
         policy = ranked.provider_policy(r.MODEL)
@@ -322,8 +334,8 @@ def test_contrast_scopes_and_cost(tmp_path):
             digest = sha256(path.read_bytes()).hexdigest()
             assert summary["scope_sha256"] == digest and migration.count(digest) == 1
             scopes.add(digest)
-    assert len(scopes) == 320
-    assert sum(10 * r.CAP_MICROUSD for r in cohort) == 49_390_000
+    assert len(scopes) == len(cohort) * 2
+    assert sum(10 * r.CAP_MICROUSD for r in cohort) == provider_total
 
 
 def test_contrast_envelope():
@@ -340,3 +352,23 @@ def test_contrast_envelope():
             r.parse(response(json.dumps(invalid)))
     with pytest.raises(ValueError):
         r.parse(response('{"decision":"a","items":[],"decision":"b","resolution":"c"}'))
+
+
+def test_workflow_envelope_and_slot_uniqueness():
+    r = skills.WORKFLOW_ROSTERS[0]
+    message = '{"actions":["X assign B"],"recovery":["Y poll"]}'
+
+    def reply(text):
+        return {"choices": [dict(message=dict(role="assistant", content=text), finish_reason="stop")]}
+
+    assert r.parse(reply(message)) == json.loads(message)
+    for raw in ('{"actions":[]}', '{"actions":[2],"recovery":[]}', '{"actions":"x","recovery":[]}',
+                '{"actions":[],"recovery":[" "]}', '{"actions":[],"recovery":["a","a"]}',
+                '{"actions":[],"recovery":[],"meta":{}}', '{"actions":[],"actions":[],"recovery":[]}'):
+        with pytest.raises(ValueError):
+            r.parse(reply(raw))
+    with pytest.raises(ValueError):
+        skills.CONTRAST_ROSTERS[0].parse(reply(message))
+    rows = skills.ROSTERS
+    assert len({h for item in rows for h in item.hashes}) == 10 * len(rows)
+    assert len({item.prefix for item in rows}) == len(rows)

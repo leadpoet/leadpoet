@@ -308,15 +308,29 @@ def test_workflow_repair_scopes_and_cost(tmp_path):
 
 def _verify_scopes(tmp_path, cohort, lane, prefix, panels, short_tokens, filename, provider_total):
     from lab_arena import ranked_campaign as ranked
-    from lab_arena.collection_broker import batch_versions
 
     small = {ranked.OPUS, ranked.SONNET, ranked.HAIKU, ranked.SOL_6}
     large = {MINI, ranked.LUNA, ranked.MISTRAL_LARGE_4, ranked.DEEPSEEK_V4_PRO,
              ranked.KIMI_K31_PRO, ranked.QWEN27B}
     assert len(cohort) == len(panels) * 10
-    assert {(r.prefix[1:3], r.MODEL) for r in cohort} == {
-        (p, m) for p in panels for m in small | large
-    }
+    tokens = {(p, m): short_tokens if m in small else 8192 for p in panels for m in small | large}
+    _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total)
+
+
+def test_workflow_budget_scopes_and_cost(tmp_path):
+    tokens = {(p, MINI): n for p, n in (("L1", 8192), ("H1", 16384), ("H2", 16384), ("L2", 8192))}
+    cohort = skills.BUDGET_ROSTERS
+    assert len(cohort) == 4 and all(r.arm == "A134" for r in cohort)
+    assert sum(10 * ((13 * r.CAP_MICROUSD + 9) // 10) for r in cohort) == 117_000
+    _check_windows(tmp_path, cohort, "workflow_ops", "Z", tokens,
+                   "1005-base-skill-budget-rosters.sql", 90_000)
+
+
+def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total):
+    from lab_arena import ranked_campaign as ranked
+    from lab_arena.collection_broker import batch_versions
+
+    assert {(r.prefix[1:3], r.MODEL) for r in cohort} == set(tokens)
     assert len({r.batch_id() for r in skills.ROSTERS}) == len(skills.ROSTERS)
     assert len({r.prefix for r in cohort}) == len(cohort)
     migration = (Path(__file__).parents[2] / "scripts" / filename).read_text()
@@ -324,7 +338,7 @@ def _verify_scopes(tmp_path, cohort, lane, prefix, panels, short_tokens, filenam
     for r in cohort:
         manifest = r.manifest()
         assert r.lane == lane and r.prefix == prefix + r.prefix[1:3] + r.arm[1:]
-        assert r.MAX_TOKENS == (short_tokens if r.MODEL in small else 8192)
+        assert r.MAX_TOKENS == tokens[r.prefix[1:3], r.MODEL]
         assert manifest["arms"][0]["reasoning"] == "default"
         assert batch_versions(r.ROUTES) == {r.MODEL: ranked.REVISIONS[r.MODEL]}
         policy = ranked.provider_policy(r.MODEL)

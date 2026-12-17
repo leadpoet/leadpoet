@@ -30,6 +30,8 @@ The gateway must serve the expected release and recognize every request, model, 
 and schema. Both readers must load the same roster, with the approved inputs installed
 and offers staged. A preview alone does not run or replace this check.
 
+A busy deployment returns `DeploymentInProgress` before the queue transaction.
+Wait for the operator holding the lock to finish. Leave both lock files in place.
 If a check fails, inspect the native audit before continuing. Deploy missing support
 through the existing release controllers. Keep all earlier attempts. Never select a
 window again to repair an interrupted launch. For a pack, the operator can use

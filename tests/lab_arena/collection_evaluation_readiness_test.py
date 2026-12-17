@@ -95,7 +95,32 @@ def test_deployment_locks_are_held_across_operator_work(monkeypatch, tmp_path):
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-@pytest.mark.parametrize("mode", ["ready", "lost", "wrong", "wrong-digest"])
+@pytest.mark.parametrize("busy", [0, 1])
+def test_deployment_busy_does_not_block_or_keep_the_other_lock(tmp_path, monkeypatch, busy):
+    import fcntl
+
+    monkeypatch.setattr(readiness, "CONFIG", tmp_path)
+    monkeypatch.setattr(readiness, "_COLLECTION", tmp_path)
+    paths = [tmp_path / name for name in ("gateway-restart.lock", "watch-runtime-deployment.lock")]
+    for path in paths:
+        path.touch()
+    # Fail immediately if a regression would block this test on our own exclusive lock.
+    flock = fcntl.flock
+
+    def nonblocking(handle, flags):
+        assert flags & fcntl.LOCK_NB
+        return flock(handle, flags)
+
+    monkeypatch.setattr(fcntl, "flock", nonblocking)
+    with paths[busy].open("rb") as owner:
+        flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(readiness.DeploymentInProgress), readiness.host_guard([BASE]):
+            pytest.fail("probe ran during deployment")
+        with paths[1 - busy].open("rb") as other:
+            flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("mode", ["ready", "lost", "wrong", "wrong-digest", "busy"])
 def test_ssh_guard_rechecks_and_closes_even_on_bad_evidence(monkeypatch, mode):
     start = MagicMock()
     process = start.return_value.__enter__.return_value
@@ -105,6 +130,8 @@ def test_ssh_guard_rechecks_and_closes_even_on_bad_evidence(monkeypatch, mode):
     expected = digest(readiness._wires([ROSTER]))
     proof = dict(batches=[BASE] if mode != "wrong" else [], release="a"*40,
                  wires_sha256="b"*64 if mode == "wrong-digest" else expected)
+    if mode == "busy":
+        proof = {"status": "deployment_in_progress"}
     process.stdout = io.StringIO(json.dumps(proof) + "\n" + ("pong\n" if mode == "ready" else ""))
 
     def launch():
@@ -114,6 +141,9 @@ def test_ssh_guard_rechecks_and_closes_even_on_bad_evidence(monkeypatch, mode):
 
     if mode == "ready":
         launch()
+    elif mode == "busy":
+        with pytest.raises(readiness.DeploymentInProgress):
+            launch()
     else:
         with pytest.raises(ValueError):
             launch()

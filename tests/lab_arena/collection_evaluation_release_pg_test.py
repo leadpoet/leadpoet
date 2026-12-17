@@ -2574,26 +2574,27 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                 roster=batch, other_roster=q_batch, plain_refused=True, extra_turn_blocked=True)
     assert p.rpc("finish", third["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
 
-    # Hosted Mini calibration uses the same capped, one-turn path. Installing
+    # Mini calibration and workflow evaluation share the capped one-turn path. Installing
     # the roster twice must neither select a draw nor change earlier batches.
-    from lab_arena.collection_base_skills import MOPD_ROSTERS
-    calibration_ids = [r.batch_id() for r in MOPD_ROSTERS]
-    assert len(set(calibration_ids)) == 8
-    for _ in range(2):
-        install(p, 991)
-        assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
-                     (calibration_ids,), owner=True) == 0
-        assert p.sql("SELECT jsonb_object_agg(batch_id,to_jsonb(b)) FROM collection_batches b "
-                     "WHERE batch_id=ANY(%s)", (decision_ids,), owner=True) == decision_batches
-        for r in MOPD_ROSTERS:
-            assert p.sql("SELECT to_jsonb(r) FROM collection_evaluation_rosters r WHERE batch_id=%s",
-                         (r.batch_id(),), owner=True)["slot_caps"] == {r.MODEL: 1000}
-            for start in (0, 2):
-                receipt = scorecard_plan(r.load(r.manifest()), start)
-                assert p.sql("SELECT max_spend_microusd FROM arena_ops.approved_scopes "
-                             "WHERE enabled AND scope_sha256=%s AND slot_count=%s",
-                             (receipt["scope_sha256"], receipt["selected_slots"]), owner=True
-                             ) == receipt["selected_cap_microusd"]
+    from lab_arena.collection_base_skills import BOUNDARY_ROSTERS, MOPD_ROSTERS
+    for migration, cohort in ((991, MOPD_ROSTERS), (992, BOUNDARY_ROSTERS)):
+        cohort_ids = [r.batch_id() for r in cohort]
+        assert len(set(cohort_ids)) == 8
+        for _ in range(2):
+            install(p, migration)
+            assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
+                         (cohort_ids,), owner=True) == 0
+            assert p.sql("SELECT jsonb_object_agg(batch_id,to_jsonb(b)) FROM collection_batches b "
+                         "WHERE batch_id=ANY(%s)", (decision_ids,), owner=True) == decision_batches
+            for r in cohort:
+                assert p.sql("SELECT to_jsonb(r) FROM collection_evaluation_rosters r WHERE batch_id=%s",
+                             (r.batch_id(),), owner=True)["slot_caps"] == {r.MODEL: r.CAP_MICROUSD}
+                for start in (0, 2):
+                    receipt = scorecard_plan(r.load(r.manifest()), start)
+                    assert p.sql("SELECT max_spend_microusd FROM arena_ops.approved_scopes "
+                                 "WHERE enabled AND scope_sha256=%s AND slot_count=%s",
+                                 (receipt["scope_sha256"], receipt["selected_slots"]), owner=True
+                                 ) == receipt["selected_cap_microusd"]
     sample = MOPD_ROSTERS[0]
     with TemporaryDirectory() as receipt_dir:
         receipt = Path(receipt_dir) / "calibration-canary.json"

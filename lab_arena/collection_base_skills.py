@@ -212,4 +212,7 @@ DECISION_ROSTERS = tuple(_domain_rosters(
 MOPD_ROSTERS = tuple(_domain_rosters(
     "base_skill_mopd_pins.json", "6cdc060d3d831f04efc17e773c860f44fb224a2c076f88edd9c4146786daf502",
     "8f6c9ab53b3c4620a4b47ff008a686759bdf3edc"))
-ROSTERS = LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
+BOUNDARY_ROSTERS = tuple(_domain_rosters(
+    "base_skill_boundary_pins.json", "c388510bc2df4aadbc69cf1c9eafac74acff69cc962c1ce6caac564469738e14",
+    "2edf7f93afb4623836780c2bd195723611b08fec"))
+ROSTERS = LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS + BOUNDARY_ROSTERS

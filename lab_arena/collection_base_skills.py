@@ -38,7 +38,8 @@ class Roster:
 
     @property
     def ROUTES(self):
-        return {self.MODEL: ranked.ALL_ROUTES[self.MODEL]}
+        routes = ranked.SKILL_ROUTES if self.MODEL in ranked.SKILL_ROUTES else ranked.ALL_ROUTES
+        return {self.MODEL: routes[self.MODEL]}
 
     def schema_for(self, slot):
         return self.slot_schemas[slot] if self.slot_schemas else self.schema_hash
@@ -215,4 +216,8 @@ MOPD_ROSTERS = tuple(_domain_rosters(
 BOUNDARY_ROSTERS = tuple(_domain_rosters(
     "base_skill_boundary_pins.json", "c388510bc2df4aadbc69cf1c9eafac74acff69cc962c1ce6caac564469738e14",
     "2edf7f93afb4623836780c2bd195723611b08fec"))
-ROSTERS = LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS + BOUNDARY_ROSTERS
+CHALLENGE_ROSTERS = tuple(_domain_rosters(
+    "base_skill_challenge_pins.json", "f035d308cceddd40e358bc4d50ed7438400c65d31d5dea7cab25944f06ac00bc",
+    "4b5a00376a6a2ab29b122b2f4251eb951ec8829e"))
+ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
+           + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS)

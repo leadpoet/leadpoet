@@ -60,6 +60,48 @@ unknown block, the same call is repeated on the live node, which keeps about
 still checks the hashes, headers and state it receives, and a block neither
 node has fails the cycle, which retries on the next poll.
 
+### Submit the current epoch, not a copy
+
+Subnet 71 uses commit-reveal with a one-epoch reveal period. Weights that are
+visible on chain were committed for an earlier epoch. A validator that copies
+another validator's revealed weights therefore submits a vector that is at
+least one epoch old. When miners' current allocation rises, the old vector
+gives them a lower share and they are underpaid. When it falls, the old vector
+pays miners whose work has stopped.
+
+In December 2026, UIDs 72 and 250 held about 16% of validator stake. At every
+boundary from 9,738,756 to 9,740,556 (quotes 27038 to 27043), UID 72 submitted
+the previous epoch's vector and UID 250 the previous or the one before. The
+primary, Rizzo, Yuma and three other validators were current. The funded miner
+received 97.5% of its 1.30× reference over those six quotes. Most of the
+shortfall fell in the epochs where volume rose. The quotes and the 1.30×
+terms were unchanged; only the lagged vectors reduced the payout.
+
+To be current, use one of these:
+
+- Run the official client (`neurons/validator.py`). It fetches the signed
+  state for the current settlement epoch, commits inside that state's
+  window, and verifies the reveal.
+- Delegate through a child hotkey to a validator that runs it.
+
+Do not copy weights from the chain, from a metagraph snapshot or from another
+validator, even with a short delay. Each epoch's state is signed by the
+gateway and can be fetched only by a registered validator.
+
+Check which validators are behind with a read-only chain query:
+
+```sh
+python -m scripts.collection_validator_lag --epochs 8
+```
+
+It compares each permitted validator's weights at each boundary with UID 0's
+vectors at that boundary and up to three earlier ones. Lag 0 is current. A lag
+of 1 or more means the validator submitted an older epoch's vector. When UID
+0's matching vector repeats, the lag is "undetermined" (possibly current) or
+">=k" (behind by at least k). A vector that matches none of them, or no
+weights, is "unmatched". Stale stake counts only validators known to be behind,
+so it is a lower bound.
+
 Success requires finalized commitment/reveal readback,
 `LastUpdate`, the exact revealed vector, and unchanged rewarded UID ownership.
 Commitment inclusion alone is not success.

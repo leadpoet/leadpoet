@@ -60,52 +60,41 @@ unknown block, the same call is repeated on the live node, which keeps about
 still checks the hashes, headers and state it receives, and a block neither
 node has fails the cycle, which retries on the next poll.
 
-### Submit the current epoch, not a copy
+### Copied weights
+
+Validators may copy weights that are already revealed on chain instead of
+running the client. This is expected on Bittensor and accepted on Subnet 71. It
+is not a fault to fix or report.
 
 Subnet 71 uses commit-reveal with a one-epoch reveal period. Weights that are
-visible on chain were committed for an earlier epoch. A validator that copies
-another validator's revealed weights therefore submits a vector that is at
-least one epoch old.
+visible on chain were committed for an earlier epoch, so a copy is one epoch
+old. Yuma consensus clips each validator's weights at the stake-weighted
+consensus, so an old vector never gives a miner more than the current
+validators do. When a miner's allocation rises, the copy lowers its share
+slightly; when an allocation falls, the clipped weight is renormalized across
+all miners, so the payout runs slightly above its reference. The copier's own
+validator trust and dividends are lower.
 
-Yuma consensus clips each validator's weights at the stake-weighted consensus,
-so an old vector never gives a miner more than the current validators do. When
-a miner's allocation rises, the old vector gives it a lower share and it is
-underpaid. When an allocation falls, the clipped weight is renormalized across
-all miners, so the payout runs slightly above its reference. The copier also
-loses validator trust and dividends.
+For reference, in December 2026 UIDs 72 and 250 copied weights and held about
+16% of validator stake. Over quotes 27038 to 27052, a replay of Yuma's
+clipping and normalization from chain weights matched the on-chain incentive at
+every boundary. Copying explained each payout's deviation from its reference:
+from −15.9% to +2.1% per payout, −1.1% net over the 15 payouts. The quotes and
+the 1.30× terms were unchanged. The two validators' trust was 0.83 to 0.98,
+and their dividends per unit of stake were about 10% (UID 72) and 12% (UID 250)
+below those of current validators.
 
-In December 2026, UIDs 72 and 250 held about 16% of validator stake. At every
-boundary from 9,738,756 to 9,740,556 (quotes 27038 to 27043), UID 72 submitted
-the previous epoch's vector and UID 250 the previous or the one before. The
-primary, Rizzo, Yuma and three other validators were current. The funded miner
-received 97.5% of its 1.30× reference over those six quotes. Most of the
-shortfall fell in the epochs where volume rose. The quotes and the 1.30×
-terms were unchanged; only the lagged vectors reduced the payout.
-
-Over quotes 27038 to 27052, a replay of Yuma's clipping and normalization from
-chain weights matched the on-chain incentive at every boundary. Making UIDs 72
-and 250 current in that replay removed each payout's deviation from its
-reference: from −15.9% to +2.1% per payout, −1.1% net over the 15 payouts.
-Their validator trust was 0.83 to 0.98, and their dividends per unit of stake
-were about 10% (UID 72) and 12% (UID 250) below those of the current validators.
-
-To be current, use one of these:
+A validator that wants to submit the current epoch can:
 
 - Run the official client (`neurons/validator.py`). It fetches the signed
   state for the current settlement epoch, commits inside that state's
   window, and verifies the reveal. Weights run even on a host without the
   scoring sandbox.
-- Point a child hotkey at a validator that is current. A parent that already
-  delegates its SN71 stake through a child replaces it from the parent's
-  coldkey with
+- Point a child hotkey at a validator that runs it. From the parent's coldkey:
   `btcli stake child set --netuid 71 --children CHILD --proportions 1.0 --hotkey PARENT`.
   The change takes effect after one tempo (360 blocks). The child then sets
   weights for the parent's stake and keeps its child take from the parent's
-  dividends. Use the check below to confirm that the child is current.
-
-Do not copy weights from the chain, from a metagraph snapshot or from another
-validator, even with a short delay. Each epoch's state is signed by the
-gateway and can be fetched only by a registered validator.
+  dividends.
 
 Check which validators are behind with a read-only chain query:
 

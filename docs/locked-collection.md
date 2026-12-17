@@ -139,8 +139,9 @@ An empty epoch retains the last paid quote. Shared supplier amounts and unsettle
 reviews have no separate verified collection total. Check individual miner statements
 for differences that offset each other in the aggregate. When primary, Rizzo and Yuma
 match but the fill is short, run `python -m scripts.collection_validator_lag` to see
-which validators submitted an older epoch's weights. See
-[Submit the current epoch, not a copy](arena_normal_validator_weights.md#submit-the-current-epoch-not-a-copy).
+which validators submitted an older epoch's weights. Copying by external
+validators is expected and accepted; a shortfall it explains is not a fault. See
+[Copied weights](arena_normal_validator_weights.md#copied-weights).
 
 Install migration 742 before enabling the gateway watch. Use a reviewed detached checkout at the service's working directory and install its matching service and timer. Rollback is `systemctl disable --now leadpoet-collection-watch.timer` and unloading `com.leadpoet.collection-watch` on the operator Mac. Both observers perform read-only checks against production.
 

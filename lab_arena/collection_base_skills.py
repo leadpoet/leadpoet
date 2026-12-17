@@ -188,6 +188,7 @@ _DOMAIN_TYPES = {
                       selected_slot=str, booked=bool),
     "workflow_struct": dict(outcome_mode=str, selected_bands=list, size_band_widens=bool,
                             selected_tool=str, trigger_event=str, fallback_when_linkedin_unavailable=str),
+    "fragment": dict(fragment=str),
 }
 
 
@@ -219,5 +220,8 @@ BOUNDARY_ROSTERS = tuple(_domain_rosters(
 CHALLENGE_ROSTERS = tuple(_domain_rosters(
     "base_skill_challenge_pins.json", "f035d308cceddd40e358bc4d50ed7438400c65d31d5dea7cab25944f06ac00bc",
     "4b5a00376a6a2ab29b122b2f4251eb951ec8829e"))
+FRAGMENT_ROSTERS = tuple(_domain_rosters(
+    "base_skill_fragment_pins.json", "550427369e7eeec469fbb733394504ace00e25ee65a0aba2452691fd588d5739",
+    "220a85a11c8417f822994b8a8262d6d72b2f4742"))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
-           + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS)
+           + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS)

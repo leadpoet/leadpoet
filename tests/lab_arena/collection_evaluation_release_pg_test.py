@@ -2576,11 +2576,11 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
 
     # Mini calibration and workflow evaluation share the capped one-turn path. Installing
     # the roster twice must neither select a draw nor change earlier batches.
-    from lab_arena.collection_base_skills import BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, MOPD_ROSTERS
+    from lab_arena.collection_base_skills import BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, FRAGMENT_ROSTERS, MOPD_ROSTERS
     for migration, cohort, count in ((991, MOPD_ROSTERS, 8), (992, BOUNDARY_ROSTERS, 8),
-                                     (994, CHALLENGE_ROSTERS, 24)):
-        if migration == 994:
-            install(p, 993)  # Match the live registration order.
+                                     (994, CHALLENGE_ROSTERS, 24), (996, FRAGMENT_ROSTERS, 8)):
+        if migration in (994, 996):
+            install(p, migration - 1)  # Match the live registration order.
         cohort_ids = [r.batch_id() for r in cohort]
         assert len(set(cohort_ids)) == count
         for _ in range(2):

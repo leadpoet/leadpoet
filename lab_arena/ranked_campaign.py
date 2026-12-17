@@ -171,6 +171,13 @@ P_PANEL_KIMI_ROUTES = {KIMI_K31_PRO: ALL_ROUTES[KIMI_K31_PRO]}
 P_PANEL_GLM_ROUTES = {GLM_54: "primeintellect"}
 P_PANEL_MINIMAX_ROUTES = {MINIMAX_M3: "parasail/fast"}
 P_PANEL_SERVING_ROUTES = {**P_PANEL_GLM_ROUTES, **P_PANEL_MINIMAX_ROUTES}
+# DeepSeek V4 Pro's serving canary returned 429 on deepinfra/fp8 at concurrency 1 (December 17), so the arm owner
+# re-pilots it on four other fp8 routes, in this order, taking the first whose canary is accepted with no 429. Each is
+# in the strict zero-retention list without safety retention, status 0, with structured output and token limits
+# (December 17). Their list prices (up to 1.32/3.96) exceed V4 Pro's 1.5/3.0 ceiling, so each carries its own
+# ceiling (ROUTE_PRICE_LIMITS), on these routes only; every other V4 Pro lane keeps PRICE_LIMITS.
+P_PANEL_PRO_SERVING_PICK_ROUTES = tuple(
+    {DEEPSEEK_V4_PRO: tag} for tag in ("nebius/fp8", "coreweave/fp8", "parasail/fp8", "pearl-research/fp8"))
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
 EVALUATION_ROUTE_SETS = (
@@ -185,7 +192,8 @@ EVALUATION_ROUTE_SETS = (
     GTM_NEMOTRON_FLASH_ROUTES, GTM_SMALL_MINI_ROUTES, GTM_MINI_LUNA_ROUTES, *EMAIL_RL_ROUTE_SETS,
     *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, P_PANEL_SOL_OPENAI_ROUTES, P_PANEL_PRO_ROUTES,
     P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES, P_PANEL_FLASH_1214_PARASAIL_ROUTES, P_PANEL_FLASH_1214_CRUSOE_ROUTES,
-    *P_PANEL_FLASH_1214_PICK_ROUTES[1:], P_PANEL_KIMI_ROUTES, P_PANEL_GLM_ROUTES, P_PANEL_MINIMAX_ROUTES, ALL_ROUTES,
+    *P_PANEL_FLASH_1214_PICK_ROUTES[1:], P_PANEL_KIMI_ROUTES, P_PANEL_GLM_ROUTES, P_PANEL_MINIMAX_ROUTES,
+    *P_PANEL_PRO_SERVING_PICK_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -288,6 +296,18 @@ PRICE_LIMITS = {
     # parasail/fast lists 0.45/1.8 on December 16.
     MINIMAX_M3: (0.45, 1.8),
 }
+# A route's own ceiling, by (model, route), where it differs from the model's. nebius/fp8, parasail/fp8 and
+# coreweave/fp8 list V4 Pro at 1.32/3.96 (coreweave 1.27 prompt) and pearl-research/fp8 at 1.05/3.2 on December 17.
+ROUTE_PRICE_LIMITS = {(DEEPSEEK_V4_PRO, routes[DEEPSEEK_V4_PRO]): (1.32, 3.96)
+                      for routes in P_PANEL_PRO_SERVING_PICK_ROUTES}
+
+
+def max_price(model, route=None):
+    """The request max_price for this model, on this route when the route has its own ceiling."""
+    prompt, completion = ROUTE_PRICE_LIMITS.get((model, route), PRICE_LIMITS[model])
+    return {"prompt": prompt, "completion": completion, "request": 0}
+
+
 REQUIRED_PARAMETERS = {"response_format", "structured_outputs", "max_tokens"}
 _UTC_DAYS = frozenset(("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"))
 
@@ -337,7 +357,7 @@ def _check_tariff_override_window(tier):
             raise ValueError("ranked endpoint has malformed UTC pricing schedule")
 
 
-def validate_catalog(model, endpoint):
+def validate_catalog(model, endpoint, route=None):
     """Called after the public catalog reader matched the revision and strict ZDR inventory."""
     supported = set(endpoint.get("supported_parameters") or ())
     if model in (SOL, SOL_6, LUNA) and "max_completion_tokens" in supported:
@@ -349,7 +369,7 @@ def validate_catalog(model, endpoint):
         raise ValueError("ranked endpoint has unknown or tiered pricing")
     # No typed content, search, cache controls or server-side tools can be requested.
     # Reject any unreviewed override shape or tier exceeding the request max_price ceiling.
-    limits = provider_policy(model)["max_price"]
+    limits = max_price(model, route)
     overrides = prices.get("overrides")
     if overrides:
         if model not in (SOL, SOL_6, LUNA, HAIKU, DEEPSEEK_V41_FLASH_1214) or not isinstance(overrides, list):

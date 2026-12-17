@@ -80,6 +80,8 @@ slot per unit, each bound to its batch by name:
   solo stages' settings, 0.15 USD slot cap and two-unit canary. Evaluation only; no reply enters a training store.
   These are the only named default-reasoning contact-P9 stages for these models, so Kimi's and V4 Pro's
   default contact-P9 requests bind to them, never to the open-teacher ceiling read's job-row rosters.
+  V4 Pro's deepinfra/fp8 canary returned 429, so it re-pilots on four more stages (`PRO_PICK_STAGES`), one
+  per fp8 route, each with that route's own price ceiling (ranked_campaign.ROUTE_PRICE_LIMITS).
 """
 
 from __future__ import annotations
@@ -151,6 +153,12 @@ SERVING_TABLE = {
     "serving_minimax_p9": (route.MINIMAX_M3, route.P_PANEL_MINIMAX_ROUTES[route.MINIMAX_M3]),
 }
 SERVING_STAGES = tuple(SERVING_TABLE)
+# DeepSeek V4 Pro's serving re-pilot (December 17): its deepinfra/fp8 canary returned 429, so it runs again on four
+# fp8 routes, one stage each, in this order; the arm takes the first whose canary is accepted with no 429.
+PRO_PICK_TABLE = {f"serving_pro_{name}_p9": (route.DEEPSEEK_V4_PRO, routes[route.DEEPSEEK_V4_PRO])
+                  for name, routes in zip(("nebius", "coreweave", "parasail", "pearl"),
+                                          route.P_PANEL_PRO_SERVING_PICK_ROUTES)}
+PRO_PICK_STAGES = tuple(PRO_PICK_TABLE)
 SOLO_STAGES_TABLE = {
     "pro_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
     "pro_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
@@ -178,7 +186,8 @@ SOLO_STAGES_TABLE = {
     f"flash1214_pick_{name}_{suffix}": (panel, protocol, route.DEEPSEEK_V41_FLASH_1214, off, tag)
     for name, tag in PICK_ROUTES.items() for suffix, panel, protocol, off in _FLASH_PANELS
 }
-SOLO_STAGES_TABLE |= {stage: ("contact-P9", "v1", model, False, tag) for stage, (model, tag) in SERVING_TABLE.items()}
+SOLO_STAGES_TABLE |= {stage: ("contact-P9", "v1", model, False, tag)
+                      for stage, (model, tag) in (SERVING_TABLE | PRO_PICK_TABLE).items()}
 # Each route's six Poet PR 724 stages, contact-P10 reasoning off (its canary) first.
 PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _FLASH_PANELS) for name in PICK_ROUTES}
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
@@ -309,6 +318,8 @@ def stage_arms(stage: str):
         return FRONTIER_EXPERIMENT, "frontier_arms_read", SOL_PANELS[stage][0], campaign.SOL_MODELS
     if stage in SERVING_STAGES:
         return SERVING_EXPERIMENT, "open_serving_screen", "contact-P9", (SERVING_TABLE[stage][0],)
+    if stage in PRO_PICK_STAGES:
+        return SERVING_EXPERIMENT, "open_serving_screen", "contact-P9", (PRO_PICK_TABLE[stage][0],)
     if stage in SOLO_STAGES:
         panel, _, model, off, _ = SOLO_STAGES_TABLE[stage]
         split = "open_teacher_reasoning_off_read" if off else "open_teacher_provider_default_read"
@@ -466,7 +477,7 @@ def load(raw):
 
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
-           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
+           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "PRO_PICK_STAGES", "PRO_PICK_TABLE", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
            "SOL_PANELS", "SOL_STAGE_ROUTES", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES",
            "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",

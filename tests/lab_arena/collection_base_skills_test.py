@@ -2,6 +2,7 @@
 import dataclasses
 from hashlib import sha256
 import json
+from pathlib import Path
 
 import pytest
 
@@ -244,3 +245,43 @@ def test_challenge_routes_remain_scoped():
         tier.update(unreviewed=True)
         with pytest.raises(ValueError):
             ranked.validate_catalog(model, endpoint)
+
+
+def test_fragment_audit_requests_and_scopes(tmp_path):
+    previous = {h for r in skills.ROSTERS if r not in skills.FRAGMENT_ROSTERS for h in r.hashes}
+    hashes = set()
+    receipts = []
+    assert len(skills.FRAGMENT_ROSTERS) == 8
+    for r in skills.FRAGMENT_ROSTERS:
+        assert r.arm == "A135" and r.lane == "fragment" and r.MODEL == MINI
+        assert r.RESPONSE_SCHEMA_HASHES == {"7a202f6e00c2bf11c01edda9e36429e541686fe1f7d5e0c823d22e133ff04bbf"}
+        assert r.SOURCE == "220a85a11c8417f822994b8a8262d6d72b2f4742"
+        assert r.ROUTES == {MINI: "primeintellect/flex"}
+        assert r.MAX_TOKENS == 4096 and r.CAP_MICROUSD == 1000
+        manifest = r.manifest()
+        assert manifest["arms"][0]["reasoning"] == "off"
+        spec = load_experiment(json.loads(json.dumps(manifest)), "")
+        assert cards.roster_for(spec.batch_id) is r
+        assert len(r.request_index()) == len(spec.slots) == len(r.hashes) == 10
+        hashes.update(r.hashes)
+        for start, count in ((0, 2), (2, 8)):
+            path = tmp_path / f"{r.prefix}-{start}.json"
+            summary = planner.plan(spec, start, path)
+            assert summary["selected_slots"] == count
+            assert summary["selected_cap_microusd"] == count * 1000
+            receipts.append(path)
+        def response(content, finish_reason="stop"):
+            return {"choices": [dict(message=dict(role="assistant", content=content), finish_reason=finish_reason)]}
+        assert r.parse(response('{"fragment":"one factual sentence"}')) == {"fragment": "one factual sentence"}
+        for invalid in ('{"fragment":7}', '{"fragment":"x","extra":"y"}',
+                        '{"fragment":"x","fragment":"y"}'):
+            with pytest.raises(ValueError):
+                r.parse(response(invalid))
+        manifest["arms"][0]["reasoning"] = "default"
+        with pytest.raises(ValueError):
+            load_experiment(manifest, "")
+    assert len(hashes) == 80 and hashes.isdisjoint(previous)
+    reviewed = review(receipts)
+    assert reviewed["max_spend_microusd"] == 80_000
+    migration = (Path(__file__).parents[2] / "scripts" / "996-base-skill-fragment-rosters.sql").read_text()
+    assert all(migration.count(scope["scope_sha256"]) == 1 for scope in reviewed["scopes"])

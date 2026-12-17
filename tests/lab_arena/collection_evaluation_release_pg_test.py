@@ -2576,11 +2576,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
 
     # Mini calibration and workflow evaluation share the capped one-turn path. Installing
     # the roster twice must neither select a draw nor change earlier batches.
-    from lab_arena.collection_base_skills import BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, MOPD_ROSTERS
-    for migration, cohort, count in ((991, MOPD_ROSTERS, 8), (992, BOUNDARY_ROSTERS, 8),
-                                     (994, CHALLENGE_ROSTERS, 24)):
-        if migration == 994:
-            install(p, 993)  # Match the live registration order.
+    from lab_arena.collection_base_skills import BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, FRAGMENT_ROSTERS, MOPD_ROSTERS
+
+    def check_skill_registration(migration, cohort, count):
         cohort_ids = [r.batch_id() for r in cohort]
         assert len(set(cohort_ids)) == count
         for _ in range(2):
@@ -2598,6 +2596,12 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                                  "WHERE enabled AND scope_sha256=%s AND slot_count=%s",
                                  (receipt["scope_sha256"], receipt["selected_slots"]), owner=True
                                  ) == receipt["selected_cap_microusd"]
+
+    check_skill_registration(991, MOPD_ROSTERS, 8)
+    check_skill_registration(992, BOUNDARY_ROSTERS, 8)
+    install(p, 993)
+    check_skill_registration(994, CHALLENGE_ROSTERS, 24)
+
     # Exercise every route on a real local lease. Refuse both a different roster and a second turn.
     samples = [r for r in CHALLENGE_ROSTERS if not r.lane]
     assert len({r.MODEL for r in samples}) == len(samples) == 6
@@ -2643,3 +2647,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert claim_named(stage, model) is None
         with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
             prioritize(stage, "slots:10-26", True)
+
+    # 995 extends the P9 predicates and approvals tested above. It must follow
+    # the original 993 replay and its checks for unapproved slots.
+    install(p, 995)
+    check_skill_registration(996, FRAGMENT_ROSTERS, 8)

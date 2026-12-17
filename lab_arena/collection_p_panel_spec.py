@@ -82,6 +82,11 @@ slot per unit, each bound to its batch by name:
   default contact-P9 requests bind to them, never to the open-teacher ceiling read's job-row rosters.
   V4 Pro's deepinfra/fp8 canary returned 429, so it re-pilots on four more stages (`PRO_PICK_STAGES`), one
   per fp8 route, each with that route's own price ceiling (ranked_campaign.ROUTE_PRICE_LIMITS).
+* Step 1 of the next serving screen (Poet card open-serving-next-panels-2026-12-17, `SERVING_P10_STAGES`): the two
+  contact-P9 survivors, Kimi K3.1 Pro on deepinfra/bf16 and DeepSeek V4 Pro on nebius/fp8, each alone at
+  provider-default reasoning on contact-P10, with the serving stages' settings, 0.15 USD slot cap and two-unit canary.
+  Evaluation only; no reply enters a training store. They are the only named default-reasoning contact-P10 stages for
+  these models and routes.
 """
 
 from __future__ import annotations
@@ -159,6 +164,14 @@ PRO_PICK_TABLE = {f"serving_pro_{name}_p9": (route.DEEPSEEK_V4_PRO, routes[route
                   for name, routes in zip(("nebius", "coreweave", "parasail", "pearl"),
                                           route.P_PANEL_PRO_SERVING_PICK_ROUTES)}
 PRO_PICK_STAGES = tuple(PRO_PICK_TABLE)
+SERVING_P10_EXPERIMENT = "open-serving-next-panels-v1"
+# Step 1 of the next serving screen (December 17): the two contact-P9 survivors on contact-P10, each on the route it
+# passed P9 on: stage -> (model, route).
+SERVING_P10_TABLE = {
+    "serving_kimi_p10": (route.KIMI_K31_PRO, SERVING_TABLE["serving_kimi_p9"][1]),
+    "serving_pro_nebius_p10": (route.DEEPSEEK_V4_PRO, PRO_PICK_TABLE["serving_pro_nebius_p9"][1]),
+}
+SERVING_P10_STAGES = tuple(SERVING_P10_TABLE)
 SOLO_STAGES_TABLE = {
     "pro_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
     "pro_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
@@ -188,6 +201,7 @@ SOLO_STAGES_TABLE = {
 }
 SOLO_STAGES_TABLE |= {stage: ("contact-P9", "v1", model, False, tag)
                       for stage, (model, tag) in (SERVING_TABLE | PRO_PICK_TABLE).items()}
+SOLO_STAGES_TABLE |= {stage: ("contact-P10", "v1", model, False, tag) for stage, (model, tag) in SERVING_P10_TABLE.items()}
 # Each route's six Poet PR 724 stages, contact-P10 reasoning off (its canary) first.
 PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _FLASH_PANELS) for name in PICK_ROUTES}
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
@@ -320,6 +334,8 @@ def stage_arms(stage: str):
         return SERVING_EXPERIMENT, "open_serving_screen", "contact-P9", (SERVING_TABLE[stage][0],)
     if stage in PRO_PICK_STAGES:
         return SERVING_EXPERIMENT, "open_serving_screen", "contact-P9", (PRO_PICK_TABLE[stage][0],)
+    if stage in SERVING_P10_STAGES:
+        return SERVING_P10_EXPERIMENT, "open_serving_screen", "contact-P10", (SERVING_P10_TABLE[stage][0],)
     if stage in SOLO_STAGES:
         panel, _, model, off, _ = SOLO_STAGES_TABLE[stage]
         split = "open_teacher_reasoning_off_read" if off else "open_teacher_provider_default_read"
@@ -477,7 +493,7 @@ def load(raw):
 
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
-           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "PRO_PICK_STAGES", "PRO_PICK_TABLE", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
+           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "PRO_PICK_STAGES", "PRO_PICK_TABLE", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_P10_EXPERIMENT", "SERVING_P10_STAGES", "SERVING_P10_TABLE", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
            "SOL_PANELS", "SOL_STAGE_ROUTES", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES",
            "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",

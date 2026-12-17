@@ -55,7 +55,8 @@ ROSTER_CAPS_MICROUSD = {model: ranked_campaign.CAPS_MICROUSD[model] for model in
 FLASH_1214_MODELS = (ranked_campaign.DEEPSEEK_V41_FLASH_1214,)
 # The open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16) adds GLM 5.4 and MiniMax M3 at
 # provider-default reasoning, each on its own named stage only (ranked_campaign.P_PANEL_SERVING_ROUTES). Kimi K3.1
-# Pro and DeepSeek V4 Pro are already roster models and keep their ranked routes.
+# Pro and DeepSeek V4 Pro are already roster models and keep their ranked routes. GLM 5.3 Flash (card
+# glm-contact-headroom) joins them on near-ai/fp8, on its own contact-P9 and contact-P10 stages only.
 SERVING_MODELS = tuple(ranked_campaign.P_PANEL_SERVING_ROUTES)
 DEFAULT_MODELS = ROSTER_MODELS + FRONTIER_MODELS + SOL_MODELS + FLASH_1214_MODELS + SERVING_MODELS
 # A P-panel request's route where it differs from the model's ranked route: GPT-6.2 Sol's P-panel requests

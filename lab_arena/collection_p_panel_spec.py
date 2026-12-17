@@ -87,6 +87,12 @@ slot per unit, each bound to its batch by name:
   provider-default reasoning on contact-P10, with the serving stages' settings, 0.15 USD slot cap and two-unit canary.
   Evaluation only; no reply enters a training store. They are the only named default-reasoning contact-P10 stages for
   these models and routes.
+* GLM 5.3 Flash's contact headroom read (Poet-26B card glm-contact-headroom, Poet PR 1226, `GLM53_FLASH_STAGES`):
+  `serving_glm53flash_p9` and `serving_glm53flash_p10`, GLM 5.3 Flash alone on near-ai/fp8 at provider-default
+  reasoning and temperature, once on each of Stage 1's 200 contact-P9 and 200 contact-P10 units (the units Sonnet,
+  Mini, Kimi and V4 Pro ran), with the serving stages' settings and two-unit canary. Each slot is capped at 11,500
+  micro-USD of provider charges, so each panel's roster holds at most 2.30 USD of provider charges (2.99 USD of
+  subnet emissions at 13,000 bps), 4.60 USD (5.98 USD) in all. Evaluation only; no reply enters a training store.
 """
 
 from __future__ import annotations
@@ -172,6 +178,15 @@ SERVING_P10_TABLE = {
     "serving_pro_nebius_p10": (route.DEEPSEEK_V4_PRO, PRO_PICK_TABLE["serving_pro_nebius_p9"][1]),
 }
 SERVING_P10_STAGES = tuple(SERVING_P10_TABLE)
+GLM53_FLASH_EXPERIMENT = "glm-contact-headroom-v1"
+# GLM 5.3 Flash's contact headroom read (card glm-contact-headroom): stage -> (panel, model, route).
+GLM53_FLASH_TABLE = {
+    "serving_glm53flash_p9": ("contact-P9", route.GLM_53_FLASH, route.P_PANEL_GLM53_FLASH_ROUTES[route.GLM_53_FLASH]),
+    "serving_glm53flash_p10": ("contact-P10", route.GLM_53_FLASH, route.P_PANEL_GLM53_FLASH_ROUTES[route.GLM_53_FLASH]),
+}
+GLM53_FLASH_STAGES = tuple(GLM53_FLASH_TABLE)
+# The card's per-panel cap: 200 slots x 11,500 = 2,300,000 micro-USD of provider charges (2.99 USD of subnet emissions).
+GLM53_FLASH_CAP_MICROUSD = 11_500
 SOLO_STAGES_TABLE = {
     "pro_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
     "pro_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
@@ -202,6 +217,7 @@ SOLO_STAGES_TABLE = {
 SOLO_STAGES_TABLE |= {stage: ("contact-P9", "v1", model, False, tag)
                       for stage, (model, tag) in (SERVING_TABLE | PRO_PICK_TABLE).items()}
 SOLO_STAGES_TABLE |= {stage: ("contact-P10", "v1", model, False, tag) for stage, (model, tag) in SERVING_P10_TABLE.items()}
+SOLO_STAGES_TABLE |= {stage: (panel, "v1", model, False, tag) for stage, (panel, model, tag) in GLM53_FLASH_TABLE.items()}
 # Each route's six Poet PR 724 stages, contact-P10 reasoning off (its canary) first.
 PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _FLASH_PANELS) for name in PICK_ROUTES}
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
@@ -217,6 +233,8 @@ RETIRED_STAGES = ("sol_p10", "sol_p9", "sol_p8",
                   "flash1214_crusoe_p10_off", "flash1214_crusoe_p9_off", "flash1214_crusoe_p8_off",
                   "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8")
 SOLO_CAP_MICROUSD = 150_000
+# A single-model stage's per-slot cap where it differs from SOLO_CAP_MICROUSD.
+SOLO_STAGE_CAPS_MICROUSD = dict.fromkeys(GLM53_FLASH_STAGES, GLM53_FLASH_CAP_MICROUSD)
 # One unit per stage for Flash 1214 (its card's 6-slot canary); the first two units otherwise.
 SOLO_CANARY_SLOTS = {stage: 1 if row[2] == route.DEEPSEEK_V41_FLASH_1214 else 2
                      for stage, row in SOLO_STAGES_TABLE.items()}
@@ -260,7 +278,7 @@ def slot_cap(stage: str, slot: int, model: str) -> int:
     if stage in SOL_STAGES:
         return SOL_CAPS_MICROUSD[model]
     if stage in SOLO_STAGES:
-        return SOLO_CAP_MICROUSD
+        return SOLO_STAGE_CAPS_MICROUSD.get(stage, SOLO_CAP_MICROUSD)
     return campaign.ROSTER_CAPS_MICROUSD[model]
 
 
@@ -286,7 +304,7 @@ def stage_routes(stage: str) -> dict[str, str]:
 def stage_caps(stage: str) -> dict[str, int]:
     """Each model's per-run cap on a stage's roster (the capped price-check slots are set per slot)."""
     if stage in SOLO_STAGES:
-        return {model: SOLO_CAP_MICROUSD for model in stage_models(stage)}
+        return {model: SOLO_STAGE_CAPS_MICROUSD.get(stage, SOLO_CAP_MICROUSD) for model in stage_models(stage)}
     if stage_reasoning_off(stage):
         return {model: campaign.OFF_CAP_MICROUSD for model in stage_models(stage)}
     if stage in FRONTIER_STAGES:
@@ -336,6 +354,9 @@ def stage_arms(stage: str):
         return SERVING_EXPERIMENT, "open_serving_screen", "contact-P9", (PRO_PICK_TABLE[stage][0],)
     if stage in SERVING_P10_STAGES:
         return SERVING_P10_EXPERIMENT, "open_serving_screen", "contact-P10", (SERVING_P10_TABLE[stage][0],)
+    if stage in GLM53_FLASH_STAGES:
+        panel, model, _ = GLM53_FLASH_TABLE[stage]
+        return GLM53_FLASH_EXPERIMENT, "open_serving_screen", panel, (model,)
     if stage in SOLO_STAGES:
         panel, _, model, off, _ = SOLO_STAGES_TABLE[stage]
         split = "open_teacher_reasoning_off_read" if off else "open_teacher_provider_default_read"
@@ -492,9 +513,10 @@ def load(raw):
 
 
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
-           "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
+           "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "GLM53_FLASH_CAP_MICROUSD",
+           "GLM53_FLASH_EXPERIMENT", "GLM53_FLASH_STAGES", "GLM53_FLASH_TABLE", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
            "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "PRO_PICK_STAGES", "PRO_PICK_TABLE", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_P10_EXPERIMENT", "SERVING_P10_STAGES", "SERVING_P10_TABLE", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
-           "SOL_PANELS", "SOL_STAGE_ROUTES", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES",
+           "SOL_PANELS", "SOL_STAGE_ROUTES", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES", "SOLO_STAGE_CAPS_MICROUSD",
            "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",
            "plan", "protocol_stage", "reasoning_off_stage", "slot_cap", "stage_arms", "stage_caps", "stage_models",

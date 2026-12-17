@@ -1382,3 +1382,50 @@ def test_serving_step1_registers_two_contact_p10_rosters_and_approves_their_pilo
         digests.append(summary["scope_sha256"])
     assert sum(len(preview(stage, scope)[0]["slots"]) for stage, scope in expected) == 400
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+
+
+def test_glm53_flash_registers_its_contact_p9_and_p10_rosters_within_the_card_cap():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-glm53-flash-contact-rosters.sql")
+    (step1,) = SCRIPTS.glob("*-open-serving-p10-step1-rosters.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql = _sql(path)
+    assert number > int(step1.name.split("-", 1)[0]) and _numbers().count(number) == 1
+    names = _constants(sql)
+    stages = spec.GLM53_FLASH_STAGES
+    assert stages == ("serving_glm53flash_p9", "serving_glm53flash_p10")
+    old = spec.SERVING_STAGES + spec.PRO_PICK_STAGES + spec.SERVING_P10_STAGES
+    assert all(names["pp_" + stage] == spec.batch_id(stage) for stage in stages + old)
+    # It appends to the tail 1002 left and needs 993's, 995's and 1002's rosters.
+    assert f"THEN RAISE EXCEPTION 'migration {number} requires migrations 993, 995 and 1002'; END IF;" in sql
+    assert all(spec.batch_id(stage) in _sql(step1) for stage in spec.SERVING_P10_STAGES)
+    for stage, name, other in (("serving_glm53flash_p9", "units_p9", "serving_kimi_p9"),
+                               ("serving_glm53flash_p10", "units_p10", "serving_kimi_p10")):
+        units = re.search(rf"^ {name} constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+        _, batch, slots = spec.plan(stage)
+        # Stage 1's units, the same ones the earlier serving stages ran on this panel.
+        assert json.loads(units) == [slot[2] for slot in slots] == [slot[2] for slot in spec.plan(other)[2]]
+        (model, route), = spec.stage_routes(stage).items()
+        assert (model, route) == ("z-ai/glm-5.3-flash", "near-ai/fp8")
+        assert f"(pp_{stage},'{model}','{route}',{name}," in sql and f"(pp_{stage},'{model}','^PC" in sql
+        assert not spec.stage_reasoning_off(stage) and spec.canary_size(stage) == 2
+    assert "pp_caps:=jsonb_build_object(r.model,11500);" in sql and "budget_microusd=11500" in sql
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    assert "DELETE " not in sql.upper() and "UPDATE " not in sql.upper()
+    expected = [(stage, scope) for stage in stages for scope in
+                ["canary", "slots:2-10"] + [f"slots:{a}-{min(a + 25, 200)}" for a in range(10, 200, 25)]]
+    assert "<> 20 THEN" in sql
+    digests = []
+    for stage, scope in expected:
+        receipt, summary = preview(stage, scope)
+        n = len(receipt["slots"])
+        assert f"('{summary['scope_sha256']}','SN71 P-panel GLM-5.3-Flash near-ai/fp8 provider-default " in sql
+        assert f"{n},{11_500 * n}::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+    # 2.30 USD of provider charges per panel (2.99 USD of subnet emissions at 13,000 bps), 4.60 USD in all.
+    for stage in stages:
+        assert sum(preview(stage, scope)[1]["maximum_inference_microusd"]
+                   for scope in [s for st, s in expected if st == stage]) == 2_300_000
+    assert sum(len(preview(stage, scope)[0]["slots"]) for stage, scope in expected) == 400
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)

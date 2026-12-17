@@ -2819,3 +2819,32 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
     for sample in BUDGET_ROSTERS:
         check_skill_lease(sample)
+
+    # Migration 1006: GLM 5.3 Flash's contact headroom read (card glm-contact-headroom). Two single-model rosters on
+    # near-ai/fp8, Stage 1's contact-P9 and contact-P10 units, 11,500 micro-USD per job (2.30 USD of provider charges
+    # per panel), multi-turn by name, reached only through the named-batch check. Approval selects nothing.
+    install(p, 1006)
+    install(p, 1006)
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) FROM arena_ops.approved_scopes "
+                 "WHERE enabled AND purpose LIKE %s", ("SN71 P-panel GLM-5.3-Flash %",), owner=True) == [20, 400, 4_600_000]
+    for stage in collection_p_panel_spec.GLM53_FLASH_STAGES:
+        _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+        nb_routes = collection_p_panel_spec.stage_routes(stage)
+        (model, route), = nb_routes.items()
+        assert (model, route) == (ranked_campaign.GLM_53_FLASH, "near-ai/fp8")
+        named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                                collection_p_panel_spec.stage_caps(stage), nb_routes)
+        assert claim_named(stage, model) is None
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "slots:2-52", True)
+        canary = prioritize(stage, "canary", True)
+        assert (canary["applied"], canary["slot_count"]) == (True, 2)
+        nb_cases = named_rosters[stage][1]
+        for slot in (0, 1):
+            job = claim_named(stage, model)
+            assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                nb_batch, slot, nb_cases[slot], 11_500)
+            settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                        roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+        assert p.sql(canary_sql, (nb_batch,), owner=True) is True
+        assert claim_named(stage, model) is None

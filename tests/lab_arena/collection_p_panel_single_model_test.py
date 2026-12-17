@@ -28,7 +28,7 @@ from lab_arena import p_panel_cases as cases
 from lab_arena import ranked_campaign
 from lab_arena.evaluation_request_options import with_options
 from lab_arena.ranked_campaign import DEEPSEEK_V41_FLASH_1214 as FLASH, DEEPSEEK_V4_PRO as PRO, KIMI_K31_PRO, digest
-from lab_arena.ranked_campaign import GLM_54 as GLM, MINIMAX_M3 as MINIMAX
+from lab_arena.ranked_campaign import GLM_53_FLASH as GLM53, GLM_54 as GLM, MINIMAX_M3 as MINIMAX
 from lead_order_vault import envelope
 from scripts.collection_p_panel import preview
 
@@ -82,6 +82,13 @@ for _stage, (_model, _route) in (SERVING | {stage: (PRO, tag) for stage, tag in 
 SERVING_P10 = {"serving_kimi_p10": (KIMI_K31_PRO, "deepinfra/bf16"), "serving_pro_nebius_p10": (PRO, "nebius/fp8")}
 for _stage, (_model, _route) in SERVING_P10.items():
     STAGES[_stage] = ("contact-P10", "v1", _model, _route, False, 2)
+# GLM 5.3 Flash's contact headroom read (card glm-contact-headroom, Poet PR 1226): near-ai/fp8, provider default, on
+# Stage 1's contact-P9 and contact-P10 units, each slot capped so a panel's roster holds at most 2.30 USD of provider
+# charges (2.99 USD of subnet emissions).
+GLM53_STAGES = {"serving_glm53flash_p9": "contact-P9", "serving_glm53flash_p10": "contact-P10"}
+for _stage, _panel in GLM53_STAGES.items():
+    STAGES[_stage] = (_panel, "v1", GLM53, "near-ai/fp8", False, 2)
+CAPS = {stage: 11_500 if stage in GLM53_STAGES else 150_000 for stage in STAGES}
 RETIRED = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off", "flash1214_p10", "flash1214_p9", "flash1214_p8",
            "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
            "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8",
@@ -108,31 +115,35 @@ def test_the_stage_table_is_this_files_and_only_old_flash_routes_retire():
 @pytest.mark.parametrize("stage", list(STAGES))
 def test_each_single_model_stage_runs_its_panel_once_at_the_capped_slot(stage):
     panel, protocol, model, route, off, canary = STAGES[stage]
+    cap = CAPS[stage]
     manifest, batch, slots = spec.plan(stage)
     units = [unit for unit in cases.units() if cases.parse_unit(unit)[0] == panel]
     assert spec.stage_units(stage) == units and len(units) == 200
-    assert [row[1:] for row in slots] == [[index, cases.scenario_id(unit), model, 1, 150_000]
+    assert [row[1:] for row in slots] == [[index, cases.scenario_id(unit), model, 1, cap]
                                           for index, unit in enumerate(units)]
+    assert spec.stage_caps(stage) == {model: cap} and spec.slot_cap(stage, 0, model) == cap
     assert spec.stage_models(stage) == (model,) and spec.stage_routes(stage) == {model: route}
     assert spec.stage_routes(stage) in ranked_campaign.EVALUATION_ROUTE_SETS
     assert (spec.stage_protocol(stage), spec.stage_reasoning_off(stage), spec.canary_size(stage)) == (
         protocol, off, canary)
     assert [(arm["model"], arm["route"], arm["budget_microusd"], arm["repeats"]) for arm in manifest["arms"]] == [
-        (model, route, 150_000, 1)]
+        (model, route, cap, 1)]
     reasoning = ("off (effort none)" if model == FLASH else "off") if off else "provider_default"
     assert manifest["settings"]["provider_reasoning"] == reasoning
     assert manifest["settings"]["action_protocol"] == cases.ACTION_PROTOCOLS[protocol]
-    experiment = (spec.SERVING_P10_EXPERIMENT if stage in SERVING_P10 else spec.SERVING_EXPERIMENT
+    experiment = (spec.GLM53_FLASH_EXPERIMENT if stage in GLM53_STAGES else spec.SERVING_P10_EXPERIMENT
+                  if stage in SERVING_P10 else spec.SERVING_EXPERIMENT
                   if stage in SERVING or stage in PRO_PICK else spec.OFF_EXPERIMENT)
     assert (manifest["experiment"], manifest["use"], manifest["mode"], manifest["reward_rate_bps"]) == (
         experiment, "evaluation_only", "live", 13000)
-    assert manifest["split"] == ("open_serving_screen" if stage in SERVING or stage in PRO_PICK or stage in SERVING_P10 else "open_teacher_reasoning_off_read"
+    assert manifest["split"] == ("open_serving_screen" if stage in SERVING or stage in PRO_PICK or stage in SERVING_P10
+                                 or stage in GLM53_STAGES else "open_teacher_reasoning_off_read"
                                  if off else "open_teacher_provider_default_read")
     # Same units, in the same order, as the frontier arm's roster for this panel.
     assert [row[2] for row in slots] == [row[2] for row in spec.plan(OPUS[panel])[2]]
     receipt, summary = preview(stage, "canary")
     assert [row[1] for row in receipt["slots"]] == list(range(canary))
-    assert summary["maximum_inference_microusd"] == 150_000 * canary
+    assert summary["maximum_inference_microusd"] == cap * canary
     # Later batches are whole units after the canary, at most 200 slots.
     assert preview(stage, f"slots:{canary}-200")[1]["selected_slots"] == 200 - canary
     with pytest.raises(ValueError):
@@ -293,7 +304,7 @@ def test_each_request_is_bound_to_its_own_stage_batch_and_priced_on_its_route(ga
     # retention, no allowance), as are V4 Pro's re-pilot routes. Kimi and V4 Pro on their ranked routes are priced as
     # every ranked evaluation.
     pick_route = stage in PRO_PICK or stage == "serving_pro_nebius_p10"
-    assert gate == [(model, route, stage if model in (FLASH, GLM, MINIMAX) or pick_route else None)]
+    assert gate == [(model, route, stage if model in (FLASH, GLM, MINIMAX, GLM53) or pick_route else None)]
 
 
 REFUSALS = {
@@ -330,6 +341,13 @@ REFUSALS = {
     "kimi_default_p10_off_its_route": (lambda: _doc(KIMI_K31_PRO, P10, off=False, route="fireworks"), "policy"),
     "pro_pick_off": (lambda: _doc(PRO, P9, off=True, route="coreweave/fp8"), "wire"),
     "pro_unlisted_route": (lambda: _doc(PRO, P9, off=False, route="baidu/fp8"), "policy"),
+    # GLM 5.3 Flash runs only on near-ai/fp8, reasoning on, on its contact-P9 and contact-P10 stages, at its own ceiling.
+    "glm53_other_fp8_route": (lambda: _doc(GLM53, P9, off=False, route="parasail/fp8"), "policy"),
+    "glm53_fp4_route": (lambda: _doc(GLM53, P10, off=False, route="pearl-research/fp4"), "policy"),
+    "glm53_p8": (lambda: _doc(GLM53, P8, off=False, route="near-ai/fp8", protocol="v2"), "policy"),
+    "glm53_off": (lambda: _doc(GLM53, P9, off=True, route="near-ai/fp8"), "wire"),
+    "glm53_other_ceiling": (lambda: _doc(GLM53, P10, off=False, route="near-ai/fp8",
+                                         limits=ranked_campaign.provider_policy(GLM)["max_price"]), "policy"),
     "pro_fp4_route": (lambda: _doc(PRO, P9, off=False, route="baseten/fp4"), "policy"),
     # A re-pilot request names its route's own ceiling, never the model's, and the deepinfra/fp8 wire keeps the model's.
     "pro_pick_model_ceiling": (lambda: _doc(PRO, P9, off=False, route="nebius/fp8",
@@ -440,3 +458,84 @@ def test_the_runner_never_claims_a_roster_whose_frozen_route_no_request_names():
         raw = SimpleNamespace(raw={"stage": stage})
         assert worker.execute(raw, None, intake, None, None, None, None, None, 0) == 0
     assert claims == []
+
+
+def test_glm53_flash_runs_stage_1s_units_on_near_ai_under_the_strict_filter_within_the_card_cap():
+    from lab_arena import collection_prices
+
+    assert spec.GLM53_FLASH_STAGES == tuple(GLM53_STAGES)
+    assert ranked_campaign.provider_policy(GLM53)["only"] == ["near-ai/fp8"] == [campaign.route(GLM53)]
+    assert campaign.live_routes(GLM53) == ("near-ai/fp8",)
+    with pytest.raises(campaign.PPanelCampaignError):
+        campaign.route(GLM53, True)
+    assert GLM53 not in ranked_campaign.ALL_ROUTES and GLM53 not in campaign.ROSTER_MODELS
+    for stage, panel in GLM53_STAGES.items():
+        # The same 200 units, in order, that Sonnet and Mini (gap read), Kimi and V4 Pro (serving) ran on this panel.
+        kimi = "serving_kimi_p9" if panel == "contact-P9" else "serving_kimi_p10"
+        pro = "serving_pro_nebius_p9" if panel == "contact-P9" else "serving_pro_nebius_p10"
+        scenarios = [row[2] for row in spec.plan(stage)[2]]
+        assert scenarios == [row[2] for row in spec.plan(kimi)[2]] == [row[2] for row in spec.plan(pro)[2]]
+        gap = {row[2] for row in spec.plan("price_check")[2] + spec.plan("remainder")[2] if row[3] in (
+            ranked_campaign.SONNET, ranked_campaign.MINI)}
+        assert set(scenarios) <= gap and len(set(scenarios)) == 200
+        manifest = spec.plan(stage)[0]
+        assert manifest["settings"]["provider_temperature"] == manifest["settings"]["provider_reasoning"] == (
+            "provider_default")
+        assert manifest["settings"]["max_output_tokens"] == campaign.MAX_OUTPUT_TOKENS == 8192
+        assert manifest["arms"] == [{"model": GLM53, "revision": "z-ai/glm-5.3-flash-20260826", "route": "near-ai/fp8",
+                                     "repeats": 1, "budget_microusd": 11_500}]
+        # At most 2.30 USD of provider charges per panel: 2.99 USD of subnet emissions at 13,000 bps, under 3 USD.
+        total = sum(row[-1] for row in spec.plan(stage)[2])
+        assert total == 2_300_000 and total * manifest["reward_rate_bps"] // 10_000 <= 3_000_000
+        # No safety-retention allowance names it: only the strict zero-retention filter prices it.
+        assert not collection_prices.safety_retention_allowed(stage, spec.stage_routes(stage), GLM53)
+    assert GLM53 not in collection_prices.SAFETY_RETENTION_ROSTERS.values()
+    assert ranked_campaign.max_price(GLM53, "near-ai/fp8") == {"prompt": 0.08, "completion": 0.5, "request": 0}
+    supported = ["response_format", "structured_outputs", "max_tokens", "reasoning"]
+    listed = {"prompt": "0.00000008", "completion": "0.0000005", "input_cache_read": "0.000000012"}
+    ranked_campaign.validate_catalog(GLM53, {"supported_parameters": supported, "pricing": listed}, "near-ai/fp8")
+    with pytest.raises(ValueError, match="tariff"):
+        ranked_campaign.validate_catalog(GLM53, {"supported_parameters": supported,
+                                                 "pricing": {**listed, "prompt": "0.000000081"}}, "near-ai/fp8")
+    with pytest.raises(ValueError, match="structured output"):
+        ranked_campaign.validate_catalog(GLM53, {"supported_parameters": ["max_tokens"], "pricing": listed})
+
+
+def _glm53_catalog(retention, status=0):
+    name = "Near AI | z-ai/glm-5.3-flash-20260826"
+    row = {"model_id": GLM53, "tag": "near-ai/fp8", "name": name, "status": status, "provider_name": "Near AI",
+           "quantization": "fp8", "supported_parameters": ["response_format", "structured_outputs", "max_tokens"],
+           "pricing": {"prompt": "0.00000008", "completion": "0.0000005", "input_cache_read": "0.000000012"}}
+    pages = {"https://openrouter.ai/api/v1/endpoints/zdr": [{**row, "safety_retention": retention}],
+             f"https://openrouter.ai/api/v1/models/{GLM53}/endpoints": {"id": GLM53, "endpoints": [row]}}
+
+    class Response:
+        def __init__(self, body):
+            self.body = json.dumps({"data": body}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, limit):
+            return self.body[:limit]
+
+    return lambda request, timeout: Response(pages[request.full_url])
+
+
+@pytest.mark.parametrize("stage", list(GLM53_STAGES))
+def test_glm53_flash_prices_only_while_near_ai_is_strict_zero_retention(stage):
+    from lab_arena import collection_prices
+
+    routes = spec.stage_routes(stage)
+    table = collection_prices.endpoint_prices(routes, open_url=_glm53_catalog(False), roster=stage)
+    assert table["endpoint_providers"] == {GLM53: "Near AI"} and "safety_retention" not in table
+    # A safety-retention tier, or a degraded endpoint, is refused with no exemption.
+    with pytest.raises(collection_prices.CatalogError) as refused:
+        collection_prices.endpoint_prices(routes, open_url=_glm53_catalog(True), roster=stage)
+    assert refused.value.code == "strict_retention_unavailable"
+    with pytest.raises(collection_prices.CatalogError) as refused:
+        collection_prices.endpoint_prices(routes, open_url=_glm53_catalog(False, status=1), roster=stage)
+    assert refused.value.code == "configured_endpoint_unavailable"

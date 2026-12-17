@@ -22,6 +22,9 @@ INKLING_SMALL = "thinkingmachines/inkling-2-small"
 # their own P-panel rosters (P_PANEL_SERVING_ROUTES), so they are not in ALL_ROUTES either.
 GLM_54 = "z-ai/glm-5.4"
 MINIMAX_M3 = "minimax/minimax-m3"
+# GLM 5.3 Flash (Poet-26B card glm-contact-headroom, Poet PR 1226) runs only on its own contact-P9 and contact-P10
+# rosters (P_PANEL_GLM53_FLASH_ROUTES), so it is not in ALL_ROUTES either.
+GLM_53_FLASH = "z-ai/glm-5.3-flash"
 LUNA = "openai/gpt-6-luna"
 # Only the hashed skill requests use these. Preserve every prior campaign's route map.
 HAIKU = "anthropic/claude-haiku-5.5"
@@ -170,7 +173,12 @@ P_PANEL_KIMI_ROUTES = {KIMI_K31_PRO: ALL_ROUTES[KIMI_K31_PRO]}
 # structured output.
 P_PANEL_GLM_ROUTES = {GLM_54: "primeintellect"}
 P_PANEL_MINIMAX_ROUTES = {MINIMAX_M3: "parasail/fast"}
-P_PANEL_SERVING_ROUTES = {**P_PANEL_GLM_ROUTES, **P_PANEL_MINIMAX_ROUTES}
+# GLM 5.3 Flash (card glm-contact-headroom) takes near-ai/fp8 under the same published-precision rule: it publishes fp8
+# and is in the strict zero-retention list without safety retention, status 0, with structured output and token
+# limits (December 17). Of the five such fp8 routes (baseten, inceptron, mistral, near-ai, parasail) it lists lowest;
+# every other eligible route is fp4/nvfp4 or publishes no precision.
+P_PANEL_GLM53_FLASH_ROUTES = {GLM_53_FLASH: "near-ai/fp8"}
+P_PANEL_SERVING_ROUTES = {**P_PANEL_GLM_ROUTES, **P_PANEL_MINIMAX_ROUTES, **P_PANEL_GLM53_FLASH_ROUTES}
 # DeepSeek V4 Pro's serving canary returned 429 on deepinfra/fp8 at concurrency 1 (December 17), so the arm owner
 # re-pilots it on four other fp8 routes, in this order, taking the first whose canary is accepted with no 429. Each is
 # in the strict zero-retention list without safety retention, status 0, with structured output and token limits
@@ -193,7 +201,7 @@ EVALUATION_ROUTE_SETS = (
     *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, P_PANEL_SOL_OPENAI_ROUTES, P_PANEL_PRO_ROUTES,
     P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES, P_PANEL_FLASH_1214_PARASAIL_ROUTES, P_PANEL_FLASH_1214_CRUSOE_ROUTES,
     *P_PANEL_FLASH_1214_PICK_ROUTES[1:], P_PANEL_KIMI_ROUTES, P_PANEL_GLM_ROUTES, P_PANEL_MINIMAX_ROUTES,
-    *P_PANEL_PRO_SERVING_PICK_ROUTES, ALL_ROUTES,
+    *P_PANEL_PRO_SERVING_PICK_ROUTES, P_PANEL_GLM53_FLASH_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -213,6 +221,7 @@ REVISIONS = {
     SOL_6: SOL_6 + "-20260922",
     GLM_54: "z-ai/glm-5.4-20261202",
     MINIMAX_M3: "minimax/minimax-m3-20260531",
+    GLM_53_FLASH: "z-ai/glm-5.3-flash-20260826",
 }
 CAPS_MICROUSD = {
     SONNET: 3_890_000,
@@ -295,6 +304,8 @@ PRICE_LIMITS = {
     GLM_54: (1.4, 4.4),
     # parasail/fast lists 0.45/1.8 on December 16.
     MINIMAX_M3: (0.45, 1.8),
+    # near-ai/fp8 lists 0.08/0.50 on December 17.
+    GLM_53_FLASH: (0.08, 0.5),
 }
 # A route's own ceiling, by (model, route), where it differs from the model's. nebius/fp8, parasail/fp8 and
 # coreweave/fp8 list V4 Pro at 1.32/3.96 (coreweave 1.27 prompt) and pearl-research/fp8 at 1.05/3.2 on December 17.

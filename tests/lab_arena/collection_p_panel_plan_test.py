@@ -124,6 +124,8 @@ BATCHES = {
     "serving_pro_pearl_p9": "pool-9df5748d8e8f0d3353d190f3ad7d511866d0292e621c16b63ffc0800be154ab8",
     "serving_kimi_p10": "pool-819ba58a5b25924049ada54cc994e18460be685379d93f8d0d41a31c8df4f514",
     "serving_pro_nebius_p10": "pool-a0e389b7a76ca3d2d8b0b35ffa90f42a9ef68d0cfd7c5dfc4c955ccd1d71fea1",
+    "serving_glm53flash_p9": "pool-5878b8a90f01476cbfd4a0b44ef4dfcefbb7365728e9cc1e13b700bb71e34214",
+    "serving_glm53flash_p10": "pool-88f21a6f2de4084745cd45aee65bb00676e3b2442dac1f9d9fa18ae2373ca9cd",
 }
 # The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
 TEACHERS = {
@@ -179,7 +181,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * len(manifest["arms"]) == len(spec.plan(stage)[2])
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 107
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 109
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

@@ -1341,3 +1341,44 @@ def test_v4_pros_nebius_blocks_only_approve_receipts_on_its_repilot_roster():
         assert f"{n},{150_000 * n}::bigint)" in sql
         digests.append(summary["scope_sha256"])
     assert "<> 8 THEN" in sql and sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+
+
+def test_serving_step1_registers_two_contact_p10_rosters_and_approves_their_pilots_and_blocks():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-open-serving-p10-step1-rosters.sql")
+    (repilot,) = SCRIPTS.glob("*-open-serving-p9-pro-repilot-rosters.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql = _sql(path)
+    assert number > int(repilot.name.split("-", 1)[0]) and _numbers().count(number) == 1
+    names = _constants(sql)
+    stages = spec.SERVING_P10_STAGES
+    assert stages == ("serving_kimi_p10", "serving_pro_nebius_p10")
+    old = spec.SERVING_STAGES + spec.PRO_PICK_STAGES
+    assert all(names["pp_" + stage] == spec.batch_id(stage) for stage in stages + old)
+    # It appends to the tail 995 left and needs 993's and 995's rosters.
+    assert f"THEN RAISE EXCEPTION 'migration {number} requires migrations 993 and 995'; END IF;" in sql
+    assert all(spec.batch_id(stage) in _sql(repilot) for stage in spec.PRO_PICK_STAGES)
+    units = re.search(r"^ units constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+    for stage in stages:
+        _, batch, slots = spec.plan(stage)
+        assert json.loads(units) == [slot[2] for slot in slots] == [slot[2] for slot in spec.plan("opus_p10")[2]]
+        (model, route), = spec.stage_routes(stage).items()
+        assert f"(pp_{stage},'{model}','{route}')" in sql and f"(pp_{stage},'{model}')" in sql
+        assert not spec.stage_reasoning_off(stage) and spec.canary_size(stage) == 2
+    assert spec.stage_routes("serving_kimi_p10") == {"moonshotai/kimi-k3.1-pro": "deepinfra/bf16"}
+    assert spec.stage_routes("serving_pro_nebius_p10") == {"deepseek/deepseek-v4-pro-0813": "nebius/fp8"}
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    assert "DELETE " not in sql.upper() and "UPDATE " not in sql.upper()
+    expected = [(stage, scope) for stage in stages for scope in
+                ["canary", "slots:2-10"] + [f"slots:{a}-{min(a + 25, 200)}" for a in range(10, 200, 25)]]
+    assert "<> 20 THEN" in sql
+    digests = []
+    for stage, scope in expected:
+        receipt, summary = preview(stage, scope)
+        n = len(receipt["slots"])
+        assert f"('{summary['scope_sha256']}','SN71 P-panel open-serving step 1 " in sql
+        assert f"{n},{150_000 * n}::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+    assert sum(len(preview(stage, scope)[0]["slots"]) for stage, scope in expected) == 400
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)

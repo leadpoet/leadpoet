@@ -122,6 +122,8 @@ BATCHES = {
     "serving_pro_coreweave_p9": "pool-32fa7e819634db998ccf7087e00ca91650528d1bef1716b2e3db734002172149",
     "serving_pro_parasail_p9": "pool-ea17c6a17947ea7b620998a630a5b766fb4651c94a7592f052362ed23cdf6b51",
     "serving_pro_pearl_p9": "pool-9df5748d8e8f0d3353d190f3ad7d511866d0292e621c16b63ffc0800be154ab8",
+    "serving_kimi_p10": "pool-819ba58a5b25924049ada54cc994e18460be685379d93f8d0d41a31c8df4f514",
+    "serving_pro_nebius_p10": "pool-a0e389b7a76ca3d2d8b0b35ffa90f42a9ef68d0cfd7c5dfc4c955ccd1d71fea1",
 }
 # The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
 TEACHERS = {
@@ -164,8 +166,8 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     elif stage.startswith("flash1214_pick_"):
         assert routes == {flash: spec.PICK_ROUTES[stage.split("_")[2]]}
         assert routes[flash] in campaign.live_routes(flash, off)
-    elif stage in spec.PRO_PICK_STAGES:
-        assert routes == {ranked_campaign.DEEPSEEK_V4_PRO: spec.PRO_PICK_TABLE[stage][1]} != current
+    elif stage in spec.PRO_PICK_STAGES or stage == "serving_pro_nebius_p10":
+        assert routes == {ranked_campaign.DEEPSEEK_V4_PRO: (spec.PRO_PICK_TABLE | spec.SERVING_P10_TABLE)[stage][1]} != current
         assert routes[ranked_campaign.DEEPSEEK_V4_PRO] in campaign.live_routes(ranked_campaign.DEEPSEEK_V4_PRO)
     elif stage == "pro_kimi_p9p10_off":
         assert routes == {**current, ranked_campaign.KIMI_K31_PRO: "baseten/fp8"} != current
@@ -177,7 +179,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * len(manifest["arms"]) == len(spec.plan(stage)[2])
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 105
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 107
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

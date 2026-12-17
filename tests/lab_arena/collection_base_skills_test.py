@@ -80,7 +80,11 @@ def test_decision_shape_only():
         skills.QUALIFICATION.parse(response(good))
 
 
-def test_domain_rosters_bind_all_slots_and_caps(tmp_path):
+@pytest.mark.parametrize("cohort,wire_count,cap", [
+    (skills.DOMAIN_ROSTERS, 260, 3_540_000),
+    (skills.DECISION_ROSTERS, 350, 195_000),
+])
+def test_domain_rosters_bind_all_slots_and_caps(tmp_path, cohort, wire_count, cap):
     from lab_arena import ranked_campaign as ranked
     from lab_arena.collection_broker import batch_versions
 
@@ -91,9 +95,13 @@ def test_domain_rosters_bind_all_slots_and_caps(tmp_path):
         "A097": (ranked.OPUS, 29000), "A135": (ranked.MINI, 1000),
     }
     receipts = []
-    seen = {h for old in skills.LEGACY_ROSTERS for h in old.hashes}
+    prior = skills.LEGACY_ROSTERS
+    if cohort is skills.DECISION_ROSTERS:
+        prior += skills.DOMAIN_ROSTERS
+        limits = {name: limits[name] for name in ("A134", "A135", "A129")}
+    seen = {h for old in prior for h in old.hashes}
     all_pairs = {(arm, lane) for arm in limits for lane in ("research", "messaging", "workflow_struct")}
-    for r in skills.DOMAIN_ROSTERS:
+    for r in cohort:
         all_pairs.remove((r.arm, r.lane))
         assert (r.MODEL, r.CAP_MICROUSD) == limits[r.arm]
         assert batch_versions(r.ROUTES) == {r.MODEL: ranked.REVISIONS[r.MODEL]}
@@ -123,8 +131,8 @@ def test_domain_rosters_bind_all_slots_and_caps(tmp_path):
         settings["reasoning"] = "low"
         with pytest.raises(ValueError):
             load_experiment(manifest, "")
-    assert not all_pairs and len(seen) == 260
-    assert review(receipts)["max_spend_microusd"] == 3_540_000
+    assert not all_pairs and len(seen) == wire_count
+    assert review(receipts)["max_spend_microusd"] == cap
 
 
 def test_domain_parser_rejects_coercions_and_duplicate_fields():

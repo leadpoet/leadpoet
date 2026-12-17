@@ -18,6 +18,10 @@ CONFIG = Path("/home/ec2-user/.config/leadpoet")
 PYTHON = "/home/ec2-user/venv311/bin/python3"
 
 
+class DeploymentInProgress(ValueError):
+    """A gateway or reader deployment has the exclusive lock."""
+
+
 def _check(ok, message):
     if not ok:
         raise ValueError(message)
@@ -110,7 +114,11 @@ def host_guard(ids, *, staged=True):
     with (CONFIG / "gateway-restart.lock").open("rb") as gateway, (
             _COLLECTION / "watch-runtime-deployment.lock").open("rb") as reader:
         for lock in (gateway, reader):
-            fcntl.flock(lock, fcntl.LOCK_SH)
+            # SSH can disconnect while a blocking flock still owns the other lock.
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise DeploymentInProgress("Wait for gateway and reader deployment to finish") from None
         yield probe_local(ids, staged=staged)
 
 
@@ -139,6 +147,8 @@ def ready_batches(ids):
                           text=True, bufsize=1) as process:
         try:
             payload = json.loads(_readline(process, 120))
+            if payload == {"status": "deployment_in_progress"}:
+                raise DeploymentInProgress("Wait for gateway and reader deployment to finish")
             _check(payload.get("batches") == list(ids) and re.fullmatch("[a-f0-9]{40}", payload.get("release", ""))
                    and payload.get("wires_sha256") == expected, "Invalid gateway probe")
 
@@ -161,7 +171,11 @@ if __name__ == "__main__":
     import select
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("batches", nargs="+")
-    with host_guard(parser.parse_args().batches) as proof:
-        print(json.dumps(proof), flush=True)
-        while select.select([sys.stdin], [], [], 60)[0] and sys.stdin.readline() == "ping\n":
-            print("pong", flush=True)
+    try:
+        with host_guard(parser.parse_args().batches) as proof:
+            print(json.dumps(proof), flush=True)
+            while select.select([sys.stdin], [], [], 60)[0] and sys.stdin.readline() == "ping\n":
+                print("pong", flush=True)
+    except DeploymentInProgress:
+        print(json.dumps({"status": "deployment_in_progress"}), flush=True)
+        raise SystemExit(1)

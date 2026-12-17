@@ -2578,6 +2578,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     # the roster twice must neither select a draw nor change earlier batches.
     from lab_arena.collection_base_skills import (
         BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, CONTRAST_ROSTERS, FRAGMENT_ROSTERS, MOPD_ROSTERS,
+        WORKFLOW_ROSTERS,
     )
 
     def check_skill_registration(migration, cohort, count):
@@ -2787,6 +2788,18 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
 
     check_skill_registration(999, CONTRAST_ROSTERS, 160)
     routes = {r.MODEL: r for r in CONTRAST_ROSTERS}
+    assert len(routes) == 10
+    for sample in routes.values():
+        check_skill_lease(sample)
+
+    # Preserve the two P10 queues while extending only the single-turn allowlist.
+    install(p, 1002)
+    prior_ids = [r.batch_id() for r in CONTRAST_ROSTERS]
+    prior_sql = "SELECT jsonb_object_agg(batch_id,to_jsonb(r)) FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)"
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    check_skill_registration(1003, WORKFLOW_ROSTERS, 90)
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    routes = {r.MODEL: r for r in WORKFLOW_ROSTERS}
     assert len(routes) == 10
     for sample in routes.values():
         check_skill_lease(sample)

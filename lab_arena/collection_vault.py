@@ -459,7 +459,8 @@ def consume(database, document, caller):
             # Only the exact pilot wire admitted above can request Mini's extended allowance.
             long_mini = bool(base_skill and model == ranked_campaign.MINI and scorecard.MAX_TOKENS == 32768
                              and scorecard in (collection_base_skills.MINI_OUTPUT_ROSTERS
-                                               + collection_base_skills.MINI_REASONING_ROSTERS))
+                                               + collection_base_skills.MINI_REASONING_ROSTERS
+                                               + collection_base_skills.MINI_REPAIR_ROSTERS))
             matched = []
             strict_ranked = False
         elif email_rl:

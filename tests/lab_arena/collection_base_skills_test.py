@@ -371,6 +371,32 @@ def test_mini_exact_reasoning_body():
             assert not r._matches_reasoning({"reasoning": invalid})
 
 
+def test_mini_repair_settings_and_cost(tmp_path):
+    cohort = skills.MINI_REPAIR_ROSTERS
+    modes = {"A135": "off", "A136": "low", "R801": "medium", "R802": "high"}
+    panels = {"A1", "B1", "A2", "B2"}
+    assert len(cohort) == 16
+    assert {(r.prefix[1:3], r.arm) for r in cohort} == {(p, a) for p in panels for a in modes}
+    assert all(r.MODEL == MINI and r.CAP_MICROUSD == 5200 for r in cohort)
+    assert sum(10 * ((13 * r.CAP_MICROUSD + 9) // 10) for r in cohort) == 1_081_600
+    _check_windows(tmp_path, cohort, "workflow_ops", "E", {(p, MINI): 32768 for p in panels},
+                   "1021-base-skill-mini-repair-rosters.sql", 832_000)
+    for r in cohort:
+        changed = r.manifest()
+        assert changed["arms"][0]["reasoning"] == modes[r.arm]
+        changed["arms"][0]["reasoning"] = "default"
+        with pytest.raises(ValueError):
+            load_experiment(changed, "")
+        for key, mode in modes.items():
+            reasoning = {"enabled": False} if mode == "off" else {"effort": mode, "exclude": False}
+            assert r._matches_reasoning({"reasoning": reasoning}) == (key == r.arm)
+            for other in ("include_reasoning", "reasoning_effort"):
+                assert not r._matches_reasoning({"reasoning": reasoning, other: mode})
+        for bad in (None, {}, {"enabled": 0}, {"effort": modes[r.arm]}, {"effort": modes[r.arm], "exclude": 0}):
+            assert not r._matches_reasoning({"reasoning": bad})
+        assert not r._matches_reasoning({})
+
+
 def test_reservation_route_boundaries(monkeypatch):
     from lab_arena import ranked_campaign as ranked, collection_vault as vault
     from lab_arena.collection_broker import batch_versions
@@ -420,7 +446,7 @@ def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_to
         manifest = r.manifest()
         assert r.lane == lane and r.prefix == prefix + r.prefix[1:3] + r.arm[1:]
         assert r.MAX_TOKENS == tokens[r.prefix[1:3], r.MODEL]
-        mode = {"A135": "off", "A136": "low"}.get(r.arm, "default")
+        mode = {"A135": "off", "A136": "low", "R801": "medium", "R802": "high"}.get(r.arm, "default")
         assert manifest["arms"][0]["reasoning"] == mode
         assert batch_versions(r.ROUTES) == {r.MODEL: ranked.REVISIONS[r.MODEL]}
         policy = ranked.provider_policy(r.MODEL)

@@ -409,3 +409,11 @@ def test_subdomains_of_a_private_domain_are_refused():
             lane.scan_pack(dirty, fingerprints)
     lane.scan_pack(lane.normalize_pack(pack(case("a", "notacme.com is fine")), {"content_sources": SOURCES}),
                    fingerprints)
+
+
+def test_a_wire_json_cannot_encode_is_a_clean_refusal():
+    body = lane.normalize_spec(spec(PACK))
+    opening = lane.check_pack(body, PACK)["cases"][0]
+    wire = lane.build_wire(body, 0, opening, [])
+    with pytest.raises(lane.LabJobSpecError, match="wire_invalid"):
+        lane.check_wire(body, 0, opening, [], {**wire, "temperature": float("nan")})

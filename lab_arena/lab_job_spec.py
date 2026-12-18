@@ -569,14 +569,19 @@ def check_wire(spec: Mapping[str, Any], arm_index: int, case: Mapping[str, Any],
     vault's own validator for the arm's path and the slot cap; return the request id the vault expects."""
 
     expected = build_wire(spec, arm_index, case, history)
-    if wire_sha256(wire) != wire_sha256(expected):
+    try:
+        received = wire_sha256(wire)
+    except (ArenaContractError, TypeError, ValueError) as exc:
+        raise LabJobSpecError("wire_invalid") from exc
+    if received != wire_sha256(expected):
         _fail("wire_differs_from_spec")
     arm = spec["arms"][arm_index]
     body = wire_bytes(wire)
     liability = provider_inference.call_liability_microusd(
         wire["provider"]["max_price"], len(body), wire["max_tokens"])
     if liability > arm["slot_cap_microusd"]:
-        # One call's worst case must fit the slot, or every slot fails at reservation.
+        # One call's worst case must fit the slot. Registration checks the opening wire; a later
+        # turn's longer wire can still exceed the cap, and then the slot ends there (SQL reserves).
         _fail("call_liability_above_slot_cap")
     turn = wire_turn(arm["path"], wire.get("messages") or ())
     if arm["path"] == "E":

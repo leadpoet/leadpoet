@@ -154,13 +154,21 @@ $canary1022$;
 -- No call of this job was charged or is unclear, so its slot may be leased again. A receipt's NULL cost
 -- counts as zero; a call with no receipt at all is unclear.
 CREATE OR REPLACE FUNCTION public.lab_job_spec_uncharged_v1(p_job uuid) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $uncharged1022$
- SELECT NOT EXISTS(
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $uncharged1022$
+DECLARE credited boolean:=false;
+BEGIN
+ IF EXISTS(
    SELECT FROM public.collection_calls c LEFT JOIN public.collection_call_receipts r USING(job_id,request_id)
    WHERE c.job_id=p_job AND NOT coalesce(r.job_id IS NOT NULL AND coalesce(r.cost_microusd,0)=0
      AND (r.http_status=429 OR (r.http_status NOT BETWEEN 200 AND 299 AND r.provider_id IS NULL)),false))
-  AND NOT EXISTS(SELECT FROM public.collection_settled_usage_credits u WHERE u.job_id=p_job)
-$uncharged1022$;
+ THEN RETURN false; END IF;
+ -- 907's settled-usage credits pay a failed job's usage; a credited job was charged. Read dynamically so the
+ -- check also holds on a database built without 907.
+ IF to_regclass('public.collection_settled_usage_credits') IS NOT NULL THEN
+  EXECUTE 'SELECT EXISTS(SELECT FROM public.collection_settled_usage_credits u WHERE u.job_id=$1)' INTO credited USING p_job;
+ END IF;
+ RETURN NOT credited;
+END $uncharged1022$;
 
 -- 773's route back-off with 879's adaptive admission, as collection_governed_claim_v1 applies it (its
 -- held_routes CTE), for one (model, route).

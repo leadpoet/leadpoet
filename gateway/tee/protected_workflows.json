@@ -517,7 +517,7 @@
       "symbol": "verify_roles"
     },
     {
-      "ast_sha256": "sha256:450f56acfbe1f82dabe66b727b147e4f36dac8750811095d3b1b5fca48ae101e",
+      "ast_sha256": "sha256:2f83281536ad7d3c87c3ce90f901fa192ff8fa53284f6bf3bc9bf4a12f1f2c1a",
       "path": "lab_arena/collection_rewards.py",
       "symbol": "__module__"
     },
@@ -1032,7 +1032,7 @@
       "symbol": "inspect_exact_host_gateway_runtime"
     }
   ],
-  "manifest_hash": "sha256:157ae76360c85ce1cb275d8dcbf937dccfe86b2adc55bcf0ca069205af339cee",
-  "protected_source_commit": "8897e0c35067dc08a3ee48112c3fa58dec7b576a",
+  "manifest_hash": "sha256:e182f5148544b0cab327759aae341e2bc2f75a3adf311d1eeebc8d143a63c3c2",
+  "protected_source_commit": "53d15be18fd493993001342e1f6c83bf46c643cc",
   "schema_version": "leadpoet.protected_workflows.v2"
 }

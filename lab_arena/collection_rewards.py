@@ -38,8 +38,14 @@ def tao_usd(now: int) -> tuple[int, int]:
     return int(price * 10**6), updated
 
 
+class _EmptyFinalizedEvents(ValueError):
+    """The endpoint returned an exactly empty event list for a finalized block."""
+
+
 def _epoch_alpha_values(chain, block_hash):
     events = chain.client.get_events(block_hash)
+    if type(events) is list and not events:
+        raise _EmptyFinalizedEvents("finalized miner emission is unavailable")
     distributions = [
         event["event"]["attributes"]["emissions"]
         for event in events
@@ -77,8 +83,10 @@ def emission_valuation(
     block_hash = chain.finalized_block_hash(start_block)
     try:
         alpha, price = _epoch_alpha_values(chain, block_hash)
-    except SubstrateRequestException as exc:
-        if "state already discarded" not in str(exc).lower() or (chain.config.network_name, chain.config.netuid) != ("finney", 71):
+    except (_EmptyFinalizedEvents, SubstrateRequestException) as exc:
+        if isinstance(exc, SubstrateRequestException) and "state already discarded" not in str(exc).lower():
+            raise
+        if (chain.config.network_name, chain.config.netuid) != ("finney", 71):
             raise
         from dataclasses import replace
         from Leadpoet.utils.subnet_epoch import OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT

@@ -425,7 +425,8 @@ def test_normal_validator_signs_recovers_and_checks_collection_vector(tmp_path):
 
 
 @pytest.mark.parametrize("same_hash", [True, False])
-def test_delayed_issuance_reads_pruned_state_only_at_the_same_finalized_height(monkeypatch, same_hash):
+@pytest.mark.parametrize("failure", ["pruned_events", "pruned_price", "empty_events"])
+def test_delayed_issuance_recovers_only_at_the_same_finalized_height(monkeypatch, same_hash, failure):
     from async_substrate_interface.errors import SubstrateRequestException
     from lab_arena import chain
     from Leadpoet.utils.subnet_epoch import OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT
@@ -436,11 +437,10 @@ def test_delayed_issuance_reads_pruned_state_only_at_the_same_finalized_height(m
         assert number == 101
         return primary_hash
 
-    def pruned(_):
+    def pruned(*args, **kwargs):
         raise SubstrateRequestException("UnknownBlock: State already discarded")
 
     cfg = chain.ArenaChainConfig("wss://entrypoint-finney.opentensor.ai:443", 71, "finney", 15)
-    primary = NS(config=cfg, finalized_block_hash=finalized, client=NS(get_events=pruned))
     calls = []
     def open_archive(options):
         assert options.endpoint == OFFICIAL_BITTENSOR_ARCHIVE_ENDPOINT
@@ -460,6 +460,9 @@ def test_delayed_issuance_reads_pruned_state_only_at_the_same_finalized_height(m
         calls.append(number)
         return archive_hash
 
+    events = {"pruned_events": pruned, "pruned_price": read_events, "empty_events": lambda _: []}
+    primary = NS(config=cfg, finalized_block_hash=finalized,
+                 client=NS(get_events=events[failure], runtime_call=pruned))
     archive = NS(config=cfg, finalized_block_hash=archive_finalized,
                  client=NS(get_events=read_events, runtime_call=price),
                  close=lambda: calls.append("closed"))
@@ -472,3 +475,39 @@ def test_delayed_issuance_reads_pruned_state_only_at_the_same_finalized_height(m
         with pytest.raises(ValueError, match="finalized block"):
             fees.emission_valuation(primary, 101, price_source=lambda _: pytest.fail("no price on a mismatched fork"))
     assert calls == [101, "closed"]
+
+
+@pytest.mark.parametrize("failure", [
+    "wrong_network", "wrong_netuid", "absent", "ambiguous", "malformed", "price", "unrelated_rpc",
+])
+def test_emission_failures_do_not_switch_source(monkeypatch, failure):
+    from async_substrate_interface.errors import SubstrateRequestException
+    from lab_arena import chain
+
+    cfg = chain.ArenaChainConfig(
+        "wss://entrypoint-finney.opentensor.ai:443",
+        70 if failure == "wrong_netuid" else 71,
+        "other" if failure == "wrong_network" else "finney", 15,
+    )
+    event = {"event": {
+        "module_id": "SubtensorModule", "event_id": "IncentiveAlphaEmittedToMiners",
+        "attributes": {"netuid": 70 if failure == "absent" else 71,
+                       "emissions": "invalid" if failure == "malformed" else [1_000_000_000]},
+    }}
+
+    def get_events(_):
+        if failure == "unrelated_rpc":
+            raise SubstrateRequestException("temporary provider failure")
+        if failure in ("wrong_network", "wrong_netuid"):
+            return []
+        return [event, event] if failure == "ambiguous" else [event]
+
+    def unexpected(*args):
+        pytest.fail("do not switch endpoints or value unverifiable emissions")
+
+    monkeypatch.setattr(chain, "connect_substrate", unexpected)
+    primary = NS(config=cfg, finalized_block_hash=lambda _: "0x" + "a" * 64,
+                 client=NS(get_events=get_events, runtime_call=lambda **kwargs: 0))
+    error = SubstrateRequestException if failure == "unrelated_rpc" else ValueError
+    with pytest.raises(error, match="temporary provider failure|emission|alpha/TAO"):
+        fees.emission_valuation(primary, 101, price_source=unexpected)

@@ -954,7 +954,7 @@ def test_965_chains_onto_963_and_registers_only_the_eight_parasail_flash_and_kim
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_965) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
                for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965)
-    assert spec.SOLO_STAGES[8:16] == SOLO_965 and set(spec.RETIRED_STAGES) - set(SOL_954) - {"serving_kimi_p10", "serving_pro_nebius_p10", "serving_glm53flash_p9", "serving_pro_nebius_p10_r2", "serving_kimi_p10_r2"} == set(SOLO_963[2:] + SOLO_965[:6] + SOLO_966)
+    assert spec.SOLO_STAGES[8:16] == SOLO_965 and set(spec.RETIRED_STAGES) - set(SOL_954) - {"serving_kimi_p10", "serving_pro_nebius_p10", "serving_glm53flash_p9", "serving_pro_nebius_p10_r2", "serving_kimi_p10_r2", "serving_glm53flash_inceptron_p10"} == set(SOLO_963[2:] + SOLO_965[:6] + SOLO_966)
     # Each roster's units, model and route are the plan's: Flash 1214 on parasail/fp8, Kimi on deepinfra/bf16.
     alias = {ranked_campaign.DEEPSEEK_V41_FLASH_1214: "flash_1214", ranked_campaign.KIMI_K31_PRO: "kimi"}
     for stage in SOLO_965:
@@ -1754,3 +1754,64 @@ def test_step2_registers_v4_pros_heldout_p8_roster_after_the_kimi_r3_tail():
         covered += [slot[1] for slot in receipt["slots"]]
     assert covered == list(range(200))
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+
+
+def test_glm53_flash_inceptron_p10_r2_retries_only_the_13_failed_slots_after_the_p8_tail():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-glm53-flash-inceptron-p10-retry-roster.sql")
+    (prior,) = SCRIPTS.glob("*-open-serving-p8-step2-pro-roster.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql = _sql(path)
+    assert number > int(prior.name.split("-", 1)[0]) and _numbers().count(number) == 1
+    names = _constants(sql)
+    (stage,) = spec.GLM53_FLASH_RETRY_STAGES
+    before = "serving_glm53flash_inceptron_p10"
+    assert stage == before + "_r2" and stage not in spec.RETIRED_STAGES and before in spec.RETIRED_STAGES
+    old = (spec.SERVING_STAGES + spec.PRO_PICK_STAGES + spec.SERVING_P10_STAGES + spec.GLM53_FLASH_STAGES
+           + spec.GLM53_FLASH_RECOVERY_STAGES + spec.SERVING_P8_STAGES)
+    assert all(names["pp_" + name] == spec.batch_id(name) for name in (stage,) + old)
+    assert ("THEN RAISE EXCEPTION 'migration 1024 requires migrations 993, 995, 1002, 1006, 1007, 1009, 1013, 1016, "
+            "1018 and 1023'; END IF;") in sql
+    assert "pp_serving_pro_nebius_p8))<>20" in sql and "strpos(body,pp_serving_pro_nebius_p8)=0" in sql
+    # The same model, route, units, cap and settings as the roster it retries; only the stage name differs.
+    assert spec.stage_routes(stage) == spec.stage_routes(before) and spec.batch_id(stage) != spec.batch_id(before)
+    assert spec.stage_caps(stage) == spec.stage_caps(before) == {ranked_campaign.GLM_53_FLASH: 11_200}
+    manifest, _, slots = spec.plan(stage)
+    old_manifest, _, old_slots = spec.plan(before)
+    assert {k: v for k, v in manifest.items() if k != "stage"} == {k: v for k, v in old_manifest.items() if k != "stage"}
+    units = re.search(r"^ units constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+    assert json.loads(units) == [slot[2] for slot in slots] == [slot[2] for slot in old_slots]
+    (model, route), = spec.stage_routes(stage).items()
+    assert (model, route) == (ranked_campaign.GLM_53_FLASH, "inceptron/fp8")
+    assert f"(pp_{stage},'{model}','{route}')" in sql and f"(pp_{stage},'{model}')" in sql
+    assert "pp_caps:=jsonb_build_object(r.model,11200);" in sql and "budget_microusd=11200" in sql
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    assert "DELETE " not in sql.upper() and "UPDATE " not in sql.upper()
+    # Fails closed unless the original roster is finished and none of the retried slots was accepted.
+    retry = list(spec.GLM53_FLASH_P10_RETRY_SLOTS)
+    assert retry == [71, 75, *range(125, 135), 152]
+    assert f"status='accepted' AND slot IN ({','.join(map(str, retry))}))" in sql
+    assert "AND status IN ('running','ready'))" in sql
+    # The two-unit canary (the claim gate opens other slots only after it), then only the 13 failed units, one scope
+    # per contiguous run, 11,200 micro-USD per slot.
+    digests, covered, caps = [], [], 0
+    for scope in ("canary", "slots:71-72", "slots:75-76", "slots:125-135", "slots:152-153"):
+        receipt, summary = preview(stage, scope)
+        n = len(receipt["slots"])
+        assert f"('{summary['scope_sha256']}','SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry " in sql
+        assert f"{n},{11_200 * n}::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+        covered += [slot[1] for slot in receipt["slots"]]
+        caps += summary["maximum_inference_microusd"]
+    assert covered == [0, 1] + retry and caps == 15 * 11_200 == 168_000
+    assert "<> 5 THEN" in sql and sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+    # 1013 left the card's enabled approvals at 4,592,000; this adds only the retry's caps.
+    assert "NOT IN (4592000,4592000+168000)" in sql and "<> 4592000+168000 THEN" in sql
+    # With 1006's issued P9 canary (23,000) the card's approvals pass its 6.00 USD of subnet emissions; the desk checks
+    # the card's settled spend before release (stated in the migration).
+    assert (4_592_000 + 23_000 + caps) * 13_000 // 10_000 == 6_217_900
+    assert "above the card's 6.00 USD" in sql
+    # 1025 counts the retired original roster in queue depth.
+    (queue,) = SCRIPTS.glob(f"{number + 1}-count-active-collection-queue.sql")
+    assert spec.batch_id(before) in _sql(queue)

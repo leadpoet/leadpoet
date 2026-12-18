@@ -104,7 +104,12 @@ slot per unit, each bound to its batch by name:
   Its near-ai/fp8 contact-P9 canary returned 429 on the first call (December 18), so `serving_glm53flash_p9_r2`
   retries the same units on the same route once, and `serving_glm53flash_inceptron_p9` and `_p10` hold the card's
   fallback route (inceptron/fp8, fixed before any reply), each slot capped at 11,200 micro-USD so that every approved
-  scope of the card stays within its 6.00 USD of subnet emissions.
+  scope of the card stays within its 6.00 USD of subnet emissions. 13 of `serving_glm53flash_inceptron_p10`'s slots
+  failed (71, 75, 125-134 and 152, December 18); `serving_glm53flash_inceptron_p10_r2` gives those units their one
+  retry on the same route, model, units and settings as a new roster (`GLM53_FLASH_RETRY_STAGES`); its 168,000
+  micro-USD of slot caps (two-unit canary and the 13 slots) take the card's approvals to 6.22 USD of subnet emissions, so the SUBNET desk releases them
+  only against the card's settled spend. The finished
+  original roster retires, keeping its jobs, bills and reports, since a request binds to only one named stage.
 * Step 2 of the open serving screen (Poet-26B card open-serving-confirm-2026-12-17, `SERVING_P8_STAGES`):
   `serving_pro_nebius_p8`, DeepSeek V4 Pro alone on nebius/fp8 (step 1's route) at provider-default reasoning, once on
   each of Stage 1's 200 frozen heldout-P8 units under action protocol v2, with the serving stages' settings, 0.15 USD
@@ -219,6 +224,14 @@ GLM53_FLASH_RECOVERY_TABLE = {
         "contact-P10", route.GLM_53_FLASH, route.P_PANEL_GLM53_FLASH_FALLBACK_ROUTES[route.GLM_53_FLASH]),
 }
 GLM53_FLASH_RECOVERY_STAGES = tuple(GLM53_FLASH_RECOVERY_TABLE)
+# The inceptron/fp8 P10 roster's one retry (December 18): the same panel, model, route and units as a new roster, for
+# its 13 failed slots only (GLM53_FLASH_P10_RETRY_SLOTS). The original roster retires (RETIRED_STAGES) and keeps its
+# jobs, bills and reports.
+GLM53_FLASH_RETRY_TABLE = {
+    "serving_glm53flash_inceptron_p10_r2": GLM53_FLASH_RECOVERY_TABLE["serving_glm53flash_inceptron_p10"],
+}
+GLM53_FLASH_RETRY_STAGES = tuple(GLM53_FLASH_RETRY_TABLE)
+GLM53_FLASH_P10_RETRY_SLOTS = (71, 75, *range(125, 135), 152)
 # The card's per-panel cap: 200 slots x 11,500 = 2,300,000 micro-USD of provider charges (2.99 USD of subnet emissions).
 GLM53_FLASH_CAP_MICROUSD = 11_500
 # The recovery and fallback stages' per-slot cap. Every approved scope across the card's rosters stays within the
@@ -263,6 +276,7 @@ SOLO_STAGES_TABLE |= {stage: ("contact-P10", "v1", model, False, tag) for stage,
 SOLO_STAGES_TABLE |= {stage: (panel, "v1", model, False, tag)
                       for stage, (panel, model, tag) in (GLM53_FLASH_TABLE | GLM53_FLASH_RECOVERY_TABLE).items()}
 SOLO_STAGES_TABLE |= {stage: ("heldout-P8", "v2", model, False, tag) for stage, (model, tag) in SERVING_P8_TABLE.items()}
+SOLO_STAGES_TABLE |= {stage: (panel, "v1", model, False, tag) for stage, (panel, model, tag) in GLM53_FLASH_RETRY_TABLE.items()}
 # Each route's six Poet PR 724 stages, contact-P10 reasoning off (its canary) first.
 PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _FLASH_PANELS) for name in PICK_ROUTES}
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
@@ -282,11 +296,14 @@ RETIRED_STAGES = ("sol_p10", "sol_p9", "sol_p8", "serving_kimi_p10", "serving_pr
                   # Superseded by serving_pro_nebius_p10_r3 (same units, route and model) after nebius/fp8's 429s.
                   "serving_pro_nebius_p10_r2",
                   # Superseded by serving_kimi_p10_r3 (same units, route and model) after deepinfra/bf16's 429s.
-                  "serving_kimi_p10_r2")
+                  "serving_kimi_p10_r2",
+                  # Finished (187 accepted, 13 failed); its failed slots' one retry runs as serving_glm53flash_inceptron_p10_r2
+                  # (same units, route and model), and a request can bind to only one named stage.
+                  "serving_glm53flash_inceptron_p10")
 SOLO_CAP_MICROUSD = 150_000
 # A single-model stage's per-slot cap where it differs from SOLO_CAP_MICROUSD.
 SOLO_STAGE_CAPS_MICROUSD = dict.fromkeys(GLM53_FLASH_STAGES, GLM53_FLASH_CAP_MICROUSD) | dict.fromkeys(
-    GLM53_FLASH_RECOVERY_STAGES, GLM53_FLASH_RECOVERY_CAP_MICROUSD)
+    GLM53_FLASH_RECOVERY_STAGES + GLM53_FLASH_RETRY_STAGES, GLM53_FLASH_RECOVERY_CAP_MICROUSD)
 # One unit per stage for Flash 1214 (its card's 6-slot canary); the first two units otherwise.
 # GLM 5.3 Flash's inceptron/fp8 read (LAB COORDINATOR, Dec 18) runs its pilot at concurrency 1, one slot per
 # release: a one-slot canary, then one-slot receipts. One miner claimed the near-ai pilot's slots in parallel.
@@ -411,8 +428,8 @@ def stage_arms(stage: str):
         return SERVING_P10_EXPERIMENT, "open_serving_screen", "contact-P10", (SERVING_P10_TABLE[stage][0],)
     if stage in SERVING_P8_STAGES:
         return SERVING_P8_EXPERIMENT, "open_serving_screen", "heldout-P8", (SERVING_P8_TABLE[stage][0],)
-    if stage in GLM53_FLASH_STAGES + GLM53_FLASH_RECOVERY_STAGES:
-        panel, model, _ = (GLM53_FLASH_TABLE | GLM53_FLASH_RECOVERY_TABLE)[stage]
+    if stage in GLM53_FLASH_STAGES + GLM53_FLASH_RECOVERY_STAGES + GLM53_FLASH_RETRY_STAGES:
+        panel, model, _ = (GLM53_FLASH_TABLE | GLM53_FLASH_RECOVERY_TABLE | GLM53_FLASH_RETRY_TABLE)[stage]
         return GLM53_FLASH_EXPERIMENT, "open_serving_screen", panel, (model,)
     if stage in SOLO_STAGES:
         panel, _, model, off, _ = SOLO_STAGES_TABLE[stage]
@@ -571,7 +588,7 @@ def load(raw):
 
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "GLM53_FLASH_CAP_MICROUSD",
-           "GLM53_FLASH_EXPERIMENT", "GLM53_FLASH_RECOVERY_CAP_MICROUSD", "GLM53_FLASH_RECOVERY_STAGES", "GLM53_FLASH_RECOVERY_TABLE", "GLM53_FLASH_STAGES", "GLM53_FLASH_TABLE", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
+           "GLM53_FLASH_EXPERIMENT", "GLM53_FLASH_RECOVERY_CAP_MICROUSD", "GLM53_FLASH_RECOVERY_STAGES", "GLM53_FLASH_RECOVERY_TABLE", "GLM53_FLASH_P10_RETRY_SLOTS", "GLM53_FLASH_RETRY_STAGES", "GLM53_FLASH_RETRY_TABLE", "GLM53_FLASH_STAGES", "GLM53_FLASH_TABLE", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
            "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "PRO_PICK_STAGES", "PRO_PICK_TABLE", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_P10_EXPERIMENT", "SERVING_P10_STAGES", "SERVING_P10_TABLE", "SERVING_P8_EXPERIMENT", "SERVING_P8_STAGES", "SERVING_P8_TABLE", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
            "GLM53_FLASH_SERIAL_STAGES", "SOL_PANELS", "SOL_STAGE_ROUTES", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES", "SOLO_STAGE_CAPS_MICROUSD",
            "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",

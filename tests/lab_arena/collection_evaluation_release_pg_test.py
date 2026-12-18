@@ -3103,3 +3103,43 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     settle_eval(job, route, f"p-panel-{stage}-2", extra_turn_allowed=True,
                 roster=nb_batch, other_roster=rr_batch, plain_refused=True)
     assert claim_named(stage, model) is None
+
+    # Migration 1024: 13 of the inceptron/fp8 contact-P10 roster's slots failed, so their units get one retry on
+    # the same route as a new roster; the finished original retires. Only its two-unit canary and the 13 slots are
+    # approved, 11,200 micro-USD each.
+    # 1025 patches the queue reader, which this fixture never installs (as with 1017 and 1019).
+    install(p, 1024)
+    install(p, 1024)
+    retry_purpose = "SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry %"
+    assert p.sql(glm_sql, (retry_purpose,), owner=True) == [5, 15, 168_000]
+    assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash %",), owner=True) == [34, 425, 4_760_000]
+    stage = "serving_glm53flash_inceptron_p10_r2"
+    _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+    nb_routes = collection_p_panel_spec.stage_routes(stage)
+    assert nb_routes == collection_p_panel_spec.stage_routes("serving_glm53flash_inceptron_p10")
+    (model, route), = nb_routes.items()
+    assert (model, route) == (ranked_campaign.GLM_53_FLASH, "inceptron/fp8")
+    named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                            collection_p_panel_spec.stage_caps(stage), nb_routes)
+    assert claim_named(stage, model) is None
+    for scope in ("slots:2-25", "slots:72-73"):
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, scope, True)
+    nb_cases = named_rosters[stage][1]
+    canary = prioritize(stage, "canary", True)
+    assert (canary["applied"], canary["slot_count"]) == (True, 2)
+    for slot in (0, 1):
+        job = claim_named(stage, model)
+        assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+            nb_batch, slot, nb_cases[slot], 11_200)
+        settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                    roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+    assert p.sql(canary_sql, (nb_batch,), owner=True) is True
+    retry = prioritize(stage, "slots:71-72", True)
+    assert (retry["applied"], retry["slot_count"]) == (True, 1)
+    job = claim_named(stage, model)
+    assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+        nb_batch, 71, nb_cases[71], 11_200)
+    settle_eval(job, route, f"p-panel-{stage}-71", extra_turn_allowed=True,
+                roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+    assert claim_named(stage, model) is None

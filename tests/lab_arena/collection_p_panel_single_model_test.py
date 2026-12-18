@@ -527,8 +527,8 @@ def test_glm53_flash_runs_stage_1s_units_on_near_ai_under_the_strict_filter_with
                                                  "pricing": {**listed, "prompt": "0.000000081"}}, "near-ai/fp8")
     with pytest.raises(ValueError, match="structured output"):
         ranked_campaign.validate_catalog(GLM53, {"supported_parameters": ["max_tokens"], "pricing": listed})
-    # The fallback route's own ceiling is its December 18 list price, 0.15/0.50; the near-ai ceiling is unchanged.
-    assert ranked_campaign.max_price(GLM53, "inceptron/fp8") == {"prompt": 0.15, "completion": 0.5, "request": 0}
+    # The fallback route's own ceiling is its raised December 18 list price, 0.16/0.50; the near-ai ceiling is unchanged.
+    assert ranked_campaign.max_price(GLM53, "inceptron/fp8") == {"prompt": 0.16, "completion": 0.5, "request": 0}
     fallback = {"prompt": "0.00000015", "completion": "0.0000005"}
     ranked_campaign.validate_catalog(GLM53, {"supported_parameters": supported, "pricing": fallback}, "inceptron/fp8")
     with pytest.raises(ValueError, match="tariff"):
@@ -538,6 +538,20 @@ def test_glm53_flash_runs_stage_1s_units_on_near_ai_under_the_strict_filter_with
         assert worker.stage_runnable(stage)
         total = sum(row[-1] for row in spec.plan(stage)[2])
         assert total == 200 * 11_200
+
+
+def test_glm53_flash_inceptron_ceiling_admits_its_raised_prompt_price_and_nothing_above():
+    # inceptron/fp8 raised its GLM 5.3 Flash prompt price from 0.15 to 0.16 on December 18; 0.17 is still refused.
+    supported = ["response_format", "structured_outputs", "max_tokens", "reasoning"]
+    raised = {"prompt": "0.00000016", "completion": "0.0000005"}
+    ranked_campaign.validate_catalog(GLM53, {"supported_parameters": supported, "pricing": raised}, "inceptron/fp8")
+    with pytest.raises(ValueError, match="tariff"):
+        ranked_campaign.validate_catalog(GLM53, {"supported_parameters": supported,
+                                                 "pricing": {**raised, "prompt": "0.00000017"}}, "inceptron/fp8")
+    with pytest.raises(ValueError, match="tariff"):
+        ranked_campaign.validate_catalog(GLM53, {"supported_parameters": supported,
+                                                 "pricing": {**raised, "completion": "0.00000051"}}, "inceptron/fp8")
+    assert spec.GLM53_FLASH_RECOVERY_CAP_MICROUSD == 11_200
 
 
 def _glm53_catalog(retention, status=0):

@@ -319,8 +319,10 @@ PRICE_LIMITS = {
 # coreweave/fp8 list V4 Pro at 1.32/3.96 (coreweave 1.27 prompt) and pearl-research/fp8 at 1.05/3.2 on December 17.
 ROUTE_PRICE_LIMITS = {(DEEPSEEK_V4_PRO, routes[DEEPSEEK_V4_PRO]): (1.32, 3.96)
                       for routes in P_PANEL_PRO_SERVING_PICK_ROUTES}
-# inceptron/fp8 lists GLM 5.3 Flash at 0.15/0.50 on December 18.
-ROUTE_PRICE_LIMITS[(GLM_53_FLASH, P_PANEL_GLM53_FLASH_FALLBACK_ROUTES[GLM_53_FLASH])] = (0.15, 0.5)
+# inceptron/fp8 listed GLM 5.3 Flash at 0.15/0.50 on December 18, then raised its prompt price to 0.16 the same day
+# (completion unchanged). The read stays on this route so the 140 accepted P10 units stay paired; the per-slot cap
+# (GLM53_FLASH_RECOVERY_CAP_MICROUSD) and the card's 6.00 USD of subnet emissions still bound spend.
+ROUTE_PRICE_LIMITS[(GLM_53_FLASH, P_PANEL_GLM53_FLASH_FALLBACK_ROUTES[GLM_53_FLASH])] = (0.16, 0.5)
 
 
 def max_price(model, route=None):

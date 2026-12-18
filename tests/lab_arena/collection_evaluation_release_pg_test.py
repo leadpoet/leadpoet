@@ -2930,6 +2930,50 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                         roster=nb_batch, other_roster=rr_batch, plain_refused=True)
             assert claim_named(stage, model) is None
 
+    # Migration 1016: nebius/fp8 returned 429 to 16 of V4 Pro's r2 jobs and to the release gate's probe, so r2 retires
+    # with its ten approvals disabled (never deleted) and the same units run again on the same route as r3: the canary,
+    # the 16 interrupted units and the 79 r2 never ran, at most ten slots per scope, 150,000 micro-USD per job.
+    install(p, 1016)
+    install(p, 1016)
+    pro_sql = ("SELECT jsonb_build_array(count(*),coalesce(sum(slot_count),0),coalesce(sum(max_spend_microusd),0)) "
+               "FROM arena_ops.approved_scopes WHERE enabled = %s AND purpose LIKE %s")
+    r2_purpose = "SN71 P-panel open-serving step 1 DeepSeek-V4-Pro nebius/fp8 r2 %"
+    r3_purpose = "SN71 P-panel open-serving step 1 DeepSeek-V4-Pro nebius/fp8 r3 %"
+    assert p.sql(pro_sql, (True, r2_purpose), owner=True) == [0, 0, 0]
+    assert p.sql(pro_sql, (False, r2_purpose), owner=True) == [10, 200, 30_000_000]
+    assert p.sql(pro_sql, (True, r3_purpose), owner=True) == [14, 97, 14_550_000]
+    with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+        prioritize("serving_pro_nebius_p10_r2", "slots:110-135", True)
+    stage = "serving_pro_nebius_p10_r3"
+    _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+    nb_routes = collection_p_panel_spec.stage_routes(stage)
+    assert nb_routes == collection_p_panel_spec.stage_routes("serving_pro_nebius_p10_r2")
+    (model, route), = nb_routes.items()
+    assert (model, route) == (ranked_campaign.DEEPSEEK_V4_PRO, "nebius/fp8")
+    named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                            collection_p_panel_spec.stage_caps(stage), nb_routes)
+    assert claim_named(stage, model) is None
+    with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+        prioritize(stage, "slots:2-10", True)
+    canary = prioritize(stage, "canary", True)
+    assert (canary["applied"], canary["slot_count"]) == (True, 2)
+    nb_cases = named_rosters[stage][1]
+    for slot in (0, 1):
+        job = claim_named(stage, model)
+        assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+            nb_batch, slot, nb_cases[slot], 150_000)
+        settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                    roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+    assert p.sql(canary_sql, (nb_batch,), owner=True) is True
+    assert claim_named(stage, model) is None
+    retry = prioritize(stage, "slots:84-85", True)
+    assert (retry["applied"], retry["slot_count"]) == (True, 1)
+    job = claim_named(stage, model)
+    assert (job["batch_id"], job["slot"], job["scenario_id"]) == (nb_batch, 84, nb_cases[84])
+    settle_eval(job, route, f"p-panel-{stage}-84", extra_turn_allowed=True,
+                roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+    assert claim_named(stage, model) is None
+
     # Existing scopes remain fixed. Only new exact reservation windows may receive claims.
     prior_ids.extend(r.batch_id() for r in BUDGET_ROSTERS)
     prior = p.sql(prior_sql, (prior_ids,), owner=True)

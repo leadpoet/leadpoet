@@ -523,6 +523,16 @@ SUBMISSION_COSTS_READ_TIMEOUT_SECONDS = 20.0
 # Coalesced collection queue discovery and reserve refill RPCs scan the standing
 # slot queue and historical ledger bounds once per shard wave.
 COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS = 25.0
+# The public miners roster re-reads every funded job's calls, and that read has been
+# getting dearer every day. It is refreshed in the background by the miners cache, so
+# nothing holds a request open waiting for it -- yet it shared the ordinary eight-second
+# read budget, and by 2026-12-18 the expensive cursors were finishing at 7.7-8.0 s and
+# starting to run out of time. A cursor that times out on every attempt never refreshes,
+# falls past the serve ceiling and refuses its readers, while cheap cursors stay fast.
+# Give the read room instead, bounded by COLLECTION_MINERS_WAIT (30 s) so a reader
+# sharing the flight still gives up first. This buys margin; it does not make the query
+# cheap, which is what #1823 is for.
+COLLECTION_MINERS_READ_TIMEOUT_SECONDS = 25.0
 
 
 STORE_TRANSPORT_ERRORS = frozenset({
@@ -787,6 +797,8 @@ class PostgrestTransport(StoreTransport):
             "collection_pool_fundable_v1",
         }:
             read_timeout = COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS
+        elif function == "collection_public_miners_v1":
+            read_timeout = COLLECTION_MINERS_READ_TIMEOUT_SECONDS
         if read_timeout is not None:
             timeout = self._client.timeout
             request_options["timeout"] = httpx.Timeout(

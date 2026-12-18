@@ -2941,6 +2941,45 @@ class ArenaService:
             raise flight.error
         return flight.rows
 
+    def prewarm_collection_miners(self) -> None:
+        """Pay the first miners store read at boot instead of on a reader.
+
+        The roster cache lives in this process, so every blue/green restart empties
+        it and hands the next real reader the uncached read. That read has walked
+        from 6.4s (12-14) to 8.04s (12-18) against the transport's 8s budget, which
+        is where this same read refused during the 12-08..12-12 episode. Nothing
+        here waits on the result and every failure is swallowed: a miners-query
+        hiccup must never block boot the way `startup_checks` deliberately does.
+        """
+        try:
+            if (self._config.mode != "live" or self._chain_scope() != ("finney", 71)
+                    or self._pinned_round_id()):
+                # Exactly the gate `public_collection_miners` applies: where the page
+                # answers 404 there is no cold read to pay, and a host that is not
+                # serving the roster should not open a store connection at boot.
+                return
+            with self._collection_miners_lock:
+                if self._collection_miners_cache.get(None) is not None:
+                    return
+                if self._collection_miners_flights.get(None) is not None:
+                    return
+                flight = self._collection_miners_flights[None] = _MinersFlight()
+            try:
+                threading.Thread(
+                    target=self._refresh_collection_miners, args=(None, flight),
+                    name="collection-miners-prewarm", daemon=True).start()
+            except RuntimeError:
+                # Same release the stale path makes: an unclaimed flight would leave
+                # every reader waiting out COLLECTION_MINERS_WAIT for a read that
+                # never started.
+                with self._collection_miners_lock:
+                    if self._collection_miners_flights.get(None) is flight:
+                        del self._collection_miners_flights[None]
+                flight.done.set()
+                logger.warning("collection miners prewarm could not start")
+        except Exception:  # noqa: BLE001 - boot must survive anything this touches
+            logger.warning("collection miners prewarm skipped", exc_info=True)
+
     def _refresh_collection_miners(self, after: Optional[str], flight: "_MinersFlight") -> None:
         from lab_arena.collection_contributors import MinerRoster
 

@@ -489,9 +489,12 @@ def test_roster_only_reconciles_new_quotes_and_retries_missing_evidence(tmp_path
 
 def test_invalid_public_field_is_never_cached_or_forwarded(tmp_path, monkeypatch):
     bad = dict(_miner(HOTKEY), joined_at={"coldkey": "private"})
-    answers = iter([[bad], [_miner(HOTKEY)]])
+    # Three answers, not two: the boot prewarm consumes the first read, so the
+    # reader below still has to be the one that meets the invalid roster.
+    answers = iter([[bad], [bad], [_miner(HOTKEY)]])
     service = _miners_service(lambda name, args: next(answers), tmp_path, monkeypatch)
     with TestClient(create_app(service)) as client:
+        _wait_until(lambda: not service._collection_miners_flights)
         response = client.get("/arena/v1/collection/miners")
         assert response.status_code == 503 and "private" not in response.text
         assert not service._collection_miners_cache
@@ -742,3 +745,44 @@ def test_pending_statement_exposes_only_observed_gross_until_validator_receipt(t
     write(26921, paid)
     write(26920, dict(quote,quotes_microusd={HOTKEY:1}))
     assert "observed_gross_alpha_rao" not in result()
+
+def test_prewarm_pays_the_cold_read_so_the_first_reader_does_not(tmp_path, monkeypatch):
+    """A restart empties the cache; boot should run the store read, not a validator."""
+    import threading
+    calls = []
+    release = threading.Event()
+    def rpc(name, args):
+        calls.append(args)
+        release.wait(5.0)
+        return []
+    service = _miners_service(rpc, tmp_path, monkeypatch)
+    service.prewarm_collection_miners()
+    _wait_until(lambda: len(calls) == 1)
+    # The warm is in flight and owns the cursor, so a reader arriving now joins it
+    # instead of opening a second store read of its own.
+    assert service._collection_miners_flights[None] is not None
+    release.set()
+    _wait_until(lambda: not service._collection_miners_flights)
+    assert service._collection_miners_cache.get(None) is not None
+    service.prewarm_collection_miners()
+    assert calls == [{"p_after": None}]
+
+def test_prewarm_never_fails_boot(tmp_path, monkeypatch):
+    import lab_arena.service as service_module
+    def rpc(name, args):
+        raise RuntimeError("store down")
+    service = _miners_service(rpc, tmp_path, monkeypatch)
+    service.prewarm_collection_miners()
+    _wait_until(lambda: not service._collection_miners_flights)
+    assert service._collection_miners_cache.get(None) is None
+
+    class _NoThread:
+        def __init__(self, *a, **k):
+            pass
+        def start(self):
+            raise RuntimeError("no thread")
+    monkeypatch.setattr(service_module.threading, "Thread", _NoThread)
+    service.prewarm_collection_miners()
+    # The flight is released, so the next reader opens its own read rather than
+    # waiting out COLLECTION_MINERS_WAIT on a read that never started.
+    assert not service._collection_miners_flights

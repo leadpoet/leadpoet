@@ -713,5 +713,11 @@ def create_app(service: ArenaService) -> FastAPI:
     # Size the pool at startup where the host runs lifespan events; the
     # provider route repeats it for hosts and test transports that do not.
     app.router.add_event_handler("startup", _ensure_worker_pool)
+    # The miners roster cache is per-process, so a restart otherwise bills its cold
+    # store read to whichever validator reads first. Optional, like every other
+    # service method this module reaches for: `create_app` also takes stubs.
+    prewarm = getattr(service, "prewarm_collection_miners", None)
+    if prewarm is not None:
+        app.router.add_event_handler("startup", prewarm)
 
     return app

@@ -130,7 +130,12 @@ def pool_program_id(raw):
     return judge.digest(settings)
 
 
-def load_experiment(raw, prompt, *, for_archive=False):
+def load_experiment(raw, prompt, *, for_archive=False, prompt_digest=None):
+    """Verify a frozen experiment manifest and derive its batch identity.
+
+    ``prompt_digest`` lets a caller that verifies many manifests against one prompt
+    hash it once. It must be ``judge.digest(prompt)`` of the same, unmodified prompt.
+    """
     from lab_arena import collection_ranked_spec
     if raw.get("schema") == collection_ranked_spec.SCHEMA:
         return collection_ranked_spec.load(raw)
@@ -418,9 +423,12 @@ def load_experiment(raw, prompt, *, for_archive=False):
         original, = allowed - {selected}
         parent = {k:v for k,v in raw.items() if k != "route_parent"}
         parent["routes"] = {**raw["routes"], REFERENCE_MODEL:original}
-        if load_experiment(parent, prompt, for_archive=for_archive).batch_id != raw["route_parent"]:
+        if load_experiment(parent, prompt, for_archive=for_archive,
+                           prompt_digest=prompt_digest).batch_id != raw["route_parent"]:
             raise ValueError("standing route successor differs from its original funded draw")
     agent_revision, builder_revision = source_revisions(raw)
+    if prompt_digest is None:
+        prompt_digest = judge.digest(prompt)
     identity = judge.digest(
         {
             "manifest": raw,
@@ -429,7 +437,7 @@ def load_experiment(raw, prompt, *, for_archive=False):
             "models": {m: list(STANDING_ROUTES[m]) for m in caps},
             "readers": {m: list(r) for m, r in judge.QUALIFICATION_JUDGES.items()},
             "claim_reader_protocol": CLAIM_RUBRIC,
-            "prompt": judge.digest(prompt),
+            "prompt": prompt_digest,
         }
     )
     from lab_arena.collection_programs import revision_scoped_program
@@ -444,7 +452,7 @@ def load_experiment(raw, prompt, *, for_archive=False):
     policy = judge.BatchPolicy(
         batch,
         identity,
-        judge.digest(prompt),
+        prompt_digest,
         pilot=raw["mode"] == "pilot",
         **dict(zip(("fable_version", "astra_version"), judge.QUALIFICATION_JUDGES)),
     )

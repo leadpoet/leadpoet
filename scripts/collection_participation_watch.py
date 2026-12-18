@@ -709,6 +709,8 @@ def save(directory, data):
 
 
 def export_window(state_directory, db, env, previous, window, max_groups):
+    from functools import partial
+    from lab_arena.collection_pointer_reads import THREADS, ProcessPointerReads
     from lab_arena.service import S3ObjectStore
     from scripts.collection_export_snapshots import EXPORT_READERS, ExportWindowExpired, observe
 
@@ -734,9 +736,14 @@ def export_window(state_directory, db, env, previous, window, max_groups):
             env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""),
             max_pool_connections=EXPORT_READERS,
         )
+        # Workers build the same store; their checks need no other secret or state.
+        pointer_reads = ProcessPointerReads(partial(
+            S3ObjectStore, env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""),
+            max_pool_connections=THREADS,
+        ))
         return observe(state_directory.parent / "pilot", state_directory / "exports", db, objects,
                        previous, deadline=start + proof_window, max_groups=max_groups,
-                       begin_publication=begin_publication)
+                       begin_publication=begin_publication, pointer_reads=pointer_reads)
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, prior_alarm)

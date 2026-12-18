@@ -235,7 +235,7 @@ def test_staggered_registry_release_keeps_verified_siblings_available(lab, monke
     lab.jobs[batch] = []
     lab.add(FIRST, "funded")
     monkeypatch.setattr(
-        snapshots, "load_experiment", lambda doc, _, *, for_archive: collection_programs.program_entry(doc["program"])
+        snapshots, "load_experiment", lambda doc, _, *, for_archive, **_kw: collection_programs.program_entry(doc["program"])
     )
     with pytest.raises(ValueError, match="unknown sandbox registry digest"):
         lab.tick()
@@ -254,7 +254,7 @@ def test_staggered_registry_release_keeps_verified_siblings_available(lab, monke
     assert batch not in lab.index()
 
     older_reader = snapshots.load_experiment
-    monkeypatch.setattr(snapshots, "load_experiment", lambda *_, for_archive: SimpleNamespace(batch_id=batch))
+    monkeypatch.setattr(snapshots, "load_experiment", lambda *_, for_archive, **_kw: SimpleNamespace(batch_id=batch))
     updated = lab.tick(state)
     assert "awaiting_registry_jobs" not in updated and "awaiting_registry_reader" not in updated
     assert lab.index()[batch]["P7-s1"]["members"]["newly-funded"]["state"] == "running"
@@ -558,7 +558,7 @@ def test_watcher_exports_standing_experiments_without_legacy_offer_approval(lab,
     raw = {"id": "safety", "payment_rule": snapshots.POOL_PAYMENT_RULE, "split_sha256": "sha256:" + "b" * 64}
     private(lab.root / "paid/offers" / (batch + ".json"), raw)
     spec = SimpleNamespace(raw=raw, batch_id=batch)
-    monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt, *, for_archive: spec if doc == raw else None)
+    monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt, *, for_archive, **_kw: spec if doc == raw else None)
     built = []
     def dataset(experiment, db, objs, output, *, only_jobs, full_trajectories, publish, prompt, _prior_source_free_row=None):
         assert experiment == spec and full_trajectories and not publish
@@ -869,7 +869,7 @@ def test_second_build_review_checks_individual_outcomes_from_the_original_zip(tm
 
 def test_prior_pool_rosters_share_fresh_pages_and_a_failed_read_preserves_the_index(lab, monkeypatch):
     batches = ["pool-" + f"{number:064x}" for number in range(19)]
-    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _, *, for_archive: SimpleNamespace(batch_id=raw["id"]))
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _, *, for_archive, **_kw: SimpleNamespace(batch_id=raw["id"]))
     for batch in batches:
         private(lab.root / "paid/offers" / (batch + ".json"), {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE})
         lab.jobs[batch] = []
@@ -928,7 +928,7 @@ def test_roster_pages_are_read_ahead_in_order(lab, monkeypatch):
     """Roster reads overlap manifest checks, stay bounded, and keep the published index unchanged."""
     import threading
     batches = ["pool-" + f"{number:064x}" for number in range(70)]
-    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _, *, for_archive: SimpleNamespace(batch_id=raw["id"]))
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _, *, for_archive, **_kw: SimpleNamespace(batch_id=raw["id"]))
     for batch in batches:
         private(lab.root / "paid/offers" / (batch + ".json"), {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE})
         lab.jobs[batch] = []
@@ -977,7 +977,7 @@ def _pool_dataset(monkeypatch, batches, rows_seen=None):
     for batch in batches:
         raws[batch] = {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE, "split_sha256": "sha256:" + "b" * 64}
     specs = {batch: SimpleNamespace(raw=raw, batch_id=batch) for batch, raw in raws.items()}
-    monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt, *, for_archive: specs[doc["id"]])
+    monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt, *, for_archive, **_kw: specs[doc["id"]])
     monkeypatch.setattr(snapshots, "write_dataset", dataset)
     from lab_arena import collection_workflow
     monkeypatch.setattr(collection_workflow, "read_artifact", lambda *_: {"split": "registered"})
@@ -1148,7 +1148,7 @@ def test_roster_digests_only_apply_to_the_index_they_were_saved_with(lab, monkey
 def test_only_signed_p8_corrections_refresh_their_archived_pair_policy(lab, monkeypatch):
     target = "pool-" + "b" * 64
     teacher = "pool-" + "c" * 64
-    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _, *, for_archive: SimpleNamespace(batch_id=raw["id"]))
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, _, *, for_archive, **_kw: SimpleNamespace(batch_id=raw["id"]))
     for batch, kind in [(target, "node_student"), (teacher, "funded_failure")]:
         private(
             lab.root / "paid/offers" / (batch + ".json"),
@@ -1649,7 +1649,7 @@ def test_a_withdrawn_offer_without_jobs_leaves_the_index_and_paid_history_still_
         private(lab.root / "paid/offers" / (batch + ".json"), raws[batch])
         lab.jobs[batch] = []
     specs = {batch: SimpleNamespace(raw=raw, batch_id=batch) for batch, raw in raws.items()}
-    monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt, *, for_archive: specs[doc["id"]])
+    monkeypatch.setattr(snapshots, "load_experiment", lambda doc, prompt, *, for_archive, **_kw: specs[doc["id"]])
 
     def dataset(experiment, db, objs, output, *, only_jobs, full_trajectories, publish, prompt, _prior_source_free_row=None):
         result = dict(rows=len(only_jobs), preference_pairs=0,
@@ -1742,3 +1742,47 @@ def test_export_index_batches_writes_without_changing_canonical_bytes(monkeypatc
 
     legacy = {"schema": "collection.private-export-index.v0", "offers": {}, "legacy": True}
     assert b"".join(snapshots._index_chunks(legacy)) == snapshots.judge._json(legacy).encode()
+
+
+def _failed_pool_runs(lab, monkeypatch):
+    batches = ["pool-" + letter * 64 for letter in ("a", "c")]
+    for batch in batches:
+        private(lab.root / "paid/offers" / (batch + ".json"), {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE})
+        lab.jobs[batch] = []
+        for index in range(3):
+            lab.add(batch, f"failure-{index}", status="failed")
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, *args, **kw: SimpleNamespace(batch_id=raw["id"]))
+    return batches
+
+
+def test_a_separate_pointer_reader_gets_every_absent_pointer_once_in_order(lab, monkeypatch):
+    batches = _failed_pool_runs(lab, monkeypatch)
+    sources = {f"collection/{batches[1]}/failure-2/interruption.json": b"late interruption"}
+    objects = SimpleNamespace(get_optional_bounded=lambda key, limit: sources.get(key))
+    calls = []
+
+    def pointer_reads(keys, fallback):
+        calls.append(list(keys))
+        return fallback(keys)
+
+    snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=lab.rpc), objects, max_groups=0,
+                      pointer_reads=pointer_reads)
+    expected = [f"collection/{batch}/failure-{index}/{path}" for batch in batches for index in range(3)
+                for path in ("interruption.json", "saved/quarantine.json")]
+    assert len(calls) == 1 and sorted(calls[0]) == sorted(expected) and len(set(calls[0])) == len(expected)
+    members = lab.index()[batches[1]]["P7-s1"]["members"]
+    assert members["failure-2"]["interruption"] == sha256(b"late interruption").hexdigest()
+    assert members["failure-1"]["interruption"] is None and members["failure-1"]["quarantine"] is None
+
+
+def test_an_incomplete_pointer_read_publishes_nothing(lab, monkeypatch):
+    batches = _failed_pool_runs(lab, monkeypatch)
+    objects = SimpleNamespace(get_optional_bounded=lambda key, limit: None)
+    db = SimpleNamespace(rpc=lab.rpc)
+    snapshots.observe(lab.root, lab.out, db, objects, max_groups=0)
+    before = (lab.out / "current.json").read_bytes()
+    lab.add(batches[0], "failure-new", status="failed")
+    with pytest.raises(ValueError, match="incomplete failed-run pointer reads"):
+        snapshots.observe(lab.root, lab.out, db, objects, max_groups=0,
+                          pointer_reads=lambda keys, fallback: fallback(keys)[:-1])
+    assert (lab.out / "current.json").read_bytes() == before

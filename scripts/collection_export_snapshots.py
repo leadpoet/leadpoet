@@ -21,6 +21,7 @@ from zipfile import ZipFile
 from lab_arena import collection_intake as intake, collection_judge as judge
 from lab_arena.collection_pool import POOL_PAYMENT_RULE
 from lab_arena.collection_journal import ExportReads, VerifiedObjectCache, ordered_reads
+from lab_arena.collection_pointer_reads import pointer_digest
 from lab_arena.collection_programs import UnknownSandboxRevision
 from lab_arena.collection_training_eligibility import CITATION_REVIEW, CITATION_RULE, citation_desk, reasoning_extraction_exclusion, row_training_exclusion, training_exclusion
 from lab_arena.collection_experiment import load_experiment
@@ -512,25 +513,30 @@ def _save(directory, data):
 
 
 def _partial_pointer(objects, key):
-    try:
-        pointer = objects.get_optional_bounded(key, 8192)
-    except ValueError:
-        # The exporter will isolate an oversized or malformed artifact to its row.
-        return "invalid"
-    return hashlib.sha256(pointer).hexdigest() if pointer is not None else None
+    # The exporter will isolate an oversized or malformed artifact to its row.
+    return pointer_digest(objects, key)
 
 
-def _retry_possible(objects, batch, rid, member, hold, *, native):
+def _retry_need(batch, rid, member, hold, *, native):
+    """True or False when no read decides, else the prefix whose split pointers decide."""
     unsealed = member["job_status"] == "failed" and not member.get("interruption")
     if not unsealed and (not hold or (hold == "quarantine" and member.get("quarantine"))):
         return False
     if native and hold == "missing_verified_split" and member["job_status"] == "failed":
-        # The private partial exporter needs both saved partition pointers.
-        # Their arrival warrants a full replay, which still authenticates each.
-        prefix = f"collection/{batch}/{rid}/saved/"
-        return all(_partial_pointer(objects, prefix + name) is not None
-                   for name in ("split.json", "split-stamp.json"))
+        return f"collection/{batch}/{rid}/saved/"
     return True
+
+
+def _split_ready(objects, prefix):
+    # The private partial exporter needs both saved partition pointers.
+    # Their arrival warrants a full replay, which still authenticates each.
+    return all(_partial_pointer(objects, prefix + name) is not None
+               for name in ("split.json", "split-stamp.json"))
+
+
+def _retry_possible(objects, batch, rid, member, hold, *, native):
+    need = _retry_need(batch, rid, member, hold, native=native)
+    return _split_ready(objects, need) if isinstance(need, str) else need
 
 
 def _verified_groups(work, build, sources, deadline):
@@ -674,8 +680,13 @@ def _members_by_case(data, prior, pointers):
     return by_case
 
 
-def observe(private_root, directory, db, objects, previous=None, *, max_groups=3, deadline=None, begin_publication=None):
-    """One bounded watcher tick. Backfills and holds use the same public batch exporter."""
+def observe(private_root, directory, db, objects, previous=None, *, max_groups=3, deadline=None, begin_publication=None,
+            pointer_reads=None):
+    """One bounded watcher tick. Backfills and holds use the same public batch exporter.
+
+    ``pointer_reads(keys, fallback)``, when given, returns ``_partial_pointer`` for
+    each key in order (see lab_arena.collection_pointer_reads).
+    """
     intake.register_signatures()
     directory.mkdir(mode=0o700, exist_ok=True, parents=True)
     with (directory / ".lock").open("a") as lock, ThreadPoolExecutor(max_workers=EXPORT_READERS) as reads:
@@ -698,6 +709,8 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             del contents
         known = _roster_digests(directory, old_digest)
         prompt = json.loads(read_file(private_root / "prompt.json"))
+        # Every manifest binds this one prompt. Hash it once per tick, not twice per manifest.
+        prompt_digest = judge.digest(prompt)
         paid = private_root / "paid"
         legacy = paid / "batch.json"
         manifests = ([legacy] if legacy.is_file() else []) + sorted(
@@ -719,12 +732,14 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
             if raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA, collection_gtm_workflows.SCHEMA,
                                      collection_p_panel_spec.SCHEMA, collection_email_rl.SCHEMA,
                                      collection_scorecard.SCHEMA):
-                verified_eval = load_experiment(raw, prompt)  # Verify the frozen identity before excluding evaluation evidence.
+                # Verify the frozen identity before excluding evaluation evidence.
+                verified_eval = load_experiment(raw, prompt, prompt_digest=prompt_digest)
                 if path.stem != verified_eval.batch_id:
                     raise ValueError("evaluation file differs from its batch identity")
                 continue
             try:
-                experiment = load_experiment(raw, prompt, for_archive=True) if raw.get("payment_rule") == POOL_PAYMENT_RULE else None
+                experiment = (load_experiment(raw, prompt, for_archive=True, prompt_digest=prompt_digest)
+                              if raw.get("payment_rule") == POOL_PAYMENT_RULE else None)
             except UnknownSandboxRevision:
                 # A rolling release may stage the next catalog before this reader updates.
                 # Its ledger stays authoritative until a compatible reader verifies the pack.
@@ -761,9 +776,8 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
 
         # Interrupted jobs are spread across many sparse batches. Feed all of
         # their absent pointers through the same readers once per tick.
-        def failed_pointer(item):
-            batch, rid, name, path = item
-            return batch, rid, name, _partial_pointer(objects, f"collection/{batch}/{rid}/{path}")
+        def threaded_pointers(keys):
+            return list(ordered_reads(objects, lambda key: _partial_pointer(objects, key), keys))
 
         # These pointers are write-once. Every writer creates them with an S3
         # If-None-Match condition, the bucket is versioned under Object Lock, and
@@ -783,8 +797,15 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                         pointers[batch][rid][name] = digest
                     else:
                         paths.append((batch, rid, name, path))
-        for batch, rid, name, digest in ordered_reads(objects, failed_pointer, paths):
+        keys = [f"collection/{batch}/{rid}/{path}" for batch, rid, _, path in paths]
+        # The client CPU of each read, not S3, bounds this step. Worker processes
+        # read the same keys with the same result (lab_arena.collection_pointer_reads).
+        digests = pointer_reads(keys, threaded_pointers) if pointer_reads is not None else threaded_pointers(keys)
+        if len(digests) != len(paths):
+            raise ValueError("incomplete failed-run pointer reads")
+        for (batch, rid, name, _), digest in zip(paths, digests):
             pointers[batch][rid][name] = digest
+        split_checks = []
 
         for batch, (raw, data) in inputs.items():
             experiment = data.experiment
@@ -838,12 +859,25 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                         groups[case]["billing_recheck"] = True
                         priority = -2
                     work.append((priority, batch, case))
-                elif any(
-                    _retry_possible(objects, batch, rid, member, prior_group.get("held", {}).get(rid),
-                                    native=experiment is not None)
-                    for rid, member in members.items()
-                ):
-                    work.append((1, batch, case))
+                else:
+                    held = prior_group.get("held", {})
+                    needs = [_retry_need(batch, rid, member, held.get(rid), native=experiment is not None)
+                             for rid, member in members.items()]
+                    if any(need is True for need in needs):
+                        work.append((1, batch, case))
+                    elif any(needs):
+                        split_checks.append((batch, case, [need for need in needs if need]))
+        # A held split retry waits on two saved pointers. Read every group's pointers
+        # on the shared readers instead of one after another; the order of work is
+        # decided by its sort below, not by when a group was found.
+        prefixes = [prefix for _, _, group in split_checks for prefix in group]
+        found = list(ordered_reads(objects, lambda prefix: _split_ready(objects, prefix), prefixes))
+        if len(found) != len(prefixes):
+            raise ValueError("incomplete held split pointer reads")
+        ready = dict(zip(prefixes, found))
+        for batch, case, group in split_checks:
+            if any(ready[prefix] for prefix in group):
+                work.append((1, batch, case))
         withdrawn = sorted(set(old) - set(offers))
         if withdrawn:
             # An operator can withdraw a staged pool offer before any job runs. Its index

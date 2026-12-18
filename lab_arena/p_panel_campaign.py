@@ -143,7 +143,9 @@ def _recorded_ceiling(recorded: Mapping[str, Any], current: Mapping[str, Any]) -
     (inceptron/fp8's GLM 5.3 Flash prompt price, 0.15 then 0.16 on December 18) would otherwise make each
     earlier unit's replay differ from its original exchange. The replay rebuilds each request with the
     ceiling the unit's own grade recorded, and every request digest is still checked. A recorded ceiling
-    has the current one's fields and is never above it, so an artifact cannot claim a dearer route.
+    has the current one's fields and is never above it, so an artifact cannot claim a dearer route. A future
+    ceiling cut below what units were sent with makes their replay refuse; such a cut needs a reviewed record of
+    the route's past maximum here, not only a lower ROUTE_PRICE_LIMITS entry.
     """
     if (not isinstance(recorded, Mapping) or set(recorded) != set(current)
             or any(type(value) not in (int, float) or not math.isfinite(value)

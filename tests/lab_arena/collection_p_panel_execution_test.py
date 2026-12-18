@@ -546,13 +546,12 @@ def test_report_replays_each_unit_at_the_price_ceiling_it_was_sent_with(monkeypa
 
     # The digests stay strict: a recorded ceiling the requests were not sent with is refused, and so is
     # one above the route's current ceiling or with other fields.
-    for ceiling in ({"prompt": 0.16, "completion": 0.5, "request": 0}, {"prompt": 0.15, "completion": 0.5, "request": 0},
-                    {"prompt": 0.17, "completion": 0.5, "request": 0}, {"prompt": 0.15, "completion": 0.5},
-                    {"prompt": True, "completion": 0.5, "request": 0}):
+    for ceiling, refusal in (({"prompt": 0.16, "completion": 0.5, "request": 0}, "replay differs"),
+                             ({"prompt": 0.17, "completion": 0.5, "request": 0}, "ceiling"),
+                             ({"prompt": 0.15, "completion": 0.5}, "ceiling"),
+                             ({"prompt": True, "completion": 0.5, "request": 0}, "ceiling")):
         edited = dict(grade, provider=dict(grade["provider"], max_price=ceiling))
-        if ceiling == grade["provider"]["max_price"]:
-            continue
-        with pytest.raises((ValueError, campaign.PPanelCampaignError)):
+        with pytest.raises(campaign.PPanelCampaignError, match=refusal):
             report(edited)
     # A ceiling cut below what a unit was sent with is refused rather than trusted.
     monkeypatch.setitem(ranked_campaign.ROUTE_PRICE_LIMITS, key, (0.14, 0.5))

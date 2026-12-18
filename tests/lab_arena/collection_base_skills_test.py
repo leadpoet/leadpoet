@@ -433,7 +433,32 @@ def test_reservation_route_boundaries(monkeypatch):
         vault.route_prices.cache_clear()
 
 
-def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total):
+def test_field_and_journey_scopes_and_inventory(tmp_path):
+    from lab_arena import ranked_campaign as r
+
+    limits = {r.MINI: 32768, r.INKLING_SMALL: 32768, r.SOL_6: 6144, r.OPUS: 4096, r.SONNET: 8192,
+              r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
+              r.DEEPSEEK_V4_PRO: 16384}
+    assert all(t.COUNT == 10 for t in skills.ROSTERS[:-180])
+    assert len(skills.ROSTERS) == 437 + 180
+    for cohort, panels, windows, inventory, opening in (
+        (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
+        (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
+    ):
+        tokens = {(p, model): ceiling for p in panels.split() for model, ceiling in limits.items()}
+        assert len(cohort) == len(tokens)
+        assert 2 * sum(t.CAP_MICROUSD for t in cohort) == opening
+        assert all(t.COUNT == len(t.hashes) == sum(windows) for t in cohort)
+        assert all(0 < t.CAP_MICROUSD <= 150000 and len(t.RESPONSE_SCHEMA_HASHES) == 1 for t in cohort)
+        _check_windows(tmp_path, cohort, "workflow_ops", "W", tokens,
+                       "1022-base-skill-field-journey-rosters.sql", inventory, sizes=windows)
+        for t in cohort:
+            assert t.scenario_for(t.COUNT - 1) == f"{t.prefix}-s{t.COUNT}"
+            with pytest.raises(ValueError):
+                t.scenario_for(t.COUNT)
+
+
+def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total, *, sizes=(2, 8)):
     from lab_arena import ranked_campaign as ranked
     from lab_arena.collection_broker import batch_versions
 
@@ -453,8 +478,9 @@ def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_to
         assert policy["only"] == [r.ROUTES[r.MODEL]] and policy["zdr"] and not policy["allow_fallbacks"]
         spec = load_experiment(manifest, "")
         assert cards.roster_for(spec.batch_id) is r
-        assert len(r.request_index()) == len(spec.slots) == 10
-        for start, n in ((0, 2), (2, 8)):
+        assert len(r.request_index()) == len(spec.slots) == r.COUNT == sum(sizes)
+        for index, n in enumerate(sizes):
+            start = sum(sizes[:index])
             path = tmp_path / f"{r.prefix}-{start}.json"
             summary = planner.plan(spec, start, path)
             assert summary["selected_slots"] == n
@@ -462,8 +488,8 @@ def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_to
             digest = sha256(path.read_bytes()).hexdigest()
             assert summary["scope_sha256"] == digest and migration.count(digest) == 1
             scopes.add(digest)
-    assert len(scopes) == len(cohort) * 2
-    assert sum(10 * r.CAP_MICROUSD for r in cohort) == provider_total
+    assert len(scopes) == len(cohort) * len(sizes)
+    assert sum(r.COUNT * r.CAP_MICROUSD for r in cohort) == provider_total
 
 
 def test_contrast_envelope():
@@ -498,5 +524,5 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == 10 * len(rows)
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 17870
     assert len({item.prefix for item in rows}) == len(rows)

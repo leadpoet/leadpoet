@@ -171,3 +171,20 @@ def test_mini_scorecard_catalog_is_distinct_from_measurement(monkeypatch):
     monkeypatch.setattr(collection_prices, "_pinned_endpoint", lambda *_: {"supported_parameters": []})
     with pytest.raises(collection_prices.CatalogError, match="structured output"):
         lookup(mini, tag, 1, scorecard=True)
+
+
+def test_extended_workflow_budget_requires_the_exact_inkling_wire(monkeypatch):
+    for cohort in (collection_base_skills.FIELD_ROSTERS, collection_base_skills.JOURNEY_ROSTERS):
+        for key in ("A134", "A140"):
+            roster = next(t for t in cohort if t.arm == key)
+            calls = []
+            for i in (0, 2, roster.COUNT - 1):
+                doc = _document(roster, request_hash=roster.hashes[i])
+                assert _consume(monkeypatch, doc, calls)["authorized"] is True
+                assert calls[-1][1]["p_scenario"] == roster.scenario_for(i)
+            calls.clear()
+            for bad in (dict(tokens=16384), dict(tokens=32769), dict(route="other/provider"),
+                        dict(request_hash="e" * 64)):
+                with pytest.raises(ValueError):
+                    _consume(monkeypatch, _document(roster, **bad), calls)
+            assert calls == []

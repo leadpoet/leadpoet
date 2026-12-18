@@ -315,7 +315,7 @@ def consume(database, document, caller):
             raise ValueError("standing_vault_readback_unavailable")
         return {"authorized": True}
     from lead_order_vault.vault import EVALUATION_NAMESPACE, EVALUATION_PURPOSE
-    long_mini = False
+    long_inkling = False
     evaluation = document.get("namespace") == EVALUATION_NAMESPACE
     eval_request = re.fullmatch(r"eval-(?:[0-9]|[1-5][0-9]|6[0-3])", str(document.get("request")))
     if evaluation != bool(eval_request):
@@ -456,11 +456,16 @@ def consume(database, document, caller):
             if not isinstance(history, list) or history:
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             scorecard_batch = scorecard.batch_id()
-            # Only the exact pilot wire admitted above can request Mini's extended allowance.
-            long_mini = bool(base_skill and model == ranked_campaign.MINI and scorecard.MAX_TOKENS == 32768
-                             and scorecard in (collection_base_skills.MINI_OUTPUT_ROSTERS
-                                               + collection_base_skills.MINI_REASONING_ROSTERS
-                                               + collection_base_skills.MINI_REPAIR_ROSTERS))
+            # Only exact extended-output rosters on their already verified wires.
+            long_inkling = bool(
+                base_skill and scorecard.MAX_TOKENS == 32768
+                and model in (ranked_campaign.MINI, ranked_campaign.INKLING_SMALL)
+                and scorecard in (collection_base_skills.MINI_OUTPUT_ROSTERS
+                                  + collection_base_skills.MINI_REASONING_ROSTERS
+                                  + collection_base_skills.MINI_REPAIR_ROSTERS
+                                  + collection_base_skills.FIELD_ROSTERS
+                                  + collection_base_skills.JOURNEY_ROSTERS)
+            )
             matched = []
             strict_ranked = False
         elif email_rl:
@@ -671,7 +676,7 @@ def consume(database, document, caller):
         or (not evaluation and model in CORRECTION_TEACHERS)
         or not isinstance(route, str)
         or type(document["tokens"]) is not int
-        or not 1 <= document["tokens"] <= (32768 if research_responses or long_mini else 16384)
+        or not 1 <= document["tokens"] <= (32768 if research_responses or long_inkling else 16384)
         or type(document["wire_bytes"]) is not int
         or not 0 < document["wire_bytes"] <= 1048576
     ):

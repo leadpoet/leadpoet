@@ -37,7 +37,7 @@ class Roster:
     arm: str = ""
     slot_schemas: tuple = ()
     SCHEMA = cards.SCHEMA
-    COUNT = 10
+    COUNT: int = 10
     ARTIFACT_KIND = "base-skill"
 
     @property
@@ -63,7 +63,7 @@ class Roster:
     slot_hashes = pins
 
     # The vault checks every roster for duplicate requests before admission.
-    @lru_cache(maxsize=512)
+    @lru_cache(maxsize=1024)
     def request_index(self):
         return {(self.MODEL, h): (self.scenario_for(i), self.schema_for(i)) for i, h in enumerate(self.hashes)}
 
@@ -82,7 +82,7 @@ class Roster:
         return manifest
 
     # roster_for scans the immutable roster list. Keep one digest per frozen batch.
-    @lru_cache(maxsize=512)
+    @lru_cache(maxsize=1024)
     def batch_id(self):
         return "pool-" + ranked.digest(self.manifest())
 
@@ -211,13 +211,17 @@ _DOMAIN_TYPES = {
 }
 
 
-def _domain_rosters(filename, checksum, source):
+def _domain_rosters(filename, checksum, source, *, count=10):
     raw = Path(__file__).with_name(filename).read_bytes()
     if sha256(raw).hexdigest() != checksum:
         raise ValueError("domain roster pins changed")
     for pin in json.loads(raw):
         schemas = tuple(pin["schemas"])
-        yield Roster(pin["ID"], pin["prefix"], pin["block"], schemas[0], tuple(pin["hashes"]),
+        hashes = tuple(pin["hashes"])
+        if (count not in (10, 42, 96) or len(hashes) != count or len(set(hashes)) != count
+                or len(schemas) not in (1, count)):
+            raise ValueError("invalid domain roster size or duplicate wire")
+        yield Roster(pin["ID"], pin["prefix"], pin["block"], schemas[0], hashes, COUNT=count,
                      SOURCE=source, MODEL=pin["model"],
                      MAX_TOKENS=pin["tokens"], CAP_MICROUSD=pin["cap"], lane=pin["lane"], arm=pin["arm"],
                      slot_schemas=schemas if len(schemas) > 1 else ())
@@ -266,7 +270,14 @@ MINI_REASONING_ROSTERS = tuple(_domain_rosters(
 MINI_REPAIR_ROSTERS = tuple(_domain_rosters(
     "base_skill_mini_repair_pins.json", "eb687fad95ce339be6a80ecad8cce8ff00cbadc49e2e42ef355824c9eec8e172",
     "9469b8d069989e213ce8974991a507cae4ddbe0a"))
+FIELD_ROSTERS = tuple(_domain_rosters(
+    "base_skill_field_pins.json", "67c6ba7e6059b73f89d194f8763fd202d79a76a65a1c1b0a2c9bba2f77dfd43d",
+    "63e1081f1ef3a1081310e44ef149c959d7f8a62b", count=96))
+JOURNEY_ROSTERS = tuple(_domain_rosters(
+    "base_skill_journey_pins.json", "0c9a47fe08e0d652cef6a587963e4fd93d5b9c93e846cbb1d10b5ed27342aa23",
+    "63e1081f1ef3a1081310e44ef149c959d7f8a62b", count=42))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
-           + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS + MINI_REPAIR_ROSTERS)
+           + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS + MINI_REPAIR_ROSTERS
+           + FIELD_ROSTERS + JOURNEY_ROSTERS)

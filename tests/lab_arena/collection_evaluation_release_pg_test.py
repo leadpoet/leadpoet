@@ -2578,7 +2578,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     # the roster twice must neither select a draw nor change earlier batches.
     from lab_arena.collection_base_skills import (
         BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, CONTRAST_ROSTERS, FRAGMENT_ROSTERS, MOPD_ROSTERS,
-        BUDGET_ROSTERS, MINI_OUTPUT_ROSTERS, MINI_REASONING_ROSTERS, MINI_REPAIR_ROSTERS,
+        BUDGET_ROSTERS, FIELD_ROSTERS, JOURNEY_ROSTERS, MINI_OUTPUT_ROSTERS, MINI_REASONING_ROSTERS,
+        MINI_REPAIR_ROSTERS,
         REPAIR_ROSTERS, RESERVATION_ROSTERS, WORKFLOW_ROSTERS,
     )
 
@@ -2594,7 +2595,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             for r in cohort:
                 assert p.sql("SELECT to_jsonb(r) FROM collection_evaluation_rosters r WHERE batch_id=%s",
                              (r.batch_id(),), owner=True)["slot_caps"] == {r.MODEL: r.CAP_MICROUSD}
-                for start in (0, 2):
+                for start in (0, *range(2, r.COUNT, 20)):
                     receipt = scorecard_plan(r.load(r.manifest()), start)
                     assert p.sql("SELECT max_spend_microusd FROM arena_ops.approved_scopes "
                                  "WHERE enabled AND scope_sha256=%s AND slot_count=%s",
@@ -2613,8 +2614,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
                            (receipt.read_text(encoding="utf-8"),), owner=True)
             assert result["changed_count"] == 2
-        job = claim_eval(sample.batch_id(), sample.SOURCE, [sample.scenario_for(i) for i in range(10)],
-                         [sample.MODEL]*10, {sample.MODEL: sample.CAP_MICROUSD}, sample.ROUTES, sample.MODEL)
+        job = claim_eval(sample.batch_id(), sample.SOURCE, [sample.scenario_for(i) for i in range(sample.COUNT)],
+                         [sample.MODEL] * sample.COUNT, {sample.MODEL: sample.CAP_MICROUSD}, sample.ROUTES, sample.MODEL)
         assert job and job["slot"] == 0
         settle_eval(job, sample.ROUTES[sample.MODEL], f"{sample.prefix}-0", roster=sample.batch_id(),
                     other_roster=decision_ids[0], plain_refused=True, extra_turn_blocked=True)
@@ -3044,3 +3045,25 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     for sample in MINI_REPAIR_ROSTERS:
         if sample.prefix[1:3] == "A1":
             check_skill_lease(sample)
+
+    prior_ids.extend(r.batch_id() for r in MINI_REPAIR_ROSTERS)
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    all_prior_sql = "SELECT jsonb_object_agg(batch_id,to_jsonb(b)) FROM collection_batches b WHERE batch_id=ANY(%s)"
+    prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
+    studies = FIELD_ROSTERS + JOURNEY_ROSTERS
+    check_skill_registration(1022, studies, 180)
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    batches = p.sql(all_prior_sql, ([r.batch_id() for r in studies],), owner=True)
+    assert len(batches) == 180
+    for r in studies:
+        actual = batches[r.batch_id()]
+        assert actual["scenario_ids"] == [r.scenario_for(i) for i in range(r.COUNT)]
+        assert actual["models"] == [r.MODEL] * r.COUNT and actual["budgets"] == {r.MODEL: r.CAP_MICROUSD}
+        assert actual["harness_commit"] == r.SOURCE
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd))"
+                 " FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s",
+                 ("SN71 base-skill workflow studies %",), owner=True) == [870, 13500, 891838200]
+    for r in studies:
+        if r.prefix[1:3] in ("R6", "P7") and r.arm in ("A134", "A140", "A256"):
+            check_skill_lease(r)

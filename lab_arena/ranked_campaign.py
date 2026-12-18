@@ -179,6 +179,12 @@ P_PANEL_MINIMAX_ROUTES = {MINIMAX_M3: "parasail/fast"}
 # every other eligible route is fp4/nvfp4 or publishes no precision.
 P_PANEL_GLM53_FLASH_ROUTES = {GLM_53_FLASH: "near-ai/fp8"}
 P_PANEL_SERVING_ROUTES = {**P_PANEL_GLM_ROUTES, **P_PANEL_MINIMAX_ROUTES, **P_PANEL_GLM53_FLASH_ROUTES}
+# GLM 5.3 Flash's near-ai/fp8 canary returned 429 from the provider's shared pool on its first call (December 18), so
+# the card's fallback, fixed before any reply: the cheapest strict zero-retention fp8 route with published precision
+# among baseten, inceptron, mistral and parasail. inceptron, mistral and parasail tied at 0.15/0.50 (baseten 0.195/0.65);
+# mistral allows 131,072 output tokens against 943,718, and inceptron precedes parasail by name. Its own ceiling is in
+# ROUTE_PRICE_LIMITS; it runs only on its own named stages.
+P_PANEL_GLM53_FLASH_FALLBACK_ROUTES = {GLM_53_FLASH: "inceptron/fp8"}
 # DeepSeek V4 Pro's serving canary returned 429 on deepinfra/fp8 at concurrency 1 (December 17), so the arm owner
 # re-pilots it on four other fp8 routes, in this order, taking the first whose canary is accepted with no 429. Each is
 # in the strict zero-retention list without safety retention, status 0, with structured output and token limits
@@ -201,7 +207,7 @@ EVALUATION_ROUTE_SETS = (
     *P_PANEL_OFF_ROUTE_SETS, P_PANEL_OPUS_ROUTES, P_PANEL_SOL_ROUTES, P_PANEL_SOL_OPENAI_ROUTES, P_PANEL_PRO_ROUTES,
     P_PANEL_FLASH_1214_CLOUDFLARE_ROUTES, P_PANEL_FLASH_1214_PARASAIL_ROUTES, P_PANEL_FLASH_1214_CRUSOE_ROUTES,
     *P_PANEL_FLASH_1214_PICK_ROUTES[1:], P_PANEL_KIMI_ROUTES, P_PANEL_GLM_ROUTES, P_PANEL_MINIMAX_ROUTES,
-    *P_PANEL_PRO_SERVING_PICK_ROUTES, P_PANEL_GLM53_FLASH_ROUTES, ALL_ROUTES,
+    *P_PANEL_PRO_SERVING_PICK_ROUTES, P_PANEL_GLM53_FLASH_ROUTES, P_PANEL_GLM53_FLASH_FALLBACK_ROUTES, ALL_ROUTES,
 )
 REVISIONS = {
     SONNET: SONNET + "-20260928",
@@ -311,6 +317,8 @@ PRICE_LIMITS = {
 # coreweave/fp8 list V4 Pro at 1.32/3.96 (coreweave 1.27 prompt) and pearl-research/fp8 at 1.05/3.2 on December 17.
 ROUTE_PRICE_LIMITS = {(DEEPSEEK_V4_PRO, routes[DEEPSEEK_V4_PRO]): (1.32, 3.96)
                       for routes in P_PANEL_PRO_SERVING_PICK_ROUTES}
+# inceptron/fp8 lists GLM 5.3 Flash at 0.15/0.50 on December 18.
+ROUTE_PRICE_LIMITS[(GLM_53_FLASH, P_PANEL_GLM53_FLASH_FALLBACK_ROUTES[GLM_53_FLASH])] = (0.15, 0.5)
 
 
 def max_price(model, route=None):

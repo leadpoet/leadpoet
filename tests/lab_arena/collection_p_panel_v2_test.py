@@ -954,7 +954,7 @@ def test_965_chains_onto_963_and_registers_only_the_eight_parasail_flash_and_kim
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_965) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
                for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965)
-    assert spec.SOLO_STAGES[8:16] == SOLO_965 and set(spec.RETIRED_STAGES) - set(SOL_954) - {"serving_kimi_p10", "serving_pro_nebius_p10"} == set(SOLO_963[2:] + SOLO_965[:6] + SOLO_966)
+    assert spec.SOLO_STAGES[8:16] == SOLO_965 and set(spec.RETIRED_STAGES) - set(SOL_954) - {"serving_kimi_p10", "serving_pro_nebius_p10", "serving_glm53flash_p9"} == set(SOLO_963[2:] + SOLO_965[:6] + SOLO_966)
     # Each roster's units, model and route are the plan's: Flash 1214 on parasail/fp8, Kimi on deepinfra/bf16.
     alias = {ranked_campaign.DEEPSEEK_V41_FLASH_1214: "flash_1214", ranked_campaign.KIMI_K31_PRO: "kimi"}
     for stage in SOLO_965:
@@ -1472,3 +1472,66 @@ def test_step1_r2_registers_the_second_contact_p10_rosters_after_the_glm53_tail(
         assert f"{n},{150_000 * n}::bigint)" in sql
         digests.append(summary["scope_sha256"])
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+
+
+def test_glm53_flash_recovery_retries_p9_once_and_holds_the_fallback_within_the_card_cap():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-glm53-flash-p9-retry-and-fallback-rosters.sql")
+    (first,) = SCRIPTS.glob("*-glm53-flash-contact-rosters.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql, first_sql = _sql(path), _sql(first)
+    assert number > int(first.name.split("-", 1)[0]) and _numbers().count(number) == 1
+    names = _constants(sql)
+    stages = spec.GLM53_FLASH_RECOVERY_STAGES
+    assert stages == ("serving_glm53flash_p9_r2", "serving_glm53flash_inceptron_p9", "serving_glm53flash_inceptron_p10")
+    old = spec.SERVING_STAGES + spec.PRO_PICK_STAGES + spec.SERVING_P10_STAGES + spec.GLM53_FLASH_STAGES
+    assert all(names["pp_" + stage] == spec.batch_id(stage) for stage in stages + old)
+    assert f"THEN RAISE EXCEPTION 'migration {number} requires migrations 993, 995, 1002, 1006 and 1007'; END IF;" in sql
+    # It follows 1007 (step 1's second contact-P10 rosters): their batches are the last tail it extends.
+    assert "WHERE batch_id=ANY(prior))<>14" in sql and "strpos(body,pp_serving_pro_nebius_p10_r2)=0" in sql
+    assert all(names["pp_" + stage] == spec.batch_id(stage) for stage in ("serving_kimi_p10_r2", "serving_pro_nebius_p10_r2"))
+    routes = {"serving_glm53flash_p9_r2": "near-ai/fp8", "serving_glm53flash_inceptron_p9": "inceptron/fp8",
+              "serving_glm53flash_inceptron_p10": "inceptron/fp8"}
+    for stage, name, other in (("serving_glm53flash_p9_r2", "units_p9", "serving_glm53flash_p9"),
+                               ("serving_glm53flash_inceptron_p9", "units_p9", "serving_glm53flash_p9"),
+                               ("serving_glm53flash_inceptron_p10", "units_p10", "serving_glm53flash_p10")):
+        units = re.search(rf"^ {name} constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+        _, batch, slots = spec.plan(stage)
+        assert json.loads(units) == [slot[2] for slot in slots] == [slot[2] for slot in spec.plan(other)[2]]
+        (model, route), = spec.stage_routes(stage).items()
+        assert (model, route) == ("z-ai/glm-5.3-flash", routes[stage])
+        assert spec.stage_caps(stage) == {model: 11_200} and spec.stage_caps(other) == {model: 11_500}
+        assert f"(pp_{stage},'{model}','{route}',{name}," in sql and f"(pp_{stage},'{model}','^PC" in sql
+        assert not spec.stage_reasoning_off(stage) and spec.canary_size(stage) == 2
+        assert spec.stage_arms(stage)[:3] == spec.stage_arms(other)[:3]
+    # The fallback pays only on its own stages, at its own ceiling; the near-ai stages keep the model's ceiling.
+    assert campaign.provider_policy("z-ai/glm-5.3-flash", False, "inceptron/fp8")["max_price"] == {
+        "prompt": 0.15, "completion": 0.5, "request": 0}
+    assert campaign.provider_policy("z-ai/glm-5.3-flash")["only"] == ["near-ai/fp8"]
+    assert campaign.provider_policy("z-ai/glm-5.3-flash")["max_price"]["prompt"] == 0.08
+    assert "pp_caps:=jsonb_build_object(r.model,11200);" in sql and "budget_microusd=11200" in sql
+    assert "11500" not in sql and "CREATE OR REPLACE FUNCTION" not in sql and "DELETE " not in sql.upper()
+    # 1006's near-ai P9 roster is superseded: all ten approvals disabled, by digest.
+    old_p9 = re.findall(r"\('([0-9a-f]{64})','SN71 P-panel GLM-5\.3-Flash near-ai/fp8 provider-default contact-P9 [^']*',"
+                        r"(\d+),(\d+)::bigint\)", first_sql)
+    assert len(old_p9) == 10 and "UPDATE arena_ops.approved_scopes SET enabled=false" in sql
+    assert all(f"('{d}',{n},{c}::bigint)" in sql for d, n, c in old_p9)
+    expected = [("serving_glm53flash_p9_r2", scope) for scope in
+                ["canary", "slots:2-10"] + [f"slots:{a}-{min(a + 25, 200)}" for a in range(10, 200, 25)]]
+    expected += [("serving_glm53flash_inceptron_p9", "canary"), ("serving_glm53flash_inceptron_p10", "canary")]
+    assert "<> 12 THEN" in sql
+    digests = []
+    for stage, scope in expected:
+        receipt, summary = preview(stage, scope)
+        n = len(receipt["slots"])
+        assert f"('{summary['scope_sha256']}','SN71 P-panel GLM-5.3-Flash {'near-ai/fp8 retry' if stage.endswith('_r2') else 'inceptron/fp8'} provider-default " in sql
+        assert f"{n},{11_200 * n}::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+    new_caps = sum(preview(stage, scope)[1]["maximum_inference_microusd"] for stage, scope in expected)
+    assert new_caps == 204 * 11_200
+    # Every approval of the card: 1006's spent P9 canary, its P10 roster and these, within 6.00 USD of subnet emissions.
+    total = 23_000 + 2_300_000 + new_caps
+    assert total == 4_607_800 and total * 13_000 // 10_000 <= 6_000_000
+    assert f"<> {total - 23_000} THEN RAISE EXCEPTION 'GLM 5.3 Flash approvals exceed the card cap'" in sql
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql)) - {d for d, _, _ in old_p9}) == sorted(digests)

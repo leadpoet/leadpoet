@@ -90,19 +90,27 @@ for _stage, (_model, _route) in SERVING_P10.items():
 GLM53_STAGES = {"serving_glm53flash_p9": "contact-P9", "serving_glm53flash_p10": "contact-P10"}
 for _stage, _panel in GLM53_STAGES.items():
     STAGES[_stage] = (_panel, "v1", GLM53, "near-ai/fp8", False, 2)
-CAPS = {stage: 11_500 if stage in GLM53_STAGES else 150_000 for stage in STAGES}
+# Its near-ai/fp8 contact-P9 canary returned 429 (December 18): one same-route retry stage, which supersedes the first
+# P9 stage, and the card's inceptron/fp8 fallback on both panels, each slot capped at 11,200 micro-USD.
+GLM53_RECOVERY = {"serving_glm53flash_p9_r2": ("contact-P9", "near-ai/fp8"),
+                  "serving_glm53flash_inceptron_p9": ("contact-P9", "inceptron/fp8"),
+                  "serving_glm53flash_inceptron_p10": ("contact-P10", "inceptron/fp8")}
+for _stage, (_panel, _route) in GLM53_RECOVERY.items():
+    STAGES[_stage] = (_panel, "v1", GLM53, _route, False, 2)
+CAPS = {stage: 11_500 if stage in GLM53_STAGES else 11_200 if stage in GLM53_RECOVERY else 150_000 for stage in STAGES}
 RETIRED = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off", "flash1214_p10", "flash1214_p9", "flash1214_p8",
            "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
            "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8",
            "flash1214_crusoe_p10_off", "flash1214_crusoe_p9_off", "flash1214_crusoe_p8_off",
-           "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8")
+           "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8", "serving_glm53flash_p9")
 STEP1_RETIRED = ("serving_kimi_p10", "serving_pro_nebius_p10")
 BOUND = [stage for stage in STAGES if stage not in RETIRED + STEP1_RETIRED]
 OPUS = {"contact-P10": "opus_p10", "contact-P9": "opus_p9", "heldout-P8": "opus_p8"}
 
 
 def test_the_stage_table_is_this_files_and_only_old_flash_routes_retire():
-    # Sol's azure rosters retired too (December 15); no single-model stage other than old Flash routes did.
+    # Sol's azure rosters retired too (December 15), step 1's first contact-P10 rosters and GLM 5.3 Flash's first
+    # contact-P9 stage (December 18); no other single-model stage than old Flash routes did.
     assert spec.SOLO_STAGES == tuple(STAGES) and spec.RETIRED_STAGES == ("sol_p10", "sol_p9", "sol_p8") + STEP1_RETIRED + RETIRED
     assert {stage: row[4] for stage, row in spec.SOLO_STAGES_TABLE.items()} == {
         stage: row[3] for stage, row in STAGES.items()}
@@ -134,13 +142,13 @@ def test_each_single_model_stage_runs_its_panel_once_at_the_capped_slot(stage):
     reasoning = ("off (effort none)" if model == FLASH else "off") if off else "provider_default"
     assert manifest["settings"]["provider_reasoning"] == reasoning
     assert manifest["settings"]["action_protocol"] == cases.ACTION_PROTOCOLS[protocol]
-    experiment = (spec.GLM53_FLASH_EXPERIMENT if stage in GLM53_STAGES else spec.SERVING_P10_EXPERIMENT
+    experiment = (spec.GLM53_FLASH_EXPERIMENT if stage in GLM53_STAGES or stage in GLM53_RECOVERY else spec.SERVING_P10_EXPERIMENT
                   if stage in SERVING_P10 else spec.SERVING_EXPERIMENT
                   if stage in SERVING or stage in PRO_PICK else spec.OFF_EXPERIMENT)
     assert (manifest["experiment"], manifest["use"], manifest["mode"], manifest["reward_rate_bps"]) == (
         experiment, "evaluation_only", "live", 13000)
     assert manifest["split"] == ("open_serving_screen" if stage in SERVING or stage in PRO_PICK or stage in SERVING_P10
-                                 or stage in GLM53_STAGES else "open_teacher_reasoning_off_read"
+                                 or stage in GLM53_STAGES or stage in GLM53_RECOVERY else "open_teacher_reasoning_off_read"
                                  if off else "open_teacher_provider_default_read")
     # Same units, in the same order, as the frontier arm's roster for this panel.
     assert [row[2] for row in slots] == [row[2] for row in spec.plan(OPUS[panel])[2]]
@@ -331,6 +339,9 @@ REFUSALS = {
     # The serving screen's new models run only on their own contact-P9 stage, on its one route, reasoning on.
     "glm_p10": (lambda: _doc(GLM, P10, off=False, route="primeintellect"), "policy"),
     "glm_other_route": (lambda: _doc(GLM, P9, off=False, route="mistral/nvfp4"), "policy"),
+    # GLM 5.3 Flash's fallback is inceptron/fp8 alone; the other tied fp8 routes are not admitted.
+    "glm53_parasail_fp8": (lambda: _doc(GLM53, P9, off=False, route="parasail/fp8"), "policy"),
+    "glm53_mistral_fp8": (lambda: _doc(GLM53, P10, off=False, route="mistral/fp8"), "policy"),
     "glm_off": (lambda: _doc(GLM, P9, off=True, route="primeintellect"), "wire"),
     "minimax_p8": (lambda: _doc(MINIMAX, P8, off=False, route="parasail/fast", protocol="v2"), "policy"),
     "minimax_fp8_without_structured_output": (lambda: _doc(MINIMAX, P9, off=False, route="parasail/fp8"), "policy"),
@@ -468,7 +479,7 @@ def test_glm53_flash_runs_stage_1s_units_on_near_ai_under_the_strict_filter_with
 
     assert spec.GLM53_FLASH_STAGES == tuple(GLM53_STAGES)
     assert ranked_campaign.provider_policy(GLM53)["only"] == ["near-ai/fp8"] == [campaign.route(GLM53)]
-    assert campaign.live_routes(GLM53) == ("near-ai/fp8",)
+    assert campaign.live_routes(GLM53) == ("near-ai/fp8", "inceptron/fp8")
     with pytest.raises(campaign.PPanelCampaignError):
         campaign.route(GLM53, True)
     assert GLM53 not in ranked_campaign.ALL_ROUTES and GLM53 not in campaign.ROSTER_MODELS
@@ -502,6 +513,17 @@ def test_glm53_flash_runs_stage_1s_units_on_near_ai_under_the_strict_filter_with
                                                  "pricing": {**listed, "prompt": "0.000000081"}}, "near-ai/fp8")
     with pytest.raises(ValueError, match="structured output"):
         ranked_campaign.validate_catalog(GLM53, {"supported_parameters": ["max_tokens"], "pricing": listed})
+    # The fallback route's own ceiling is its December 18 list price, 0.15/0.50; the near-ai ceiling is unchanged.
+    assert ranked_campaign.max_price(GLM53, "inceptron/fp8") == {"prompt": 0.15, "completion": 0.5, "request": 0}
+    fallback = {"prompt": "0.00000015", "completion": "0.0000005"}
+    ranked_campaign.validate_catalog(GLM53, {"supported_parameters": supported, "pricing": fallback}, "inceptron/fp8")
+    with pytest.raises(ValueError, match="tariff"):
+        ranked_campaign.validate_catalog(GLM53, {"supported_parameters": supported, "pricing": fallback}, "near-ai/fp8")
+    for stage in GLM53_RECOVERY:
+        from lab_arena import collection_p_panel_worker as worker
+        assert worker.stage_runnable(stage)
+        total = sum(row[-1] for row in spec.plan(stage)[2])
+        assert total == 200 * 11_200
 
 
 def _glm53_catalog(retention, status=0):

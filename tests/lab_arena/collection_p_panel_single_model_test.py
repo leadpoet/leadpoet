@@ -80,6 +80,8 @@ for _stage, (_model, _route) in (SERVING | {stage: (PRO, tag) for stage, tag in 
 # Step 1 of the next serving screen (Poet card open-serving-next-panels-2026-12-17): the two contact-P9 survivors on
 # contact-P10, each on the route it passed P9 on.
 SERVING_P10 = {"serving_kimi_p10": (KIMI_K31_PRO, "deepinfra/bf16"), "serving_pro_nebius_p10": (PRO, "nebius/fp8")}
+# Their second rosters (December 18): a lane interruption held the first ones at the canary gate, so they retired.
+SERVING_P10 |= {stage + "_r2": row for stage, row in SERVING_P10.items()}
 for _stage, (_model, _route) in SERVING_P10.items():
     STAGES[_stage] = ("contact-P10", "v1", _model, _route, False, 2)
 # GLM 5.3 Flash's contact headroom read (card glm-contact-headroom, Poet PR 1226): near-ai/fp8, provider default, on
@@ -94,13 +96,14 @@ RETIRED = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off", "flash12
            "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8",
            "flash1214_crusoe_p10_off", "flash1214_crusoe_p9_off", "flash1214_crusoe_p8_off",
            "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8")
-BOUND = [stage for stage in STAGES if stage not in RETIRED]
+STEP1_RETIRED = ("serving_kimi_p10", "serving_pro_nebius_p10")
+BOUND = [stage for stage in STAGES if stage not in RETIRED + STEP1_RETIRED]
 OPUS = {"contact-P10": "opus_p10", "contact-P9": "opus_p9", "heldout-P8": "opus_p8"}
 
 
 def test_the_stage_table_is_this_files_and_only_old_flash_routes_retire():
     # Sol's azure rosters retired too (December 15); no single-model stage other than old Flash routes did.
-    assert spec.SOLO_STAGES == tuple(STAGES) and spec.RETIRED_STAGES == ("sol_p10", "sol_p9", "sol_p8") + RETIRED
+    assert spec.SOLO_STAGES == tuple(STAGES) and spec.RETIRED_STAGES == ("sol_p10", "sol_p9", "sol_p8") + STEP1_RETIRED + RETIRED
     assert {stage: row[4] for stage, row in spec.SOLO_STAGES_TABLE.items()} == {
         stage: row[3] for stage, row in STAGES.items()}
     # Poet PRs 724 and 725's order, each route's contact-P10 reasoning-off canary stage first.
@@ -303,7 +306,7 @@ def test_each_request_is_bound_to_its_own_stage_batch_and_priced_on_its_route(ga
     # Flash 1214, GLM 5.4 and MiniMax M3 are off any ranked route, so their own roster prices them (strict zero
     # retention, no allowance), as are V4 Pro's re-pilot routes. Kimi and V4 Pro on their ranked routes are priced as
     # every ranked evaluation.
-    pick_route = stage in PRO_PICK or stage == "serving_pro_nebius_p10"
+    pick_route = stage in PRO_PICK or stage.startswith("serving_pro_nebius_p10")
     assert gate == [(model, route, stage if model in (FLASH, GLM, MINIMAX, GLM53) or pick_route else None)]
 
 
@@ -450,7 +453,7 @@ def test_v4_pros_repilot_routes_carry_their_own_ceiling_and_no_other_lane_moves(
 def test_the_runner_never_claims_a_roster_whose_frozen_route_no_request_names():
     from lab_arena import collection_p_panel_worker as worker
 
-    unrunnable = set(RETIRED) | {"pro_kimi_p9p10_off", "sol_p10", "sol_p9", "sol_p8"}
+    unrunnable = set(RETIRED + STEP1_RETIRED) | {"pro_kimi_p9p10_off", "sol_p10", "sol_p9", "sol_p8"}
     assert {stage for stage in spec.ALL_STAGES if not worker.stage_runnable(stage)} == unrunnable
     claims = []
     intake = SimpleNamespace(claim_pool=lambda *args, **kwargs: claims.append(args) or None)

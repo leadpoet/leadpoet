@@ -86,7 +86,10 @@ slot per unit, each bound to its batch by name:
   contact-P9 survivors, Kimi K3.1 Pro on deepinfra/bf16 and DeepSeek V4 Pro on nebius/fp8, each alone at
   provider-default reasoning on contact-P10, with the serving stages' settings, 0.15 USD slot cap and two-unit canary.
   Evaluation only; no reply enters a training store. They are the only named default-reasoning contact-P10 stages for
-  these models and routes.
+  these models and routes. A lane interruption (December 17, 17:18Z) failed three of their four canary jobs after
+  structured provider replies, and the roster's canary gate holds every later slot until both canary slots are
+  accepted. So both rosters retire, keeping their jobs, bills and reports, and the same stages run again as `_r2`
+  rosters with the same model, route and settings; their canary is the card's one retry on the same route.
 * GLM 5.3 Flash's contact headroom read (Poet-26B card glm-contact-headroom, Poet PR 1226, `GLM53_FLASH_STAGES`):
   `serving_glm53flash_p9` and `serving_glm53flash_p10`, GLM 5.3 Flash alone on near-ai/fp8 at provider-default
   reasoning and temperature, once on each of Stage 1's 200 contact-P9 and 200 contact-P10 units (the units Sonnet,
@@ -177,6 +180,8 @@ SERVING_P10_TABLE = {
     "serving_kimi_p10": (route.KIMI_K31_PRO, SERVING_TABLE["serving_kimi_p9"][1]),
     "serving_pro_nebius_p10": (route.DEEPSEEK_V4_PRO, PRO_PICK_TABLE["serving_pro_nebius_p9"][1]),
 }
+# Their second rosters (December 18), after the lane interruption held both first rosters at the canary gate.
+SERVING_P10_TABLE |= {stage + "_r2": row for stage, row in SERVING_P10_TABLE.items()}
 SERVING_P10_STAGES = tuple(SERVING_P10_TABLE)
 GLM53_FLASH_EXPERIMENT = "glm-contact-headroom-v1"
 # GLM 5.3 Flash's contact headroom read (card glm-contact-headroom): stage -> (panel, model, route).
@@ -223,9 +228,9 @@ PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
 SOLO_OFF_STAGES = tuple(stage for stage, row in SOLO_STAGES_TABLE.items() if row[3])
 # Stages the gateway binds nothing to any more (Flash 1214 on Cloudflare, then on parasail/fp8 and on
-# crusoe/fp8; Sol on azure since December 15). They keep their manifests, batches and reports; their slots
+# crusoe/fp8; Sol on azure since December 15; step 1's first contact-P10 rosters since December 18). They keep their manifests, batches and reports; their slots
 # can never be paid, and the runner never claims them.
-RETIRED_STAGES = ("sol_p10", "sol_p9", "sol_p8",
+RETIRED_STAGES = ("sol_p10", "sol_p9", "sol_p8", "serving_kimi_p10", "serving_pro_nebius_p10",
                   "flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off",
                   "flash1214_p10", "flash1214_p9", "flash1214_p8",
                   "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",

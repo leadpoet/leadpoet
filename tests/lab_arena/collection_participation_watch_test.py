@@ -744,3 +744,132 @@ def test_finalized_alpha_shortfall_follows_the_paid_quote_and_clears_on_recovery
     assert label not in observe(27026, 0, 0)["signals"]
     assert label not in observe(27027, 0, 100, result="inspect")["signals"]
     assert observe(27028, 0, 100)["signals"][label] == 27028
+
+
+def test_runway_projects_exhaustion_at_peak_pace_and_never_reads_a_stall_as_runway(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from scripts import collection_participation_watch as watch
+
+    now = datetime(2026, 12, 18, 5, 0, tzinfo=timezone.utc)
+    capacity = {"preview_slots": 8700, "lanes": 128}
+
+    def project(draws, starts, previous=None, capacity=capacity, unissued=9000, at=now):
+        data = {"reserve": {"windows": 23, "draws": draws, "unissued": unissued, "starts_30m": starts}}
+        if capacity is not None:
+            data["capacity"] = capacity
+        return watch.runway_projection(data, previous, at)
+
+    # 68,700 startable at 3,000 an hour is about 23 hours: no escalation.
+    steady = project(60000, 1500)
+    assert (steady["stage"], steady["supply"], steady["pace_per_hour"], steady["hours"]) == ("ok", 68700, 3000, 22.9)
+    assert steady["supply_source"] == "preview" and steady["exhaust_at"] == "2026-12-19T03:54+00:00"
+    # A faster hour in the last six raises the pace; the projection uses it.
+    peak = {"history": [[(now - timedelta(hours=1)).isoformat(), 1800]]}
+    assert project(31500, 1500, peak) == dict(
+        project(31500, 1800), history=[peak["history"][0], [now.isoformat(), 1500]])
+    assert project(31500, 1500, peak)["stage"] == "under_12h"
+    assert project(4000, 1500, peak)["stage"] == "under_4h"
+
+    # Dec 15-16: draws gone, 496 gross unissued all retired or under review, starts near zero.
+    stalled = project(0, 28, peak, capacity={"preview_slots": 0, "lanes": 128}, unissued=496)
+    assert stalled["stage"] == "exhausted" and stalled["pace_per_hour"] == 3600
+    # Without the capacity preview the gross count still escalates at the remembered pace.
+    gross = project(0, 28, peak, capacity=None, unissued=496)
+    assert (gross["stage"], gross["supply_source"], gross["hours"]) == ("under_4h", "gross", 0.14)
+    # The old 24-hour reserve check went quiet in the same stall; the projection did not.
+    assert not watch.reserve_short({"windows": 1, "draws": 0, "unissued": 496, "starts_30m": 0})
+    assert project(0, 0, peak, capacity=None, unissued=496)["stage"] == "under_4h"
+    # No starts in six hours and ample supply is idle demand, not a supply problem.
+    idle = project(60000, 0)
+    assert (idle["stage"], idle["hours"], idle["exhaust_at"]) == ("ok", None, None)
+
+    # One sample per ten minutes, kept for six hours.
+    old = [(now - timedelta(hours=7)).isoformat(), 9999]
+    recent = [(now - timedelta(minutes=5)).isoformat(), 10]
+    assert project(60000, 1500, {"history": [old, recent]})["history"] == [recent]
+    assert project(60000, 1500, {"history": [old]})["history"] == [[now.isoformat(), 1500]]
+    # An unread reserve keeps the last stage instead of clearing the escalation.
+    assert watch.runway_projection({}, dict(stalled, history=[recent]), now) == dict(
+        stalled, history=[recent], stale=True)
+    assert watch.runway_projection({}, None, now) == {"stage": "unknown", "history": [], "stale": True}
+
+
+def test_runway_stage_reaches_saved_signals_once_per_change(tmp_path, capsys):
+    from scripts import collection_participation_watch as watch
+
+    stages = {name: text for name, _, text in watch.RUNWAY_STAGES}
+
+    def save(draws, preview, starts=1500):
+        watch.save(tmp_path, {"reserve": {"windows": 2, "draws": draws, "unissued": preview, "starts_30m": starts},
+                              "capacity": {"preview_slots": preview, "lanes": 128}})
+        status = json.loads((tmp_path / "status.json").read_text())
+        return status["runway"]["stage"], status["signals"], status["event"]["number"]
+
+    stage, signals, first = save(60000, 8700)
+    assert stage == "ok" and not set(stages.values()) & set(signals)
+    stage, signals, number = save(30000, 3000)
+    assert stage == "under_12h" and signals[stages["under_12h"]] is True and number == first + 1
+    assert save(30000, 3000)[2] == number
+    stage, signals, number = save(0, 100, starts=10)
+    assert stage == "exhausted" and signals[stages["exhausted"]] is True
+    assert stages["under_12h"] not in signals
+    stage, signals, _ = save(80000, 8700)
+    assert stage == "ok" and not set(stages.values()) & set(signals)
+    capsys.readouterr()
+
+
+def test_runway_stall_longer_than_six_hours_keeps_the_last_peak(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from scripts import collection_participation_watch as watch
+
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    # The six-hour samples aged out, but the remembered peak still prices the dry queue.
+    previous = {"stage": "under_4h", "peak_starts_30m": 1500,
+                "history": [[(now - timedelta(hours=7)).isoformat(), 1500]]}
+    gross = watch.runway_projection(
+        {"reserve": {"windows": 0, "draws": 0, "unissued": 496, "starts_30m": 0}}, previous, now)
+    assert (gross["stage"], gross["pace_per_hour"], gross["peak_starts_30m"]) == ("under_4h", 3000, 1500)
+    later = watch.runway_projection(
+        {"reserve": {"windows": 0, "draws": 0, "unissued": 496, "starts_30m": 0}}, gross, now + timedelta(hours=8))
+    assert later["stage"] == "under_4h" and later["peak_starts_30m"] == 1500
+    # Workers filtering out every batch means nothing registered can start.
+    filtered = watch.runway_projection(
+        {"reserve": {"windows": 0, "draws": 0, "unissued": 496, "starts_30m": 0},
+         "dispatch": {"preview_batches": 0}}, previous, now)
+    assert (filtered["stage"], filtered["supply"]) == ("exhausted", 0)
+
+
+def test_runway_names_unfunded_keys_instead_of_a_missing_window(tmp_path):
+    from datetime import datetime, timezone
+    from scripts import collection_participation_watch as watch
+
+    now = datetime(2026, 12, 18, 5, 0, tzinfo=timezone.utc)
+    unfunded = watch.runway_projection(
+        {"reserve": {"windows": 3, "draws": 0, "unissued": 9000, "starts_30m": 0},
+         "capacity": {"preview_slots": 0, "lanes": 128, "fundable": False}}, None, now)
+    assert unfunded["stage"] == "unfunded"
+    watch.save(tmp_path, {"reserve": {"windows": 3, "draws": 0, "unissued": 9000, "starts_30m": 0},
+                          "capacity": {"preview_slots": 0, "lanes": 128, "fundable": False}})
+    signals = json.loads((tmp_path / "status.json").read_text())["signals"]
+    assert not {text for _, _, text in watch.RUNWAY_STAGES} & set(signals)
+
+
+def test_runway_failure_never_stops_the_status_write(tmp_path, capsys):
+    from scripts import collection_participation_watch as watch
+
+    reserve = {"windows": 1, "draws": 30000, "unissued": 3000, "starts_30m": 1500}
+    (tmp_path / "status.json").write_text(json.dumps(
+        {"runway": {"stage": "under_12h", "history": [["not-a-time", 5]]}}))
+    watch.save(tmp_path, {"reserve": reserve})
+    status = json.loads((tmp_path / "status.json").read_text())
+    assert status["read_errors"]["runway"] == "ValueError"
+    assert status["runway"] == {"stage": "under_12h", "history": [], "stale": True}
+    assert status["signals"][dict((n, t) for n, _, t in watch.RUNWAY_STAGES)["under_12h"]] is True
+    watch.save(tmp_path, {"reserve": reserve})
+    status = json.loads((tmp_path / "status.json").read_text())
+    assert "runway" not in status.get("read_errors", {}) and status["runway"]["stage"] == "under_12h"
+    # A non-dict saved block is ignored rather than raised.
+    (tmp_path / "status.json").write_text(json.dumps({"runway": ["bad"]}))
+    watch.save(tmp_path, {"reserve": reserve})
+    assert json.loads((tmp_path / "status.json").read_text())["runway"]["stage"] == "under_12h"
+    capsys.readouterr()

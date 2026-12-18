@@ -31,6 +31,16 @@ LOW_USE_ALERT = ("collection used under 25% of its 90% emission limit for 3 fina
 # Approved auto-refill windows (875/878) need owner review before they run out.
 RESERVE_HOURS = 24
 RESERVE_ALERT = "approved queue windows cover under 24 hours of starts; " + NO_PADDING
+# Escalate before the approved queue runs dry. Project exhaustion from the startable supply at the
+# faster of the current pace and the peak of the last six hours, so a stalled queue cannot look
+# like a long runway. These ask an owner to act; they never approve windows or change spend.
+RUNWAY_HISTORY_HOURS = 6
+RUNWAY_SAMPLE_MINUTES = 10
+RUNWAY_STAGES = (
+    ("exhausted", 0, "approved queue exhausted; miners are idle until the SUBNET desk applies a window"),
+    ("under_4h", 4, "approved queue runs out within 4 hours at the recent peak pace; escalate to LAB COORDINATOR"),
+    ("under_12h", 12, "approved queue runs out within 12 hours at the recent peak pace; SUBNET desk: apply the next window"),
+)
 # A bounded snapshot directory holds under 10 GB. Without cleanup it grows about 1.4 GB an hour.
 RETENTION_BYTES = 40 << 30
 INDEX_SIZE_ALERT = "largest private export index reached 75% of its verified size limit"
@@ -372,6 +382,55 @@ def reserve_short(runway):
     return bool(starts) and runway["draws"] + unissued < starts * 2 * RESERVE_HOURS
 
 
+def runway_projection(data, previous, now):
+    """Projected exhaustion of the approved queue, and the escalation stage it reached.
+
+    Supply is approved draws not yet registered plus registered slots workers can start now
+    (the capacity preview excludes retired, review and held slots; without it the gross
+    unissued count is used). Demand is the faster of the current and the six-hour peak pace;
+    after a longer stall the last nonzero peak stands in, so a dry queue never reads as idle.
+    """
+    previous = previous if isinstance(previous, dict) else {}
+    cutoff = now.timestamp() - RUNWAY_HISTORY_HOURS * 3600
+    history = []
+    for sample in previous.get("history", []):
+        if (isinstance(sample, list) and len(sample) == 2 and isinstance(sample[0], str)
+                and type(sample[1]) is int and datetime.fromisoformat(sample[0]).timestamp() >= cutoff):
+            history.append(sample)
+    reserve = data.get("reserve")
+    if reserve is None:
+        # An unread reserve keeps the last stage, like the other last-read signals.
+        return dict(previous or {"stage": "unknown"}, history=history, stale=True)
+    capacity = data.get("capacity") if "preview_slots" in (data.get("capacity") or {}) else None
+    if capacity is not None:
+        startable = capacity["preview_slots"]
+    elif data.get("dispatch", {}).get("preview_batches") == 0:
+        startable = 0  # Workers filter out every batch; nothing registered can start.
+    else:
+        # Older saved snapshots used "ready" for the gross unissued count.
+        startable = reserve.get("unissued", reserve.get("ready", 0))
+    supply = reserve["draws"] + startable
+    if not history or now.timestamp() - datetime.fromisoformat(history[-1][0]).timestamp() >= RUNWAY_SAMPLE_MINUTES * 60:
+        history.append([now.isoformat(), reserve["starts_30m"]])
+    peak = max(reserve["starts_30m"], max(x[1] for x in history)) or previous.get("peak_starts_30m", 0)
+    pace = 2 * peak
+    hours = round(supply / pace, 2) if pace else None
+    # Fewer startable slots than one funded wave of lanes cannot keep miners busy.
+    wave = capacity.get("lanes", 1) if capacity is not None else 1
+    stage = "ok"
+    if capacity is not None and capacity.get("fundable") is False:
+        stage = "unfunded"  # No funded miner keys: a window would not help, so no window escalation.
+    elif supply < wave:
+        stage = "exhausted"
+    elif hours is not None:
+        stage = next((name for name, limit, _ in RUNWAY_STAGES[1:] if hours < limit), "ok")
+    return {"stage": stage, "supply": supply, "supply_source": "preview" if capacity is not None else "gross",
+            "pace_per_hour": pace, "peak_starts_30m": peak, "hours": hours,
+            "exhaust_at": None if hours is None else datetime.fromtimestamp(
+                now.timestamp() + hours * 3600, timezone.utc).isoformat(timespec="minutes"),
+            "history": history}
+
+
 def retention_snapshot(directory):
     """Count and size of the private export indexes; None where none were ever published."""
     snapshots = directory / "exports" / "snapshots"
@@ -618,6 +677,14 @@ def save(directory, data):
     if skipped_index:
         last_read["research_exports"] = previous_observations.get("research_exports")
     current = notices({name: value for name, value in last_read.items() if value is not None}, observed=data)
+    try:
+        data["runway"] = runway_projection(data, previous.get("runway"), datetime.now(timezone.utc))
+    except Exception as exc:
+        # Never let the advisory projection stop the status write; restart its history.
+        data.setdefault("read_errors", {})["runway"] = type(exc).__name__
+        prior = previous.get("runway") if isinstance(previous.get("runway"), dict) else {"stage": "unknown"}
+        data["runway"] = dict(prior, history=[], stale=True)
+    current.update({text: True for name, _, text in RUNWAY_STAGES if data["runway"].get("stage") == name})
     for name in last_read:
         if name not in data:
             current[name + " read unavailable"] = 1
@@ -880,7 +947,7 @@ def main():
     save(args.state_directory, data)
     # Archive or training publication retries must not skip billing reconciliation.
     advisory = {"settlement", "exports", "logging_enforcement", "utilization", "reserve", "dispatch",
-                "panel_routes", "capacity",
+                "panel_routes", "capacity", "runway",
                 "retention", "snapshot_archives", "training_sources", "settled_usage_sweep", "research_exports"}
     if "settlement_first_epoch" in data and "settlement" in data:
         # Keep the collection alert visible without suppressing ExecStartPost billing.

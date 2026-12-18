@@ -954,7 +954,7 @@ def test_965_chains_onto_963_and_registers_only_the_eight_parasail_flash_and_kim
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_965) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
                for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965)
-    assert spec.SOLO_STAGES[8:16] == SOLO_965 and set(spec.RETIRED_STAGES) - set(SOL_954) == set(SOLO_963[2:] + SOLO_965[:6] + SOLO_966)
+    assert spec.SOLO_STAGES[8:16] == SOLO_965 and set(spec.RETIRED_STAGES) - set(SOL_954) - {"serving_kimi_p10", "serving_pro_nebius_p10"} == set(SOLO_963[2:] + SOLO_965[:6] + SOLO_966)
     # Each roster's units, model and route are the plan's: Flash 1214 on parasail/fp8, Kimi on deepinfra/bf16.
     alias = {ranked_campaign.DEEPSEEK_V41_FLASH_1214: "flash_1214", ranked_campaign.KIMI_K31_PRO: "kimi"}
     for stage in SOLO_965:
@@ -1352,7 +1352,7 @@ def test_serving_step1_registers_two_contact_p10_rosters_and_approves_their_pilo
     sql = _sql(path)
     assert number > int(repilot.name.split("-", 1)[0]) and _numbers().count(number) == 1
     names = _constants(sql)
-    stages = spec.SERVING_P10_STAGES
+    stages = spec.SERVING_P10_STAGES[:2]
     assert stages == ("serving_kimi_p10", "serving_pro_nebius_p10")
     old = spec.SERVING_STAGES + spec.PRO_PICK_STAGES
     assert all(names["pp_" + stage] == spec.batch_id(stage) for stage in stages + old)
@@ -1395,11 +1395,11 @@ def test_glm53_flash_registers_its_contact_p9_and_p10_rosters_within_the_card_ca
     names = _constants(sql)
     stages = spec.GLM53_FLASH_STAGES
     assert stages == ("serving_glm53flash_p9", "serving_glm53flash_p10")
-    old = spec.SERVING_STAGES + spec.PRO_PICK_STAGES + spec.SERVING_P10_STAGES
+    old = spec.SERVING_STAGES + spec.PRO_PICK_STAGES + spec.SERVING_P10_STAGES[:2]
     assert all(names["pp_" + stage] == spec.batch_id(stage) for stage in stages + old)
     # It appends to the tail 1002 left and needs 993's, 995's and 1002's rosters.
     assert f"THEN RAISE EXCEPTION 'migration {number} requires migrations 993, 995 and 1002'; END IF;" in sql
-    assert all(spec.batch_id(stage) in _sql(step1) for stage in spec.SERVING_P10_STAGES)
+    assert all(spec.batch_id(stage) in _sql(step1) for stage in spec.SERVING_P10_STAGES[:2])
     for stage, name, other in (("serving_glm53flash_p9", "units_p9", "serving_kimi_p9"),
                                ("serving_glm53flash_p10", "units_p10", "serving_kimi_p10")):
         units = re.search(rf"^ {name} constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
@@ -1428,4 +1428,47 @@ def test_glm53_flash_registers_its_contact_p9_and_p10_rosters_within_the_card_ca
         assert sum(preview(stage, scope)[1]["maximum_inference_microusd"]
                    for scope in [s for st, s in expected if st == stage]) == 2_300_000
     assert sum(len(preview(stage, scope)[0]["slots"]) for stage, scope in expected) == 400
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+
+
+def test_step1_r2_registers_the_second_contact_p10_rosters_after_the_glm53_tail():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-open-serving-p10-step1-r2-rosters.sql")
+    (glm,) = SCRIPTS.glob("*-glm53-flash-contact-rosters.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql = _sql(path)
+    assert number > int(glm.name.split("-", 1)[0]) and _numbers().count(number) == 1
+    names = _constants(sql)
+    stages = spec.SERVING_P10_STAGES[2:]
+    assert stages == ("serving_kimi_p10_r2", "serving_pro_nebius_p10_r2")
+    first = spec.SERVING_P10_STAGES[:2]
+    assert set(first) <= set(spec.RETIRED_STAGES) and not set(stages) & set(spec.RETIRED_STAGES)
+    old = spec.SERVING_STAGES + spec.PRO_PICK_STAGES + first + spec.GLM53_FLASH_STAGES
+    assert all(names["pp_" + stage] == spec.batch_id(stage) for stage in stages + old)
+    assert f"THEN RAISE EXCEPTION 'migration {number} requires migrations 993, 995, 1002 and 1006'; END IF;" in sql
+    assert "<>12" in sql and "strpos(body,pp_serving_glm53flash_p10)=0" in sql
+    units = re.search(r"^ units constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+    for stage, before in zip(stages, first):
+        # The same model, route, units and settings as the retired roster; only the stage name differs.
+        assert spec.stage_routes(stage) == spec.stage_routes(before) and spec.batch_id(stage) != spec.batch_id(before)
+        manifest, _, slots = spec.plan(stage)
+        old_manifest, _, old_slots = spec.plan(before)
+        assert {k: v for k, v in manifest.items() if k != "stage"} == {k: v for k, v in old_manifest.items() if k != "stage"}
+        assert json.loads(units) == [slot[2] for slot in slots] == [slot[2] for slot in old_slots]
+        (model, route), = spec.stage_routes(stage).items()
+        assert f"(pp_{stage},'{model}','{route}')" in sql and f"(pp_{stage},'{model}')" in sql
+        assert spec.canary_size(stage) == 2
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    assert "DELETE " not in sql.upper() and "UPDATE " not in sql.upper()
+    expected = [(stage, scope) for stage in stages for scope in
+                ["canary", "slots:2-10"] + [f"slots:{a}-{min(a + 25, 200)}" for a in range(10, 200, 25)]]
+    assert "<> 20 THEN" in sql
+    digests = []
+    for stage, scope in expected:
+        receipt, summary = preview(stage, scope)
+        n = len(receipt["slots"])
+        assert f"('{summary['scope_sha256']}','SN71 P-panel open-serving step 1 " in sql
+        assert f"{n},{150_000 * n}::bigint)" in sql
+        digests.append(summary["scope_sha256"])
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)

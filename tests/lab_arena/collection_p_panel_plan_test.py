@@ -124,6 +124,8 @@ BATCHES = {
     "serving_pro_pearl_p9": "pool-9df5748d8e8f0d3353d190f3ad7d511866d0292e621c16b63ffc0800be154ab8",
     "serving_kimi_p10": "pool-819ba58a5b25924049ada54cc994e18460be685379d93f8d0d41a31c8df4f514",
     "serving_pro_nebius_p10": "pool-a0e389b7a76ca3d2d8b0b35ffa90f42a9ef68d0cfd7c5dfc4c955ccd1d71fea1",
+    "serving_kimi_p10_r2": "pool-710344aa8255c6f10c8c89131fbb56ede0953cc6897469c74824ee434d0b9f7b",
+    "serving_pro_nebius_p10_r2": "pool-6fe098647b2c994bf9aa91c44d91568be99d1cec7684b863c94dfe56c5e4b68a",
     "serving_glm53flash_p9": "pool-5878b8a90f01476cbfd4a0b44ef4dfcefbb7365728e9cc1e13b700bb71e34214",
     "serving_glm53flash_p10": "pool-88f21a6f2de4084745cd45aee65bb00676e3b2442dac1f9d9fa18ae2373ca9cd",
 }
@@ -161,6 +163,9 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     if stage in ("sol_p10", "sol_p9", "sol_p8"):
         assert stage in spec.RETIRED_STAGES
         assert routes == {ranked_campaign.SOL: "azure"} != current == {ranked_campaign.SOL: "openai"}
+    elif stage in ("serving_kimi_p10", "serving_pro_nebius_p10"):
+        # Retired only for the canary gate (December 18); its _r2 roster runs the same model on the same route.
+        assert stage in spec.RETIRED_STAGES and routes == spec.stage_routes(stage + "_r2")
     elif stage in spec.RETIRED_STAGES:
         assert routes == {flash: ("parasail/fp8" if "parasail" in stage
                                   else "crusoe/fp8" if "crusoe" in stage else "cloudflare")}
@@ -168,7 +173,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     elif stage.startswith("flash1214_pick_"):
         assert routes == {flash: spec.PICK_ROUTES[stage.split("_")[2]]}
         assert routes[flash] in campaign.live_routes(flash, off)
-    elif stage in spec.PRO_PICK_STAGES or stage == "serving_pro_nebius_p10":
+    elif stage in spec.PRO_PICK_STAGES or stage == "serving_pro_nebius_p10_r2":
         assert routes == {ranked_campaign.DEEPSEEK_V4_PRO: (spec.PRO_PICK_TABLE | spec.SERVING_P10_TABLE)[stage][1]} != current
         assert routes[ranked_campaign.DEEPSEEK_V4_PRO] in campaign.live_routes(ranked_campaign.DEEPSEEK_V4_PRO)
     elif stage == "pro_kimi_p9p10_off":
@@ -181,7 +186,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * len(manifest["arms"]) == len(spec.plan(stage)[2])
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 109
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 111
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

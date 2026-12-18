@@ -465,11 +465,30 @@ def test_matching_pins_pass_and_one_mismatch_refuses_the_spec(kind):
         lane.check_pack(lane.normalize_spec({**base, "pins": bad}), PACK)
 
 
+def test_content_digest_definition_for_stored_bodies():
+    stored = {"model": "x", "messages": [{"role": "user", "content": "Grüße, café ✓"}], "provider": {"only": ["r"]}}
+    plain = json.dumps({"messages": stored["messages"]}, sort_keys=True, separators=(",", ":"),
+                       ensure_ascii=False, allow_nan=False).encode("utf-8")
+    assert lane.content_sha256(stored) == "sha256:" + hashlib.sha256(plain).hexdigest()
+    assert lane.content_sha256({**stored, "tools": []}) == lane.content_sha256({**stored, "tools": None}) == (
+        lane.content_sha256(stored))
+    assert lane.content_sha256({**stored, "tools": [TOOL]}) != lane.content_sha256(stored)
+    with pytest.raises(lane.LabJobSpecError, match="content_request_invalid"):
+        lane.content_sha256({"model": "x"})
+
+
+def test_pins_must_cover_every_case_of_a_pinned_arm():
+    base = spec(PACK)
+    with pytest.raises(lane.LabJobSpecError, match="pins_do_not_cover_every_case"):
+        lane.check_pack(lane.normalize_spec({**base, "pins": _pins_for(base)[:1]}), PACK)
+
+
 def test_pins_must_name_a_case_in_the_pack_and_a_real_arm_once():
     base = spec(PACK)
     pins = _pins_for(base)
     with pytest.raises(lane.LabJobSpecError, match="pin_case_unknown"):
-        lane.check_pack(lane.normalize_spec({**base, "pins": [dict(pins[0], case_sha256="sha256:" + "1" * 64)]}), PACK)
+        lane.check_pack(lane.normalize_spec({**base, "pins": pins + [dict(pins[0], case_sha256="sha256:" + "1" * 64)]}),
+                        PACK)
     with pytest.raises(lane.LabJobSpecError, match="pin_invalid"):
         lane.normalize_spec({**base, "pins": [dict(pins[0], arm=1)]})
     with pytest.raises(lane.LabJobSpecError, match="pin_duplicate"):

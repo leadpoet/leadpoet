@@ -472,8 +472,13 @@ def check_pack(spec: Mapping[str, Any], pack: Mapping[str, Any]) -> Dict[str, An
     if pack_sha256(normalized) != spec["case_pack_sha256"]:
         _fail("pack_hash_mismatch")
     known = {case_sha256(case) for case in normalized["cases"]}
-    if any(pin["case_sha256"] not in known for pin in spec.get("pins", ())):
+    pins = spec.get("pins", ())
+    if any(pin["case_sha256"] not in known for pin in pins):
         _fail("pin_case_unknown")
+    # Parity is per study: an (arm, kind) that pins any case pins every case, or nothing is proven.
+    for arm, kind in {(pin["arm"], pin["kind"]) for pin in pins}:
+        if {pin["case_sha256"] for pin in pins if (pin["arm"], pin["kind"]) == (arm, kind)} != known:
+            _fail("pins_do_not_cover_every_case")
     for case in normalized["cases"]:
         for index in range(len(spec["arms"])):
             # The opening wire of every (case, arm) must pass the vault's own validator.
@@ -596,15 +601,23 @@ def wire_sha256(wire: Mapping[str, Any]) -> str:
 def content_sha256(request: Mapping[str, Any]) -> str:
     """The digest of what a request asks, independent of routing and billing fields.
 
-    Canonical JSON (sorted keys, no whitespace) of ``{"messages": ...}``, plus ``"tools"`` only when the
-    request has tools: no provider block, usage flag, model or settings. Run the same function over a
-    stored request from an earlier run to get the digest a ``content`` pin names.
+    Exactly: ``"sha256:" + sha256(json.dumps(content, sort_keys=True, separators=(",", ":"),
+    ensure_ascii=False, allow_nan=False).encode("utf-8")).hexdigest()`` where ``content`` is
+    ``{"messages": request["messages"]}`` plus ``"tools": request["tools"]`` only when tools is a
+    non-empty list (a missing, null or empty ``tools`` is the same request). Not covered: the provider
+    block, usage flag, model, settings and ``response_format``; a ``wire`` pin covers those. Run this
+    same function over a stored request from an earlier run to get the digest a ``content`` pin names.
     """
 
+    if not isinstance(request, Mapping) or not isinstance(request.get("messages"), list):
+        _fail("content_request_invalid")
     content = {"messages": request["messages"]}
-    if "tools" in request:
+    if request.get("tools"):
         content["tools"] = request["tools"]
-    return "sha256:" + hashlib.sha256(canonical_json(content).encode("utf-8")).hexdigest()
+    try:
+        return "sha256:" + hashlib.sha256(canonical_json(content).encode("utf-8")).hexdigest()
+    except ArenaContractError as exc:
+        raise LabJobSpecError("content_request_invalid") from exc
 
 
 def check_wire(spec: Mapping[str, Any], arm_index: int, case: Mapping[str, Any],

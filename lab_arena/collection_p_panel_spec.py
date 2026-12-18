@@ -89,7 +89,10 @@ slot per unit, each bound to its batch by name:
   these models and routes. A lane interruption (December 17, 17:18Z) failed three of their four canary jobs after
   structured provider replies, and the roster's canary gate holds every later slot until both canary slots are
   accepted. So both rosters retire, keeping their jobs, bills and reports, and the same stages run again as `_r2`
-  rosters with the same model, route and settings; their canary is the card's one retry on the same route.
+  rosters with the same model, route and settings; their canary is the card's one retry on the same route. V4 Pro's
+  r2 roster then hit HTTP 429 from nebius/fp8 on 16 jobs and on the release gate's recovery probe (December 18,
+  probe_failed_review), so it retires too, keeping its jobs, bills and reports, and `serving_pro_nebius_p10_r3` runs
+  the same model, route and settings. Its canary re-checks the route; its interrupted units get the card's one retry.
 * GLM 5.3 Flash's contact headroom read (Poet-26B card glm-contact-headroom, Poet PR 1226, `GLM53_FLASH_STAGES`):
   `serving_glm53flash_p9` and `serving_glm53flash_p10`, GLM 5.3 Flash alone on near-ai/fp8 at provider-default
   reasoning and temperature, once on each of Stage 1's 200 contact-P9 and 200 contact-P10 units (the units Sonnet,
@@ -186,6 +189,9 @@ SERVING_P10_TABLE = {
 }
 # Their second rosters (December 18), after the lane interruption held both first rosters at the canary gate.
 SERVING_P10_TABLE |= {stage + "_r2": row for stage, row in SERVING_P10_TABLE.items()}
+# V4 Pro's third roster (December 18): Nebius returned 429 on 16 r2 jobs and on the release gate's recovery probe, so
+# the r2 roster sits at probe_failed_review. The same model, route and units run again as `_r3`.
+SERVING_P10_TABLE["serving_pro_nebius_p10_r3"] = SERVING_P10_TABLE["serving_pro_nebius_p10"]
 SERVING_P10_STAGES = tuple(SERVING_P10_TABLE)
 GLM53_FLASH_EXPERIMENT = "glm-contact-headroom-v1"
 # GLM 5.3 Flash's contact headroom read (card glm-contact-headroom): stage -> (panel, model, route).
@@ -257,7 +263,9 @@ RETIRED_STAGES = ("sol_p10", "sol_p9", "sol_p8", "serving_kimi_p10", "serving_pr
                   "flash1214_crusoe_p10_off", "flash1214_crusoe_p9_off", "flash1214_crusoe_p8_off",
                   "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8",
                   # Superseded by serving_glm53flash_p9_r2 (same units, route and model) after its canary's 429.
-                  "serving_glm53flash_p9")
+                  "serving_glm53flash_p9",
+                  # Superseded by serving_pro_nebius_p10_r3 (same units, route and model) after nebius/fp8's 429s.
+                  "serving_pro_nebius_p10_r2")
 SOLO_CAP_MICROUSD = 150_000
 # A single-model stage's per-slot cap where it differs from SOLO_CAP_MICROUSD.
 SOLO_STAGE_CAPS_MICROUSD = dict.fromkeys(GLM53_FLASH_STAGES, GLM53_FLASH_CAP_MICROUSD) | dict.fromkeys(

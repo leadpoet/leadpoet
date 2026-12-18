@@ -77,6 +77,7 @@ def test_measured_finney_runtime_uses_mechanism_call_and_measured_transaction_ve
     "subtensor_events_spec501_block9694116.json",
     "subtensor_events_spec507_block9730836.json",
     "subtensor_events_spec508_block9738764.json",
+    "subtensor_events_spec509_block9750636.json",
 ])
 def test_measured_runtime_weight_commit_matches_finalized_metadata(name):
     fixture = Path(__file__).parent / "fixtures" / name

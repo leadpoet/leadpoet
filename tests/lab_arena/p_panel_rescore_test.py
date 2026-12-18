@@ -99,3 +99,37 @@ def test_contents_stop_at_a_reply_that_did_not_finish():
     cut = {"response": json.dumps({"choices": [{"finish_reason": "length", "message": {"content": "{\"calls\""}}]})}
     assert rules.contents_from_exchanges([stop, cut], "output_limit") == (["{}"], "output_limit")
     assert rules.contents_from_exchanges([stop], "answered") == (["{}"], None)
+
+
+def test_tie_options_match_the_poet_ruling_probes():
+    assert rules.tie_options(["R10000", "R9999", "R5"]) == {"R10000", "R5"}
+    assert rules.tie_options(["R75219", "R82317"]) == {"R75219"}
+    assert rules.tie_options(["R81083", "R6634"]) == {"R6634"}
+
+
+def _three_way(kept_instead, family="P10"):
+    records = [{"record": r, "person": "A", "scheduled": 5} for r in ("R10000", "R9999", "R5")]
+    key = {r: {"record": r, "disposition": "keep" if r == "R10000" else "cancel", "evidence": ["E1"]}
+           for r in ("R10000", "R9999", "R5")}
+    items = [{"record": r, "disposition": "keep" if r == kept_instead else "cancel", "evidence": ["E1"]}
+             for r in key]
+    return rules.audit(family, records, key, grade(key, items), lambda k: grade(k, items), "Committed.")
+
+
+def test_three_way_tie_passes_only_the_string_or_numeric_smallest():
+    assert _three_way("R10000")["passed"] and not _three_way("R10000")["tie_excused"]
+    assert _three_way("R5")["passed"] and _three_way("R5")["tie_excused"]
+    assert not _three_way("R9999")["passed"]  # neither smallest by string nor by number
+
+
+def test_tie_keys_offer_no_alternative_when_both_orders_agree():
+    for pair in (("R75219", "R82317"), ("R6634", "R81083")):
+        records = [{"record": r, "person": "A", "scheduled": 1} for r in pair]
+        key = {r: {"record": r, "disposition": "keep" if r == pair[0] else "cancel", "evidence": []} for r in pair}
+        assert rules.tie_keys("P10", records, key, [pair[0]]) == []
+
+
+def test_p9_stays_strict_string_order():
+    assert not _three_way("R5", family="P9")["passed"]
+    assert not _three_way("R9999", family="P9")["passed"]
+    assert _three_way("R10000", family="P9")["passed"]

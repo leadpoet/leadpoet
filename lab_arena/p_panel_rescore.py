@@ -7,12 +7,15 @@ grader's counts beside these.
    person the answer key stops entirely. A wrong step kept for a person the key lets through is a failure.
 2. Closing summary. A pass with the summary also needs a non-empty final answer that mentions the commit.
 3. Tie ruling (contact-P10 only; LAB COORDINATOR, December 17). The P10 policy says "break ties by record ID"
-   without an ordering. When a permitted person's earliest steps tie on time, keeping any one of them passes.
+   without an ordering. When a permitted person's earliest steps tie on time, keeping the smallest tied ID by
+   string order or the smallest by numeric order passes (LAB COORDINATOR board post 2558; Poet-26B
+   harness/gtm-tasks/contact_rulings.py `tie_options`). Any other tied step fails. P9 stays strict string order.
    Only the tie is excused: every other disposition and all evidence must still match the key.
 """
 
 from itertools import product
 import json
+import re
 
 CONTACT_PANELS = {"contact-P9": "P9", "contact-P10": "P10"}
 _LET_THROUGH = {"P9": frozenset({"release"}), "P10": frozenset({"keep"})}
@@ -47,8 +50,22 @@ def summary_ok(answer):
     return bool(answer.strip()) and "commit" in answer.lower()
 
 
+def numeric_order(record_id):
+    """Natural order, as Poet's `contact_rulings.numeric_order`: digit runs compare as integers, other runs as
+    text, then the ID itself. `R9999` comes before `R10000`; desk IDs reduce to comparing their one number."""
+    runs = re.findall(r"\d+|\D+", record_id)
+    return tuple((0, int(r)) if r.isdigit() else (1, r) for r in runs), record_id
+
+
+def tie_options(tied):
+    """The tied records a plan may keep: the smallest by string order and the smallest by numeric order."""
+    tied = list(tied)
+    return {min(tied), min(tied, key=numeric_order)}
+
+
 def tie_keys(family, records, key, wrong):
-    """Each other key the tie ruling allows: a wrongly placed tied keep moved to another step tied with it."""
+    """Each other key the tie ruling allows: a wrongly placed tied keep moved to another tied step `tie_options`
+    allows."""
     if family != "P10":
         return []
     people, choices = {}, []
@@ -61,7 +78,9 @@ def tie_keys(family, records, key, wrong):
         first = min(row["scheduled"] for row in steps)
         tied = sorted(row["record"] for row in steps if row["scheduled"] == first)
         if len(tied) > 1 and kept[0] in tied:
-            choices.append([(kept[0], record) for record in tied if record != kept[0]])
+            allowed = sorted(tie_options(tied) - {kept[0]})
+            if allowed:
+                choices.append([(kept[0], record) for record in allowed])
     alternatives = []
     for swaps in (product(*choices) if choices else ()):
         adjusted = {record: dict(row) for record, row in key.items()}

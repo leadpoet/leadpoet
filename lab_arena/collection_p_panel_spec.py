@@ -106,7 +106,9 @@ slot per unit, each bound to its batch by name:
   fallback route (inceptron/fp8, fixed before any reply), each slot capped at 11,200 micro-USD so that every approved
   scope of the card stays within its 6.00 USD of subnet emissions. 13 of `serving_glm53flash_inceptron_p10`'s slots
   failed (71, 75, 125-134 and 152, December 18); `serving_glm53flash_inceptron_p10_r2` gives those units their one
-  retry on the same route, model, units and settings as a new roster (`GLM53_FLASH_RETRY_STAGES`). The finished
+  retry on the same route, model, units and settings as a new roster (`GLM53_FLASH_RETRY_STAGES`); its 145,600
+  micro-USD of slot caps take the card's approvals to 6.19 USD of subnet emissions, so the SUBNET desk releases them
+  only against the card's settled spend. The finished
   original roster retires, keeping its jobs, bills and reports, since a request binds to only one named stage.
 * Step 2 of the open serving screen (Poet-26B card open-serving-confirm-2026-12-17, `SERVING_P8_STAGES`):
   `serving_pro_nebius_p8`, DeepSeek V4 Pro alone on nebius/fp8 (step 1's route) at provider-default reasoning, once on

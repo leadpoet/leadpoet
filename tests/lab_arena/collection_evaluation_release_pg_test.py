@@ -3104,12 +3104,11 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                 roster=nb_batch, other_roster=rr_batch, plain_refused=True)
     assert claim_named(stage, model) is None
 
-    # Migrations 1024 and 1025: 13 of the inceptron/fp8 contact-P10 roster's slots failed, so their units get one retry on
+    # Migration 1024: 13 of the inceptron/fp8 contact-P10 roster's slots failed, so their units get one retry on
     # the same route as a new roster; the finished original retires. Only the 13 slots are approved, 11,200 micro-USD each.
+    # 1025 patches the queue reader, which this fixture never installs (as with 1017 and 1019).
     install(p, 1024)
     install(p, 1024)
-    install(p, 1025)
-    install(p, 1025)
     retry_purpose = "SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry %"
     assert p.sql(glm_sql, (retry_purpose,), owner=True) == [4, 13, 145_600]
     assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash %",), owner=True) == [33, 423, 4_737_600]

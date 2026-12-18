@@ -609,7 +609,8 @@ def content_sha256(request: Mapping[str, Any]) -> str:
     same function over a stored request from an earlier run to get the digest a ``content`` pin names.
     """
 
-    if not isinstance(request, Mapping) or not isinstance(request.get("messages"), list):
+    if (not isinstance(request, Mapping) or not isinstance(request.get("messages"), list)
+            or not isinstance(request.get("tools") or [], list)):
         _fail("content_request_invalid")
     content = {"messages": request["messages"]}
     if request.get("tools"):

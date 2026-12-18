@@ -473,8 +473,9 @@ def test_content_digest_definition_for_stored_bodies():
     assert lane.content_sha256({**stored, "tools": []}) == lane.content_sha256({**stored, "tools": None}) == (
         lane.content_sha256(stored))
     assert lane.content_sha256({**stored, "tools": [TOOL]}) != lane.content_sha256(stored)
-    with pytest.raises(lane.LabJobSpecError, match="content_request_invalid"):
-        lane.content_sha256({"model": "x"})
+    for malformed in ({"model": "x"}, {**stored, "tools": {"type": "function"}}, {**stored, "tools": "x"}):
+        with pytest.raises(lane.LabJobSpecError, match="content_request_invalid"):
+            lane.content_sha256(malformed)
 
 
 def test_pins_must_cover_every_case_of_a_pinned_arm():

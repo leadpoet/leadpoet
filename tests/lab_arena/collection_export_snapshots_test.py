@@ -1600,9 +1600,20 @@ def test_export_transport_reuses_one_connection_per_bounded_object_reader(tmp_pa
     monkeypatch.setattr(boto3, "client", client)
     S3ObjectStore("normal-bucket")
     normal = client.call_args.kwargs["config"]
-    monkeypatch.setattr(snapshots, "observe", lambda *_args, **_kwargs: "published")
-    assert watch.export_window(tmp_path, None, {"LAB_ARENA_BUCKET": "export-bucket"}, {}, 225, 250) == "published"
+    seen = {}
+
+    def observe(*args, **kwargs):
+        seen["objects"], seen["pointer_reads"] = args[3], kwargs["pointer_reads"]
+        return "published"
+
+    monkeypatch.setattr(snapshots, "observe", observe)
+    env = {"LAB_ARENA_BUCKET": "export-bucket", "LAB_ARENA_OBJECT_PREFIX": "arena/v1"}
+    assert watch.export_window(tmp_path, None, env, {}, 225, 250) == "published"
     export = client.call_args.kwargs["config"]
+    # Pointer workers read the same bucket and prefix as the exporter's own store.
+    worker = seen["pointer_reads"].store_factory()
+    assert (worker._bucket, worker._key_prefix) == (seen["objects"]._bucket, seen["objects"]._key_prefix)
+    assert worker._key_prefix and worker._key("collection/x.json") == seen["objects"]._key("collection/x.json")
     assert normal.max_pool_connections == 10
     assert export.max_pool_connections == snapshots.EXPORT_READERS == 48
     assert (export.connect_timeout, export.read_timeout, export.retries, export.signature_version) == (
@@ -1755,24 +1766,24 @@ def _failed_pool_runs(lab, monkeypatch):
     return batches
 
 
-def test_a_separate_pointer_reader_gets_every_absent_pointer_once_in_order(lab, monkeypatch):
+def test_a_separate_pointer_reader_gets_every_absent_pointer_once_and_maps_each_result(lab, monkeypatch):
     batches = _failed_pool_runs(lab, monkeypatch)
-    sources = {f"collection/{batches[1]}/failure-2/interruption.json": b"late interruption"}
-    objects = SimpleNamespace(get_optional_bounded=lambda key, limit: sources.get(key))
+    objects = SimpleNamespace(get_optional_bounded=lambda key, limit: pytest.fail("read in-process"))
     calls = []
 
     def pointer_reads(keys, fallback):
         calls.append(list(keys))
-        return fallback(keys)
+        return [sha256(key.encode()).hexdigest() for key in keys]
 
     snapshots.observe(lab.root, lab.out, SimpleNamespace(rpc=lab.rpc), objects, max_groups=0,
                       pointer_reads=pointer_reads)
     expected = [f"collection/{batch}/failure-{index}/{path}" for batch in batches for index in range(3)
                 for path in ("interruption.json", "saved/quarantine.json")]
     assert len(calls) == 1 and sorted(calls[0]) == sorted(expected) and len(set(calls[0])) == len(expected)
-    members = lab.index()[batches[1]]["P7-s1"]["members"]
-    assert members["failure-2"]["interruption"] == sha256(b"late interruption").hexdigest()
-    assert members["failure-1"]["interruption"] is None and members["failure-1"]["quarantine"] is None
+    for batch in batches:
+        for rid, member in lab.index()[batch]["P7-s1"]["members"].items():
+            for name, path in (("interruption", "interruption.json"), ("quarantine", "saved/quarantine.json")):
+                assert member[name] == sha256(f"collection/{batch}/{rid}/{path}".encode()).hexdigest()
 
 
 def test_an_incomplete_pointer_read_publishes_nothing(lab, monkeypatch):
@@ -1786,3 +1797,55 @@ def test_an_incomplete_pointer_read_publishes_nothing(lab, monkeypatch):
         snapshots.observe(lab.root, lab.out, db, objects, max_groups=0,
                           pointer_reads=lambda keys, fallback: fallback(keys)[:-1])
     assert (lab.out / "current.json").read_bytes() == before
+
+
+def test_held_split_checks_read_members_in_order_and_stop_at_the_first_retry(lab, monkeypatch):
+    """Each group's held split pointers are read in member order, stopping like the serial check did."""
+    batch = "pool-" + "d" * 64
+    raw = {"id": batch, "payment_rule": snapshots.POOL_PAYMENT_RULE}
+    private(lab.root / "paid/offers" / (batch + ".json"), raw)
+    lab.jobs[batch] = []
+    cases = {"P7-s1": ("a", "b"), "P7-s2": ("c", "d"), "P7-s3": ("e", "f")}
+    for case, rids in cases.items():
+        for rid in rids:
+            lab.add(batch, rid, case=case, status="failed")
+    monkeypatch.setattr(snapshots, "load_experiment", lambda raw, *args, **kw: SimpleNamespace(batch_id=raw["id"]))
+    final = {"interruption": "1" * 64, "quarantine": "2" * 64}
+    db, absent = SimpleNamespace(rpc=lab.rpc), SimpleNamespace(get_optional_bounded=lambda key, limit: None)
+    snapshots.observe(lab.root, lab.out, db, absent, max_groups=0)
+    # Hold every failed run for a missing split in a settled, unqueued group.
+    link = json.loads((lab.out / "current.json").read_bytes())["snapshot"]
+    data = json.loads((lab.out / "snapshots" / (link + ".json")).read_bytes())
+    groups = data["offers"][batch]
+    for case, rids in cases.items():
+        group = groups[case]
+        group.pop("queued", None)
+        for rid in rids:
+            group["members"][rid].update(final)
+        group["export_version"] = snapshots._group_export_version(raw, group["members"])
+        group["held"] = dict.fromkeys(rids, "missing_verified_split")
+    snapshots._save(lab.out, data)
+    split = lambda rid, name: f"collection/{batch}/{rid}/saved/{name}"
+    ready = {split(rid, name): b"pointer" for rid in ("a", "d") for name in ("split.json", "split-stamp.json")}
+    ready[split("f", "split.json")] = b"pointer"  # only one of the two pointers
+    failing = split("b", "split.json")  # after "a" is ready, the serial check never read it
+    reads = []
+
+    def get(key, limit):
+        reads.append(key)
+        if key == failing:
+            raise RuntimeError("unreachable read")
+        return ready.get(key)
+
+    queued = []
+
+    def capture(work, *_):
+        queued.extend(work)
+        yield from ()
+
+    monkeypatch.setattr(snapshots, "_verified_groups", capture)
+    snapshots.observe(lab.root, lab.out, db, SimpleNamespace(get_optional_bounded=get), max_groups=10)
+    assert sorted(case for _, _, case in queued) == ["P7-s1", "P7-s2"]
+    assert failing not in reads
+    assert reads.count(split("c", "split.json")) == 1 and split("c", "split-stamp.json") not in reads
+    assert reads.count(split("e", "split.json")) == 1 and reads.count(split("f", "split-stamp.json")) == 1

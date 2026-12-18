@@ -534,9 +534,9 @@ def _split_ready(objects, prefix):
                for name in ("split.json", "split-stamp.json"))
 
 
-def _retry_possible(objects, batch, rid, member, hold, *, native):
-    need = _retry_need(batch, rid, member, hold, native=native)
-    return _split_ready(objects, need) if isinstance(need, str) else need
+def _any_retry(objects, needs):
+    """The members' retry checks in order, stopping at the first that allows a retry."""
+    return any(_split_ready(objects, need) if isinstance(need, str) else need for need in needs)
 
 
 def _verified_groups(work, build, sources, deadline):
@@ -863,21 +863,18 @@ def observe(private_root, directory, db, objects, previous=None, *, max_groups=3
                     held = prior_group.get("held", {})
                     needs = [_retry_need(batch, rid, member, held.get(rid), native=experiment is not None)
                              for rid, member in members.items()]
-                    if any(need is True for need in needs):
+                    needs = [need for need in needs if need]
+                    if needs and needs[0] is True:
                         work.append((1, batch, case))
-                    elif any(needs):
-                        split_checks.append((batch, case, [need for need in needs if need]))
-        # A held split retry waits on two saved pointers. Read every group's pointers
-        # on the shared readers instead of one after another; the order of work is
-        # decided by its sort below, not by when a group was found.
-        prefixes = [prefix for _, _, group in split_checks for prefix in group]
-        found = list(ordered_reads(objects, lambda prefix: _split_ready(objects, prefix), prefixes))
-        if len(found) != len(prefixes):
+                    elif needs:
+                        split_checks.append((batch, case, needs))
+        # A held split retry waits on two saved pointers. Check each group's members in
+        # order on the shared readers instead of one group after another. The order of
+        # work is decided by its sort below, not by when a group was found.
+        ready = list(ordered_reads(objects, lambda check: _any_retry(objects, check[2]), split_checks))
+        if len(ready) != len(split_checks):
             raise ValueError("incomplete held split pointer reads")
-        ready = dict(zip(prefixes, found))
-        for batch, case, group in split_checks:
-            if any(ready[prefix] for prefix in group):
-                work.append((1, batch, case))
+        work.extend((1, batch, case) for (batch, case, _), retry in zip(split_checks, ready) if retry)
         withdrawn = sorted(set(old) - set(offers))
         if withdrawn:
             # An operator can withdraw a staged pool offer before any job runs. Its index

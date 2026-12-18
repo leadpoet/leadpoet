@@ -2,6 +2,8 @@ from functools import partial
 from hashlib import sha256
 import json
 import multiprocessing
+import signal
+import time
 
 import pytest
 
@@ -75,3 +77,42 @@ def test_small_sets_stay_in_process(store):
     reads = ProcessPointerReads(partial(LocalObjectStore, root), minimum=len(keys) + 1)
     assert reads(keys, in_process(objects, seen)) == [pointer_digest(objects, key) for key in keys]
     assert seen == [keys]
+
+
+class SlowStore:
+    """Picklable for spawned workers: every read takes a while."""
+
+    def __init__(self, seconds):
+        self.seconds = seconds
+
+    def get_optional_bounded(self, key, limit):
+        time.sleep(self.seconds)
+        return None
+
+
+class Deadline(Exception):
+    pass
+
+
+def test_a_deadline_during_the_wait_stops_queued_reads_and_never_falls_back():
+    keys = [f"collection/pool-0/run-{index}/interruption.json" for index in range(600)]
+    seen, fired = [], []
+
+    def alarm(*_):
+        fired.append(time.monotonic())
+        raise Deadline
+
+    previous = signal.signal(signal.SIGALRM, alarm)
+    reads = ProcessPointerReads(partial(SlowStore, 0.2), processes=2, threads=3, task_keys=30, minimum=1)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 3.0)
+        with pytest.raises(Deadline):
+            reads(keys, lambda keys: seen.append(keys))
+        stopped = time.monotonic()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    assert fired and seen == []
+    # Without the stop flag, running and queued tasks would hold the caller for seconds.
+    assert stopped - fired[0] < 1.5
+    assert multiprocessing.active_children() == []

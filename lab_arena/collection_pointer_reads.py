@@ -22,8 +22,8 @@ import multiprocessing
 POINTER_BYTES = 8192
 PROCESSES = 4
 THREADS = 12
-# Keys per task. Small tasks keep at most a few hundred reads in flight when the
-# caller's deadline interrupts the wait; the remaining tasks are cancelled.
+# Keys per task. Workers check a stop flag before each read, so a caller that stops
+# waiting (its deadline alarm) leaves at most one read per worker thread to finish.
 TASK_KEYS = 96
 # Below this many keys, starting workers costs more than it saves.
 MINIMUM_KEYS = 1000
@@ -31,6 +31,10 @@ MINIMUM_KEYS = 1000
 
 class PointerReadError(RuntimeError):
     """A worker could not read a pointer; no worker result is used."""
+
+
+class _Stopped(Exception):
+    """The caller stopped waiting; the remaining reads are skipped."""
 
 
 def pointer_digest(objects, key):
@@ -49,15 +53,21 @@ def pointer_digest(objects, key):
 _worker = None
 
 
-def _start_worker(store_factory, threads):
+def _start_worker(store_factory, threads, stop):
     global _worker
-    _worker = store_factory(), ThreadPoolExecutor(max_workers=threads)
+    _worker = store_factory(), ThreadPoolExecutor(max_workers=threads), stop
 
 
 def _read_keys(keys):
-    objects, pool = _worker
+    objects, pool, stop = _worker
+
+    def read(key):
+        if stop.is_set():
+            raise _Stopped
+        return pointer_digest(objects, key)
+
     try:
-        return list(pool.map(lambda key: pointer_digest(objects, key), keys))
+        return list(pool.map(read, keys))
     except Exception as exc:
         # Name the failure without sending client state or keys back to the parent.
         raise PointerReadError(type(exc).__name__) from None
@@ -87,7 +97,9 @@ class ProcessPointerReads:
             return fallback(keys)
         try:
             digests = self._read(keys)
-        except (BrokenProcessPool, PointerReadError) as exc:
+        except (BrokenProcessPool, PointerReadError, OSError) as exc:
+            # OSError: the workers could not start (no processes, memory or descriptors).
+            # Never catch broader errors here: the caller's deadline alarm must propagate.
             print(json.dumps({"collection_export_pointer_reads": "in_process",
                               "reason": type(exc).__name__, "detail": str(exc)[:80]}), flush=True)
             return fallback(keys)
@@ -97,18 +109,24 @@ class ProcessPointerReads:
 
     def _read(self, keys):
         # Spawn, not fork: the exporter holds threads, locks and a large index.
+        context = multiprocessing.get_context("spawn")
+        stop = context.Event()
         executor = ProcessPoolExecutor(
-            max_workers=self.processes, mp_context=multiprocessing.get_context("spawn"),
-            initializer=_start_worker, initargs=(self.store_factory, self.threads),
+            max_workers=self.processes, mp_context=context,
+            initializer=_start_worker, initargs=(self.store_factory, self.threads, stop),
         )
+        finished = False
         try:
             futures = [executor.submit(_read_keys, keys[i:i + self.task_keys])
                        for i in range(0, len(keys), self.task_keys)]
             digests = []
             for future in futures:
                 digests.extend(future.result())
+            finished = True
             return digests
         finally:
-            # A deadline alarm can interrupt the wait: cancel queued tasks and let the
-            # few running ones finish, so no worker outlives this call.
+            if not finished:
+                # A worker failed or the caller's deadline alarm interrupted the wait.
+                # Queued tasks skip their reads; only reads already running finish.
+                stop.set()
             executor.shutdown(wait=True, cancel_futures=True)

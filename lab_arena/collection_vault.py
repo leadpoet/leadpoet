@@ -123,7 +123,8 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
         if correction or standing or routes.get(model) != route:
             raise ValueError("standing_vault_invalid_route")
         return endpoint_prices(routes, models=[model], roster=roster)["models"][model]
-    if not correction and not standing and icp_fit.ROUTES.get(model) == route:
+    # Mini also serves ICP measurements. Its signed scorecard calls need ranked tariff and schema checks.
+    if not correction and not standing and not scorecard and icp_fit.ROUTES.get(model) == route:
         return endpoint_prices(icp_fit.ROUTES, models=[model])["models"][model]
     from lab_arena import ranked_campaign
     if (not correction and not standing and model not in CORRECTION_TEACHERS
@@ -314,6 +315,7 @@ def consume(database, document, caller):
             raise ValueError("standing_vault_readback_unavailable")
         return {"authorized": True}
     from lead_order_vault.vault import EVALUATION_NAMESPACE, EVALUATION_PURPOSE
+    long_mini = False
     evaluation = document.get("namespace") == EVALUATION_NAMESPACE
     eval_request = re.fullmatch(r"eval-(?:[0-9]|[1-5][0-9]|6[0-3])", str(document.get("request")))
     if evaluation != bool(eval_request):
@@ -454,6 +456,10 @@ def consume(database, document, caller):
             if not isinstance(history, list) or history:
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             scorecard_batch = scorecard.batch_id()
+            # Only the exact pilot wire admitted above can request Mini's extended allowance.
+            long_mini = bool(base_skill and model == ranked_campaign.MINI and scorecard.MAX_TOKENS == 32768
+                             and scorecard in (collection_base_skills.MINI_OUTPUT_ROSTERS
+                                               + collection_base_skills.MINI_REASONING_ROSTERS))
             matched = []
             strict_ranked = False
         elif email_rl:
@@ -664,7 +670,7 @@ def consume(database, document, caller):
         or (not evaluation and model in CORRECTION_TEACHERS)
         or not isinstance(route, str)
         or type(document["tokens"]) is not int
-        or not 1 <= document["tokens"] <= (32768 if research_responses else 16384)
+        or not 1 <= document["tokens"] <= (32768 if research_responses or long_mini else 16384)
         or type(document["wire_bytes"]) is not int
         or not 0 < document["wire_bytes"] <= 1048576
     ):

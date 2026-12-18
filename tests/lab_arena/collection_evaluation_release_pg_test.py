@@ -2578,7 +2578,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     # the roster twice must neither select a draw nor change earlier batches.
     from lab_arena.collection_base_skills import (
         BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, CONTRAST_ROSTERS, FRAGMENT_ROSTERS, MOPD_ROSTERS,
-        BUDGET_ROSTERS, REPAIR_ROSTERS, RESERVATION_ROSTERS, WORKFLOW_ROSTERS,
+        BUDGET_ROSTERS, MINI_OUTPUT_ROSTERS, MINI_REASONING_ROSTERS,
+        REPAIR_ROSTERS, RESERVATION_ROSTERS, WORKFLOW_ROSTERS,
     )
 
     def check_skill_registration(migration, cohort, count):
@@ -2902,3 +2903,12 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert len(routes) == 10
     for sample in routes.values():
         check_skill_lease(sample)
+
+    prior_ids.extend(r.batch_id() for r in RESERVATION_ROSTERS)
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    checks = MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS
+    check_skill_registration(1012, checks, 24)
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    for sample in checks:
+        if sample.prefix[1] == "R":
+            check_skill_lease(sample)

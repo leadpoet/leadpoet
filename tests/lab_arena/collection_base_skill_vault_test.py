@@ -135,6 +135,19 @@ def test_mini_output_allowance_bound_to_frozen_wire(monkeypatch):
     assert calls == []
 
 
+def test_mini_repair_allowance_requires_the_exact_registered_request(monkeypatch):
+    for roster in collection_base_skills.MINI_REPAIR_ROSTERS:
+        calls = []
+        assert _consume(monkeypatch, _document(roster), calls)["authorized"] is True
+        assert calls[0][1]["p_scenario"] == roster.scenario_for(0)
+        calls.clear()
+        for bad in (dict(tokens=16384), dict(tokens=32769), dict(route="primeintellect/fp4"),
+                    dict(request_hash="e" * 64)):
+            with pytest.raises(ValueError):
+                _consume(monkeypatch, _document(roster, **bad), calls)
+        assert calls == []
+
+
 def test_mini_scorecard_catalog_is_distinct_from_measurement(monkeypatch):
     from lab_arena import collection_prices
     from lead_order_vault import icp_fit

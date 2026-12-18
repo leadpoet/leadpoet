@@ -506,3 +506,55 @@ def test_panel_receipt_failure_keeps_each_signed_turn_private(monkeypatch):
     report = worker.report_jobs("root", [dict(job, status="failed", artifact_sha256=completed[0][4])],
                                 objects, EXPERIMENT.raw["stage"])
     assert "private-" not in json.dumps(report)
+
+
+def test_report_replays_each_unit_at_the_price_ceiling_it_was_sent_with(monkeypatch):
+    """inceptron/fp8 raised GLM 5.3 Flash's prompt ceiling 0.15 -> 0.16 after units ran (December 18)."""
+    stage = "serving_glm53flash_inceptron_p10"
+    experiment = spec.load(spec.plan(stage)[0])
+    model, frozen = ranked_campaign.GLM_53_FLASH, spec.stage_routes(stage)[ranked_campaign.GLM_53_FLASH]
+    key = (model, frozen)
+    stub_engine(monkeypatch)
+    monkeypatch.setitem(ranked_campaign.ROUTE_PRICE_LIMITS, key, (0.15, 0.5))
+    job, unit = lease(0, experiment), experiment.slots[0][0]["unit"]
+    sent = []
+
+    def provider(body):
+        sent.append((body, reply_for(model, len(sent), [LOOKUP, FINAL][len(sent)])))
+        return sent[-1][1]
+
+    grade = json.loads(json.dumps(campaign.run_case("root", unit, model, provider, frozen_route=frozen)))
+    assert grade["provider"]["max_price"] == {"prompt": 0.15, "completion": 0.5, "request": 0}
+    exchanges = [{"id": f"eval-{i}", "request_sha256": digest(body), "response": json.dumps(reply),
+                  "response_sha256": sha256(json.dumps(reply).encode()).hexdigest(), "cost_microusd": 25,
+                  "generation_id": reply["id"]} for i, (body, reply) in enumerate(sent)]
+
+    def report(stored_grade):
+        objects = Objects()
+        ref = store_artifact(objects, experiment.batch_id, job["job_id"], worker.EVALUATION_KIND,
+                             {"job_id": job["job_id"], "slot": 0, "unit": unit, "grade": stored_grade,
+                              "exchanges": exchanges, "settled_microusd": 50})
+        return worker.report_jobs("root", [dict(job, status="accepted", artifact_sha256=ref["sha256"])],
+                                  objects, stage)
+
+    monkeypatch.setitem(ranked_campaign.ROUTE_PRICE_LIMITS, key, (0.16, 0.5))
+    # Rebuilt at today's ceiling, the original requests no longer match their digests.
+    with pytest.raises(campaign.PPanelCampaignError, match="replay differs"):
+        campaign.replay("root", unit, model, exchanges, frozen_route=frozen)
+    row = report(grade)["rows"][0]
+    assert (row["status"], row["passed"], row["requests"]) == ("accepted", True, 2)
+
+    # The digests stay strict: a recorded ceiling the requests were not sent with is refused, and so is
+    # one above the route's current ceiling or with other fields.
+    for ceiling in ({"prompt": 0.16, "completion": 0.5, "request": 0}, {"prompt": 0.15, "completion": 0.5, "request": 0},
+                    {"prompt": 0.17, "completion": 0.5, "request": 0}, {"prompt": 0.15, "completion": 0.5},
+                    {"prompt": True, "completion": 0.5, "request": 0}):
+        edited = dict(grade, provider=dict(grade["provider"], max_price=ceiling))
+        if ceiling == grade["provider"]["max_price"]:
+            continue
+        with pytest.raises((ValueError, campaign.PPanelCampaignError)):
+            report(edited)
+    # A ceiling cut below what a unit was sent with is refused rather than trusted.
+    monkeypatch.setitem(ranked_campaign.ROUTE_PRICE_LIMITS, key, (0.14, 0.5))
+    with pytest.raises(campaign.PPanelCampaignError, match="ceiling"):
+        report(grade)

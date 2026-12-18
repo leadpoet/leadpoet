@@ -95,6 +95,8 @@ EXTRA_LIVE_ROUTES = {
     # V4 Pro's four serving re-pilot routes, provider-default reasoning only, each with its own ceiling.
     (ranked_campaign.DEEPSEEK_V4_PRO, False): tuple(
         routes[ranked_campaign.DEEPSEEK_V4_PRO] for routes in ranked_campaign.P_PANEL_PRO_SERVING_PICK_ROUTES),
+    # GLM 5.3 Flash's fallback route (card glm-contact-headroom), provider-default reasoning only, with its own ceiling.
+    (ranked_campaign.GLM_53_FLASH, False): tuple(ranked_campaign.P_PANEL_GLM53_FLASH_FALLBACK_ROUTES.values()),
 }
 # The off switch each model's frozen requests carry. Flash 1214's card switches it off with effort "none".
 REASONING_OFF_OPTIONS = {ranked_campaign.DEEPSEEK_V41_FLASH_1214: {"reasoning": {"effort": "none"}}}

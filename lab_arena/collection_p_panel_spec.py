@@ -96,6 +96,10 @@ slot per unit, each bound to its batch by name:
   Mini, Kimi and V4 Pro ran), with the serving stages' settings and two-unit canary. Each slot is capped at 11,500
   micro-USD of provider charges, so each panel's roster holds at most 2.30 USD of provider charges (2.99 USD of
   subnet emissions at 13,000 bps), 4.60 USD (5.98 USD) in all. Evaluation only; no reply enters a training store.
+  Its near-ai/fp8 contact-P9 canary returned 429 on the first call (December 18), so `serving_glm53flash_p9_r2`
+  retries the same units on the same route once, and `serving_glm53flash_inceptron_p9` and `_p10` hold the card's
+  fallback route (inceptron/fp8, fixed before any reply), each slot capped at 11,200 micro-USD so that every approved
+  scope of the card stays within its 6.00 USD of subnet emissions.
 """
 
 from __future__ import annotations
@@ -190,8 +194,22 @@ GLM53_FLASH_TABLE = {
     "serving_glm53flash_p10": ("contact-P10", route.GLM_53_FLASH, route.P_PANEL_GLM53_FLASH_ROUTES[route.GLM_53_FLASH]),
 }
 GLM53_FLASH_STAGES = tuple(GLM53_FLASH_TABLE)
+# The near-ai/fp8 P9 canary returned 429 on its first call (December 18): one recovery retry of the same units on the
+# same route, as a new roster, and the card's fallback route on both panels if the retry returns 429 again.
+GLM53_FLASH_RECOVERY_TABLE = {
+    "serving_glm53flash_p9_r2": ("contact-P9", route.GLM_53_FLASH, route.P_PANEL_GLM53_FLASH_ROUTES[route.GLM_53_FLASH]),
+    "serving_glm53flash_inceptron_p9": (
+        "contact-P9", route.GLM_53_FLASH, route.P_PANEL_GLM53_FLASH_FALLBACK_ROUTES[route.GLM_53_FLASH]),
+    "serving_glm53flash_inceptron_p10": (
+        "contact-P10", route.GLM_53_FLASH, route.P_PANEL_GLM53_FLASH_FALLBACK_ROUTES[route.GLM_53_FLASH]),
+}
+GLM53_FLASH_RECOVERY_STAGES = tuple(GLM53_FLASH_RECOVERY_TABLE)
 # The card's per-panel cap: 200 slots x 11,500 = 2,300,000 micro-USD of provider charges (2.99 USD of subnet emissions).
 GLM53_FLASH_CAP_MICROUSD = 11_500
+# The recovery and fallback stages' per-slot cap. Every approved scope across the card's rosters stays within the
+# card's 4,615,384 micro-USD of provider charges (6.00 USD of subnet emissions at 13,000 bps): 1006's spent P9 canary
+# (23,000) and P10 roster (2,300,000), the retry roster (200 x 11,200) and the two fallback canaries (4 x 11,200).
+GLM53_FLASH_RECOVERY_CAP_MICROUSD = 11_200
 SOLO_STAGES_TABLE = {
     "pro_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
     "pro_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
@@ -222,7 +240,8 @@ SOLO_STAGES_TABLE = {
 SOLO_STAGES_TABLE |= {stage: ("contact-P9", "v1", model, False, tag)
                       for stage, (model, tag) in (SERVING_TABLE | PRO_PICK_TABLE).items()}
 SOLO_STAGES_TABLE |= {stage: ("contact-P10", "v1", model, False, tag) for stage, (model, tag) in SERVING_P10_TABLE.items()}
-SOLO_STAGES_TABLE |= {stage: (panel, "v1", model, False, tag) for stage, (panel, model, tag) in GLM53_FLASH_TABLE.items()}
+SOLO_STAGES_TABLE |= {stage: (panel, "v1", model, False, tag)
+                      for stage, (panel, model, tag) in (GLM53_FLASH_TABLE | GLM53_FLASH_RECOVERY_TABLE).items()}
 # Each route's six Poet PR 724 stages, contact-P10 reasoning off (its canary) first.
 PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _FLASH_PANELS) for name in PICK_ROUTES}
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
@@ -236,10 +255,13 @@ RETIRED_STAGES = ("sol_p10", "sol_p9", "sol_p8", "serving_kimi_p10", "serving_pr
                   "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
                   "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8",
                   "flash1214_crusoe_p10_off", "flash1214_crusoe_p9_off", "flash1214_crusoe_p8_off",
-                  "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8")
+                  "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8",
+                  # Superseded by serving_glm53flash_p9_r2 (same units, route and model) after its canary's 429.
+                  "serving_glm53flash_p9")
 SOLO_CAP_MICROUSD = 150_000
 # A single-model stage's per-slot cap where it differs from SOLO_CAP_MICROUSD.
-SOLO_STAGE_CAPS_MICROUSD = dict.fromkeys(GLM53_FLASH_STAGES, GLM53_FLASH_CAP_MICROUSD)
+SOLO_STAGE_CAPS_MICROUSD = dict.fromkeys(GLM53_FLASH_STAGES, GLM53_FLASH_CAP_MICROUSD) | dict.fromkeys(
+    GLM53_FLASH_RECOVERY_STAGES, GLM53_FLASH_RECOVERY_CAP_MICROUSD)
 # One unit per stage for Flash 1214 (its card's 6-slot canary); the first two units otherwise.
 SOLO_CANARY_SLOTS = {stage: 1 if row[2] == route.DEEPSEEK_V41_FLASH_1214 else 2
                      for stage, row in SOLO_STAGES_TABLE.items()}
@@ -359,8 +381,8 @@ def stage_arms(stage: str):
         return SERVING_EXPERIMENT, "open_serving_screen", "contact-P9", (PRO_PICK_TABLE[stage][0],)
     if stage in SERVING_P10_STAGES:
         return SERVING_P10_EXPERIMENT, "open_serving_screen", "contact-P10", (SERVING_P10_TABLE[stage][0],)
-    if stage in GLM53_FLASH_STAGES:
-        panel, model, _ = GLM53_FLASH_TABLE[stage]
+    if stage in GLM53_FLASH_STAGES + GLM53_FLASH_RECOVERY_STAGES:
+        panel, model, _ = (GLM53_FLASH_TABLE | GLM53_FLASH_RECOVERY_TABLE)[stage]
         return GLM53_FLASH_EXPERIMENT, "open_serving_screen", panel, (model,)
     if stage in SOLO_STAGES:
         panel, _, model, off, _ = SOLO_STAGES_TABLE[stage]
@@ -519,7 +541,7 @@ def load(raw):
 
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "GLM53_FLASH_CAP_MICROUSD",
-           "GLM53_FLASH_EXPERIMENT", "GLM53_FLASH_STAGES", "GLM53_FLASH_TABLE", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
+           "GLM53_FLASH_EXPERIMENT", "GLM53_FLASH_RECOVERY_CAP_MICROUSD", "GLM53_FLASH_RECOVERY_STAGES", "GLM53_FLASH_RECOVERY_TABLE", "GLM53_FLASH_STAGES", "GLM53_FLASH_TABLE", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
            "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "PRO_PICK_STAGES", "PRO_PICK_TABLE", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_P10_EXPERIMENT", "SERVING_P10_STAGES", "SERVING_P10_TABLE", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
            "SOL_PANELS", "SOL_STAGE_ROUTES", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES", "SOLO_STAGE_CAPS_MICROUSD",
            "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",

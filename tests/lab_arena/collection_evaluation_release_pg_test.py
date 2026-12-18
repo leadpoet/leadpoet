@@ -2848,3 +2848,47 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                         roster=nb_batch, other_roster=rr_batch, plain_refused=True)
         assert p.sql(canary_sql, (nb_batch,), owner=True) is True
         assert claim_named(stage, model) is None
+
+    # Migration 1009: the near-ai/fp8 contact-P9 canary returned 429, so one same-route retry roster and the card's
+    # inceptron/fp8 fallback rosters, 11,200 micro-USD per job. 1006's near-ai P9 approvals are disabled (never deleted),
+    # and every enabled GLM 5.3 Flash approval stays within the card's 6.00 USD of subnet emissions.
+    # Migration 1007 (step 1's second contact-P10 rosters) comes first; 1009 extends the lists it leaves.
+    install(p, 1007)
+    install(p, 1009)
+    install(p, 1009)
+    glm_sql = ("SELECT jsonb_build_array(count(*),coalesce(sum(slot_count),0),coalesce(sum(max_spend_microusd),0)) "
+               "FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s")
+    assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash near-ai/fp8 provider-default contact-P9 %",), owner=True) == [0, 0, 0]
+    assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash %",), owner=True) == [22, 404, 4_584_800]
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE NOT enabled AND purpose LIKE %s",
+                 ("SN71 P-panel GLM-5.3-Flash near-ai/fp8 provider-default contact-P9 %",), owner=True) == 10
+    # With 1006's spent canary (23,000): 4,607,800 micro-USD of provider charges, 5.99 USD of subnet emissions.
+    assert (4_584_800 + 23_000) * 13_000 // 10_000 <= 6_000_000
+    with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+        prioritize("serving_glm53flash_p9", "slots:2-10", True)
+    for stage in collection_p_panel_spec.GLM53_FLASH_RECOVERY_STAGES:
+        _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+        nb_routes = collection_p_panel_spec.stage_routes(stage)
+        assert nb_routes in ranked_campaign.EVALUATION_ROUTE_SETS
+        (model, route), = nb_routes.items()
+        assert (model, route) == (ranked_campaign.GLM_53_FLASH,
+                                  "near-ai/fp8" if stage == "serving_glm53flash_p9_r2" else "inceptron/fp8")
+        named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                                collection_p_panel_spec.stage_caps(stage), nb_routes)
+        assert claim_named(stage, model) is None
+        if stage != "serving_glm53flash_p9_r2":
+            with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                prioritize(stage, "slots:2-10", True)
+        canary = prioritize(stage, "canary", True)
+        assert (canary["applied"], canary["slot_count"]) == (True, 2)
+        nb_cases = named_rosters[stage][1]
+        for slot in (0, 1):
+            job = claim_named(stage, model)
+            assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                nb_batch, slot, nb_cases[slot], 11_200)
+            settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                        roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+        assert p.sql(canary_sql, (nb_batch,), owner=True) is True
+        assert claim_named(stage, model) is None
+    pilot = prioritize("serving_glm53flash_p9_r2", "slots:2-10", True)
+    assert (pilot["applied"], pilot["slot_count"]) == (True, 8)

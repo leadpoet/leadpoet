@@ -84,6 +84,8 @@ SERVING_P10 = {"serving_kimi_p10": (KIMI_K31_PRO, "deepinfra/bf16"), "serving_pr
 SERVING_P10 |= {stage + "_r2": row for stage, row in SERVING_P10.items()}
 # V4 Pro's third roster (December 18): nebius/fp8 returned 429 and held its r2 roster at probe_failed_review.
 SERVING_P10["serving_pro_nebius_p10_r3"] = SERVING_P10["serving_pro_nebius_p10"]
+# Kimi's third roster (December 18): deepinfra/bf16 returned 429 and held its r2 roster at probe_failed_review too.
+SERVING_P10["serving_kimi_p10_r3"] = SERVING_P10["serving_kimi_p10"]
 for _stage, (_model, _route) in SERVING_P10.items():
     STAGES[_stage] = ("contact-P10", "v1", _model, _route, False, 2)
 # GLM 5.3 Flash's contact headroom read (card glm-contact-headroom, Poet PR 1226): near-ai/fp8, provider default, on
@@ -106,7 +108,7 @@ RETIRED = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off", "flash12
            "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8",
            "flash1214_crusoe_p10_off", "flash1214_crusoe_p9_off", "flash1214_crusoe_p8_off",
            "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8", "serving_glm53flash_p9",
-           "serving_pro_nebius_p10_r2")
+           "serving_pro_nebius_p10_r2", "serving_kimi_p10_r2")
 STEP1_RETIRED = ("serving_kimi_p10", "serving_pro_nebius_p10")
 BOUND = [stage for stage in STAGES if stage not in RETIRED + STEP1_RETIRED]
 OPUS = {"contact-P10": "opus_p10", "contact-P9": "opus_p9", "heldout-P8": "opus_p8"}

@@ -132,6 +132,7 @@ BATCHES = {
     "serving_glm53flash_inceptron_p9": "pool-f88b23c8c239fee0f90f2bc6830454ef832e500264cf9672143a92d8ccd860fe",
     "serving_glm53flash_inceptron_p10": "pool-fca39d3b813ea9f77a973980c597999e9481dad47c75c115198194d34355ffb6",
     "serving_pro_nebius_p10_r3": "pool-640999a045b1e6a7a4391f1fd713f191c11a02ec3d7b398ccab4f0067f2659fb",
+    "serving_kimi_p10_r3": "pool-50259ee5e9ae161d7841d8da84777054eaf333a523e58373a567e7d016716bfc",
 }
 # The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
 TEACHERS = {
@@ -170,9 +171,9 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     elif stage in ("serving_kimi_p10", "serving_pro_nebius_p10"):
         # Retired only for the canary gate (December 18); its _r2 roster runs the same model on the same route.
         assert stage in spec.RETIRED_STAGES and routes == spec.stage_routes(stage + "_r2")
-    elif stage == "serving_pro_nebius_p10_r2":
-        # Retired after nebius/fp8's 429s held it at probe_failed_review (December 18); _r3 runs the same route.
-        assert stage in spec.RETIRED_STAGES and routes == spec.stage_routes("serving_pro_nebius_p10_r3")
+    elif stage in ("serving_pro_nebius_p10_r2", "serving_kimi_p10_r2"):
+        # Retired after their routes' 429s held them at probe_failed_review (December 18); _r3 runs the same route.
+        assert stage in spec.RETIRED_STAGES and routes == spec.stage_routes(stage[:-1] + "3")
     elif stage == "serving_glm53flash_p9":
         # Superseded by serving_glm53flash_p9_r2 on the same route after its canary's 429 (December 18).
         assert stage in spec.RETIRED_STAGES and routes == current == {ranked_campaign.GLM_53_FLASH: "near-ai/fp8"}
@@ -199,7 +200,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * len(manifest["arms"]) == len(spec.plan(stage)[2])
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 115
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 116
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

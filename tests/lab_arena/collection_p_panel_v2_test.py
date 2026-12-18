@@ -1793,9 +1793,10 @@ def test_glm53_flash_inceptron_p10_r2_retries_only_the_13_failed_slots_after_the
     assert retry == [71, 75, *range(125, 135), 152]
     assert f"status='accepted' AND slot IN ({','.join(map(str, retry))}))" in sql
     assert "AND status IN ('running','ready'))" in sql
-    # Only the 13 failed units, one scope per contiguous run, 11,200 micro-USD per slot; no canary scope.
+    # The two-unit canary (the claim gate opens other slots only after it), then only the 13 failed units, one scope
+    # per contiguous run, 11,200 micro-USD per slot.
     digests, covered, caps = [], [], 0
-    for scope in ("slots:71-72", "slots:75-76", "slots:125-135", "slots:152-153"):
+    for scope in ("canary", "slots:71-72", "slots:75-76", "slots:125-135", "slots:152-153"):
         receipt, summary = preview(stage, scope)
         n = len(receipt["slots"])
         assert f"('{summary['scope_sha256']}','SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry " in sql
@@ -1803,13 +1804,13 @@ def test_glm53_flash_inceptron_p10_r2_retries_only_the_13_failed_slots_after_the
         digests.append(summary["scope_sha256"])
         covered += [slot[1] for slot in receipt["slots"]]
         caps += summary["maximum_inference_microusd"]
-    assert covered == retry and caps == 13 * 11_200 == 145_600
-    assert "<> 4 THEN" in sql and sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
+    assert covered == [0, 1] + retry and caps == 15 * 11_200 == 168_000
+    assert "<> 5 THEN" in sql and sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)
     # 1013 left the card's enabled approvals at 4,592,000; this adds only the retry's caps.
-    assert "NOT IN (4592000,4592000+145600)" in sql and "<> 4592000+145600 THEN" in sql
+    assert "NOT IN (4592000,4592000+168000)" in sql and "<> 4592000+168000 THEN" in sql
     # With 1006's issued P9 canary (23,000) the card's approvals pass its 6.00 USD of subnet emissions; the desk checks
     # the card's settled spend before release (stated in the migration).
-    assert (4_592_000 + 23_000 + caps) * 13_000 // 10_000 == 6_188_780
+    assert (4_592_000 + 23_000 + caps) * 13_000 // 10_000 == 6_217_900
     assert "above the card's 6.00 USD" in sql
     # 1025 counts the retired original roster in queue depth.
     (queue,) = SCRIPTS.glob(f"{number + 1}-count-active-collection-queue.sql")

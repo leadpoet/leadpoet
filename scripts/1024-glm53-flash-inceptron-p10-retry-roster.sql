@@ -10,11 +10,12 @@
 -- (GLM53_FLASH_RECOVERY_CAP_MICROUSD), one slot per unit, reward rate 13,000 bps. Evaluation only: no reply enters any
 -- training store, and reasoning-on outputs train nothing.
 --
--- Approves 4 scopes, 13 slots and 145,600 micro-USD of slot caps (189,280 micro-USD of subnet emissions at
--- 13,000 bps): only the failed units, one scope per contiguous run (units 72, 76, 126-135 and 153). No canary scope:
--- the route served 187 accepted units of the same panel, and the release gate has no canary rule for this batch.
+-- Approves 5 scopes, 15 slots and 168,000 micro-USD of slot caps (218,400 micro-USD of subnet emissions at
+-- 13,000 bps): the two-unit canary, which a roster's other slots need accepted before they open (888, 926; its units
+-- repeat the original's accepted units 1-2, reported beside, not paired), then only the 13 failed units, one scope per
+-- contiguous run (units 72, 76, 126-135 and 153).
 -- With 1013's enabled approvals (4,592,000) and 1006's issued P9 canary (23,000), the card's approvals reach
--- 4,760,600 micro-USD of provider charges, 6.1888 USD of subnet emissions, above the card's 6.00 USD;
+-- 4,783,000 micro-USD of provider charges, 6.2179 USD of subnet emissions, above the card's 6.00 USD;
 -- the SUBNET desk confirms the card's remaining room on settled spend before releasing a scope. Approval spends
 -- nothing. Disables no approval (the original roster's are all issued). Requires 993, 995, 1002, 1006, 1007, 1009, 1013, 1016, 1018 and
 -- 1023; appends to the named-batch tail 1023 left.
@@ -197,9 +198,11 @@ BEGIN
  THEN RAISE EXCEPTION 'a GLM 5.3 Flash retry slot was already accepted'; END IF;
  -- The card's enabled GLM 5.3 Flash approvals are 1013's, unchanged since; this migration adds only the retry.
  IF (SELECT sum(max_spend_microusd) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE 'SN71 P-panel GLM-5.3-Flash %')
-    NOT IN (4592000,4592000+145600)
+    NOT IN (4592000,4592000+168000)
  THEN RAISE EXCEPTION 'GLM 5.3 Flash approvals differ from 1013'; END IF;
  INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd) VALUES
+  ('a27101c788cfd37c0510f454ec3a2adcfb2235f79abbd93c5f0739dbc1fc9534',
+   'SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry canary units 1-2 (2 slots, PC10-s40000000..PC10-s40000001)',2,22400),
   ('dbd9a89a0ac3439507dc61733654dee7f0f2a65d4476e32db3a66cc656bcb8b5',
    'SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry unit 72 (1 slot, PC10-s40000071..PC10-s40000071)',1,11200),
   ('80b4aede8e82345a43cb034bc53ce4d675a92117bd9dc90efae570c4f9c404c4',
@@ -211,15 +214,16 @@ BEGIN
  ON CONFLICT (scope_sha256) DO NOTHING;
  IF (SELECT count(*) FROM arena_ops.approved_scopes
      WHERE enabled AND (scope_sha256,purpose,slot_count,max_spend_microusd) IN (
+       ('a27101c788cfd37c0510f454ec3a2adcfb2235f79abbd93c5f0739dbc1fc9534','SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry canary units 1-2 (2 slots, PC10-s40000000..PC10-s40000001)',2,22400::bigint),
        ('dbd9a89a0ac3439507dc61733654dee7f0f2a65d4476e32db3a66cc656bcb8b5','SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry unit 72 (1 slot, PC10-s40000071..PC10-s40000071)',1,11200::bigint),
        ('80b4aede8e82345a43cb034bc53ce4d675a92117bd9dc90efae570c4f9c404c4','SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry unit 76 (1 slot, PC10-s40000075..PC10-s40000075)',1,11200::bigint),
        ('aeccd16e80411c5338ab79edfffd4c8b90dabcbb7df874d09bc76d2ecbff3220','SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry units 126-135 (10 slots, PC10-s40000125..PC10-s40000134)',10,112000::bigint),
        ('2ef55abf659f71f011d5a6bb72d49a882f2716bb2dbf660f1fb8f28dcaaeb0b8','SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry unit 153 (1 slot, PC10-s40000152..PC10-s40000152)',1,11200::bigint)))
-    <> 4 THEN
+    <> 5 THEN
   RAISE EXCEPTION 'approved 1024 evaluation scopes differ';
  END IF;
  IF (SELECT sum(max_spend_microusd) FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE 'SN71 P-panel GLM-5.3-Flash %')
-    <> 4592000+145600 THEN RAISE EXCEPTION 'GLM 5.3 Flash approvals differ from 1013 plus the retry'; END IF;
+    <> 4592000+168000 THEN RAISE EXCEPTION 'GLM 5.3 Flash approvals differ from 1013 plus the retry'; END IF;
 END $register$;
 
 DO $restore_acl$

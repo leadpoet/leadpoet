@@ -137,7 +137,13 @@ def decimal_text(value: Any, field: str, low: Decimal, high: Decimal) -> str:
     if not number.is_finite() or not low <= number <= high:
         _fail(field + "_invalid")
     text = format(number.normalize(), "f")
-    return "0" if text in ("-0", "") else text
+    text = "0" if text in ("-0", "") else text
+    # The vault binds the JSON number, not this string: refuse values a float cannot carry exactly
+    # as written (more than 12 decimals or 15 significant digits), so signed and sent never differ.
+    if (-number.normalize().as_tuple().exponent > 12 or len(number.normalize().as_tuple().digits) > 15
+            or Decimal(repr(float(text))) != Decimal(text)):
+        _fail(field + "_too_precise")
+    return text
 
 
 def wire_number(text: str) -> Any:
@@ -267,6 +273,9 @@ def normalize_spec(spec: Any) -> Dict[str, Any]:
         _fail("purpose_or_use_invalid")
     if use == "training_eligible" and purpose != "training_generation":
         _fail("training_use_needs_training_purpose")
+    if purpose == "training_generation" and use != "training_eligible":
+        # Path T is the training chat: its captures are always held to the training-rights gates.
+        _fail("training_purpose_needs_training_use")
     experiment = spec["experiment"]
     if not isinstance(experiment, str) or not 1 <= len(experiment) <= 200 or any(c in experiment for c in "\x00\r\n"):
         _fail("experiment_invalid")
@@ -372,7 +381,10 @@ def _normalize_case(case: Any, source_ids: Iterable[str]) -> Dict[str, Any]:
         _fail("case_id_invalid")
     messages = case["messages"]
     if (not isinstance(messages, list) or not 1 <= len(messages) <= MAX_CASE_MESSAGES
-            or any(not isinstance(m, Mapping) for m in messages)):
+            or any(not isinstance(m, Mapping) or set(m) != {"role", "content"}
+                   or m["role"] not in ("system", "user") or not isinstance(m["content"], str)
+                   for m in messages)):
+        # A case only opens a conversation; model and tool turns come from the slot's own history.
         _fail("case_messages_invalid")
     sources = case["sources"]
     if (not isinstance(sources, list) or not sources or len(set(sources)) != len(sources)
@@ -435,7 +447,7 @@ def check_pack(spec: Mapping[str, Any], pack: Mapping[str, Any]) -> Dict[str, An
     for case in normalized["cases"]:
         for index in range(len(spec["arms"])):
             # The opening wire of every (case, arm) must pass the vault's own validator.
-            check_wire(spec, index, build_wire(spec, index, case, []))
+            check_wire(spec, index, case, [], build_wire(spec, index, case, []))
     return normalized
 
 
@@ -551,11 +563,21 @@ def wire_sha256(wire: Mapping[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(wire_bytes(wire)).hexdigest()
 
 
-def check_wire(spec: Mapping[str, Any], arm_index: int, wire: Mapping[str, Any]) -> str:
-    """Run the vault's own validator for the arm's path; return the request id the vault expects."""
+def check_wire(spec: Mapping[str, Any], arm_index: int, case: Mapping[str, Any],
+               history: Sequence[Mapping[str, Any]], wire: Mapping[str, Any]) -> str:
+    """Refuse any wire that is not exactly the one (spec, arm, case, history) builds, then run the
+    vault's own validator for the arm's path and the slot cap; return the request id the vault expects."""
 
+    expected = build_wire(spec, arm_index, case, history)
+    if wire_sha256(wire) != wire_sha256(expected):
+        _fail("wire_differs_from_spec")
     arm = spec["arms"][arm_index]
     body = wire_bytes(wire)
+    liability = provider_inference.call_liability_microusd(
+        wire["provider"]["max_price"], len(body), wire["max_tokens"])
+    if liability > arm["slot_cap_microusd"]:
+        # One call's worst case must fit the slot, or every slot fails at reservation.
+        _fail("call_liability_above_slot_cap")
     turn = wire_turn(arm["path"], wire.get("messages") or ())
     if arm["path"] == "E":
         try:
@@ -634,12 +656,17 @@ def check_sources(spec: Mapping[str, Any], registry: Mapping[str, Mapping[str, A
 
 def consent_covers(spec: Mapping[str, Any], consent: Mapping[str, Any], terms_sha256: str,
                    terms: Mapping[str, Mapping[str, Any]] = SPEC_CONSENT_TERMS) -> bool:
-    """Whether one miner's signed opt-in covers every arm and the use of this spec."""
+    """Whether one miner's signed opt-in covers every arm and the use of this spec.
 
+    The caller verifies the miner's signature and passes the terms hash bound in that same signed
+    registration; this only decides coverage.
+    """
     reviewed = terms.get(terms_sha256)
     if reviewed is None or not isinstance(consent, Mapping):
         return False
-    if consent.get("opt_in") is not True or consent.get("task_scope") != reviewed.get("task_scope"):
+    scope = reviewed.get("task_scope")
+    if (not isinstance(scope, str) or not scope or consent.get("opt_in") is not True
+            or consent.get("task_scope") != scope):
         return False
     if any(arm["provider"] != reviewed.get("provider") or consent.get("provider") != arm["provider"]
            or consent.get("model") not in ("*", arm["model"]) for arm in spec["arms"]):
@@ -677,6 +704,10 @@ def scan_pack(pack: Mapping[str, Any], fingerprints: Iterable[str]) -> None:
             candidates.add(match.group(0))
             candidates.add(match.group(0).rsplit("@", 1)[1])
         candidates.update(match.group(0) for match in _DOMAIN.finditer(text))
+        # A blocked domain also blocks every subdomain of it (mail.acme.com, www.acme.com).
+        for candidate in list(candidates):
+            host = candidate.rsplit("@", 1)[-1].split(".")
+            candidates.update(".".join(host[index:]) for index in range(1, len(host) - 1))
         if any(identifier_fingerprint(candidate) in blocked for candidate in candidates):
             _fail("private_identifier_in_pack")
 

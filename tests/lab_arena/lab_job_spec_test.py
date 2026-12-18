@@ -46,8 +46,9 @@ def arm(path="E", **settings):
             "slot_cap_microusd": 500_000}
 
 
-def spec(the_pack, *arms, purpose="evaluation", use="evaluation_only", **changes):
+def spec(the_pack, *arms, purpose="evaluation", use=None, **changes):
     arms = list(arms) or [arm()]
+    use = use or ("training_eligible" if purpose == "training_generation" else "evaluation_only")
     body = {
         "schema": lane.SCHEMA, "purpose": purpose, "use": use, "experiment": "lane unit test",
         "case_pack_sha256": lane.pack_sha256(lane.normalize_pack(the_pack, {"content_sources": SOURCES})),
@@ -213,7 +214,7 @@ def test_every_path_e_wire_passes_the_vault_validator_on_every_turn():
     for turn in range(body["max_turns"]):
         wire = lane.build_wire(body, 0, normalized["cases"][0], history)
         check_evaluation_body(wire, len(lane.wire_bytes(wire)))
-        assert lane.check_wire(body, 0, wire) == "eval-%d" % turn
+        assert lane.check_wire(body, 0, normalized["cases"][0], history, wire) == "eval-%d" % turn
         assert wire["temperature"] == 0.7 and wire["seed"] == 7 and "enforce_distillable_text" not in wire["provider"]
         history += [{"role": "assistant", "content": '{"a":%d}' % turn}, {"role": "user", "content": "next"}]
     with pytest.raises(lane.LabJobSpecError, match="turn_limit_reached"):
@@ -237,7 +238,7 @@ def test_every_path_t_wire_passes_the_training_validator_and_states_distillable_
         {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": '{"q":"x"}'}}]},
                {"role": "tool", "tool_call_id": "c1", "content": "result"}]
     follow = lane.build_wire(body, 0, normalized["cases"][0], history)
-    assert lane.check_wire(body, 0, follow) == "generate-2"
+    assert lane.check_wire(body, 0, normalized["cases"][0], history, follow) == "generate-2"
 
 
 def test_a_wire_the_vault_would_refuse_fails_the_pack_check():
@@ -353,8 +354,58 @@ def test_full_registration_gate():
 
 
 def test_path_e_cases_open_with_exactly_system_and_user():
-    longer = pack({**case("a", "x"), "messages": case("a", "x")["messages"] + [
-        {"role": "assistant", "content": "{}"}, {"role": "user", "content": "more"}]})
-    body = lane.normalize_spec(spec(longer))
+    alone = pack({**case("a", "x"), "messages": [{"role": "user", "content": "x"}]})
+    body = lane.normalize_spec(spec(alone))
     with pytest.raises(lane.LabJobSpecError, match="path_e_case_needs_system_and_user"):
-        lane.check_pack(body, longer)
+        lane.check_pack(body, alone)
+    # Cases only open a conversation: model and tool turns come from history, so request ids match turns.
+    with pytest.raises(lane.LabJobSpecError, match="case_messages_invalid"):
+        lane.normalize_pack(pack({**case("a", "x"), "messages": case("a", "x")["messages"] + [
+            {"role": "assistant", "content": "{}"}]}), {"content_sources": SOURCES})
+
+
+def test_check_wire_refuses_any_wire_the_spec_does_not_build():
+    body = lane.normalize_spec(spec(PACK))
+    opening = lane.check_pack(body, PACK)["cases"][0]
+    wire = lane.build_wire(body, 0, opening, [])
+    for change in ({"model": "vendor/other"}, {"max_tokens": 8192},
+                   {"provider": {**wire["provider"], "only": ["other/route"]}},
+                   {"provider": {**wire["provider"], "max_price": {"prompt": 999, "completion": 999, "request": 0}}}):
+        with pytest.raises(lane.LabJobSpecError, match="wire_differs_from_spec"):
+            lane.check_wire(body, 0, opening, [], {**wire, **change})
+    with pytest.raises(lane.LabJobSpecError, match="arm_index_invalid"):
+        lane.check_wire(body, -1, opening, [], wire)
+
+
+def test_one_call_above_the_slot_cap_is_refused():
+    body = lane.normalize_spec(spec(PACK, {**arm(), "slot_cap_microusd": 1000}))
+    with pytest.raises(lane.LabJobSpecError, match="call_liability_above_slot_cap"):
+        lane.check_pack(body, PACK)
+
+
+def test_path_t_is_always_held_to_training_rights():
+    with pytest.raises(lane.LabJobSpecError, match="training_purpose_needs_training_use"):
+        lane.normalize_spec(spec(PACK, arm("T"), purpose="training_generation", use="evaluation_only"))
+
+
+def test_prices_a_float_cannot_carry_exactly_are_refused():
+    assert lane.decimal_text(0.1, "p", lane.Decimal(0), lane.Decimal(1)) == "0.1"
+    with pytest.raises(lane.LabJobSpecError, match="too_precise"):
+        lane.decimal_text("0.1000000000000000000001", "p", lane.Decimal(0), lane.Decimal(1))
+
+
+def test_consent_terms_without_a_task_scope_cover_nothing():
+    body = lane.normalize_spec(spec(PACK))
+    terms = "sha256:" + "2" * 64
+    reviewed = {terms: {"provider": "openrouter", "training": False}}
+    assert not lane.consent_covers(body, {"opt_in": True, "provider": "openrouter", "model": "*"}, terms, reviewed)
+
+
+def test_subdomains_of_a_private_domain_are_refused():
+    fingerprints = {lane.identifier_fingerprint("acme.com")}
+    for text in ("See mail.acme.com today.", "Visit www.acme.com/about", "Write to a@eu.mail.acme.com"):
+        dirty = lane.normalize_pack(pack(case("a", text)), {"content_sources": SOURCES})
+        with pytest.raises(lane.LabJobSpecError, match="private_identifier_in_pack"):
+            lane.scan_pack(dirty, fingerprints)
+    lane.scan_pack(lane.normalize_pack(pack(case("a", "notacme.com is fine")), {"content_sources": SOURCES}),
+                   fingerprints)

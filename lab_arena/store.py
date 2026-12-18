@@ -524,14 +524,20 @@ SUBMISSION_COSTS_READ_TIMEOUT_SECONDS = 20.0
 # slot queue and historical ledger bounds once per shard wave.
 COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS = 25.0
 # The public miners roster re-reads every funded job's calls, and that read has been
-# getting dearer every day. It is refreshed in the background by the miners cache, so
-# nothing holds a request open waiting for it -- yet it shared the ordinary eight-second
-# read budget, and by 2026-12-18 the expensive cursors were finishing at 7.7-8.0 s and
-# starting to run out of time. A cursor that times out on every attempt never refreshes,
-# falls past the serve ceiling and refuses its readers, while cheap cursors stay fast.
-# Give the read room instead, bounded by COLLECTION_MINERS_WAIT (30 s) so a reader
-# sharing the flight still gives up first. This buys margin; it does not make the query
-# cheap, which is what #1823 is for.
+# getting dearer every day. By 2026-12-18 the expensive cursors were finishing at
+# 7.7-8.0 s against the ordinary eight-second read budget and starting to run out of
+# time. A cursor that times out on every attempt never refreshes, falls past the serve
+# ceiling and refuses its readers, while cheap cursors stay fast.
+#
+# This budget belongs to the BACKGROUND refresh thread only, and is passed per call by
+# `_refresh_collection_miners` rather than keyed on the function name here. The same
+# function also runs inline on a request thread when there is no servable reading, and
+# that path must keep the ordinary eight-second budget: it holds one of the eight public
+# read slots (`lab_arena/api.py`), so a caller feeding made-up cursors could otherwise
+# hold every slot for 25 s and stall the other public object reads.
+#
+# Bounded by COLLECTION_MINERS_WAIT (30 s) so a reader sharing the flight still gives up
+# first. This buys margin; it does not make the query cheap, which is what #1823 is for.
 COLLECTION_MINERS_READ_TIMEOUT_SECONDS = 25.0
 
 
@@ -654,7 +660,7 @@ def _authority_pairs(table, pairs, filters=None, cache_keys=None):
 
 
 class StoreTransport:
-    def rpc(self, function: str, params: Mapping[str, Any]) -> Any:  # pragma: no cover - interface
+    def rpc(self, function: str, params: Mapping[str, Any], *, read_timeout: Optional[float] = None) -> Any:  # pragma: no cover - interface
         raise NotImplementedError
 
     def select(
@@ -760,45 +766,46 @@ class PostgrestTransport(StoreTransport):
                               operation=operation, resource=resource,
                               http_status=response.status_code, code=code)
 
-    def rpc(self, function: str, params: Mapping[str, Any]) -> Any:
+    def rpc(self, function: str, params: Mapping[str, Any], *, read_timeout: Optional[float] = None) -> Any:
+        # `read_timeout` lets a caller that knows it is off the request path buy a longer
+        # budget for one call. An explicit value wins over the per-function table below,
+        # so the same function can be cheap-budgeted inline and generous in a worker.
         if function not in FUNCTION_SIGNATURES:
             raise ArenaStoreError("unknown Arena function")
         content = canonical_json(dict(params)).encode("utf-8")
         request_options = {}
-        read_timeout = None
-        if function in {
-            "lab_arena_open_stage",
-            "lab_arena_open_scoring",
-            "lab_arena_open_scoring_v2",
-            "lab_arena_open_scoring_v3",
-            "lab_arena_record_run_scores",
-            "lab_arena_expire_leases",
-            "lab_arena_close_stage",
-            "lab_arena_close_scoring",
-            "lab_arena_cancel_round",
-        }:
-            read_timeout = BULK_ROUND_RPC_READ_TIMEOUT_SECONDS
-        elif (
-            function == "lab_arena_transition_round"
-            and params.get("p_expected_status") == "scored"
-            and params.get("p_next_status") == "published"
-        ):
-            read_timeout = PUBLICATION_RPC_READ_TIMEOUT_SECONDS
-        elif function == "lab_arena_next_closed_provider_reconciliation_v1":
-            read_timeout = CLOSED_PROVIDER_RECONCILIATION_READ_TIMEOUT_SECONDS
-        elif function == "lab_arena_submission_costs":
-            read_timeout = SUBMISSION_COSTS_READ_TIMEOUT_SECONDS
-        elif function in {
-            "collection_routable_packs_v1",
-            "collection_selected_packs_v1",
-            "collection_auto_refill_v1",
-            "collection_worker_funding_v1",
-            "collection_credit_settled_usage_sweep_v1",
-            "collection_pool_fundable_v1",
-        }:
-            read_timeout = COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS
-        elif function == "collection_public_miners_v1":
-            read_timeout = COLLECTION_MINERS_READ_TIMEOUT_SECONDS
+        if read_timeout is None:
+            if function in {
+                "lab_arena_open_stage",
+                "lab_arena_open_scoring",
+                "lab_arena_open_scoring_v2",
+                "lab_arena_open_scoring_v3",
+                "lab_arena_record_run_scores",
+                "lab_arena_expire_leases",
+                "lab_arena_close_stage",
+                "lab_arena_close_scoring",
+                "lab_arena_cancel_round",
+            }:
+                read_timeout = BULK_ROUND_RPC_READ_TIMEOUT_SECONDS
+            elif (
+                function == "lab_arena_transition_round"
+                and params.get("p_expected_status") == "scored"
+                and params.get("p_next_status") == "published"
+            ):
+                read_timeout = PUBLICATION_RPC_READ_TIMEOUT_SECONDS
+            elif function == "lab_arena_next_closed_provider_reconciliation_v1":
+                read_timeout = CLOSED_PROVIDER_RECONCILIATION_READ_TIMEOUT_SECONDS
+            elif function == "lab_arena_submission_costs":
+                read_timeout = SUBMISSION_COSTS_READ_TIMEOUT_SECONDS
+            elif function in {
+                "collection_routable_packs_v1",
+                "collection_selected_packs_v1",
+                "collection_auto_refill_v1",
+                "collection_worker_funding_v1",
+                "collection_credit_settled_usage_sweep_v1",
+                "collection_pool_fundable_v1",
+            }:
+                read_timeout = COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS
         if read_timeout is not None:
             timeout = self._client.timeout
             request_options["timeout"] = httpx.Timeout(
@@ -1122,7 +1129,10 @@ class PsycopgTransport(StoreTransport):
             return
         self._idle.put(connection)
 
-    def rpc(self, function: str, params: Mapping[str, Any]) -> Any:
+    def rpc(self, function: str, params: Mapping[str, Any], *, read_timeout: Optional[float] = None) -> Any:
+        # Accepted for interface parity. This transport is test/local only and carries no
+        # per-call HTTP read budget, so there is nothing to apply the override to.
+        del read_timeout
         signature = FUNCTION_SIGNATURES.get(function)
         if signature is None:
             raise ArenaStoreError("unknown Arena function")

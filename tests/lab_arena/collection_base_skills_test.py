@@ -340,6 +340,37 @@ def test_workflow_reservation_scopes_and_cost(tmp_path):
                    "1011-base-skill-reservation-rosters.sql", 15_585_000)
 
 
+def test_mini_matched_windows_and_costs(tmp_path):
+    limits = {"8": 8192, "6": 16384, "3": 32768, "D": 32768, "F": 32768, "L": 32768}
+    for cohort, levels, provider, emissions in (
+        (skills.MINI_OUTPUT_ROSTERS, "863", 387_000, 503_100),
+        (skills.MINI_REASONING_ROSTERS, "DFL", 633_000, 822_900),
+    ):
+        assert len(cohort) == 12
+        tokens = {(d + k, MINI): limits[k] for d in "ROQC" for k in levels}
+        assert sum(10 * ((13 * r.CAP_MICROUSD + 9) // 10) for r in cohort) == emissions
+        for r in cohort:
+            assert r.arm == {"F": "A135", "L": "A136"}.get(r.prefix[2], "A134")
+            changed = r.manifest()
+            changed["arms"][0]["reasoning"] = "low" if r.arm != "A136" else "default"
+            with pytest.raises(ValueError):
+                load_experiment(changed, "")
+        _check_windows(tmp_path, cohort, "workflow_ops", "N", tokens,
+                       "1012-base-skill-mini-queue-rosters.sql", provider)
+
+
+def test_mini_exact_reasoning_body():
+    controls = ({}, {"reasoning": {"enabled": False}}, {"reasoning": {"effort": "low", "exclude": False}})
+    for r in skills.MINI_REASONING_ROSTERS:
+        expected = {"A134": 0, "A135": 1, "A136": 2}[r.arm]
+        for i, body in enumerate(controls):
+            assert r._matches_reasoning(body) == (i == expected)
+        for key in ("include_reasoning", "reasoning_effort"):
+            assert not r._matches_reasoning(dict(controls[expected], **{key: "low"}))
+        for invalid in (None, {"enabled": 0}, {"effort": "low"}, {"effort": "low", "exclude": 0}):
+            assert not r._matches_reasoning({"reasoning": invalid})
+
+
 def test_reservation_route_boundaries(monkeypatch):
     from lab_arena import ranked_campaign as ranked, collection_vault as vault
     from lab_arena.collection_broker import batch_versions
@@ -389,7 +420,8 @@ def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_to
         manifest = r.manifest()
         assert r.lane == lane and r.prefix == prefix + r.prefix[1:3] + r.arm[1:]
         assert r.MAX_TOKENS == tokens[r.prefix[1:3], r.MODEL]
-        assert manifest["arms"][0]["reasoning"] == "default"
+        mode = {"A135": "off", "A136": "low"}.get(r.arm, "default")
+        assert manifest["arms"][0]["reasoning"] == mode
         assert batch_versions(r.ROUTES) == {r.MODEL: ranked.REVISIONS[r.MODEL]}
         policy = ranked.provider_policy(r.MODEL)
         assert policy["only"] == [r.ROUTES[r.MODEL]] and policy["zdr"] and not policy["allow_fallbacks"]

@@ -124,3 +124,37 @@ def test_each_workflow_wire_requires_its_own_schema(monkeypatch, roster):
     doc["response_schema_sha256"] = "sha256:" + roster.schema_for(1)
     assert _consume(monkeypatch, doc, calls)["authorized"] is True
     assert calls[0][1]["p_scenario"] == roster.scenario_for(1)
+
+def test_mini_output_allowance_bound_to_frozen_wire(monkeypatch):
+    calls = []
+    long_arm = next(r for r in collection_base_skills.MINI_REASONING_ROSTERS if r.arm == "A136")
+    short_arm = collection_base_skills.BUDGET_ROSTERS[0]
+    for roster, ceiling in ((long_arm, 16384), (long_arm, 32769), (short_arm, 32768)):
+        with pytest.raises(ValueError):
+            _consume(monkeypatch, _document(roster, tokens=ceiling), calls)
+    assert calls == []
+
+
+def test_mini_scorecard_catalog_is_distinct_from_measurement(monkeypatch):
+    from lab_arena import collection_prices
+    from lead_order_vault import icp_fit
+
+    mini = ranked_campaign.MINI
+    tag = icp_fit.ROUTES[mini]
+    assert tag == ranked_campaign.ALL_ROUTES[mini]
+    seen = []
+
+    def price(routes, **kwargs):
+        seen.append(routes)
+        return {"models": {mini: {}}}
+
+    monkeypatch.setattr(collection_vault, "endpoint_prices", price)
+    lookup = collection_vault.route_prices.__wrapped__
+    lookup(mini, tag, 1)
+    lookup(mini, tag, 1, scorecard=True)
+    assert seen[0] == icp_fit.ROUTES and seen[1] in ranked_campaign.EVALUATION_ROUTE_SETS
+    monkeypatch.setattr(collection_vault, "endpoint_prices", collection_prices.endpoint_prices)
+    monkeypatch.setattr(collection_prices, "_true_zdr_routes", lambda *_: {})
+    monkeypatch.setattr(collection_prices, "_pinned_endpoint", lambda *_: {"supported_parameters": []})
+    with pytest.raises(collection_prices.CatalogError, match="structured output"):
+        lookup(mini, tag, 1, scorecard=True)

@@ -1,0 +1,302 @@
+[
+  {
+    "ID": "base-skills-mini-reasoning-rd-a134",
+    "arm": "A134",
+    "block": "7ad63ad77e6e2b5e21f80347c85ce446b8e97940780054e9ddeaf631e737a66e",
+    "cap": 5300,
+    "hashes": [
+      "e31d225b60bf8c80a024750b0937684ab5843c94a41eff34890a1eb5fb8532b6",
+      "64c31fce1d20b22ae6f362ef27eb841d1823a764a811fed9c2e671f35b8cab64",
+      "e5ca43006dda86a165a4cc2906b40614a068efb3830eb4076643d91a0737c5ac",
+      "40904299495bcebd7cb82147edb0e5e07ad4ab62bfebe2a6d7f66ff116e6f982",
+      "e03b6a979fb75398031df07ea5573f80e95a2172ffef6f30fc7c30084abc5d34",
+      "3c85d4f8c01451a447a7b1d3e20cc487d37ee7bca02f4c7d6ea31d3dfb66413e",
+      "802c71d0ef0b9306b760083228ece4f5db55ac7a4f289f24dcbbe8061e6728ae",
+      "4ead716ef3d6c3da8a9aaa84303ec7230208c2a2161d0277204eacbe1d4aac23",
+      "4e23550a604d9fbe589102ffca87a09b4269847b2e461d25ca25172e799f79d7",
+      "8f13a61d6e9ad1ce3bfdcc5aed9263b4bdc79bd01f27942f3a33287a454f2983"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NRD134",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-rf-a135",
+    "arm": "A135",
+    "block": "f65164910f112c22f71efe0b1b6eb0a1b0d343f85561fd16d6be197edd20778d",
+    "cap": 5300,
+    "hashes": [
+      "2d78aa86c4ee18326f1f5970b0bfd497e8414ac8d3e559bc43ac77cafffb0624",
+      "758b55a0061aa889879c68d74246ff097923c4ce7b93d834a1c9bc1216e040e4",
+      "fd57f2c1bdec535484fcbe83071ff3aea76535e0019669223fb5ee7697bfeedb",
+      "67b7659aca83f22cc998d373af8a700b948df7c31adc1264bf82f527936b69eb",
+      "dce83f8cde8391f978d4432a50595f4ca74ac28ae8ab8dd569a235b6326cc245",
+      "7bac293cc4997dc7f5e55e133abdca5a0f404fa813d82d012f36b1aac5674edb",
+      "cb74c5f381b840a9699473d10d146a2e0f1783b576507422680b4759350d659c",
+      "e3d06bf2de1b2c6c270e523f8bf267d7f34ec6efdea17f7f25188e19c9494f7d",
+      "01dfb4743096710f99bc3cd45f5132a072e64070868a7613a7c59872b8bd1575",
+      "cb53d1b7e4d664e677545c99ff60e927bcde07e28a00cc15bbfc1466d077c6d2"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NRF135",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-rl-a136",
+    "arm": "A136",
+    "block": "87af796d748fa77fcb57768b8fb7a4ebec2beaee65d8c04b6fc4fd4924cd091a",
+    "cap": 5300,
+    "hashes": [
+      "49dbea6c8de84cbc764507626c65a1834a5188e4f3c81a6d27e35aa0bf0deb38",
+      "bc98bbea3d3be165118ff37e068ebf6e99c0e8b63a28b877047ef5713c63f679",
+      "bd5591d99534bde9fa5144c8ed72b1880476d72f93f37228449e76d6368a9abd",
+      "3cd95d0eb6e405de1cd8ea8f2583166c973d83f9c160ab4d2e561a363dd88ef9",
+      "5b300b5ab6c660af76c9562fa2cffeaf8a936f380d725ee156d18d8face2855e",
+      "a7904cfde11c2d8de323668736b1ed48a76f7031bd99a7aaf47a6788b0b14722",
+      "9e6aae36f6c49fb8feb7b0f6d45ac4e257e83609858ac6e955d38c670ce64dfa",
+      "8f4d87e1cdd98edc32502b583dc162c646ffbf0e1a104e84cb27e9b45da3e7e3",
+      "e5ac0dfe566be7dbac989e7732894ffabf97920299ff42328fae3176238c98a3",
+      "e98ae86ced153cc7098dd7660eafe65fc300f3e9eb959e3195bf737b26961ae6"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NRL136",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-of-a135",
+    "arm": "A135",
+    "block": "7c827b8fcd0432ca4661e02b6b7f99b9cc03dec8f7409a45c794368774ea2e0a",
+    "cap": 5300,
+    "hashes": [
+      "6b7aebdd308bf34238cdcb3caf44432402174f4053824136adc83d442d863b7f",
+      "27e4734779f483631e777f6ac98036d8fb639787ae5322e4a5545441eaf43bb1",
+      "da50c18ef3d22045b6fc0a00976b8134662b20f212d3a09288ececfb7fd9168f",
+      "9da5550bd70c9306160309551506100cbc0b4e33afc958b11643cd18b5cfd307",
+      "350eae4d7385a4c93505265d09792850fb8f162b580ae3ede90cb197e43700dd",
+      "499ef0bc713085225597227ce8681f2bf0807424990a278a4fdaafa4148797eb",
+      "bc4a9fde9f8eaece2be818b6064db0a27c96c1392f996bcb93a5f3598dc69289",
+      "cea08c365e3533fcfa9809dce002b31ef3c573da1e6b561b61e1442106472d20",
+      "ae9a3513ff1af88cfecd253a0aa3ff2571197b221a8112383b013d3e61053f89",
+      "0e9487af94af0f8c7145181545a0bf24a2992398bf86aebf473b340b906978d1"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NOF135",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-ol-a136",
+    "arm": "A136",
+    "block": "d6cdaf617dbe9dbb315cab3bdf13174c295dc61401b086b86ac0ed84fd7a53ed",
+    "cap": 5300,
+    "hashes": [
+      "db00a04bc37b408f58247e6a85e90f99f21fbd13139223cc6dbd0ada0da83723",
+      "53d0c3ca656183a8c7108210f7e965776dbba2e99b1056c6087b652a270137af",
+      "3881756ff2deb71ec3a12db33c74196b3faba4b872d9193ae45174d3af70cc9c",
+      "f8b796da0a702b489bc39c605d2752d9d5d6030138a5e877af72b2d84a8d43c7",
+      "0a73457fe2a68b2ba3dc537238a637bec85a492b0c79477ad60f6cdf028b61f2",
+      "c3845453c63f6c017b491859e5152fbd7db4ea4826220838686e4969d9cc403d",
+      "5f12c0ed0a1194a35d6355b38ec8e6aef8a07db189b26d0055bac98805bfe5e0",
+      "6dff21a3680cb120752cd1291820daf57439c59acacb1920b479d9d8d4e44000",
+      "130940371cf49ab3e7f7735ba87d6b082c31ae7ec1f627bcc4822b6fb68ec088",
+      "85c4eb081e124092d0dc5796b1385d14fe68a9cfef27be7f90d8ea8e3fa799e9"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NOL136",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-od-a134",
+    "arm": "A134",
+    "block": "add0cb6693f1b052b95356d4b569b37dca98799e081be78a9ba53654cc0bee8d",
+    "cap": 5300,
+    "hashes": [
+      "a295d8e8c687262c147b4a12594dedaa0ac83d49ca716d708c07616f04320101",
+      "ee76c9159a7fa35ed11cd422a09c09f06d6bc4306db7a2aadadd84e0be60e8a9",
+      "d254596da9ea830d387cd1fe5f74523aea9bdf4c2408cf995643c03be91e6a5b",
+      "e3950e18291801163c2ca68f232939daaf7f3130e01f5f817c358907c7e85641",
+      "f755e036eaa5b012be61d698521bf3c38686fc011da39464e7e881873b5159f7",
+      "1801e03a0ad8d2e029c62f43eedc3598e6c2f987447568d3e8b6b276219e4b85",
+      "221aa121b582505c312d2d312aa14965f8b1ef7fc94d8c0ea098bd77eaaa0176",
+      "b33bd699c900bf5c5d1dbb2d785b8992d2d5d0a8d269cffe8b0b576fe7f11a8f",
+      "349dad8608bcb1d861826c345267e23dbee2f192c867ff249f5ffb788ab4ce49",
+      "af5c22a973a9dc16f35408506f8c722e515667771e440b017ad8fbee05c706f3"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NOD134",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-ql-a136",
+    "arm": "A136",
+    "block": "612cae82f15e1049a33e6e30f10e1293261e9ca00ede9ac49a81ae26339f6b8d",
+    "cap": 5300,
+    "hashes": [
+      "697679d8106996d27f25c6208c2a579dbf1ae834fc3185657f28e95ad2f47a4a",
+      "ca039a36b070d24b7fc892354dd78855553ddd10cecc46bead638eae8ea44f9a",
+      "be5b8ea21e149ec11dd4775d0b9653c6de5f932319b25bc57f6c9ee78ecef0ac",
+      "f12872989d13712e09e964231284cdbc31a1b0a4f65a42f3fb9a5b842b7db3fc",
+      "d46351dc94d499befe2195ac02cd93a32af0b50ece4c1a8e9ec3a9d956b53046",
+      "852406f9f15f4240c7b0f365489ece4ecb4bbd29304f7f718123e8fc1accabad",
+      "70bac40432c37e65eceacacd8dc08cacce8b2a84cc5e23fff4deba1eb38445b2",
+      "787b9e1fd8174d0fcabf4f2dfbb3bfa2fbda1e08f381764acabca6622a231c31",
+      "9fac0d6dad8704329e896e2324fe0ec1bbb1552f6a700a1b3cc73eca1697dd8d",
+      "fca293fee820b046118c59c46393a75cc1f75d93cfe7917d0fcab7f24d871156"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NQL136",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-qd-a134",
+    "arm": "A134",
+    "block": "403a7a5409a45b99d5300d8f70048d6e4c2b5441c3bbb5c96b478d8b7228fd7e",
+    "cap": 5300,
+    "hashes": [
+      "e03ca1c08c38e60d93a4a4fe742eb549dd687672b297f4e3096bfdf9c2e94d50",
+      "8bf54c8e0d1a84d46d6c26ebf6236cbc07c2e2ffeca8c99f31988954fb6dbe21",
+      "786865373d6dba99157389bf69b4784a870221cef5e80f5d4696ef7646749a0e",
+      "aa8c51bbca9af04e5b66db9d9644e1b3c10fd167aa37d47790985612afd68c06",
+      "afcd65c9f12c4fbe5103071c5b82cca66f3d0b83515ad6688ccc3a2e468dd6d5",
+      "4bc15ccac28c04559b412891f77a9ebd114c7f41db88b6687922adf8668e6f0c",
+      "86ff26e7692392338daa70486665bd4ab5b370e94df553e8ed90ab8f4b195515",
+      "226fc8d5d75eb04b6b2f7d4d81dfcd1974630a17658b1664d95a39c59d057003",
+      "ca4c2aac8c532847356cde0f7ebb22c962f2f3a80fc211b93a1687f3dba1e76d",
+      "34626f9db99b591ec2e83116137f944f7df7fb7b8e7155500213235917ee926a"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NQD134",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-qf-a135",
+    "arm": "A135",
+    "block": "6c3bfe41a13cd242dd0d431ec42ac5cd2b4c5f5007693597f2542a7c446988f5",
+    "cap": 5300,
+    "hashes": [
+      "50cd7e5328b0e7184e323f134bdf76bcd1273514be85610310b4bdef44eb2b2d",
+      "cb85df5ee7d826a0e37187e2a2245d7844d6f53cef26bebd8504c4dfff3fcfd3",
+      "02c8198716e28fd56790e5cd3902ff4e09732f49fbdd114d82023b2f2e855f63",
+      "fc773c0287433707960020508407d55cf04773665c33d14a95e2d62cb00eda32",
+      "3e634543697558aa7dcc2c4ec525e76cb61f020a1a9f2fcbfd9e9a55ac2c81ce",
+      "29d0ded46f6f32017cb51ff03eda6f089f6c709cc15b74da5c6de2e6e1e963bc",
+      "df63f1fc9265dd347fc941f24f26282eb45b1945fdd74038f7fe261234c056d3",
+      "6d8661d06ec47eb18b5edb891ea1d5b1c646363e9042f2ae6fb332aada9f6e8c",
+      "b35d7ccad221ebaa7132664fdb9915b90bfbbc9c8d9bc44ca394873729a37785",
+      "c2738a1389d5789912a3c81294028d53d6b18caec47fe7c771640c82cea55061"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NQF135",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-cd-a134",
+    "arm": "A134",
+    "block": "5adb547cd1e229228e6947fdfeaddb0d7e1109a7aa123ba02dd884f73f0e67dd",
+    "cap": 5200,
+    "hashes": [
+      "70259889e2b9aa11e1868ad69e5679bed7a64d367057545ef36b46319919e7b4",
+      "3baf66c08b68486d18e4ef54e7d5b6f90a12faa3ac3cb0474397af074442f60b",
+      "bc409b26603e9987c654e4d0b6539eddaad9ba04e940b0e65ccdd22e59fdb696",
+      "4ecf2bdb22328493423f0014d94ac7896dfe4d25bd3df9cffca2b3d5050bb206",
+      "18f03bc838899089a51393b06ad0d2456ad47921e8e99272342d695cb4dc8ed2",
+      "48e452912afdeed60487e2133ff441cf2623159563439af57351af662b2070b3",
+      "dd51974decfbc52bfd5712e12a36f33949477bf43831a595c8549e294db85117",
+      "cc1bf35884c183665bb60347fb860e9c42113d25138272e4b1c9d6c42ec6b790",
+      "754d8601bd21f2d9d04871147fa753ec89e9d1fc79be4530bbb5fe7dc253bc39",
+      "26668cb63f5a24bb35711511c36dae3e70d49cfd613d2cdabffd8b6c8aebbe55"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NCD134",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-cf-a135",
+    "arm": "A135",
+    "block": "191ce28885c1511666574f8fa706e8f54922fbce4ef9f5881cb5024e06c651b3",
+    "cap": 5200,
+    "hashes": [
+      "f10bd903d1b931bdd22687225101562986dd40c95f87aae86ca390cf6cc83aee",
+      "83abe7c67b2870ff22626c810dd1566521b44030eff54964fc14d73018419e91",
+      "5ff270afa6b57fd24c6c181f7a4684376d946c63676517de1c5838dd894653cb",
+      "a3204753b50c3a2dc181b9fc4b71287a672a9c60730640e8aa22fd2234327358",
+      "9c887104928e72f652128070834fd91f397b3d3ba1f7ae736949892c26f7e4ce",
+      "7aa2245888a0c0e252ddfa61e551d2b2ccde1f1fc7796c29ea24bfb06037facf",
+      "a3fbbc6e23be62aaf3046b2d52bf1e77eef7733da4a53a169324a61825f40fad",
+      "3fca9944e94b5fb1119dca234067f767a34b45ffe2a7ade45514c064914cfb3b",
+      "bdb5cd84d1370965138001475d1966242df3a5cfab9f5d3ec7464fe626c9229a",
+      "b1b8a21858edaa45a12e6b4b383dadf7a3e607128c7c4724f411574db6fa96db"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NCF135",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  },
+  {
+    "ID": "base-skills-mini-reasoning-cl-a136",
+    "arm": "A136",
+    "block": "57b4778563124e96e17d3b32d3a167716937e3df64a897eed062b0f3205ed34a",
+    "cap": 5200,
+    "hashes": [
+      "3ae9ff09559ba5980886d83fa26a945f5b4d151bdb93288539a0441ad5447c8c",
+      "0c6ef3c163804b85b1178a5638334e44b7f90f4d4a2d489584a8138e8d99cb61",
+      "c8d49864244bc6058b85e21146f8ff63c7cfc3b34cce28ff348962afbdac7cbd",
+      "5aea663b513042c89c748fd40bbca3c19971c6cbdfb7efa77770d758afa06171",
+      "a491d1aa42e213629e062e510d39de0e155ab58991c483691c38eb5556462207",
+      "6d1d926c5189d98f9bb1322528f51023f1c09a6c008ab53caf017d1b7363c44c",
+      "31bb116771d201d14e0054936cbe25596afa548251caa10f1d2e109aba194693",
+      "28f3fb1cb311b983150856cb9736971c1f9dd11ef139211650e5761db3a246ce",
+      "9fead15f9a3e049b75004155cec62e7226c444187dfae201c8fd44c00a811890",
+      "ae01efe397bd72356c338ba7f2ff111d63aa08119ec037d21c04777b8f29b467"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "NCL136",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  }
+]

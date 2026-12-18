@@ -74,7 +74,7 @@ class Roster:
 
         if self.arm:
             manifest["arms"][0].update(configuration=self.arm,
-                                       reasoning="off" if self.arm == "A135" else "default")
+                                       reasoning={"A135": "off", "A136": "low"}.get(self.arm, "default"))
         return manifest
 
     # roster_for scans the immutable roster list. Keep one digest per frozen batch.
@@ -98,6 +98,18 @@ class Roster:
     def freeze(self, rows):
         return [ranked.digest(self.request_for(r)) for r in rows]
 
+    def _matches_reasoning(self, body):
+        # Presence matters. JSON null and a second control are not provider default.
+        if "include_reasoning" in body or "reasoning_effort" in body:
+            return False
+        if self.arm == "A135":
+            expected = {"enabled": False}
+        elif self.arm == "A136":
+            expected = {"effort": "low", "exclude": False}
+        else:
+            return "reasoning" not in body
+        return ranked.wire_bytes(body.get("reasoning")) == ranked.wire_bytes(expected)
+
     def installed(self, inputs):
         rows = self.read_block(self.inputs_directory(inputs))
         if tuple(self.freeze(rows)) != self.hashes:
@@ -108,8 +120,7 @@ class Roster:
                 if (body["model"] != self.MODEL or body["provider"] != ranked.provider_policy(self.MODEL)
                         or body["max_tokens"] != self.MAX_TOKENS
                         or ranked.digest(body["response_format"]) != self.schema_for(i)
-                        or (body.get("reasoning") != {"enabled": False} if self.arm == "A135"
-                            else "reasoning" in body)):
+                        or not self._matches_reasoning(body)):
                     raise ValueError("domain request differs from its slot")
         return rows
 
@@ -242,6 +253,13 @@ BUDGET_ROSTERS = tuple(_domain_rosters(
 RESERVATION_ROSTERS = tuple(_domain_rosters(
     "base_skill_reservation_pins.json", "b1fd02467686ad3705118f4a09460fd9337fb5f546cd8bac510d6ca25a0bbbd2",
     "081cd0f12128901e3cc49b76ac0b143ef71e5b26"))
+MINI_OUTPUT_ROSTERS = tuple(_domain_rosters(
+    "base_skill_mini_output_pins.json", "aadaf240c281a397e4478506667a1bcd71fdf95ad44d6a6fc2a617e43f7af54c",
+    "384801da821c2bc96b335030f738e7766508cbcf"))
+MINI_REASONING_ROSTERS = tuple(_domain_rosters(
+    "base_skill_mini_reasoning_pins.json", "6a4de575b5e98251805c84fbf7eefdc1091311f212c78861891537c3eb644d23",
+    "384801da821c2bc96b335030f738e7766508cbcf"))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
-           + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS)
+           + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
+           + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS)

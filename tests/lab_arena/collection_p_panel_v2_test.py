@@ -1594,4 +1594,9 @@ def test_glm53_flash_inceptron_read_disables_unused_approvals_and_serializes_the
     assert len(issued_digests) == 3 and "pg_advisory_xact_lock(hashtextextended('lab-arena-claim-control',0))" in sql
     assert "FROM arena_ops.priority_audit WHERE applied AND scope_sha256 IN (" in sql
     assert "'a GLM 5.3 Flash approval to disable was already released'" in sql
-    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql)) - {d for d, _, _ in disabled} - issued_digests) == sorted(digests)
+    # 1006's other near-ai P9 approvals (disabled by 1009) must never have been released either.
+    old_p9 = {d for d, purpose, _, _ in re.findall(row, first_sql) if "near-ai/fp8 provider-default contact-P9 " in purpose}
+    assert len(old_p9) == 10 and len(old_p9 - issued_digests) == 9
+    assert all(f"'{d}'" in sql[sql.index("IF EXISTS (SELECT FROM arena_ops.priority_audit"):sql.index("$preflight$;")]
+               for d in old_p9 - issued_digests)
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql)) - {d for d, _, _ in disabled} - issued_digests - old_p9) == sorted(digests)

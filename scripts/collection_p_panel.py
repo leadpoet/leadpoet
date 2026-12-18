@@ -145,6 +145,9 @@ def cli(argv=None):
     report.add_argument("--stage", choices=ALL_STAGES, required=True)
     report.add_argument("--out", type=Path, required=True,
                         help="new private file for the per-slot JSON; only a blinded summary is printed")
+    report.add_argument("--control-report", type=Path,
+                        help="heldout-P8 serving stages: the private audited `rerun` report, so the report adds "
+                             "the card's P8 stop-rule inputs against Sonnet")
     args = parser.parse_args(argv)
     if args.command == "stage":
         from scripts.prepare_collection_experiment import lock_pool_directory, store_private_json
@@ -159,13 +162,15 @@ def cli(argv=None):
         print(json.dumps({"batch": batch, "stage": manifest["stage"], "staged": True, "slots": len(slots)}))
         return 0
     if args.command == "report":
-        from lab_arena.collection_p_panel_worker import blinded_summary, installed_root, report_jobs
+        from lab_arena.collection_p_panel_worker import blinded_summary, installed_root, p8_stop_inputs, report_jobs
         from lab_arena.collection_evaluation_costs import evaluation_jobs
         from scripts.run_locked_collection import evidence_stores
         root = installed_root(args.experiment_inputs)
         database, objects = evidence_stores()
         jobs = evaluation_jobs(database, batch_id(args.stage))
         report = report_jobs(root, jobs, objects, args.stage, audit=True)
+        if args.control_report is not None:
+            report["p8_stop_inputs"] = p8_stop_inputs(report, json.loads(args.control_report.read_bytes()))
         # Grades go only to a private file for Poet's report, so the operator stays blinded.
         _write_private(args.out, report)
         print(json.dumps(blinded_summary(report), sort_keys=True))

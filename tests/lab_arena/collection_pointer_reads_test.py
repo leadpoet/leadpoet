@@ -2,6 +2,7 @@ from functools import partial
 from hashlib import sha256
 import json
 import multiprocessing
+import os
 import signal
 import time
 
@@ -80,12 +81,17 @@ def test_small_sets_stay_in_process(store):
 
 
 class SlowStore:
-    """Picklable for spawned workers: every read takes a while."""
+    """Picklable for spawned workers. Every read takes a while; the first one signals the parent."""
 
-    def __init__(self, seconds):
-        self.seconds = seconds
+    def __init__(self, seconds, marker, parent):
+        self.seconds, self.marker, self.parent = seconds, marker, parent
 
     def get_optional_bounded(self, key, limit):
+        try:
+            os.close(os.open(self.marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            os.kill(self.parent, signal.SIGALRM)  # the caller's deadline arrives mid-read
+        except FileExistsError:
+            pass
         time.sleep(self.seconds)
         return None
 
@@ -94,7 +100,7 @@ class Deadline(Exception):
     pass
 
 
-def test_a_deadline_during_the_wait_stops_queued_reads_and_never_falls_back():
+def test_a_deadline_during_the_wait_stops_queued_reads_and_never_falls_back(tmp_path):
     keys = [f"collection/pool-0/run-{index}/interruption.json" for index in range(600)]
     seen, fired = [], []
 
@@ -103,16 +109,16 @@ def test_a_deadline_during_the_wait_stops_queued_reads_and_never_falls_back():
         raise Deadline
 
     previous = signal.signal(signal.SIGALRM, alarm)
-    reads = ProcessPointerReads(partial(SlowStore, 0.2), processes=2, threads=3, task_keys=30, minimum=1)
+    factory = partial(SlowStore, 0.2, str(tmp_path / "first-read"), os.getpid())
+    reads = ProcessPointerReads(factory, processes=2, threads=3, task_keys=30, minimum=1)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 3.0)
         with pytest.raises(Deadline):
             reads(keys, lambda keys: seen.append(keys))
         stopped = time.monotonic()
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
-    assert fired and seen == []
-    # Without the stop flag, running and queued tasks would hold the caller for seconds.
+    assert len(fired) == 1 and seen == []
+    # Each task holds 2 s of reads. Without the stop flag, the running and queued
+    # tasks would hold the caller for several seconds after its deadline.
     assert stopped - fired[0] < 1.5
     assert multiprocessing.active_children() == []

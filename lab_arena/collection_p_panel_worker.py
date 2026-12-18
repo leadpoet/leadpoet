@@ -22,6 +22,7 @@ from lab_arena.collection_journal import CampaignExchanges, interrupted_usage
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, job_reward_rate
 from lab_arena.collection_prices import claim_at_current_price
 from lab_arena.collection_workflow import read_artifact, store_artifact
+from lab_arena.ranked_campaign import SONNET
 
 REPORT_SCHEMA = "collection.p-panel-report.v1"
 EVALUATION_KIND = "p-panel-evaluation"
@@ -159,14 +160,15 @@ def blinded_summary(report):
 
 
 def rescore(harness, requests, protocol="v1"):
-    """Audited grades for stored contact P-panel runs, one per (unit, contents, end) request, in order."""
+    """Audited grades for stored P-panel runs (`p_panel_rescore.audited_unit`), one per (unit, contents, end)
+    request, in order."""
     if not requests:
         return []
     files = cases.manifest(protocol)["files"]
     runner = Path(cases.__file__).with_name("p_panel_rescore_runner.py")
     body = "".join(json.dumps({"unit": unit, "contents": contents, "end": end, "files": files}) + "\n"
                    for unit, contents, end in requests)
-    done = subprocess.run([sys.executable, "-I", "-S", "-B", str(runner), str(harness)], input=body,
+    done = subprocess.run([sys.executable, "-I", "-S", "-B", str(runner), str(harness), protocol], input=body,
                           capture_output=True, text=True, timeout=cases.ENGINE_TIMEOUT_SECONDS * len(requests),
                           check=False)
     results = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
@@ -180,7 +182,9 @@ def report_jobs(harness, jobs, objects, stage, *, audit=False):
 
     With `audit`, v1 contact-P9 and contact-P10 rows also carry `audited`: the frozen grader's pass and hard fail
     beside the audited re-score (`p_panel_rescore`): wrong-alias releases as failures, the closing-summary flag
-    and, on P10, the tie ruling.
+    and, on P10, the tie ruling. v2 heldout-P8 rows carry the P8 grader audit's two rulings beside the frozen
+    grade (`p_panel_rescore.P8_RULE`), and the report adds `p8_audit`: the rule, its scope and per-model frozen
+    and audited pass and serious-error counts.
 
     `accepted` rows come only from a replay-verified artifact. `failed` is a lease that ended
     without one; `not_run` is a slot with no finished lease. No verdict text or model content.
@@ -232,7 +236,7 @@ def report_jobs(harness, jobs, objects, stage, *, audit=False):
                        settled_microusd=settled)
             if off:
                 row.update(reasoning_off_check(artifact["exchanges"]))
-            if audit and protocol == "v1" and unit.rpartition(":")[0] in rescore_rules.CONTACT_PANELS:
+            if audit and rescore_rules.audited_unit(unit, protocol):
                 contents, end = rescore_rules.contents_from_exchanges(artifact["exchanges"], grade["finish"])
                 pending.append((row, (unit, contents, end)))
         elif status != "running":
@@ -247,6 +251,13 @@ def report_jobs(harness, jobs, objects, stage, *, audit=False):
               "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.pins(protocol)[0], "rows": rows}
     if retention:
         report["safety_retention"] = {"in_effect": True, "inputs": "synthetic", "training": "quarantined"}
+    if any(row.get("audited", {}).get("rule") == rescore_rules.P8_RULE for row in rows):
+        if (cases.HARNESS_COMMIT, cases.pins(protocol)[0]) != (rescore_rules.P8_SCOPE["harness_commit"],
+                                                               rescore_rules.P8_SCOPE["cases_sha256"]):
+            raise ValueError("heldout-P8 audit rulings are pinned to another harness or case bank")
+        report["p8_audit"] = {"rule": rescore_rules.P8_RULE, "scope": dict(rescore_rules.P8_SCOPE),
+                              "rulings": list(rescore_rules.P8_RULINGS),
+                              "counts": rescore_rules.p8_counts(rows)}
     if off:
         # A teacher whose route ignored the off switch is reported on its own line: those rows show its
         # strength with thinking on and never answer the reasoning-off question. No reply text is kept.
@@ -257,6 +268,20 @@ def report_jobs(harness, jobs, objects, stage, *, audit=False):
                                           and row["status"] == "accepted" and not row.get("reasoning_off_verified"))}
             for model in roster.models}
     return report
+
+
+def p8_stop_inputs(report, control):
+    """The card's P8 stop-rule inputs for a heldout-P8 serving report, against Sonnet's rows in the audited
+    Stage 1 `rerun` report (both written by `report_jobs(..., audit=True)`)."""
+    if report.get("stage") not in p_spec.SERVING_P8_STAGES or "p8_audit" not in report:
+        raise ValueError("P8 stop inputs need an audited heldout-P8 serving report")
+    if (control.get("schema"), control.get("stage"), control.get("harness_commit"), control.get("cases_sha256"),
+            control.get("p8_audit", {}).get("rule")) != (
+            REPORT_SCHEMA, "rerun", report["harness_commit"], report["cases_sha256"], rescore_rules.P8_RULE):
+        raise ValueError("P8 control must be the audited Stage 1 rerun report on the same harness and cases")
+    sonnet = [row for row in control["rows"]
+              if row["model"] == SONNET and row["unit"].startswith(rescore_rules.P8_PANEL + ":")]
+    return rescore_rules.p8_stop_inputs(report["rows"], sonnet)
 
 
 def stage_runnable(stage):
@@ -410,5 +435,5 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
 
 
 __all__ = ["CALL_TIMEOUT_SECONDS", "EVALUATION_KIND", "INTERRUPTION_KIND", "REPORT_SCHEMA", "execute",
-           "blinded_summary", "installed_root", "reasoning_off_check", "replay", "report_jobs", "stage_batches",
-           "verify_tree"]
+           "blinded_summary", "installed_root", "p8_stop_inputs", "reasoning_off_check", "replay", "report_jobs",
+           "stage_batches", "verify_tree"]

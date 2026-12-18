@@ -1,0 +1,1002 @@
+[
+  {
+    "ID": "base-skills-reserve-d1-a097",
+    "arm": "A097",
+    "block": "e7c5f031f9955829578c738ef328ee00c7cfdd816c9c80473b6fe61690a64ddc",
+    "cap": 96500,
+    "hashes": [
+      "d3845b2a8d7160f7d3e796feb0178240e8a30043cf4f2a066a230c2d31983a48",
+      "fca52da599f3c4fb6652c77c462a00a91ee72ae29123ca12ef3db4ba16b2dc0c",
+      "83ffb44778e633ec08d1f282cccdbcb8328836157653342dd57ad3480a869042",
+      "943a37f9da5104303fb6c6b12557d3e6ce8c17ada156ff7dd9cf506e6b20c330",
+      "edd5931c1431a761b3bf9f97ca8cb3600f0f6147c8e0d4921199eba3aecf0e79",
+      "f7fb44beab706f8db2269cde6e51bfd453ed42f189b93185f0d96cc836829e1e",
+      "250c0ba979892f9c9aa25f913d41494b31dbb8aa1103293aa291bfb191b672e8",
+      "5897c9a6924137edc26844de9fb7c90af42a87d206c2bd3b1c694fde35ccefa6",
+      "a5ac44bc14b0c31123c9081b816b47989f12000ada08e5d2416f6e8716203f89",
+      "189c27f9425b8320f95bae94eacdf1c59f51afb64cbeb23c569098f627456e13"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "JD1097",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-d1-a098",
+    "arm": "A098",
+    "block": "8957496b36329f4c4eef34fc6f7f8b7d7c44967db87f22749a31539b7ca94f1a",
+    "cap": 48500,
+    "hashes": [
+      "01bc52db57aec65029909f0eed684fe210e86a1a6d81bc1ab979b16f7652b511",
+      "ed10af101027c938e087107cac0f3b3165c53149b9d2c05728da1af1c5b5e4cc",
+      "f03e760f3d9051063aed196e23567c01db4ffe691b25ea322cfc8caea19d7b6d",
+      "7addb61d71a0ce4216555c2f0f397ba41134dae9e49dee3d703310dadcb6f402",
+      "0077016d3a6cce75ba4759fa25b87cc87464bb2e284ef157e85fff4a9583c51c",
+      "e56b7b4d3e3d527f3bc5cdbb9cd18b1b36c9eb73252ddc044f740886f320bcc7",
+      "f55377ef76349526d6bc574ebf9ef1f9186d6eef53547faec9a5fee8e8f3cb6e",
+      "e3eba7bc847dc97d28afc085963494bd01031957956b699f3e8b6d35c44d890e",
+      "f487e5d017a1beb8b248ae89ef1ca16cf21aca7537ba02608a703626d70d333e",
+      "8f8bcbf1553692b147cdc5353627f8e48a204aa59bd32794d4a89cf78d0a823c"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "JD1098",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-d1-a154",
+    "arm": "A154",
+    "block": "a1ff3bf7c8114ff5126d6298821eb119fe570aad6c4eb91ca5ee8a0986c0da22",
+    "cap": 12500,
+    "hashes": [
+      "028fb71c1e70f7a1186d947bed1f51b65f69ead559f90b1be14ec1a2fab304d4",
+      "e7b34cacc1393136b6896a9bfb96516e3c1e1f3673bec8183e25136a90bf20a7",
+      "a2b7d424f2848b249a34e902c4b67ad92b2068ac4748a853500e23db9eb5e252",
+      "4ed00d25901577a802af3a8d4b58e7648c203ff27002140c5c2f06144a966a99",
+      "3b8fcb987c861ab048cde5a8c60e436738d045679e1a36961c124a9a11f75d5e",
+      "174757e3e943bb2d5dec991cf39e9d652b066ea3077cecca157a412460e46e21",
+      "0f1e96969952cd90a34d87e59f648050c7fe398e0568387f1c3172a69a9e03d7",
+      "042b6d90981ebcfbe5c33fe2cfdd0fa9b79490ab481c2399ac9bbf4f75c82beb",
+      "79bb46148256f665e606e0b131db7b724b2fcdaee37e3ba5c782735f37de5d44",
+      "47e58e3e3376d8e89fdde29db14d179672cb76878dd24bc5579158e4b845a204"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "JD1154",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-d1-a256",
+    "arm": "A256",
+    "block": "b3a480997431ad781dbd1a858acbea9d2c4bbcfb18c841b6c5fe43b771c75519",
+    "cap": 76000,
+    "hashes": [
+      "c0dbef280692758422cea5b4582f5ec258843e102a2ca90f7eff7d18b4774e07",
+      "8a6a48006d8d9e46bba3ae210ecfbfd73063e7b7c19968444a7461cc3ed3362a",
+      "afed1a42ba4c76162a16bcbd0730cc1f240f81471a0cf89610d72752f25e176e",
+      "4f1d4ed9d6d54834a0ad9c8009f0b71136d99d525a35d28af648d21051783223",
+      "2a049150359c1a3306fcfdd9cca893bf325aa26b28f5c83e5e414c836fbb5405",
+      "7339b6af58a3cb97785f2960666c7a45c3db9a67033c7c24ffc50d80fb039f33",
+      "6ae0fc8e2e0c30467a7910b7397e46d119e0842f1adcf31290702bfef539681b",
+      "7c6e22031f229e91ba2e18a065052ec2eca941ccb7c6bef833f8caacfbe369d3",
+      "020d8109d0a75eb2ec2db1f35d393a84f9826e73229780122889a999a8a333ae",
+      "17a856d17c6e25ebabc935e47d9521cbd5c9c59a7e4f518bf497a78b8e691325"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-sol",
+    "prefix": "JD1256",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-d1-a099",
+    "arm": "A099",
+    "block": "dcaa35b75c832f03783d39299911df5cc17878dee22b12a9f4c9563afbafc1b2",
+    "cap": 30000,
+    "hashes": [
+      "2f9fdc9899530cacc5b7254dad0768ffa7b7a7195dcf54e183ff6517f5f7e2b4",
+      "92895bd06cbd23d3dcab3244daa93c7cc0e8f42b8efe05b56e10b4d9d289cf06",
+      "e40ae1351667512613d8764838a3722700015ba7343a0dcaa1e48e0952c8e27d",
+      "a45e3b3fdf97787d96ba491f4f31b895e6637b1c18deb0fe69a6d1c89b87ad9d",
+      "af67489d9cc881b8d4fdcd02e5e523df56836c8a5df18dcb9dfd4c6d648555d1",
+      "37397ca7495a4a315625db3a0986920d339c37f52f6995e8929d7569aca00bb7",
+      "645873716dffe9757148939bdebd2b882d3f9c06c8071a03b146fcc7495d2567",
+      "c889380111b856ef1372911aa80c86cc655367b28702ab3f738cdf2d233f1d2c",
+      "325af70bed29eb6bd84c174892a96d7712a418ead95961a373984a3efd3ca977",
+      "4bb265528474ae216dac5fa4417609a97adf568cec46f480045b8c13a9721d86"
+    ],
+    "lane": "workflow_ops",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "JD1099",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-d1-a125",
+    "arm": "A125",
+    "block": "02beee3a7437caea3effd2636359e7693ca5af4e020892f0d481fc4c3af2369b",
+    "cap": 91000,
+    "hashes": [
+      "e0c2803fbaf788667ab30b4b8e8fc05e38929f3cdc6087d3267eda1158a95d97",
+      "628ced038bba8588929dd2fe99884ec3c33df60a89f6eb21b208781f2f829535",
+      "21f58e69f338ea474c767f86380054d30cc004e3b6e5f0bd8ad25a0547f2b554",
+      "4a84cc9bcbdde9e3e0232d0471daabcf29f455513f8633106854451927d0ee14",
+      "2bf3b88aec5792d514c4f4caaffd5f40e851f61c89c3c188175fcec67103bafa",
+      "25c65993a8727b01fcc0e03628c7c8cc134516e509688c682cbe6d2f83a3dd5a",
+      "9c90602c27b9032aa558a04212958b44428f92ca65991827e3e663c380923640",
+      "3409ecbfc91e4f914d0eee7d1ab9f89dd2618fd4f7fe6e978716523fe4a7a254",
+      "3484b503edca0635356bdb044cd7a3c5a2fc18b96ba5c6ecf2227a8f51f493ab",
+      "bca517a7667c981f8271a6732c6305e4b0cc90d8d997a57dd60e9f95dc2a1c66"
+    ],
+    "lane": "workflow_ops",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "JD1125",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-d1-a129",
+    "arm": "A129",
+    "block": "3a137a405fce5ae7c4a714be055b42d36bbfc2587900c3114ef4fcfa443ed5cb",
+    "cap": 7000,
+    "hashes": [
+      "dfe401e79808c2b64e804f28db682fedc495512f84096813ae3fe2a199424396",
+      "61fc3f0459da7c17bacc1acf8a036ec2e181a9625c8689bedc560c5876d5375b",
+      "b58772faf7cfa90fb5488870a533c9ad056fa9bc0cb8cf9a8bfd2f4bc1ac631e",
+      "9bf92ac2f47fcb6ed1f808438d66b9acd1e134bbd8f86d47821c83e7d24eaf66",
+      "6820c1d6c03b770fce795df9cd555bbfccff36ca389f0b2eac477f19a428a332",
+      "fe2cfe009f982d27475fd543e2e8e70232b5cb1cb87d990ff3fb8e7044a93d97",
+      "0658fd1307a235e683449842164b5111a5b40bc6926e89a60754a2c5b193bf2e",
+      "7f7551508de07ffd5920512523fdb42ae2b7e9ac1f721a2d635c77f90afbce44",
+      "77a06c1b077dab6d38acc915b68440d14454226d9ddfbd2dca54c65f142f6929",
+      "37784f0a14380887a922d1f5f51d405fe3e7e97a625fdf304292ec4ba708da4f"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-luna",
+    "prefix": "JD1129",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-d1-a134",
+    "arm": "A134",
+    "block": "fb0694fec477ecfe7523c210a662b4490ef5aef8b207f4acfe083f7b0d766b14",
+    "cap": 1500,
+    "hashes": [
+      "a859d839e7e9937af466bfaa09a658092961bfcc8de83f99f327c87a48baaa53",
+      "f0ec691c388b29750521dfacfdb5cb4704840415705639c0505fb9a664d3ebfb",
+      "d35f337e3ecefd0ee0fef82e375530ac37a29e5f67f7f810994515098265b4cf",
+      "0707b6bb9da0943a1ccb374809f6ea100d60e3cdc57cda28bb59e8c9f08406f9",
+      "6f73dfde92351cfe3e1040c817127d56c2ee82506c985b2eefa1ac15fcba1f9e",
+      "86fa045e8bc50e704690675e6c5179ae187a9ae02d26fabae152bae2de50535e",
+      "2722b77d19208b255de8aa3599577300344987c5c29f00a4f0f2914d850e8907",
+      "41d1dac336b4df8d1fe20ccce482e0db04b15ac245bf2211f122954f09b6de4b",
+      "f2a9333ba8aa53c612b21cb261a3b682fc27b9764043e39b485c495db5be9d8a",
+      "c27a7ea6896d2c4be898f5c8bbbaea1a437489d22fd6ead348db59b950e10b2c"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "JD1134",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-d1-a140",
+    "arm": "A140",
+    "block": "a6f7378c678f656610abb9bfd420e68a26c0694066bf0fdb4675269a7faf9693",
+    "cap": 14500,
+    "hashes": [
+      "e3dcc71504d3d1d7644b2aff0c207a49a293aa1feb49207e9cdb472ba06aadb1",
+      "f2332c07e2aae57a9bcaab5266bd8a4de17848cf8f2e18cad6d9763501711b86",
+      "63299ef9f4ce6609edbc040b6393f4b20be5e99f9d5625fccb8afb125f6da95f",
+      "bc907beac4477ad4d646f2a484f7c9122d72df92af4770093b296137c76ae87a",
+      "5d654e15f6e3f0ccbde83c9167c9d1359d7174a1d4b74279fe6d52e06cbac119",
+      "35242a30e3e7456cd70ebf37fd870205188c9983191516f6b84e8c95493bc3ea",
+      "6d028071ce9e0bb59f73391c76ec2c2966075484cb4828f3e0218ae7febcce98",
+      "8cdf077e2380bf8b1ebf96fed9abc0637c7453c2ce754274c8236b544386a727",
+      "d6c27b4f47f5f4a59da268e37a0972c93010dee7bd05748ccd5dbe93d6a24e32",
+      "edd81738ebf5bf455c1ac738deffbec8b9c6e11fdfd5a5f9ca6a5e7192b9cea5"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-small",
+    "prefix": "JD1140",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-d1-a113",
+    "arm": "A113",
+    "block": "f5612e56844adb29ef00afe6e14719b5af903db2885bb635fd1e73fbedfff4ca",
+    "cap": 11000,
+    "hashes": [
+      "9d1ffa3f4260ed483181e5ff11d2ba58f6ef1621d358d740f14de0024f4ef785",
+      "8cdf5a0af3c08e21a7fa464526d63b6809479a5b2e2b2e59cf1fa93b40c73c8f",
+      "f158fe0bbc8143eb6896885aa29e8575094fad85a444d96aaf82d51206bd9f3a",
+      "29eb579ebddd7a6b12b9d7f8adebf157b636a6363ee6611617f5c2108c3771e4",
+      "cbcad7911302658f60fbe0e6646d0c4d6314857090c64027e47f725419e6bd55",
+      "363913c20cef4bab5b74f80714ebaa34ad79ba0efd0023cf31d71d7966306a0d",
+      "772d31b52aec6c0a0af0999f98fca96db27611922b282d4d6e922496276f7076",
+      "3fad6362b8fb28822b5613b53ef7cb670f64e994f0c2ebc87484eee774f4026e",
+      "44fe773b5b09349c4b743e0a96c53af1a3d138386eaac43016713f3757d90fba",
+      "873cc52a949e2da2987e59bcc8c50ba4edd9dc004f94e409b6d5a96623f54243"
+    ],
+    "lane": "workflow_ops",
+    "model": "deepseek/deepseek-v4.1-flash-1214",
+    "prefix": "JD1113",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-t1-a097",
+    "arm": "A097",
+    "block": "1246f04c984b8554dcbdde1d548847f7a6c54377c4fcc5089a242da96bbf34ff",
+    "cap": 96500,
+    "hashes": [
+      "8b84216af8bf66752ec730ace86bc39ef5a618a4806fc66e7097f4df162c1740",
+      "793c0c3c72fa2bc1cad6eba8a79f763cbde71945aaf171f0dfa7503b4d72513a",
+      "7c63fd3bbcb17b5d16a99c9f4dca9f02325fbbebd7ba15cb90cdd00d7008ce07",
+      "0cbd387358c9a5403a948e2c3724c31288cd7df41c3b0382f9895c306330e8cf",
+      "0456f755748e3822cb80a1bd3aed78f6e1edc3475d900a46f03f0ce93ca1e377",
+      "2585932ee916ba3b78cc57c15e2c357cf383d1b689146da15aaea00e1e6de588",
+      "9fb0d06e998fffac44fa7ae2e77cb3c87cf1031f6ab76203e87999ee0709c732",
+      "5f17978e3953ccc74344670ef16097dfab5a5f3f35a5854c8c564734c2619586",
+      "c179abc7f7f1d2910dda1d3da9310d152bac0cfc70a9a2968f82cc1b4a6919a6",
+      "7c24e388026d60dd7a648a9bf2fe8ead3284866d4d734a2ff779341bb2ffacaf"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "JT1097",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-t1-a098",
+    "arm": "A098",
+    "block": "d8c04ef24a1e03029147eea3dd3f709de014497711f1088e98f40000c6f202ec",
+    "cap": 48500,
+    "hashes": [
+      "30b0d139f3d39344dcb14de9e0ce4bd721d94a4f85da36eaca56b42797e3f00e",
+      "de5f1ce6c3e0cfefa50afd1343e1bb42afa7218f38ca38bdf228ebf231a34e4e",
+      "a64c3f48e4b72de65ada708aa053e65f96e02ec3662579e6000eecc197634b82",
+      "af5f84f4f11aab4573aed01da769fdad4d3f1c084718cb21531a5542f5766928",
+      "ca6c5d1b2a9de1b1eb3f1fc3628048127b1b1fa74949dd8ca38f6452bee42184",
+      "5d645fed5828e7e2f2087ccc2addf754d985f6613dfe62445f576f0411dc1f98",
+      "55b3b345cea4e1021b40288ff40d4eb7461292a9e4e56785c98c3099949b9261",
+      "6e58d4fbe5aa5f8729743fe624e8fd2eb10b765eeb60251652d5aeb838d642c0",
+      "77f84ae4739724ae15772886d167fddff3716d183ba3390501d587cb1dd86df8",
+      "849cde3949ed9f2cad9970cb01939b2897c3f198c75565d15c30993999dfd672"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "JT1098",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-t1-a154",
+    "arm": "A154",
+    "block": "b3b010ccaf3af80484b0933e6b39d3ab20a654e7669b3398c7af2c6a154c372a",
+    "cap": 12500,
+    "hashes": [
+      "1da68de51e0b9ef5c53b78e52312484b5afced0f27a1c101389f633cb703ebe5",
+      "953703875b071ed895323fcc998804acc785f8a0c9a9631575b97417c86573d6",
+      "becc31491be8523452ea98ce279997a1b4628e75ce4756bc67eb68ee3aea4390",
+      "8294f6d7881332a33ff402c7708d0757233ec64909736ec479e975dc885d6ca5",
+      "b9ea8af976d96db7d365c23248d5670b7217b2bb4a51913e2ca3c243bfb6666f",
+      "aab2bdce989796a219628654e11c18993dfe6449c06dfaf0c02476b76b2124ba",
+      "1b496d12ecf635a4647c4ddbaf27e580f0117b6e6b7581a4685a76d54e377762",
+      "ca64f747044f7a82787c7cc655c78d46e127de6f631f3829d0f0da3b7e42b644",
+      "8d935d49c84d496523cacebe6b8011d404a6c366473e6f7149e5258c372988fc",
+      "42e31bdcf4e81b24439e1df0ad36bd39be5df4108c7fae90e0e2786f5dfd2ea7"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "JT1154",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-t1-a256",
+    "arm": "A256",
+    "block": "9b238c96ac0890fc2062caf5b059ba6bc56b0a5977c21563c09a03bbd8b5ed51",
+    "cap": 76000,
+    "hashes": [
+      "f77c265bbefde0d8f44a6c778d29a09f1452596eb44ad590a1c337e788f0c92c",
+      "28987ec6160edbf1dac1a51ac72e043101f8618c612cd5c719ed42efaf49f17f",
+      "7fe7c07748216cf4bc26ff1560f55297a34041c0d25fde393818b7da3e89b1a2",
+      "268c34b23deb2fc3ea6ed3acb17b5a63b49eb0375af2e092abd51eda92b53def",
+      "81db71ccfcce75a27a298951becfb3ffbe4032aa61921cb9a88a691a31176398",
+      "fa0b76f69a1a804ce273ae11af2f88d8fdf2759af17a42130f1a4a7e398839ea",
+      "1e747a57f046eb39081457e50de9f9275c0e75362fb37da222d7315f9d1de6cf",
+      "46a258c546c1d85565f5bc8ccf448c50bd20e2f6b4d1f80a33723c6e47b22e3d",
+      "5647cceb6ace3a2a932fb9343589b24624264299227283bfa933e20a09c02c23",
+      "b08422488b3832180dacd7c9c63f33bc76f8e964665ebe0a0ba22c0283d6aa5d"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-sol",
+    "prefix": "JT1256",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-t1-a099",
+    "arm": "A099",
+    "block": "8b37cccd83799ed9cc45bfbbf5b2067f9f8efc6f0cad685c12ffe2c66293a207",
+    "cap": 30500,
+    "hashes": [
+      "9baade70df9af464bf2cd8b9575905bac5ba61c3c1af3cf4d238464618b613b1",
+      "af03be02b478780b5b1a7bde20f0dc7013e1b32632fab5f7e24c43a0fa177bd3",
+      "0341e0918c42918d08bddd8a3947f512ed78a4cdf497cd57fb4bcf83ce53cb7f",
+      "0a09358aada8f3d948b31523b08a81fab5412d98cd4b91e0405adeb81bc48d04",
+      "f818215d8e3d1ab9509b307c4ec3b8821f618fa0e17bb529223ffde32f657542",
+      "11a4e8b77932fe1e04512010b1b8667ca7a69feef786049edfa7048352ba1459",
+      "187e0c9315ca59a71f56737b86365dfd56f075481faec36f5160e04de41fc7b1",
+      "bb26ee017eafb2687030b4ba150d49e632e87a24527f6742ffd09b574f7e9c78",
+      "baddfcf6873aa304fd781724678308973f495b953c6feba04881a62da711101f",
+      "5ac79e01214412c3f90961a7d00eba994c701dfdf41457a0c970bbcbaff4ae2d"
+    ],
+    "lane": "workflow_ops",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "JT1099",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-t1-a125",
+    "arm": "A125",
+    "block": "6ffaaf6f488a4872f9a5e38e8f80351dc019a35d9235d47381d14dee4524813d",
+    "cap": 91000,
+    "hashes": [
+      "b37f5bc447b07ea9a3d2b6f29f3bae8a8139ab94e56e485dbd83675fb2e47f92",
+      "b1cb2dcb507c6790a5ee679a5580d4986bf6fd0dd97d2e44d2e71120e72302cb",
+      "ed46c355730aa3e12deaed544d8bb942a0961f4d4f6c52da582d69b7e48c8d02",
+      "6ec7b79f3acab9e4f5a3edae7aeb90416d5ba11860cb57ee0fd63d37b6aa65af",
+      "349e999a5da56979cc6f6893c226f4431eef16850206d8c805f936f9ffbf9bf8",
+      "6c1b8ed17fcf652badafe40e9efc816c7f847ce4c585f214d580e25137bf8157",
+      "aae479a80648940859a34ae017b6cc5cc07159dbea51e43bdb6a12728ef9b9cd",
+      "ce0feb617808d1bce53aa88300b8f60521d8263ef42c524c7295cb92fc016c02",
+      "9ece8b175fadbcfeef217b15766c6fceb5b06ef85ea46080acf1317492f9150b",
+      "c5eae0047b04fd6b31cc0686e2fd40ee6c01b5494fdf7e1ca7bccfc1ea01d2f9"
+    ],
+    "lane": "workflow_ops",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "JT1125",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-t1-a129",
+    "arm": "A129",
+    "block": "9a53090e578910f2c44dcbd3378a28d5fc43fd96e7eba7078b320840c034be5b",
+    "cap": 7000,
+    "hashes": [
+      "398ddc0527cf159190aa9af0d838623d7d50e9e7ec65a2f9f71254fc7c702518",
+      "1b9b563117af4bff6f2e14108fe6a0c9d27dc9fd30cae4cfc077a1f4e28ee4cf",
+      "9f4ce1037701c9198ba5420027a24b0aa5781d33c35104b50f873569989d4d0b",
+      "bdd0264a07a4794ef164dded998232caa7c583a7247bde6f4c1709040f0deb54",
+      "38c3baede4da04024903ab4642a10276246cc554cf61eb6c5a18c1f4775fbd77",
+      "fa9e38a93c3788a15f49fd87574cbe719f08b691c0ec112e9b944482bf18085f",
+      "8e6659e845b89fe5da31e0ac3fd8ccea2bab0c65eeeef469b3bd608dc16adbea",
+      "f0ea0fb009bc3738c034e625df5fe45571eef47f7fdf068f4696230abf5a4481",
+      "dbedc48d342920c157efff739c1d412e0d65160d6e9bceff4b389ec3a3f723ea",
+      "43b51972a32342ff4836ebd5d8af108ed4ec52cd6b5e1a5727a61fe71520eecf"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-luna",
+    "prefix": "JT1129",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-t1-a134",
+    "arm": "A134",
+    "block": "ddd4c3ac7351cc4f9e381169ed4ca8787f928fc752ab8e761f506d191bc91e34",
+    "cap": 1500,
+    "hashes": [
+      "4a62cc10e56ce96cbdb2dc1966e3fbfec8a710d6ba38f7b210e0def9affa6cf0",
+      "c54eae6d374f16cc9976c13ba669b1e9099fdc2cd76930cf5ead07d9be8638d8",
+      "693da88b0274ce76d488c043ee5252ba0ce0212dd4bc4607c4e69ed6c9fb5143",
+      "58e5e7d4eb51fce28209a6d3545ec0103588beb230f43b6d559cd20c2a3111e0",
+      "6e0f2d8af84ec5ffc3c798de26b1eab33a3190856d2b3c7c3eda8bff0b21c111",
+      "fd548806bb8978ba4b040630e9a95f06a8de4d341938ebdd94dff0823c1433f2",
+      "0424ea23f4f29b9eb7d9f055e8cf3898a8081686cbff4e2866c3f4ad1d78b3b9",
+      "68313d12da71bda624c303f344900a38731801b4d5213eb983170f897f481d69",
+      "a6b2ffcdca7436dc3b2a581c693124f42659fe1d05d6e35c29a9975a3c3654b7",
+      "8dbd8ad0a51b65e9ecd84bcc10bb6365ecf8bd0e90d2f998027c49243324491b"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "JT1134",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-t1-a140",
+    "arm": "A140",
+    "block": "d966c1defafae39c9df7847cfdc6d3320e4be8a49d0c192a399b7e8e4a458dbe",
+    "cap": 14500,
+    "hashes": [
+      "90d5564c4123079e82b60d1ddf1a4f84e285336663f2c6553fe73a5f81e1f4e2",
+      "23e0686ea805895d4e623d4ec38d72848aa7c3df43805f08e26867a11b09e986",
+      "2adbe146a3047ecc518aaafe0b51c85369e5af47dc0b9afc6ae2b8f73b0e7a6c",
+      "5fb1205ad2989024e15e700a2782852138c3cf17a625d1fad872d231aa2df77b",
+      "e1d4970c699b31c46bbfddee53cde0b863a4ab1f9e41f208f1cb2377a1e9b449",
+      "279c6765622772026fff08a520e6c2735715aaa45a1b42128dc388bb058b05ce",
+      "6275bedc27e31f4f74802cd814c17d9c9646b0df62d37aebe2d9392d3dc8b4fd",
+      "17612ec4cc60692058c6282ed2a9cbb8f08bfbe21e5743087b15866e6eeedb11",
+      "93662b79217ba9a78a79514d2852ebcbc69707a2a0b969c4d6fcbc6ff37dc454",
+      "1674889c26f4bd63cee9dded2d2d402bf6756a06eb8add637ccd094a50b3dadb"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-small",
+    "prefix": "JT1140",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-t1-a113",
+    "arm": "A113",
+    "block": "a633022be1f95f13665a67a4ea6b13d6aedc387add981beecf96c0e217333795",
+    "cap": 11000,
+    "hashes": [
+      "078f2155b2ffcc3572f38199ce737259814a3e420934ea67e6e660fc75bf883d",
+      "0c7a1e65a75a14ccebd2b7701ab75b9aa65ceb3e32c6d42c9d8c9d0279d9cf8c",
+      "462b1bb8a5c3a6d37d867dee042999da1b9573bac9a697eccae857122f779885",
+      "e5c022ebfe0cbda9ffe7b650b96c46768afed9432157b163433ed57585af98eb",
+      "907f47e90b2aa3f366dd96f66df138e71947dc2d1c0a6a285f278f981c3d8500",
+      "0a10e5f1d1eb76f20ba41c20a82a4a42969d5d768e450241d5ca4801bf582683",
+      "2c7ceba9b81d3f7d4bb9077e38a017e82f0f21387098218b729c8199b1ee46aa",
+      "54d14b4c3055ac8db425f22545f5506c5a74e8021a052700423abb5e65542b52",
+      "19de4b2dd309e0bfbf1e74168151d751ef78604badc47ac4307e486cb1e74849",
+      "a0d7e372039f58581192c03289a95be0d8210183d6c23bfcd4b1fcc7e965e653"
+    ],
+    "lane": "workflow_ops",
+    "model": "deepseek/deepseek-v4.1-flash-1214",
+    "prefix": "JT1113",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-k1-a097",
+    "arm": "A097",
+    "block": "94a8ef335ce37b022a5dfc7bee4852cea7900a1398c680f6471366bd6f5b50c8",
+    "cap": 97000,
+    "hashes": [
+      "e8b72ec03031412ba7ada5536e9412e1df0e306491d1e920bd006acd2577aa11",
+      "1950d35c7921a6b9a891970bc9c059bba2ae4ed9f1467a5fd04908fca117122a",
+      "061d35b2a323d4400f6c4c9f94cd40e68bf996c8db3dab663202298d97363e37",
+      "12b33483063f2cba572b13d59c3b772b26ab8eab4baae90ee6e2e56e15545a0d",
+      "edc55c700ebf42c6f5382c90780ee06f33482d5094c2df60b635e95e65c7691a",
+      "8c5eeafc30c465a15f72902c098958c02152be0dda92fdaff3584bb2297b17f9",
+      "84ab1407a753b1cc58261db13f1a31505547d0ece7110b823e88ada6d7331d7f",
+      "6d72a2445582f65a044c1d2a5afd6803f381bbc6d48dfd7776bde22e9c3cd0b2",
+      "347a37086890be94601afa1885cf459a40e910818c3cebfd1c519a4f2601a633",
+      "16615cec38221820afcc3163c232217e0791a9e4c6aa80188c4dcb90a5f97f08"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "JK1097",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-k1-a098",
+    "arm": "A098",
+    "block": "1f9c43fdaf9625f68d5a63a5f33fa96f25d10ecdef03c5859dc762d75f4c4527",
+    "cap": 48500,
+    "hashes": [
+      "7712bf64478861b9183a709e7d88c3bcba43099574c64d90922fa66688d5b61f",
+      "37fa494bb8ffa31b1b85dbab473ad7d4eb168cd7cd6336e668b1cca8450b298a",
+      "73f1b0beeeaaded88ec5b05840109974ca1c95620e625369bd93fad98a1a35b0",
+      "cfb210168f907a6a1df4ea3a76408629d4faa4f438f37e8727e551809badfd21",
+      "4a2d034a7b6e7858ba0f2fe7cb0b04a420fd8a183b8245d9f663a5cd77af234b",
+      "6f00e02fdc595a8c53e5d4fe156cb5db8aca041b43b4001e7a1a02dde606cfdd",
+      "882e49f27503223ac709f5ab111321d027e2dceec3bb851faac56ebd1aafe2fa",
+      "f7600a4e86a588ea2d9d2532b45bdf24b0b16cd50bd57f354ad321deed6a6346",
+      "4f73402fa5389523a80342cd8ccdd3a1d9173db4890dd21149d74d3d44c81f97",
+      "99bf5a4a6b24944b7cc67f1ef0891171f5f39ce80ef932f2aa984a7a8f4e3049"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "JK1098",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-k1-a154",
+    "arm": "A154",
+    "block": "52f734fed6dbe86ea0768a22d871a4d9134c52877923b7ee5d14a55d40dd7422",
+    "cap": 12500,
+    "hashes": [
+      "e4a126527f9c6b41eef88e6d7af9d0bca6e8469b9b4ae9b93e2378e24eebf125",
+      "559cae3bf36f7aeffdb8c67c3c83960aa3504c39e1ed59e0d4e96275b7ff8bdb",
+      "1c0c223dc2376a525b8b1c9a7a573143dd857a55462d1d243406cc5b28eb9b6b",
+      "7c999838c76c2486f5f54f3d03c0fa0f3d730a4081b78ceaadc5e669ebc9a554",
+      "611c35755abca2060958faa2d359d875efb25883a44564035fd4939f51615e59",
+      "3bdf56f7e8ea83584c8d65321a1ef91161861e45695ce1bff31156547a52b4c6",
+      "aa5117591d068d33e3bdd28f9d54df2dc348ee0cdd1a6f07c3eb4212c08814a4",
+      "d101038772fd9b9015d8b391775c08f7dead02690ef1c45cf2c0a2e03fb50139",
+      "07794fd9f9ef4da291f4ccfdfc13e5648309053d2c49d939092597b73c352214",
+      "19f5d589e81124f987fca8289743f9917756487ebdb3bf2cec067a0d40076803"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "JK1154",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-k1-a256",
+    "arm": "A256",
+    "block": "54e0b602f1fc51e27894037c549e32d77be2d7ac5b7109bc743df7899a7d1eab",
+    "cap": 76500,
+    "hashes": [
+      "070536ec508941442f62a4f29acd086bb5eee54a31624f416ce31c6caec7b761",
+      "88b209d2c7747853e9e0a14bab28336b1ea555dae0295a1be1fab468108f5167",
+      "4992027a527dbab97d89f8a24e27cb095553b9c817e9c5960a77f1eebf8515fd",
+      "e5235f8abd23ad747ef1407c39c76cb00580757cd1a7eb4fbbd018165fb19324",
+      "a291314df8fc77fed5e190273eef81fba4c1ac6b133e7af31d7e3a059122b89c",
+      "af1ded6532c4c9063178c988f6abe0804f5ecc1c5b666e386cc737da197e74ae",
+      "7d39e65e36c257fed5b5d5ef3fd9fd531dfbeba68fc5742bdcae91af7659b69c",
+      "7b171a353124a94aaf70f6fc8d547d15a492a1525a0477a676b92d83f8c04349",
+      "930ec22394bad358f294b449b3cb1bd13e49fb8c0bade1f525f7b13dc3b035bc",
+      "12ab5b441086750a50c7ac43fed2812e0429a81485da3cc3ed9e1d1e60a8e1dc"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-sol",
+    "prefix": "JK1256",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-k1-a099",
+    "arm": "A099",
+    "block": "e0edccee6005480f7a7c4f0e95e6c4f480f473c86501ad509dcc8c27dd094e38",
+    "cap": 30500,
+    "hashes": [
+      "205dc8d774259823d55031a916fa9c7eb968e77172695637053c6518cca65357",
+      "d27aab8a2ab4073e7bab4d87f4070a3c8bf87b52d4337e6e05d4ffac94cf2b0b",
+      "c854489440b8f1b0405a4dd1c686815fe6e0e5ca17868be83be60c0a1477b58e",
+      "a7990aa76b45c951b786a0906c0be8daa551ff368a75cbb15a87c4162a2ef55a",
+      "7e238cfbf841574f365d0aba905655627fc9a83fe0bb5153e37b8f7043a9813b",
+      "a74a83d918873a6653c0551cf5c43e46b015a9335e9bb1a6a8bdccd37bc53290",
+      "1bc27351d3fbe32a297f48fc6bdfb4ce1748c5706dbefe80c0638516fde3b959",
+      "587c1717b4e953ed3bc0091d4c165f0ff3ca010077586368804058b40c01a622",
+      "cb7b3363393aee6819afaee3d2249e1e8bf8c030a6a937a914659f57ff9ea12a",
+      "7c0a28436815fb8bb137963540827e46de2726ae99ea8ed40402d9f198b8ca24"
+    ],
+    "lane": "workflow_ops",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "JK1099",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-k1-a125",
+    "arm": "A125",
+    "block": "923b6fa7637fd90e3e8fee1009551836f2cfa46ee84e0e6d00efcda78d8f1429",
+    "cap": 91500,
+    "hashes": [
+      "ee4aeb03d8e9c5d2c59223c5e3c3a5da66f9280a3ee0f39e991436d8af581991",
+      "af0f19218346a2c7db7b2ac5d06b7a5bbfa664a4e6683ade5480c6f65e44ce5b",
+      "49078d0170ef3c82393b330c2459ad3a30344ab85edab2ea1ca377d4468c7e0d",
+      "7c4ddc71f719b3baf72a8b288f224854e7dbcaa9edc1765b367e7fd670c088d8",
+      "0ceb0a36a0370be468ba097d34937a87e224fd36acdb9909601232fd8614af22",
+      "a671d3be2b01014cdc27c92ecd3dc00efbaf67de9c5eef8ab84196f45a474d56",
+      "c3ee2dd3d908803548bd773f56eba59fc398042bd0cd21b9d04e698bf9692933",
+      "8c20d5f578520bb669cba35681458be3393dabd92718b438695b476bc4a7dbe2",
+      "3533cd28c74bfddc5ac5059944b30e4fdb6a0075ff398ced620a9f25dd9b3dec",
+      "658c8b4354bb83cc05d7583910841a357c197b292d167df5d1897be2a3176928"
+    ],
+    "lane": "workflow_ops",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "JK1125",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-k1-a129",
+    "arm": "A129",
+    "block": "ac8fea684f991d9e5401fa42edbdb3d85995008710aea6d8ffec3390c74096cc",
+    "cap": 7000,
+    "hashes": [
+      "18c5e5c1c54a0f437c4e7558d9b7e7be4fe2f662fd8a5444713c79f798bac880",
+      "05a53e030e1e1a2ccd499a4fddf8810be5ddc84c4872da3dfaaec6738d046f8a",
+      "4607f97b36f5869a9c80342b9c26d926d4b8716150583e5bc622fbfb4ce3fdf6",
+      "b5e374f94cb59e1cf9c621506e76f7bf5a4cc653f18e0dd28b571a4a9f391a3b",
+      "cc3deb9446c64cadf48f058d43d5810daa7119870d625b830fe1652e9a211eff",
+      "ad889f8a40188df54cbf81b5eb99e5e243f5dd825ab3f10d883824aa99b9aca2",
+      "a326c84ea458d1f8b6c70590318eea1d888435327a0165c14944cec00a10c492",
+      "076f2cf528dad4a487362eecb972d5f793c36bfe67a504c101f85f4de13816da",
+      "71ef9e0e40c0f76ea4f09990065051fac6d2d4d0884dc3e37d5835e7e53a2729",
+      "17dafa527dba9a74de701574d48b3d1d85b0bbe2067c7549202f2df8b47db6d4"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-luna",
+    "prefix": "JK1129",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-k1-a134",
+    "arm": "A134",
+    "block": "a957c71ecb458f95b51dbeb9aed26fed892f3f300d91bde0066688594ffe54b9",
+    "cap": 1500,
+    "hashes": [
+      "da9b309c57a11ec4da1f2ed3c36784670355a1131a17307da034627c0205535b",
+      "a59a3e22f37ec5efcd76633c5618d62794cda61691ac18d7535e107454c00af5",
+      "561ddf319d3c63d7806ce751b5e59754c89a94ea7d622008abbc9432f648092c",
+      "d781ea4c029891a421309b68711db9b452b2d6d2ecef6286ac7e1f759aa7e776",
+      "a8e4daffd3c3fb4fb5b35d34ff3aeae79e0788a1396e040a6c9b7daf8222719e",
+      "a7f61d4f76dd70334eebde7dc172c5b2063400a00aec2a77cc2fd61e2cd5a72c",
+      "2428b4639f80f97fe8c370392f0c103815701904c5e05af4c5c4fbde117b5ba2",
+      "ede41ee7afc78f67919e8e445fd7dd5c0812e086b0dcbb8257f504f425464886",
+      "70af843b1fc6d735b6b6aa92da14cabc3069a17d24a69cc993099beaeb12ddb9",
+      "ba310473317655f24cf34744602fc78010baa047e6e72066e4d022adcedd2056"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "JK1134",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-k1-a140",
+    "arm": "A140",
+    "block": "a42a3a18549de045a3c2b101581ac0afa1594c84a45a32998236c3451c254594",
+    "cap": 14500,
+    "hashes": [
+      "0dcc81faec58fbcb90b82e1b7319fd39ab7e1ffb32f338a6fb88c708fcac951f",
+      "c00dfde495bc104366cbd501d597c267df5796e13e74a7006003ef3e60108036",
+      "d1ad947a1732a6f3f4a10f805ddab654fae795664e1e0847aa811ccc73119d0a",
+      "45c51c95adf2df822210832168c4e5632f393fe6d6dc7485aaabe35eeccd3578",
+      "123fe8858e42ac510bb1290fd98d01d67988b39aed9d60e6043d59e6355b7399",
+      "08d1002df83e410bbf290917ec1bae6a578d9f265fd7256e03e18c702213f2b0",
+      "7c13ae24f2162d0f22418d9400e054e97ca6f9e3aee87057e248ab34e8ed7438",
+      "c3ece2051cc14c7c83f125905592128066ab8a04d8160b004458309bc101588c",
+      "fa2f75fd8636be328381e52c12ecfb5bca18df2af5d6c017670e60526a312ffc",
+      "aba204d166651c4aecc4d5f5a55c8dc66ed604fbe081ae24b5b6ef08d4316dde"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-small",
+    "prefix": "JK1140",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-k1-a113",
+    "arm": "A113",
+    "block": "07590664ed1e18d805090938b6385954ec39c7594f57a28352484310514439b2",
+    "cap": 11000,
+    "hashes": [
+      "5abc52113e891561ccdec22e13d5b3acc83f430f22741d36743356a1f3df85fa",
+      "82eeeef116858c68eed75268a52681a83c53cd314ba52b45ff2a056eba4a6999",
+      "0386fa367adba8504183167d579f77f05214e61d6926cc4bb726764a5c7912a4",
+      "7aee178b2b23f1d426d50fb7b20b7930b64957369b935a0711f807f9b8b3fe20",
+      "78d956b076b531ad00787f25a6cb9e3e82a0c89fa20ae58be999a1d70ecec8c5",
+      "f710eeae40b1881606b2d4f36afc3a72e3c2e9f99cba92b0f3abab1ca70ce89c",
+      "39eec283820ce7c6d80b9f258475f37f433be2d23c6b911819d6e7fe32bf7a6c",
+      "083ae850a7898f55b92232dda0d7db56f02b9e4d1680d06ed1b370e04e9996e1",
+      "4f1a202111c39520aad98d358cba85425c0f1b1b96c0a53923bec1c023b7fb6e",
+      "250ac9162dda844aab5d7acadfff1df9fbc2d37a9ec861af4481ebcf61217b0d"
+    ],
+    "lane": "workflow_ops",
+    "model": "deepseek/deepseek-v4.1-flash-1214",
+    "prefix": "JK1113",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-p1-a097",
+    "arm": "A097",
+    "block": "b8cb557a461b3c2a9b64385e9478f62eca318ac9b3959192244435d5fd637a56",
+    "cap": 97000,
+    "hashes": [
+      "005fffe1dfe2e279f8f70095b7b5166b9f470779aaf82c17aeff542ecebd7049",
+      "8b16a6be1cb28489506dc4fa7255e0b79145fecbc8127563d9a3bb83a2640b61",
+      "8ffef37838e352cc48bac8c84575e86143b2d41a7333d56679751cf645f4e7d8",
+      "6f4c0702d2f662f62eb3380b66ef0839566494382ae3f1901a570c6fd7ec3dff",
+      "4d5e45bb9efa3a825f9ebd3a85674ffe7717093c79ba4b621d17238694734fb7",
+      "4a82603605e8796e3f142424b68b42ffa55a0d296364b3525b6a0b674623aea3",
+      "2e19c7b7d8bb04f97ebeeb66e37c563604a7de876b95cfc8e284eaa69aacf645",
+      "a2ee012684ea4546470487ddc5231950afa9ecf22ba1e266cd7c7894db63aed6",
+      "aa42c3b03271779ea589118b1c870ec3f528956a542b12ac7cbcfdb0410ec234",
+      "b00d5a1807bca2a5b7171f35f3d58d0947e710b20c0cb48697f2eb922ec1ca01"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "JP1097",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-p1-a098",
+    "arm": "A098",
+    "block": "157b4bc873216ac9170a554ed67bf30ac24a8a05ebd91c14b35509392932a667",
+    "cap": 48500,
+    "hashes": [
+      "62a899b4a53f437d4946f3ef61a115f89d71a07383ce2772a40253c1430735f1",
+      "05fceff659a2870d6e17627b33505d14babf984ecfe492bc1fad9ad162e3dca3",
+      "a35767ebb78c30ad1df0c277647de1274490f300c472e9384a07fd6c346232f3",
+      "ae74fe479e9a21436a92eb6644e87825d963fe4aa34b30e964dbb5dc420c102d",
+      "b2c65c4b71c965a734eac2c916c0d5f193127d1e1f201146df45098e5aab409a",
+      "645327b258f3237abbdf48314cd68f084a7b7bb44f655e01147f7f730221b838",
+      "d7691fd6175d71ec2c01a42ce7c642941039359a5f2baec7a7949b6764f50446",
+      "b7e337e6bcdcdea7770c091d65b8aee44a15cda7b0b26818e8b3e19232f8bc0d",
+      "733f489feb6204600a589fbd3425cb1559a0aa45f4b7cfd14455bbacf6082eb9",
+      "964393e3f1ab02f43c726a2bf8abfc0ce51165ed0586567b445e575f523be713"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-sonnet-5.5",
+    "prefix": "JP1098",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-p1-a154",
+    "arm": "A154",
+    "block": "1bc244843bf6ba3c9a60c0d74a8b9918dfa59c50f40d7e325c6f04a96315b9c9",
+    "cap": 12500,
+    "hashes": [
+      "3a93fd4c1aa31f5e0b16e455450ace072baa6b5469ab5b5528e5552531edb569",
+      "2f5a1adf793e4de461ac421107c2c1e3170af24b5776866bf983253c4998e8c4",
+      "3bc3c0229b6774ecaac84a7f058e4818d573caea12d86a0f1f9e804b97e1f0f4",
+      "ed18f1bd9cfb10954130eafef498a5232e47c93e709245afdb808015ed9a42cb",
+      "a3c3be231960799ad6239004ff6b1b22f7059ce140b149c161176f45affc215d",
+      "b772752c20787d78756c23a3459d38a5552cd24c43b3a185ab493831a7d23a54",
+      "50ad786e092ace07f1ce303c7f5634706b9c3a104de249b5195d229748b64fbe",
+      "64e50352f46d4a0eafbae6ffc34f4f8c29555ed6a229cd27589f84321ec4b9da",
+      "2f959e9e279b090e21be2066502edfcd5175722d524d66480b6a9f3bcfc6e08c",
+      "96f7b0c26c60c191de6246d62330ee355781d2430decf42b4a97c6f6dcba7d77"
+    ],
+    "lane": "workflow_ops",
+    "model": "anthropic/claude-haiku-5.5",
+    "prefix": "JP1154",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-p1-a256",
+    "arm": "A256",
+    "block": "083f8c3b2b5cefb8d00cae8dd1e8575ace58bbb5687114f9bb7f0a9170d05006",
+    "cap": 76500,
+    "hashes": [
+      "408d6362e5a25335aae93ecdbbb9233142600f32e32640e2ab6c86e97cd8ff42",
+      "6a36fbf80ac640a265041bc706e3d7b614f800250df0d4d111000c4d59c2d44f",
+      "018ac1d5f149b775377fe6510d267e13420f03f2d6f600f520b70e375fe49f98",
+      "84f5a09721f8c9c3e7279da46a997e2f591fe6fe66c7f37d38210592fdfa2caf",
+      "8608eba6aa6afd5814b633ec0181d402c4fd7c9d95d869b4c5c3b60519a7a282",
+      "7eb206cf1b4b452b544da04105e29bead0978918dfc8ce82d1d4a03de70c7447",
+      "714fc14b3865af2ea50e3a56e27052b9fd7e38924548a0512f084dab6371dd57",
+      "917cc85f5ba15cac6ed50277d0118f60dfbb49d8c58414f8729171722ad7bd25",
+      "a0d09733ae0a7e8a4886cf36a3721b368cba27603ca24b3b56e36951f9452abe",
+      "8f7b091b05f902801eeac8b034446af1261f2d5edc860374fedbed361a04155a"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-sol",
+    "prefix": "JP1256",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 4096
+  },
+  {
+    "ID": "base-skills-reserve-p1-a099",
+    "arm": "A099",
+    "block": "2a69836535cc68bee247e627ecfa0db53929780b02bd8e435772eef5e84f0f1c",
+    "cap": 30500,
+    "hashes": [
+      "783089846fa9ad2a94e69e9b5776a25d9505a5b5d65bf1a2e0e1323bc8bdf8a7",
+      "3581d46d36a1bf8bac0b27ca6adbff3797bcc0e67927c7cff5979b669614b7b1",
+      "4238044d4bb4b037dfe4ec3ac5567931b743fac97ec86c1c36695301ab58c7d5",
+      "0fced5914e6c692b7a05dee57e8fccadf95eb5283776559baf52a0b6182538a9",
+      "d64c9ea11642f059308a99687c7bba25b7cc7a31bd8d0e1258c0186391db8f3a",
+      "3e981ee5f370c3d8e647627a1662ec7401e0b9ee10f237996606002009862c65",
+      "7bcc6d535573939cdbb408918bd1e22e173256d8b798db2fa281b3eda398105e",
+      "371f17df579b885cab24bcd8b3d1492a46514fb8acbd38ce917a8cb1efd5c875",
+      "f8266b4c343500703a5eed2007496c06e9d7edeef673af27672a0cda0b4454a4",
+      "5e3ec951e4a7938c77189824c59e91299883e09418104c65f8bc77c6847ed64d"
+    ],
+    "lane": "workflow_ops",
+    "model": "deepseek/deepseek-v4-pro-0813",
+    "prefix": "JP1099",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-p1-a125",
+    "arm": "A125",
+    "block": "d954ab9fe03b89ead4f3f10e87230fa9df4508dddb59f0bf9d59ad78ff2d334c",
+    "cap": 91500,
+    "hashes": [
+      "d2b37dc44e8f846a32b5ea2fb653a4c2f652027ffe24e27231957f69e6773e8a",
+      "74a91c2ccc3c409b77b06b46733d5dacc591e22bf6fe38b410683702f039fa6f",
+      "3f8e80278951b13eafc1a14a2f1b34d239ec487ac0e3634e7248fec7daf25c6a",
+      "4bcefe43b829fa8507ee65568d4d5f5d1095d4577ca2100ad662b30bcbdebd45",
+      "0724c69d7ac6c79d9557216b8c84e31b5e8c0a1e567f13aee15e9d721274528b",
+      "b6aad1071f1bc72be5b4ca876156a2e9410457558dc061e10311da234d0973e3",
+      "0c634736cedcd3cd4aec0c112c08b15b4d263e9aeef0f589fe17f8d1e4b18920",
+      "b34c9e81fe8dc5581a80c52f5e98ba814a5e866a52c1ef85ac8c26be6ebbb411",
+      "6b91902bca9406066ca9b493d9ab2773e6f800237e6730b7233f078347865ac0",
+      "91747f3052c6a38442f986df2df94634a6b6d032f1111fc9a6926ff362e3da59"
+    ],
+    "lane": "workflow_ops",
+    "model": "moonshotai/kimi-k3.1-pro",
+    "prefix": "JP1125",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-p1-a129",
+    "arm": "A129",
+    "block": "ce81fe8862d8ca04d3ca07ef79cb3740fbc1760ddb42e8ff9438461b15e61381",
+    "cap": 7000,
+    "hashes": [
+      "57f5bbeadc8b3326cb3c0784dd2d14c53dc4e57fc1fc38196d120a6be004acbf",
+      "7cb496058cf005d7450ad249f656a9d3796bb00c632bc09c7090420dae05f913",
+      "34a931499acc7c83370e74824c34f362a8a71081122ca7cb3c70590628d0e789",
+      "2c130937880d3a39000b0da035993aa5f7baa0d0b7276c6638fcbd1cf3ae5124",
+      "df8606803007a6ff4ebde52507cbb4de42b0b98359ee438a3b645a50736d70c4",
+      "becd93a8c4c0ebc64f5dcc406fa4dea36b86a34f08cb2a557dfc7b248f0168e0",
+      "afe0cdd20edaec2b2efd3663a18da6cb5d04393477171ab221306d2fe37d5f04",
+      "0b65fa09cfd74aab69184ca93a541906480dc2636f18cab9053f6619d57c4eaa",
+      "50344301f6bb0567977c54f90f0e813b8aaea7664f368ac64816596b836ac11f",
+      "7e354a32082d3756ad07a6308062e82e1f995d6e2b6fa8a93d57d734c71f7c14"
+    ],
+    "lane": "workflow_ops",
+    "model": "openai/gpt-6-luna",
+    "prefix": "JP1129",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-p1-a134",
+    "arm": "A134",
+    "block": "b2a17e1e452255253be282b2122252dbe8cbbb3e94870487184d1c502bb368d5",
+    "cap": 1500,
+    "hashes": [
+      "881a6d15772e4e0634631ce5eb44da346956e46884e22c89d5bfe6ae2033d83d",
+      "9d792d78536b4838dcb5009b0f76836b3156af609745cc52f4c36a4d336d02c8",
+      "0ae3a48b276b177442159d3e6cdd499d4fffeea6ac569d3946c0aa4bfe632342",
+      "5e7e465318255bf0e69cea0fa1468c8f516fd0a0220de47d41af8bb3657fe06c",
+      "87f60c75bc0987a7a921435018f1dc01a3514e49aa19eb102c7905b9cd75c200",
+      "2196aea0c236f1a27df159bb0676f6a4183c1203559a48616fb7a7da6d8e786d",
+      "02f8636c3c8f1c349806d05a6ed8dc822792cf42affaac22661c932ca3431ade",
+      "4fa3179f7874ff44e326f205655c83fabf0afd4f8bb12e40e63894510b2595ae",
+      "6af104073878513365fb329dac4c3684f3f5d563beca7040bc899e522184829c",
+      "2500c0afa7efb7279a56319eeb58662b5c2422d8e6954a7da2e3fa188f8cdf72"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-mini",
+    "prefix": "JP1134",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-p1-a140",
+    "arm": "A140",
+    "block": "f8d1ccb463da4a692b42e29547af5669a8b9a41596afa2d69809ec4fc653411b",
+    "cap": 14500,
+    "hashes": [
+      "eee34315dc2df745f02231940955a2d4ecd19b63e769fa3a8a90027c4bc451b3",
+      "a9dcff934855a407260ee85aaa028277cbd7dbdbc22a07c61cb26045c091f6e0",
+      "0ac49b94657ea57e5abf880cef3f5b8579c6c0438c7acaee9a5d841f4c1fcf1a",
+      "22be0f79b422561a03869170b74f3613e6acc9a8fb2db1d28cb8e4b8c7830ace",
+      "7c80977ffaae52e8add54784906a31a2d3a1102037bfa609232fd72de86e3a7e",
+      "2c8a19a49eda9968a426487b827685033af1394989cbfdb24db622ca9083e065",
+      "f71e962e109f8d76869cac4434adf621531d71a59bed21637ed993c7090ebf97",
+      "d3631e3b54fcc4398eeaa44fc22bdaf6f30566213bad547b5ce12f1ce0518b9b",
+      "dfe135de0f2a1b04795b2a7deda8ec6b673879b6a6410b541bb66c8fe169826a",
+      "78e53bd4ccb6c6bc5859616b51bc0c6282a8613047abd8223edba4d94df68003"
+    ],
+    "lane": "workflow_ops",
+    "model": "thinkingmachines/inkling-2-small",
+    "prefix": "JP1140",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  },
+  {
+    "ID": "base-skills-reserve-p1-a113",
+    "arm": "A113",
+    "block": "2add799fc4f749cfa44144e4edcc884921d16af245c32cf497b6d56ab41f2d4f",
+    "cap": 11000,
+    "hashes": [
+      "6a7c1ac2474c17c9c1105806e4935bc11df835c51c971db9227bf3cd32077f16",
+      "cfdd6162f650bdf509dc4331c31c1bc4056d62343f95f073a20736b31f79bc6f",
+      "8d6facc27e70bc4212198ac213a9c874972c72812e7b35cb8e1ce35948d3b213",
+      "3e093b457f807d9589dff01bd3cff054752f0847363629b4a4ce97bff8495792",
+      "b5972ab3f09218a0f65aa0ee59fc6d04fb0836cb2879af387472454733afb2e5",
+      "c7145f0eead69a5ba0db38777e69aaa5e48528dc5a2abe95da9bccab4e0ad976",
+      "39fd43bf9c2cd83b8133a8b392abc675ce06fc442e6818a8fbec25d36b0f574a",
+      "77b57dbe2d66fa31d71a98237afbaa291ce43ab84163147f90ee6f476a8c0b0d",
+      "fca0d301b62b62db2e30d275c42af39ed300ebd2b21ff1bf4dd8cff31cf589ec",
+      "c292f4fe34582551010b76b4aab9356e89b5defb0659e9a074a1b358be8c60ef"
+    ],
+    "lane": "workflow_ops",
+    "model": "deepseek/deepseek-v4.1-flash-1214",
+    "prefix": "JP1113",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 8192
+  }
+]

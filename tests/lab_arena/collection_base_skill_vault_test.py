@@ -33,11 +33,11 @@ def _consume(monkeypatch, document, calls):
     token = "base-skill-vault-token" * 4
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
-    monkeypatch.setattr(
-        collection_vault,
-        "route_prices",
-        lambda *args, **kwargs: dict.fromkeys(broker.PRICED_COMPONENTS, "0"),
-    )
+    def evaluation_price(*args, **kwargs):
+        assert kwargs.get("scorecard") is True
+        return dict.fromkeys(broker.PRICED_COMPONENTS, "0")
+
+    monkeypatch.setattr(collection_vault, "route_prices", evaluation_price)
 
     def rpc(name, params):
         calls.append((name, params))

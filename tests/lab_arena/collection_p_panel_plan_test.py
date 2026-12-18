@@ -133,6 +133,7 @@ BATCHES = {
     "serving_glm53flash_inceptron_p10": "pool-fca39d3b813ea9f77a973980c597999e9481dad47c75c115198194d34355ffb6",
     "serving_pro_nebius_p10_r3": "pool-640999a045b1e6a7a4391f1fd713f191c11a02ec3d7b398ccab4f0067f2659fb",
     "serving_kimi_p10_r3": "pool-50259ee5e9ae161d7841d8da84777054eaf333a523e58373a567e7d016716bfc",
+    "serving_pro_nebius_p8": "pool-370ea8e2e2aeef2c5590ad78aea8506ac359c5e33194b45786402c21b094b544",
 }
 # The six open teachers, as three pairs: (model, route, revision, per-run cap in micro-USD).
 TEACHERS = {
@@ -184,8 +185,9 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
     elif stage.startswith("flash1214_pick_"):
         assert routes == {flash: spec.PICK_ROUTES[stage.split("_")[2]]}
         assert routes[flash] in campaign.live_routes(flash, off)
-    elif stage in spec.PRO_PICK_STAGES or stage == "serving_pro_nebius_p10_r3":
-        assert routes == {ranked_campaign.DEEPSEEK_V4_PRO: (spec.PRO_PICK_TABLE | spec.SERVING_P10_TABLE)[stage][1]} != current
+    elif stage in spec.PRO_PICK_STAGES or stage in ("serving_pro_nebius_p10_r3", "serving_pro_nebius_p8"):
+        assert routes == {ranked_campaign.DEEPSEEK_V4_PRO: (spec.PRO_PICK_TABLE | spec.SERVING_P10_TABLE
+                                                            | spec.SERVING_P8_TABLE)[stage][1]} != current
         assert routes[ranked_campaign.DEEPSEEK_V4_PRO] in campaign.live_routes(ranked_campaign.DEEPSEEK_V4_PRO)
     elif stage in ("serving_glm53flash_inceptron_p9", "serving_glm53flash_inceptron_p10"):
         assert routes == {ranked_campaign.GLM_53_FLASH: "inceptron/fp8"} != current
@@ -200,7 +202,7 @@ def test_every_stage_offer_still_loads_under_its_frozen_id(stage):
         assert (loaded.batch_id, loaded.routes) == (batch, routes)
         assert len(loaded.slots) == len(manifest["cases"]) * len(manifest["arms"]) == len(spec.plan(stage)[2])
     assert worker.stage_batches() == {BATCHES[name]: name for name in spec.ALL_STAGES}
-    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 116
+    assert len(set(BATCHES.values())) == len(BATCHES) == len(spec.ALL_STAGES) == 117
     assert spec.ALL_STAGES[:2] == spec.STAGES == ("price_check", "remainder")
 
 

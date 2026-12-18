@@ -3067,3 +3067,39 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     for r in studies:
         if r.prefix[1:3] in ("R6", "P7") and r.arm in ("A134", "A140", "A256"):
             check_skill_lease(r)
+
+    # Migration 1023: step 2 of the open serving screen registers V4 Pro on heldout-P8 (v2) on step 1's nebius/fp8
+    # route, after 1022, and approves its two-unit canary, pilot units 3-10 one slot per scope, then ten-slot scopes.
+    install(p, 1023)
+    install(p, 1023)
+    p8_purpose = "SN71 P-panel open-serving step 2 DeepSeek-V4-Pro nebius/fp8 provider-default heldout-P8 %"
+    assert p.sql(pro_sql, (True, p8_purpose), owner=True) == [28, 200, 30_000_000]
+    assert p.sql(pro_sql, (True, r3_purpose), owner=True) == [14, 97, 14_550_000]
+    stage = "serving_pro_nebius_p8"
+    _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+    nb_routes = collection_p_panel_spec.stage_routes(stage)
+    (model, route), = nb_routes.items()
+    assert (model, route) == (ranked_campaign.DEEPSEEK_V4_PRO, "nebius/fp8")
+    named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                            collection_p_panel_spec.stage_caps(stage), nb_routes)
+    assert claim_named(stage, model) is None
+    with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+        prioritize(stage, "slots:2-10", True)
+    canary = prioritize(stage, "canary", True)
+    assert (canary["applied"], canary["slot_count"]) == (True, 2)
+    nb_cases = named_rosters[stage][1]
+    for slot in (0, 1):
+        job = claim_named(stage, model)
+        assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+            nb_batch, slot, nb_cases[slot], 150_000)
+        settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                    roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+    assert p.sql(canary_sql, (nb_batch,), owner=True) is True
+    assert claim_named(stage, model) is None
+    pilot = prioritize(stage, "slots:2-3", True)
+    assert (pilot["applied"], pilot["slot_count"]) == (True, 1)
+    job = claim_named(stage, model)
+    assert (job["batch_id"], job["slot"], job["scenario_id"]) == (nb_batch, 2, nb_cases[2])
+    settle_eval(job, route, f"p-panel-{stage}-2", extra_turn_allowed=True,
+                roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+    assert claim_named(stage, model) is None

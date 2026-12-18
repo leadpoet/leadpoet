@@ -1705,3 +1705,52 @@ def test_step1_kimi_r3_retries_kimis_interrupted_units_after_the_pro_r3_tail():
         covered += [slot[1] for slot in receipt["slots"]]
     assert covered == [0, 1] + retry + list(range(141, 200))
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests + old_digests)
+
+
+def test_step2_registers_v4_pros_heldout_p8_roster_after_the_kimi_r3_tail():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-open-serving-p8-step2-pro-roster.sql")
+    (tail,) = SCRIPTS.glob("*-open-serving-p10-step1-kimi-r3-roster.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql = _sql(path)
+    assert number > int(tail.name.split("-", 1)[0]) and _numbers().count(number) == 1
+    names = _constants(sql)
+    (stage,) = spec.SERVING_P8_STAGES
+    assert stage == "serving_pro_nebius_p8" and stage not in spec.RETIRED_STAGES
+    old = (spec.SERVING_STAGES + spec.PRO_PICK_STAGES + spec.SERVING_P10_STAGES[:4] + spec.GLM53_FLASH_STAGES
+           + spec.GLM53_FLASH_RECOVERY_STAGES + ("serving_pro_nebius_p10_r3", "serving_kimi_p10_r3"))
+    assert all(names["pp_" + name] == spec.batch_id(name) for name in (stage,) + old)
+    assert len(old) == 19 and "))<>19" in sql and "strpos(body,pp_serving_kimi_p10_r3)=0" in sql
+    assert (f"THEN RAISE EXCEPTION 'migration {number} requires migrations 993, 995, 1002, 1006, 1007, 1009, 1016 "
+            "and 1018'; END IF;") in sql
+    # V4 Pro on step 1's route, provider-default reasoning, on Stage 1's 200 heldout-P8 units under protocol v2,
+    # in the order Stage 1's rerun (its Sonnet and Mini controls) and the Opus arm ran them.
+    (model, route), = spec.stage_routes(stage).items()
+    assert (model, route) == (ranked_campaign.DEEPSEEK_V4_PRO, "nebius/fp8")
+    assert spec.stage_routes(stage) == spec.stage_routes("serving_pro_nebius_p10_r3")
+    manifest, _, slots = spec.plan(stage)
+    assert manifest["cases_sha256"] == "f11a1510506bfdad140bbbde0532ffbb6382eebff121e8348c7c4fd6187ea947"
+    assert (manifest["experiment"], manifest["use"], manifest["split"]) == (
+        "open-serving-confirm-v1", "evaluation_only", "open_serving_screen")
+    assert spec.stage_protocol(stage) == "v2" and not spec.stage_reasoning_off(stage) and spec.canary_size(stage) == 2
+    units = re.search(r"^ units constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+    stage1 = [slot[2] for slot in spec.plan("rerun")[2][::2] if slot[2].startswith("PH8-")]
+    assert json.loads(units) == [slot[2] for slot in slots] == stage1 == [slot[2] for slot in spec.plan("opus_p8")[2]]
+    assert f"(pp_{stage},'{model}','{route}')" in sql and f"(pp_{stage},'{model}')" in sql
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    # It retires nothing and disables no approval.
+    assert "DELETE " not in sql.upper() and "UPDATE " not in sql.upper()
+    # The two-unit canary, pilot units 3-10 one slot per scope (concurrency 1), then ten-slot scopes to unit 200.
+    scopes = ["canary"] + [f"slots:{a}-{a + 1}" for a in range(2, 10)] + [f"slots:{a}-{a + 10}" for a in range(10, 200, 10)]
+    assert "<> 28 THEN" in sql
+    digests, covered = [], []
+    for scope in scopes:
+        receipt, summary = preview(stage, scope)
+        n = len(receipt["slots"])
+        assert n <= 10 and f"('{summary['scope_sha256']}','SN71 P-panel open-serving step 2 DeepSeek-V4-Pro " in sql
+        assert f"{n},{150_000 * n}::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+        covered += [slot[1] for slot in receipt["slots"]]
+    assert covered == list(range(200))
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests)

@@ -102,6 +102,11 @@ GLM53_RECOVERY = {"serving_glm53flash_p9_r2": ("contact-P9", "near-ai/fp8"),
 # The read moved to inceptron/fp8 (LAB COORDINATOR, December 18) with one-slot canaries: its pilot runs at concurrency 1.
 for _stage, (_panel, _route) in GLM53_RECOVERY.items():
     STAGES[_stage] = (_panel, "v1", GLM53, _route, False, 1 if _route == "inceptron/fp8" else 2)
+# Step 2 of the open serving screen (Poet card open-serving-confirm-2026-12-17): V4 Pro on heldout-P8 (v2), on the
+# route step 1 read contact-P10 on.
+SERVING_P8 = {"serving_pro_nebius_p8": (PRO, "nebius/fp8")}
+for _stage, (_model, _route) in SERVING_P8.items():
+    STAGES[_stage] = ("heldout-P8", "v2", _model, _route, False, 2)
 CAPS = {stage: 11_500 if stage in GLM53_STAGES else 11_200 if stage in GLM53_RECOVERY else 150_000 for stage in STAGES}
 RETIRED = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off", "flash1214_p10", "flash1214_p9", "flash1214_p8",
            "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
@@ -149,11 +154,12 @@ def test_each_single_model_stage_runs_its_panel_once_at_the_capped_slot(stage):
     assert manifest["settings"]["provider_reasoning"] == reasoning
     assert manifest["settings"]["action_protocol"] == cases.ACTION_PROTOCOLS[protocol]
     experiment = (spec.GLM53_FLASH_EXPERIMENT if stage in GLM53_STAGES or stage in GLM53_RECOVERY else spec.SERVING_P10_EXPERIMENT
-                  if stage in SERVING_P10 else spec.SERVING_EXPERIMENT
+                  if stage in SERVING_P10 else spec.SERVING_P8_EXPERIMENT if stage in SERVING_P8 else spec.SERVING_EXPERIMENT
                   if stage in SERVING or stage in PRO_PICK else spec.OFF_EXPERIMENT)
     assert (manifest["experiment"], manifest["use"], manifest["mode"], manifest["reward_rate_bps"]) == (
         experiment, "evaluation_only", "live", 13000)
     assert manifest["split"] == ("open_serving_screen" if stage in SERVING or stage in PRO_PICK or stage in SERVING_P10
+                                 or stage in SERVING_P8
                                  or stage in GLM53_STAGES or stage in GLM53_RECOVERY else "open_teacher_reasoning_off_read"
                                  if off else "open_teacher_provider_default_read")
     # Same units, in the same order, as the frontier arm's roster for this panel.
@@ -320,7 +326,7 @@ def test_each_request_is_bound_to_its_own_stage_batch_and_priced_on_its_route(ga
     # Flash 1214, GLM 5.4 and MiniMax M3 are off any ranked route, so their own roster prices them (strict zero
     # retention, no allowance), as are V4 Pro's re-pilot routes. Kimi and V4 Pro on their ranked routes are priced as
     # every ranked evaluation.
-    pick_route = stage in PRO_PICK or stage.startswith("serving_pro_nebius_p10")
+    pick_route = stage in PRO_PICK or stage.startswith("serving_pro_nebius_p")
     assert gate == [(model, route, stage if model in (FLASH, GLM, MINIMAX, GLM53) or pick_route else None)]
 
 
@@ -353,9 +359,11 @@ REFUSALS = {
     "minimax_fp8_without_structured_output": (lambda: _doc(MINIMAX, P9, off=False, route="parasail/fp8"), "policy"),
     "kimi_default_off_its_route": (lambda: _doc(KIMI_K31_PRO, P9, off=False, route="fireworks"), "policy"),
     # V4 Pro's re-pilot routes carry provider-default reasoning on contact-P9, and nebius/fp8 on contact-P10 too (its
-    # own step 1 stage); no other route is admitted, and none on heldout-P8.
+    # own step 1 stage), and on heldout-P8 (v2) too (its step 2 stage); no other route is admitted.
     "pro_pick_p10_coreweave": (lambda: _doc(PRO, P10, off=False, route="coreweave/fp8"), "policy"),
-    "pro_pick_p8": (lambda: _doc(PRO, P8, off=False, route="nebius/fp8", protocol="v2"), "policy"),
+    "pro_pick_p8_coreweave": (lambda: _doc(PRO, P8, off=False, route="coreweave/fp8", protocol="v2"), "policy"),
+    "pro_ranked_route_p8": (lambda: _doc(PRO, P8, off=False, route="deepinfra/fp8", protocol="v2"), "policy"),
+    "pro_nebius_p8_off": (lambda: _doc(PRO, P8, off=True, route="nebius/fp8", protocol="v2"), "wire"),
     "pro_nebius_p10_off": (lambda: _doc(PRO, P10, off=True, route="nebius/fp8"), "wire"),
     # Kimi's step 1 stage runs contact-P10 on deepinfra/bf16 only.
     "kimi_default_p10_off_its_route": (lambda: _doc(KIMI_K31_PRO, P10, off=False, route="fireworks"), "policy"),
@@ -420,7 +428,7 @@ def test_flash_1214_is_priced_only_under_the_strict_filter(monkeypatch):
 def test_the_serving_models_are_priced_only_under_the_strict_filter_at_their_reviewed_tariffs():
     from lab_arena import collection_prices
 
-    for stage, (model, route) in (SERVING | SERVING_P10).items():
+    for stage, (model, route) in (SERVING | SERVING_P10 | SERVING_P8).items():
         assert model not in collection_prices.SAFETY_RETENTION_ROSTERS.values()
         assert not collection_prices.safety_retention_allowed(stage, spec.stage_routes(stage), model)
         assert spec.stage_routes(stage) == {model: route} in ranked_campaign.EVALUATION_ROUTE_SETS

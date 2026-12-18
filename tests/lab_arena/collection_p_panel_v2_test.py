@@ -1503,7 +1503,7 @@ def test_glm53_flash_recovery_retries_p9_once_and_holds_the_fallback_within_the_
         assert (model, route) == ("z-ai/glm-5.3-flash", routes[stage])
         assert spec.stage_caps(stage) == {model: 11_200} and spec.stage_caps(other) == {model: 11_500}
         assert f"(pp_{stage},'{model}','{route}',{name}," in sql and f"(pp_{stage},'{model}','^PC" in sql
-        assert not spec.stage_reasoning_off(stage) and spec.canary_size(stage) == 2
+        assert not spec.stage_reasoning_off(stage) and spec.canary_size(stage) == (2 if stage.endswith("_r2") else 1)
         assert spec.stage_arms(stage)[:3] == spec.stage_arms(other)[:3]
     # The fallback pays only on its own stages, at its own ceiling; the near-ai stages keep the model's ceiling.
     assert campaign.provider_policy("z-ai/glm-5.3-flash", False, "inceptron/fp8")["max_price"] == {
@@ -1522,6 +1522,15 @@ def test_glm53_flash_recovery_retries_p9_once_and_holds_the_fallback_within_the_
     expected += [("serving_glm53flash_inceptron_p9", "canary"), ("serving_glm53flash_inceptron_p10", "canary")]
     assert "<> 12 THEN" in sql
     digests = []
+    import scripts.collection_p_panel as plan_cli
+    sized = plan_cli.canary_size
+    # 1009 approved two-slot inceptron canaries; 1012 replaced them with one-slot canaries (concurrency 1).
+    plan_cli.canary_size = lambda stage: 2 if stage in spec.GLM53_FLASH_RECOVERY_STAGES else sized(stage)
+    try:
+        previews = {(stage, scope): plan_cli.preview(stage, scope) for stage, scope in expected}
+    finally:
+        plan_cli.canary_size = sized
+    preview = lambda stage, scope: previews[stage, scope]
     for stage, scope in expected:
         receipt, summary = preview(stage, scope)
         n = len(receipt["slots"])
@@ -1535,3 +1544,48 @@ def test_glm53_flash_recovery_retries_p9_once_and_holds_the_fallback_within_the_
     assert total == 4_607_800 and total * 13_000 // 10_000 <= 6_000_000
     assert f"<> {total - 23_000} THEN RAISE EXCEPTION 'GLM 5.3 Flash approvals exceed the card cap'" in sql
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql)) - {d for d, _, _ in old_p9}) == sorted(digests)
+
+
+def test_glm53_flash_inceptron_read_disables_unused_approvals_and_serializes_the_pilot():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-glm53-flash-inceptron-read-approvals.sql")
+    (prior,) = SCRIPTS.glob("*-glm53-flash-p9-retry-and-fallback-rosters.sql")
+    (first,) = SCRIPTS.glob("*-glm53-flash-contact-rosters.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql, prior_sql, first_sql = _sql(path), _sql(prior), _sql(first)
+    assert number > int(prior.name.split("-", 1)[0]) and _numbers().count(number) == 1
+    assert "DELETE " not in sql.upper() and "CREATE " not in sql.upper() and "collection_jobs" not in sql
+    _, ip9, ip10 = spec.GLM53_FLASH_RECOVERY_STAGES
+    assert spec.GLM53_FLASH_SERIAL_STAGES == (ip9, ip10)
+    assert spec.canary_size(ip9) == spec.canary_size(ip10) == 1
+    row = r"\('([0-9a-f]{64})','(SN71 P-panel GLM-5\.3-Flash [^']*)',(\d+),(\d+)::bigint\)"
+    old_p10 = {(d, int(n), int(c)) for d, purpose, n, c in re.findall(row, first_sql)
+               if "near-ai/fp8 provider-default contact-P10 " in purpose}
+    retry = {purpose: (d, int(n), int(c)) for d, purpose, n, c in re.findall(row, prior_sql)}
+    unreleased = {v for purpose, v in retry.items() if "near-ai/fp8 retry" in purpose and " block " in purpose}
+    two_slot = {v for purpose, v in retry.items() if "inceptron/fp8" in purpose}
+    issued = sum(c for purpose, (_, _, c) in retry.items() if "near-ai/fp8 retry" in purpose and " pilot " in purpose)
+    assert (len(old_p10), len(unreleased), len(two_slot), issued) == (10, 8, 2, 112_000)
+    update = sql[sql.index("UPDATE arena_ops.approved_scopes SET enabled=false"):sql.index("INSERT INTO")]
+    disabled = {(d, int(n), int(c)) for d, n, c in re.findall(r"\('([0-9a-f]{64})',(\d+),(\d+)::bigint\)", update)}
+    assert disabled == old_p10 | unreleased | two_slot
+    expected = [(ip9, "canary")] + [(ip9, f"slots:{k}-{k + 1}") for k in range(1, 10)]
+    expected += [(ip9, f"slots:{a}-{min(a + 25, 200)}") for a in range(10, 200, 25)]
+    expected += [(ip10, "canary"), (ip10, "slots:1-25")] + [(ip10, f"slots:{a}-{a + 25}") for a in range(25, 200, 25)]
+    digests, caps = [], 0
+    for stage, scope in expected:
+        receipt, summary = preview(stage, scope)
+        n = len(receipt["slots"])
+        # The P9 pilot (units 1-10) is released one slot at a time, so it runs at concurrency 1.
+        assert n == 1 or stage == ip10 or int(scope[6:].split("-")[0]) >= 10
+        assert f"('{summary['scope_sha256']}','SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default " in sql
+        assert f"{n},{11_200 * n}::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+        caps += summary["maximum_inference_microusd"]
+    assert len(digests) == 27 and caps == 400 * 11_200 == 4_480_000
+    # Every approval of the card: 1006's issued P9 canary, the retry's issued canary and pilot, and these.
+    total = 23_000 + issued + caps
+    assert total == 4_615_000 and total * 13_000 // 10_000 <= 6_000_000
+    assert f"<> {issued + caps} THEN RAISE EXCEPTION 'GLM 5.3 Flash approvals exceed the card cap'" in sql
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql)) - {d for d, _, _ in disabled}) == sorted(digests)

@@ -2878,8 +2878,11 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                                 collection_p_panel_spec.stage_caps(stage), nb_routes)
         assert claim_named(stage, model) is None
         if stage != "serving_glm53flash_p9_r2":
+            # 1012 moves the read here with one-slot canaries; 1009's two-slot canaries no longer match a receipt.
+            assert collection_p_panel_spec.canary_size(stage) == 1
             with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
                 prioritize(stage, "slots:2-10", True)
+            continue
         canary = prioritize(stage, "canary", True)
         assert (canary["applied"], canary["slot_count"]) == (True, 2)
         nb_cases = named_rosters[stage][1]
@@ -2893,6 +2896,34 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert claim_named(stage, model) is None
     pilot = prioritize("serving_glm53flash_p9_r2", "slots:2-10", True)
     assert (pilot["applied"], pilot["slot_count"]) == (True, 8)
+
+    # Migration 1012: LAB COORDINATOR moved the read to inceptron/fp8 after near-ai's pilot failed delivery. It disables
+    # (never deletes) 1006's near-ai P10 approvals, the retry's unreleased blocks and 1009's two-slot inceptron canaries,
+    # and approves the inceptron read one slot per release through the pilot, within the card's 6.00 USD.
+    install(p, 1012)
+    install(p, 1012)
+    assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash %",), owner=True) == [29, 410, 4_592_000]
+    assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash near-ai/fp8 provider-default contact-P10 %",), owner=True) == [0, 0, 0]
+    assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash inceptron/fp8 %",), owner=True) == [27, 400, 4_480_000]
+    assert (4_592_000 + 23_000) * 13_000 // 10_000 <= 6_000_000
+    with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+        prioritize("serving_glm53flash_p9_r2", "slots:10-35", True)
+    with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+        prioritize("serving_glm53flash_p10", "canary", True)
+    for stage in collection_p_panel_spec.GLM53_FLASH_SERIAL_STAGES:
+        nb_batch, nb_cases = named_rosters[stage][0], named_rosters[stage][1]
+        (model, route), = named_rosters[stage][4].items()
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, "slots:2-10", True)
+        for scope, slot in (("canary", 0), ("slots:1-2", 1)) if stage.endswith("_p9") else (("canary", 0),):
+            released = prioritize(stage, scope, True)
+            assert (released["applied"], released["slot_count"]) == (True, 1)
+            job = claim_named(stage, model)
+            assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+                nb_batch, slot, nb_cases[slot], 11_200)
+            settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                        roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+            assert claim_named(stage, model) is None
 
     # Existing scopes remain fixed. Only new exact reservation windows may receive claims.
     prior_ids.extend(r.batch_id() for r in BUDGET_ROSTERS)

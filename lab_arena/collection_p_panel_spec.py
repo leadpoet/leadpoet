@@ -105,6 +105,11 @@ slot per unit, each bound to its batch by name:
   retries the same units on the same route once, and `serving_glm53flash_inceptron_p9` and `_p10` hold the card's
   fallback route (inceptron/fp8, fixed before any reply), each slot capped at 11,200 micro-USD so that every approved
   scope of the card stays within its 6.00 USD of subnet emissions.
+* Step 2 of the open serving screen (Poet-26B card open-serving-confirm-2026-12-17, `SERVING_P8_STAGES`):
+  `serving_pro_nebius_p8`, DeepSeek V4 Pro alone on nebius/fp8 (step 1's route) at provider-default reasoning, once on
+  each of Stage 1's 200 frozen heldout-P8 units under action protocol v2, with the serving stages' settings, 0.15 USD
+  slot cap and two-unit canary. It is the only named stage that admits V4 Pro on heldout-P8, and only on nebius/fp8.
+  Evaluation only; no reply enters a training store.
 """
 
 from __future__ import annotations
@@ -220,6 +225,11 @@ GLM53_FLASH_CAP_MICROUSD = 11_500
 # card's 4,615,384 micro-USD of provider charges (6.00 USD of subnet emissions at 13,000 bps): 1006's spent P9 canary
 # (23,000) and P10 roster (2,300,000), the retry roster (200 x 11,200) and the two fallback canaries (4 x 11,200).
 GLM53_FLASH_RECOVERY_CAP_MICROUSD = 11_200
+SERVING_P8_EXPERIMENT = "open-serving-confirm-v1"
+# Step 2 of the open serving screen (December 18): V4 Pro alone on heldout-P8 (v2), on the route step 1 read P10 on:
+# stage -> (model, route).
+SERVING_P8_TABLE = {"serving_pro_nebius_p8": (route.DEEPSEEK_V4_PRO, SERVING_P10_TABLE["serving_pro_nebius_p10_r3"][1])}
+SERVING_P8_STAGES = tuple(SERVING_P8_TABLE)
 SOLO_STAGES_TABLE = {
     "pro_p10_off": ("contact-P10", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
     "pro_p9_off": ("contact-P9", "v1", route.DEEPSEEK_V4_PRO, True, _PRO_ROUTE),
@@ -252,6 +262,7 @@ SOLO_STAGES_TABLE |= {stage: ("contact-P9", "v1", model, False, tag)
 SOLO_STAGES_TABLE |= {stage: ("contact-P10", "v1", model, False, tag) for stage, (model, tag) in SERVING_P10_TABLE.items()}
 SOLO_STAGES_TABLE |= {stage: (panel, "v1", model, False, tag)
                       for stage, (panel, model, tag) in (GLM53_FLASH_TABLE | GLM53_FLASH_RECOVERY_TABLE).items()}
+SOLO_STAGES_TABLE |= {stage: ("heldout-P8", "v2", model, False, tag) for stage, (model, tag) in SERVING_P8_TABLE.items()}
 # Each route's six Poet PR 724 stages, contact-P10 reasoning off (its canary) first.
 PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _FLASH_PANELS) for name in PICK_ROUTES}
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
@@ -398,6 +409,8 @@ def stage_arms(stage: str):
         return SERVING_EXPERIMENT, "open_serving_screen", "contact-P9", (PRO_PICK_TABLE[stage][0],)
     if stage in SERVING_P10_STAGES:
         return SERVING_P10_EXPERIMENT, "open_serving_screen", "contact-P10", (SERVING_P10_TABLE[stage][0],)
+    if stage in SERVING_P8_STAGES:
+        return SERVING_P8_EXPERIMENT, "open_serving_screen", "heldout-P8", (SERVING_P8_TABLE[stage][0],)
     if stage in GLM53_FLASH_STAGES + GLM53_FLASH_RECOVERY_STAGES:
         panel, model, _ = (GLM53_FLASH_TABLE | GLM53_FLASH_RECOVERY_TABLE)[stage]
         return GLM53_FLASH_EXPERIMENT, "open_serving_screen", panel, (model,)
@@ -559,7 +572,7 @@ def load(raw):
 __all__ = ["StageRoster", "ACTION_PROTOCOL", "ALL_STAGES", "EXPERIMENT", "FRONTIER_CAPS_MICROUSD",
            "FRONTIER_EXPERIMENT", "FRONTIER_PANELS", "FRONTIER_STAGES", "GLM53_FLASH_CAP_MICROUSD",
            "GLM53_FLASH_EXPERIMENT", "GLM53_FLASH_RECOVERY_CAP_MICROUSD", "GLM53_FLASH_RECOVERY_STAGES", "GLM53_FLASH_RECOVERY_TABLE", "GLM53_FLASH_STAGES", "GLM53_FLASH_TABLE", "NAMED_STAGES", "OFF_CANARY_SLOTS", "OFF_EXPERIMENT",
-           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "PRO_PICK_STAGES", "PRO_PICK_TABLE", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_P10_EXPERIMENT", "SERVING_P10_STAGES", "SERVING_P10_TABLE", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
+           "OFF_PANELS", "OFF_STAGES", "PICK_ROUTES", "PICK_STAGES", "PRO_PICK_STAGES", "PRO_PICK_TABLE", "RERUN_PANELS", "RETIRED_STAGES", "SCHEMA", "SERVING_EXPERIMENT", "SERVING_P10_EXPERIMENT", "SERVING_P10_STAGES", "SERVING_P10_TABLE", "SERVING_P8_EXPERIMENT", "SERVING_P8_STAGES", "SERVING_P8_TABLE", "SERVING_STAGES", "SERVING_TABLE", "SOL_CAPS_MICROUSD", "SOL_MANIFEST_FIELDS",
            "GLM53_FLASH_SERIAL_STAGES", "SOL_PANELS", "SOL_STAGE_ROUTES", "SOL_STAGES", "SOLO_CANARY_SLOTS", "SOLO_CAP_MICROUSD", "SOLO_OFF_STAGES", "SOLO_STAGE_CAPS_MICROUSD",
            "SOLO_STAGES", "SOLO_STAGES_TABLE", "STAGES", "TEACHER_EXPERIMENT",
            "TEACHER_STAGES", "V2_STAGES", "CAPPED_SLOT_MICROUSD", "CAPPED_STAGES", "batch_id", "canary_size", "load",

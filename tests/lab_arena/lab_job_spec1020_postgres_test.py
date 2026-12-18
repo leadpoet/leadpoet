@@ -72,8 +72,9 @@ def test_caps_are_seeded_at_100_and_500_dollars(specs):
 
 
 @pytest.mark.parametrize("role", ["lab_arena_service", "service_role", "anon", "authenticated"])
-def test_no_runtime_role_can_raise_or_read_the_cap_table(specs, role):
-    for query in ("INSERT INTO public.lab_job_spec_caps(kind,cap_microusd,migration) VALUES('per_spec',999000000,'1020')",
+def test_no_runtime_role_can_read_or_write_the_cap_table(specs, role):
+    for query in ("SELECT count(*) FROM public.lab_job_spec_caps",
+                  "INSERT INTO public.lab_job_spec_caps(kind,cap_microusd,migration) VALUES('per_spec',999000000,'1020')",
                   "UPDATE public.lab_job_spec_caps SET cap_microusd=999000000",
                   "DELETE FROM public.lab_job_spec_caps"):
         with pytest.raises(specs.driver.Error, match="permission denied"):
@@ -81,7 +82,8 @@ def test_no_runtime_role_can_raise_or_read_the_cap_table(specs, role):
     assert run(specs, "SELECT public.lab_job_spec_cap_v1('per_spec')") == 100_000_000
 
 
-def test_even_the_owner_cannot_raise_a_cap_outside_a_migration(specs):
+def test_the_owner_tripwire_and_a_migration_style_cap_raise(specs):
+    # The boundary is privileges (above); this trigger catches an owner write made outside a migration.
     with pytest.raises(specs.driver.Error, match="lab_job_spec_caps_written_only_by_migration"):
         run(specs, "INSERT INTO public.lab_job_spec_caps(kind,cap_microusd,migration) VALUES('per_spec',999000000,'1020')",
             role="lab_arena_owner")
@@ -106,7 +108,7 @@ def test_register_refuses_a_spec_above_the_per_spec_cap(specs):
         registers(specs, document, slots)
 
 
-def test_register_holds_the_daily_cap_and_a_disabled_spec_frees_its_share(specs):
+def test_register_holds_the_daily_cap_and_disabling_never_frees_room(specs):
     first = None
     for index in range(5):
         document, slots = spec_document("day %d" % index)
@@ -116,9 +118,11 @@ def test_register_holds_the_daily_cap_and_a_disabled_spec_frees_its_share(specs)
     sixth, slots = spec_document("day 5")
     with pytest.raises(specs.driver.Error, match="lab_job_spec_over_daily_cap"):
         registers(specs, sixth, slots)
+    # A disabled spec may already have spent, so its commitment stays in the day's sum.
     run(specs, "SELECT public.lab_job_spec_disable_v1(%s,%s)", (first, "test"))
-    assert registers(specs, sixth, slots)["status"] == "registered"
     assert run(specs, "SELECT public.lab_job_spec_state_v1(%s)->'enabled'", (first,)) is False
+    with pytest.raises(specs.driver.Error, match="lab_job_spec_over_daily_cap"):
+        registers(specs, sixth, slots)
 
 
 def test_register_is_idempotent_and_never_edits(specs):
@@ -142,6 +146,11 @@ def test_register_is_idempotent_and_never_edits(specs):
     (lambda d, s: s[1].update(slot=7), "lab_job_spec_slots_invalid"),
     (lambda d, s: s[0].update(arm=1), "lab_job_spec_slots_invalid"),
     (lambda d, s: s[0].update(draw_cap_microusd=1), "lab_job_spec_slot_cap_invalid"),
+    (lambda d, s: s[0].update(slot=1.5), "lab_job_spec_slots_invalid"),
+    (lambda d, s: s[0].update(job_id="not-a-uuid"), "lab_job_spec_slots_invalid"),
+    (lambda d, s: s[0].update(draw_cap_microusd="lots"), "lab_job_spec_slots_invalid"),
+    # Path E is evaluation only: a direct RPC cannot pair an evaluation spec with a Path T arm.
+    (lambda d, s: d["arms"][0].update(path="T"), "lab_job_spec_document_invalid"),
 ])
 def test_register_refuses_malformed_documents_and_slots(specs, damage, reason):
     document, slots = spec_document("malformed", max_spend=1_000_000)
@@ -187,13 +196,16 @@ def test_usage_v2_is_bound_to_the_lease_and_the_receipt(specs):
         run(p, call, (job["job_id"], token, "generate-1", Json(dict(usage, generation_id="gen-other"))))
     with pytest.raises(p.driver.Error, match="invalid_collection_lease"):
         run(p, call, (job["job_id"], "sha256:" + "0" * 64, "generate-1", Json(usage)))
-    with pytest.raises(p.driver.Error, match="collection_usage_invalid"):
-        run(p, call, (job["job_id"], token, "generate-1", Json(dict(usage, plugin="web"))))
+    for bad in (dict(usage, plugin="web"), dict(usage, prompt_tokens=1.5), dict(usage, completion_tokens="30"),
+                dict(usage, finish_reason=7)):
+        with pytest.raises(p.driver.Error, match="collection_usage_invalid"):
+            run(p, call, (job["job_id"], token, "generate-1", Json(bad)))
     with pytest.raises(p.driver.Error, match="append-only"):
         run(p, "DELETE FROM public.collection_call_usage_v2", role="lab_arena_owner")
 
 
-def test_1020_touches_no_guard_or_reward_function(current):
+def test_1020_leaves_every_installed_guard_and_reward_function_unchanged(current):
+    # Some of these are created after the fixture's last migration; every one present must stay identical.
     guarded = ("collection_governed_claim_v1", "collection_verified_generator_bill_v1",
                "collection_reward_job_guard_v1", "collection_consume_evaluation_request_v1",
                "collection_dispatch_vault_reservation_v1", "collection_evaluation_job_guard_v1",

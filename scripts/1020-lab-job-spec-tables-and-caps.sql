@@ -6,10 +6,20 @@
 -- the claim branch is the one-time guard change (item 1, a later migration).
 --
 -- Nothing here touches a guard, reward, quote, settlement, weight or vault path, and no existing row,
--- table, function or grant changes. Every new table is append-only. Caps live in
--- lab_job_spec_caps: the service role has no privilege on it, no function writes it, and a trigger
--- refuses any insert that is not made by a migration naming itself (SET LOCAL lab_job_spec.cap_migration).
--- A higher cap is therefore a new reviewed migration that appends a row; the latest row per kind wins.
+-- table, function or grant changes. Every new table is append-only.
+--
+-- Caps live in lab_job_spec_caps. The boundary is privileges: no runtime role (lab_arena_service,
+-- service_role, anon, authenticated, PUBLIC) holds any privilege on it and no function writes it, so
+-- only an owner-member login (the migration login, arena_migrator) can append a row. The insert
+-- trigger is a tripwire against an accidental owner write outside a migration, not a security barrier.
+-- A higher cap is a new reviewed migration that appends a row; the latest row per kind wins.
+--
+-- What register enforces: a spec's max spend is at most the per-spec cap, and the max spend that specs
+-- registered in one UTC day commit (disabled ones included, so disabling never frees room) is at most
+-- the daily cap. That bounds new commitments per day, not spend per day. The claim branch (the
+-- one-time guard migration) must enforce actual spend: per spec, settled plus open reservations plus
+-- the draw within max_spend_microusd (the sum of slot draw caps may exceed it), and per UTC day across
+-- all specs within the daily cap.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='5s';
@@ -132,13 +142,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $cap1020$
  SELECT c.cap_microusd FROM public.lab_job_spec_caps c WHERE c.kind=p_kind ORDER BY c.cap_id DESC LIMIT 1
 $cap1020$;
 
--- The specs registered in this UTC day, still enabled, commit at most the daily cap between them.
+-- The specs registered in this UTC day commit at most the daily cap between them. A disabled spec keeps
+-- its commitment: it may already have spent.
 CREATE FUNCTION public.lab_job_spec_day_commitment_v1(p_at timestamptz) RETURNS bigint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $day1020$
  SELECT coalesce(sum(s.max_spend_microusd),0)::bigint FROM public.lab_job_specs s
  WHERE s.registered_at>=date_trunc('day',p_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
    AND s.registered_at<(date_trunc('day',p_at AT TIME ZONE 'UTC')+interval '1 day') AT TIME ZONE 'UTC'
-   AND NOT EXISTS(SELECT FROM public.lab_job_spec_events e WHERE e.spec_sha256=s.spec_sha256 AND e.event='disabled')
 $day1020$;
 
 -- The gateway verifies the Arena signature and the pack in Python (lab_arena.lab_job_spec) and then
@@ -147,9 +157,16 @@ CREATE FUNCTION public.lab_job_spec_register_v1(p_document jsonb,p_slots jsonb) 
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $register1020$
 DECLARE
  spec_hash text; spend bigint; expires timestamptz; arms jsonb; arm jsonb; slot jsonb; slot_count integer;
- existing jsonb; index integer:=0;
+ existing jsonb; index integer:=0; per_spec bigint; daily bigint;
 BEGIN
+ -- The lock serializes the daily sum only if each statement takes a fresh snapshot.
+ IF current_setting('transaction_isolation')<>'read committed' THEN
+  RAISE EXCEPTION 'lab_job_spec_register_needs_read_committed';
+ END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('lab-job-spec-register',0));
+ per_spec:=public.lab_job_spec_cap_v1('per_spec');
+ daily:=public.lab_job_spec_cap_v1('daily');
+ IF per_spec IS NULL OR daily IS NULL THEN RAISE EXCEPTION 'lab_job_spec_caps_missing'; END IF;
  -- Every test is NULL-safe: a missing field refuses rather than reading as NULL (not true).
  IF jsonb_typeof(p_document) IS DISTINCT FROM 'object' OR jsonb_typeof(p_slots) IS DISTINCT FROM 'array'
     OR p_document->>'schema' IS DISTINCT FROM 'leadpoet.lab_job_spec.v1'
@@ -159,6 +176,13 @@ BEGIN
     OR coalesce(p_document->>'max_spend_microusd','') !~ '^[1-9][0-9]{0,17}$'
     OR jsonb_typeof(p_document->'arms') IS DISTINCT FROM 'array'
     OR coalesce(jsonb_array_length(p_document->'arms') BETWEEN 1 AND 16, false) IS NOT TRUE
+    OR p_document->>'purpose' NOT IN ('evaluation','training_generation')
+    OR EXISTS(SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_document->'arms')='array'
+                                                    THEN p_document->'arms' ELSE '[]'::jsonb END) a
+              WHERE jsonb_typeof(a.value) IS DISTINCT FROM 'object'
+                 OR a.value->>'path' IS DISTINCT FROM CASE p_document->>'purpose' WHEN 'evaluation' THEN 'E' ELSE 'T' END
+                 OR coalesce(a.value->>'model','')='' OR coalesce(a.value->>'route','')=''
+                 OR coalesce(a.value->>'slot_cap_microusd','') !~ '^[1-9][0-9]{0,17}$')
     OR coalesce(p_document->>'expires_at','') !~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$'
  THEN RAISE EXCEPTION 'lab_job_spec_document_invalid'; END IF;
  spec_hash:=p_document->>'spec_sha256';
@@ -169,10 +193,10 @@ BEGIN
                             'batch_id','pool-'||substr(spec_hash,8));
  END IF;
  spend:=(p_document->>'max_spend_microusd')::bigint;
- IF spend>public.lab_job_spec_cap_v1('per_spec') THEN
+ IF spend>per_spec THEN
   RAISE EXCEPTION 'lab_job_spec_over_per_spec_cap';
  END IF;
- IF public.lab_job_spec_day_commitment_v1(clock_timestamp())+spend>public.lab_job_spec_cap_v1('daily') THEN
+ IF public.lab_job_spec_day_commitment_v1(clock_timestamp())+spend>daily THEN
   RAISE EXCEPTION 'lab_job_spec_over_daily_cap';
  END IF;
  expires:=(p_document->>'expires_at')::timestamptz;
@@ -185,13 +209,17 @@ BEGIN
  VALUES(spec_hash,'pool-'||substr(spec_hash,8),p_document,p_document->>'purpose',p_document->>'use',
         p_document->>'case_pack_sha256',spend,slot_count,expires,p_document#>>'{signature,public_key_hash}');
  FOR slot IN SELECT value FROM jsonb_array_elements(p_slots) LOOP
-  IF jsonb_typeof(slot) IS DISTINCT FROM 'object' OR jsonb_typeof(slot->'slot') IS DISTINCT FROM 'number'
-     OR (slot->>'slot')::integer IS DISTINCT FROM index
-     OR jsonb_typeof(slot->'arm') IS DISTINCT FROM 'number'
-     OR coalesce((slot->>'arm')::integer BETWEEN 0 AND jsonb_array_length(arms)-1, false) IS NOT TRUE
+  -- Text shape first, casts only after it passes (CASE fixes the evaluation order).
+  IF CASE WHEN jsonb_typeof(slot) IS DISTINCT FROM 'object'
+            OR coalesce(slot->>'slot','') !~ '^[0-9]{1,6}$' OR coalesce(slot->>'arm','') !~ '^[0-9]{1,2}$'
+            OR coalesce(slot->>'repeat','') !~ '^[0-9]{1,2}$'
+            OR coalesce(slot->>'case_sha256','') !~ '^sha256:[0-9a-f]{64}$'
+            OR coalesce(slot->>'job_id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            OR coalesce(slot->>'draw_cap_microusd','') !~ '^[1-9][0-9]{0,17}$' THEN true
+          ELSE (slot->>'slot')::integer<>index OR (slot->>'arm')::integer>=jsonb_array_length(arms) END
   THEN RAISE EXCEPTION 'lab_job_spec_slots_invalid'; END IF;
   arm:=arms->((slot->>'arm')::integer);
-  IF (slot->>'draw_cap_microusd')::bigint IS DISTINCT FROM (arm->>'slot_cap_microusd')::bigint
+  IF (slot->>'draw_cap_microusd')::bigint<>(arm->>'slot_cap_microusd')::bigint
      OR (slot->>'draw_cap_microusd')::bigint>spend
   THEN RAISE EXCEPTION 'lab_job_spec_slot_cap_invalid'; END IF;
   INSERT INTO public.lab_job_spec_slots(spec_sha256,slot,job_id,case_sha256,arm,repeat,model,route,path,draw_cap_microusd)
@@ -239,7 +267,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $state1020$
 $state1020$;
 
 -- Only the job's lease holder records usage, once, for its own completed OpenRouter call; the
--- generation id must be the receipt's provider id.
+-- generation id must be the receipt's provider id. total_cost_microusd is the /generation readback as
+-- the provider reported it; the receipt's cost_microusd (reconciled by 746) stays the billing source.
 CREATE FUNCTION public.collection_record_call_usage_v2(p_job uuid,p_lease text,p_request text,p_usage jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $usage1020$
 DECLARE
@@ -250,6 +279,14 @@ BEGIN
  IF jsonb_typeof(p_usage) IS DISTINCT FROM 'object' OR EXISTS(SELECT FROM jsonb_object_keys(p_usage) k WHERE k NOT IN (
    'generation_id','prompt_tokens','cached_prompt_tokens','completion_tokens','reasoning_tokens',
    'finish_reason','native_finish_reason','provider_name','total_cost_microusd'))
+ THEN RAISE EXCEPTION 'collection_usage_invalid'; END IF;
+ IF EXISTS(SELECT FROM jsonb_each(p_usage) e WHERE CASE
+      WHEN e.key IN ('prompt_tokens','cached_prompt_tokens','completion_tokens','reasoning_tokens')
+        THEN jsonb_typeof(e.value)<>'null' AND (jsonb_typeof(e.value)<>'number' OR e.value::text !~ '^[0-9]{1,9}$')
+      WHEN e.key='total_cost_microusd'
+        THEN jsonb_typeof(e.value)<>'null' AND (jsonb_typeof(e.value)<>'number' OR e.value::text !~ '^[0-9]{1,15}$')
+      ELSE jsonb_typeof(e.value) NOT IN ('string','null') END)
+    OR jsonb_typeof(p_usage->'generation_id') IS DISTINCT FROM 'string'
  THEN RAISE EXCEPTION 'collection_usage_invalid'; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.collection_calls c JOIN public.collection_call_receipts r USING(job_id,request_id)
    WHERE c.job_id=p_job AND c.request_id=p_request AND c.provider='openrouter' AND r.http_status BETWEEN 200 AND 299
@@ -272,8 +309,11 @@ BEGIN
  RETURN jsonb_build_object('status','recorded');
 END $usage1020$;
 
-DO $functions1020$ DECLARE f regprocedure; BEGIN
- FOREACH f IN ARRAY ARRAY[
+DO $functions1020$ DECLARE f regprocedure; t regclass; grantee text; functions regprocedure[];
+ tables regclass[]:=ARRAY['public.lab_job_spec_caps','public.lab_job_specs','public.lab_job_spec_slots',
+                          'public.lab_job_spec_events','public.collection_call_usage_v2']::regclass[];
+BEGIN
+ functions:=ARRAY[
   'public.lab_job_spec_cap_insert_guard_v1()'::regprocedure,
   'public.lab_job_spec_cap_v1(text)'::regprocedure,
   'public.lab_job_spec_day_commitment_v1(timestamptz)'::regprocedure,
@@ -281,12 +321,32 @@ DO $functions1020$ DECLARE f regprocedure; BEGIN
   'public.lab_job_spec_disable_v1(text,text)'::regprocedure,
   'public.lab_job_spec_breaker_reset_v1(text,text,text,text)'::regprocedure,
   'public.lab_job_spec_state_v1(text)'::regprocedure,
-  'public.collection_record_call_usage_v2(uuid,text,text,jsonb)'::regprocedure] LOOP
-  EXECUTE format('ALTER FUNCTION %s OWNER TO lab_arena_owner',f);
-  EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC,anon,authenticated,service_role,lab_arena_service',f);
+  'public.collection_record_call_usage_v2(uuid,text,text,jsonb)'::regprocedure];
+ FOREACH f IN ARRAY functions LOOP EXECUTE format('ALTER FUNCTION %s OWNER TO lab_arena_owner',f); END LOOP;
+ -- Supabase and RDS default privileges differ: strip every non-owner grant, as 801 does.
+ FOR grantee IN
+  SELECT DISTINCT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
+  FROM pg_class c, aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a
+  WHERE c.oid=ANY(tables) AND a.grantee<>c.relowner
+ LOOP
+  FOREACH t IN ARRAY tables LOOP EXECUTE format('REVOKE ALL ON TABLE %s FROM %s',t,grantee); END LOOP;
+ END LOOP;
+ IF EXISTS(SELECT FROM pg_class c, aclexplode(c.relacl) a WHERE c.oid=ANY(tables) AND a.grantee<>c.relowner)
+ THEN RAISE EXCEPTION '1020 table privileges differ'; END IF;
+ FOREACH f IN ARRAY functions LOOP
+  FOR grantee IN
+   SELECT DISTINCT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
+   FROM pg_proc p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+   WHERE p.oid=f AND a.grantee<>p.proowner
+  LOOP EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s',f,grantee); END LOOP;
   IF f<>'public.lab_job_spec_cap_insert_guard_v1()'::regprocedure THEN
    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO lab_arena_service',f);
-  END IF;
+   IF (SELECT proacl::text FROM pg_proc WHERE oid=f)
+      IS DISTINCT FROM '{lab_arena_owner=X/lab_arena_owner,lab_arena_service=X/lab_arena_owner}'
+   THEN RAISE EXCEPTION '1020 function privileges differ: %',f; END IF;
+  ELSIF EXISTS(SELECT FROM pg_proc p, aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+               WHERE p.oid=f AND a.grantee<>p.proowner)
+  THEN RAISE EXCEPTION '1020 trigger function privileges differ'; END IF;
  END LOOP;
  IF NOT (SELECT had_create FROM pg_temp.spec1020_acl) THEN REVOKE CREATE ON SCHEMA public FROM lab_arena_owner; END IF;
  IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM (SELECT nspacl FROM pg_temp.spec1020_acl)

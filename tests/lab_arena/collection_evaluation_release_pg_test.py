@@ -3044,3 +3044,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     for sample in MINI_REPAIR_ROSTERS:
         if sample.prefix[1:3] == "A1":
             check_skill_lease(sample)
+
+    # Migration 1022: the generic job lane's guard branches, checked against every roster above.
+    from tests.lab_arena.lab_job_spec1022_postgres_test import spec_lane_after_named_rosters
+    spec_lane_after_named_rosters(p, token=token, settle_eval=settle_eval, claim_named=claim_named,
+                                  prioritize=prioritize, named_rosters=named_rosters, rr_batch=rr_batch)

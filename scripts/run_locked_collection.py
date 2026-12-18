@@ -967,19 +967,26 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
     paths = None
     bounded_corrections = False
     loaded = {}
+    unreadable = set()
+    peer_specs = {}
     if selected and all(isinstance(batch, str) and re.fullmatch(r"pool-[0-9a-f]{64}", batch)
                         for batch in selected):
         named = [directory / (batch + ".json") for batch in sorted(selected)]
-        try:
-            loaded = {path: json.loads(read_file(path)) for path in named}
-        except (OSError, ValueError):
-            pass  # The ordinary scan below isolates and reports missing or malformed files.
-        # Series and auto-corrections need their peers to check for conflicts or supersession.
-        if loaded and all(isinstance(raw, dict)
-                          and (raw.get("program") or raw.get("schema") in evaluation_schemas)
-                          and not raw.get("successor_seeds") and not raw.get("auto_from_program")
-                          for raw in loaded.values()):
-            paths = named
+        # One missing or damaged offer must not send every lane through the full archive.
+        for path in named:
+            try:
+                raw = json.loads(read_file(path))
+                if not isinstance(raw, dict):
+                    raise ValueError("expected a manifest object")
+                # Only a verified series or auto-correction needs peers for supersession checks.
+                if raw.get("successor_seeds") or raw.get("auto_from_program"):
+                    peer_specs[path] = verified_spec(raw, path.stem)
+                loaded[path] = raw
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                unavailable(path.stem, exc)
+                unreadable.add(path)
+        if not peer_specs:
+            paths = loaded
             # A finite lane inspects at most 32 paths. Flat correction packs are
             # singleton groups, so unvisited packs need no slot expansion or replay.
             bounded_corrections = lane is not None and len(named) > 32
@@ -987,8 +994,10 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         paths = sorted(directory.glob("pool-*.json"))
     active = {}
     retired = False
-    failures = False
+    failures = bool(unreadable)
     for path in paths:
+        if path in unreadable:
+            continue
         try:
             raw = loaded[path] if path in loaded else json.loads(read_file(path))
             program = raw.get("program")
@@ -996,7 +1005,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
                     and program.get("collection") == "C4" and not is_retired_program(program)):
                 active[path.stem] = (0, _CorrectionCandidate(path.stem, raw))
                 continue
-            spec = verified_spec(raw, path.stem)
+            spec = peer_specs[path] if path in peer_specs else verified_spec(raw, path.stem)
             if program and is_retired_program(program):
                 retired = True
                 continue

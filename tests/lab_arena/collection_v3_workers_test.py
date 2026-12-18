@@ -744,6 +744,44 @@ def test_finite_selection_with_evaluation_packs_does_not_scan_offer_directory(tm
     assert len(calls) == 1 and len(opens) == len(selected)
 
 
+@pytest.mark.parametrize("absence", ["missing", "corrupt", "wrong_object", "invalid_series", "invalid_correction"])
+def test_unavailable_selected_offer_does_not_expand_a_finite_scan(tmp_path, monkeypatch, capsys, absence):
+    from lab_arena import collection_p_panel_spec as panels
+
+    raw, eligible, _ = panels.plan("sol_openai_p10")
+    missing = panels.batch_id("serving_kimi_p10_r3")
+    store_private_json(tmp_path / (eligible + ".json"), raw)
+    if absence != "missing":
+        broken = tmp_path / (missing + ".json")
+        broken.write_bytes({
+            "corrupt": b"invalid private offer",
+            "wrong_object": b'{"unexpected":true}',
+            "invalid_series": b'{"successor_seeds":true}',
+            "invalid_correction": b'{"auto_from_program":"invalid private offer"}',
+        }[absence])
+        broken.chmod(0o600)
+
+    def no_scan(*args, **kwargs):
+        pytest.fail("an unavailable selection must not trigger a full directory scan")
+
+    monkeypatch.setattr(Path, "glob", no_scan)
+    calls = []
+    db = SimpleNamespace(rpc=lambda name, params: "open")
+
+    def run(offer, *, before_claim):
+        calls.append(offer)
+        return 1
+
+    assert worker.poll_pool_experiments(PROMPT, tmp_path, db, run, lane=1, selected={missing, eligible}) == 1
+    assert calls == [raw]
+    event = json.loads(capsys.readouterr().err)
+    assert event["status"] == "pool_unavailable" and event["batch"] == missing
+    assert "private offer" not in str(event)
+    with pytest.raises(ValueError, match="active standing pool"):
+        worker.poll_pool_experiments(PROMPT, tmp_path, db, run, lane=1, selected={missing})
+    assert calls == [raw]
+
+
 def test_old_selected_series_member_cannot_skip_an_unselected_newer_peer(tmp_path):
     from copy import deepcopy
     older = pool_raw(family="P7", repeats=1)

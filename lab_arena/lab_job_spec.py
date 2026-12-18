@@ -95,6 +95,10 @@ _SPEC_FIELDS = {
     "canary", "failure_policy", "route_max_concurrent", "max_spend_microusd", "expires_at",
     "content_sources",
 }
+# Optional. Absent and empty are the same spec, so specs without pins keep their hashes.
+_OPTIONAL_SPEC_FIELDS = {"pins"}
+PIN_KINDS = ("content", "wire")
+MAX_PINS = 4096
 _ARM_FIELDS = {"provider", "model", "route", "revision", "path", "settings", "max_price", "slot_cap_microusd"}
 _SETTING_FIELDS = {
     "max_tokens", "reasoning", "temperature", "top_p", "seed", "tool_mode", "response_format",
@@ -264,7 +268,7 @@ def _parse_time(value: Any) -> datetime.datetime:
 def normalize_spec(spec: Any) -> Dict[str, Any]:
     """Check a spec body (no hash, no signature) and return its canonical form."""
 
-    if not isinstance(spec, Mapping) or set(spec) != _SPEC_FIELDS:
+    if not isinstance(spec, Mapping) or not _SPEC_FIELDS <= set(spec) <= _SPEC_FIELDS | _OPTIONAL_SPEC_FIELDS:
         _fail("spec_fields_invalid")
     if spec["schema"] != SCHEMA:
         _fail("schema_invalid")
@@ -333,7 +337,30 @@ def normalize_spec(spec: Any) -> Dict[str, Any]:
         "max_spend_microusd": _int(spec["max_spend_microusd"], 1, PER_SPEC_CAP_MICROUSD, "max_spend_microusd"),
         "expires_at": spec["expires_at"],
         "content_sources": sorted(content_sources, key=lambda source: source["id"]),
-    }
+    } | _normalize_pins(spec.get("pins"), len(normalized_arms))
+
+
+def _normalize_pins(pins: Any, arm_count: int) -> Dict[str, Any]:
+    """Digests a study pins its opening requests to, so parity with an earlier run is checked, not assumed.
+
+    ``content`` pins ``content_sha256`` (messages and tools only); ``wire`` pins the whole opening wire.
+    """
+
+    if pins is None or pins == []:
+        return {}
+    if not isinstance(pins, list) or len(pins) > MAX_PINS:
+        _fail("pins_invalid")
+    out = []
+    for pin in pins:
+        if (not isinstance(pin, Mapping) or set(pin) != {"case_sha256", "arm", "kind", "sha256"}
+                or pin["kind"] not in PIN_KINDS or type(pin["arm"]) is not int or not 0 <= pin["arm"] < arm_count):
+            _fail("pin_invalid")
+        out.append({"case_sha256": _sha(pin["case_sha256"], "pin_case_sha256"), "arm": pin["arm"],
+                    "kind": pin["kind"], "sha256": _sha(pin["sha256"], "pin_sha256")})
+    keys = [(pin["case_sha256"], pin["arm"], pin["kind"]) for pin in out]
+    if len(set(keys)) != len(keys):
+        _fail("pin_duplicate")
+    return {"pins": sorted(out, key=lambda pin: (pin["case_sha256"], pin["arm"], pin["kind"]))}
 
 
 def spec_sha256(spec: Mapping[str, Any]) -> str:
@@ -444,6 +471,14 @@ def check_pack(spec: Mapping[str, Any], pack: Mapping[str, Any]) -> Dict[str, An
     normalized = normalize_pack(pack, spec)
     if pack_sha256(normalized) != spec["case_pack_sha256"]:
         _fail("pack_hash_mismatch")
+    known = {case_sha256(case) for case in normalized["cases"]}
+    pins = spec.get("pins", ())
+    if any(pin["case_sha256"] not in known for pin in pins):
+        _fail("pin_case_unknown")
+    # Parity is per study: an (arm, kind) that pins any case pins every case, or nothing is proven.
+    for arm, kind in {(pin["arm"], pin["kind"]) for pin in pins}:
+        if {pin["case_sha256"] for pin in pins if (pin["arm"], pin["kind"]) == (arm, kind)} != known:
+            _fail("pins_do_not_cover_every_case")
     for case in normalized["cases"]:
         for index in range(len(spec["arms"])):
             # The opening wire of every (case, arm) must pass the vault's own validator.
@@ -563,6 +598,29 @@ def wire_sha256(wire: Mapping[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(wire_bytes(wire)).hexdigest()
 
 
+def content_sha256(request: Mapping[str, Any]) -> str:
+    """The digest of what a request asks, independent of routing and billing fields.
+
+    Exactly: ``"sha256:" + sha256(json.dumps(content, sort_keys=True, separators=(",", ":"),
+    ensure_ascii=False, allow_nan=False).encode("utf-8")).hexdigest()`` where ``content`` is
+    ``{"messages": request["messages"]}`` plus ``"tools": request["tools"]`` only when tools is a
+    non-empty list (a missing, null or empty ``tools`` is the same request). Not covered: the provider
+    block, usage flag, model, settings and ``response_format``; a ``wire`` pin covers those. Run this
+    same function over a stored request from an earlier run to get the digest a ``content`` pin names.
+    """
+
+    if (not isinstance(request, Mapping) or not isinstance(request.get("messages"), list)
+            or not isinstance(request.get("tools") or [], list)):
+        _fail("content_request_invalid")
+    content = {"messages": request["messages"]}
+    if request.get("tools"):
+        content["tools"] = request["tools"]
+    try:
+        return "sha256:" + hashlib.sha256(canonical_json(content).encode("utf-8")).hexdigest()
+    except ArenaContractError as exc:
+        raise LabJobSpecError("content_request_invalid") from exc
+
+
 def check_wire(spec: Mapping[str, Any], arm_index: int, case: Mapping[str, Any],
                history: Sequence[Mapping[str, Any]], wire: Mapping[str, Any]) -> str:
     """Refuse any wire that is not exactly the one (spec, arm, case, history) builds, then run the
@@ -575,6 +633,15 @@ def check_wire(spec: Mapping[str, Any], arm_index: int, case: Mapping[str, Any],
         raise LabJobSpecError("wire_invalid") from exc
     if received != wire_sha256(expected):
         _fail("wire_differs_from_spec")
+    if not history:
+        # Opening requests must match every digest the spec pinned for this (case, arm); one
+        # mismatch refuses the request, and at registration the whole spec.
+        digest = case_sha256(case)
+        for pin in spec.get("pins", ()):
+            if pin["case_sha256"] == digest and pin["arm"] == arm_index:
+                actual = content_sha256(wire) if pin["kind"] == "content" else wire_sha256(wire)
+                if actual != pin["sha256"]:
+                    _fail("pinned_" + pin["kind"] + "_mismatch")
     arm = spec["arms"][arm_index]
     body = wire_bytes(wire)
     liability = provider_inference.call_liability_microusd(

@@ -417,3 +417,80 @@ def test_a_wire_json_cannot_encode_is_a_clean_refusal():
     wire = lane.build_wire(body, 0, opening, [])
     with pytest.raises(lane.LabJobSpecError, match="wire_invalid"):
         lane.check_wire(body, 0, opening, [], {**wire, "temperature": float("nan")})
+
+
+# Pins ----------------------------------------------------------------------------------------
+
+
+def _pins_for(body_without_pins, kind="content"):
+    body = lane.normalize_spec(body_without_pins)
+    normalized = lane.check_pack(body, PACK)
+    pins = []
+    for case_ in normalized["cases"]:
+        wire = lane.build_wire(body, 0, case_, [])
+        digest = lane.content_sha256(wire) if kind == "content" else lane.wire_sha256(wire)
+        pins.append({"case_sha256": lane.case_sha256(case_), "arm": 0, "kind": kind, "sha256": digest})
+    return pins
+
+
+def test_specs_without_pins_keep_their_hash():
+    body = spec(PACK, arm(temperature="0.7"))
+    assert lane.spec_sha256({**body, "pins": []}) == lane.spec_sha256(body) == (
+        "sha256:3f4ac2dd35fe22dd52d18bab6d58cece94d2d1dbc27797bf983b161f64f47290")
+
+
+def test_content_digest_ignores_routing_billing_and_settings():
+    case_ = lane.normalize_pack(PACK, {"content_sources": SOURCES})["cases"][0]
+    one = lane.normalize_spec(spec(PACK, arm()))
+    other = lane.normalize_spec(spec(PACK, {**arm(temperature="1", max_tokens=8192), "route": "nebius/fp8"},
+                                     route_max_concurrent={MODEL + "@nebius/fp8": 4}))
+    first, second = lane.build_wire(one, 0, case_, []), lane.build_wire(other, 0, case_, [])
+    assert lane.wire_sha256(first) != lane.wire_sha256(second)
+    assert lane.content_sha256(first) == lane.content_sha256(second)
+    # Independent reproduction: sorted-key compact JSON of messages only (no tools on this case).
+    plain = json.dumps({"messages": first["messages"]}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert lane.content_sha256(first) == "sha256:" + hashlib.sha256(plain.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("kind", ["content", "wire"])
+def test_matching_pins_pass_and_one_mismatch_refuses_the_spec(kind):
+    base = spec(PACK)
+    pins = _pins_for(base, kind)
+    body = lane.normalize_spec({**base, "pins": pins})
+    assert lane.spec_sha256(body) != lane.spec_sha256(base)
+    lane.check_pack(body, PACK)
+    bad = copy.deepcopy(pins)
+    bad[0]["sha256"] = "sha256:" + "0" * 64
+    with pytest.raises(lane.LabJobSpecError, match="pinned_%s_mismatch" % kind):
+        lane.check_pack(lane.normalize_spec({**base, "pins": bad}), PACK)
+
+
+def test_content_digest_definition_for_stored_bodies():
+    stored = {"model": "x", "messages": [{"role": "user", "content": "Grüße, café ✓"}], "provider": {"only": ["r"]}}
+    plain = json.dumps({"messages": stored["messages"]}, sort_keys=True, separators=(",", ":"),
+                       ensure_ascii=False, allow_nan=False).encode("utf-8")
+    assert lane.content_sha256(stored) == "sha256:" + hashlib.sha256(plain).hexdigest()
+    assert lane.content_sha256({**stored, "tools": []}) == lane.content_sha256({**stored, "tools": None}) == (
+        lane.content_sha256(stored))
+    assert lane.content_sha256({**stored, "tools": [TOOL]}) != lane.content_sha256(stored)
+    for malformed in ({"model": "x"}, {**stored, "tools": {"type": "function"}}, {**stored, "tools": "x"}):
+        with pytest.raises(lane.LabJobSpecError, match="content_request_invalid"):
+            lane.content_sha256(malformed)
+
+
+def test_pins_must_cover_every_case_of_a_pinned_arm():
+    base = spec(PACK)
+    with pytest.raises(lane.LabJobSpecError, match="pins_do_not_cover_every_case"):
+        lane.check_pack(lane.normalize_spec({**base, "pins": _pins_for(base)[:1]}), PACK)
+
+
+def test_pins_must_name_a_case_in_the_pack_and_a_real_arm_once():
+    base = spec(PACK)
+    pins = _pins_for(base)
+    with pytest.raises(lane.LabJobSpecError, match="pin_case_unknown"):
+        lane.check_pack(lane.normalize_spec({**base, "pins": pins + [dict(pins[0], case_sha256="sha256:" + "1" * 64)]}),
+                        PACK)
+    with pytest.raises(lane.LabJobSpecError, match="pin_invalid"):
+        lane.normalize_spec({**base, "pins": [dict(pins[0], arm=1)]})
+    with pytest.raises(lane.LabJobSpecError, match="pin_duplicate"):
+        lane.normalize_spec({**base, "pins": [pins[0], dict(pins[0])]})

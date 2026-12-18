@@ -353,7 +353,7 @@ def test_reservation_route_boundaries(monkeypatch):
     try:
         for model, route in ((ranked.INKLING_SMALL, "deepinfra/fp4"),
                              (ranked.DEEPSEEK_V41_FLASH_1214, "parasail/fp8")):
-            assert vault.route_prices(model, route, 77) == route
+            assert vault.route_prices(model, route, 77, scorecard=True) == route
             with pytest.raises(ValueError):
                 batch_versions({model: "unregistered"})
             r = next(item for item in skills.RESERVATION_ROSTERS if item.MODEL == model)
@@ -371,6 +371,7 @@ def test_reservation_route_boundaries(monkeypatch):
         monkeypatch.setattr(vault, "endpoint_prices", ordinary)
         assert vault.route_prices(ranked.INKLING_SMALL, "deepinfra/fp4", 77, correction=True) == "correction"
         assert vault.route_prices(ranked.INKLING_SMALL, "deepinfra/fp4", 77, standing=True) == "standing"
+        assert vault.route_prices(ranked.INKLING_SMALL, "deepinfra/fp4", 77) == "standing"
     finally:
         vault.route_prices.cache_clear()
 

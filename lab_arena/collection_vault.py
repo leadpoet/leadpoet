@@ -108,7 +108,7 @@ def client():
 
 
 @lru_cache(maxsize=48)
-def route_prices(model, route, minute, *, correction=False, standing=False, roster=None):
+def route_prices(model, route, minute, *, correction=False, standing=False, roster=None, scorecard=False):
     # Only a bounded roster of approved models may reach this public catalog lookup.
     # A standing (or research) call is priced as standing collection even when an
     # evaluation roster pins the same model on the same route: the evaluation
@@ -130,7 +130,10 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
             and ranked_campaign.ALL_ROUTES.get(model) == route):
         return endpoint_prices(ranked_campaign.ALL_ROUTES, models=[model])["models"][model]
     if not correction and not standing:
-        if model in ranked_campaign.SCORECARD_ROUTES and ranked_campaign.SCORECARD_ROUTES[model] == route:
+        # A dedicated scorecard route may also serve ordinary correction chat.
+        # Derive this flag only after the exact evaluation wire and batch matched.
+        routes = ranked_campaign.SCORECARD_ROUTES if scorecard else ranked_campaign.SKILL_ROUTES
+        if model in routes and routes[model] == route:
             return endpoint_prices({model: route})["models"][model]
         for recovery_routes in ranked_campaign.RANKED_SONNET_KIMI_RECOVERY_ROUTE_SETS[1:]:
             if model in recovery_routes and recovery_routes[model] == route:
@@ -673,6 +676,7 @@ def consume(database, document, caller):
         if model != REFERENCE_MODEL or route != REFERENCE_ROUTE:
             raise ValueError("standing_vault_invalid_route")
     price = route_prices(model, route, int(time.time() // 60), standing=not (measurement or evaluation),
+                         **({"scorecard": True} if evaluation and scorecard_batch else {}),
                          **({"roster": priced_roster} if priced_roster else {})).copy()
     limits = document["limits"]
     if not isinstance(limits, dict) or set(limits) != {

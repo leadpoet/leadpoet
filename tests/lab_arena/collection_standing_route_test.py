@@ -114,3 +114,23 @@ def test_strict_privacy_failure_refuses_the_source_and_requires_safe_alternate(
             require_current_outage(source, alternate, prices)
         assert failure.value.code == "strict_retention_unavailable"
     assert checked == ["coreweave/fp8", "deepinfra/fp8"]
+
+
+def test_a_supplied_prompt_digest_keeps_identity_and_the_parent_check():
+    from lab_arena import collection_judge as judge
+
+    doc = programs.program("C1", "P7", "base")
+    raw = _pack(doc, [{"scenario_id": "P7-s10000000"}], programs.TEACHERS,
+                dict.fromkeys(programs.TEACHERS, 100000))
+    original = load_experiment(raw, PROMPT)
+    _, successor = prepare(raw, PROMPT, original.batch_id, [1])
+    digest = judge.digest(PROMPT)
+    for manifest in (raw, successor.raw):
+        plain = load_experiment(manifest, PROMPT)
+        supplied = load_experiment(manifest, PROMPT, prompt_digest=digest)
+        assert (supplied.batch_id, supplied.slots, supplied.policy) == (plain.batch_id, plain.slots, plain.policy)
+    # The prompt digest is part of the identity, and the successor's parent check uses it too.
+    other = judge.digest({**PROMPT, "changed": True})
+    assert load_experiment(raw, PROMPT, prompt_digest=other).batch_id != original.batch_id
+    with pytest.raises(ValueError, match="differs from its original"):
+        load_experiment(successor.raw, PROMPT, prompt_digest=other)

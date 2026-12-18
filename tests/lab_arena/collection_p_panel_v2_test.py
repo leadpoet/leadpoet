@@ -1524,7 +1524,7 @@ def test_glm53_flash_recovery_retries_p9_once_and_holds_the_fallback_within_the_
     digests = []
     import scripts.collection_p_panel as plan_cli
     sized = plan_cli.canary_size
-    # 1009 approved two-slot inceptron canaries; 1012 replaced them with one-slot canaries (concurrency 1).
+    # 1009 approved two-slot inceptron canaries; 1013 replaced them with one-slot canaries (concurrency 1).
     plan_cli.canary_size = lambda stage: 2 if stage in spec.GLM53_FLASH_RECOVERY_STAGES else sized(stage)
     try:
         previews = {(stage, scope): plan_cli.preview(stage, scope) for stage, scope in expected}
@@ -1588,4 +1588,10 @@ def test_glm53_flash_inceptron_read_disables_unused_approvals_and_serializes_the
     total = 23_000 + issued + caps
     assert total == 4_615_000 and total * 13_000 // 10_000 <= 6_000_000
     assert f"<> {issued + caps} THEN RAISE EXCEPTION 'GLM 5.3 Flash approvals exceed the card cap'" in sql
-    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql)) - {d for d, _, _ in disabled}) == sorted(digests)
+    # It fails closed unless exactly the issued scopes were released, and none of those it disables.
+    issued_digests = {d for purpose, (d, _, _) in retry.items() if "near-ai/fp8 retry" in purpose and " pilot " in purpose}
+    issued_digests |= {d for d, n, c in re.findall(r"\('([0-9a-f]{64})',(\d+),(\d+)::bigint\)", prior_sql) if (n, c) == ("2", "23000")}
+    assert len(issued_digests) == 3 and "pg_advisory_xact_lock(hashtextextended('lab-arena-claim-control',0))" in sql
+    assert "FROM arena_ops.priority_audit WHERE applied AND scope_sha256 IN (" in sql
+    assert "'a GLM 5.3 Flash approval to disable was already released'" in sql
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql)) - {d for d, _, _ in disabled} - issued_digests) == sorted(digests)

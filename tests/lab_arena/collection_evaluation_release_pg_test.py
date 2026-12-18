@@ -2838,6 +2838,11 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert claim_named(stage, model) is None
         with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
             prioritize(stage, "slots:2-52", True)
+        if stage == "serving_glm53flash_p10":
+            # As in production, the near-ai P10 canary is approved but never released: 1013 disables it unused.
+            dry = prioritize(stage, "canary", False)
+            assert (dry["applied"], dry["slot_count"]) == (False, 2)
+            continue
         canary = prioritize(stage, "canary", True)
         assert (canary["applied"], canary["slot_count"]) == (True, 2)
         nb_cases = named_rosters[stage][1]
@@ -2878,7 +2883,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                                 collection_p_panel_spec.stage_caps(stage), nb_routes)
         assert claim_named(stage, model) is None
         if stage != "serving_glm53flash_p9_r2":
-            # 1012 moves the read here with one-slot canaries; 1009's two-slot canaries no longer match a receipt.
+            # 1013 moves the read here with one-slot canaries; 1009's two-slot canaries no longer match a receipt.
             assert collection_p_panel_spec.canary_size(stage) == 1
             with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
                 prioritize(stage, "slots:2-10", True)
@@ -2897,11 +2902,11 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     pilot = prioritize("serving_glm53flash_p9_r2", "slots:2-10", True)
     assert (pilot["applied"], pilot["slot_count"]) == (True, 8)
 
-    # Migration 1012: LAB COORDINATOR moved the read to inceptron/fp8 after near-ai's pilot failed delivery. It disables
+    # Migration 1013: LAB COORDINATOR moved the read to inceptron/fp8 after near-ai's pilot failed delivery. It disables
     # (never deletes) 1006's near-ai P10 approvals, the retry's unreleased blocks and 1009's two-slot inceptron canaries,
     # and approves the inceptron read one slot per release through the pilot, within the card's 6.00 USD.
-    install(p, 1012)
-    install(p, 1012)
+    install(p, 1013)
+    install(p, 1013)
     assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash %",), owner=True) == [29, 410, 4_592_000]
     assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash near-ai/fp8 provider-default contact-P10 %",), owner=True) == [0, 0, 0]
     assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash inceptron/fp8 %",), owner=True) == [27, 400, 4_480_000]

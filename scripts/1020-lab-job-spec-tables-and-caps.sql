@@ -176,7 +176,7 @@ BEGIN
     OR coalesce(p_document->>'max_spend_microusd','') !~ '^[1-9][0-9]{0,17}$'
     OR jsonb_typeof(p_document->'arms') IS DISTINCT FROM 'array'
     OR coalesce(jsonb_array_length(p_document->'arms') BETWEEN 1 AND 16, false) IS NOT TRUE
-    OR p_document->>'purpose' NOT IN ('evaluation','training_generation')
+    OR coalesce(p_document->>'purpose','') NOT IN ('evaluation','training_generation')
     OR EXISTS(SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_document->'arms')='array'
                                                     THEN p_document->'arms' ELSE '[]'::jsonb END) a
               WHERE jsonb_typeof(a.value) IS DISTINCT FROM 'object'
@@ -209,14 +209,15 @@ BEGIN
  VALUES(spec_hash,'pool-'||substr(spec_hash,8),p_document,p_document->>'purpose',p_document->>'use',
         p_document->>'case_pack_sha256',spend,slot_count,expires,p_document#>>'{signature,public_key_hash}');
  FOR slot IN SELECT value FROM jsonb_array_elements(p_slots) LOOP
-  -- Text shape first, casts only after it passes (CASE fixes the evaluation order).
-  IF CASE WHEN jsonb_typeof(slot) IS DISTINCT FROM 'object'
+  -- Text shape first, casts only after it passes (CASE fixes the evaluation order; the parentheses
+  -- keep PL/pgSQL from ending the IF condition at the CASE's own THEN).
+  IF (CASE WHEN jsonb_typeof(slot) IS DISTINCT FROM 'object'
             OR coalesce(slot->>'slot','') !~ '^[0-9]{1,6}$' OR coalesce(slot->>'arm','') !~ '^[0-9]{1,2}$'
             OR coalesce(slot->>'repeat','') !~ '^[0-9]{1,2}$'
             OR coalesce(slot->>'case_sha256','') !~ '^sha256:[0-9a-f]{64}$'
             OR coalesce(slot->>'job_id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
             OR coalesce(slot->>'draw_cap_microusd','') !~ '^[1-9][0-9]{0,17}$' THEN true
-          ELSE (slot->>'slot')::integer<>index OR (slot->>'arm')::integer>=jsonb_array_length(arms) END
+          ELSE (slot->>'slot')::integer<>index OR (slot->>'arm')::integer>=jsonb_array_length(arms) END)
   THEN RAISE EXCEPTION 'lab_job_spec_slots_invalid'; END IF;
   arm:=arms->((slot->>'arm')::integer);
   IF (slot->>'draw_cap_microusd')::bigint<>(arm->>'slot_cap_microusd')::bigint

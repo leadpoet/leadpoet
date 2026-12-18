@@ -107,13 +107,18 @@ for _stage, (_panel, _route) in GLM53_RECOVERY.items():
 SERVING_P8 = {"serving_pro_nebius_p8": (PRO, "nebius/fp8")}
 for _stage, (_model, _route) in SERVING_P8.items():
     STAGES[_stage] = ("heldout-P8", "v2", _model, _route, False, 2)
-CAPS = {stage: 11_500 if stage in GLM53_STAGES else 11_200 if stage in GLM53_RECOVERY else 150_000 for stage in STAGES}
+# The inceptron/fp8 contact-P10 roster's one retry (December 18), for its 13 failed slots: same route, units and cap.
+GLM53_RETRY = {"serving_glm53flash_inceptron_p10_r2": ("contact-P10", "inceptron/fp8")}
+for _stage, (_panel, _route) in GLM53_RETRY.items():
+    STAGES[_stage] = (_panel, "v1", GLM53, _route, False, 2)
+CAPS = {stage: 11_500 if stage in GLM53_STAGES else 11_200 if stage in GLM53_RECOVERY | GLM53_RETRY else 150_000
+        for stage in STAGES}
 RETIRED = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off", "flash1214_p10", "flash1214_p9", "flash1214_p8",
            "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",
            "flash1214_parasail_p10", "flash1214_parasail_p9", "flash1214_parasail_p8",
            "flash1214_crusoe_p10_off", "flash1214_crusoe_p9_off", "flash1214_crusoe_p8_off",
            "flash1214_crusoe_p10", "flash1214_crusoe_p9", "flash1214_crusoe_p8", "serving_glm53flash_p9",
-           "serving_pro_nebius_p10_r2", "serving_kimi_p10_r2")
+           "serving_pro_nebius_p10_r2", "serving_kimi_p10_r2", "serving_glm53flash_inceptron_p10")
 STEP1_RETIRED = ("serving_kimi_p10", "serving_pro_nebius_p10")
 BOUND = [stage for stage in STAGES if stage not in RETIRED + STEP1_RETIRED]
 OPUS = {"contact-P10": "opus_p10", "contact-P9": "opus_p9", "heldout-P8": "opus_p8"}
@@ -153,14 +158,15 @@ def test_each_single_model_stage_runs_its_panel_once_at_the_capped_slot(stage):
     reasoning = ("off (effort none)" if model == FLASH else "off") if off else "provider_default"
     assert manifest["settings"]["provider_reasoning"] == reasoning
     assert manifest["settings"]["action_protocol"] == cases.ACTION_PROTOCOLS[protocol]
-    experiment = (spec.GLM53_FLASH_EXPERIMENT if stage in GLM53_STAGES or stage in GLM53_RECOVERY else spec.SERVING_P10_EXPERIMENT
+    experiment = (spec.GLM53_FLASH_EXPERIMENT if stage in GLM53_STAGES or stage in GLM53_RECOVERY or stage in GLM53_RETRY else spec.SERVING_P10_EXPERIMENT
                   if stage in SERVING_P10 else spec.SERVING_P8_EXPERIMENT if stage in SERVING_P8 else spec.SERVING_EXPERIMENT
                   if stage in SERVING or stage in PRO_PICK else spec.OFF_EXPERIMENT)
     assert (manifest["experiment"], manifest["use"], manifest["mode"], manifest["reward_rate_bps"]) == (
         experiment, "evaluation_only", "live", 13000)
     assert manifest["split"] == ("open_serving_screen" if stage in SERVING or stage in PRO_PICK or stage in SERVING_P10
                                  or stage in SERVING_P8
-                                 or stage in GLM53_STAGES or stage in GLM53_RECOVERY else "open_teacher_reasoning_off_read"
+                                 or stage in GLM53_STAGES or stage in GLM53_RECOVERY or stage in GLM53_RETRY
+                                 else "open_teacher_reasoning_off_read"
                                  if off else "open_teacher_provider_default_read")
     # Same units, in the same order, as the frontier arm's roster for this panel.
     assert [row[2] for row in slots] == [row[2] for row in spec.plan(OPUS[panel])[2]]
@@ -533,9 +539,10 @@ def test_glm53_flash_runs_stage_1s_units_on_near_ai_under_the_strict_filter_with
     ranked_campaign.validate_catalog(GLM53, {"supported_parameters": supported, "pricing": fallback}, "inceptron/fp8")
     with pytest.raises(ValueError, match="tariff"):
         ranked_campaign.validate_catalog(GLM53, {"supported_parameters": supported, "pricing": fallback}, "near-ai/fp8")
-    for stage in GLM53_RECOVERY:
+    for stage in GLM53_RECOVERY | GLM53_RETRY:
         from lab_arena import collection_p_panel_worker as worker
-        assert worker.stage_runnable(stage)
+        # The finished inceptron/fp8 P10 roster retired for its retry roster (December 18).
+        assert worker.stage_runnable(stage) is (stage != "serving_glm53flash_inceptron_p10")
         total = sum(row[-1] for row in spec.plan(stage)[2])
         assert total == 200 * 11_200
 

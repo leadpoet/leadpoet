@@ -3103,3 +3103,34 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     settle_eval(job, route, f"p-panel-{stage}-2", extra_turn_allowed=True,
                 roster=nb_batch, other_roster=rr_batch, plain_refused=True)
     assert claim_named(stage, model) is None
+
+    # Migrations 1024 and 1025: 13 of the inceptron/fp8 contact-P10 roster's slots failed, so their units get one retry on
+    # the same route as a new roster; the finished original retires. Only the 13 slots are approved, 11,200 micro-USD each.
+    install(p, 1024)
+    install(p, 1024)
+    install(p, 1025)
+    install(p, 1025)
+    retry_purpose = "SN71 P-panel GLM-5.3-Flash inceptron/fp8 provider-default contact-P10 retry %"
+    assert p.sql(glm_sql, (retry_purpose,), owner=True) == [4, 13, 145_600]
+    assert p.sql(glm_sql, ("SN71 P-panel GLM-5.3-Flash %",), owner=True) == [33, 423, 4_737_600]
+    stage = "serving_glm53flash_inceptron_p10_r2"
+    _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+    nb_routes = collection_p_panel_spec.stage_routes(stage)
+    assert nb_routes == collection_p_panel_spec.stage_routes("serving_glm53flash_inceptron_p10")
+    (model, route), = nb_routes.items()
+    assert (model, route) == (ranked_campaign.GLM_53_FLASH, "inceptron/fp8")
+    named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                            collection_p_panel_spec.stage_caps(stage), nb_routes)
+    assert claim_named(stage, model) is None
+    for scope in ("canary", "slots:2-25", "slots:72-73"):
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            prioritize(stage, scope, True)
+    nb_cases = named_rosters[stage][1]
+    retry = prioritize(stage, "slots:71-72", True)
+    assert (retry["applied"], retry["slot_count"]) == (True, 1)
+    job = claim_named(stage, model)
+    assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+        nb_batch, 71, nb_cases[71], 11_200)
+    settle_eval(job, route, f"p-panel-{stage}-71", extra_turn_allowed=True,
+                roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+    assert claim_named(stage, model) is None

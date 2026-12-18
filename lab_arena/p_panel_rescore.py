@@ -16,8 +16,9 @@ Heldout-P8 under action protocol v2 (`P8_RULE`; Poet-26B results/audit/open-serv
 the two adjudication rulings the open-serving-confirm-2026-12-17 card applies to V4 Pro's P8 rows). The frozen
 grader still grades every row; the audited grade is the same grader on the workspace after two lossless rewrites:
 
-4. Identical copy. A changed file other than `qualification.json` whose content is byte-identical to the filed
-   `qualification.json` is dropped. Any other extra file stays, so the frozen shape check still fails it.
+4. Identical copy. A new file (a name the starting workspace did not hold) whose content is byte-identical to the
+   filed `qualification.json` is dropped; several such copies are all dropped. A starting file overwritten with the
+   memo, such as the brief, and any other extra file stay, so the frozen shape check still fails them.
 5. Keyed findings. `findings` written as a non-empty object whose every value is an object naming its own key as
    `field` is read as the list of those values. Any other object is left as written.
 """
@@ -133,8 +134,10 @@ P8_SCOPE = {"panel": P8_PANEL, "protocol": "v2", "harness_commit": "72ed44fa16d3
 P8_RULINGS = ("identical_copy_excused", "keyed_findings_normalized")
 P8_MEMO = "qualification.json"
 # The card's P8 stop-rule inputs, registered before any V4 Pro call: Sonnet's audited 0 serious errors on the
-# paired units (c_max = 0), and the pass guardrail of Sonnet's audited 200 minus 4.
+# paired units (c_max = 0), and the pass guardrail of Sonnet's audited passes minus 2 points (200 - 4 = 196 at 200).
 P8_C_MAX = 0
+P8_UNITS = 200
+P8_PASS_MARGIN_UNITS = 4
 P8_PASS_FLOOR = 196
 
 
@@ -160,15 +163,17 @@ def keyed_findings(findings):
     return items
 
 
-def p8_workspace(files):
-    """The changed workspace under rules 4 and 5, and which of them changed it."""
-    files = dict(files)
+def p8_workspace(files, starting=()):
+    """The changed workspace under rules 4 and 5, and which of them changed it. `starting` names the task's own
+    files: one of them overwritten with the memo is never an excused copy."""
+    files, starting = dict(files), frozenset(starting)
     applied = dict.fromkeys(P8_RULINGS, False)
     memo = files.get(P8_MEMO)
     if not isinstance(memo, str):
         return files, applied
     for name in sorted(files):
-        if name != P8_MEMO and isinstance(files[name], str) and files[name].encode("utf-8") == memo.encode("utf-8"):
+        if (name != P8_MEMO and name not in starting and isinstance(files[name], str)
+                and files[name].encode("utf-8") == memo.encode("utf-8")):
             del files[name]
             applied["identical_copy_excused"] = True
     try:
@@ -239,17 +244,30 @@ def p8_stop_inputs(candidate_rows, control_rows):
         return {"b": len(mine - theirs), "c": len(theirs - mine), "c_max": len(theirs), "b_units": sorted(mine - theirs),
                 "c_units": sorted(theirs - mine)}
 
-    def passes(rows, field):
-        return sum(bool(row["audited"][field]) for row in rows.values() if row.get("status") == "accepted")
+    # The pass guardrail counts every candidate unit that reached a final status (a failed lease is a failed pass,
+    # as the card's lane-failure rule says) against Sonnet's audited passes on the same units.
+    ended = sorted(unit for unit, row in candidate.items() if row.get("status") in ("accepted", "failed")
+                   and control.get(unit, {}).get("status") == "accepted")
+
+    def passes(rows, field, units):
+        return sum(bool(rows[unit].get("audited", {}).get(field)) for unit in units
+                   if rows[unit].get("status") == "accepted")
 
     audited, frozen = pairing("serious"), pairing("frozen_serious")
-    with_summary = passes(candidate, "passed_with_summary")
+    with_summary = passes(candidate, "passed_with_summary", ended)
+    control_passes = passes(control, "passed_with_summary", ended)
+    # Sonnet's passes minus 4 per 200 units, rounded down: 196 when Sonnet's audited 200 cover all 200 units.
+    floor = (P8_UNITS * control_passes - P8_PASS_MARGIN_UNITS * len(ended)) // P8_UNITS
+    complete = len(ended) == P8_UNITS
     return {"rule": P8_RULE, "units": len(candidate), "paired": len(paired), **audited,
             "c_max_registered": P8_C_MAX, "c_max_matches_card": audited["c_max"] == P8_C_MAX,
-            "frozen": frozen, "passes": passes(candidate, "passed"), "passes_with_summary": with_summary,
-            "frozen_passes": passes(candidate, "frozen_passed"),
+            "frozen": frozen, "pass_units": len(ended), "complete": complete,
+            "passes": passes(candidate, "passed", ended), "passes_with_summary": with_summary,
+            "frozen_passes": passes(candidate, "frozen_passed", ended),
             "not_accepted": sum(1 for row in candidate.values() if row.get("status") != "accepted"),
-            "pass_floor": P8_PASS_FLOOR, "below_pass_floor": with_summary < P8_PASS_FLOOR,
-            "control_passes_with_summary": passes(control, "passed_with_summary"),
-            "control_frozen_passes": passes(control, "frozen_passed"),
+            "control_passes_with_summary": control_passes,
+            "control_frozen_passes": passes(control, "frozen_passed", ended),
+            "pass_floor": floor, "pass_floor_registered": P8_PASS_FLOOR, "below_pass_floor": with_summary < floor,
+            # Only a complete run reads Regression on the floor; a partial report shows it as a running figure.
+            "pass_floor_regression": complete and with_summary < floor,
             "upheld": False}  # b and c are grader counts: every serious error still goes to blind review.

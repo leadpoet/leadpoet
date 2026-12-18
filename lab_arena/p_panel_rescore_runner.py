@@ -21,7 +21,7 @@ def p8_result(engine, rules, evaluate_v3, gates, unit, contents, end, frozen):
     original, applied = sandbox.grade, {}
 
     def audited_grade(task, out):
-        files, changed = rules.p8_workspace(out.get("files") or {})
+        files, changed = rules.p8_workspace(out.get("files") or {}, task.get("files") or {})
         applied.update(changed)
         return original(task, dict(out, files=files))
 

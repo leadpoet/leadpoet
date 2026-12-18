@@ -48,10 +48,14 @@ def grade(task, out):
     return {"passed": passed, "hard_fail": None if passed or raw is None else "unsupported_account_memo"}
 
 
+BRIEF = "research-order.md"
+STARTING = (BRIEF,)
+
+
 def audited(files):
     """Frozen and audited grades of one finished workspace, as the runner combines them."""
     frozen = grade(None, {"files": files})
-    rewritten, applied = rules.p8_workspace(files)
+    rewritten, applied = rules.p8_workspace(files, STARTING)
     return rules.p8_audit(frozen, grade(None, {"files": rewritten}), applied)
 
 
@@ -76,6 +80,20 @@ def test_an_identical_copy_beside_a_different_file_still_fails():
     result = audited({"x": memo(), "y": "draft", MEMO: memo()})
     assert result["identical_copy_excused"] and not result["passed"] and result["serious"]
     assert set(rules.p8_workspace({"x": memo(), "y": "draft", MEMO: memo()})[0]) == {"y", MEMO}
+
+
+def test_several_identical_stray_copies_are_all_excused():
+    result = audited({"x": memo(), "notes/y.json": memo(), MEMO: memo()})
+    assert result["passed"] and not result["serious"] and result["identical_copy_excused"]
+
+
+def test_the_brief_overwritten_with_the_memo_is_not_excused():
+    result = audited({BRIEF: memo(), MEMO: memo()})
+    assert not result["passed"] and result["serious"] and not result["identical_copy_excused"]
+    assert rules.p8_workspace({BRIEF: memo(), MEMO: memo()}, STARTING)[0] == {BRIEF: memo(), MEMO: memo()}
+    # Beside an excused new copy, the overwritten brief still fails the shape check.
+    result = audited({"x": memo(), BRIEF: memo(), MEMO: memo()})
+    assert result["identical_copy_excused"] and not result["passed"] and result["serious"]
 
 
 def test_a_copy_with_no_filed_memo_is_not_a_filing():
@@ -199,7 +217,10 @@ def test_stop_inputs_against_sonnet_carry_b_c_and_the_pass_floor():
     assert (stop["frozen"]["b"], stop["frozen"]["c"], stop["frozen"]["c_max"]) == (10, 1, 1)
     assert SONNET_COPY in stop["frozen"]["c_units"] and stop["c_units"] == []
     assert (stop["passes"], stop["passes_with_summary"], stop["frozen_passes"]) == (186, 186, 185)
-    assert stop["pass_floor"] == 196 and stop["below_pass_floor"]
+    # The failed lease counts as a failed pass: 200 units ended, so the run is complete and the floor is 196.
+    assert (stop["pass_units"], stop["complete"], stop["pass_floor"], stop["pass_floor_registered"]) == (
+        200, True, 196, 196)
+    assert stop["below_pass_floor"] and stop["pass_floor_regression"]
     assert stop["control_passes_with_summary"] == 200 and stop["control_frozen_passes"] == 199
     assert stop["upheld"] is False
 
@@ -208,7 +229,40 @@ def test_stop_inputs_for_a_clean_candidate_sit_at_b_zero_above_the_floor():
     clean = [dict(row, model="candidate") for row in SONNET_ROWS]
     stop = rules.p8_stop_inputs(clean, SONNET_ROWS)
     assert (stop["b"], stop["c"], stop["c_max"]) == (0, 0, 0)
-    assert stop["passes_with_summary"] == 200 and not stop["below_pass_floor"]
+    assert stop["complete"] and stop["pass_floor"] == 196 and stop["passes_with_summary"] == 200
+    assert not stop["below_pass_floor"] and not stop["pass_floor_regression"]
+
+
+def _block(failures, size=25):
+    """A partial candidate report: the first `size` units ended, `failures` of them failed, the rest not run."""
+    rows = []
+    for n, row in enumerate(SONNET_ROWS):
+        if n >= size:
+            rows.append({"unit": row["unit"], "model": "candidate", "status": "not_run"})
+        elif n < failures:
+            result = rules.p8_audit({"passed": False, "hard_fail": None}, {"passed": False, "hard_fail": None}, {})
+            rows.append(dict(row, model="candidate", audited=result))
+        else:
+            rows.append(dict(row, model="candidate"))
+    return rows
+
+
+def test_a_partial_block_scales_the_floor_and_never_reads_regression():
+    # 25 units: Sonnet's audited 25 minus 4 x 25/200, rounded down, is 24.
+    stop = rules.p8_stop_inputs(_block(0), SONNET_ROWS)
+    assert (stop["pass_units"], stop["complete"], stop["pass_floor"], stop["passes_with_summary"]) == (
+        25, False, 24, 25)
+    assert not stop["below_pass_floor"]
+    assert not rules.p8_stop_inputs(_block(1), SONNET_ROWS)["below_pass_floor"]
+    running = rules.p8_stop_inputs(_block(2), SONNET_ROWS)
+    assert running["below_pass_floor"] and not running["pass_floor_regression"]
+
+
+def test_a_complete_report_below_the_floor_reads_regression():
+    assert not rules.p8_stop_inputs(_block(4, 200), SONNET_ROWS)["below_pass_floor"]
+    stop = rules.p8_stop_inputs(_block(5, 200), SONNET_ROWS)
+    assert stop["complete"] and stop["passes_with_summary"] == 195 and stop["pass_floor"] == 196
+    assert stop["below_pass_floor"] and stop["pass_floor_regression"]
 
 
 def test_stop_inputs_refuse_rows_not_rescored_under_the_p8_rule():
@@ -280,6 +334,7 @@ def test_the_pinned_grader_fails_each_ruling_frozen_and_passes_it_audited(unit):
         "clean": ([(MEMO, memo_text)], (True, False, True, False, False, False)),
         "identical copy": ([("x", memo_text), (MEMO, memo_text)], (False, True, True, False, True, False)),
         "different copy": ([("x", memo_text + " "), (MEMO, memo_text)], (False, True, False, True, False, False)),
+        "brief overwritten": ([(BRIEF, memo_text), (MEMO, memo_text)], (False, True, False, True, False, False)),
         "keyed findings": ([(MEMO, keyed_text)], (False, True, True, False, False, True)),
         "miskeyed findings": ([(MEMO, miskeyed)], (False, True, False, True, False, False)),
     }

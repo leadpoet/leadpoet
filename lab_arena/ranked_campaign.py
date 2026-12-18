@@ -14,7 +14,7 @@ KIMI_K31_PRO = "moonshotai/kimi-k3.1-pro"
 MISTRAL_LARGE_4 = "mistralai/mistral-large-4-0"
 NEMOTRON_SUPER = "nvidia/nemotron-3.5-super-vl"
 DEEPSEEK_V41_FLASH = "deepseek/deepseek-v4.1-flash-1017"
-# Released December 14 (MIT). It runs only on its own P-panel rosters (P_PANEL_FLASH_1214_ROUTES), so it is not in
+# Released December 14 (MIT). Only dedicated P-panel and hashed scorecard rosters can use this model. Keep it out of
 # ALL_ROUTES: every route map that equals ALL_ROUTES keeps its exact keys.
 DEEPSEEK_V41_FLASH_1214 = "deepseek/deepseek-v4.1-flash-1214"
 INKLING_SMALL = "thinkingmachines/inkling-2-small"
@@ -194,7 +194,9 @@ P_PANEL_PRO_SERVING_PICK_ROUTES = tuple(
     {DEEPSEEK_V4_PRO: tag} for tag in ("nebius/fp8", "coreweave/fp8", "parasail/fp8", "pearl-research/fp8"))
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
+SCORECARD_ROUTES = {**SKILL_ROUTES, **P_PANEL_FLASH_1214_PARASAIL_ROUTES, INKLING_SMALL: ALL_ROUTES[INKLING_SMALL]}
 EVALUATION_ROUTE_SETS = (
+    {INKLING_SMALL: ALL_ROUTES[INKLING_SMALL]},
     {SONNET: ALL_ROUTES[SONNET]}, *({m: tag} for m, tag in SKILL_ROUTES.items()),
     ROUTES, GATE0_ROUTES, SUBMIT_CHECKS_ROUTES, QWEN_SUBMIT_CHECKS_ROUTES, RANKED_SOL_SONNET_ROUTES,
     RANKED_OPEN27B_ROUTES, RANKED_QWEN_SOL_ROUTES, RANKED_MINI_QWEN_ROUTES, RANKED_KIMI_FLASH_ROUTES,

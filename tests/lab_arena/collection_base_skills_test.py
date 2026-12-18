@@ -326,6 +326,55 @@ def test_workflow_budget_scopes_and_cost(tmp_path):
                    "1005-base-skill-budget-rosters.sql", 90_000)
 
 
+def test_workflow_reservation_scopes_and_cost(tmp_path):
+    from lab_arena import ranked_campaign as ranked
+
+    short = {ranked.OPUS, ranked.SONNET, ranked.HAIKU, ranked.SOL_6}
+    long = {MINI, ranked.LUNA, ranked.INKLING_SMALL, ranked.DEEPSEEK_V4_PRO,
+            ranked.KIMI_K31_PRO, ranked.DEEPSEEK_V41_FLASH_1214}
+    tokens = {(p, m): 4096 if m in short else 8192 for p in ("D1", "T1", "K1", "P1") for m in short | long}
+    cohort = skills.RESERVATION_ROSTERS
+    assert len(cohort) == 40
+    assert sum(10 * ((13 * r.CAP_MICROUSD + 9) // 10) for r in cohort) == 20_260_500
+    _check_windows(tmp_path, cohort, "workflow_ops", "J", tokens,
+                   "1011-base-skill-reservation-rosters.sql", 15_585_000)
+
+
+def test_reservation_route_boundaries(monkeypatch):
+    from lab_arena import ranked_campaign as ranked, collection_vault as vault
+    from lab_arena.collection_broker import batch_versions
+
+    def quote(routes, models=None, **kw):
+        assert routes in ranked.EVALUATION_ROUTE_SETS
+        return {"models": {m: rt for m, rt in routes.items()}}
+
+    monkeypatch.setattr(vault, "endpoint_prices", quote)
+    vault.route_prices.cache_clear()
+    try:
+        for model, route in ((ranked.INKLING_SMALL, "deepinfra/fp4"),
+                             (ranked.DEEPSEEK_V41_FLASH_1214, "parasail/fp8")):
+            assert vault.route_prices(model, route, 77) == route
+            with pytest.raises(ValueError):
+                batch_versions({model: "unregistered"})
+            r = next(item for item in skills.RESERVATION_ROSTERS if item.MODEL == model)
+            wrong = r.manifest()
+            wrong["routes"][model] = "other/fp8"
+            with pytest.raises(ValueError):
+                load_experiment(wrong, "")
+        assert ranked.DEEPSEEK_V41_FLASH_1214 not in ranked.ALL_ROUTES
+
+        def ordinary(routes, models=None, **kw):
+            assert routes not in ranked.EVALUATION_ROUTE_SETS
+            assert models == [ranked.INKLING_SMALL]
+            return {"models": {ranked.INKLING_SMALL: "correction" if kw["correction"] else "standing"}}
+
+        monkeypatch.setattr(vault, "endpoint_prices", ordinary)
+        assert vault.route_prices(ranked.INKLING_SMALL, "deepinfra/fp4", 77, correction=True) == "correction"
+        assert vault.route_prices(ranked.INKLING_SMALL, "deepinfra/fp4", 77, standing=True) == "standing"
+    finally:
+        vault.route_prices.cache_clear()
+
+
 def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total):
     from lab_arena import ranked_campaign as ranked
     from lab_arena.collection_broker import batch_versions

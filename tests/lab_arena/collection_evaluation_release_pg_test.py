@@ -2578,7 +2578,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     # the roster twice must neither select a draw nor change earlier batches.
     from lab_arena.collection_base_skills import (
         BOUNDARY_ROSTERS, CHALLENGE_ROSTERS, CONTRAST_ROSTERS, FRAGMENT_ROSTERS, MOPD_ROSTERS,
-        BUDGET_ROSTERS, REPAIR_ROSTERS, WORKFLOW_ROSTERS,
+        BUDGET_ROSTERS, REPAIR_ROSTERS, RESERVATION_ROSTERS, WORKFLOW_ROSTERS,
     )
 
     def check_skill_registration(migration, cohort, count):
@@ -2892,3 +2892,13 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert claim_named(stage, model) is None
     pilot = prioritize("serving_glm53flash_p9_r2", "slots:2-10", True)
     assert (pilot["applied"], pilot["slot_count"]) == (True, 8)
+
+    # Existing scopes remain fixed. Only new exact reservation windows may receive claims.
+    prior_ids.extend(r.batch_id() for r in BUDGET_ROSTERS)
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    check_skill_registration(1011, RESERVATION_ROSTERS, 40)
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    routes = {r.MODEL: r for r in RESERVATION_ROSTERS}
+    assert len(routes) == 10
+    for sample in routes.values():
+        check_skill_lease(sample)

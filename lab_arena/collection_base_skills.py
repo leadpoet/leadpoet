@@ -38,7 +38,7 @@ class Roster:
 
     @property
     def ROUTES(self):
-        routes = ranked.SKILL_ROUTES if self.MODEL in ranked.SKILL_ROUTES else ranked.ALL_ROUTES
+        routes = ranked.SCORECARD_ROUTES if self.MODEL in ranked.SCORECARD_ROUTES else ranked.ALL_ROUTES
         return {self.MODEL: routes[self.MODEL]}
 
     def schema_for(self, slot):
@@ -239,6 +239,9 @@ REPAIR_ROSTERS = tuple(_domain_rosters(
 BUDGET_ROSTERS = tuple(_domain_rosters(
     "base_skill_budget_pins.json", "ebf83e1de40552451c77a2dd7fc3a95af4d6db3144a0a19099c2491ff9bbddf5",
     "255f9a819f600536fa8ceff0600c18e487b277b5"))
+RESERVATION_ROSTERS = tuple(_domain_rosters(
+    "base_skill_reservation_pins.json", "b1fd02467686ad3705118f4a09460fd9337fb5f546cd8bac510d6ca25a0bbbd2",
+    "081cd0f12128901e3cc49b76ac0b143ef71e5b26"))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
-           + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS)
+           + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS)

@@ -954,7 +954,7 @@ def test_965_chains_onto_963_and_registers_only_the_eight_parasail_flash_and_kim
     assert extended == marker[:-1] + "".join(",'" + spec.batch_id(stage) + "'" for stage in SOLO_965) + ")"
     assert all(names["pp_" + stage] == spec.batch_id(stage)
                for stage in spec.FRONTIER_STAGES + spec.OFF_STAGES + SOL_954 + SOLO_963 + SOLO_965)
-    assert spec.SOLO_STAGES[8:16] == SOLO_965 and set(spec.RETIRED_STAGES) - set(SOL_954) - {"serving_kimi_p10", "serving_pro_nebius_p10", "serving_glm53flash_p9", "serving_pro_nebius_p10_r2"} == set(SOLO_963[2:] + SOLO_965[:6] + SOLO_966)
+    assert spec.SOLO_STAGES[8:16] == SOLO_965 and set(spec.RETIRED_STAGES) - set(SOL_954) - {"serving_kimi_p10", "serving_pro_nebius_p10", "serving_glm53flash_p9", "serving_pro_nebius_p10_r2", "serving_kimi_p10_r2"} == set(SOLO_963[2:] + SOLO_965[:6] + SOLO_966)
     # Each roster's units, model and route are the plan's: Flash 1214 on parasail/fp8, Kimi on deepinfra/bf16.
     alias = {ranked_campaign.DEEPSEEK_V41_FLASH_1214: "flash_1214", ranked_campaign.KIMI_K31_PRO: "kimi"}
     for stage in SOLO_965:
@@ -1443,8 +1443,8 @@ def test_step1_r2_registers_the_second_contact_p10_rosters_after_the_glm53_tail(
     stages = spec.SERVING_P10_STAGES[2:4]
     assert stages == ("serving_kimi_p10_r2", "serving_pro_nebius_p10_r2")
     first = spec.SERVING_P10_STAGES[:2]
-    # V4 Pro's r2 retired in turn after nebius/fp8's 429s (December 18, migration 1016's r3 roster).
-    assert set(first) <= set(spec.RETIRED_STAGES) and set(stages) & set(spec.RETIRED_STAGES) == {"serving_pro_nebius_p10_r2"}
+    # Both r2 rosters retired in turn after their routes' 429s (December 18, migrations 1016 and 1018).
+    assert set(first) <= set(spec.RETIRED_STAGES) and set(stages) <= set(spec.RETIRED_STAGES)
     old = spec.SERVING_STAGES + spec.PRO_PICK_STAGES + first + spec.GLM53_FLASH_STAGES
     assert all(names["pp_" + stage] == spec.batch_id(stage) for stage in stages + old)
     assert f"THEN RAISE EXCEPTION 'migration {number} requires migrations 993, 995, 1002 and 1006'; END IF;" in sql
@@ -1612,7 +1612,7 @@ def test_step1_pro_r3_retries_v4_pros_interrupted_units_after_the_glm53_recovery
     sql = _sql(path)
     assert number > int(recovery.name.split("-", 1)[0]) and _numbers().count(number) == 1
     names = _constants(sql)
-    (stage,) = spec.SERVING_P10_STAGES[4:]
+    stage = spec.SERVING_P10_STAGES[4]
     assert stage == "serving_pro_nebius_p10_r3" and stage not in spec.RETIRED_STAGES
     before = "serving_pro_nebius_p10_r2"
     assert before in spec.RETIRED_STAGES
@@ -1652,4 +1652,56 @@ def test_step1_pro_r3_retries_v4_pros_interrupted_units_after_the_glm53_recovery
         digests.append(summary["scope_sha256"])
         covered += [slot[1] for slot in receipt["slots"]]
     assert covered == [0, 1] + retry + list(range(121, 200))
+    assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests + old_digests)
+
+
+def test_step1_kimi_r3_retries_kimis_interrupted_units_after_the_pro_r3_tail():
+    from scripts.collection_p_panel import preview
+
+    (path,) = SCRIPTS.glob("*-open-serving-p10-step1-kimi-r3-roster.sql")
+    (recovery,) = SCRIPTS.glob("*-open-serving-p10-step1-pro-r3-roster.sql")
+    number = int(path.name.split("-", 1)[0])
+    sql = _sql(path)
+    assert number > int(recovery.name.split("-", 1)[0]) and _numbers().count(number) == 1
+    names = _constants(sql)
+    (stage,) = spec.SERVING_P10_STAGES[5:]
+    assert stage == "serving_kimi_p10_r3" and stage not in spec.RETIRED_STAGES
+    before = "serving_kimi_p10_r2"
+    assert before in spec.RETIRED_STAGES
+    old = (spec.SERVING_STAGES + spec.PRO_PICK_STAGES + spec.SERVING_P10_STAGES[:4] + spec.GLM53_FLASH_STAGES
+           + spec.GLM53_FLASH_RECOVERY_STAGES + ("serving_pro_nebius_p10_r3",))
+    assert all(names["pp_" + name] == spec.batch_id(name) for name in (stage,) + old)
+    assert f"THEN RAISE EXCEPTION 'migration {number} requires migrations 993, 995, 1002, 1006, 1007, 1009 and 1016'; END IF;" in sql
+    assert "))<>18" in sql and "strpos(body,pp_serving_pro_nebius_p10_r3)=0" in sql
+    # The same model, route, units and settings as the r2 roster it supersedes; only the stage name differs.
+    assert spec.stage_routes(stage) == spec.stage_routes(before) and spec.batch_id(stage) != spec.batch_id(before)
+    manifest, _, slots = spec.plan(stage)
+    old_manifest, _, old_slots = spec.plan(before)
+    assert {k: v for k, v in manifest.items() if k != "stage"} == {k: v for k, v in old_manifest.items() if k != "stage"}
+    units = re.search(r"^ units constant jsonb:='(.*?)'::jsonb;$", sql, re.M | re.S)[1]
+    assert json.loads(units) == [slot[2] for slot in slots] == [slot[2] for slot in old_slots]
+    (model, route), = spec.stage_routes(stage).items()
+    assert (model, route) == (ranked_campaign.KIMI_K31_PRO, "deepinfra/bf16")
+    assert f"(pp_{stage},'{model}','{route}')" in sql and f"(pp_{stage},'{model}')" in sql
+    assert spec.canary_size(stage) == 2
+    assert "CREATE OR REPLACE FUNCTION" not in sql and "the job-row path names a named-batch P-panel roster" in sql
+    assert "DELETE " not in sql.upper()
+    # The only UPDATE disables r2's ten approvals and the 20 of 1002's first rosters (never deleted).
+    assert sql.upper().count("UPDATE ") == 1 and "UPDATE arena_ops.approved_scopes SET enabled=false" in sql
+    old_digests = [preview(name, scope)[1]["scope_sha256"] for name in (before,) + spec.SERVING_P10_STAGES[:2] for scope in
+                   ["canary", "slots:2-10"] + [f"slots:{a}-{min(a + 25, 200)}" for a in range(10, 200, 25)]]
+    assert len(set(old_digests)) == 30 and ")<>30" in sql
+    # The canary, r2's 7 interrupted units (their one retry) and the 59 units r2 never ran, at most ten per scope.
+    retry = [127, 135, 136, 137, 138, 139, 140]
+    scopes = ["canary", "slots:127-128", "slots:135-141"] + [f"slots:{a}-{min(a + 10, 200)}" for a in range(141, 200, 10)]
+    assert "<> 9 THEN" in sql
+    digests, covered = [], []
+    for scope in scopes:
+        receipt, summary = preview(stage, scope)
+        n = len(receipt["slots"])
+        assert n <= 10 and f"('{summary['scope_sha256']}','SN71 P-panel open-serving step 1 " in sql
+        assert f"{n},{150_000 * n}::bigint)" in sql
+        digests.append(summary["scope_sha256"])
+        covered += [slot[1] for slot in receipt["slots"]]
+    assert covered == [0, 1] + retry + list(range(141, 200))
     assert sorted(set(re.findall(r"'([0-9a-f]{64})'", sql))) == sorted(digests + old_digests)

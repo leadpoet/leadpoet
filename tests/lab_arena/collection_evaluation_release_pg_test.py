@@ -2974,6 +2974,50 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                 roster=nb_batch, other_roster=rr_batch, plain_refused=True)
     assert claim_named(stage, model) is None
 
+    # Migration 1018: deepinfra/bf16 returned 429 to 7 of Kimi's r2 jobs and to its probe in turn, so Kimi r2 retires
+    # the same way, and the twenty approvals of 1002's first rosters are disabled with it (never deleted).
+    install(p, 1018)
+    install(p, 1018)
+    kimi_r2 = "SN71 P-panel open-serving step 1 Kimi-K3.1-Pro deepinfra/bf16 r2 %"
+    kimi_r3 = "SN71 P-panel open-serving step 1 Kimi-K3.1-Pro deepinfra/bf16 r3 %"
+    first = ("SN71 P-panel open-serving step 1 Kimi-K3.1-Pro deepinfra/bf16 provider-default %",
+             "SN71 P-panel open-serving step 1 DeepSeek-V4-Pro nebius/fp8 provider-default %")
+    assert p.sql(pro_sql, (True, kimi_r2), owner=True) == [0, 0, 0]
+    assert p.sql(pro_sql, (False, kimi_r2), owner=True) == [10, 200, 30_000_000]
+    for purpose in first:
+        assert p.sql(pro_sql, (True, purpose), owner=True) == [0, 0, 0]
+        assert p.sql(pro_sql, (False, purpose), owner=True) == [10, 200, 30_000_000]
+    assert p.sql(pro_sql, (True, kimi_r3), owner=True) == [9, 68, 10_200_000]
+    assert p.sql(pro_sql, (True, r3_purpose), owner=True) == [14, 97, 14_550_000]
+    with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+        prioritize("serving_kimi_p10_r2", "slots:135-160", True)
+    stage = "serving_kimi_p10_r3"
+    _, nb_batch, nb_slots = collection_p_panel_spec.plan(stage)
+    nb_routes = collection_p_panel_spec.stage_routes(stage)
+    assert nb_routes == collection_p_panel_spec.stage_routes("serving_kimi_p10_r2")
+    (model, route), = nb_routes.items()
+    assert (model, route) == (ranked_campaign.KIMI_K31_PRO, "deepinfra/bf16")
+    named_rosters[stage] = (nb_batch, [slot[2] for slot in nb_slots], [slot[3] for slot in nb_slots],
+                            collection_p_panel_spec.stage_caps(stage), nb_routes)
+    assert claim_named(stage, model) is None
+    canary = prioritize(stage, "canary", True)
+    assert (canary["applied"], canary["slot_count"]) == (True, 2)
+    nb_cases = named_rosters[stage][1]
+    for slot in (0, 1):
+        job = claim_named(stage, model)
+        assert (job["batch_id"], job["slot"], job["scenario_id"], job["budget_microusd"]) == (
+            nb_batch, slot, nb_cases[slot], 150_000)
+        settle_eval(job, route, f"p-panel-{stage}-{slot}", extra_turn_allowed=True,
+                    roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+    assert p.sql(canary_sql, (nb_batch,), owner=True) is True
+    retry = prioritize(stage, "slots:127-128", True)
+    assert (retry["applied"], retry["slot_count"]) == (True, 1)
+    job = claim_named(stage, model)
+    assert (job["batch_id"], job["slot"], job["scenario_id"]) == (nb_batch, 127, nb_cases[127])
+    settle_eval(job, route, f"p-panel-{stage}-127", extra_turn_allowed=True,
+                roster=nb_batch, other_roster=rr_batch, plain_refused=True)
+    assert claim_named(stage, model) is None
+
     # Existing scopes remain fixed. Only new exact reservation windows may receive claims.
     prior_ids.extend(r.batch_id() for r in BUDGET_ROSTERS)
     prior = p.sql(prior_sql, (prior_ids,), owner=True)

@@ -1508,7 +1508,7 @@ def test_glm53_flash_recovery_retries_p9_once_and_holds_the_fallback_within_the_
         assert spec.stage_arms(stage)[:3] == spec.stage_arms(other)[:3]
     # The fallback pays only on its own stages, at its own ceiling; the near-ai stages keep the model's ceiling.
     assert campaign.provider_policy("z-ai/glm-5.3-flash", False, "inceptron/fp8")["max_price"] == {
-        "prompt": 0.15, "completion": 0.5, "request": 0}
+        "prompt": 0.16, "completion": 0.5, "request": 0}
     assert campaign.provider_policy("z-ai/glm-5.3-flash")["only"] == ["near-ai/fp8"]
     assert campaign.provider_policy("z-ai/glm-5.3-flash")["max_price"]["prompt"] == 0.08
     assert "pp_caps:=jsonb_build_object(r.model,11200);" in sql and "budget_microusd=11200" in sql

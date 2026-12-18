@@ -116,7 +116,8 @@ def spec_lane_after_named_rosters(p, *, token, settle_eval, claim_named, priorit
     for role in ("lab_arena_service", "service_role", "anon", "authenticated"):
         assert p.sql("SELECT bool_or(has_function_privilege(%s,p.oid,'EXECUTE')) FROM pg_proc p "
                      "WHERE p.proname LIKE 'lab_job_spec_%%' AND p.proname NOT IN ('lab_job_spec_register_v1',"
-                     "'lab_job_spec_disable_v1','lab_job_spec_breaker_reset_v1','lab_job_spec_state_v1')",
+                     "'lab_job_spec_disable_v1','lab_job_spec_breaker_reset_v1','lab_job_spec_state_v1',"
+                     "'lab_job_spec_cap_v1','lab_job_spec_day_commitment_v1')",
                      (role,), owner=True) is False
         assert p.sql("SELECT has_table_privilege(%s,'public.lab_job_spec_consent_terms','SELECT,INSERT,UPDATE,DELETE')",
                      (role,), owner=True) is False
@@ -148,6 +149,9 @@ def spec_lane_after_named_rosters(p, *, token, settle_eval, claim_named, priorit
     assert row["budgets"] == {MODEL: CAP} and row["prices"] == {MODEL: 0} and row["experiment_terms_hash"] == EXPERIMENT_TERMS
     roster = p.sql("SELECT to_jsonb(e) FROM collection_evaluation_rosters e WHERE batch_id=%s", (batch1,), owner=True)
     assert (roster["route_map"], roster["slot_caps"], roster["canary_slots"]) == ({MODEL: ROUTE}, {MODEL: CAP}, [0, 1])
+    is_spec = "SELECT public.lab_job_spec_batch_v1(%s)"
+    assert p.sql(is_spec, (batch1,), owner=True) is True
+    assert p.sql(is_spec, (named_job["batch_id"],), owner=True) is False
 
     def claim(batch, expected="*", **override):
         b = p.sql("SELECT to_jsonb(b) FROM collection_batches b WHERE batch_id=%s", (batch,), owner=True)

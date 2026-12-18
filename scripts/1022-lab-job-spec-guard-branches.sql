@@ -8,9 +8,11 @@
 --
 -- Shape. Every existing guard keeps its text: each patch below inserts one spec branch at one marker, and
 -- removing the inserted text restores the function byte for byte (the tests check exactly that). A branch
--- runs only when the batch is a registered spec (public.lab_job_spec_batch_v1). No named batch can be one:
--- a spec's batch id is "pool-" + its spec hash, and lab_job_spec_publish_v1 refuses a batch row that
--- already exists. The named-batch lists, collection_evaluation_release_v1, collection_held_evaluation_draws_v1,
+-- runs only when the batch is a registered evaluation spec whose batch row carries the spec's own marker
+-- commit (its batch hash prefix; public.lab_job_spec_batch_v1). No named batch can be one: named batches
+-- carry a real harness commit, and lab_job_spec_publish_v1 refuses a batch id that already exists with other
+-- content, so registering an evaluation spec over a named batch id fails. A training_generation spec is never
+-- a spec batch here. The named-batch lists, collection_evaluation_release_v1, collection_held_evaluation_draws_v1,
 -- collection_reward_quotes_v1, collection_pool_reward_rate_bps_v1, collection_pool_target_v1, the 867 read
 -- models, 907, settlement, distributions and weights are not touched.
 --
@@ -84,7 +86,9 @@ END $consent_triggers1022$;
 
 CREATE OR REPLACE FUNCTION public.lab_job_spec_batch_v1(p_batch text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $batch1022$
- SELECT p_batch ~ '^pool-[0-9a-f]{64}$' AND EXISTS(SELECT FROM public.lab_job_specs s WHERE s.batch_id=p_batch)
+ SELECT p_batch ~ '^pool-[0-9a-f]{64}$'
+  AND EXISTS(SELECT FROM public.lab_job_specs s WHERE s.batch_id=p_batch AND s.purpose='evaluation')
+  AND EXISTS(SELECT FROM public.collection_batches b WHERE b.batch_id=p_batch AND b.harness_commit=substr(p_batch,6,40))
 $batch1022$;
 
 CREATE OR REPLACE FUNCTION public.lab_job_spec_consent_v1(p_batch text,p_consent jsonb) RETURNS boolean
@@ -100,12 +104,12 @@ $consent1022$;
 CREATE OR REPLACE FUNCTION public.lab_job_spec_exposure_v1(p_batch text,p_day date) RETURNS bigint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $exposure1022$
  SELECT coalesce(sum(CASE WHEN j.status IN ('running','ready') THEN greatest(j.budget_microusd,u.used) ELSE u.used END),0)::bigint
- FROM public.collection_jobs j JOIN public.lab_job_specs s ON s.batch_id=j.batch_id
+ FROM public.collection_jobs j JOIN public.lab_job_specs s ON s.batch_id=j.batch_id AND s.purpose='evaluation'
  CROSS JOIN LATERAL (
   SELECT coalesce(sum(coalesce(r.cost_microusd,c.reserved_microusd)),0)::bigint used
   FROM public.collection_calls c LEFT JOIN public.collection_call_receipts r USING(job_id,request_id)
   WHERE c.job_id=j.job_id) u
- WHERE j.mode='live' AND (p_batch IS NULL OR j.batch_id=p_batch) AND (p_day IS NULL OR j.collection_day=p_day)
+ WHERE j.mode='live' AND j.harness_commit=substr(j.batch_id,6,40) AND (p_batch IS NULL OR j.batch_id=p_batch) AND (p_day IS NULL OR j.collection_day=p_day)
    AND (p_batch IS NOT NULL OR p_day IS NOT NULL)
 $exposure1022$;
 
@@ -147,7 +151,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $canary1022$
     AND public.collection_verified_generator_bill_v1(j.job_id) IS NOT NULL))
 $canary1022$;
 
--- No call of this job was charged or is unclear, so its slot may be leased again.
+-- No call of this job was charged or is unclear, so its slot may be leased again. A receipt's NULL cost
+-- counts as zero; a call with no receipt at all is unclear.
 CREATE OR REPLACE FUNCTION public.lab_job_spec_uncharged_v1(p_job uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $uncharged1022$
  SELECT NOT EXISTS(

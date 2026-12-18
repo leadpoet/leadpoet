@@ -95,8 +95,9 @@ for _stage, _panel in GLM53_STAGES.items():
 GLM53_RECOVERY = {"serving_glm53flash_p9_r2": ("contact-P9", "near-ai/fp8"),
                   "serving_glm53flash_inceptron_p9": ("contact-P9", "inceptron/fp8"),
                   "serving_glm53flash_inceptron_p10": ("contact-P10", "inceptron/fp8")}
+# The read moved to inceptron/fp8 (LAB COORDINATOR, December 18) with one-slot canaries: its pilot runs at concurrency 1.
 for _stage, (_panel, _route) in GLM53_RECOVERY.items():
-    STAGES[_stage] = (_panel, "v1", GLM53, _route, False, 2)
+    STAGES[_stage] = (_panel, "v1", GLM53, _route, False, 1 if _route == "inceptron/fp8" else 2)
 CAPS = {stage: 11_500 if stage in GLM53_STAGES else 11_200 if stage in GLM53_RECOVERY else 150_000 for stage in STAGES}
 RETIRED = ("flash1214_p10_off", "flash1214_p9_off", "flash1214_p8_off", "flash1214_p10", "flash1214_p9", "flash1214_p8",
            "flash1214_parasail_p10_off", "flash1214_parasail_p9_off", "flash1214_parasail_p8_off",

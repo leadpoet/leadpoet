@@ -147,7 +147,10 @@ class ChainReadsAdapter:
     def current_settlement_epoch(self) -> int:
         if self._cutover is None:
             self._cutover = chain_module.load_arena_cutover()
-        return chain_module.current_settlement_epoch(self._chain, self._cutover)
+        # Read the five SubtensorModule fields and Timestamp.Now in one
+        # state_queryStorageAt at the same finalized hash. GET /arena/v1/current
+        # runs this on every request and every chain read queues on one lock.
+        return chain_module.current_settlement_epoch(self._chain, self._cutover, batch_storage=True)
 
     def accepted_weight_epoch_scope(self) -> Mapping[str, Any]:
         """Current finalized epoch bounds used to prevent premature snapshots."""

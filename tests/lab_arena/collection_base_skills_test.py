@@ -412,6 +412,7 @@ def test_reservation_route_boundaries(monkeypatch):
             (ranked.INKLING_SMALL, "deepinfra/fp4", skills.RESERVATION_ROSTERS),
             (ranked.DEEPSEEK_V41_FLASH_1214, "parasail/fp8", skills.RESERVATION_ROSTERS),
             (ranked.INTELLECT_4, "primeintellect/mxfp8", skills.INTELLECT_ROSTERS),
+            (ranked.MUSE_GLIMMER, "deepinfra/fp4", skills.GLIMMER_ROSTERS),
         ):
             assert vault.route_prices(model, route, 77, scorecard=True) == route
             with pytest.raises(ValueError):
@@ -443,7 +444,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -498,7 +499,7 @@ def test_intellect_matched_workflows_only(tmp_path):
     with pytest.raises(ValueError):
         batch_versions({model: "primeintellect/flex"})
     cohort = skills.INTELLECT_ROSTERS
-    assert len(cohort) == 15 and skills.ROSTERS[627:] == cohort
+    assert len(cohort) == 15 and skills.ROSTERS[627:642] == cohort
     assert [t.prefix for t in cohort] == [f"I{i:02d}326" for i in range(15)]
     assert all(t.arm == "A326" and t.CAP_MICROUSD == 20000 for t in cohort)
     assert all(t.SOURCE == "23a0d71f0c4a70909e9f1096a3dff54cbb32eeb9" for t in cohort)
@@ -520,6 +521,44 @@ def test_intellect_catalog_locks_precision_and_completion_limit():
                    dict(pricing={"prompt": "0.0000001", "completion": "0.00000041"})):
         with pytest.raises(ValueError):
             r.validate_catalog(r.INTELLECT_4, dict(endpoint, **change))
+
+
+def test_glimmer_matched_workflows_only(tmp_path):
+    from lab_arena import collection_intake, ranked_campaign as r
+    from lab_arena.collection_broker import batch_versions
+
+    model = r.MUSE_GLIMMER
+    assert model == "meta/muse-glimmer-1.5"
+    assert model not in r.ALL_ROUTES and model not in r.SKILL_ROUTES
+    assert model not in collection_intake.STANDING_ROUTES and model not in collection_intake.GENERATOR_ROUTES
+    assert r.REVISIONS[model] == "meta/muse-glimmer-1.5-20261218"
+    assert r.provider_policy(model) == {
+        "only": ["deepinfra/fp4"], "zdr": True, "data_collection": "deny",
+        "allow_fallbacks": False, "require_parameters": True,
+        "max_price": {"prompt": 0.3, "completion": 1.2, "request": 0},
+    }
+    with pytest.raises(ValueError):
+        batch_versions({model: "deepinfra/bf16"})
+    cohort = skills.GLIMMER_ROSTERS
+    assert len(cohort) == 1 and skills.ROSTERS[642:] == cohort
+    assert cohort[0].prefix == "M00327" and cohort[0].arm == "A327" and cohort[0].CAP_MICROUSD == 45000
+    assert cohort[0].SOURCE == "552b72640014e1106f6c563c2c34b93495130264"
+    _check_windows(tmp_path, cohort, "workflow_ops", "M", {("00", model): 32768},
+                   "1031-base-skill-glimmer-roster.sql", 450000)
+
+
+def test_glimmer_catalog_locks_precision_and_completion_limit():
+    from lab_arena import ranked_campaign as r
+
+    endpoint = dict(supported_parameters=["structured_outputs", "response_format", "max_tokens"],
+                    quantization="fp4", max_completion_tokens=32768,
+                    pricing={"prompt": "0.0000003", "completion": "0.0000012"})
+    r.validate_catalog(r.MUSE_GLIMMER, endpoint)
+    for change in (dict(quantization="bf16"), dict(max_completion_tokens=None),
+                   dict(max_completion_tokens=32767), dict(supported_parameters=["max_tokens"]),
+                   dict(pricing={"prompt": "0.0000003", "completion": "0.00000121"})):
+        with pytest.raises(ValueError):
+            r.validate_catalog(r.MUSE_GLIMMER, dict(endpoint, **change))
 
 
 def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total, *, sizes=(2, 8)):
@@ -588,5 +627,5 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18120
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130
     assert len({item.prefix for item in rows}) == len(rows)

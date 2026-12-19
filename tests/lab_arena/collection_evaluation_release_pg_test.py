@@ -3214,3 +3214,23 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert claim_eval(r.batch_id(), r.SOURCE, actual["scenario_ids"], actual["models"],
                           actual["budgets"], r.ROUTES, r.MODEL) is None
     check_skill_lease(INTELLECT_ROSTERS[0])
+
+    # Migration 1031 registers the single Muse Glimmer block without selecting any slot.
+    from lab_arena.collection_base_skills import GLIMMER_ROSTERS
+
+    prior_ids.extend(ids)
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
+    previous = p.sql(scopes_sql, owner=True)
+    check_skill_registration(1031, GLIMMER_ROSTERS, 1)
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    current_scopes = p.sql(scopes_sql, owner=True)
+    assert all(current_scopes.get(k) == v for k, v in previous.items())
+    added = [current_scopes[k] for k in current_scopes.keys() - previous.keys()]
+    assert sorted((s["slot_count"], s["max_spend_microusd"], s["enabled"]) for s in added) == [
+        (2, 90_000, True), (8, 360_000, True)]
+    glimmer = GLIMMER_ROSTERS[0]
+    row = p.sql(prior_sql, ([glimmer.batch_id()],), owner=True)[glimmer.batch_id()]
+    assert row["route_map"] == {ranked_campaign.MUSE_GLIMMER: "deepinfra/fp4"} and row["canary_slots"] == [0, 1]
+    check_skill_lease(glimmer)

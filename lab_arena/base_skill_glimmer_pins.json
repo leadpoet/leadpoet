@@ -1,0 +1,27 @@
+[
+  {
+    "ID": "base-skills-glimmer-m00-a327",
+    "arm": "A327",
+    "block": "75c7fa1dc409ab4da53329dc7d4e7f3a4eaf77fb3c74c60bb15d56e0e268c2cb",
+    "cap": 45000,
+    "hashes": [
+      "5dfdb15e5867cc322983d9f000cf14e7283fbd75a5927ee71577e50b752a3099",
+      "24ddde9d8d28ea4b623bccfe7f6e4d644d92a77d8583f81bbdfbe3cc682990f1",
+      "fc79e5a92f9c577cff070c894f65bca433b715341ca16ef03a5e57b452b6ba93",
+      "2a0d409f09df660cff541058cd5d501bac91ea69f12c48980053b3ed02966113",
+      "b108e6476590c4d258125fb779289ce768985947cf119c7ad58e456161fddfa5",
+      "1a06df00f8cc8a6d07e659e339ab460b3895013e58cd0a5213637e4273e4d71b",
+      "edd505ed25a34fa6218dae7ba0cbb71b4ed6bf0cf50d648a61a7bd196ccb902f",
+      "bd6941213dc6b309e674ce8129c70de593b58c7a37ce50aa437d6d035077b73f",
+      "643e02a8ff1d86a7f9a6470fd323929e21c002de010341d4aa32f0cf75e2226a",
+      "46c6ee77dbf238eb03ccbea6de9866e1416c29d46818a35c204167cd25dff283"
+    ],
+    "lane": "workflow_ops",
+    "model": "meta/muse-glimmer-1.5",
+    "prefix": "M00327",
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ],
+    "tokens": 32768
+  }
+]

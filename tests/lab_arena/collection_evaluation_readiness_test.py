@@ -6,7 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from lab_arena.collection_base_skills import FRAGMENT_ROSTERS, Roster
+from lab_arena import ranked_campaign
+from lab_arena.collection_base_skills import APPROVAL_ROSTERS, FRAGMENT_ROSTERS, Roster
 from scripts import collection_evaluation_readiness as readiness
 
 
@@ -66,7 +67,7 @@ def test_running_api_that_predates_the_pack_blocks_stage(tmp_path, monkeypatch):
         monkeypatch.setattr(module, "_COLLECTION", tmp_path)
     monkeypatch.setattr(readiness, "CONFIG", tmp_path)
     monkeypatch.setattr(readiness, "_check_export_reader", lambda *args: None)
-    monkeypatch.setattr(Roster, "installed", lambda *args: None)
+    monkeypatch.setattr(Roster, "installed", lambda r, _: [{"request": {"max_tokens": r.MAX_TOKENS}}] * r.COUNT)
     monkeypatch.setattr(readiness, "_live_release", lambda: (tmp_path, "a"*40))
     monkeypatch.setattr(readiness, "PYTHON", sys.executable)
     # This archive cannot import the roster, even if the launcher's PYTHONPATH can.
@@ -74,6 +75,34 @@ def test_running_api_that_predates_the_pack_blocks_stage(tmp_path, monkeypatch):
         operator.cli(["stage", "--batch", BASE, "--directory", str(offers),
                       "--inputs", str(tmp_path)], roster=ROSTER)
     assert not (offers / (BASE + ".json")).exists()
+
+
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("arm,wire_limit", [("A134", 2245), ("A256", 2144)])
+def test_full_request_must_fit_before_staging_or_selection(monkeypatch, tmp_path, staged, arm, wire_limit):
+    # Hand-calculated from the registered rates, output limit, and 16 tokens of overhead.
+    # Mini rounds up to exactly 5,000 at 2,245 bytes. Sol costs 100,800 at 2,144 bytes.
+    roster = next(r for r in APPROVAL_ROSTERS if r.arm == arm)
+    batch = roster.batch_id()
+    monkeypatch.setattr(readiness, "OFFERS", tmp_path)
+    (tmp_path / (batch + ".json")).write_text(json.dumps(roster.manifest()))
+    monkeypatch.setattr(readiness, "_check_export_reader", lambda *args: None)
+    monkeypatch.setattr(readiness, "_live_release", lambda: (tmp_path, "a" * 40))
+    monkeypatch.setattr(readiness, "_check_api", lambda *args: None)
+    body = dict(model=roster.MODEL, max_tokens=roster.MAX_TOKENS, usage={"include": True},
+                provider=ranked_campaign.provider_policy(roster.MODEL),
+                messages=[{"role": "user", "content": "é"}])
+    body["messages"][0]["content"] += "x" * (wire_limit - len(ranked_campaign.wire_bytes(body)))
+    rows = [{"request": body}] * roster.COUNT
+    monkeypatch.setattr(Roster, "installed", lambda *_: rows)
+    proof = readiness.probe_local([batch], staged=staged)
+    assert proof["batches"] == [batch] and proof["reservations_checked"] == roster.COUNT
+    # A single additional byte in the last slot invalidates the batch. Do not disclose the body.
+    longer = dict(body["messages"][0], content=body["messages"][0]["content"] + "x")
+    rows[-1] = {"request": dict(body, messages=[longer])}
+    with pytest.raises(ValueError, match="reservation exceeds") as exc:
+        readiness.probe_local([batch], staged=staged)
+    assert "é" not in str(exc.value)
 
 
 def test_deployment_locks_are_held_across_operator_work(monkeypatch, tmp_path):
@@ -120,7 +149,7 @@ def test_deployment_busy_does_not_block_or_keep_the_other_lock(tmp_path, monkeyp
             flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-@pytest.mark.parametrize("mode", ["ready", "lost", "wrong", "wrong-digest", "busy"])
+@pytest.mark.parametrize("mode", ["ready", "lost", "wrong", "wrong-digest", "busy", "old", "partial"])
 def test_ssh_guard_rechecks_and_closes_even_on_bad_evidence(monkeypatch, mode):
     start = MagicMock()
     process = start.return_value.__enter__.return_value
@@ -130,9 +159,11 @@ def test_ssh_guard_rechecks_and_closes_even_on_bad_evidence(monkeypatch, mode):
     expected = digest(readiness._wires([ROSTER]))
     proof = dict(batches=[BASE] if mode != "wrong" else [], release="a"*40,
                  wires_sha256="b"*64 if mode == "wrong-digest" else expected)
+    if mode != "old":
+        proof["reservations_checked"] = ROSTER.COUNT - (mode == "partial")
     if mode == "busy":
         proof = {"status": "deployment_in_progress"}
-    process.stdout = io.StringIO(json.dumps(proof) + "\n" + ("pong\n" if mode == "ready" else ""))
+    process.stdout = io.StringIO(json.dumps(proof) + "\n" + ("" if mode == "lost" else "pong\n"))
 
     def launch():
         with readiness.ready_batches([BASE]) as check:

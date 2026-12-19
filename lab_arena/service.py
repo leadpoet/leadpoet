@@ -2965,8 +2965,12 @@ class ArenaService:
             )
             logger.warning("collection miners refresh failed: %s", type(exc).__name__)
         else:
+            # The roster size rides the span. Without it a refresh that returned an
+            # empty roster and one that returned a full page are the same record, so
+            # the only public read validators have cannot be told apart from silence.
             telemetry.record(
                 "collection_miners_refresh", "ok",
+                count=len(rows),
                 duration_ms=(time.monotonic() - start) * 1000.0,
                 start_ns=start_ns,
             )

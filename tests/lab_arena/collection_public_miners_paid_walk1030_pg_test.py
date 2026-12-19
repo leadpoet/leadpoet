@@ -83,9 +83,10 @@ def test_accepted_jobs_are_counted_directly_with_the_934_output(settled):
     paid, token = draw(p, "accepted-long")
     assert p.reserve(paid, token, "generate-1", 10) == "reserved"
     p.record(paid, token, "generate-1", 4, "gen-paid", status=200)
-    add_calls(p, paid, "history-", 6000, offset="-1 hour")
-    add_calls(p, paid, "free-", 1, cost=0, offset="1 minute")
     accept(p, paid, token)
+    # Bulk rows go in after acceptance, which checks every receipt's provider proof.
+    add_calls(p, paid, "history-", 300, offset="-1 hour")
+    add_calls(p, paid, "free-", 1, cost=0, offset="1 minute")
     # A failed job with funded calls, a job that never settled, and a running funded job.
     job, token = draw(p, "failed-funded")
     for request in ("generate-1", "generate-2"):
@@ -125,8 +126,8 @@ def test_accepted_jobs_are_counted_directly_with_the_934_output(settled):
     last, token = draw(p, "accepted-last")
     assert p.reserve(last, token, "generate-1", 10) == "reserved"
     p.record(last, token, "generate-1", 5, "gen-last", status=200)
-    add_calls(p, last, "late-", 1, offset="2 minutes")
     accept(p, last, token)
+    add_calls(p, last, "late-", 1, offset="2 minutes")
     same(p)
     assert shown(p, last)["last_funded_at"] == newest(p, last)
     for n in range(8):
@@ -161,13 +162,18 @@ def test_accepted_jobs_do_not_cost_one_lookup_each(settled):
         job, token = draw(p, f"accepted-{n}")
         assert p.reserve(job, token, "generate-1", 10) == "reserved"
         p.record(job, token, "generate-1", 2, f"gen-{n}", status=200)
-        # 934 reads every newer free call of each job; only the newest job's are on the new walk.
-        add_calls(p, job, "free-", 500, cost=0, offset=f"{n + 1} minutes")
-        add_calls(p, job, "paid-", 1, offset=f"{n + 1} minutes 30 seconds" if n == 5 else f"{n + 1} minutes")
         accept(p, job, token)
-        keys.add(job["openrouter_key_id"])
+        # 934 reads past each job's free calls; the new walk starts at its key's newest funded call.
+        add_calls(p, job, "free-", 500, cost=0, offset=f"{n + 1} minutes")
+        if job["openrouter_key_id"] not in keys:
+            keys.add(job["openrouter_key_id"])
+            add_calls(p, job, "paid-", 1, offset="1 hour")
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as c:
+        conn.autocommit = True
+        c.execute("analyze collection_calls")
+        c.execute("analyze collection_call_receipts")
     install(p, 1030)
     same(p)
     old, _ = receipt_probes(p, body_of(p, REF))
     new, _ = receipt_probes(p, body_of(p, LIVE))
-    assert new < old, (old, new, len(keys))
+    assert old > 500 * (6 - len(keys)) and new < 100, (old, new, len(keys))

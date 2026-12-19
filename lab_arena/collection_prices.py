@@ -169,6 +169,14 @@ def check_teacher_catalog(model, route, revision, *, open_url=None):
     _teacher_permission(model, route, revision, endpoint, open_url)
 
 
+def ranked_reservation_rates(model, route):
+    """Convert the frozen per-million token limits to the broker's per-token units."""
+    from lab_arena import ranked_campaign
+
+    return {k: str(Decimal(str(v)) / (1 if k == "request" else 1_000_000))
+            for k, v in ranked_campaign.max_price(model, route).items()}
+
+
 def endpoint_prices(routes, *, open_url=None, models=None, correction=False, roster=None):
     from lead_order_vault import icp_fit
     from lab_arena import ranked_campaign
@@ -214,8 +222,7 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False, ros
         pricing = endpoint["pricing"]
         if ranked_eval_routes:
             # Reserve the frozen wire ceilings even when a provider reduces its tariff.
-            pricing = {**pricing, **{k: str(Decimal(str(v)) / (1 if k == "request" else 1_000_000))
-                                    for k, v in ranked_campaign.max_price(model, route).items()}}
+            pricing = {**pricing, **ranked_reservation_rates(model, route)}
         if routes == icp_fit.ROUTES:
             # The vault reserves the exact wire ceiling, even when a public price drops.
             limits = icp_fit.LIMITS[model]

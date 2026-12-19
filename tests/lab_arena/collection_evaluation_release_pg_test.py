@@ -3169,3 +3169,37 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     for r in APPROVAL_ROSTERS:
         if r.arm in ("A134", "A140", "A256"):
             check_skill_lease(r)
+
+    # Migration 1027 registers the matched INTELLECT-4 comparison without selecting any slot.
+    from lab_arena.collection_base_skills import INTELLECT_ROSTERS
+
+    prior_ids.extend(r.batch_id() for r in APPROVAL_ROSTERS)
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
+    scopes_sql = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    previous = p.sql(scopes_sql, owner=True)
+    check_skill_registration(1027, INTELLECT_ROSTERS, 15)
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    current_scopes = p.sql(scopes_sql, owner=True)
+    assert all(current_scopes.get(k) == v for k, v in previous.items())
+    added = [current_scopes[k] for k in current_scopes.keys() - previous.keys()]
+    assert len(added) == 30 and sum(s["slot_count"] for s in added) == 150
+    assert sum(s["max_spend_microusd"] for s in added) == 3_000_000
+
+    ids = [r.batch_id() for r in INTELLECT_ROSTERS]
+    rosters = p.sql(prior_sql, (ids,), owner=True)
+    batches = p.sql(all_prior_sql, (ids,), owner=True)
+    for r in INTELLECT_ROSTERS:
+        row = rosters[r.batch_id()]
+        assert row["namespace"] == "evaluation" and row["purpose"] == "evaluation_chat_v1"
+        assert row["route_map"] == {ranked_campaign.INTELLECT_4: "primeintellect/mxfp8"}
+        assert row["canary_slots"] == [0, 1] and row["max_unique_requests"] == 64
+        actual = batches[r.batch_id()]
+        assert actual["mode"] == "live" and actual["harness_commit"] == r.SOURCE
+        assert actual["scenario_ids"] == [r.scenario_for(i) for i in range(10)]
+        assert actual["models"] == [r.MODEL] * 10 and actual["budgets"] == {r.MODEL: 20_000}
+        assert actual["prices"] == {r.MODEL: 0} and actual["experiment_terms_hash"] == r.manifest()["terms_sha256"]
+        assert claim_eval(r.batch_id(), r.SOURCE, actual["scenario_ids"], actual["models"],
+                          actual["budgets"], r.ROUTES, r.MODEL) is None
+    check_skill_lease(INTELLECT_ROSTERS[0])

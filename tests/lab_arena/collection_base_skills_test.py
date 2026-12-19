@@ -408,12 +408,15 @@ def test_reservation_route_boundaries(monkeypatch):
     monkeypatch.setattr(vault, "endpoint_prices", quote)
     vault.route_prices.cache_clear()
     try:
-        for model, route in ((ranked.INKLING_SMALL, "deepinfra/fp4"),
-                             (ranked.DEEPSEEK_V41_FLASH_1214, "parasail/fp8")):
+        for model, route, cohort in (
+            (ranked.INKLING_SMALL, "deepinfra/fp4", skills.RESERVATION_ROSTERS),
+            (ranked.DEEPSEEK_V41_FLASH_1214, "parasail/fp8", skills.RESERVATION_ROSTERS),
+            (ranked.INTELLECT_4, "primeintellect/mxfp8", skills.INTELLECT_ROSTERS),
+        ):
             assert vault.route_prices(model, route, 77, scorecard=True) == route
             with pytest.raises(ValueError):
                 batch_versions({model: "unregistered"})
-            r = next(item for item in skills.RESERVATION_ROSTERS if item.MODEL == model)
+            r = next(item for item in cohort if item.MODEL == model)
             wrong = r.manifest()
             wrong["routes"][model] = "other/fp8"
             with pytest.raises(ValueError):
@@ -440,7 +443,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:])
-    assert len(skills.ROSTERS) == 437 + 180 + 10
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -467,7 +470,7 @@ def test_approval_pilot_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     cohort = skills.APPROVAL_ROSTERS
-    assert skills.ROSTERS[-10:] == cohort and len(cohort) == 10
+    assert skills.ROSTERS[617:627] == cohort and len(cohort) == 10
     assert {t.ID for t in cohort} == {f"base-skills-approvals-g0-a{t.arm[1:].lower()}" for t in cohort}
     caps = {"A097": 90600, "A098": 86300, "A099": 52400, "A113": 20400, "A125": 118100,
             "A129": 12800, "A134": 5000, "A140": 50300, "A154": 42100, "A256": 100800}
@@ -476,6 +479,48 @@ def test_approval_pilot_scopes_and_inventory(tmp_path):
     assert all(t.COUNT == len(t.hashes) == 10 and len(t.RESPONSE_SCHEMA_HASHES) == 1 for t in cohort)
     _check_windows(tmp_path, cohort, "workflow_ops", "W", {("G0", m): c for m, c in limits.items()},
                    "1026-base-skill-approval-pilot-rosters.sql", 5788000)
+
+
+def test_intellect_matched_workflows_only(tmp_path):
+    from lab_arena import collection_intake, ranked_campaign as r
+    from lab_arena.collection_broker import batch_versions
+
+    model = r.INTELLECT_4
+    assert model == "prime-intellect/intellect-4"
+    assert model not in r.ALL_ROUTES and model not in r.SKILL_ROUTES
+    assert model not in collection_intake.STANDING_ROUTES and model not in collection_intake.GENERATOR_ROUTES
+    assert r.REVISIONS[model] == "prime-intellect/intellect-4-20261218"
+    assert r.provider_policy(model) == {
+        "only": ["primeintellect/mxfp8"], "zdr": True, "data_collection": "deny",
+        "allow_fallbacks": False, "require_parameters": True,
+        "max_price": {"prompt": 0.1, "completion": 0.4, "request": 0},
+    }
+    with pytest.raises(ValueError):
+        batch_versions({model: "primeintellect/flex"})
+    cohort = skills.INTELLECT_ROSTERS
+    assert len(cohort) == 15 and skills.ROSTERS[627:] == cohort
+    assert [t.prefix for t in cohort] == [f"I{i:02d}326" for i in range(15)]
+    assert all(t.arm == "A326" and t.CAP_MICROUSD == 20000 for t in cohort)
+    assert all(t.SOURCE == "23a0d71f0c4a70909e9f1096a3dff54cbb32eeb9" for t in cohort)
+    # I00 is the whole opening audit. The other fourteen blocks stay separate.
+    assert cohort[0].COUNT * cohort[0].CAP_MICROUSD == 200000
+    _check_windows(tmp_path, cohort, "workflow_ops", "I", {(f"{i:02d}", model): 32768 for i in range(15)},
+                   "1027-base-skill-intellect-rosters.sql", 3000000)
+
+
+def test_intellect_catalog_locks_precision_and_completion_limit():
+    from lab_arena import ranked_campaign as r
+
+    endpoint = dict(supported_parameters=["structured_outputs", "response_format", "max_tokens"],
+                    quantization="mxfp8", max_completion_tokens=32768,
+                    pricing={"prompt": "0.0000001", "completion": "0.0000004"})
+    r.validate_catalog(r.INTELLECT_4, endpoint)
+    for change in (dict(quantization="fp4"), dict(max_completion_tokens=None),
+                   dict(max_completion_tokens=32767), dict(supported_parameters=["max_tokens"]),
+                   dict(pricing={"prompt": "0.0000001", "completion": "0.00000041"})):
+        with pytest.raises(ValueError):
+            r.validate_catalog(r.INTELLECT_4, dict(endpoint, **change))
+
 
 def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total, *, sizes=(2, 8)):
     from lab_arena import ranked_campaign as ranked
@@ -543,5 +588,5 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 17970
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18120
     assert len({item.prefix for item in rows}) == len(rows)

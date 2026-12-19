@@ -276,8 +276,12 @@ FIELD_ROSTERS = tuple(_domain_rosters(
 JOURNEY_ROSTERS = tuple(_domain_rosters(
     "base_skill_journey_pins.json", "0c9a47fe08e0d652cef6a587963e4fd93d5b9c93e846cbb1d10b5ed27342aa23",
     "63e1081f1ef3a1081310e44ef149c959d7f8a62b", count=42))
+# P20 approvals pilot (W8b capacity, W8c revision approval): single decisions, no forks or replay.
+APPROVAL_ROSTERS = tuple(_domain_rosters(
+    "base_skill_approval_pins.json", "dd3a37fa90add68e5ac3a2708bffe8e97d3047521838a94e2aeff1289deedfe1",
+    "029f27aee3832da9c3d83e4efb11e882106cafdf"))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
            + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS + MINI_REPAIR_ROSTERS
-           + FIELD_ROSTERS + JOURNEY_ROSTERS)
+           + FIELD_ROSTERS + JOURNEY_ROSTERS + APPROVAL_ROSTERS)

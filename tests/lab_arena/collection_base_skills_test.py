@@ -439,8 +439,8 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
     limits = {r.MINI: 32768, r.INKLING_SMALL: 32768, r.SOL_6: 6144, r.OPUS: 4096, r.SONNET: 8192,
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
-    assert all(t.COUNT == 10 for t in skills.ROSTERS[:-180])
-    assert len(skills.ROSTERS) == 437 + 180
+    assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:])
+    assert len(skills.ROSTERS) == 437 + 180 + 10
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -457,6 +457,25 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
             with pytest.raises(ValueError):
                 t.scenario_for(t.COUNT)
 
+
+
+def test_approval_pilot_scopes_and_inventory(tmp_path):
+    from lab_arena import ranked_campaign as r
+
+    # P20 approvals pilot: one decision per call, starters 0-1 then slots 2-9.
+    limits = {r.MINI: 32768, r.INKLING_SMALL: 32768, r.SOL_6: 6144, r.OPUS: 4096, r.SONNET: 8192,
+              r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
+              r.DEEPSEEK_V4_PRO: 16384}
+    cohort = skills.APPROVAL_ROSTERS
+    assert skills.ROSTERS[-10:] == cohort and len(cohort) == 10
+    assert {t.ID for t in cohort} == {f"base-skills-approvals-g0-a{t.arm[1:].lower()}" for t in cohort}
+    caps = {"A097": 90600, "A098": 86300, "A099": 52400, "A113": 20400, "A125": 118100,
+            "A129": 12800, "A134": 5000, "A140": 50300, "A154": 42100, "A256": 100800}
+    assert {t.arm: t.CAP_MICROUSD for t in cohort} == caps
+    assert 2 * sum(caps.values()) == 1157600
+    assert all(t.COUNT == len(t.hashes) == 10 and len(t.RESPONSE_SCHEMA_HASHES) == 1 for t in cohort)
+    _check_windows(tmp_path, cohort, "workflow_ops", "W", {("G0", m): c for m, c in limits.items()},
+                   "1026-base-skill-approval-pilot-rosters.sql", 5788000)
 
 def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total, *, sizes=(2, 8)):
     from lab_arena import ranked_campaign as ranked
@@ -524,5 +543,5 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 17870
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 17970
     assert len({item.prefix for item in rows}) == len(rows)

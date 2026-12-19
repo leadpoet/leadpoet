@@ -1,6 +1,6 @@
 -- Poet-26B base-skill-workflow-intellect-4-2026-12-19, card 137.
 -- Register 15 ten-slot blocks. Each block uses the existing 0-1 and 2-9 receipts.
--- The opening audit uses only I00326. Seven later pairs need separate clearance.
+-- Enable only the I00326 audit receipts. The seven later pairs stay disabled pending separate clearance.
 -- No slot selection, job creation or funding. Every call needs a funded SN71 claim.
 BEGIN;
 SET LOCAL search_path=pg_catalog;
@@ -760,11 +760,11 @@ BEGIN
       CROSS JOIN LATERAL (SELECT CASE WHEN i=1 THEN 2 ELSE r.slots-2 END AS n) b
     LOOP
       digests := array_append(digests,scope.digest);
-      INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd)
-      VALUES (scope.digest,scope.description,scope.n,r.cap*scope.n)
+      INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd,enabled)
+      VALUES (scope.digest,scope.description,scope.n,r.cap*scope.n,r.prefix='I00326')
       ON CONFLICT (scope_sha256) DO NOTHING;
       IF NOT EXISTS (
-        SELECT FROM arena_ops.approved_scopes a WHERE a.enabled AND a.scope_sha256=scope.digest
+        SELECT FROM arena_ops.approved_scopes a WHERE a.enabled=(r.prefix='I00326') AND a.scope_sha256=scope.digest
           AND (a.purpose,a.slot_count,a.max_spend_microusd)=(scope.description,scope.n,r.cap*scope.n)
       ) THEN RAISE EXCEPTION 'INTELLECT-4 scope conflict %',r.prefix; END IF;
     END LOOP;

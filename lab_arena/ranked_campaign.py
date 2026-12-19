@@ -18,6 +18,7 @@ DEEPSEEK_V41_FLASH = "deepseek/deepseek-v4.1-flash-1017"
 # ALL_ROUTES: every route map that equals ALL_ROUTES keeps its exact keys.
 DEEPSEEK_V41_FLASH_1214 = "deepseek/deepseek-v4.1-flash-1214"
 INKLING_SMALL = "thinkingmachines/inkling-2-small"
+INTELLECT_4 = "prime-intellect/intellect-4"
 # The open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16) runs these two only on
 # their own P-panel rosters (P_PANEL_SERVING_ROUTES), so they are not in ALL_ROUTES either.
 GLM_54 = "z-ai/glm-5.4"
@@ -194,8 +195,10 @@ P_PANEL_PRO_SERVING_PICK_ROUTES = tuple(
     {DEEPSEEK_V4_PRO: tag} for tag in ("nebius/fp8", "coreweave/fp8", "parasail/fp8", "pearl-research/fp8"))
 # Every frozen evaluation route map. Pricing and revision pins accept exactly these;
 # a roster whose routes are missing here can never be priced, so its lanes stop.
-SCORECARD_ROUTES = {**SKILL_ROUTES, **P_PANEL_FLASH_1214_PARASAIL_ROUTES, INKLING_SMALL: ALL_ROUTES[INKLING_SMALL]}
+SCORECARD_ROUTES = {**SKILL_ROUTES, **P_PANEL_FLASH_1214_PARASAIL_ROUTES,
+                    INKLING_SMALL: ALL_ROUTES[INKLING_SMALL], INTELLECT_4: "primeintellect/mxfp8"}
 EVALUATION_ROUTE_SETS = (
+    {INTELLECT_4: SCORECARD_ROUTES[INTELLECT_4]},
     {INKLING_SMALL: ALL_ROUTES[INKLING_SMALL]},
     {SONNET: ALL_ROUTES[SONNET]}, *({m: tag} for m, tag in SKILL_ROUTES.items()),
     ROUTES, GATE0_ROUTES, SUBMIT_CHECKS_ROUTES, QWEN_SUBMIT_CHECKS_ROUTES, RANKED_SOL_SONNET_ROUTES,
@@ -224,6 +227,7 @@ REVISIONS = {
     DEEPSEEK_V41_FLASH: "deepseek/deepseek-v4.1-flash-20261017",
     DEEPSEEK_V41_FLASH_1214: "deepseek/deepseek-v4.1-flash-20261214",
     INKLING_SMALL: "thinkingmachines/inkling-2-small-20261107",
+    INTELLECT_4: "prime-intellect/intellect-4-20261218",
     LUNA: LUNA + "-20260922",
     HAIKU: HAIKU + "-20261007",
     SOL_6: SOL_6 + "-20260922",
@@ -303,6 +307,7 @@ PRICE_LIMITS = {
     # release's.
     DEEPSEEK_V41_FLASH_1214: (0.3, 1.2),
     INKLING_SMALL: (0.5, 1.5),
+    INTELLECT_4: (0.1, 0.4),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.
     LUNA: (0.2, 0.75),
     # Include the higher prompt-length tiers, even on the short skill packets.
@@ -337,7 +342,7 @@ _UTC_DAYS = frozenset(("monday", "tuesday", "wednesday", "thursday", "friday", "
 
 def provider_policy(model, frozen_route=None):
     prompt, completion = PRICE_LIMITS[model]
-    route = (SKILL_ROUTES[model] if model in SKILL_ROUTES else ALL_ROUTES[model]
+    route = (SCORECARD_ROUTES[model] if model in SCORECARD_ROUTES else ALL_ROUTES[model]
              if model in ALL_ROUTES else P_PANEL_SERVING_ROUTES[model]
              if model in P_PANEL_SERVING_ROUTES else P_PANEL_FLASH_1214_ROUTES[model])
     if frozen_route is not None and frozen_route != route:
@@ -382,6 +387,10 @@ def _check_tariff_override_window(tier):
 
 def validate_catalog(model, endpoint, route=None):
     """Called after the public catalog reader matched the revision and strict ZDR inventory."""
+    if model == INTELLECT_4:
+        limit = endpoint.get("max_completion_tokens")
+        if endpoint.get("quantization") != "mxfp8" or type(limit) is not int or limit < 32768:
+            raise ValueError("INTELLECT-4 precision or output allowance changed")
     supported = set(endpoint.get("supported_parameters") or ())
     if model in (SOL, SOL_6, LUNA) and "max_completion_tokens" in supported:
         supported = supported | {"max_tokens"}

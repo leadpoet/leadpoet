@@ -314,6 +314,10 @@ class MinerRoster:
             raise ArenaStoreUnavailable("invalid collection contributor") from exc
         self._has_more = len(rows) > PAGE_SIZE
 
+    def __len__(self):
+        """Miners on this page, so a refresh can report what it read."""
+        return len(self._miners)
+
     def page(self, directory: Path):
         progress = _settlement_progress(directory)
         through = progress.get("through")

@@ -89,7 +89,9 @@ store read is visible as growing staleness instead of as a 503.
 exception type in `error_type`. Because the page answers from the reading in hand,
 the route's own duration measures the cache and not the query; this stage is the
 only place the query's cost is observable. Read it, not the HTTP route, to say
-whether that query is cheap.
+whether that query is cheap. An `ok` refresh also carries the number of miners it
+read in `count`, so a page that came back empty is distinguishable from a full one
+-- nothing else in the telemetry sees the roster's size.
 
 **`arena.provider`** — one INTERNAL span per outbound provider call. The
 Arena's cost, latency and failure all originate upstream at OpenRouter,

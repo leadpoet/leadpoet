@@ -742,3 +742,26 @@ def test_pending_statement_exposes_only_observed_gross_until_validator_receipt(t
     write(26921, paid)
     write(26920, dict(quote,quotes_microusd={HOTKEY:1}))
     assert "observed_gross_alpha_rao" not in result()
+
+
+def test_refresh_reports_how_many_miners_it_read(tmp_path, monkeypatch):
+    """The refresh span is the only record of the roster read, so it carries the size.
+
+    Without the count an empty roster and a full page are the same record, and the
+    public miners page is served from cache, so no other span can tell them apart.
+    """
+    from lab_arena import service as service_module
+
+    rosters = []
+
+    def rpc(name, args):
+        return [_miner(HOTKEY), _miner("5" + "B" * 47)]
+
+    def record(stage, outcome, **kwargs):
+        if stage == "collection_miners_refresh":
+            rosters.append((outcome, kwargs.get("count", 0)))
+
+    monkeypatch.setattr(service_module.telemetry, "record", record)
+    service = _miners_service(rpc, tmp_path, monkeypatch)
+    service.public_collection_miners()
+    assert rosters == [("ok", 2)]

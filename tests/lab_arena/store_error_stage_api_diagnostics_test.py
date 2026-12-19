@@ -70,7 +70,7 @@ def test_actual_advance_stage_keeps_native_failure_and_existing_retry_policy(obs
         assert caught.value.transaction_rolled_back is (kind != 'transport')
         assert caught.value.__cause__ is (native[0] if native else None)
         assert len(requests) == attempts
-        failed, = [s for s in exporter.get_finished_spans() if s.attributes['arena.outcome'] == 'failed']
+        failed, = [s for s in exporter.get_finished_spans() if s.attributes.get('arena.outcome') == 'failed']
         assert failed.name == 'arena.advance_expire_leases'
         assert _metadata(failed) == expected
         assert CANARY not in str(failed)
@@ -102,7 +102,11 @@ def test_real_claim_route_exports_private_diagnostic_and_keeps_response_and_retr
         assert failed.headers['x-content-type-options'] == 'nosniff'
         assert healthy.status_code == 200 and healthy.json() == {'status': 'no_pending'}
         assert len(requests) == attempts + 1
-        failure_span, success_span = exporter.get_finished_spans()
+        # The failed RPC also reports itself under ``arena.store``; the two
+        # request envelopes are what this test pins.
+        failure_span, success_span = [
+            s for s in exporter.get_finished_spans() if s.name.startswith('POST ')
+        ]
         assert failure_span.name == 'POST /arena/v1/runs/claim'
         assert _metadata(failure_span) == expected
         assert failure_span.attributes['arena.denial'] == 'arena_store_unavailable'
@@ -198,7 +202,9 @@ def test_claim_context_does_not_cross_concurrent_threadpool_requests(monkeypatch
     with TestClient(app) as api, ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(lambda fail: api.post('/arena/v1/runs/claim', json={'fail': fail}), [True, False]))
     assert [r.status_code for r in responses] == [503, 200]
-    spans = {s.attributes['http.response.status_code']: s for s in exporter.get_finished_spans()}
+    spans = {s.attributes['http.response.status_code']: s
+             for s in exporter.get_finished_spans()
+             if 'http.response.status_code' in s.attributes}
     assert _metadata(spans[503]) == dict(operation='rpc', resource=CLAIM, code='55P03')
     assert _metadata(spans[200]) == {}
 

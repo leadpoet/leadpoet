@@ -18,6 +18,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
 
 from gateway.observability.otel_bootstrap import (
     ARENA_GATE_SCOPE,
+    ARENA_STORE_SCOPE,
     ARENA_HTTP_SCOPE,
     ARENA_OPERATION_PROVIDERS,
     ARENA_PROVIDER_OUTCOMES,
@@ -960,6 +961,76 @@ def test_gate_outcomes_outside_the_vocabulary_are_dropped_whole():
     recorder.record_gate("admitted")
     recorder.record_gate("waiting behind 5F3sKeyFingerprint")
     assert exp.get_finished_spans() == ()
+
+
+# -- stored-data calls --------------------------------------------------------
+
+
+def test_store_rpc_span_names_the_family_and_the_wait():
+    exp = InMemorySpanExporter()
+    recorder = configure_arena_otel(None, span_exporter=exp)
+    recorder.record_store_rpc("round", "ok", http_status=200, duration_ms=3184.0)
+
+    (span,) = exp.get_finished_spans()
+    assert span.name == "arena.store.rpc"
+    assert span.instrumentation_scope.name == ARENA_STORE_SCOPE
+    assert set(span.attributes) == {
+        "arena.store_family", "arena.store_outcome",
+        "arena.store_http_status", "duration_ms",
+    }
+    assert span.attributes["arena.store_family"] == "round"
+    assert span.attributes["duration_ms"] == 3184.0
+
+
+@pytest.mark.parametrize("family,outcome", [
+    ("lab_arena_open_scoring", "ok"),          # an RPC name, not a family
+    ("round", "timeout"),                       # outside the outcome set
+    ("collection/terms", "ok"),                 # a route, not a family
+])
+def test_store_rpc_spans_outside_the_vocabulary_are_dropped_whole(family, outcome):
+    exp = InMemorySpanExporter()
+    recorder = configure_arena_otel(None, span_exporter=exp)
+    recorder.record_store_rpc(family, outcome, http_status=200, duration_ms=1.0)
+    assert exp.get_finished_spans() == ()
+
+
+def test_slow_store_rpc_reports_through_the_seam_and_a_fast_one_does_not():
+    """The service-side half: the transport reports its own slow tail only."""
+    import httpx
+
+    from lab_arena import store
+
+    exp = InMemorySpanExporter()
+    recorder = configure_arena_otel(None, span_exporter=exp)
+    telemetry.install_recorder(recorder)
+    try:
+        elapsed = iter([0.0, store.SLOW_RPC_MS / 1000.0 * 4, 0.0, 0.0])
+
+        class _Client:
+            def post(self, *_args, **_kwargs):
+                return httpx.Response(200, json=[])
+
+        transport = store.PostgrestTransport.__new__(store.PostgrestTransport)
+        transport._base_url = "https://example.invalid"
+        transport._headers = {}
+        transport._client = _Client()
+
+        import time as time_module
+
+        real_monotonic = time_module.monotonic
+        time_module.monotonic = lambda: next(elapsed)
+        try:
+            transport._timed_post("lab_arena_open_scoring", b"{}", {})
+            transport._timed_post("collection_participation_v1", b"{}", {})
+        finally:
+            time_module.monotonic = real_monotonic
+    finally:
+        telemetry.install_recorder(None)
+
+    (span,) = exp.get_finished_spans()
+    assert span.attributes["arena.store_family"] == "round"
+    assert span.attributes["arena.store_outcome"] == "ok"
+    assert span.attributes["arena.store_http_status"] == 200
 
 
 # -- naming the refusal on a request span -------------------------------------

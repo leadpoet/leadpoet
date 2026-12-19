@@ -30,6 +30,12 @@ The same seam carries five other kinds of observation, all equally bounded:
 - ``record_gate`` — one wait on the shared provider concurrency gate, emitted
   only when a call actually waited, timed out, was cancelled, or found no
   capacity. An uncontended call emits nothing.
+- ``record_store_rpc`` — one PostgREST call that took longer than
+  ``store.SLOW_RPC_MS`` or did not return 2xx, carrying only the call family,
+  how it ended, the HTTP status and the elapsed time. A fast successful call
+  emits nothing. Stage spans time a whole stage; this separates the part of
+  that time the Arena spent waiting on its stored data from the part it spent
+  in its own process, which no other signal can tell apart.
 - ``note_denial`` — the refusal code the sidecar produced while serving the
   current request, so a 4xx stops being anonymous. Only the literal prefix
   before the first ":" is ever exported.
@@ -279,6 +285,27 @@ def record_gate(
     try:
         recorder.record_gate(
             gate_outcome, duration_ms=duration_ms, start_ns=start_ns
+        )
+    except BaseException:
+        pass
+
+
+def record_store_rpc(
+    family: str,
+    outcome: str,
+    *,
+    http_status: int = 0,
+    duration_ms: float = 0.0,
+    start_ns: Optional[int] = None,
+) -> None:
+    """Record one slow or failed stored-data RPC. Never raises."""
+    recorder = _recorder
+    if recorder is None:
+        return
+    try:
+        recorder.record_store_rpc(
+            family, outcome, http_status=http_status,
+            duration_ms=duration_ms, start_ns=start_ns,
         )
     except BaseException:
         pass

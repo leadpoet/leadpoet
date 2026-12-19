@@ -3143,3 +3143,29 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     settle_eval(job, route, f"p-panel-{stage}-71", extra_turn_allowed=True,
                 roster=nb_batch, other_roster=rr_batch, plain_refused=True)
     assert claim_named(stage, model) is None
+
+    # Migration 1026: the P20 approvals pilot (Poet card base-skill-workflow-approvals-2026-12-18). Ten single-
+    # decision rosters, one per served configuration, on the base-skill path after the P-panel stages. Only the
+    # starter window (slots 0-1) and the remainder (2-9) are approved; nothing else changes.
+    from lab_arena.collection_base_skills import APPROVAL_ROSTERS
+    prior_ids.extend(r.batch_id() for r in studies)
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
+    check_skill_registration(1026, APPROVAL_ROSTERS, 10)
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    batches = p.sql(all_prior_sql, ([r.batch_id() for r in APPROVAL_ROSTERS],), owner=True)
+    for r in APPROVAL_ROSTERS:
+        actual = batches[r.batch_id()]
+        assert actual["scenario_ids"] == [r.scenario_for(i) for i in range(10)]
+        assert actual["models"] == [r.MODEL] * 10 and actual["budgets"] == {r.MODEL: r.CAP_MICROUSD}
+        assert actual["harness_commit"] == "029f27aee3832da9c3d83e4efb11e882106cafdf"
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd))"
+                 " FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s",
+                 ("SN71 base-skill approvals pilot %",), owner=True) == [20, 100, 5788000]
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd))"
+                 " FROM arena_ops.approved_scopes WHERE enabled AND purpose LIKE %s",
+                 ("SN71 base-skill workflow studies %",), owner=True) == [870, 13500, 891838200]
+    for r in APPROVAL_ROSTERS:
+        if r.arm in ("A134", "A140", "A256"):
+            check_skill_lease(r)

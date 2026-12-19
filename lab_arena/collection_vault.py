@@ -464,7 +464,8 @@ def consume(database, document, caller):
                                   + collection_base_skills.MINI_REASONING_ROSTERS
                                   + collection_base_skills.MINI_REPAIR_ROSTERS
                                   + collection_base_skills.FIELD_ROSTERS
-                                  + collection_base_skills.JOURNEY_ROSTERS)
+                                  + collection_base_skills.JOURNEY_ROSTERS
+                                  + collection_base_skills.APPROVAL_ROSTERS)
             )
             matched = []
             strict_ranked = False

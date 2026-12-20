@@ -529,7 +529,7 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
         "terms_sha256": POOL_TERMS_HASH,
         "payment_rule": POOL_PAYMENT_RULE,
         "reward_rate_bps": 13000,
-        "harness_commit": bank.HARNESS_COMMIT,
+        "harness_commit": bank.harness_commit(protocol),
         "cases_sha256": cases_sha256,
         "engine_sha256": engine_sha256,
         "settings": settings,

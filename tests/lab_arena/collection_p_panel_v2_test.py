@@ -149,9 +149,9 @@ def test_the_v2_manifest_has_v1_tasks_and_tree_and_its_own_openings():
     # Every opening and every schema names one unit and one protocol, never both protocols.
     openings, schemas = cases.by_initial_hash(), cases.action_schema_hashes()
     assert len(openings) == 1600 and sorted(set(openings.values())) == sorted(
-        (unit, protocol) for unit in cases.units() for protocol in cases.PROTOCOLS)
+        (unit, protocol) for unit in cases.units() for protocol in ("v1", "v2"))
     assert len(schemas) == 14 and sorted(schemas.values()) == ["v1"] * 7 + ["v2"] * 7
-    for protocol in cases.PROTOCOLS:
+    for protocol in ("v1", "v2"):
         for case in cases.manifest(protocol)["cases"]:
             assert openings[case["initial_messages_sha256"]] == (case["unit"], protocol)
             assert schemas[case["action_schema_sha256"]] == protocol
@@ -335,7 +335,7 @@ def _stub(monkeypatch):
     monkeypatch.setattr(campaign, "cases", SimpleNamespace(
         advance=advance, replay_session=lambda *_: nullcontext(advance), case=registered, pins=cases.pins,
         scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
-        HARNESS_COMMIT=cases.HARNESS_COMMIT))
+        harness_commit=cases.harness_commit))
     return asked, formats
 
 

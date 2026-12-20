@@ -61,7 +61,7 @@ def stub_engine(monkeypatch):
     monkeypatch.setattr(campaign, "cases", SimpleNamespace(
         advance=advance, replay_session=lambda *_: nullcontext(advance), case=registered, pins=cases.pins,
         scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
-        HARNESS_COMMIT=cases.HARNESS_COMMIT, CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256))
+        HARNESS_COMMIT=cases.HARNESS_COMMIT, harness_commit=cases.harness_commit, CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256))
 
 
 def lease(slot, experiment=EXPERIMENT, **changes):

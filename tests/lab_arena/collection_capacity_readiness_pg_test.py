@@ -106,3 +106,40 @@ def test_low_quality_or_unfunded_overlap_does_not_qualify(gov, incomplete, unfun
     assert p.rpc("worker_lanes") == 40
     with pytest.raises(p.driver.Error):
         p.rpc("set_worker_lanes", 66)
+
+
+def test_limit_gate_reads_at_most_two_hours(gov):
+    p = gov
+    for number in (805, 818, 838):
+        install(p, number)
+
+    def evidence(where):
+        # Stand-in for the overlap search, so only the caller's window is tested.
+        p.sql(
+            "create or replace function public.collection_worker_cohorts_v1(p_tier integer,p_since timestamptz)"
+            " returns table(anchor_at timestamptz,job_ids uuid[]) language sql stable"
+            " set search_path to pg_catalog as $$"
+            "select statement_timestamp(),array[]::uuid[] where " + where + "$$",
+            owner=True,
+        )
+
+    evidence("p_since>=statement_timestamp()-interval '2 hours'")
+    p.sql(
+        "update collection_worker_limit set lanes=66,changed_at=now()-interval '3 days'",
+        owner=True,
+    )
+    with pytest.raises(p.driver.Error):
+        set_limit(p, 128)
+    install(p, 1039)
+    install(p, 1039)
+    with pytest.raises(p.driver.Error):
+        set_limit(p, 256)  # Still one tier at a time.
+    assert set_limit(p, 128) == 128
+    # A more recent change still narrows the window further.
+    evidence("p_since=(select changed_at from public.collection_worker_limit)")
+    assert set_limit(p, 256) == 256
+    evidence("false")
+    with pytest.raises(p.driver.Error):
+        set_limit(p, 512)
+    with pytest.raises(p.driver.Error):
+        p.rpc("set_worker_lanes", 256)  # Still owner-only.

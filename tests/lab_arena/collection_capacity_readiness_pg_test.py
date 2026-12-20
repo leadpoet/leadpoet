@@ -108,7 +108,7 @@ def test_low_quality_or_unfunded_overlap_does_not_qualify(gov, incomplete, unfun
         p.rpc("set_worker_lanes", 66)
 
 
-def test_limit_gate_reads_at_most_two_hours(gov):
+def test_limit_gate_reads_four_hours_of_evidence(gov):
     p = gov
     for number in (805, 818, 838):
         install(p, number)
@@ -124,7 +124,12 @@ def test_limit_gate_reads_at_most_two_hours(gov):
                 "select statement_timestamp(),array[]::uuid[] where " + where + "$$"
             )
 
-    evidence("p_since>=statement_timestamp()-interval '2 hours'")
+    # Bounded, but past the two-hour lease: a job timing out now is over two hours old
+    # and its charges must still count in the last hour's accounting.
+    evidence(
+        "p_since between statement_timestamp()-interval '5 hours'"
+        " and statement_timestamp()-interval '3 hours'"
+    )
     p.sql(
         "update collection_worker_limit set lanes=66,changed_at=now()-interval '3 days'",
         owner=True,

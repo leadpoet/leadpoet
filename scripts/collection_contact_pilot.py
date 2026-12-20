@@ -13,24 +13,19 @@ import re
 import stat
 
 from lab_arena import collection_p_panel_spec as spec
-from lab_arena import p_panel_campaign as campaign, p_panel_cases as bank, ranked_campaign as route
+from lab_arena import p_panel_campaign as campaign, p_panel_cases as bank, ranked_campaign as route  # noqa: F401
 from scripts import collection_p_panel as panel, collection_queue_receipts as receipts
 from scripts.collection_review import read_file
 
-CARD = "contact-independent-v1"
+CARD = spec.CONTACT_CARD
 TASKS = "027adaaaee90b543c5dc8add1ab1cef3884376340d594474ef0e351968f2d7a5"
 MANIFEST = "ae5bd8f163e8c4323b6a627344d67819f9d1ef37bda034a27766d4e8818047c9"
 # Card 2, independent Windows readback #5380. Never accept operator-supplied pins here.
-REGISTRY_SHA256 = "07150384bb3b5a0ccf1139743d2caac24f482bef36f2c07f4ab1dd08f2049ef5"
+REGISTRY_SHA256 = bank.CONTACT_V1_REGISTRY_SHA256
 RECEIPTS_SHA256 = "b45ed09a2b57afbf135de327c61ad1cd8f99d9ea73ba1d20f3a8924c132c92a5"
 HASHES = ("task_sha256", "initial_messages_sha256", "action_schema_sha256")
 # Use the two surviving serving-screen routes. No fallback or reasoning override.
-ARMS = {
-    "ci1_sonnet": (route.SONNET, campaign.route(route.SONNET)),
-    "ci1_kimi": spec.SERVING_P10_TABLE["serving_kimi_p10_r3"],
-    "ci1_pro": spec.SERVING_P10_TABLE["serving_pro_nebius_p10_r3"],
-    "ci1_opus": (route.OPUS, campaign.route(route.OPUS)),
-}
+ARMS = spec.CONTACT_ARMS
 
 
 def candidate(raw, pin):
@@ -58,9 +53,6 @@ def candidate(raw, pin):
 def _select(rows):
     known = set(bank.by_initial_hash())
     schemas = bank.action_schema_hashes()
-    groups = {f"{writer}-{family}": [] for writer in "AB" for family in ("P9", "P10")}
-    units = []
-    selected = []
     for row in rows:
         if (not isinstance(row, dict) or set(row) != {"unit", "scenario_id", *HASHES}
                 or not isinstance(row["unit"], str)
@@ -68,19 +60,7 @@ def _select(rows):
                 or row["initial_messages_sha256"] in known or row["action_schema_sha256"] in schemas):
             raise ValueError("invalid or colliding opening")
         known.add(row["initial_messages_sha256"])
-        unit = row["unit"]
-        card, _, cid = unit.partition(":")
-        group = cid.rpartition("-")[0]
-        if (card != CARD or group not in groups or not bank.CLEAR_CASE_ID.fullmatch(cid)
-                or row["scenario_id"] != bank.scenario_id(unit) or (units and unit <= units[-1])):
-            raise ValueError("invalid, duplicate or unordered case")
-        units.append(unit)
-        groups[group].append(cid)
-        if len(groups[group]) <= 5:
-            selected.append(row)
-    if any(len(group) != 66 for group in groups.values()):
-        raise ValueError("unexpected writer/family counts")
-    return selected
+    return spec.contact_pilot_rows(rows)
 
 
 def _rosters(digest, selected):

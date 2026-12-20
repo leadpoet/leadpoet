@@ -279,6 +279,19 @@ SOLO_STAGES_TABLE |= {stage: ("heldout-P8", "v2", model, False, tag) for stage, 
 SOLO_STAGES_TABLE |= {stage: (panel, "v1", model, False, tag) for stage, (panel, model, tag) in GLM53_FLASH_RETRY_TABLE.items()}
 # Each route's six Poet PR 724 stages, contact-P10 reasoning off (its canary) first.
 PICK_STAGES = {name: tuple(f"flash1214_pick_{name}_{suffix}" for suffix, *_ in _FLASH_PANELS) for name in PICK_ROUTES}
+# The worker and offline planner use one selection, order and route map. The
+# shipped empty registry does not publish a stage. No runtime pin override.
+CONTACT_CARD = "contact-independent-v1"
+CONTACT_ARMS = {
+    "ci1_sonnet": (route.SONNET, campaign.route(route.SONNET)),
+    "ci1_kimi": SERVING_P10_TABLE["serving_kimi_p10_r3"],
+    "ci1_pro": SERVING_P10_TABLE["serving_pro_nebius_p10_r3"],
+    "ci1_opus": (route.OPUS, campaign.route(route.OPUS)),
+}
+CONTACT_STAGES = tuple(CONTACT_ARMS) if bank.CASES_CLEAR_SHA256 == bank.CONTACT_V1_REGISTRY_SHA256 else ()
+for _name in CONTACT_STAGES:
+    _model, _route = CONTACT_ARMS[_name]
+    SOLO_STAGES_TABLE[_name] = (CONTACT_CARD, "clear", _model, False, _route)
 SOLO_STAGES = tuple(SOLO_STAGES_TABLE)
 SOLO_OFF_STAGES = tuple(stage for stage, row in SOLO_STAGES_TABLE.items() if row[3])
 # Stages the gateway binds nothing to any more (Flash 1214 on Cloudflare, then on parasail/fp8 and on
@@ -304,6 +317,9 @@ SOLO_CAP_MICROUSD = 150_000
 # A single-model stage's per-slot cap where it differs from SOLO_CAP_MICROUSD.
 SOLO_STAGE_CAPS_MICROUSD = dict.fromkeys(GLM53_FLASH_STAGES, GLM53_FLASH_CAP_MICROUSD) | dict.fromkeys(
     GLM53_FLASH_RECOVERY_STAGES + GLM53_FLASH_RETRY_STAGES, GLM53_FLASH_RECOVERY_CAP_MICROUSD)
+SOLO_STAGE_CAPS_MICROUSD.update({
+    name: FRONTIER_CAPS_MICROUSD.get(CONTACT_ARMS[name][0], SOLO_CAP_MICROUSD) for name in CONTACT_STAGES
+})
 # One unit per stage for Flash 1214 (its card's 6-slot canary); the first two units otherwise.
 # GLM 5.3 Flash's inceptron/fp8 read (LAB COORDINATOR, Dec 18) runs its pilot at concurrency 1, one slot per
 # release: a one-slot canary, then one-slot receipts. One miner claimed the near-ai pilot's slots in parallel.
@@ -316,7 +332,7 @@ NAMED_STAGES = V2_STAGES + FRONTIER_STAGES + tuple(stage for stage in SOL_STAGES
     stage for stage in SOLO_STAGES if stage not in SOLO_OFF_STAGES and stage not in RETIRED_STAGES)
 ALL_STAGES = STAGES + TEACHER_STAGES + V2_STAGES + OFF_STAGES + FRONTIER_STAGES + SOL_STAGES + SOLO_STAGES
 ACTION_PROTOCOL = bank.ACTION_PROTOCOLS["v1"]
-_SLOTS = {"price_check": 80, "remainder": 1520, "rerun": 800, "p9p10": 800,
+_SLOTS = {CONTACT_CARD: 20, "price_check": 80, "remainder": 1520, "rerun": 800, "p9p10": 800,
           "contact-P10": 200, "contact-P9": 200, "heldout-P8": 200}
 # RESEARCH LAB, 2026-12-11, within the 60 USD Gavin approved for the read: every slot of an
 # open-teacher price check after its canary pair (slots 2 to 79) may spend at most 0.15 USD of
@@ -414,6 +430,8 @@ def reasoning_off_stage(model: str, unit: str, protocol: str = "v1", on_route: s
 
 def stage_arms(stage: str):
     """A stage's experiment, split, the gap-read stage whose units it runs, and its two models."""
+    if stage in CONTACT_STAGES:
+        return CONTACT_CARD, "audit_pilot", CONTACT_CARD, (CONTACT_ARMS[stage][0],)
     if stage in STAGES or stage in V2_STAGES:
         return EXPERIMENT, "component_gap_read", stage, campaign.MODELS
     if stage in FRONTIER_STAGES:
@@ -477,9 +495,32 @@ def protocol_stage(protocol: str, model: str | None = None, unit: str | None = N
     return stages[0] if stages else None
 
 
+def contact_pilot_rows(rows):
+    """Use only the first five cases per writer and family in the reviewed bank order."""
+    groups = {f"{writer}-{family}": [] for writer in "AB" for family in ("P9", "P10")}
+    units = []
+    selected = []
+    for row in rows:
+        unit = row["unit"]
+        card, _, cid = unit.partition(":")
+        group = cid.rpartition("-")[0]
+        if (card != CONTACT_CARD or group not in groups or not bank.CLEAR_CASE_ID.fullmatch(cid)
+                or row["scenario_id"] != bank.scenario_id(unit) or (units and unit <= units[-1])):
+            raise ValueError("invalid, duplicate or unordered case")
+        units.append(unit)
+        groups[group].append(cid)
+        if len(groups[group]) <= 5:
+            selected.append(row)
+    if any(len(group) != 66 for group in groups.values()):
+        raise ValueError("unexpected writer/family counts")
+    return selected
+
+
 @lru_cache(maxsize=len(_SLOTS))
 def _units_for_scope(units_of: str) -> tuple[str, ...]:
     """Teacher stages share the same frozen unit order as the matching gap-read stage."""
+    if units_of == CONTACT_CARD and CONTACT_STAGES:
+        return tuple(r["unit"] for r in contact_pilot_rows(bank.manifest("clear")["cases"]))
     if units_of == "rerun":
         return tuple(unit for unit in bank.units() if bank.parse_unit(unit)[0] in RERUN_PANELS)
     if units_of in bank.PANELS:

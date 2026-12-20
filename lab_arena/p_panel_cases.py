@@ -42,6 +42,9 @@ ENGINE_SHA256 = "88eeb3c094b596549fafe6d220c9186e965f6db3728114b7328af9701408fad
 CASES_V2_SHA256 = "f11a1510506bfdad140bbbde0532ffbb6382eebff121e8348c7c4fd6187ea947"
 ENGINE_V2_SHA256 = "f4c65b037b23418622c00c511392aa286699ef5f9ae0ab947d062e4c38b6e1a3"
 CLEAR_HARNESS_COMMIT = "a313358165fbb69ee641b9c799f432f1b0fc6665"
+# Separate pin for the reviewed, currently unregistered Card 2 candidate (board 5380).
+# Only an exact, independently authorized release of that bank can bind the four stages.
+CONTACT_V1_REGISTRY_SHA256 = "07150384bb3b5a0ccf1139743d2caac24f482bef36f2c07f4ab1dd08f2049ef5"
 CASES_CLEAR_SHA256 = "89316c457415ccdbca39b1cb4886962f0fea25d1e4492b60b0d18a2115793b6e"
 ENGINE_CLEAR_SHA256 = "d1425ff8c5b995d374fff012c0f3d8bc141095144c6bf77131ae2f0d5bf34df6"
 PROTOCOLS = ("v1", "v2", "clear")

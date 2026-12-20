@@ -3648,3 +3648,37 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert after_1045 == {k: dict(v, enabled=True) if k in target_remainders else v
                           for k, v in before_1045.items()}
     assert p.sql(selected_sql, (glimmer_ids,), owner=True) == 4
+
+    # 1047 adds I15326 after the existing registrations: the opening pair is
+    # enabled and the other sixteen slots stay held. Reinstalling is idempotent.
+    from lab_arena.collection_base_skills import INTELLECT_I15_ROSTERS
+
+    i15, = INTELLECT_I15_ROSTERS
+    i15_ids = [i15.batch_id()]
+    prior_ids.extend([r.batch_id() for r in FLASH5_ROSTERS] + i15_ids)
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
+    before_1047 = p.sql(scopes_sql, owner=True)
+    install(p, 1047)
+    install(p, 1047)
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    scopes_1047 = p.sql(scopes_sql, owner=True)
+    assert all(scopes_1047.get(k) == v for k, v in before_1047.items())
+    added_1047 = [scopes_1047[k] for k in scopes_1047.keys() - before_1047.keys()]
+    assert sorted((s["slot_count"], s["max_spend_microusd"], s["enabled"]) for s in added_1047) == [
+        (2, 40_000, True), (16, 320_000, False)]
+    row = p.sql(prior_sql, (i15_ids,), owner=True)[i15.batch_id()]
+    batch = p.sql(all_prior_sql, (i15_ids,), owner=True)[i15.batch_id()]
+    assert row["route_map"] == {i15.MODEL: "primeintellect/mxfp8"}
+    assert row["canary_slots"] == [0, 1]
+    assert batch["scenario_ids"] == [i15.scenario_for(slot) for slot in range(18)]
+    assert batch["models"] == [i15.MODEL] * 18 and batch["budgets"] == {i15.MODEL: 20_000}
+    with TemporaryDirectory() as receipt_dir:
+        held_path = Path(receipt_dir) / "I15326-held.json"
+        scorecard_plan(i15.load(i15.manifest()), 2, held_path)
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                  (held_path.read_text(encoding="utf-8"),), owner=True)
+    check_skill_lease(i15)
+    assert p.sql(selected_sql, (i15_ids,), owner=True) == 1

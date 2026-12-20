@@ -536,6 +536,44 @@ def test_glimmer_migration_enables_only_the_opening_pairs():
     assert len(listed) == 14 and len(re.findall(r"[0-9a-f]{64}", sql)) == 14
 
 
+def test_glimmer_remainder_release_matches_only_cleared_mq_mv_pairs():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1045-approve-glimmer-mq-mv-remainders.sql").read_text()
+    cleared = {"MQ6327": "cf97690ea43e819acac3f8ba559ed249be7ecb01941bc48355f0e0f2aac2c5be",
+               "MV6327": "8598761a38c7efc0343aecacd54ae19aba545d2cdef1567a8396c31044a04ec2"}
+    rosters = {r.prefix: r for r in skills.GLIMMER_TASK_ROSTERS}
+    listed = re.findall(
+        r"\['(MQ6327|MV6327)','(pool-[0-9a-f]{64})',\s*'([0-9a-f]{64})',\s*"
+        r"'([0-9a-f]{64})',\s*'([0-9a-f]{64})'\]", sql)
+    expected = {}
+    for prefix, receipt_digest in cleared.items():
+        roster = rosters[prefix]
+        expected[prefix] = (
+            roster.batch_id(),
+            planner.plan(roster.load(roster.manifest()), 0)["scope_sha256"],
+            planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"],
+            receipt_digest,
+        )
+    assert {prefix: (batch, canary, remainder, receipts)
+            for prefix, batch, canary, remainder, receipts in listed} == expected
+    assert len(listed) == 2
+    for roster in skills.GLIMMER_TASK_ROSTERS:
+        remainder = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+        assert (roster.prefix in cleared) == (remainder in sql)
+    assert "collection_evaluation_canary_complete_v1" in sql
+    assert "collection_verified_generator_bill_v1(j.job_id) IS NULL" in sql
+    assert "c.provider='deepline' AND c.key_id=j.deepline_key_id" in sql
+    assert "d.receipt#>>'{document,deepline_request_id}'=r.provider_id" in sql
+    assert "ORDER BY j.slot" in sql and "signed_jobs<>2 OR signed_digest IS DISTINCT FROM glimmer[idx][5]" in sql
+    assert "glimmer[1][3],glimmer[1][4],glimmer[2][3],glimmer[2][4]" in sql
+    assert "a.slot_count=18 AND a.max_spend_microusd=810000" in sql
+    assert "enabled)<>18" in sql
+    assert sql.count("UPDATE arena_ops.approved_scopes") == 1
+    assert "UPDATE public.collection_" not in sql and "INSERT INTO public.collection_" not in sql
+
+
 def test_intellect_catalog_locks_precision_and_completion_limit():
     from lab_arena import ranked_campaign as r
 

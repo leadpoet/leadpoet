@@ -115,13 +115,14 @@ def test_limit_gate_reads_at_most_two_hours(gov):
 
     def evidence(where):
         # Stand-in for the overlap search, so only the caller's window is tested.
-        p.sql(
-            "create or replace function public.collection_worker_cohorts_v1(p_tier integer,p_since timestamptz)"
-            " returns table(anchor_at timestamptz,job_ids uuid[]) language sql stable"
-            " set search_path to pg_catalog as $$"
-            "select statement_timestamp(),array[]::uuid[] where " + where + "$$",
-            owner=True,
-        )
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as c:
+            c.execute("set role rate_test_migrator")
+            c.execute(
+                "create or replace function public.collection_worker_cohorts_v1(p_tier integer,p_since timestamptz)"
+                " returns table(anchor_at timestamptz,job_ids uuid[]) language sql stable"
+                " set search_path to pg_catalog as $$"
+                "select statement_timestamp(),array[]::uuid[] where " + where + "$$"
+            )
 
     evidence("p_since>=statement_timestamp()-interval '2 hours'")
     p.sql(

@@ -463,6 +463,8 @@ def consume(database, document, caller):
                 elif model == ranked_campaign.MUSE_GLIMMER:
                     extended_scorecard = scorecard in (
                         collection_base_skills.GLIMMER_ROSTERS + collection_base_skills.GLIMMER_TASK_ROSTERS)
+                elif model == ranked_campaign.MISTRAL_5_FLASH:
+                    extended_scorecard = scorecard in collection_base_skills.FLASH5_ROSTERS
                 elif model in (ranked_campaign.MINI, ranked_campaign.INKLING_SMALL):
                     extended_scorecard = scorecard in (
                         collection_base_skills.MINI_OUTPUT_ROSTERS + collection_base_skills.MINI_REASONING_ROSTERS

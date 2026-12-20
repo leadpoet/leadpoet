@@ -3320,3 +3320,34 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     refused(2)
     for count in (22, 20):  # one real lease for each new block size
         check_skill_lease(next(r for r in GLIMMER_TASK_ROSTERS if r.COUNT == count))
+
+    # All four Flash blocks start disabled. Even the opening pair needs a later release.
+    from lab_arena.collection_base_skills import FLASH5_ROSTERS
+
+    prior_ids.extend(glimmer_ids)
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
+    previous = p.sql(scopes_sql, owner=True)
+    check_skill_registration(1040, FLASH5_ROSTERS, 4, enabled_prefixes=set())
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    scopes = p.sql(scopes_sql, owner=True)
+    assert all(scopes.get(k) == v for k, v in previous.items())
+    added = [scopes[k] for k in scopes.keys() - previous.keys()]
+    assert len(added) == 8 and not any(s["enabled"] for s in added)
+    assert sum(s["slot_count"] for s in added) == 68
+    assert sum(s["max_spend_microusd"] for s in added) == 816_000
+    with TemporaryDirectory() as directory:
+        for r in FLASH5_ROSTERS:
+            for start in (0, 2):
+                path = Path(directory) / f"{r.prefix}-{start}.json"
+                scorecard_plan(r.load(r.manifest()), start, path)
+                with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                    p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (path.read_text(),), owner=True)
+    assert p.sql(selected_sql, ([r.batch_id() for r in FLASH5_ROSTERS],), owner=True) == 0
+    sample = FLASH5_ROSTERS[0]
+    p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) VALUES(%s,0,0,%s)",
+          (sample.batch_id(), sample.CAP_MICROUSD), owner=True)
+    with pytest.raises(p.driver.Error, match="Mistral 5 Flash has prior activity"):
+        install(p, 1040)
+    assert p.sql(selected_sql, ([sample.batch_id()],), owner=True) == 1

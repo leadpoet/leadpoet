@@ -3293,6 +3293,11 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert not any(s["enabled"] for s in added)
     assert sorted((s["slot_count"], s["max_spend_microusd"]) for s in added) == (
         [(2, 90_000)] * 14 + [(18, 810_000)] * 5 + [(20, 900_000)] * 9)
+    # Migration 1035 stops base jobs only: with no room left for base, the evaluations below still get their leases.
+    install(p, 1035)
+    p.sql("INSERT INTO collection_base_spend VALUES((clock_timestamp() AT TIME ZONE 'UTC')::date,0,650000000)"
+          " ON CONFLICT(collection_day,epoch) DO UPDATE SET settled_microusd=650000000", owner=True)
+    assert p.sql("SELECT (collection_base_spend_v1()->>'stopped')::boolean")
     for count in (22, 20):  # one real lease for each new block size
         sample = next(r for r in GLIMMER_TASK_ROSTERS if r.COUNT == count)
         with TemporaryDirectory() as directory:

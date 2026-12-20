@@ -1,0 +1,52 @@
+-- Controlled rollback of migration 1035: base jobs no longer stop at their own limit.
+-- The epoch funding limit still applies. It drops only the tally that 1035 derived from
+-- collection_jobs, and changes no job, call, key or payment row.
+-- Copy to a reviewed numbered script to apply it through scripts/arena_rds_migration.py.
+BEGIN;
+SET LOCAL search_path=pg_catalog;
+SET LOCAL lock_timeout='4s';
+SET LOCAL statement_timeout='30s';
+SELECT pg_advisory_xact_lock(hashtextextended('lab-arena-claim-control',0));
+SELECT pg_advisory_xact_lock(hashtextextended('collection_claim:finney:71',0));
+
+CREATE TEMP TABLE base_spend_1035_acl ON COMMIT DROP AS
+ SELECT nspacl,has_schema_privilege('lab_arena_owner','public','CREATE') AS had_create
+ FROM pg_namespace WHERE nspname='public';
+GRANT CREATE ON SCHEMA public TO lab_arena_owner;
+
+DO $rollback$
+DECLARE
+ f constant regprocedure:='public.collection_governed_claim_v1(uuid,text,text,text,text,jsonb,jsonb,jsonb,jsonb,text,text,bigint,jsonb)'::regprocedure;
+ gate constant text:=$gate$
+     -- Base jobs stop at their own spending limit (1035). Evaluation and research do not.
+     IF NOT coalesce(icp_wave OR ranked_wave OR research_pool,false) AND (public.collection_base_spend_v1((
+       SELECT CASE WHEN count(*)=count(p_budgets->>m.id) THEN ceil(max((p_budgets->>m.id)::numeric)*public.collection_standing_max_rate_bps_v1()/10000)::bigint END
+       FROM jsonb_array_elements_text(p_models) m(id)))->>'stopped')::boolean IS DISTINCT FROM false
+     THEN RETURN NULL; END IF;$gate$;
+ body text; attrs jsonb;
+BEGIN
+ SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs FROM pg_proc p
+  WHERE p.oid=f AND p.proowner='lab_arena_owner'::regrole AND p.prosecdef;
+ IF cardinality(string_to_array(body,gate))<>2 THEN RAISE EXCEPTION 'the 1035 base spend check was not found once'; END IF;
+ EXECUTE replace(body,gate,'');
+ IF (SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE p.oid=f) IS DISTINCT FROM attrs
+ THEN RAISE EXCEPTION 'governed claim authority changed'; END IF;
+ IF strpos((SELECT prosrc FROM pg_proc WHERE oid=f),'collection_base_spend')>0
+ THEN RAISE EXCEPTION 'governed claim still reads base spend'; END IF;
+END $rollback$;
+
+DROP TRIGGER collection_count_base_spend ON public.collection_jobs;
+DROP FUNCTION public.collection_base_spend_v1(bigint);
+DROP FUNCTION public.collection_count_base_spend_v1();
+DROP FUNCTION public.collection_finished_emissions_v1(uuid,text,bigint,integer);
+DROP FUNCTION public.collection_is_base_batch_v1(text);
+DROP TABLE public.collection_base_spend;
+
+DO $restore_acl$
+BEGIN
+ IF NOT (SELECT had_create FROM pg_temp.base_spend_1035_acl) THEN REVOKE CREATE ON SCHEMA public FROM lab_arena_owner; END IF;
+ IF (SELECT nspacl FROM pg_namespace WHERE nspname='public') IS DISTINCT FROM (SELECT nspacl FROM pg_temp.base_spend_1035_acl)
+ THEN RAISE EXCEPTION 'public schema privileges changed'; END IF;
+END $restore_acl$;
+NOTIFY pgrst,'reload schema';
+COMMIT;

@@ -701,7 +701,7 @@ def test_mistral_5_flash_matched_workflows_only(tmp_path):
         batch_versions({model: "mistral/fp8"})
 
     cohort = skills.FLASH5_ROSTERS
-    assert skills.ROSTERS[-len(cohort):] == cohort and len(cohort) == 4
+    assert skills.ROSTERS[-5:] == cohort + skills.INTELLECT_I15_ROSTERS and len(cohort) == 4
     assert [r.ID for r in cohort] == [f"base-skills-flash5-f0{i}-a328" for i in range(4)]
     assert [r.prefix for r in cohort] == [f"F0{i}328" for i in range(4)]
     assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
@@ -710,7 +710,7 @@ def test_mistral_5_flash_matched_workflows_only(tmp_path):
                and r.ROUTES == {model: "mistral/zdr"} for r in cohort)
     hashes = [h for roster in cohort for h in roster.hashes]
     assert len(hashes) == len(set(hashes)) == 68
-    assert not set(hashes) & {h for roster in skills.ROSTERS[:-len(cohort)] for h in roster.hashes}
+    assert not set(hashes) & {h for roster in skills.ROSTERS if roster not in cohort for h in roster.hashes}
     for subset, size, total in (
         (tuple(roster for roster in cohort if roster.COUNT == 10), (2, 8), 120_000),
         (tuple(roster for roster in cohort if roster.COUNT == 18), (2, 16), 216_000),
@@ -857,5 +857,5 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18
     assert len({item.prefix for item in rows}) == len(rows)

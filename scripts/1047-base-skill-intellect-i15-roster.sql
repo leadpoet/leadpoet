@@ -163,7 +163,8 @@ BEGIN
   SELECT count(*) INTO registered FROM unnest(ARRAY[v_batch_id]) v WHERE strpos(body,v)>0;
   IF registered NOT IN (0,1)
      OR EXISTS (SELECT FROM unnest(flash_ids) v WHERE strpos(body,v)=0)
-     OR EXISTS (SELECT FROM string_to_array(predecessor,',') v WHERE strpos(body,replace(v,chr(39),''))=0)
+     OR EXISTS (SELECT FROM unnest(string_to_array(predecessor,',')) v
+                 WHERE strpos(body,replace(v,chr(39),''))=0)
   THEN RAISE EXCEPTION 'unexpected synthetic-key scope predecessor'; END IF;
   IF registered=0 THEN
     ALTER TABLE public.collection_jobs DROP CONSTRAINT collection_synthetic_key_scope;

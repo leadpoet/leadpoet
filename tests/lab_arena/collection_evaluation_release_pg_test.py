@@ -3655,7 +3655,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
 
     i15, = INTELLECT_I15_ROSTERS
     i15_ids = [i15.batch_id()]
-    prior_ids.extend([r.batch_id() for r in FLASH5_ROSTERS] + i15_ids)
+    prior_ids.extend(r.batch_id() for r in FLASH5_ROSTERS)
     prior = p.sql(prior_sql, (prior_ids,), owner=True)
     prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
     before_1047 = p.sql(scopes_sql, owner=True)
@@ -3663,6 +3663,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     install(p, 1047)
     assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
     assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    prior_ids.extend(i15_ids)
     scopes_1047 = p.sql(scopes_sql, owner=True)
     assert all(scopes_1047.get(k) == v for k, v in before_1047.items())
     added_1047 = [scopes_1047[k] for k in scopes_1047.keys() - before_1047.keys()]
@@ -3681,4 +3682,4 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
                   (held_path.read_text(encoding="utf-8"),), owner=True)
     check_skill_lease(i15)
-    assert p.sql(selected_sql, (i15_ids,), owner=True) == 1
+    assert p.sql(selected_sql, (i15_ids,), owner=True) == 2

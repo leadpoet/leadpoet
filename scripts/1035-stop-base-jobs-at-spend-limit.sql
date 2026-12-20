@@ -41,6 +41,10 @@ ALTER TABLE public.collection_base_spend OWNER TO lab_arena_owner;
 ALTER TABLE public.collection_base_spend ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.collection_base_spend FROM PUBLIC,anon,authenticated,service_role,lab_arena_service;
 
+-- Every claim reads the running jobs through this index. Production has had it since 851.
+CREATE INDEX IF NOT EXISTS collection_live_active_liability_ids ON public.collection_jobs(job_id)
+ WHERE mode='live' AND status IN ('running','ready');
+
 -- The two helpers have no SET clause so that their callers, which pin it, can inline them.
 CREATE FUNCTION public.collection_is_base_batch_v1(p_batch text) RETURNS boolean
 LANGUAGE sql STABLE AS $fn$

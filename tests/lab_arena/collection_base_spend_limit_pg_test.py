@@ -254,7 +254,7 @@ def test_rollback_restores_the_claim_and_an_unknown_claim_is_refused(before):
     definition = p.sql("SELECT pg_get_functiondef(%s::regprocedure)", (CLAIM,), owner=True)
     changed = definition.replace("IF open_lanes>=tier_count THEN RETURN NULL", "IF tier_count<=open_lanes THEN RETURN NULL")
     assert changed != definition
-    p.sql(changed.replace("%", "%%"), owner=True)
+    as_superuser(p, changed.replace("%", "%%"))
     with pytest.raises(p.driver.Error, match="unexpected governed claim"):
         install(p, 1035)
     assert p.sql("SELECT to_regclass('public.collection_base_spend') IS NULL", owner=True)

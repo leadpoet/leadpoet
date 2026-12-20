@@ -413,6 +413,7 @@ def test_reservation_route_boundaries(monkeypatch):
             (ranked.DEEPSEEK_V41_FLASH_1214, "parasail/fp8", skills.RESERVATION_ROSTERS),
             (ranked.INTELLECT_4, "primeintellect/mxfp8", skills.INTELLECT_ROSTERS),
             (ranked.MUSE_GLIMMER, "deepinfra/fp4", skills.GLIMMER_ROSTERS),
+            (ranked.MISTRAL_5_FLASH, "mistral/zdr", skills.FLASH5_ROSTERS),
         ):
             assert vault.route_prices(model, route, 77, scorecard=True) == route
             with pytest.raises(ValueError):
@@ -444,7 +445,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -577,7 +578,7 @@ def test_glimmer_tasks_never_share_a_block_or_repeat_a_starter(tmp_path):
     from lab_arena.ranked_campaign import MUSE_GLIMMER as model
 
     cohort = skills.GLIMMER_TASK_ROSTERS
-    assert skills.ROSTERS[643:] == cohort
+    assert skills.ROSTERS[643:657] == cohort
     short = {"R6", "Q6", "V6", "P7", "L7"}
     full = {"C6", "D6", "K6", "O6", "P6", "T6", "A7", "C7", "R7"}
     assert {r.prefix[1:3]: r.COUNT for r in cohort} == {**dict.fromkeys(full, 22), **dict.fromkeys(short, 20)}
@@ -610,6 +611,59 @@ def test_glimmer_catalog_locks_precision_and_completion_limit():
                    dict(pricing={"prompt": "0.0000003", "completion": "0.00000121"})):
         with pytest.raises(ValueError):
             r.validate_catalog(r.MUSE_GLIMMER, dict(endpoint, **change))
+
+
+def test_mistral_5_flash_catalog_locks_output_and_tariff_without_claiming_precision():
+    from lab_arena import ranked_campaign as r
+
+    model = r.MISTRAL_5_FLASH
+    endpoint = dict(supported_parameters=["structured_outputs", "response_format", "max_tokens"],
+                    max_completion_tokens=32768,
+                    pricing={"prompt": "0.000000105", "completion": "0.00000030"})
+    r.validate_catalog(model, endpoint, route="mistral/zdr")
+    for change in (dict(max_completion_tokens=32767), dict(max_completion_tokens=None),
+                   dict(supported_parameters=["max_tokens"]),
+                   dict(pricing={"prompt": "0.000000105", "completion": "0.000000301"})):
+        with pytest.raises(ValueError):
+            r.validate_catalog(model, dict(endpoint, **change), route="mistral/zdr")
+
+
+def test_mistral_5_flash_matched_workflows_only(tmp_path):
+    from lab_arena import collection_intake, ranked_campaign as r
+    from lab_arena.collection_broker import batch_versions
+
+    model = r.MISTRAL_5_FLASH
+    assert model == "mistralai/mistral-5-flash"
+    assert model not in r.ALL_ROUTES and model not in r.SKILL_ROUTES
+    assert model not in collection_intake.STANDING_ROUTES and model not in collection_intake.GENERATOR_ROUTES
+    assert r.REVISIONS[model] == "mistralai/mistral-5-flash-20261217"
+    assert r.provider_policy(model) == {
+        "only": ["mistral/zdr"], "zdr": True, "data_collection": "deny",
+        "allow_fallbacks": False, "require_parameters": True,
+        "max_price": {"prompt": 0.105, "completion": 0.30, "request": 0},
+    }
+    with pytest.raises(ValueError):
+        batch_versions({model: "mistral/fp8"})
+
+    cohort = skills.FLASH5_ROSTERS
+    assert skills.ROSTERS[-len(cohort):] == cohort and len(cohort) == 4
+    assert [r.ID for r in cohort] == [f"base-skills-flash5-f0{i}-a328" for i in range(4)]
+    assert [r.prefix for r in cohort] == [f"F0{i}328" for i in range(4)]
+    assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
+    assert all(r.MODEL == model and r.arm == "A328" and r.MAX_TOKENS == 32768
+               and r.CAP_MICROUSD == 12000 and r.SOURCE == "9f3206401fc7b8b9fbc7b36252556dc762637755"
+               and r.ROUTES == {model: "mistral/zdr"} for r in cohort)
+    hashes = [h for roster in cohort for h in roster.hashes]
+    assert len(hashes) == len(set(hashes)) == 68
+    assert not set(hashes) & {h for roster in skills.ROSTERS[:-len(cohort)] for h in roster.hashes}
+    for subset, size, total in (
+        (tuple(roster for roster in cohort if roster.COUNT == 10), (2, 8), 120_000),
+        (tuple(roster for roster in cohort if roster.COUNT == 18), (2, 16), 216_000),
+        (tuple(roster for roster in cohort if roster.COUNT == 20), (2, 18), 480_000),
+    ):
+        _check_windows(tmp_path, subset, "workflow_ops", "F",
+                       {(roster.prefix[1:3], model): 32768 for roster in subset},
+                       "1040-base-skill-flash5-rosters.sql", total, sizes=size)
 
 
 def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total, *, sizes=(2, 8)):
@@ -678,5 +732,5 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68
     assert len({item.prefix for item in rows}) == len(rows)

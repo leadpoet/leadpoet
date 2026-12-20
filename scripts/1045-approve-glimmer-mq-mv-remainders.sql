@@ -136,7 +136,7 @@ BEGIN
                                               FROM public.collection_batches b WHERE b.batch_id=j.batch_id)
                OR j.scenario_id IS DISTINCT FROM (SELECT b.scenario_ids->>(j.slot::integer)
                                                    FROM public.collection_batches b WHERE b.batch_id=j.batch_id)
-               OR j.budget_microusd IS DISTINCT FROM 45000 OR j.deepline_key_id IS NULL
+               OR j.budget_microusd IS DISTINCT FROM 45000 OR j.deepline_key_id IS NOT NULL
                OR j.reward_rate_bps IS DISTINCT FROM 13000
                OR public.collection_verified_generator_bill_v1(j.job_id) IS NULL)
      ) OR EXISTS (
@@ -144,7 +144,7 @@ BEGIN
         WHERE NOT public.collection_evaluation_canary_complete_v1(glimmer[s.n][2])
      ) THEN RAISE EXCEPTION 'migration 1045 requires four accepted and settled Glimmer canary jobs'; END IF;
 
-  -- Each job must have one pinned DeepLine receipt; bind its ordered pair to the audit digest.
+  -- Each job must have one pinned OpenRouter receipt; bind its ordered pair to the audit digest.
   IF (SELECT count(*) FROM public.collection_vault_dispatches d
        JOIN public.collection_jobs j USING(job_id)
        WHERE j.batch_id=ANY(ARRAY[glimmer[1][2],glimmer[2][2]]))<>4 THEN
@@ -169,8 +169,8 @@ BEGIN
        AND d.receipt#>>'{document,request_sha256}'=c.request_hash
        AND d.receipt#>>'{document,response_sha256}'=r.response_hash
        AND d.receipt#>>'{document,response_status}'=r.http_status::text
-       AND d.receipt#>>'{document,deepline_request_id}'=r.provider_id
-       AND c.provider='deepline' AND c.key_id=j.deepline_key_id
+       AND d.receipt#>>'{document,generation_id}'=r.provider_id
+       AND c.provider='openrouter' AND c.key_id=j.openrouter_key_id
        AND r.http_status=200 AND r.cost_microusd IS NOT NULL AND r.provider_id IS NOT NULL;
     IF signed_jobs<>2 OR signed_digest IS DISTINCT FROM glimmer[idx][5] THEN
       RAISE EXCEPTION 'migration 1045 signed Glimmer receipt pair differs from the verified audit digest for %',

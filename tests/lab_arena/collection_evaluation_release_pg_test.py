@@ -213,14 +213,13 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                      Json(cases), Json(models), Json(dict.fromkeys(routes, 0)), Json(caps),
                      POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
 
-    def settle_eval(job, route, label, *, provider="openrouter", extra_turn_blocked=False,
-                    extra_turn_allowed=False, roster=None, other_roster=None,
-                    plain_refused=False, refused=()):
+    def settle_eval(job, route, label, *, extra_turn_blocked=False, extra_turn_allowed=False, roster=None,
+                    other_roster=None, plain_refused=False, refused=()):
         req_hash = digest("req-" + label)
         sealed = "lov1.ranked-evaluation-fixture"
         env_hash = digest(sealed)
         boot = str(uuid4())
-        assert p.rpc("reserve_call", job["job_id"], token, "eval-0", provider, req_hash, 80)["status"] == "reserved"
+        assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", req_hash, 80)["status"] == "reserved"
         core = (job["job_id"], token, "eval-0", req_hash, env_hash, job["miner_hotkey"], job["model"], route, 50, boot)
         sql = "select public.collection_consume_evaluation_request_v2(" + ",".join(["%s"] * 13) + ")"
         for model, other_route, scenario in refused:  # another model, route or unit never passes on this job
@@ -237,15 +236,13 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         gen = "gen-" + label
         resp_hash = digest("resp-" + label)
         doc = {"boot_id": boot, "standing_job": job["job_id"], "standing_request": "eval-0",
-               "provider": provider, "outcome": "response", "request_sha256": req_hash,
+               "provider": "openrouter", "outcome": "response", "request_sha256": req_hash,
                "response_sha256": resp_hash, "response_status": 200, "generation_id": gen,
                "transcript_prefix_sha256": "sha256:" + "1" * 64, "assistant_content_sha256": "sha256:" + "2" * 64}
-        if provider == "deepline":
-            doc["deepline_request_id"] = gen
         assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", resp_hash, gen, 40, 200,
                      Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc}))
         if extra_turn_blocked:
-            assert p.rpc("reserve_call", job["job_id"], token, "eval-1", provider,
+            assert p.rpc("reserve_call", job["job_id"], token, "eval-1", "openrouter",
                          digest("req2-" + label), 80)["status"] == "reserved"
             core2 = (job["job_id"], token, "eval-1", digest("req2-" + label), env_hash,
                      job["miner_hotkey"], job["model"], route, 50, str(uuid4()))
@@ -257,7 +254,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         if extra_turn_allowed:
             # Multi-turn roster: the second request, chained on the first receipt, is authorized.
             req2 = digest("req2-" + label)
-            assert p.rpc("reserve_call", job["job_id"], token, "eval-1", provider, req2, 80)["status"] == "reserved"
+            assert p.rpc("reserve_call", job["job_id"], token, "eval-1", "openrouter", req2, 80)["status"] == "reserved"
             boot2 = str(uuid4())
             core2 = (job["job_id"], token, "eval-1", req2, env_hash, job["miner_hotkey"], job["model"], route, 50, boot2)
             if roster:  # a roster the gateway names keeps naming it on every later request
@@ -269,8 +266,6 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             doc2 = dict(doc, boot_id=boot2, standing_request="eval-1", request_sha256=req2,
                         response_sha256=resp2, generation_id=gen2,
                         transcript_prefix_sha256="sha256:" + "3" * 64, assistant_content_sha256="sha256:" + "4" * 64)
-            if provider == "deepline":
-                doc2["deepline_request_id"] = gen2
             assert p.rpc("record_vault_call", job["job_id"], token, "eval-1", resp2, gen2, 40, 200,
                          Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc2}))
         quality = {"training_status": "evaluation_only", "payment_rule": "verified_actual_cost_v1"}
@@ -3614,8 +3609,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         for slot in range(2):
             job = claim_eval(r.batch_id(), r.SOURCE, cases, models, caps, r.ROUTES, r.MODEL)
             assert job and (job["slot"], job["attempt"]) == (slot, 1)
-            settle_eval(job, r.ROUTES[r.MODEL], f"glimmer-{r.prefix}-{slot}", provider="deepline",
-                        roster=r.batch_id(), other_roster=other.batch_id(), plain_refused=True)
+            settle_eval(job, r.ROUTES[r.MODEL], f"glimmer-{r.prefix}-{slot}", roster=r.batch_id(),
+                        other_roster=other.batch_id(), plain_refused=True)
 
     fixture_receipts = {}
     for r in glimmer_targets:

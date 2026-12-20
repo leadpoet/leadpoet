@@ -564,8 +564,8 @@ def test_glimmer_remainder_release_matches_only_cleared_mq_mv_pairs():
         assert (roster.prefix in cleared) == (remainder in sql)
     assert "collection_evaluation_canary_complete_v1" in sql
     assert "collection_verified_generator_bill_v1(j.job_id) IS NULL" in sql
-    assert "c.provider='deepline' AND c.key_id=j.deepline_key_id" in sql
-    assert "d.receipt#>>'{document,deepline_request_id}'=r.provider_id" in sql
+    assert "c.provider='openrouter' AND c.key_id=j.openrouter_key_id" in sql
+    assert "d.receipt#>>'{document,generation_id}'=r.provider_id" in sql
     assert "ORDER BY j.slot" in sql and "signed_jobs<>2 OR signed_digest IS DISTINCT FROM glimmer[idx][5]" in sql
     assert "glimmer[1][3],glimmer[1][4],glimmer[2][3],glimmer[2][4]" in sql
     assert "a.slot_count=18 AND a.max_spend_microusd=810000" in sql

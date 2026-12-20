@@ -3386,3 +3386,85 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert after_flash == {k: dict(v, enabled=True) if k == first_receipt else v
                                for k, v in before_flash.items()}
     assert p.sql(selected_sql, ([r.batch_id() for r in FLASH5_ROSTERS],), owner=True) == 0
+
+    # The F00328 remainder stays closed until the exact canary is selected and settled.
+    first = FLASH5_ROSTERS[0]
+    first_id = first.batch_id()
+    remainder_receipt = scorecard_plan(first.load(first.manifest()), 2)["scope_sha256"]
+    before_remainder = p.sql(scopes_sql, owner=True)
+    with pytest.raises(p.driver.Error, match="exact F00328 canary selection"):
+        install(p, 1042)
+    assert p.sql(scopes_sql, owner=True) == before_remainder
+
+    p.sql("UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256=%s",
+          (scorecard_plan(FLASH5_ROSTERS[1].load(FLASH5_ROSTERS[1].manifest()), 0)["scope_sha256"],),
+          owner=True)
+    with pytest.raises(p.driver.Error, match="another enabled Mistral 5 Flash scope"):
+        install(p, 1042)
+    p.sql("UPDATE arena_ops.approved_scopes SET enabled=false WHERE purpose LIKE %s AND scope_sha256<>%s",
+          ("SN71 base-skill Mistral 5 Flash F01328 %", first_receipt), owner=True)
+    p.sql("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd+1 "
+          "WHERE scope_sha256=%s", (remainder_receipt,), owner=True)
+    with pytest.raises(p.driver.Error, match="untouched remainder receipt differs"):
+        install(p, 1042)
+    p.sql("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd-1 "
+          "WHERE scope_sha256=%s", (remainder_receipt,), owner=True)
+
+    with TemporaryDirectory() as receipt_dir:
+        canary_path = Path(receipt_dir) / "F00328-canary.json"
+        assert scorecard_plan(first.load(first.manifest()), 0, canary_path)["scope_sha256"] == first_receipt
+        result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                       (canary_path.read_text(encoding="utf-8"),), owner=True)
+    assert result == {"scope_sha256": first_receipt, "applied": True, "slot_count": 2,
+                      "changed_count": 2, "action_counts": {"add": 2}}
+    assert p.sql(selected_sql, ([r.batch_id() for r in FLASH5_ROSTERS],), owner=True) == 2
+    with pytest.raises(p.driver.Error, match="canary has not completed"):
+        install(p, 1042)
+    assert p.sql(scopes_sql, owner=True) == before_remainder
+
+    cases = [first.scenario_for(i) for i in range(first.COUNT)]
+    models = [first.MODEL] * first.COUNT
+    caps = {first.MODEL: first.CAP_MICROUSD}
+    job0 = claim_eval(first_id, first.SOURCE, cases, models, caps, first.ROUTES, first.MODEL)
+    assert job0 and (job0["slot"], job0["attempt"]) == (0, 1)
+    settle_eval(job0, first.ROUTES[first.MODEL], "flash5-f00328-0", roster=first_id,
+                other_roster=FLASH5_ROSTERS[1].batch_id(), plain_refused=True)
+    job1 = claim_eval(first_id, first.SOURCE, cases, models, caps, first.ROUTES, first.MODEL)
+    assert job1 and (job1["slot"], job1["attempt"]) == (1, 1)
+    settle_eval(job1, first.ROUTES[first.MODEL], "flash5-f00328-1", roster=first_id,
+                other_roster=FLASH5_ROSTERS[1].batch_id(), plain_refused=True)
+    assert p.sql("SELECT public.collection_evaluation_canary_complete_v1(%s)", (first_id,), owner=True)
+
+    # A second Flash block cannot piggyback on F00328's completed canary.
+    other = FLASH5_ROSTERS[1]
+    p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) VALUES(%s,0,0,%s)",
+          (other.batch_id(), other.CAP_MICROUSD), owner=True)
+    with pytest.raises(p.driver.Error, match="exact F00328 canary selection"):
+        install(p, 1042)
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (other.batch_id(),), owner=True)
+
+    # A dispatch with plausible fields and a dummy signature is not a verified receipt.
+    with pytest.raises(p.driver.Error, match="both signed F00328 canary receipts"):
+        install(p, 1042)
+    assert p.sql(scopes_sql, owner=True) == before_remainder
+
+    # Exercise the success path with the exact hashes of the local fixture only.
+    body = (Path(__file__).resolve().parents[2] / "scripts" /
+            "1042-approve-base-skill-flash5-f00328-remainder.sql").read_text()
+    for slot, pin in enumerate((
+        "6416c6553336eef1c5f65bf618e2b76de484f5288fdcada85b07ce1006f502a5",
+        "fe4aa282e3ef851e094caf50a9f4c38b1c1b68bf7dc84fbb07e902a2809221de",
+    )):
+        local_pin = p.sql(
+            "SELECT encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex') "
+            "FROM collection_vault_dispatches d JOIN collection_jobs j USING(job_id) "
+            "WHERE j.batch_id=%s AND j.slot=%s", (first_id, slot), owner=True)
+        assert body.count(pin) == 1 and local_pin != pin
+        body = body.replace(pin, local_pin)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("set role rate_test_migrator")
+        cur.execute(body)
+    after_remainder = p.sql(scopes_sql, owner=True)
+    assert after_remainder == {k: dict(v, enabled=True) if k == remainder_receipt else v
+                               for k, v in before_remainder.items()}
+    assert p.sql(selected_sql, ([r.batch_id() for r in FLASH5_ROSTERS],), owner=True) == 2

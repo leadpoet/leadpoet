@@ -3443,7 +3443,27 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         install(p, 1042)
     p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (other.batch_id(),), owner=True)
 
-    install(p, 1042)
+    # A dispatch with plausible fields and a dummy signature is not a verified receipt.
+    with pytest.raises(p.driver.Error, match="both signed F00328 canary receipts"):
+        install(p, 1042)
+    assert p.sql(scopes_sql, owner=True) == before_remainder
+
+    # Exercise the success path with the exact hashes of the local fixture only.
+    body = (Path(__file__).resolve().parents[2] / "scripts" /
+            "1042-approve-base-skill-flash5-f00328-remainder.sql").read_text()
+    for slot, pin in enumerate((
+        "6416c6553336eef1c5f65bf618e2b76de484f5288fdcada85b07ce1006f502a5",
+        "fe4aa282e3ef851e094caf50a9f4c38b1c1b68bf7dc84fbb07e902a2809221de",
+    )):
+        local_pin = p.sql(
+            "SELECT encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex') "
+            "FROM collection_vault_dispatches d JOIN collection_jobs j USING(job_id) "
+            "WHERE j.batch_id=%s AND j.slot=%s", (first_id, slot), owner=True)
+        assert body.count(pin) == 1 and local_pin != pin
+        body = body.replace(pin, local_pin)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("set role rate_test_migrator")
+        cur.execute(body)
     after_remainder = p.sql(scopes_sql, owner=True)
     assert after_remainder == {k: dict(v, enabled=True) if k == remainder_receipt else v
                                for k, v in before_remainder.items()}

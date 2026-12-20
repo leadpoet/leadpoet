@@ -112,6 +112,12 @@ BEGIN
    WHERE j.batch_id=target_batch AND j.slot IN (0,1)
      AND d.receipt IS NOT NULL AND length(coalesce(d.receipt->>'signature',''))>0
      AND length(coalesce(d.receipt->>'public_key',''))>0
+     -- Pin the complete JSONB receipts after trust.verify_signed against the
+     -- attested vault identity. A changed signature, key or document fails.
+     AND encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex')=CASE j.slot
+          WHEN 0 THEN '6416c6553336eef1c5f65bf618e2b76de484f5288fdcada85b07ce1006f502a5'
+          WHEN 1 THEN 'fe4aa282e3ef851e094caf50a9f4c38b1c1b68bf7dc84fbb07e902a2809221de'
+         END
      AND d.receipt#>>'{document,standing_job}'=j.job_id::text
      AND d.receipt#>>'{document,standing_request}'=d.request_id
      AND d.receipt#>>'{document,provider}'=c.provider

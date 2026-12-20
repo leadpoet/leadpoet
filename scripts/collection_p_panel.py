@@ -31,6 +31,10 @@ def preview(stage, scope=None, *, path=None):
     """Slots of one stage; `canary` is its first matched pair (two pairs on a reasoning-off stage)
     and `remainder` the rest."""
     roster = stage_roster(stage)
+    return _preview(roster, stage_arms(stage)[0], stage, canary_size(stage), scope, path)
+
+
+def _preview(roster, experiment, stage, canary, scope, path):
     selected = roster.slots
     if isinstance(scope, str) and scope.startswith("slots:"):
         # A batch receipt: whole units after the canary, `slots:<first>-<end>` with `end` exclusive.
@@ -39,17 +43,17 @@ def preview(stage, scope=None, *, path=None):
             raise ValueError("unknown P-panel scope")
         first, end = int(first), int(end)
         width = len(roster.models)
-        if not canary_size(stage) <= first < end <= len(selected) or first % width or end % width:
+        if not canary <= first < end <= len(selected) or first % width or end % width:
             raise ValueError("P-panel batch must be whole units after the canary")
         selected = selected[first:end]
     elif scope not in (None, "canary", "remainder"):
         raise ValueError("unknown P-panel scope")
     elif scope == "canary":
-        selected = selected[:canary_size(stage)]
+        selected = selected[:canary]
     elif scope == "remainder":
-        selected = selected[canary_size(stage):]
+        selected = selected[canary:]
     # A caller may edit the receipt. Copy just the selected rows.
-    label = f"{stage_arms(stage)[0]}-{stage}" + (f"-{scope}" if scope else "")
+    label = f"{experiment}-{stage}" + (f"-{scope}" if scope else "")
     receipt, summary = prepare(label, [list(slot) for slot in selected], path)
     return receipt, {"batch": roster.batch_id, "stage": stage, "scope": scope or "all",
                      "selected_slots": summary["slot_count"],

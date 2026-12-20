@@ -509,8 +509,18 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
     experiment, split, units_of, models = stage_arms(stage)
     units = _units_for_scope(units_of)
     protocol = stage_protocol(stage)
-    cases_sha256, engine_sha256 = bank.pins(protocol)
-    routes, caps = stage_routes(stage), stage_caps(stage)
+    width = 1 if stage in FRONTIER_STAGES + SOL_STAGES + SOLO_STAGES else 2
+    return _freeze(stage, experiment, split, protocol, models, stage_routes(stage), stage_caps(stage),
+                   bank.pins(protocol)[0], units, [dict(bank.case(unit, protocol)) for unit in units],
+                   width=width, size=_SLOTS[units_of], cap_for=slot_cap)
+
+
+def _freeze(stage, experiment, split, protocol, models, routes, caps, cases_sha256, units, cases, *,
+            width, size, cap_for):
+    """Encode the same batch identity for review and execution. Only _plan loads registered stages."""
+    if units != tuple(case["unit"] for case in cases):
+        raise ValueError("P-panel case order differs from the roster")
+    engine_sha256 = bank.pins(protocol)[1]
     settings = {"action_protocol": bank.ACTION_PROTOCOLS[protocol], "max_turns": bank.MAX_TURNS,
                 "max_output_tokens": campaign.MAX_OUTPUT_TOKENS,
                 "seconds_per_unit": campaign.SECONDS_PER_UNIT,
@@ -535,7 +545,7 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
         "settings": settings,
         "arms": [{"model": model, "revision": route.REVISIONS[model], "route": routes[model],
                   "repeats": 1, "budget_microusd": caps[model]} for model in models],
-        "cases": [dict(bank.case(unit, protocol)) for unit in units],
+        "cases": cases,
     }
     if stage in SOL_STAGES:
         manifest.update(SOL_MANIFEST_FIELDS)
@@ -543,10 +553,10 @@ def _plan(stage: str) -> tuple[bytes, StageRoster]:
                       allow_nan=False).encode()
     batch = "pool-" + sha256(blob).hexdigest()
     slots = tuple((batch, index * len(models) + arm, bank.scenario_id(unit), model, 1,
-                   slot_cap(stage, index * len(models) + arm, model))
+                   cap_for(stage, index * len(models) + arm, model))
                   for index, unit in enumerate(units) for arm, model in enumerate(models))
     pair = sum(caps[model] for model in models)
-    if (len(models) != (1 if stage in FRONTIER_STAGES + SOL_STAGES + SOLO_STAGES else 2) or len(slots) != _SLOTS[units_of]
+    if (len(models) != width or len(slots) != size
             or sum(slot[-1] for slot in slots[:len(models)]) > pair
             or sum(slot[-1] for slot in slots) > pair * len(units)):
         raise ValueError("P-panel plan exceeds the authorized scope")

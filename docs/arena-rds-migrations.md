@@ -83,7 +83,9 @@ python -B -m scripts.arena_rds_migration \
   --contact-pilot-dir "$PRIVATE_CANDIDATE"
 ```
 
-Without the directory, verification covers SQL only. Applying 1046 requires
+Without the directory, verification prints `ARENA_MIGRATION_SQL_ONLY`.
+With the directory, `ARENA_MIGRATION_READY` also confirms the receipt check.
+Neither verification checks live database access or funding. Applying 1046 requires
 the directory and an operator already authorized for both the private input
 and its destination. Verify worker staging rights and the absence of prior
 work first. The helper checks the pinned registry and all eight receipts

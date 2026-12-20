@@ -327,6 +327,8 @@ def test_contact_receipts_are_bound_to_one_migration_before_access(monkeypatch, 
         captured = capsys.readouterr()
         assert captured.out == "" and "ARENA_MIGRATION_ERROR" in captured.err
         assert "synthetic-identifier" not in captured.err
+    assert subject.main(["--verify-only", subject.CONTACT_PILOT]) == 0
+    assert capsys.readouterr().out.strip() == "ARENA_MIGRATION_SQL_ONLY"
     monkeypatch.setattr(pilot, "registration_receipts", lambda folder: (b"private-fixture",) * 8)
     assert subject.main(["--verify-only", subject.CONTACT_PILOT, *option]) == 0
     assert capsys.readouterr().out.strip() == "ARENA_MIGRATION_READY"

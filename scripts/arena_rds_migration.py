@@ -193,7 +193,10 @@ def main(argv=None):
                         cursor.execute(sql.decode("utf-8"))
             finally:
                 connection.close()
-        print("ARENA_MIGRATION_APPLIED" if args.apply else "ARENA_MIGRATION_READY")
+        if contact and args.verify_only and windows is None:
+            print("ARENA_MIGRATION_SQL_ONLY")
+        else:
+            print("ARENA_MIGRATION_APPLIED" if args.apply else "ARENA_MIGRATION_READY")
         return 0
     except MigrationError as exc:
         print(f"ARENA_MIGRATION_ERROR: {exc}", file=sys.stderr)

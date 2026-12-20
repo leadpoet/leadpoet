@@ -35,9 +35,15 @@ BEGIN
      OR encode(sha256(convert_to(registry || array_to_string(pins,''),'UTF8')),'hex') <> witnessed
   THEN RAISE EXCEPTION 'contact pilot receipt binding differs'; END IF;
 
-  -- Only the owner may read the stored scenario IDs. Reject permission drift.
+  -- Keep the stored IDs restricted to the owner. Check application roles
+  -- for effective read access and the ability to assume ownership as well.
   IF NOT EXISTS (SELECT FROM pg_class WHERE oid='public.collection_batches'::regclass
                  AND relowner='lab_arena_owner'::regrole AND relrowsecurity)
+     OR EXISTS (SELECT FROM pg_roles r
+                WHERE r.rolname IN ('anon','authenticated','service_role','lab_arena_service',
+                                    'arena_queue_priority','arena_queue_executor')
+                  AND (pg_has_role(r.oid,'lab_arena_owner'::regrole,'MEMBER')
+                       OR has_column_privilege(r.oid,'public.collection_batches','scenario_ids','SELECT')))
      OR EXISTS (SELECT FROM pg_class c, aclexplode(c.relacl) a
                 WHERE c.oid='public.collection_batches'::regclass AND a.grantee<>c.relowner
                   AND a.privilege_type='SELECT')

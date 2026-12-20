@@ -63,6 +63,15 @@ def test_disabled_contact_pilot(ranked_pool, tmp_path, monkeypatch):
     with pytest.raises(p.driver.errors.RaiseException, match="visibility changed"):
         apply(test_sql, receipts)
     p.sql("REVOKE SELECT (scenario_ids) ON collection_batches FROM arena_queue_priority", owner=True)
+    # An inherited owner grant bypasses both the table ACL check and row security.
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        conn.autocommit = True
+        cur.execute("GRANT lab_arena_owner TO arena_queue_priority")
+        try:
+            with pytest.raises(p.driver.errors.RaiseException, match="visibility changed"):
+                apply(test_sql, receipts)
+        finally:
+            cur.execute("REVOKE lab_arena_owner FROM arena_queue_priority")
     assert inventory() == [0] * 6
 
     # A conflict on the last window rolls back all four newly inserted rosters.

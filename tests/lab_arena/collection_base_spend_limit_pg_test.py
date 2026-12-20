@@ -36,6 +36,11 @@ def before(ranked_pool):
         install(p, version)
     for slot in range(12):
         select(p, "base", slot, 0, BUDGET)
+    # The fixture's four lanes would stop concurrent claims before the limit does.
+    p.sql("update collection_worker_limit set lanes=66, changed_at=clock_timestamp()", owner=True)
+    # Three base jobs finished before the migration, at 30 x 1.30 each.
+    assert p.sql("SELECT array_agg(price_microusd::int) FROM collection_jobs WHERE status='accepted' AND mode='live'"
+                 " AND batch_id ~ '^pool-'", owner=True) == [39] * 3
     return p
 
 
@@ -78,11 +83,10 @@ def test_base_stops_exactly_at_each_limit_and_evaluation_still_claims(limited, l
     p = limited
     now = spend(p)
     assert now["day_limit_microusd"] == 650_000_000
-    assert now["epoch_limit_microusd"] == 900_000_000 * 87 // 100
+    assert now["epoch_limit_microusd"] == 90_000_000 * 87 // 100
     assert now["epoch"] == 205 and now["stopped"] is False
     # The first fill counted the jobs that finished before the migration.
-    assert settled(p) == p.sql(
-        "SELECT sum(price_microusd)::bigint FROM collection_jobs WHERE status='accepted'", owner=True) > 0
+    assert settled(p) == 3 * 39
 
     assert base(p, expected=None) == {"model": A}
     leave_room(p, NEXT, limit=limit)
@@ -180,11 +184,11 @@ def test_day_rollover_keeps_a_job_on_the_day_it_was_claimed(limited):
 
 def test_lower_price_and_stale_capacity_stop_base(limited):
     p = limited
-    leave_room(p, 100_000_000, limit="epoch")
+    leave_room(p, 10_000_000, limit="epoch")
     assert spend(p)["stopped"] is False
-    assert capacity(p, epoch=205, amount=800_000_000)  # the price fell 20%
+    assert capacity(p, epoch=205, amount=80_000_000)  # the price fell 20%
     now = spend(p)
-    assert now["epoch_limit_microusd"] == 720_000_000 * 87 // 100
+    assert now["epoch_limit_microusd"] == 72_000_000 * 87 // 100
     assert now["stopped"] is True and base(p) is None
     assert _claim(p, TOKEN, SONNET)["slot"] == 0
     p.sql("DELETE FROM collection_base_spend", owner=True)
@@ -250,7 +254,7 @@ def test_rollback_restores_the_claim_and_an_unknown_claim_is_refused(before):
     definition = p.sql("SELECT pg_get_functiondef(%s::regprocedure)", (CLAIM,), owner=True)
     changed = definition.replace("IF open_lanes>=tier_count THEN RETURN NULL", "IF tier_count<=open_lanes THEN RETURN NULL")
     assert changed != definition
-    p.sql(changed, owner=True)
+    p.sql(changed.replace("%", "%%"), owner=True)
     with pytest.raises(p.driver.Error, match="unexpected governed claim"):
         install(p, 1035)
     assert p.sql("SELECT to_regclass('public.collection_base_spend') IS NULL", owner=True)
@@ -272,9 +276,8 @@ def test_a_full_day_of_jobs_does_not_slow_the_check(before, capsys):
     with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
         conn.autocommit = True
         cur.execute("VACUUM ANALYZE public.collection_jobs")
-    expected = p.sql("SELECT sum(price_microusd)::bigint FROM collection_jobs WHERE status='accepted'", owner=True)
     install(p, 1035)
-    assert settled(p) == expected > 150_000 * 39
+    assert settled(p) == (150_000 + 1 + 3) * 39
     now = spend(p)
     assert now["in_flight_jobs"] == 256 and now["in_flight_epoch_microusd"] == 256 * RESERVED
 

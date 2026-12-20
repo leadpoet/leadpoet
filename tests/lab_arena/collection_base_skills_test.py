@@ -443,8 +443,8 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
     limits = {r.MINI: 32768, r.INKLING_SMALL: 32768, r.SOL_6: 6144, r.OPUS: 4096, r.SONNET: 8192,
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
-    assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1
+    assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -552,11 +552,36 @@ def test_glimmer_matched_workflows_only(tmp_path):
     with pytest.raises(ValueError):
         batch_versions({model: "deepinfra/bf16"})
     cohort = skills.GLIMMER_ROSTERS
-    assert len(cohort) == 1 and skills.ROSTERS[642:] == cohort
+    assert len(cohort) == 1 and skills.ROSTERS[642:643] == cohort
     assert cohort[0].prefix == "M00327" and cohort[0].arm == "A327" and cohort[0].CAP_MICROUSD == 45000
     assert cohort[0].SOURCE == "552b72640014e1106f6c563c2c34b93495130264"
     _check_windows(tmp_path, cohort, "workflow_ops", "M", {("00", model): 32768},
                    "1031-base-skill-glimmer-roster.sql", 450000)
+
+
+def test_glimmer_tasks_never_share_a_block_or_repeat_a_starter(tmp_path):
+    from lab_arena.ranked_campaign import MUSE_GLIMMER as model
+
+    cohort = skills.GLIMMER_TASK_ROSTERS
+    assert skills.ROSTERS[643:] == cohort
+    short = {"R6", "Q6", "V6", "P7", "L7"}
+    full = {"C6", "D6", "K6", "O6", "P6", "T6", "A7", "C7", "R7"}
+    assert {r.prefix[1:3]: r.COUNT for r in cohort} == {**dict.fromkeys(full, 22), **dict.fromkeys(short, 20)}
+    hashes = [h for r in cohort for h in r.hashes]
+    assert len(hashes) == len(set(hashes)) == 298
+    assert not set(hashes) & set(skills.GLIMMER_ROSTERS[0].hashes)
+    for r in cohort:
+        assert r.ID == f"base-skills-glimmer-{r.prefix[1:3].lower()}-a327" and r.arm == "A327"
+        assert r.CAP_MICROUSD == 45000 and r.ROUTES == {model: "deepinfra/fp4"}
+        assert r.SOURCE == skills.GLIMMER_ROSTERS[0].SOURCE
+    # Computed separately by the card's auditor from the two source archives.
+    digest = lambda values: sha256("".join(v + "\n" for v in sorted(values)).encode()).hexdigest()
+    assert digest(r.BLOCK_SHA for r in cohort) == "369248379be74dad8d5e300a865300a54a16fcf0cd8c1b17afab327ac65f3458"
+    assert digest(hashes) == "f1bac7735551e29d6b90b113b8dae07f72f59d8d8ac65626af3625e5be85b6d0"
+    for tasks, sizes, total in ((full, (2, 20), 8_910_000), (short, (2, 18), 4_500_000)):
+        _check_windows(tmp_path, tuple(r for r in cohort if r.prefix[1:3] in tasks), "workflow_ops", "M",
+                       {(task, model): 32768 for task in tasks},
+                       "1034-base-skill-glimmer-task-rosters.sql", total, sizes=sizes)
 
 
 def test_glimmer_catalog_locks_precision_and_completion_limit():
@@ -639,5 +664,5 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298
     assert len({item.prefix for item in rows}) == len(rows)

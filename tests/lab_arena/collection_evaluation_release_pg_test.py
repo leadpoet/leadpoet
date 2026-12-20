@@ -3468,3 +3468,54 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert after_remainder == {k: dict(v, enabled=True) if k == remainder_receipt else v
                                for k, v in before_remainder.items()}
     assert p.sql(selected_sql, ([r.batch_id() for r in FLASH5_ROSTERS],), owner=True) == 2
+
+    # 1043 must wait for all ten F00328 jobs and the signed receipt audit.
+    before_1043 = p.sql(scopes_sql, owner=True)
+    with pytest.raises(p.driver.Error, match="ten F00328 selections"):
+        install(p, 1043)
+    assert p.sql(scopes_sql, owner=True) == before_1043
+    with TemporaryDirectory() as receipt_dir:
+        remainder_path = Path(receipt_dir) / "F00328-remainder.json"
+        assert scorecard_plan(first.load(first.manifest()), 2, remainder_path)["scope_sha256"] == remainder_receipt
+        result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                       (remainder_path.read_text(encoding="utf-8"),), owner=True)
+    assert result == {"scope_sha256": remainder_receipt, "applied": True, "slot_count": 8,
+                      "changed_count": 8, "action_counts": {"add": 8}}
+    for slot in range(2, first.COUNT):
+        job = claim_eval(first_id, first.SOURCE, cases, models, caps, first.ROUTES, first.MODEL)
+        assert job and (job["slot"], job["attempt"]) == (slot, 1)
+        settle_eval(job, first.ROUTES[first.MODEL], f"flash5-f00328-{slot}", roster=first_id,
+                    other_roster=FLASH5_ROSTERS[1].batch_id(), plain_refused=True)
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=%s AND status='accepted'",
+                 (first_id,), owner=True) == 10
+
+    # Fixture receipts are deliberately synthetic. The unchanged migration rejects them;
+    # only the in-memory expected digest is replaced for the positive database test.
+    fixture_receipt = p.sql(
+        "SELECT jsonb_build_array(count(DISTINCT j.job_id), "
+        "encode(sha256(convert_to(string_agg(encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex'),',' "
+        "ORDER BY j.slot),'UTF8')),'hex')) "
+        "FROM collection_jobs j JOIN collection_vault_dispatches d "
+        "ON d.job_id=j.job_id AND d.request_id='eval-0' "
+        "WHERE j.batch_id=%s AND j.slot BETWEEN 0 AND 9",
+        (first_id,), owner=True)
+    assert fixture_receipt[0] == 10 and fixture_receipt[1] != (
+        "c43425ab9afed9352792470ce8fc05dc54d22d1e33dde3e5704a4bd3b4c85789")
+    with pytest.raises(p.driver.Error, match="verified audit digest"):
+        install(p, 1043)
+    assert p.sql(scopes_sql, owner=True) == before_1043
+
+    migration = (Path(__file__).resolve().parents[2] / "scripts" /
+                 "1043-approve-base-skill-flash5-other-canaries.sql").read_text()
+    verified_digest = "c43425ab9afed9352792470ce8fc05dc54d22d1e33dde3e5704a4bd3b4c85789"
+    assert migration.count(verified_digest) == 1
+    fixture_migration = migration.replace(verified_digest, fixture_receipt[1], 1)
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        cur.execute("SET ROLE rate_test_migrator")
+        cur.execute(fixture_migration)
+    opened = {scorecard_plan(r.load(r.manifest()), 0)["scope_sha256"]
+              for r in FLASH5_ROSTERS[1:]}
+    after_1043 = p.sql(scopes_sql, owner=True)
+    assert after_1043 == {k: dict(v, enabled=True) if k in opened else v
+                          for k, v in before_1043.items()}
+    assert p.sql(selected_sql, ([r.batch_id() for r in FLASH5_ROSTERS],), owner=True) == 10

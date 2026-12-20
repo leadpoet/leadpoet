@@ -114,3 +114,35 @@ def test_reject_ambiguous_and_already_registered(monkeypatch):
     monkeypatch.setitem(p.bank.manifest("clear")["tasks_sha256"], p.CARD, p.TASKS)
     with pytest.raises(ValueError, match="reconcile"):
         p.candidate(raw, h(raw))
+
+
+def test_registration_checks_existing_bytes_and_both_independent_pins(tmp_path, monkeypatch):
+    raw = json.dumps(record()).encode()
+    out = tmp_path / "review"
+    p.receipts._publish(tmp_path / "record", raw)
+    pins = p.prepare(tmp_path / "record", h(raw), out)
+    with pytest.raises(ValueError, match="unverified pilot registry"):
+        p.registration_receipts(out)
+    monkeypatch.setattr(p, "REGISTRY_SHA256", pins["cases_sha256"])
+    with pytest.raises(ValueError, match="unverified pilot scope set"):
+        p.registration_receipts(out)
+    monkeypatch.setattr(p, "RECEIPTS_SHA256", pins["pilot_receipts_sha256"])
+    paths = [out / f"{stage}-{scope}.json" for stage in p.ARMS for scope in ("canary", "remainder")]
+    original = tuple(path.read_bytes() for path in paths)
+    assert p.registration_receipts(out) == original
+    for path, data in zip(paths, original):
+        path.write_bytes(data + b" ")
+        with pytest.raises(ValueError, match="native roster"):
+            p.registration_receipts(out)
+        path.write_bytes(data)
+    paths[0].chmod(0o644)
+    with pytest.raises(ValueError, match="regular private file"):
+        p.registration_receipts(out)
+    paths[0].chmod(0o600)
+    out.chmod(0o755)
+    with pytest.raises(ValueError, match="private candidate directory"):
+        p.registration_receipts(out)
+    out.chmod(0o700)
+    monkeypatch.setattr(p.spec, "ALL_STAGES", (*p.spec.ALL_STAGES, "ci1_opus"))
+    with pytest.raises(ValueError, match="reconcile"):
+        p.registration_receipts(out)

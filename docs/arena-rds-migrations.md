@@ -69,6 +69,33 @@ state before retrying. Do not split or rewrite reviewed SQL during apply.
 Drain callers before replacing a function that guards paid work: table locks
 taken by the migration do not fence an old function body that is still running.
 
+### Independent contact pilot
+
+For [Poet card 2](https://github.com/leadpoet/Poet-26B/blob/main/results/cards/contact-independent-v1-2026-12-18.md),
+keep the original candidate with its custodian. Use the merged checkout and
+the independently checked commit and migration digest. The existing authorized
+operator can verify the original files in place without connecting to RDS.
+
+```sh
+python -B -m scripts.arena_rds_migration \
+  --verify-only scripts/1046-independent-contact-pilot.sql \
+  --commit "$COMMIT" --expected-sha256 "$SQL_SHA256" \
+  --contact-pilot-dir "$PRIVATE_CANDIDATE"
+```
+
+Without the directory, verification covers SQL only. Applying 1046 requires
+the directory and an operator already authorized for both the private input
+and its destination. Verify worker staging rights and the absence of prior
+work first. The helper checks the pinned registry and all eight receipts
+before database access. It streams only those receipts into a temporary table.
+The unchanged SQL checks their combined digest again and stores four evaluation
+rosters and batches with eight disabled scopes. The database stores the 20 pilot
+scenario IDs. No tasks or keys belong in this operation.
+
+Verify the four exact batches, eight disabled hashes and absence of selection,
+jobs and priority writes in custody. Return only counts, digests and status.
+This does not install worker inputs, enable a stage or authorize a claim.
+
 ## Authority and exclusions
 
 This is full ownership authority over `lab_arena_owner` objects and their data.

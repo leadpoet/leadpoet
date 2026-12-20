@@ -700,6 +700,19 @@ def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_to
     assert sum(r.COUNT * r.CAP_MICROUSD for r in cohort) == provider_total
 
 
+def test_mistral_5_flash_remainder_release_is_f00328_only():
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1042-approve-base-skill-flash5-f00328-remainder.sql").read_text()
+    roster = skills.FLASH5_ROSTERS[0]
+    expected = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+    assert roster.prefix == "F00328" and expected in sql
+    assert sql.count(expected) == 1
+    assert "collection_evaluation_canary_complete_v1(target_batch)" in sql
+    assert "collection_vault_dispatches" in sql and "arena_ops.priority_audit" in sql
+    for other in skills.FLASH5_ROSTERS[1:]:
+        assert planner.plan(other.load(other.manifest()), 2)["scope_sha256"] not in sql
+
+
 def test_mistral_5_flash_release_names_only_the_approved_first_pair():
     import re
 

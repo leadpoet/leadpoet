@@ -2233,8 +2233,9 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         harness = collection_ranked_worker.installed_harness(args.experiment_inputs)
     elif p_panel:
         from lab_arena import collection_p_panel_worker, p_panel_cases
-        agent = builder = p_panel_cases.HARNESS_COMMIT
-        harness = collection_p_panel_worker.installed_root(args.experiment_inputs)
+        protocol = collection_p_panel_spec.stage_protocol(experiment.raw["stage"])
+        agent = builder = p_panel_cases.harness_commit(protocol)
+        harness = collection_p_panel_worker.installed_root(args.experiment_inputs, protocol)
     elif gtm_eval:
         agent = builder = collection_gtm_workflows.SOURCE
     elif email_rl:

@@ -286,6 +286,9 @@ def _run_case(root, unit, model, provider_call, seconds, clock, protocol, reason
         raise PPanelCampaignError("P-panel unit ended outside the graded finishes")
     registered = cases.case(unit, protocol)
     cases_sha256, engine_sha256 = cases.pins(protocol)
+    # A clear-desk run is scored by its card, so it keeps the reference row the card's tool reads.
+    reference = ({"reference_row": {**opening["reference_row"], "reference": model, "draw": 1}}
+                 if "reference_row" in opening else {})
     return {"schema": SCHEMA, "unit": unit, "scenario_id": cases.scenario_id(unit), "model": model,
             "model_revision": ranked_campaign.REVISIONS[model], "finish": opening["finish"],
             "turns": opening["turns"], "passed": opening["passed"], "score": opening["score"],
@@ -296,10 +299,11 @@ def _run_case(root, unit, model, provider_call, seconds, clock, protocol, reason
             "settings": {"max_turns": cases.MAX_TURNS, "max_output_tokens": MAX_OUTPUT_TOKENS,
                          "seconds_per_unit": seconds, "temperature": "provider default",
                          "reasoning": "off" if reasoning_off else "provider default"},
-            "provenance": {"harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases_sha256,
+            "provenance": {"harness_commit": cases.harness_commit(protocol), "cases_sha256": cases_sha256,
                            "engine_sha256": engine_sha256, "task_sha256": registered["task_sha256"],
                            "initial_messages_sha256": registered["initial_messages_sha256"],
-                           "action_schema_sha256": registered["action_schema_sha256"]}}
+                           "action_schema_sha256": registered["action_schema_sha256"]},
+            **reference}
 
 
 def replay(root, unit: str, model: str, exchanges: list[Mapping[str, Any]], *, seconds: float = SECONDS_PER_UNIT,

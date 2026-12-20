@@ -440,7 +440,7 @@ def test_export_writes_exactly_the_pinned_blobs_and_refuses_any_difference(tmp_p
     commit = _git(repo, "rev-parse", "HEAD").decode().strip()
     (repo / "docs" / "charter.md").write_bytes(b"edited after the commit\n")
     files = {rel: sha256(body).hexdigest() for rel, body in pinned.items()}
-    monkeypatch.setattr(cases, "manifest", lambda: {"files": files})
+    monkeypatch.setattr(cases, "manifest", lambda protocol="v1": {"files": files})
 
     target = tmp_path / "tree"
     assert export_tree(repo, target, commit=commit) == target

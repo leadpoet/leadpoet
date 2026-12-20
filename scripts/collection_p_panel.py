@@ -57,10 +57,11 @@ def preview(stage, scope=None, *, path=None):
                      "scope_sha256": summary["scope_sha256"]}
 
 
-def export_tree(checkout, target, *, commit=cases.HARNESS_COMMIT):
-    """Write exactly the manifest's files as they are at `commit` in a Poet checkout, then verify them."""
+def export_tree(checkout, target, *, commit=None, protocol="v1"):
+    """Write exactly the protocol's pinned files as they are at `commit` (by default its own) in a Poet checkout, then verify them."""
     from lab_arena.collection_p_panel_worker import verify_tree
-    paths = sorted(cases.manifest()["files"])
+    commit = commit or cases.harness_commit(protocol)
+    paths = sorted(cases.manifest(protocol)["files"])
     request = "".join(f"{commit}:{path}\n" for path in paths).encode()
     done = subprocess.run(["git", "-C", str(checkout), "cat-file", "--batch"], input=request,
                           capture_output=True, timeout=300, check=False)
@@ -80,7 +81,7 @@ def export_tree(checkout, target, *, commit=cases.HARNESS_COMMIT):
         destination = Path(target, path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(body)
-    return verify_tree(target)
+    return verify_tree(target, protocol)
 
 
 def check_openings(root, units, protocol="v1"):
@@ -100,24 +101,25 @@ def install(inputs, checkout, units, protocol="v1"):
     """Install the pinned tree once under `<inputs>/p-panel/<commit>`; a second call only re-verifies it.
 
     A new tree is exported and checked beside the target, then moved into place whole. The openings
-    are checked with the engine of the protocol about to run; the tree is the same for both.
+    are checked with the engine of the protocol about to run; v1 and v2 share one tree, the clear desk has its own.
+    The clear desk's private tasks.jsonl must already stand beside its tree as `<its SHA-256>.jsonl`.
     """
     from lab_arena.collection_p_panel_worker import verify_tree
-    root = cases.harness_root(inputs)
+    root = cases.tree_root(cases.harness_root(inputs), protocol)
     if root.exists():
-        check_openings(verify_tree(root), units, protocol)
+        check_openings(verify_tree(root, protocol), units, protocol)
         return root
     if checkout is None:
         raise ValueError("supply --poet-checkout to install the pinned Poet tree")
     root.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=root.parent))
     try:
-        check_openings(export_tree(checkout, staging), units, protocol)
+        check_openings(export_tree(checkout, staging, protocol=protocol), units, protocol)
         os.replace(staging, root)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    return verify_tree(root)
+    return verify_tree(root, protocol)
 
 
 def _write_private(path, value):
@@ -165,7 +167,7 @@ def cli(argv=None):
         from lab_arena.collection_p_panel_worker import blinded_summary, installed_root, p8_stop_inputs, report_jobs
         from lab_arena.collection_evaluation_costs import evaluation_jobs
         from scripts.run_locked_collection import evidence_stores
-        root = installed_root(args.experiment_inputs)
+        root = installed_root(args.experiment_inputs, stage_protocol(args.stage))
         database, objects = evidence_stores()
         jobs = evaluation_jobs(database, batch_id(args.stage))
         report = report_jobs(root, jobs, objects, args.stage, audit=True)

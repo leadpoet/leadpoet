@@ -61,7 +61,7 @@ def stub_engine(monkeypatch):
     monkeypatch.setattr(campaign, "cases", SimpleNamespace(
         advance=advance, replay_session=lambda *_: nullcontext(advance), case=registered, pins=cases.pins,
         scenario_id=cases.scenario_id, MAX_TURNS=cases.MAX_TURNS,
-        HARNESS_COMMIT=cases.HARNESS_COMMIT, CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256))
+        HARNESS_COMMIT=cases.HARNESS_COMMIT, harness_commit=cases.harness_commit, CASES_SHA256=cases.CASES_SHA256, ENGINE_SHA256=cases.ENGINE_SHA256))
 
 
 def lease(slot, experiment=EXPERIMENT, **changes):
@@ -169,6 +169,18 @@ def test_worker_replays_and_settles_only_a_complete_original_bill(monkeypatch, s
                    "settled_microusd": 50}
     assert all(other["status"] == "not_run" for other in report["rows"] if other["slot"] != slot)
     assert "private grader text" not in json.dumps(report) and "Dana Reyes" not in json.dumps(report)
+
+
+def test_a_report_carries_the_replayed_reference_row(monkeypatch):
+    job = lease(0)
+    args, completed, objects, _ = run_worker(monkeypatch, job)
+    assert worker.execute(*args) == 1
+    accepted = [dict(job, status="accepted", artifact_sha256=completed[0][4])]
+    assert "reference_row" not in worker.report_jobs("root", accepted, objects, "price_check")["rows"][0]
+    reference, replay = {"case_id": "case-1", "desk_served": "clear"}, worker.replay
+    monkeypatch.setattr(worker, "replay", lambda *a: {**replay(*a), "reference_row": reference})
+    monkeypatch.setattr(worker, "_same_grade", lambda *_: True)
+    assert worker.report_jobs("root", accepted, objects, "price_check")["rows"][0]["reference_row"] == reference
 
 
 def test_audited_report_carries_the_rescore_beside_the_frozen_grade(monkeypatch):

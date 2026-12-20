@@ -38,23 +38,23 @@ _REASONING_FIELDS = ("reasoning_off_verified", "replies_with_reasoning_text", "r
                      "reasoning_tokens")
 
 
-def verify_tree(root):
+def verify_tree(root, protocol="v1"):
     """The engine's own check: exactly the manifest files with their pinned SHA-256, no link,
     no `__pycache__` and no other folder."""
     root = Path(root)
     if not root.is_dir():
         raise ValueError("staged P-panel tree is missing")
     try:
-        engine.verify_tree(str(root), cases.manifest()["files"])
+        engine.verify_tree(str(root), cases.manifest(protocol)["files"])
     except engine.EngineError as exc:
         raise ValueError("staged P-panel tree differs from the manifest: " + str(exc)) from None
     return root
 
 
-def installed_root(inputs):
+def installed_root(inputs, protocol="v1"):
     if inputs is None:
         raise ValueError("P-panel evaluation requires the staged Poet tree under experiment-inputs")
-    return verify_tree(cases.harness_root(inputs))
+    return verify_tree(cases.tree_root(cases.harness_root(inputs), protocol), protocol)
 
 
 def stage_batches():
@@ -242,6 +242,8 @@ def report_jobs(harness, jobs, objects, stage, *, audit=False):
                        hard_fail=grade["hard_fail"], turns=grade["turns"], requests=grade["counts"]["requests"],
                        input_tokens=grade["counts"]["input_tokens"], output_tokens=grade["counts"]["output_tokens"],
                        settled_microusd=settled)
+            if "reference_row" in grade:
+                row["reference_row"] = grade["reference_row"]
             if off:
                 row.update(reasoning_off_check(artifact["exchanges"]))
             if audit and rescore_rules.audited_unit(unit, protocol):
@@ -256,7 +258,7 @@ def report_jobs(harness, jobs, objects, stage, *, audit=False):
             raise ValueError("P-panel audited re-score differs from the replayed grade")
         row["audited"] = audited
     report = {"schema": REPORT_SCHEMA, "batch": batch, "stage": stage, "use": "evaluation_only",
-              "harness_commit": cases.HARNESS_COMMIT, "cases_sha256": cases.pins(protocol)[0], "rows": rows}
+              "harness_commit": cases.harness_commit(protocol), "cases_sha256": cases.pins(protocol)[0], "rows": rows}
     if retention:
         report["safety_retention"] = {"in_effect": True, "inputs": "synthetic", "training": "quarantined"}
     if any(row.get("audited", {}).get("rule") == rescore_rules.P8_RULE for row in rows):
@@ -318,7 +320,7 @@ def _verified_draw(spec, job, owner_lookup):
              job["budget_microusd"], job["price_microusd"])
     if (draw != (batch, unit, scenario, model, repeat)
             or model not in (campaign.OFF_MODELS if p_spec.stage_reasoning_off(stage) else campaign.DEFAULT_MODELS)
-            or lease != (batch, scenario, model, "live", cases.HARNESS_COMMIT, cap, 0)
+            or lease != (batch, scenario, model, "live", cases.harness_commit(p_spec.stage_protocol(stage)), cap, 0)
             or owner_lookup(job["miner_hotkey"]).coldkey != job["owner_coldkey"]):
         raise ValueError("P-panel job differs from its original lease")
     return unit, model, p_spec.stage_protocol(stage), p_spec.stage_reasoning_off(stage)
@@ -333,7 +335,8 @@ def execute(spec, harness, intake, database, objects, transport, pricing, owner_
     if spec.raw.get("stage") in p_spec.SOL_STAGES and callable(pricing):
         # A Sol roster is priced under its own named safety-retention allowance, and only it.
         pricing = partial(pricing, roster=spec.raw["stage"])
-    job, prices = claim_at_current_price(partial(intake.claim_pool, spec, cases.HARNESS_COMMIT),
+    job, prices = claim_at_current_price(partial(intake.claim_pool, spec,
+                                                 cases.harness_commit(p_spec.stage_protocol(spec.raw["stage"]))),
                                          pricing, before_claim=before_claim)
     if not job:
         return 0

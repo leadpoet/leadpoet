@@ -713,6 +713,24 @@ def test_mistral_5_flash_remainder_release_is_f00328_only():
         assert planner.plan(other.load(other.manifest()), 2)["scope_sha256"] not in sql
 
 
+def test_mistral_5_flash_other_canary_release_matches_only_three_registered_pairs():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1043-approve-base-skill-flash5-other-canaries.sql").read_text()
+    listed = re.findall(
+        r"\['(F0\d328)','([0-9a-f]{8})','([0-9a-f]{64})','([0-9a-f]{64})','(10|18|20)'\]", sql)
+    expected = {}
+    for roster in skills.FLASH5_ROSTERS:
+        canary = planner.plan(roster.load(roster.manifest()), 0)["scope_sha256"]
+        remainder = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+        expected[roster.prefix] = (roster.batch_id()[5:13], canary, remainder, str(roster.COUNT))
+    assert dict((prefix, (batch, canary, remainder, count))
+                for prefix, batch, canary, remainder, count in listed) == expected
+    assert len(listed) == 4 and "s.idx BETWEEN 2 AND 4" in sql
+    assert sql.count("c43425ab9afed9352792470ce8fc05dc54d22d1e33dde3e5704a4bd3b4c85789") == 1
+
+
 def test_mistral_5_flash_release_names_only_the_approved_first_pair():
     import re
 

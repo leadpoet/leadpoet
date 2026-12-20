@@ -3351,3 +3351,38 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     with pytest.raises(p.driver.Error, match="Mistral 5 Flash has prior activity"):
         install(p, 1040)
     assert p.sql(selected_sql, ([sample.batch_id()],), owner=True) == 1
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (sample.batch_id(),), owner=True)
+
+    # 1041 fails closed on an added scope and on a changed registered receipt.
+    extra_scope = "c" * 64
+    p.sql("INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+          "VALUES(%s,%s,2,24000,false)",
+          (extra_scope, "SN71 base-skill Mistral 5 Flash F04328 unexpected canary, slots 0-1"), owner=True)
+    with pytest.raises(p.driver.Error, match="exact migration 1040 receipt set"):
+        install(p, 1041)
+    p.sql("DELETE FROM arena_ops.approved_scopes WHERE scope_sha256=%s", (extra_scope,), owner=True)
+
+    first = FLASH5_ROSTERS[0]
+    first_receipt = scorecard_plan(first.load(first.manifest()), 0)["scope_sha256"]
+    drifted_receipt = scorecard_plan(first.load(first.manifest()), 2)["scope_sha256"]
+    p.sql("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd+1 "
+          "WHERE scope_sha256=%s", (drifted_receipt,), owner=True)
+    with pytest.raises(p.driver.Error, match="receipt drift"):
+        install(p, 1041)
+    p.sql("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd-1 "
+          "WHERE scope_sha256=%s", (drifted_receipt,), owner=True)
+
+    # The first pair still cannot be activated after any slot was selected.
+    p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) VALUES(%s,0,0,%s)",
+          (first.batch_id(), first.CAP_MICROUSD), owner=True)
+    with pytest.raises(p.driver.Error, match="has prior activity"):
+        install(p, 1041)
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (first.batch_id(),), owner=True)
+
+    before_flash = p.sql(scopes_sql, owner=True)
+    for _ in range(2):
+        install(p, 1041)
+        after_flash = p.sql(scopes_sql, owner=True)
+        assert after_flash == {k: dict(v, enabled=True) if k == first_receipt else v
+                               for k, v in before_flash.items()}
+    assert p.sql(selected_sql, ([r.batch_id() for r in FLASH5_ROSTERS],), owner=True) == 0

@@ -700,6 +700,26 @@ def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_to
     assert sum(r.COUNT * r.CAP_MICROUSD for r in cohort) == provider_total
 
 
+def test_mistral_5_flash_release_names_only_the_approved_first_pair():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1041-approve-base-skill-flash5-first-pair.sql").read_text()
+    listed = re.findall(
+        r"\['(F0\d328)','([0-9a-f]{8})','([0-9a-f]{64})','([0-9a-f]{64})','(10|18|20)'\]", sql)
+    expected = {}
+    for roster in skills.FLASH5_ROSTERS:
+        first = planner.plan(roster.load(roster.manifest()), 0)["scope_sha256"]
+        remainder = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+        expected[roster.prefix] = (roster.batch_id()[5:13], first, remainder, str(roster.COUNT))
+    assert dict((prefix, (batch, first, remainder, count))
+                for prefix, batch, first, remainder, count in listed) == expected
+    assert len(listed) == 4 and sql.count("enabled=true") == 1
+    assert "card 177" in sql and "approved 68-case study" in sql
+    assert "collection_selected_slots" in sql and "public.collection_jobs" in sql
+    assert "arena_ops.priority_audit" in sql
+
+
 def test_contrast_envelope():
     r = skills.CONTRAST_ROSTERS[0]
 

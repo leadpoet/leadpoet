@@ -171,6 +171,18 @@ def test_worker_replays_and_settles_only_a_complete_original_bill(monkeypatch, s
     assert "private grader text" not in json.dumps(report) and "Dana Reyes" not in json.dumps(report)
 
 
+def test_a_report_carries_the_replayed_reference_row(monkeypatch):
+    job = lease(0)
+    args, completed, objects, _ = run_worker(monkeypatch, job)
+    assert worker.execute(*args) == 1
+    accepted = [dict(job, status="accepted", artifact_sha256=completed[0][4])]
+    assert "reference_row" not in worker.report_jobs("root", accepted, objects, "price_check")["rows"][0]
+    reference, replay = {"case_id": "case-1", "desk_served": "clear"}, worker.replay
+    monkeypatch.setattr(worker, "replay", lambda *a: {**replay(*a), "reference_row": reference})
+    monkeypatch.setattr(worker, "_same_grade", lambda *_: True)
+    assert worker.report_jobs("root", accepted, objects, "price_check")["rows"][0]["reference_row"] == reference
+
+
 def test_audited_report_carries_the_rescore_beside_the_frozen_grade(monkeypatch):
     slot = next(i for i, (case, _, _) in enumerate(EXPERIMENT.slots) if case["unit"].startswith("contact-"))
     job = lease(slot)

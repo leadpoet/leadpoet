@@ -211,14 +211,15 @@ _DOMAIN_TYPES = {
 }
 
 
-def _domain_rosters(filename, checksum, source, *, count=10):
+def _domain_rosters(filename, checksum, source, *, counts=(10,)):
     raw = Path(__file__).with_name(filename).read_bytes()
     if sha256(raw).hexdigest() != checksum:
         raise ValueError("domain roster pins changed")
     for pin in json.loads(raw):
         schemas = tuple(pin["schemas"])
         hashes = tuple(pin["hashes"])
-        if (count not in (10, 42, 96) or len(hashes) != count or len(set(hashes)) != count
+        count = len(hashes)
+        if (count not in counts or len(set(hashes)) != count
                 or len(schemas) not in (1, count)):
             raise ValueError("invalid domain roster size or duplicate wire")
         yield Roster(pin["ID"], pin["prefix"], pin["block"], schemas[0], hashes, COUNT=count,
@@ -272,10 +273,10 @@ MINI_REPAIR_ROSTERS = tuple(_domain_rosters(
     "9469b8d069989e213ce8974991a507cae4ddbe0a"))
 FIELD_ROSTERS = tuple(_domain_rosters(
     "base_skill_field_pins.json", "67c6ba7e6059b73f89d194f8763fd202d79a76a65a1c1b0a2c9bba2f77dfd43d",
-    "63e1081f1ef3a1081310e44ef149c959d7f8a62b", count=96))
+    "63e1081f1ef3a1081310e44ef149c959d7f8a62b", counts=(96,)))
 JOURNEY_ROSTERS = tuple(_domain_rosters(
     "base_skill_journey_pins.json", "0c9a47fe08e0d652cef6a587963e4fd93d5b9c93e846cbb1d10b5ed27342aa23",
-    "63e1081f1ef3a1081310e44ef149c959d7f8a62b", count=42))
+    "63e1081f1ef3a1081310e44ef149c959d7f8a62b", counts=(42,)))
 # P20 approvals pilot (W8b capacity, W8c revision approval): single decisions, no forks or replay.
 APPROVAL_ROSTERS = tuple(_domain_rosters(
     "base_skill_approval_pins.json", "dd3a37fa90add68e5ac3a2708bffe8e97d3047521838a94e2aeff1289deedfe1",
@@ -287,9 +288,13 @@ INTELLECT_ROSTERS = tuple(_domain_rosters(
 GLIMMER_ROSTERS = tuple(_domain_rosters(
     "base_skill_glimmer_pins.json", "38e8999ed0cf39ecdd632d13cbb2250ed2fa8337beb06cd3b8e59dff2759a32b",
     "552b72640014e1106f6c563c2c34b93495130264"))
+# The rest of that cohort, one block per task: 22 slots, or 20 where M00327 already sent two.
+GLIMMER_TASK_ROSTERS = tuple(_domain_rosters(
+    "base_skill_glimmer_task_pins.json", "38dbd9c0e4e275f2e218f0ded68fd15bd6c2791c353ce4340f28c4f8590942cf",
+    "552b72640014e1106f6c563c2c34b93495130264", counts=(20, 22)))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
            + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS + MINI_REPAIR_ROSTERS
            + FIELD_ROSTERS + JOURNEY_ROSTERS + APPROVAL_ROSTERS + INTELLECT_ROSTERS
-           + GLIMMER_ROSTERS)
+           + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS)

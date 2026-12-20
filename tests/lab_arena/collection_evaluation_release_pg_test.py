@@ -3276,3 +3276,30 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     row = p.sql(prior_sql, ([glimmer.batch_id()],), owner=True)[glimmer.batch_id()]
     assert row["route_map"] == {ranked_campaign.MUSE_GLIMMER: "deepinfra/fp4"} and row["canary_slots"] == [0, 1]
     check_skill_lease(glimmer)
+
+    # Migration 1034 registers the other 298 requests as one block per task, 22 or 20 slots, all disabled.
+    from lab_arena.collection_base_skills import GLIMMER_TASK_ROSTERS
+
+    prior_ids.append(glimmer.batch_id())
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
+    previous = p.sql(scopes_sql, owner=True)
+    check_skill_registration(1034, GLIMMER_TASK_ROSTERS, 14, enabled_prefixes=set())
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    current_scopes = p.sql(scopes_sql, owner=True)
+    assert all(current_scopes.get(k) == v for k, v in previous.items())
+    added = [current_scopes[k] for k in current_scopes.keys() - previous.keys()]
+    assert not any(s["enabled"] for s in added)
+    assert sorted((s["slot_count"], s["max_spend_microusd"]) for s in added) == (
+        [(2, 90_000)] * 14 + [(18, 810_000)] * 5 + [(20, 900_000)] * 9)
+    for count in (22, 20):  # one real lease for each new block size
+        sample = next(r for r in GLIMMER_TASK_ROSTERS if r.COUNT == count)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "canary.json"
+            scope_hash = scorecard_plan(sample.load(sample.manifest()), 0, path)["scope_sha256"]
+            with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (path.read_text(),), owner=True)
+        assert p.sql("UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256=%s RETURNING slot_count",
+                     (scope_hash,), owner=True) == 2
+        check_skill_lease(sample)

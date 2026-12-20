@@ -525,6 +525,16 @@ def test_intellect_windows_enable_only_the_cleared_blocks(name, blocks):
     assert len(listed) == len(blocks) and len(re.findall(r"[0-9a-f]{64}", sql)) == 2 * len(blocks)
 
 
+def test_glimmer_migration_enables_only_the_opening_pairs():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" / "1036-approve-glimmer-opening-pairs.sql").read_text()
+    pairs = {r.prefix: planner.plan(r.load(r.manifest()), 0)["scope_sha256"] for r in skills.GLIMMER_TASK_ROSTERS}
+    listed = re.findall(r"\['(M[A-Z]\d{4})','([0-9a-f]{64})'\]", sql)
+    assert dict(listed) == pairs
+    assert len(listed) == 14 and len(re.findall(r"[0-9a-f]{64}", sql)) == 14
+
+
 def test_intellect_catalog_locks_precision_and_completion_limit():
     from lab_arena import ranked_campaign as r
 

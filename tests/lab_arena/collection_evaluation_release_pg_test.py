@@ -3298,13 +3298,25 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     p.sql("INSERT INTO collection_base_spend VALUES((clock_timestamp() AT TIME ZONE 'UTC')::date,0,650000000)"
           " ON CONFLICT(collection_day,epoch) DO UPDATE SET settled_microusd=650000000", owner=True)
     assert p.sql("SELECT (collection_base_spend_v1()->>'stopped')::boolean")
+
+    # Migration 1036 enables the 14 opening pairs only. Every remainder stays refused.
+    def refused(start):
+        for r in GLIMMER_TASK_ROSTERS:
+            with TemporaryDirectory() as directory:
+                path = Path(directory) / "held.json"
+                scorecard_plan(r.load(r.manifest()), start, path)
+                with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                    p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (path.read_text(),), owner=True)
+
+    refused(0)
+    expected = {scorecard_plan(r.load(r.manifest()), 0)["scope_sha256"] for r in GLIMMER_TASK_ROSTERS}
+    assert len(expected) == 14 and not any(current_scopes[k]["enabled"] for k in expected)
+    glimmer_ids = [r.batch_id() for r in GLIMMER_TASK_ROSTERS]
+    for _ in range(2):
+        install(p, 1036)
+        after = p.sql(scopes_sql, owner=True)
+        assert after == {k: dict(v, enabled=True) if k in expected else v for k, v in current_scopes.items()}
+    assert p.sql(selected_sql, (glimmer_ids,), owner=True) == 0
+    refused(2)
     for count in (22, 20):  # one real lease for each new block size
-        sample = next(r for r in GLIMMER_TASK_ROSTERS if r.COUNT == count)
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "canary.json"
-            scope_hash = scorecard_plan(sample.load(sample.manifest()), 0, path)["scope_sha256"]
-            with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
-                p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (path.read_text(),), owner=True)
-        assert p.sql("UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256=%s RETURNING slot_count",
-                     (scope_hash,), owner=True) == 2
-        check_skill_lease(sample)
+        check_skill_lease(next(r for r in GLIMMER_TASK_ROSTERS if r.COUNT == count))

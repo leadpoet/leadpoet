@@ -737,7 +737,7 @@ BEGIN
     bindings := array_append(bindings,concat_ws('|',r.bid,r.prefix,r.model,r.route,r.cap,r.slots,array_to_string(r.scopes,'|')));
     IF r.model<>'meta/muse-glimmer-1.5' OR r.route<>'deepinfra/fp4'
        OR cardinality(r.scopes)<>2 OR r.prefix !~ '^M([CDKOPTRQV]6|[ACRPL]7)327$'
-       OR r.slots<>CASE WHEN substr(r.prefix,2,2) IN ('R6','Q6','V6','P7','L7') THEN 20 ELSE 22 END THEN
+       OR r.slots<>(CASE WHEN substr(r.prefix,2,2) IN ('R6','Q6','V6','P7','L7') THEN 20 ELSE 22 END) THEN
       RAISE EXCEPTION 'invalid Muse Glimmer group %',r.prefix;
     END IF;
     IF r.cap<>45000 OR r.bid=ANY(prior) THEN

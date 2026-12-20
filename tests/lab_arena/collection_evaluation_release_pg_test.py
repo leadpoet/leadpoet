@@ -3276,9 +3276,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         sample = next(r for r in GLIMMER_TASK_ROSTERS if r.COUNT == count)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "canary.json"
-            digest = scorecard_plan(sample.load(sample.manifest()), 0, path)["scope_sha256"]
+            scope_hash = scorecard_plan(sample.load(sample.manifest()), 0, path)["scope_sha256"]
             with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
                 p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (path.read_text(),), owner=True)
         assert p.sql("UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256=%s RETURNING slot_count",
-                     (digest,), owner=True) == 2
+                     (scope_hash,), owner=True) == 2
         check_skill_lease(sample)

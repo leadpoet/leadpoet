@@ -1,0 +1,35 @@
+[
+  {
+    "ID": "base-skills-intellect-i15-a326",
+    "prefix": "I15326",
+    "model": "prime-intellect/intellect-4",
+    "arm": "A326",
+    "lane": "workflow_ops",
+    "cap": 20000,
+    "tokens": 32768,
+    "block": "f44fc2220cf46f7a3414a1868e293d4527dfc0bb9b18f901407e68798b0a7bfc",
+    "hashes": [
+      "7ba48469bcfdcdcc2287847453f2845cbdc6b880f1478d666550ddbe0d2f90f7",
+      "cc7beb409242eed16a8953ab95bb937a1540f81fadb1792f9e4ce86b77ebead9",
+      "711db767dc5b3dec9064cbaedf6ee0ff1fc25e7d21fe4f25a2fa18c33ce76c49",
+      "051aaa38b7f01dc62dbe80424f7fbae0ad24b73b7b24402f34a7cd55eb8fcc96",
+      "6c7f17ecf6a234ce84b7567550108a0e5a68434d50293f60e75548ed8bf779a8",
+      "a9547b72bfe5e57b0df5992bdd886b11cca82fe4d123aa5140d8eab7786ef96f",
+      "14249cc11db71ae8b06fb28f4c7e90dd3779dbad9161fb72fdb0d4818cf96a0e",
+      "ce3f93ab3b96e45283b826d2353ae95d9a68ab03dd3159bda9b366162d776228",
+      "5a6b4538f5135f67c14a27e6e276fc9a2ae864fd6186304fc7bbb71fef0b4a2c",
+      "434445d63bfa4b9ca9b6ca6b598522d6518f0f27b702e191610e8b5b96f5f185",
+      "644f7f6fc389d502c0a2d69672dd1bff3b0acaf62a38ab4b3b62a258ca9c1678",
+      "f5185160685f99f48f46c25e5cc4f55b8e5390bc603b1c123b5af31c39d16037",
+      "aef5de4ee473efc5037c7f07ae647e0c7ea9fb387557a4c4e76992582c962eaa",
+      "caabc264cdfcfdb246736a4a9bcc0b9245cc25b1da0fde62845fb615ca9a5fad",
+      "1206a24894effad101a1fc1a69b268decd84cfdc88e0aff2b67c7744c5bff80c",
+      "15e5b37f1e95d92067a6553e2bd863ea2eb5dfc47ab468ac921c6463c2cd2f95",
+      "915ba52ad751b6de4efff716bfccb7217f9dd310559f1497418f176fe09afe7d",
+      "9bfbed5d0829df31f5fba6b21415912bdc777b3ba7021bed13d6aa541feafd71"
+    ],
+    "schemas": [
+      "b0b831835464d359d5758194bfbf72a8a7e5cf8d8dfa4db538af4f743f383260"
+    ]
+  }
+]

@@ -445,7 +445,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -508,6 +508,23 @@ def test_intellect_matched_workflows_only(tmp_path):
     assert cohort[0].COUNT * cohort[0].CAP_MICROUSD == 200000
     _check_windows(tmp_path, cohort, "workflow_ops", "I", {(f"{i:02d}", model): 32768 for i in range(15)},
                    "1027-base-skill-intellect-rosters.sql", 3000000)
+
+
+def test_intellect_i15_roster_registers_opening_pair_only(tmp_path):
+    from lab_arena import ranked_campaign as ranked
+
+    cohort = skills.INTELLECT_I15_ROSTERS
+    assert len(cohort) == 1 and cohort[0].prefix == "I15326"
+    roster, = cohort
+    assert roster.ID == "base-skills-intellect-i15-a326"
+    assert roster.MODEL == ranked.INTELLECT_4 and roster.arm == "A326"
+    assert roster.COUNT == len(roster.hashes) == 18
+    assert roster.MAX_TOKENS == 32768 and roster.CAP_MICROUSD == 20000
+    assert roster.SOURCE == "23a0d71f0c4a70909e9f1096a3dff54cbb32eeb9"
+    assert roster.ROUTES == {ranked.INTELLECT_4: "primeintellect/mxfp8"}
+    assert not ({*roster.hashes} & {h for old in skills.ROSTERS if old is not roster for h in old.hashes})
+    _check_windows(tmp_path, cohort, "workflow_ops", "I", {("15", ranked.INTELLECT_4): 32768},
+                   "1047-base-skill-intellect-i15-roster.sql", 360000, sizes=(2, 16))
 
 
 @pytest.mark.parametrize("name,blocks", (
@@ -684,7 +701,7 @@ def test_mistral_5_flash_matched_workflows_only(tmp_path):
         batch_versions({model: "mistral/fp8"})
 
     cohort = skills.FLASH5_ROSTERS
-    assert skills.ROSTERS[-len(cohort):] == cohort and len(cohort) == 4
+    assert skills.ROSTERS[-5:] == cohort + skills.INTELLECT_I15_ROSTERS and len(cohort) == 4
     assert [r.ID for r in cohort] == [f"base-skills-flash5-f0{i}-a328" for i in range(4)]
     assert [r.prefix for r in cohort] == [f"F0{i}328" for i in range(4)]
     assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
@@ -693,7 +710,7 @@ def test_mistral_5_flash_matched_workflows_only(tmp_path):
                and r.ROUTES == {model: "mistral/zdr"} for r in cohort)
     hashes = [h for roster in cohort for h in roster.hashes]
     assert len(hashes) == len(set(hashes)) == 68
-    assert not set(hashes) & {h for roster in skills.ROSTERS[:-len(cohort)] for h in roster.hashes}
+    assert not set(hashes) & {h for roster in skills.ROSTERS if roster not in cohort for h in roster.hashes}
     for subset, size, total in (
         (tuple(roster for roster in cohort if roster.COUNT == 10), (2, 8), 120_000),
         (tuple(roster for roster in cohort if roster.COUNT == 18), (2, 16), 216_000),
@@ -840,5 +857,5 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18
     assert len({item.prefix for item in rows}) == len(rows)

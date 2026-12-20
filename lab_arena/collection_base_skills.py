@@ -284,6 +284,10 @@ APPROVAL_ROSTERS = tuple(_domain_rosters(
 INTELLECT_ROSTERS = tuple(_domain_rosters(
     "base_skill_intellect_pins.json", "8ba7391349e6bf060c817715eb63344484f8cec5262cdc7925d58c6eca5f8358",
     "23a0d71f0c4a70909e9f1096a3dff54cbb32eeb9"))
+# A separate 18-slot INTELLECT-4 cohort; its first pair is the only open window.
+INTELLECT_I15_ROSTERS = tuple(_domain_rosters(
+    "base_skill_intellect_i15_pins.json", "abbba0ea123e769bb0667434be30f6545a51012af1efd33482e9947b816e7278",
+    "23a0d71f0c4a70909e9f1096a3dff54cbb32eeb9", counts=(18,)))
 # One Muse Glimmer 1.5 cohort, the same ten workflow requests at the same output allowance.
 GLIMMER_ROSTERS = tuple(_domain_rosters(
     "base_skill_glimmer_pins.json", "38e8999ed0cf39ecdd632d13cbb2250ed2fa8337beb06cd3b8e59dff2759a32b",
@@ -301,4 +305,4 @@ ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
            + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS + MINI_REPAIR_ROSTERS
            + FIELD_ROSTERS + JOURNEY_ROSTERS + APPROVAL_ROSTERS + INTELLECT_ROSTERS
-           + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS)
+           + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS + INTELLECT_I15_ROSTERS)

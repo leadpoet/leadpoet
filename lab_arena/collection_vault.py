@@ -459,7 +459,8 @@ def consume(database, document, caller):
             # Only exact extended-output rosters on their already verified wires.
             if base_skill and scorecard.MAX_TOKENS == 32768:
                 if model == ranked_campaign.INTELLECT_4:
-                    extended_scorecard = scorecard in collection_base_skills.INTELLECT_ROSTERS
+                    extended_scorecard = scorecard in (
+                        collection_base_skills.INTELLECT_ROSTERS + collection_base_skills.INTELLECT_I15_ROSTERS)
                 elif model == ranked_campaign.MUSE_GLIMMER:
                     extended_scorecard = scorecard in (
                         collection_base_skills.GLIMMER_ROSTERS + collection_base_skills.GLIMMER_TASK_ROSTERS)

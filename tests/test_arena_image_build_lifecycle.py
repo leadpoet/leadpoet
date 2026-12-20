@@ -146,7 +146,20 @@ if sys.argv[-2:]==['rev-parse','HEAD']: print('a'*40)
 else: raise SystemExit('unexpected fake git command')
 ''')
     git.chmod(0o700)
-    if not managed:
+    if managed:
+        # Run the real guard, but on an empty process table: the host's table
+        # holds the Docker commands of the other CI partitions.
+        proc = tmp_path / 'proc'
+        proc.mkdir()
+        python = bin_dir / 'python3'
+        python.write_text(f'''#!/bin/sh
+case "$1" in
+  */docker_operation_guard_v2.py) exec "{sys.executable}" "$@" --proc-root "{proc}" ;;
+esac
+exec "{sys.executable}" "$@"
+''')
+        python.chmod(0o700)
+    else:
         uname = bin_dir / 'uname'
         uname.write_text('#!/bin/sh\necho Darwin\n')
         uname.chmod(0o700)
@@ -199,11 +212,27 @@ def test_managed_judge_holds_both_locks_and_cleans_only_own_images(
 
 
 @linux_only
+def test_docker_commands_of_other_ci_partitions_do_not_stall_managed_builds(tmp_path):
+    # CI runs several pytest partitions on one host, so a Postgres test in
+    # another partition can be running `docker run` at any moment.
+    foreign=subprocess.Popen(['bash','-c','exec -a docker "$0" -c "import time; time.sleep(120)" run',sys.executable])
+    try:
+        test_managed_judge_holds_both_locks_and_cleans_only_own_images(tmp_path,False,0,0,0,0)
+        reviewer=tmp_path/'reviewer'
+        reviewer.mkdir()
+        test_managed_reviewer_cleanup_receives_real_inherited_lock_descriptors(reviewer)
+    finally:
+        foreign.kill()
+        foreign.wait()
+
+
+@linux_only
 def test_managed_reviewer_cleanup_receives_real_inherited_lock_descriptors(tmp_path):
     env,state,log=fake_docker(tmp_path,managed=True)
     code='''
-import subprocess
+import shutil, subprocess, sys
 from scripts import build_arena_reviewer_runtime as builder
+sys.executable = shutil.which('python3')
 with builder._managed_build_images(publish=True, verify_only=False):
     subprocess.run(['docker','build'],check=True)
 '''

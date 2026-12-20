@@ -3215,6 +3215,27 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                           actual["budgets"], r.ROUTES, r.MODEL) is None
     check_skill_lease(INTELLECT_ROSTERS[0])
 
+    # Migration 1032 enables only the first scored windows. Quotes and the later windows stay refused.
+    before = p.sql(scopes_sql, owner=True)
+    first_windows = {f"I{i:02d}326" for i in (1, 2, 5, 6, 7, 8, 11, 12)}
+    expected = {scorecard_plan(r.load(r.manifest()), start)["scope_sha256"]
+                for r in INTELLECT_ROSTERS if r.prefix in first_windows for start in (0, 2)}
+    assert len(expected) == 16
+    for _ in range(2):
+        install(p, 1032)
+        after = p.sql(scopes_sql, owner=True)
+        assert after == {k: dict(v, enabled=True) if k in expected else v for k, v in before.items()}
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)", (ids[1:],), owner=True) == 0
+    for r in INTELLECT_ROSTERS[1:]:
+        if r.prefix in first_windows:
+            continue
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "held.json"
+            scorecard_plan(r.load(r.manifest()), 0, path)
+            with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (path.read_text(),), owner=True)
+    check_skill_lease(INTELLECT_ROSTERS[1])
+
     # Migration 1031 registers the single Muse Glimmer block without selecting any slot.
     from lab_arena.collection_base_skills import GLIMMER_ROSTERS
 

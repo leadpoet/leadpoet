@@ -3236,6 +3236,27 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                 p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (path.read_text(),), owner=True)
     check_skill_lease(INTELLECT_ROSTERS[1])
 
+    # Migration 1033 adds only the second prospecting and allocation windows. Quotes stay refused.
+    before = p.sql(scopes_sql, owner=True)
+    second_windows = {f"I{i:02d}326" for i in (9, 10, 13, 14)}
+    expected = {scorecard_plan(r.load(r.manifest()), start)["scope_sha256"]
+                for r in INTELLECT_ROSTERS if r.prefix in second_windows for start in (0, 2)}
+    assert len(expected) == 8 and not any(before[k]["enabled"] for k in expected)
+    selected_sql = "SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)"
+    selected = p.sql(selected_sql, (ids,), owner=True)
+    for _ in range(2):
+        install(p, 1033)
+        after = p.sql(scopes_sql, owner=True)
+        assert after == {k: dict(v, enabled=True) if k in expected else v for k, v in before.items()}
+    assert p.sql(selected_sql, (ids,), owner=True) == selected
+    for r in INTELLECT_ROSTERS[3:5]:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "stopped.json"
+            scorecard_plan(r.load(r.manifest()), 0, path)
+            with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (path.read_text(),), owner=True)
+    check_skill_lease(INTELLECT_ROSTERS[9])
+
     # Migration 1031 registers the single Muse Glimmer block without selecting any slot.
     from lab_arena.collection_base_skills import GLIMMER_ROSTERS
 

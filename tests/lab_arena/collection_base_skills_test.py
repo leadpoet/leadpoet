@@ -509,16 +509,20 @@ def test_intellect_matched_workflows_only(tmp_path):
                    "1027-base-skill-intellect-rosters.sql", 3000000)
 
 
-def test_intellect_first_windows_enable_only_the_cleared_blocks():
+@pytest.mark.parametrize("name,blocks", (
+    ("1032-approve-intellect-first-windows.sql", (1, 2, 5, 6, 7, 8, 11, 12)),
+    ("1033-approve-intellect-second-windows.sql", (9, 10, 13, 14)),
+))
+def test_intellect_windows_enable_only_the_cleared_blocks(name, blocks):
     import re
 
-    sql = (Path(__file__).resolve().parents[2] / "scripts/1032-approve-intellect-first-windows.sql").read_text()
-    cleared = {f"I{i:02d}326" for i in (1, 2, 5, 6, 7, 8, 11, 12)}
+    sql = (Path(__file__).resolve().parents[2] / "scripts" / name).read_text()
+    cleared = {f"I{i:02d}326" for i in blocks}
     planned = {r.prefix: tuple(planner.plan(r.load(r.manifest()), start)["scope_sha256"] for start in (0, 2))
                for r in skills.INTELLECT_ROSTERS}
     listed = re.findall(r"\['(I\d{5})','([0-9a-f]{64})','([0-9a-f]{64})'\]", sql)
     assert {prefix: (canary, rest) for prefix, canary, rest in listed} == {k: planned[k] for k in cleared}
-    assert len(listed) == 8 and len(re.findall(r"[0-9a-f]{64}", sql)) == 16
+    assert len(listed) == len(blocks) and len(re.findall(r"[0-9a-f]{64}", sql)) == 2 * len(blocks)
 
 
 def test_intellect_catalog_locks_precision_and_completion_limit():

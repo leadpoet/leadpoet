@@ -4263,3 +4263,48 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert p.sql(selected_sql, (all_sales_batches,), owner=True) == 60
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)",
                  (all_sales_batches,), owner=True) == 60
+
+    after_1057 = p.sql(scopes_sql, owner=True)
+    # 1061 opens only slots 2-9, following an independently verified opening pair.
+    first_id = first_astra.batch_id()
+    with pytest.raises(p.driver.Error, match="exact G00330 canary selection"):
+        install(p, 1061)
+    with TemporaryDirectory() as receipt_dir:
+        path = Path(receipt_dir) / "G00330-canary.json"
+        assert scorecard_plan(first_astra.load(first_astra.manifest()), 0, path)["scope_sha256"] == first_astra_receipt
+        result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                       (path.read_text(encoding="utf-8"),), owner=True)
+    assert result["changed_count"] == 2
+    cases = [first_astra.scenario_for(i) for i in range(first_astra.COUNT)]
+    for slot in (0, 1):
+        with pytest.raises(p.driver.Error, match="canary has not completed"):
+            install(p, 1061)
+        job = claim_eval(first_id, first_astra.SOURCE, cases, [first_astra.MODEL] * first_astra.COUNT,
+                         {first_astra.MODEL: first_astra.CAP_MICROUSD}, first_astra.ROUTES, first_astra.MODEL)
+        assert job and (job["slot"], job["attempt"]) == (slot, 1)
+        settle_eval(job, first_astra.ROUTES[first_astra.MODEL], f"astra-g00330-{slot}", roster=first_id,
+                    other_roster=astra_ids[1], plain_refused=True)
+    with pytest.raises(p.driver.Error, match="both signed G00330 canary receipts"):
+        install(p, 1061)
+    assert p.sql(scopes_sql, owner=True) == after_1057
+
+    # Exercise the success path with the exact hashes of the local fixture only.
+    body = (Path(__file__).resolve().parents[2] / "scripts" /
+            "1061-approve-base-skill-astra-g00330-remainder.sql").read_text()
+    for slot, pin in enumerate((
+        "0f0b008e95de58e1093888626dc350481daa081b6ca416ef3a08fce7d4ee4ea8",
+        "7b71cfbd0b9c51b14feadde5a34126e4c7ef63eefb1ba4dd4cfb0958f1ab37d5",
+    )):
+        local_pin = p.sql(
+            "SELECT encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex') "
+            "FROM collection_vault_dispatches d JOIN collection_jobs j USING(job_id) "
+            "WHERE j.batch_id=%s AND j.slot=%s", (first_id, slot), owner=True)
+        assert body.count(pin) == 1 and local_pin != pin
+        body = body.replace(pin, local_pin)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("set role rate_test_migrator")
+        cur.execute(body)
+    after_remainder = p.sql(scopes_sql, owner=True)
+    assert after_remainder == {k: dict(v, enabled=True) if k == remainder_astra_receipt else v
+                               for k, v in after_1057.items()}
+    assert p.sql(selected_sql, (astra_ids,), owner=True) == 2

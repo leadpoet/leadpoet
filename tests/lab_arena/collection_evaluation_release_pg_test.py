@@ -3719,3 +3719,53 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                           (held_path.read_text(encoding="utf-8"),), owner=True)
     assert p.sql(selected_sql, (nano_ids,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (nano_ids,), owner=True) == 0
+
+
+    # 1052 enables only the exact N00329 opening pair after rechecking all eight receipts.
+    first, = NANO5_ROSTERS[:1]
+    assert first.prefix == "N00329"
+    first_receipt = scorecard_plan(first.load(first.manifest()), 0)["scope_sha256"]
+    remainder_receipt = scorecard_plan(first.load(first.manifest()), 2)["scope_sha256"]
+
+    extra_scope = "d" * 64
+    p.sql("INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+          "VALUES(%s,%s,2,12000,false)",
+          (extra_scope, "SN71 base-skill Mistral 5 Nano N04329 unexpected canary, slots 0-1"), owner=True)
+    with pytest.raises(p.driver.Error, match="exact migration 1051 receipt set"):
+        install(p, 1052)
+    p.sql("DELETE FROM arena_ops.approved_scopes WHERE scope_sha256=%s", (extra_scope,), owner=True)
+
+    p.sql("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd+1 "
+          "WHERE scope_sha256=%s", (remainder_receipt,), owner=True)
+    with pytest.raises(p.driver.Error, match="receipt drift"):
+        install(p, 1052)
+    p.sql("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd-1 "
+          "WHERE scope_sha256=%s", (remainder_receipt,), owner=True)
+
+    p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) VALUES(%s,0,0,%s)",
+          (first.batch_id(), first.CAP_MICROUSD), owner=True)
+    with pytest.raises(p.driver.Error, match="has prior activity"):
+        install(p, 1052)
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (first.batch_id(),), owner=True)
+
+    before_1052 = p.sql(scopes_sql, owner=True)
+    for _ in range(2):
+        install(p, 1052)
+        after_1052 = p.sql(scopes_sql, owner=True)
+        assert after_1052 == {k: dict(v, enabled=True) if k == first_receipt else v
+                              for k, v in before_1052.items()}
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (nano_ids,), owner=True) == 0
+
+    # Only N00329 slots 0-1 gain selection authority; every other Nano window stays held.
+    with TemporaryDirectory() as receipt_dir:
+        for roster in NANO5_ROSTERS:
+            for start in (0, 2):
+                if roster.prefix == "N00329" and start == 0:
+                    continue
+                held_path = Path(receipt_dir) / f"{roster.prefix}-{start}.json"
+                scorecard_plan(roster.load(roster.manifest()), start, held_path)
+                with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                    p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                          (held_path.read_text(encoding="utf-8"),), owner=True)
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 0

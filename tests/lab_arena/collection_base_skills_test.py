@@ -776,6 +776,29 @@ def test_mistral_5_nano_catalog_locks_output_and_tariff_without_claiming_precisi
             r.validate_catalog(model, dict(endpoint, **change), route="mistral/zdr")
 
 
+
+def test_mistral_5_nano_release_names_only_the_approved_first_pair():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1052-approve-base-skill-nano5-n00329-first-pair.sql").read_text()
+    listed = re.findall(
+        r"\['(N0\d329)','([0-9a-f]{8})','([0-9a-f]{64})','([0-9a-f]{64})','(10|18|20)'\]", sql)
+    expected = {}
+    for roster in skills.NANO5_ROSTERS:
+        canary = planner.plan(roster.load(roster.manifest()), 0)["scope_sha256"]
+        remainder = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+        expected[roster.prefix] = (roster.batch_id()[5:13], canary, remainder, str(roster.COUNT))
+    assert dict((prefix, (batch, canary, remainder, count))
+                for prefix, batch, canary, remainder, count in listed) == expected
+    assert len(listed) == 4
+    assert "first_receipt constant text := '93ad201bd4f1eece44d531f83db4472965d1324be11fb65f339fbbafdf844014'" in sql
+    assert sql.count("enabled=true") == 1
+    assert "N00329" in sql and "slots 0-1" in sql
+    assert "collection_selected_slots" in sql and "public.collection_jobs" in sql
+    assert "arena_ops.priority_audit" in sql
+
+
 def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total, *, sizes=(2, 8)):
     from lab_arena import ranked_campaign as ranked
     from lab_arena.collection_broker import batch_versions

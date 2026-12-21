@@ -29,6 +29,11 @@ DECLARE
   r record; scope record; fn regprocedure; expected integer;
   names text[] := '{}'; hashes text[] := '{}'; suffix text := '';
   scenarios jsonb; models_list jsonb; routes jsonb; caps jsonb; zero_prices jsonb;
+  -- 1058 prepended individual Sales 1000 cases to both guards. Pin its first case.
+  first_sales constant text := format(' WHEN b.batch_id=%L THEN ',
+    'pool-3b60263b236ee1768a047bff2c33f9fe23f40fd537cab004ddc1d97c54fc1d12');
+  size_anchor constant text := 'OR (CASE'||first_sales||'total<>40';
+  depth_anchor constant text := 'IF turn_number >= (CASE'||first_sales||'1 ';
   sizes text := ''; depths text := ''; predicates text := '';
   body text; attrs jsonb; patched text; new_size text; new_depth text;
   total_slots integer := 0; total_scopes integer := 0; total_budget bigint := 0;
@@ -138,27 +143,27 @@ BEGIN
       'public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure)
     THEN
       IF fn='public.collection_evaluation_job_guard_v1()'::regprocedure THEN
-        new_size := 'OR (CASE'||sizes||' WHEN b.batch_id IN (''pool-d7a28778';
+        new_size := 'OR (CASE'||sizes||first_sales||'total<>40';
         IF strpos(body,new_size)>0 THEN patched:=body;
         ELSE
           IF EXISTS (SELECT FROM unnest(names) v WHERE strpos(body,v)>0)
-             OR cardinality(string_to_array(body,'OR (CASE WHEN b.batch_id IN (''pool-d7a28778'))<>2
+             OR cardinality(string_to_array(body,size_anchor))<>2
           THEN RAISE EXCEPTION 'unexpected A140 evaluation-size predecessor'; END IF;
-          patched := replace(body,'OR (CASE WHEN b.batch_id IN (''pool-d7a28778',new_size);
+          patched := replace(body,size_anchor,new_size);
         END IF;
         IF EXISTS (SELECT FROM unnest(names) v WHERE cardinality(string_to_array(patched,v))<>2)
         THEN RAISE EXCEPTION 'partial A140 evaluation-size guard'; END IF;
       ELSE
-        new_size := 'OR (CASE'||sizes||' WHEN b.batch_id IN (''pool-d7a28778';
-        new_depth := 'IF turn_number >= (CASE'||depths||' WHEN b.batch_id IN (''pool-d7a28778';
+        new_size := 'OR (CASE'||sizes||first_sales||'total<>40';
+        new_depth := 'IF turn_number >= (CASE'||depths||first_sales||'1 ';
         IF strpos(body,new_size)>0 AND strpos(body,new_depth)>0 THEN patched:=body;
         ELSE
           IF EXISTS (SELECT FROM unnest(names) v WHERE strpos(body,v)>0)
-             OR cardinality(string_to_array(body,'OR (CASE WHEN b.batch_id IN (''pool-d7a28778'))<>2
-             OR cardinality(string_to_array(body,'IF turn_number >= (CASE WHEN b.batch_id IN (''pool-d7a28778'))<>2
+             OR cardinality(string_to_array(body,size_anchor))<>2
+             OR cardinality(string_to_array(body,depth_anchor))<>2
           THEN RAISE EXCEPTION 'unexpected A140 evaluation-request predecessor'; END IF;
-          patched := replace(body,'OR (CASE WHEN b.batch_id IN (''pool-d7a28778',new_size);
-          patched := replace(patched,'IF turn_number >= (CASE WHEN b.batch_id IN (''pool-d7a28778',new_depth);
+          patched := replace(body,size_anchor,new_size);
+          patched := replace(patched,depth_anchor,new_depth);
         END IF;
         IF EXISTS (SELECT FROM unnest(names) v WHERE cardinality(string_to_array(patched,v))<>3)
         THEN RAISE EXCEPTION 'partial A140 evaluation-request guard'; END IF;

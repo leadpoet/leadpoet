@@ -4466,8 +4466,23 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         "SELECT jsonb_object_agg(batch_id,to_jsonb(r)) FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
         (prior_batch_ids,), owner=True,
     )
+    # Neither A140 installation may alter an existing Sales size or turn limit.
+    guard_bodies = (
+        "SELECT jsonb_object_agg(proname, prosrc) FROM pg_proc "
+        "WHERE pronamespace='public'::regnamespace AND proname IN "
+        "('collection_evaluation_job_guard_v1','collection_consume_evaluation_request_v1')"
+    )
+    prior_guards = p.sql(guard_bodies, owner=True)
     before_a140_scopes = p.sql(scopes_sql, owner=True)
     check_skill_registration(1064, a140, 5, enabled_prefixes=set())
+    guards = p.sql(guard_bodies, owner=True)
+    assert len(guards) == 2
+    sizes = "".join(f" WHEN b.batch_id='{r.batch_id()}' THEN total<>{r.COUNT}" for r in a140)
+    depths = "".join(f" WHEN b.batch_id='{r.batch_id()}' THEN 1" for r in a140)
+    for name, body in guards.items():
+        assert body.count(sizes) == 1
+        assert body.count(depths) == int(name == "collection_consume_evaluation_request_v1")
+        assert body.replace(sizes, "").replace(depths, "") == prior_guards[name]
     after_a140_scopes = p.sql(scopes_sql, owner=True)
     assert all(after_a140_scopes[scope] == row for scope, row in before_a140_scopes.items())
     assert len(after_a140_scopes) == len(before_a140_scopes) + 34
@@ -4492,7 +4507,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (a140_ids,), owner=True) == 0
     for roster in a140:
         native = p.sql(
-            "SELECT to_jsonb(e) AS roster,to_jsonb(b) AS batch "
+            "SELECT jsonb_build_object('roster',to_jsonb(e),'batch',to_jsonb(b)) "
             "FROM collection_evaluation_rosters e JOIN collection_batches b USING(batch_id) "
             "WHERE b.batch_id=%s", (roster.batch_id(),), owner=True,
         )

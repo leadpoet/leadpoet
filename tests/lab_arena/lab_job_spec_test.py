@@ -279,6 +279,27 @@ def test_training_rights_that_are_only_declared_are_refused():
     lane.check_sources(lane.normalize_spec(spec(PACK)))  # evaluation needs no training rights
 
 
+def test_training_source_review_is_limited_to_the_verified_spec():
+    body = lane.normalize_spec(spec(PACK, arm("T"), purpose="training_generation"))
+    rights = {**SOURCES[0], "spec_hashes": (lane.spec_sha256(body),)}
+    registry = {"authored-1": rights}
+    lane.check_sources(body, registry)
+    for changes in ({"experiment": "other"}, {"case_pack_sha256": "sha256:" + "3" * 64},
+                    {"max_spend_microusd": 12345678}, {"expires_at": "2027-02-01T00:00:00Z"}):
+        altered = {**body, **changes, lane.HASH_FIELD: lane.spec_sha256(body)}
+        with pytest.raises(lane.LabJobSpecError, match="content_source_unreviewed"):
+            lane.check_sources(altered, registry)
+    with pytest.raises(lane.LabJobSpecError, match="content_source_unreviewed"):
+        lane.check_sources(body, {"authored-1": {**rights, "spec_hashes": ()}})
+
+
+def test_claiming_a_reviewed_name_does_not_authorize_other_training_inputs():
+    body = lane.normalize_spec(spec(PACK, arm("T"), purpose="training_generation"))
+    body["content_sources"][0]["id"] = "deepseek-contact-v1"
+    with pytest.raises(lane.LabJobSpecError, match="content_source_unreviewed"):
+        lane.check_sources(body)
+
+
 def test_consent_is_fail_closed_until_reviewed_terms_exist():
     body = lane.normalize_spec(spec(PACK))
     consent = {"opt_in": True, "provider": "openrouter", "model": "*", "task_scope": "lab_research"}

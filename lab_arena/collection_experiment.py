@@ -152,6 +152,14 @@ def load_experiment(raw, prompt, *, for_archive=False, prompt_digest=None):
     if raw.get("schema") == collection_email_rl.SCHEMA:
         return collection_email_rl.load(raw)
     from lab_arena import collection_scorecard
+    if raw.get("schema") == "sales-1000-dev1":
+        from lab_arena.collection_sales_index import BATCHES
+        from lab_arena.ranked_campaign import digest
+        from lab_arena.collection_scorecard import load_for
+        bid = "pool-" + digest(raw)
+        if bid not in BATCHES or len(raw["cases"]) != BATCHES[bid]:
+            raise ValueError("unregistered sales offer")
+        return load_for(raw, raw, bid)
     if raw.get("schema") == collection_scorecard.SCHEMA:
         return collection_scorecard.load(raw)
     from lab_arena.collection_claims import protocol_of

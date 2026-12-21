@@ -4016,3 +4016,39 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                           (held_path.read_text(encoding="utf-8"),), owner=True)
         assert scorecard_plan(first_astra.load(first_astra.manifest()), 0)["scope_sha256"] == first_astra_receipt
     assert p.sql(selected_sql, (astra_ids,), owner=True) == 0
+
+    # Sales 1000 registers exact disabled scopes, independent from the earlier one-turn rosters.
+    before_sales = p.sql(scopes_sql, owner=True)
+    for _ in range(2):
+        install(p, 1058)
+    after_sales = p.sql(scopes_sql, owner=True)
+    assert all(after_sales[k] == v for k, v in before_sales.items())
+    assert len(after_sales) == len(before_sales) + 426
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' "
+                 "AND NOT enabled", owner=True) == 426
+    rows = p.sql("SELECT jsonb_agg(to_jsonb(b) ORDER BY b.batch_id) FROM collection_batches b "
+                 "WHERE scenario_ids->>0 LIKE 'Sales1000w%%'", owner=True)
+    assert len(rows) == 90 and sum(len(r["models"]) for r in rows) == 6000
+    assert p.sql(selected_sql, ([r["batch_id"] for r in rows],), owner=True) == 0
+    for depth in (2, 1):
+        b = next(r for r in rows if r["scenario_ids"][0] == f"Sales1000w1d{depth}-s1"
+                 and r["models"][0] == ranked_campaign.MINI)
+        batch = b["batch_id"]
+        routes = p.sql("SELECT route_map FROM collection_evaluation_rosters WHERE batch_id=%s",
+                       (batch,), owner=True)
+        def sales_claim():
+            return claim_eval(batch, b["harness_commit"], b["scenario_ids"], b["models"],
+                              b["budgets"], routes, ranked_campaign.MINI)
+        assert not sales_claim()
+        # Exercise only the disposable fixture. No production approval is installed.
+        for slot in (0, 1):
+            p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) VALUES(%s,%s,0,%s)",
+                  (batch, slot, b["budgets"][ranked_campaign.MINI]), owner=True)
+            job = sales_claim()
+            assert job and job["slot"] == slot and job["attempt"] == 1
+            assert job["reward_rate_bps"] == 13000 and job["price_microusd"] == 0
+            settle_eval(job, routes[ranked_campaign.MINI], f"sales-{depth}-{slot}", roster=batch,
+                        other_roster=first_astra.batch_id(), plain_refused=True,
+                        extra_turn_allowed=depth == 2 and slot == 0,
+                        extra_turn_blocked=depth == 1 and slot == 1)
+        assert not sales_claim()

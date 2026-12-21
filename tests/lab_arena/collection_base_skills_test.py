@@ -446,7 +446,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 2
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -976,7 +976,7 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68 + 560
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 24
     assert len({item.prefix for item in rows}) == len(rows)
 
 
@@ -985,7 +985,7 @@ def test_sales_writing_separates_controls_from_pilot():
     from scripts.collection_scorecard import plan, windows
 
     rosters = skills.SALES_WRITING_ROSTERS
-    assert skills.ROSTERS[-5:] == rosters
+    assert skills.ROSTERS[670:675] == rosters
     assert [a.prefix for a in rosters] == ["J01227", "J02227", "J03227", "J11227", "J12227"]
     judges = (policy.OPUS, policy.QWEN27B, policy.KIMI_K31_PRO)
     assert tuple(a.MODEL for a in rosters) == judges + judges[:2]
@@ -1013,3 +1013,24 @@ def test_sales_writing_separates_controls_from_pilot():
                     '{"verdict":"pass"}', '{"verdict":"pass","reason":"a","reason":"b"}'):
         with pytest.raises(ValueError):
             read(invalid)
+
+
+def test_sales_screen_controls_only():
+    from lab_arena import ranked_campaign as policy
+    from scripts.collection_scorecard import plan, windows
+
+    rosters = skills.SALES_SCREEN_ROSTERS
+    assert skills.ROSTERS[675:] == rosters
+    assert [(r.prefix, r.MODEL, r.CAP_MICROUSD) for r in rosters] == [
+        ("J04227", policy.DEEPSEEK_V4_PRO, 22000), ("J05227", policy.KIMI_K31_PRO, 57000)]
+    scopes = set()
+    for r in rosters:
+        assert r.lane == "sales_writing" and r.COUNT == 12 and r.MAX_TOKENS == 4096
+        assert r.ROUTES == {r.MODEL: policy.provider_policy(r.MODEL)["only"][0]}
+        spec = r.load(r.manifest())
+        for start, stop in windows(r.COUNT):
+            receipt = plan(spec, start)
+            assert receipt["selected_cap_microusd"] == (stop - start) * r.CAP_MICROUSD
+            scopes.add(receipt["scope_sha256"])
+    assert len(scopes) == 4
+    assert sum(r.COUNT * r.CAP_MICROUSD for r in rosters) == 948000

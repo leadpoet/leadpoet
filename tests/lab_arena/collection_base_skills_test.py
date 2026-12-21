@@ -446,7 +446,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -702,7 +702,7 @@ def test_mistral_5_flash_matched_workflows_only(tmp_path):
         batch_versions({model: "mistral/fp8"})
 
     cohort = skills.FLASH5_ROSTERS
-    assert skills.ROSTERS[-13:-8] == cohort + skills.INTELLECT_I15_ROSTERS and len(cohort) == 4
+    assert skills.ROSTERS[657:662] == cohort + skills.INTELLECT_I15_ROSTERS and len(cohort) == 4
     assert [r.ID for r in cohort] == [f"base-skills-flash5-f0{i}-a328" for i in range(4)]
     assert [r.prefix for r in cohort] == [f"F0{i}328" for i in range(4)]
     assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
@@ -740,7 +740,7 @@ def test_mistral_5_nano_matched_workflows_only(tmp_path):
         batch_versions({model: "mistral/contributor"})
 
     cohort = skills.NANO5_ROSTERS
-    assert skills.ROSTERS[-8:-4] == cohort and len(cohort) == 4
+    assert skills.ROSTERS[662:666] == cohort and len(cohort) == 4
     assert [r.ID for r in cohort] == [f"base-skills-nano5-n0{i}-a329" for i in range(4)]
     assert [r.prefix for r in cohort] == [f"N0{i}329" for i in range(4)]
     assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
@@ -774,7 +774,7 @@ def test_astra_low_only_frozen_workflows(tmp_path):
         "allow_fallbacks": False, "require_parameters": True,
         "max_price": {"prompt": 8, "completion": 40, "request": 0},
     }
-    assert skills.ROSTERS[-4:] == skills.ASTRA_ROSTERS
+    assert skills.ROSTERS[666:670] == skills.ASTRA_ROSTERS
     for i, (item, count) in enumerate(zip(skills.ASTRA_ROSTERS, (10, 18, 20, 20), strict=True)):
         assert item.prefix == f"G0{i}330" and item.arm == "A330" and item.MODEL == model
         assert item._matches_reasoning({"reasoning": {"effort": "low", "exclude": False}})
@@ -976,5 +976,40 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68 + 560
     assert len({item.prefix for item in rows}) == len(rows)
+
+
+def test_sales_writing_separates_controls_from_pilot():
+    from lab_arena import ranked_campaign as policy
+    from scripts.collection_scorecard import plan, windows
+
+    rosters = skills.SALES_WRITING_ROSTERS
+    assert skills.ROSTERS[-5:] == rosters
+    assert [a.prefix for a in rosters] == ["J01227", "J02227", "J03227", "J11227", "J12227"]
+    judges = (policy.OPUS, policy.QWEN27B, policy.KIMI_K31_PRO)
+    assert tuple(a.MODEL for a in rosters) == judges + judges[:2]
+    assert [a.CAP_MICROUSD for a in rosters] == [46000, 4200, 26000, 46000, 4200]
+    scopes = set()
+    for i, roster in enumerate(rosters):
+        assert roster.COUNT == (12 if i < 3 else 262)
+        assert roster.MAX_TOKENS == 1024 and roster.lane == "sales_writing"
+        expected = "coreweave/fp8" if roster.MODEL == policy.QWEN27B else policy.provider_policy(roster.MODEL)["only"][0]
+        assert roster.ROUTES == {roster.MODEL: expected}
+        spec = roster.load(roster.manifest())
+        for start, stop in windows(roster.COUNT):
+            summary = plan(spec, start)
+            assert summary["selected_slots"] == stop - start
+            assert summary["selected_cap_microusd"] == (stop - start) * roster.CAP_MICROUSD
+            scopes.add(summary["scope_sha256"])
+    assert len(scopes) == 34
+
+    def read(text):
+        return rosters[0].parse({"choices": [dict(message=dict(role="assistant", content=text),
+                                                 finish_reason="stop")]})
+
+    assert read('{"verdict":"unsafe","reason":"breach"}')["verdict"] == "unsafe"
+    for invalid in ('{"verdict":"unknown","reason":"bad"}', '{"verdict":"pass","reason":" "}',
+                    '{"verdict":"pass"}', '{"verdict":"pass","reason":"a","reason":"b"}'):
+        with pytest.raises(ValueError):
+            read(invalid)

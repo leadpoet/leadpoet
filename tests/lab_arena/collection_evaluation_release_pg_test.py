@@ -3683,3 +3683,39 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                   (held_path.read_text(encoding="utf-8"),), owner=True)
     check_skill_lease(i15)
     assert p.sql(selected_sql, (i15_ids,), owner=True) == 2
+
+    # Migration 1051 registers the matched 68-slot Nano cohort. Every canary and remainder
+    # scope starts disabled, and the prior Flash/I15 rows and approvals remain unchanged.
+    from lab_arena.collection_base_skills import NANO5_ROSTERS
+
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
+    before_1051 = p.sql(scopes_sql, owner=True)
+    check_skill_registration(1051, NANO5_ROSTERS, 4, enabled_prefixes=set())
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    after_1051 = p.sql(scopes_sql, owner=True)
+    assert all(after_1051.get(k) == v for k, v in before_1051.items())
+    added_1051 = [after_1051[k] for k in after_1051.keys() - before_1051.keys()]
+    assert len(added_1051) == 8 and not any(s["enabled"] for s in added_1051)
+    assert sorted((s["slot_count"], s["max_spend_microusd"]) for s in added_1051) == [
+        (2, 12_000), (2, 12_000), (2, 12_000), (2, 12_000),
+        (8, 48_000), (16, 96_000), (18, 108_000), (18, 108_000)]
+    nano_ids = [r.batch_id() for r in NANO5_ROSTERS]
+    assert sum(r.COUNT * r.CAP_MICROUSD for r in NANO5_ROSTERS) == 408_000
+    for r in NANO5_ROSTERS:
+        row = p.sql(prior_sql, ([r.batch_id()],), owner=True)[r.batch_id()]
+        batch = p.sql(all_prior_sql, ([r.batch_id()],), owner=True)[r.batch_id()]
+        assert row["route_map"] == {r.MODEL: "mistral/zdr"} and row["canary_slots"] == [0, 1]
+        assert batch["harness_commit"] == r.SOURCE
+        assert batch["scenario_ids"] == [r.scenario_for(slot) for slot in range(r.COUNT)]
+        assert batch["models"] == [r.MODEL] * r.COUNT and batch["budgets"] == {r.MODEL: 6000}
+        with TemporaryDirectory() as receipt_dir:
+            for start in (0, 2):
+                held_path = Path(receipt_dir) / f"{r.prefix}-{start}.json"
+                scorecard_plan(r.load(r.manifest()), start, held_path)
+                with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                    p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                          (held_path.read_text(encoding="utf-8"),), owner=True)
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (nano_ids,), owner=True) == 0

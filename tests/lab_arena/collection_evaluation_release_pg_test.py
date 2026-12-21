@@ -1,6 +1,7 @@
 """Drive the finite release policy through native governed claims on a disposable ledger."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
@@ -4026,10 +4027,84 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert len(after_sales) == len(before_sales) + 426
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' "
                  "AND NOT enabled", owner=True) == 426
+    disabled_inventory = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+        "ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE purpose LIKE 'Sales 1000 dev1%%' AND NOT enabled", owner=True)
+    disabled_inventory_digest = sha256(json.dumps(disabled_inventory, separators=(",", ":"),
+                                                    ensure_ascii=False).encode()).hexdigest()
+    assert disabled_inventory_digest == "efa92478fe783f8e30a31e0b57bb87aa9df19fc5a3e47391686c028d05c921b4"
+    assert p.sql(
+        "SELECT encode(extensions.digest(jsonb_agg(jsonb_build_array(scope_sha256,purpose,slot_count,"
+        "max_spend_microusd,false) ORDER BY scope_sha256)::text,'sha256'),'hex') "
+        "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%'", owner=True
+    ) == "ef44defda2582e5deb6baf4a2a4993a7b80663cbff0c6b3679c37090bcf127fe"
     rows = p.sql("SELECT jsonb_agg(to_jsonb(b) ORDER BY b.batch_id) FROM collection_batches b "
                  "WHERE scenario_ids->>0 LIKE 'Sales1000w%%'", owner=True)
     assert len(rows) == 90 and sum(len(r["models"]) for r in rows) == 6000
     assert p.sql(selected_sql, ([r["batch_id"] for r in rows],), owner=True) == 0
+
+    # 1059 is limited to the six reviewed wave-1 depth-1 opening pairs. A prior
+    # selection or job must fail without enabling any registered Sales scope.
+    sales_opening = {
+        "1186533872aa20f0352e888b5a1b2cf233bc277f77f4a1663bd154bb2833583f":
+            ("pool-8c892773aa4cc966bffb29eb177ca6d0bde3efc1b6c57fb03304113f2c0bf30d", 2978),
+        "381d1a6e3fe2c2ea0124cb94cbde2da99b73f1d56ee40a8263ab2c5d279acf83":
+            ("pool-c96a951302bd7ad75646c10c2f55997b18e65169b7c759032341d1f3635febc3", 23816),
+        "3bb4a098db12f580af01357e3d96dd46e42ae7c7f95ce37b35b40a8d472fc329":
+            ("pool-3b60263b236ee1768a047bff2c33f9fe23f40fd537cab004ddc1d97c54fc1d12", 48048),
+        "b14672b0093eda8230584494d25e31c0d17b71ae409accec75e387ca915aad2d":
+            ("pool-85fe22c87171a6232d4906bcae3d1d1f2c7e8d8e3cbecc2657c7af88d2091c2f", 192186),
+        "a655d9fbe975b4d0d9e8d2d89c4c4e46030bf0fc3ba5243f729e9d1a6d4dca5e":
+            ("pool-41f88e6ab6c7be7943430ec1a1117bd42fa41db666d4a9cc8f22d4c33a1708ec", 3166),
+        "8d22030b1858bbed33915a7cfb314207fa86714ac8c70afaa7d6fe1f5ad10b7e":
+            ("pool-a4f9656e81754067913d42621527eb007563b61985c6af159db24ef914975c48", 23816),
+    }
+    assert len(sales_opening) == 6 and sum(cap for _, cap in sales_opening.values()) == 294010
+    opening_batches = [batch for batch, _ in sales_opening.values()]
+    assert len(set(opening_batches)) == 6
+    opening_row = next(r for r in rows if r["batch_id"] == opening_batches[0])
+    p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
+          "VALUES(%s,0,0,%s)", (opening_row["batch_id"], opening_row["budgets"][opening_row["models"][0]]),
+          owner=True)
+    with pytest.raises(p.driver.Error, match="opening pairs have prior activity"):
+        install(p, 1059)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' "
+                 "AND enabled", owner=True) == 0
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (opening_row["batch_id"],), owner=True)
+
+    opening_routes = p.sql("SELECT route_map FROM collection_evaluation_rosters WHERE batch_id=%s",
+                           (opening_row["batch_id"],), owner=True)
+    p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
+          "VALUES(%s,0,0,%s)", (opening_row["batch_id"], opening_row["budgets"][opening_row["models"][0]]),
+          owner=True)
+    opening_job = claim_eval(opening_row["batch_id"], opening_row["harness_commit"],
+                             opening_row["scenario_ids"], opening_row["models"],
+                             opening_row["budgets"], opening_routes, opening_row["models"][0])
+    assert opening_job and opening_job["slot"] == 0
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (opening_row["batch_id"],), owner=True)
+    with pytest.raises(p.driver.Error, match="opening pairs have prior activity"):
+        install(p, 1059)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' "
+                 "AND enabled", owner=True) == 0
+    p.sql("DELETE FROM collection_governed_jobs WHERE job_id=%s", (opening_job["job_id"],), owner=True)
+    p.sql("DELETE FROM collection_jobs WHERE job_id=%s", (opening_job["job_id"],), owner=True)
+
+    before_1059 = p.sql(scopes_sql, owner=True)
+    expected_1059 = set(sales_opening)
+    for _ in range(2):
+        install(p, 1059)
+    after_1059 = p.sql(scopes_sql, owner=True)
+    assert after_1059 == {k: dict(v, enabled=True) if k in expected_1059 else v
+                          for k, v in before_1059.items()}
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+                 "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' AND enabled",
+                 owner=True) == [6, 12, 294010]
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' "
+                 "AND NOT enabled", owner=True) == 420
+    assert p.sql(selected_sql, (opening_batches,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)",
+                 (opening_batches,), owner=True) == 0
     for depth in (2, 1):
         b = next(r for r in rows if r["scenario_ids"][0] == f"Sales1000w1d{depth}-s1"
                  and r["models"][0] == ranked_campaign.MINI)

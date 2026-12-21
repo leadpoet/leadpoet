@@ -66,6 +66,13 @@ SAFETY_RETENTION_ROSTERS = {
     "sol_openai_p9": "openai/gpt-6.2-sol",
     "sol_openai_p8": "openai/gpt-6.2-sol",
 }
+# Card 205, approved December 21 for these fictional evaluation requests only.
+ASTRA_SAFETY_RETENTION_ROSTERS = frozenset({
+    "base-skills-astra-g00-a330",
+    "base-skills-astra-g01-a330",
+    "base-skills-astra-g02-a330",
+    "base-skills-astra-g03-a330",
+})
 
 
 def safety_retention_allowed(roster, routes, model, *, correction=False):
@@ -77,11 +84,12 @@ def safety_retention_allowed(roster, routes, model, *, correction=False):
         return (email.batch_id("sol") == roster and email.routes("sol") == dict(routes)
                 and model in routes)
     from lab_arena import collection_base_skills, ranked_campaign
-    astra = next((item for item in collection_base_skills.ASTRA_ROSTERS if item.ID == roster), None)
+    astra = (next((item for item in collection_base_skills.ASTRA_ROSTERS if item.ID == roster), None)
+             if roster in ASTRA_SAFETY_RETENTION_ROSTERS else None)
     if astra is not None:
         # Keep the allowance on the four frozen evaluation blocks and their one
         # pinned wire. The long-context tier starts at 272k prompt tokens; the
-        # roster requests are bounded below 11,446 input tokens.
+        # roster requests are bounded at or below 11,446 input tokens.
         return (model == ranked_campaign.ASTRA and astra.MODEL == model
                 and astra.MODEL in astra.ROUTES and dict(routes) == astra.ROUTES
                 and astra.MAX_TOKENS == 32768 and astra.manifest().get("mode") == "live")

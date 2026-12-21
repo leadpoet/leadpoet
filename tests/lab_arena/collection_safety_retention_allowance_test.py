@@ -110,6 +110,7 @@ def test_only_the_four_frozen_astra_rosters_may_use_the_named_tier(monkeypatch):
     from lab_arena.collection_governor import GovernedIntake
 
     assert len(collection_base_skills.ASTRA_ROSTERS) == 4
+    assert {r.ID for r in collection_base_skills.ASTRA_ROSTERS} == prices.ASTRA_SAFETY_RETENTION_ROSTERS
     assert all(r.MODEL == ranked_campaign.ASTRA and r.MAX_TOKENS == 32768 for r in collection_base_skills.ASTRA_ROSTERS)
     for roster in collection_base_skills.ASTRA_ROSTERS:
         assert prices.safety_retention_allowed(roster.ID, roster.ROUTES, ranked_campaign.ASTRA)

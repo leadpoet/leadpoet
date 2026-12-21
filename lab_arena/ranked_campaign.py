@@ -22,6 +22,7 @@ INTELLECT_4 = "prime-intellect/intellect-4"
 MUSE_GLIMMER = "meta/muse-glimmer-1.5"
 MISTRAL_5_FLASH = "mistralai/mistral-5-flash"
 ASTRA = "openai/gpt-6.3-astra"
+ASTRA_LONG_CONTEXT = 272_000
 MISTRAL_5_NANO = "mistralai/mistral-5-nano"
 # The open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16) runs these two only on
 # their own P-panel rosters (P_PANEL_SERVING_ROUTES), so they are not in ALL_ROUTES either.
@@ -439,7 +440,7 @@ def validate_catalog(model, endpoint, route=None):
                 or not {"reasoning", "reasoning_effort"} <= supported):
             raise ValueError("Astra route, output allowance or reasoning controls changed")
         # The four digest-pinned blocks fit below this tier even counting one token per byte.
-        if overrides != [{"min_prompt_tokens": 272000, "prompt": "0.000016", "completion": "0.00006",
+        if overrides != [{"min_prompt_tokens": ASTRA_LONG_CONTEXT, "prompt": "0.000016", "completion": "0.00006",
                           "input_cache_read": "0.0000008", "input_cache_write": "0.00002"}]:
             raise ValueError("Astra long-context tariff changed")
         overrides = None

@@ -185,6 +185,9 @@ def test_astra_scorecard_wire_selects_only_its_frozen_retention_roster(monkeypat
     args, kwargs = prices_seen[0]
     assert args[:2] == (roster.MODEL, roster.ROUTES[roster.MODEL]) and type(args[2]) is int
     assert kwargs == {"standing": False, "scorecard": True, "roster": roster.ID}
+    with pytest.raises(ValueError, match="invalid_evaluation_wire"):
+        _consume(monkeypatch, dict(_document(roster), wire_bytes=272000 - 16), calls, prices_seen)
+    assert len(calls) == len(prices_seen) == 1
 
 
 @pytest.mark.parametrize("roster", [

@@ -461,6 +461,11 @@ def consume(database, document, caller):
             if base_skill and scorecard in collection_base_skills.ASTRA_ROSTERS:
                 # Pricing and the ZDR allowance follow the exact roster matched
                 # by request hash, never a caller-supplied roster label.
+                size = document.get("wire_bytes")
+                if (type(size) is not int or size <= 0
+                        or broker.REQUEST_TOKEN_OVERHEAD + broker.TOKENS_PER_CHAR_BOUND * size
+                        >= ranked_campaign.ASTRA_LONG_CONTEXT):
+                    raise ValueError("standing_vault_invalid_evaluation_wire")
                 priced_roster = scorecard.ID
             # Only exact extended-output rosters on their already verified wires.
             if base_skill and scorecard.MAX_TOKENS == 32768:

@@ -3683,3 +3683,242 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                   (held_path.read_text(encoding="utf-8"),), owner=True)
     check_skill_lease(i15)
     assert p.sql(selected_sql, (i15_ids,), owner=True) == 2
+
+    # Migration 1051 registers the matched 68-slot Nano cohort. Every canary and remainder
+    # scope starts disabled, and the prior Flash/I15 rows and approvals remain unchanged.
+    from lab_arena.collection_base_skills import NANO5_ROSTERS
+
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
+    before_1051 = p.sql(scopes_sql, owner=True)
+    check_skill_registration(1051, NANO5_ROSTERS, 4, enabled_prefixes=set())
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    after_1051 = p.sql(scopes_sql, owner=True)
+    assert all(after_1051.get(k) == v for k, v in before_1051.items())
+    added_1051 = [after_1051[k] for k in after_1051.keys() - before_1051.keys()]
+    assert len(added_1051) == 8 and not any(s["enabled"] for s in added_1051)
+    assert sorted((s["slot_count"], s["max_spend_microusd"]) for s in added_1051) == [
+        (2, 12_000), (2, 12_000), (2, 12_000), (2, 12_000),
+        (8, 48_000), (16, 96_000), (18, 108_000), (18, 108_000)]
+    nano_ids = [r.batch_id() for r in NANO5_ROSTERS]
+    assert sum(r.COUNT * r.CAP_MICROUSD for r in NANO5_ROSTERS) == 408_000
+    for r in NANO5_ROSTERS:
+        row = p.sql(prior_sql, ([r.batch_id()],), owner=True)[r.batch_id()]
+        batch = p.sql(all_prior_sql, ([r.batch_id()],), owner=True)[r.batch_id()]
+        assert row["route_map"] == {r.MODEL: "mistral/zdr"} and row["canary_slots"] == [0, 1]
+        assert batch["harness_commit"] == r.SOURCE
+        assert batch["scenario_ids"] == [r.scenario_for(slot) for slot in range(r.COUNT)]
+        assert batch["models"] == [r.MODEL] * r.COUNT and batch["budgets"] == {r.MODEL: 6000}
+        with TemporaryDirectory() as receipt_dir:
+            for start in (0, 2):
+                held_path = Path(receipt_dir) / f"{r.prefix}-{start}.json"
+                scorecard_plan(r.load(r.manifest()), start, held_path)
+                with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                    p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                          (held_path.read_text(encoding="utf-8"),), owner=True)
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (nano_ids,), owner=True) == 0
+
+
+    # 1052 enables only the exact N00329 opening pair after rechecking all eight receipts.
+    first, = NANO5_ROSTERS[:1]
+    assert first.prefix == "N00329"
+    first_receipt = scorecard_plan(first.load(first.manifest()), 0)["scope_sha256"]
+    remainder_receipt = scorecard_plan(first.load(first.manifest()), 2)["scope_sha256"]
+
+    extra_scope = "d" * 64
+    p.sql("INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+          "VALUES(%s,%s,2,12000,false)",
+          (extra_scope, "SN71 base-skill Mistral 5 Nano N04329 unexpected canary, slots 0-1"), owner=True)
+    with pytest.raises(p.driver.Error, match="exact migration 1051 receipt set"):
+        install(p, 1052)
+    p.sql("DELETE FROM arena_ops.approved_scopes WHERE scope_sha256=%s", (extra_scope,), owner=True)
+
+    p.sql("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd+1 "
+          "WHERE scope_sha256=%s", (remainder_receipt,), owner=True)
+    with pytest.raises(p.driver.Error, match="receipt drift"):
+        install(p, 1052)
+    p.sql("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd-1 "
+          "WHERE scope_sha256=%s", (remainder_receipt,), owner=True)
+
+    p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) VALUES(%s,0,0,%s)",
+          (first.batch_id(), first.CAP_MICROUSD), owner=True)
+    with pytest.raises(p.driver.Error, match="has prior activity"):
+        install(p, 1052)
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (first.batch_id(),), owner=True)
+
+    before_1052 = p.sql(scopes_sql, owner=True)
+    for _ in range(2):
+        install(p, 1052)
+        after_1052 = p.sql(scopes_sql, owner=True)
+        assert after_1052 == {k: dict(v, enabled=True) if k == first_receipt else v
+                              for k, v in before_1052.items()}
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (nano_ids,), owner=True) == 0
+
+    # Only N00329 slots 0-1 gain selection authority; every other Nano window stays held.
+    with TemporaryDirectory() as receipt_dir:
+        for roster in NANO5_ROSTERS:
+            for start in (0, 2):
+                if roster.prefix == "N00329" and start == 0:
+                    continue
+                held_path = Path(receipt_dir) / f"{roster.prefix}-{start}.json"
+                scorecard_plan(roster.load(roster.manifest()), start, held_path)
+                with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                    p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                          (held_path.read_text(encoding="utf-8"),), owner=True)
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 0
+
+    # 1053 opens only slots 2-9, following an independently verified opening pair.
+    first_id = first.batch_id()
+    with pytest.raises(p.driver.Error, match="exact N00329 canary selection"):
+        install(p, 1053)
+    with TemporaryDirectory() as receipt_dir:
+        path = Path(receipt_dir) / "N00329-canary.json"
+        assert scorecard_plan(first.load(first.manifest()), 0, path)["scope_sha256"] == first_receipt
+        result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                       (path.read_text(encoding="utf-8"),), owner=True)
+    assert result["changed_count"] == 2
+    cases = [first.scenario_for(i) for i in range(first.COUNT)]
+    for slot in (0, 1):
+        with pytest.raises(p.driver.Error, match="canary has not completed"):
+            install(p, 1053)
+        job = claim_eval(first_id, first.SOURCE, cases, [first.MODEL] * first.COUNT,
+                         {first.MODEL: first.CAP_MICROUSD}, first.ROUTES, first.MODEL)
+        assert job and (job["slot"], job["attempt"]) == (slot, 1)
+        settle_eval(job, first.ROUTES[first.MODEL], f"nano5-n00329-{slot}", roster=first_id,
+                    other_roster=nano_ids[1], plain_refused=True)
+    with pytest.raises(p.driver.Error, match="both signed N00329 canary receipts"):
+        install(p, 1053)
+    assert p.sql(scopes_sql, owner=True) == after_1052
+
+    # Exercise the success path with the exact hashes of the local fixture only.
+    body = (Path(__file__).resolve().parents[2] / "scripts" /
+            "1053-approve-base-skill-nano5-n00329-remainder.sql").read_text()
+    for slot, pin in enumerate((
+        "457b75933967fce59acee904fe00f5c5e2001de3706e8ad17d02ef272c7fbe4b",
+        "2a52dcec13e1d362db1008b250776846552a5bfccc52cb76aab0489fe88d5572",
+    )):
+        local_pin = p.sql(
+            "SELECT encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex') "
+            "FROM collection_vault_dispatches d JOIN collection_jobs j USING(job_id) "
+            "WHERE j.batch_id=%s AND j.slot=%s", (first_id, slot), owner=True)
+        assert body.count(pin) == 1 and local_pin != pin
+        body = body.replace(pin, local_pin)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("set role rate_test_migrator")
+        cur.execute(body)
+    after_remainder = p.sql(scopes_sql, owner=True)
+    assert after_remainder == {k: dict(v, enabled=True) if k == remainder_receipt else v
+                               for k, v in after_1052.items()}
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 2
+
+    models = [first.MODEL] * first.COUNT
+    caps = {first.MODEL: first.CAP_MICROUSD}
+    # 1054 must wait for all ten N00329 jobs and the signed receipt audit.
+    before_1054 = p.sql(scopes_sql, owner=True)
+    with pytest.raises(p.driver.Error, match="ten N00329 selections"):
+        install(p, 1054)
+    assert p.sql(scopes_sql, owner=True) == before_1054
+    with TemporaryDirectory() as receipt_dir:
+        remainder_path = Path(receipt_dir) / "N00329-remainder.json"
+        assert scorecard_plan(first.load(first.manifest()), 2, remainder_path)["scope_sha256"] == remainder_receipt
+        result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                       (remainder_path.read_text(encoding="utf-8"),), owner=True)
+    assert result == {"scope_sha256": remainder_receipt, "applied": True, "slot_count": 8,
+                      "changed_count": 8, "action_counts": {"add": 8}}
+    for slot in range(2, first.COUNT):
+        job = claim_eval(first_id, first.SOURCE, cases, models, caps, first.ROUTES, first.MODEL)
+        assert job and (job["slot"], job["attempt"]) == (slot, 1)
+        settle_eval(job, first.ROUTES[first.MODEL], f"nano5-n00329-{slot}", roster=first_id,
+                    other_roster=NANO5_ROSTERS[1].batch_id(), plain_refused=True)
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=%s AND status='accepted'",
+                 (first_id,), owner=True) == 10
+
+    # Fixture receipts are deliberately synthetic. The unchanged migration rejects them;
+    # only the in-memory expected digest is replaced for the positive database test.
+    fixture_receipt = p.sql(
+        "SELECT jsonb_build_array(count(DISTINCT j.job_id), "
+        "encode(sha256(convert_to(string_agg(encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex'),',' "
+        "ORDER BY j.slot),'UTF8')),'hex')) "
+        "FROM collection_jobs j JOIN collection_vault_dispatches d "
+        "ON d.job_id=j.job_id AND d.request_id='eval-0' "
+        "WHERE j.batch_id=%s AND j.slot BETWEEN 0 AND 9",
+        (first_id,), owner=True)
+    assert fixture_receipt[0] == 10 and fixture_receipt[1] != (
+        "06a1e2818d606724b11b7071e5e577693627c827bc1f9c48d0a6534a4303b5dd")
+    with pytest.raises(p.driver.Error, match="verified audit digest"):
+        install(p, 1054)
+    assert p.sql(scopes_sql, owner=True) == before_1054
+
+    migration = (Path(__file__).resolve().parents[2] / "scripts" /
+                 "1054-approve-base-skill-nano5-other-canaries.sql").read_text()
+    verified_digest = "06a1e2818d606724b11b7071e5e577693627c827bc1f9c48d0a6534a4303b5dd"
+    assert migration.count(verified_digest) == 1
+    fixture_migration = migration.replace(verified_digest, fixture_receipt[1], 1)
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        cur.execute("SET ROLE rate_test_migrator")
+        cur.execute(fixture_migration)
+    opened = {scorecard_plan(r.load(r.manifest()), 0)["scope_sha256"]
+              for r in NANO5_ROSTERS[1:]}
+    after_1054 = p.sql(scopes_sql, owner=True)
+    assert after_1054 == {k: dict(v, enabled=True) if k in opened else v
+                          for k, v in before_1054.items()}
+    assert p.sql(selected_sql, ([r.batch_id() for r in NANO5_ROSTERS],), owner=True) == 10
+
+    # 1055 holds the starter remainder and both scored remainders until all pairs settle.
+    nano_ids = [r.batch_id() for r in NANO5_ROSTERS]
+    for r in NANO5_ROSTERS[1:]:
+        with TemporaryDirectory() as receipt_dir:
+            canary_path = Path(receipt_dir) / f"{r.prefix}-canary.json"
+            canary_receipt = scorecard_plan(r.load(r.manifest()), 0, canary_path)["scope_sha256"]
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                           (canary_path.read_text(encoding="utf-8"),), owner=True)
+        assert result == {"scope_sha256": canary_receipt, "applied": True, "slot_count": 2,
+                          "changed_count": 2, "action_counts": {"add": 2}}
+    before_1055 = p.sql(scopes_sql, owner=True)
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 16
+    with pytest.raises(p.driver.Error, match="16 exact accepted and billed jobs"):
+        install(p, 1055)
+    assert p.sql(scopes_sql, owner=True) == before_1055
+
+    for r in NANO5_ROSTERS[1:]:
+        cases = [r.scenario_for(i) for i in range(r.COUNT)]
+        models = [r.MODEL] * r.COUNT
+        caps = {r.MODEL: r.CAP_MICROUSD}
+        for slot in range(2):
+            job = claim_eval(r.batch_id(), r.SOURCE, cases, models, caps, r.ROUTES, r.MODEL)
+            assert job and (job["slot"], job["attempt"]) == (slot, 1)
+            settle_eval(job, r.ROUTES[r.MODEL], f"nano5-{r.prefix}-{slot}", roster=r.batch_id(),
+                        other_roster=NANO5_ROSTERS[0].batch_id(), plain_refused=True)
+
+    # Fixture receipts are synthetic: 1055 rejects their real digest pin. Only the
+    # in-memory expected digest is substituted to exercise the complete positive gate.
+    fixture_receipt = p.sql(
+        "SELECT jsonb_build_array(count(DISTINCT j.job_id), "
+        "encode(sha256(convert_to(string_agg(encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex'),',' "
+        "ORDER BY j.batch_id,j.slot),'UTF8')),'hex')) "
+        "FROM collection_jobs j JOIN collection_vault_dispatches d "
+        "ON d.job_id=j.job_id AND d.request_id='eval-0' "
+        "WHERE j.batch_id=ANY(%s)", (nano_ids,), owner=True)
+    assert fixture_receipt[0] == 16
+    production_digest = "1d34f85da77a7b6cb0430b61c7a314bc61c308dc50ac990a7efc4c1e8e8bbb87"
+    assert fixture_receipt[1] != production_digest
+    with pytest.raises(p.driver.Error, match="verified audit digest"):
+        install(p, 1055)
+    assert p.sql(scopes_sql, owner=True) == before_1055
+
+    migration = (Path(__file__).resolve().parents[2] / "scripts" /
+                 "1055-approve-base-skill-nano5-remainders.sql").read_text()
+    assert migration.count(production_digest) == 1
+    fixture_migration = migration.replace(production_digest, fixture_receipt[1], 1)
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        cur.execute("SET ROLE rate_test_migrator")
+        cur.execute(fixture_migration)
+    remainders = {scorecard_plan(r.load(r.manifest()), 2)["scope_sha256"]
+                  for r in NANO5_ROSTERS[1:]}
+    after_1055 = p.sql(scopes_sql, owner=True)
+    assert after_1055 == {k: dict(v, enabled=True) if k in remainders else v
+                          for k, v in before_1055.items()}
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 16

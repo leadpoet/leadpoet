@@ -106,9 +106,18 @@ _SETTING_FIELDS = {
 }
 _CASE_FIELDS = {"case_id", "messages", "tools", "response_format", "env", "sources"}
 
-# Reviewed content sources, by id. Training rights come from here, never from a spec's own
-# text. Empty until a source is reviewed, so no spec is training-eligible by default.
-REVIEWED_SOURCES: Mapping[str, Mapping[str, Any]] = {}
+# Review of source inputs confers no rights to use replies or miner funds.
+# Poet-26B #2057, deepseek-contact-2026-12-20. The reviewed specs bind the two
+# synthetic P10 packs, model, settings, cost bounds and expiry. Pilot replies stay excluded.
+REVIEWED_SOURCES: Mapping[str, Mapping[str, Any]] = {
+    "deepseek-contact-v1": {
+        "class": "synthetic_authored", "licence": "leadpoet-authored", "training_permitted": True,
+        "spec_hashes": (
+            "sha256:dc74e71c4965e487c7a2c07ac4e169369d54abe7f3cef015f33a653d9a804715",
+            "sha256:5cc0c39a5bbc4153af12f9c6afba5f3c3602a77d7f450d4bd2109795f724bf7b",
+        ),
+    },
+}
 # Signed miner opt-ins a spec may draw on, by terms hash: {provider, task_scope, training}.
 # Empty until the reviewed lab-research opt-in wording ships (approval 4), so no grant
 # covers a spec by default.
@@ -719,7 +728,7 @@ def check_sources(spec: Mapping[str, Any], registry: Mapping[str, Mapping[str, A
         reviewed = registry.get(source["id"])
         if spec["use"] != "training_eligible":
             continue
-        if reviewed is None:
+        if reviewed is None or ("spec_hashes" in reviewed and spec_sha256(spec) not in reviewed["spec_hashes"]):
             _fail("content_source_unreviewed")
         if (reviewed.get("class") != source["class"] or reviewed.get("licence") != source["licence"]
                 or reviewed.get("training_permitted") is not True or source["training_permitted"] is not True):

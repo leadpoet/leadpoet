@@ -414,6 +414,7 @@ def test_reservation_route_boundaries(monkeypatch):
             (ranked.INTELLECT_4, "primeintellect/mxfp8", skills.INTELLECT_ROSTERS),
             (ranked.MUSE_GLIMMER, "deepinfra/fp4", skills.GLIMMER_ROSTERS),
             (ranked.MISTRAL_5_FLASH, "mistral/zdr", skills.FLASH5_ROSTERS),
+            (ranked.MISTRAL_5_NANO, "mistral/zdr", skills.NANO5_ROSTERS),
         ):
             assert vault.route_prices(model, route, 77, scorecard=True) == route
             with pytest.raises(ValueError):
@@ -445,7 +446,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -701,7 +702,7 @@ def test_mistral_5_flash_matched_workflows_only(tmp_path):
         batch_versions({model: "mistral/fp8"})
 
     cohort = skills.FLASH5_ROSTERS
-    assert skills.ROSTERS[-5:] == cohort + skills.INTELLECT_I15_ROSTERS and len(cohort) == 4
+    assert skills.ROSTERS[-9:-4] == cohort + skills.INTELLECT_I15_ROSTERS and len(cohort) == 4
     assert [r.ID for r in cohort] == [f"base-skills-flash5-f0{i}-a328" for i in range(4)]
     assert [r.prefix for r in cohort] == [f"F0{i}328" for i in range(4)]
     assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
@@ -719,6 +720,83 @@ def test_mistral_5_flash_matched_workflows_only(tmp_path):
         _check_windows(tmp_path, subset, "workflow_ops", "F",
                        {(roster.prefix[1:3], model): 32768 for roster in subset},
                        "1040-base-skill-flash5-rosters.sql", total, sizes=size)
+
+
+def test_mistral_5_nano_matched_workflows_only(tmp_path):
+    from lab_arena import collection_intake, ranked_campaign as r
+    from lab_arena.collection_broker import batch_versions
+
+    model = r.MISTRAL_5_NANO
+    assert model == "mistralai/mistral-5-nano"
+    assert model not in r.ALL_ROUTES and model not in r.SKILL_ROUTES
+    assert model not in collection_intake.STANDING_ROUTES and model not in collection_intake.GENERATOR_ROUTES
+    assert r.REVISIONS[model] == "mistralai/mistral-5-nano-20261217"
+    assert r.provider_policy(model) == {
+        "only": ["mistral/zdr"], "zdr": True, "data_collection": "deny",
+        "allow_fallbacks": False, "require_parameters": True,
+        "max_price": {"prompt": 0.0525, "completion": 0.15, "request": 0},
+    }
+    with pytest.raises(ValueError):
+        batch_versions({model: "mistral/contributor"})
+
+    cohort = skills.NANO5_ROSTERS
+    assert skills.ROSTERS[-4:] == cohort and len(cohort) == 4
+    assert [r.ID for r in cohort] == [f"base-skills-nano5-n0{i}-a329" for i in range(4)]
+    assert [r.prefix for r in cohort] == [f"N0{i}329" for i in range(4)]
+    assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
+    assert [r.prefix[1:3] for r in cohort] == [r.prefix[1:3] for r in skills.FLASH5_ROSTERS]
+    assert all(r.MODEL == model and r.arm == "A329" and r.MAX_TOKENS == 32768
+               and r.CAP_MICROUSD == 6000 and r.SOURCE == "1ee7538961490bf08816e7a1163c06af3865519d"
+               and r.ROUTES == {model: "mistral/zdr"} for r in cohort)
+    hashes = [h for roster in cohort for h in roster.hashes]
+    assert len(hashes) == len(set(hashes)) == 68
+    assert not set(hashes) & {h for roster in skills.ROSTERS if roster not in cohort for h in roster.hashes}
+    for subset, size, total in (
+        (tuple(roster for roster in cohort if roster.COUNT == 10), (2, 8), 60_000),
+        (tuple(roster for roster in cohort if roster.COUNT == 18), (2, 16), 108_000),
+        (tuple(roster for roster in cohort if roster.COUNT == 20), (2, 18), 240_000),
+    ):
+        _check_windows(tmp_path, subset, "workflow_ops", "N",
+                       {(roster.prefix[1:3], model): 32768 for roster in subset},
+                       "1051-base-skill-nano5-rosters.sql", total, sizes=size)
+
+
+def test_mistral_5_nano_catalog_locks_output_and_tariff_without_claiming_precision():
+    from lab_arena import ranked_campaign as r
+
+    model = r.MISTRAL_5_NANO
+    endpoint = dict(supported_parameters=["structured_outputs", "response_format", "max_tokens"],
+                    max_completion_tokens=262144,
+                    pricing={"prompt": "0.0000000525", "completion": "0.00000015"})
+    r.validate_catalog(model, endpoint, route="mistral/zdr")
+    for change in (dict(max_completion_tokens=32767), dict(max_completion_tokens=None),
+                   dict(supported_parameters=["max_tokens"]),
+                   dict(pricing={"prompt": "0.0000000525", "completion": "0.0000001501"})):
+        with pytest.raises(ValueError):
+            r.validate_catalog(model, dict(endpoint, **change), route="mistral/zdr")
+
+
+
+def test_mistral_5_nano_release_names_only_the_approved_first_pair():
+    import re
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1052-approve-base-skill-nano5-n00329-first-pair.sql").read_text()
+    listed = re.findall(
+        r"\['(N0\d329)','([0-9a-f]{8})','([0-9a-f]{64})','([0-9a-f]{64})','(10|18|20)'\]", sql)
+    expected = {}
+    for roster in skills.NANO5_ROSTERS:
+        canary = planner.plan(roster.load(roster.manifest()), 0)["scope_sha256"]
+        remainder = planner.plan(roster.load(roster.manifest()), 2)["scope_sha256"]
+        expected[roster.prefix] = (roster.batch_id()[5:13], canary, remainder, str(roster.COUNT))
+    assert dict((prefix, (batch, canary, remainder, count))
+                for prefix, batch, canary, remainder, count in listed) == expected
+    assert len(listed) == 4
+    assert "first_receipt constant text := '93ad201bd4f1eece44d531f83db4472965d1324be11fb65f339fbbafdf844014'" in sql
+    assert sql.count("enabled=true") == 1
+    assert "N00329" in sql and "slots 0-1" in sql
+    assert "collection_selected_slots" in sql and "public.collection_jobs" in sql
+    assert "arena_ops.priority_audit" in sql
 
 
 def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_total, *, sizes=(2, 8)):
@@ -857,5 +935,5 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68
     assert len({item.prefix for item in rows}) == len(rows)

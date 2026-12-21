@@ -10,8 +10,8 @@ from lab_arena.collection_pool import job_reward_rate
 from lead_order_vault import trust, vault
 from lead_order_vault.envelope import RECEIPT_SCHEMA
 
-TEMPLATES = "8952b8ea3030af059a87d354244ea781ef1223620e0ff6a164cbf37a20b6faca"
-DESIGN = "a94e9cc4b008bdd40828005cad9b578bd0a0dc853fe234888f85a07091800326"
+TEMPLATES = "876079426c8c3dd3acf51f8a65cee917498db750884010dcf5db24be8ef42404"
+DESIGN = "c28a087e3d2dae90a6d3c592a4eb9529b7751d93bd7cb2e42611c97e38f37265"
 
 
 def _require(ok, reason):
@@ -222,7 +222,7 @@ class SalesWorkflows:
                 reward_rate_bps=13000,
                 wave=wave,
                 depth=depth,
-                source="3ff219afba9ef96db4890f0dd9ef13efe292c191",
+                source="c7fab17b6708110abda957b454477eb520f6909c",
                 templates_sha256=TEMPLATES,
                 design_sha256=DESIGN,
                 protocol_sha256=ranked.digest(cases),

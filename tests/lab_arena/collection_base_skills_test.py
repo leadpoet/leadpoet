@@ -446,7 +446,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -702,7 +702,7 @@ def test_mistral_5_flash_matched_workflows_only(tmp_path):
         batch_versions({model: "mistral/fp8"})
 
     cohort = skills.FLASH5_ROSTERS
-    assert skills.ROSTERS[-9:-4] == cohort + skills.INTELLECT_I15_ROSTERS and len(cohort) == 4
+    assert skills.ROSTERS[-13:-8] == cohort + skills.INTELLECT_I15_ROSTERS and len(cohort) == 4
     assert [r.ID for r in cohort] == [f"base-skills-flash5-f0{i}-a328" for i in range(4)]
     assert [r.prefix for r in cohort] == [f"F0{i}328" for i in range(4)]
     assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
@@ -740,7 +740,7 @@ def test_mistral_5_nano_matched_workflows_only(tmp_path):
         batch_versions({model: "mistral/contributor"})
 
     cohort = skills.NANO5_ROSTERS
-    assert skills.ROSTERS[-4:] == cohort and len(cohort) == 4
+    assert skills.ROSTERS[-8:-4] == cohort and len(cohort) == 4
     assert [r.ID for r in cohort] == [f"base-skills-nano5-n0{i}-a329" for i in range(4)]
     assert [r.prefix for r in cohort] == [f"N0{i}329" for i in range(4)]
     assert [r.COUNT for r in cohort] == [10, 18, 20, 20]
@@ -759,6 +759,47 @@ def test_mistral_5_nano_matched_workflows_only(tmp_path):
         _check_windows(tmp_path, subset, "workflow_ops", "N",
                        {(roster.prefix[1:3], model): 32768 for roster in subset},
                        "1051-base-skill-nano5-rosters.sql", total, sizes=size)
+
+
+def test_astra_low_only_frozen_workflows(tmp_path):
+    from lab_arena import collection_intake, ranked_campaign as r
+
+    model = r.ASTRA
+    assert model == "openai/gpt-6.3-astra"
+    assert model not in r.ALL_ROUTES and model not in r.SKILL_ROUTES
+    assert model not in collection_intake.STANDING_ROUTES and model not in collection_intake.GENERATOR_ROUTES
+    assert r.REVISIONS[model] == "openai/gpt-6.3-astra-20261211"
+    assert r.provider_policy(model) == {
+        "only": ["openai"], "zdr": True, "data_collection": "deny",
+        "allow_fallbacks": False, "require_parameters": True,
+        "max_price": {"prompt": 8, "completion": 40, "request": 0},
+    }
+    assert skills.ROSTERS[-4:] == skills.ASTRA_ROSTERS
+    for i, (item, count) in enumerate(zip(skills.ASTRA_ROSTERS, (10, 18, 20, 20), strict=True)):
+        assert item.prefix == f"G0{i}330" and item.arm == "A330" and item.MODEL == model
+        assert item._matches_reasoning({"reasoning": {"effort": "low", "exclude": False}})
+        for invalid in ({}, {"effort": "high"}, {"effort": "medium", "exclude": False}):
+            assert not item._matches_reasoning({"reasoning": invalid})
+        _check_windows(tmp_path, [item], "workflow_ops", "G", {(f"0{i}", model): 32768},
+                       "1056-base-skill-astra-rosters.sql", count * 1_440_000, sizes=(2, count - 2))
+
+
+def test_astra_catalog_requires_low_controls_and_known_long_context_tier():
+    from lab_arena import ranked_campaign as r
+
+    tier = dict(min_prompt_tokens=272000, prompt="0.000016", completion="0.00006",
+                input_cache_read="0.0000008", input_cache_write="0.00002")
+    pricing = dict(prompt="0.000008", completion="0.00004", overrides=[tier])
+    params = ["structured_outputs", "response_format", "max_tokens", "reasoning", "reasoning_effort"]
+    endpoint = dict(max_completion_tokens=128000, supported_parameters=params, pricing=pricing)
+    r.validate_catalog(r.ASTRA, endpoint, "openai")
+    for change in (dict(max_completion_tokens=32767), dict(supported_parameters=params[:-1]),
+                   dict(pricing=dict(pricing, overrides=[dict(tier, min_prompt_tokens=1024)])),
+                   dict(pricing=dict(pricing, completion="0.000041"))):
+        with pytest.raises(ValueError):
+            r.validate_catalog(r.ASTRA, dict(endpoint, **change), "openai")
+    with pytest.raises(ValueError):
+        r.validate_catalog(r.ASTRA, endpoint, "azure")
 
 
 def test_mistral_5_nano_catalog_locks_output_and_tariff_without_claiming_precision():
@@ -812,7 +853,7 @@ def _check_windows(tmp_path, cohort, lane, prefix, tokens, filename, provider_to
         manifest = r.manifest()
         assert r.lane == lane and r.prefix == prefix + r.prefix[1:3] + r.arm[1:]
         assert r.MAX_TOKENS == tokens[r.prefix[1:3], r.MODEL]
-        mode = {"A135": "off", "A136": "low", "R801": "medium", "R802": "high"}.get(r.arm, "default")
+        mode = {"A135": "off", "A136": "low", "A330": "low", "R801": "medium", "R802": "high"}.get(r.arm, "default")
         assert manifest["arms"][0]["reasoning"] == mode
         assert batch_versions(r.ROUTES) == {r.MODEL: ranked.REVISIONS[r.MODEL]}
         policy = ranked.provider_policy(r.MODEL)
@@ -935,5 +976,5 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68
     assert len({item.prefix for item in rows}) == len(rows)

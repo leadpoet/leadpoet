@@ -207,6 +207,10 @@ def run(spec, inputs, intake, database, objects, transport, pricing, owner_looku
         raise ValueError("scorecard inputs required")
     roster = roster_for(spec.batch_id)
     rows = roster.installed(inputs)
+    from lab_arena.collection_base_skills import ASTRA_ROSTERS
+    if callable(pricing) and roster in ASTRA_ROSTERS:
+        from functools import partial
+        pricing = partial(pricing, roster=roster.ID)
 
     def prepare(job):
         slot = job["slot"]

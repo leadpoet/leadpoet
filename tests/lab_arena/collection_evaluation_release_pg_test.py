@@ -3922,3 +3922,97 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert after_1055 == {k: dict(v, enabled=True) if k in remainders else v
                           for k, v in before_1055.items()}
     assert p.sql(selected_sql, (nano_ids,), owner=True) == 16
+
+    # 1056 registers the exact Astra low cohort from Poet card 205. All eight
+    # receipts stay disabled until the separate opening-pair migration.
+    from lab_arena.collection_base_skills import ASTRA_ROSTERS
+
+    astra_ids = [r.batch_id() for r in ASTRA_ROSTERS]
+    assert len(ASTRA_ROSTERS) == 4 and len(set(astra_ids)) == 4
+    expected_astra_receipts = {
+        "G00330": ("55b09e4675ffc9cd0556521b7619a06f8a75101d7b7909d71b08b5f162b9367e",
+                   "8c2da5130e7cd8c17c3dca4e54a7f949d7900a7aa0bad0cbacc2bd0a6178f619"),
+        "G01330": ("3c91b387a506ad17c69310aca9efe44298bb23300c51fab7b8f1e75afda2eb10",
+                   "0d8f877cd6cebd177274224e3827ae15311e92d663f648374be11faf02d36fb3"),
+        "G02330": ("a510e8b7f0230b1e9bcee74cc0d5de1e24ecb888e8944ce120dce705a15d1927",
+                   "903976dfe81e8fee77bae07ec996019c521628587734b1eb5f26c44559aab8a6"),
+        "G03330": ("f6a17b85b36d0a189b87ebf0f19ff94286c4ee459f6a1f7d95e680d92509c6d3",
+                   "24f7046230e8aa28eacfbcd9ba5e22d0af996db0fcd67875463f501de96884ee"),
+    }
+    for r in ASTRA_ROSTERS:
+        assert tuple(scorecard_plan(r.load(r.manifest()), start)["scope_sha256"] for start in (0, 2)) == \
+            expected_astra_receipts[r.prefix]
+    before_1056 = p.sql(scopes_sql, owner=True)
+    check_skill_registration(1056, ASTRA_ROSTERS, 4, enabled_prefixes=set())
+    after_1056 = p.sql(scopes_sql, owner=True)
+    assert all(after_1056.get(k) == v for k, v in before_1056.items())
+    added_1056 = [after_1056[k] for k in after_1056.keys() - before_1056.keys()]
+    assert len(added_1056) == 8 and not any(s["enabled"] for s in added_1056)
+    assert sorted((s["slot_count"], s["max_spend_microusd"]) for s in added_1056) == [
+        (2, 2_880_000), (2, 2_880_000), (2, 2_880_000), (2, 2_880_000),
+        (8, 11_520_000), (16, 23_040_000), (18, 25_920_000), (18, 25_920_000)]
+    for r in ASTRA_ROSTERS:
+        row = p.sql(prior_sql, ([r.batch_id()],), owner=True)[r.batch_id()]
+        batch = p.sql(all_prior_sql, ([r.batch_id()],), owner=True)[r.batch_id()]
+        assert row["route_map"] == {r.MODEL: "openai"} and row["canary_slots"] == [0, 1]
+        assert batch["harness_commit"] == r.SOURCE
+        assert batch["scenario_ids"] == [r.scenario_for(slot) for slot in range(r.COUNT)]
+        assert batch["models"] == [r.MODEL] * r.COUNT and batch["budgets"] == {r.MODEL: 1_440_000}
+        with TemporaryDirectory() as receipt_dir:
+            for start in (0, 2):
+                held_path = Path(receipt_dir) / f"{r.prefix}-{start}.json"
+                scorecard_plan(r.load(r.manifest()), start, held_path)
+                with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                    p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                          (held_path.read_text(encoding="utf-8"),), owner=True)
+    assert p.sql(selected_sql, (astra_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (astra_ids,), owner=True) == 0
+
+    # 1057 enables only G00330 slots 0-1, after validating all eight receipts.
+    first_astra, = ASTRA_ROSTERS[:1]
+    assert first_astra.prefix == "G00330"
+    first_astra_receipt = expected_astra_receipts[first_astra.prefix][0]
+    remainder_astra_receipt = expected_astra_receipts[first_astra.prefix][1]
+    extra_scope = "e" * 64
+    p.sql("INSERT INTO arena_ops.approved_scopes(scope_sha256,purpose,slot_count,max_spend_microusd,enabled) "
+          "VALUES(%s,%s,2,2880000,false)",
+          (extra_scope, "SN71 base-skill GPT-6.3 Astra low G04330 unexpected canary, slots 0-1"), owner=True)
+    with pytest.raises(p.driver.Error, match="exact migration 1056 receipt set"):
+        install(p, 1057)
+    p.sql("DELETE FROM arena_ops.approved_scopes WHERE scope_sha256=%s", (extra_scope,), owner=True)
+
+    p.sql("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd+1 "
+          "WHERE scope_sha256=%s", (remainder_astra_receipt,), owner=True)
+    with pytest.raises(p.driver.Error, match="receipt drift"):
+        install(p, 1057)
+    p.sql("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd-1 "
+          "WHERE scope_sha256=%s", (remainder_astra_receipt,), owner=True)
+
+    p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) VALUES(%s,0,0,%s)",
+          (first_astra.batch_id(), first_astra.CAP_MICROUSD), owner=True)
+    with pytest.raises(p.driver.Error, match="has prior activity"):
+        install(p, 1057)
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (first_astra.batch_id(),), owner=True)
+
+    before_1057 = p.sql(scopes_sql, owner=True)
+    for _ in range(2):
+        install(p, 1057)
+        after_1057 = p.sql(scopes_sql, owner=True)
+        assert after_1057 == {k: dict(v, enabled=True) if k == first_astra_receipt else v
+                              for k, v in before_1057.items()}
+    assert p.sql(selected_sql, (astra_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (astra_ids,), owner=True) == 0
+
+    # The enabled opening-pair receipt is the only Astra scope that can reach priority.
+    with TemporaryDirectory() as receipt_dir:
+        for r in ASTRA_ROSTERS:
+            if r.prefix == "G00330":
+                continue
+            for start in (0, 2):
+                held_path = Path(receipt_dir) / f"{r.prefix}-{start}.json"
+                scorecard_plan(r.load(r.manifest()), start, held_path)
+                with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+                    p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                          (held_path.read_text(encoding="utf-8"),), owner=True)
+        assert scorecard_plan(first_astra.load(first_astra.manifest()), 0)["scope_sha256"] == first_astra_receipt
+    assert p.sql(selected_sql, (astra_ids,), owner=True) == 0

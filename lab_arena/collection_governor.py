@@ -212,8 +212,11 @@ class GovernedIntake(CollectionIntake):
     def prices(self, model, *, roster=None):
         pair = correction_pair(self.routes)
         if not pair:
-            # `roster` names a safety-retention roster (collection_prices.SAFETY_RETENTION_ROSTERS);
-            # endpoint_prices still refuses it unless the roster, routes and model all match.
+            # `roster` is a frozen roster ID (or named P-panel/email stage) for
+            # an explicitly approved safety-retention lane. The price reader
+            # still binds it to that roster's route and model before admission.
+            if roster is not None and not isinstance(roster, str):
+                raise ValueError("safety-retention roster must be a frozen name")
             return self._route_prices(model, roster=roster)
         if roster is not None:
             raise ValueError("a correction pair has no safety-retention roster")

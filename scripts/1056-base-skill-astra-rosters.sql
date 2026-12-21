@@ -186,8 +186,11 @@ BEGIN
       'public.collection_evaluation_job_guard_v1()'::regprocedure,
       'public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure);
     IF cardinality(string_to_array(body,extended))=expected+1 THEN
-      IF sized AND cardinality(string_to_array(body,new_size))<>2
-      THEN RAISE EXCEPTION 'unexpected installed GPT-6.3 Astra size check in %',fn; END IF;
+      IF sized THEN
+        IF cardinality(string_to_array(body,new_size))<>2
+        THEN RAISE EXCEPTION 'unexpected installed GPT-6.3 Astra size check in %',fn; END IF;
+        body := replace(body,new_size,'');
+      END IF;
       IF EXISTS (SELECT FROM unnest(ids) v WHERE strpos(replace(body,extended,''),v)>0)
       THEN RAISE EXCEPTION 'extra GPT-6.3 Astra predicate in %',fn; END IF;
       CONTINUE;

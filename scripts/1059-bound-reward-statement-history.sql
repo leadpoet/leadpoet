@@ -35,7 +35,7 @@ SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 
-DO $prereq1056$
+DO $prereq1059$
 BEGIN
  IF to_regprocedure('public.collection_reward_statement_v1(text)') IS NULL
     OR to_regprocedure('public.collection_job_payees_v1(public.collection_jobs)') IS NULL
@@ -44,12 +44,12 @@ BEGIN
     OR to_regclass('public.collection_settled_usage_credits') IS NULL
     OR strpos(pg_get_functiondef('public.collection_reward_statement_v1(text)'::regprocedure),
               'collection_settled_usage_credits')=0 THEN
-  RAISE EXCEPTION '1056 requires the 914 settled-usage read models';
+  RAISE EXCEPTION '1059 requires the 914 settled-usage read models';
  END IF;
-END $prereq1056$;
+END $prereq1059$;
 
 CREATE OR REPLACE FUNCTION public.collection_reward_statement_v1(p_hotkey text) RETURNS jsonb
- LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $statement1056$
+ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $statement1059$
  WITH bound AS (
   SELECT CASE WHEN p_hotkey NOT IN (SELECT miner_hotkey FROM public.collection_open_logging_findings_v1())
    THEN (SELECT min(e) FROM (
@@ -152,7 +152,7 @@ CREATE OR REPLACE FUNCTION public.collection_reward_statement_v1(p_hotkey text) 
      ELSE '{}'::jsonb END
    ORDER BY epoch DESC),'[]')
  FROM amounts
-$statement1056$;
+$statement1059$;
 
 ALTER FUNCTION public.collection_reward_statement_v1(text) OWNER TO lab_arena_owner;
 NOTIFY pgrst,'reload schema';

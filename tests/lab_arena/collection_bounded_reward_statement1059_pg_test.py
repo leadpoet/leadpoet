@@ -1,10 +1,10 @@
-"""1056 bounds the statement's history read without changing a single payout.
+"""1059 bounds the statement's history read without changing a single payout.
 
-The statement only ever returns its newest 100 epochs, but before 1056 it
+The statement only ever returns its newest 100 epochs, but before 1059 it
 aggregated the miner's entire job history first, calling the per-job payee
 function on every row. The bound drops rows that provably cannot reach the
 top 100. Every assertion here is the same equivalence: the statement before
-1056 and the statement after it are byte-identical.
+1059 and the statement after it are byte-identical.
 
 Three populations are covered -- a miner far past the 100-epoch bound, whose
 read is the one that gets bounded; the same miner's reimbursement and settled
@@ -132,8 +132,8 @@ def test_bounding_the_history_read_changes_no_statement(settled):
     assert len(before) == 100, "the fixture must exercise the LIMIT, not fall short of it"
     assert before[0]["epoch"] == TOP_EPOCH + 1
 
-    install(p, 1056)
-    install(p, 1056)  # A second apply is a no-op.
+    install(p, 1059)
+    install(p, 1059)  # A second apply is a no-op.
     # The bound engages and lands on the 100th newest epoch, so the test below
     # is comparing a bounded read against the unbounded one, not two of the same.
     assert floor(p, hotkey) == TOP_EPOCH - 99
@@ -185,7 +185,7 @@ def test_bounding_the_history_read_changes_no_statement(settled):
     # 100th newest job, so any floor derived from their job rows would be wrong.
     assert bounded[-1]["epoch"] < kept[-100] + 1
 
-    install(p, 1056)
+    install(p, 1059)
     # Permissions are untouched by the replacement.
     assert p.sql("select has_function_privilege('lab_arena_service',%s,'execute')",
                  ("public.collection_reward_statement_v1(text)",))

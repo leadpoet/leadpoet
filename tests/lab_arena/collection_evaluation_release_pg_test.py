@@ -3575,3 +3575,111 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert after_1044 == {k: dict(v, enabled=True) if k in remainders else v
                           for k, v in before_1044.items()}
     assert p.sql(selected_sql, (flash_ids,), owner=True) == 16
+
+    # 1045 opens only MQ6327 and MV6327 after their accepted, settled canaries.
+    glimmer_targets = [r for r in GLIMMER_TASK_ROSTERS if r.prefix in {"MQ6327", "MV6327"}]
+    assert [r.prefix for r in glimmer_targets] == ["MQ6327", "MV6327"]
+    glimmer_ids = [r.batch_id() for r in glimmer_targets]
+    before_1045 = p.sql(scopes_sql, owner=True)
+    assert p.sql(selected_sql, (glimmer_ids,), owner=True) == 0
+    with pytest.raises(p.driver.Error, match="exact two Glimmer opening selections"):
+        install(p, 1045)
+    assert p.sql(scopes_sql, owner=True) == before_1045
+
+    glimmer_canaries = {}
+    for r in glimmer_targets:
+        with TemporaryDirectory() as receipt_dir:
+            canary_path = Path(receipt_dir) / f"{r.prefix}-canary.json"
+            scope = scorecard_plan(r.load(r.manifest()), 0, canary_path)["scope_sha256"]
+            glimmer_canaries[r.prefix] = scope
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                           (canary_path.read_text(encoding="utf-8"),), owner=True)
+        assert result == {"scope_sha256": scope, "applied": True, "slot_count": 2,
+                          "changed_count": 2, "action_counts": {"add": 2}}
+    assert p.sql(selected_sql, (glimmer_ids,), owner=True) == 4
+    with pytest.raises(p.driver.Error, match="four accepted and settled Glimmer canary jobs"):
+        install(p, 1045)
+    assert p.sql(scopes_sql, owner=True) == before_1045
+
+    for r in glimmer_targets:
+        cases = [r.scenario_for(i) for i in range(r.COUNT)]
+        models = [r.MODEL] * r.COUNT
+        caps = {r.MODEL: r.CAP_MICROUSD}
+        other = next(candidate for candidate in glimmer_targets if candidate is not r)
+        for slot in range(2):
+            job = claim_eval(r.batch_id(), r.SOURCE, cases, models, caps, r.ROUTES, r.MODEL)
+            assert job and (job["slot"], job["attempt"]) == (slot, 1)
+            settle_eval(job, r.ROUTES[r.MODEL], f"glimmer-{r.prefix}-{slot}", roster=r.batch_id(),
+                        other_roster=other.batch_id(), plain_refused=True)
+
+    fixture_receipts = {}
+    for r in glimmer_targets:
+        fixture_receipt = p.sql(
+            "SELECT jsonb_build_array(count(DISTINCT j.job_id), "
+            "encode(sha256(convert_to(string_agg(encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex'),',' "
+            "ORDER BY j.slot),'UTF8')),'hex')) "
+            "FROM collection_jobs j JOIN collection_vault_dispatches d "
+            "ON d.job_id=j.job_id AND d.request_id='eval-0' "
+            "WHERE j.batch_id=%s AND j.slot IN (0,1)", (r.batch_id(),), owner=True)
+        assert fixture_receipt[0] == 2
+        fixture_receipts[r.prefix] = fixture_receipt[1]
+    production_receipts = {
+        "MQ6327": "cf97690ea43e819acac3f8ba559ed249be7ecb01941bc48355f0e0f2aac2c5be",
+        "MV6327": "8598761a38c7efc0343aecacd54ae19aba545d2cdef1567a8396c31044a04ec2",
+    }
+    assert all(fixture_receipts[prefix] != expected
+               for prefix, expected in production_receipts.items())
+    with pytest.raises(p.driver.Error, match="verified audit digest"):
+        install(p, 1045)
+    assert p.sql(scopes_sql, owner=True) == before_1045
+
+    migration = (Path(__file__).resolve().parents[2] / "scripts" /
+                 "1045-approve-glimmer-mq-mv-remainders.sql").read_text()
+    fixture_migration = migration
+    for prefix, expected in production_receipts.items():
+        assert fixture_migration.count(expected) == 1
+        fixture_migration = fixture_migration.replace(expected, fixture_receipts[prefix], 1)
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        cur.execute("SET ROLE rate_test_migrator")
+        cur.execute(fixture_migration)
+    target_remainders = {scorecard_plan(r.load(r.manifest()), 2)["scope_sha256"]
+                         for r in glimmer_targets}
+    after_1045 = p.sql(scopes_sql, owner=True)
+    assert after_1045 == {k: dict(v, enabled=True) if k in target_remainders else v
+                          for k, v in before_1045.items()}
+    assert p.sql(selected_sql, (glimmer_ids,), owner=True) == 4
+
+    # 1047 adds I15326 after the existing registrations: the opening pair is
+    # enabled and the other sixteen slots stay held. Reinstalling is idempotent.
+    from lab_arena.collection_base_skills import INTELLECT_I15_ROSTERS
+
+    i15, = INTELLECT_I15_ROSTERS
+    i15_ids = [i15.batch_id()]
+    prior_ids.extend(r.batch_id() for r in FLASH5_ROSTERS)
+    prior = p.sql(prior_sql, (prior_ids,), owner=True)
+    prior_batches = p.sql(all_prior_sql, (prior_ids,), owner=True)
+    before_1047 = p.sql(scopes_sql, owner=True)
+    install(p, 1047)
+    install(p, 1047)
+    assert p.sql(prior_sql, (prior_ids,), owner=True) == prior
+    assert p.sql(all_prior_sql, (prior_ids,), owner=True) == prior_batches
+    prior_ids.extend(i15_ids)
+    scopes_1047 = p.sql(scopes_sql, owner=True)
+    assert all(scopes_1047.get(k) == v for k, v in before_1047.items())
+    added_1047 = [scopes_1047[k] for k in scopes_1047.keys() - before_1047.keys()]
+    assert sorted((s["slot_count"], s["max_spend_microusd"], s["enabled"]) for s in added_1047) == [
+        (2, 40_000, True), (16, 320_000, False)]
+    row = p.sql(prior_sql, (i15_ids,), owner=True)[i15.batch_id()]
+    batch = p.sql(all_prior_sql, (i15_ids,), owner=True)[i15.batch_id()]
+    assert row["route_map"] == {i15.MODEL: "primeintellect/mxfp8"}
+    assert row["canary_slots"] == [0, 1]
+    assert batch["scenario_ids"] == [i15.scenario_for(slot) for slot in range(18)]
+    assert batch["models"] == [i15.MODEL] * 18 and batch["budgets"] == {i15.MODEL: 20_000}
+    with TemporaryDirectory() as receipt_dir:
+        held_path = Path(receipt_dir) / "I15326-held.json"
+        scorecard_plan(i15.load(i15.manifest()), 2, held_path)
+        with pytest.raises(p.driver.Error, match="queue priority receipt is not approved"):
+            p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                  (held_path.read_text(encoding="utf-8"),), owner=True)
+    check_skill_lease(i15)
+    assert p.sql(selected_sql, (i15_ids,), owner=True) == 2

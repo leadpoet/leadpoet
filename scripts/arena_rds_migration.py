@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -23,6 +24,7 @@ REMOTE = "https://github.com/leadpoet/leadpoet.git"
 INSTANCE = "leadpoet-subnet-arena"
 HOST = "leadpoet-subnet-arena.cgfmio6maf8s.us-east-1.rds.amazonaws.com"
 USER = "arena_migrator"
+CONTACT_PILOT = "1046-independent-contact-pilot.sql"
 SECRET = "leadpoet/arena/migrations/pranav"
 ROLE_QUERY = """
 SELECT jsonb_build_object(
@@ -140,6 +142,13 @@ def connect(local_port, ca_file, *, profile=DEFAULT_PROFILE):
         raise
 
 
+def _stage_contact_receipts(cursor, windows):
+    # Only verified receipt bytes enter this connection. COPY keeps them out of SQL text.
+    cursor.execute("CREATE TEMP TABLE ci1_receipts (ordinal integer PRIMARY KEY, wire_hex text NOT NULL)")
+    data = io.StringIO("".join(f"{i}\t{raw.hex()}\n" for i, raw in enumerate(windows, 1)))
+    cursor.copy_expert("COPY pg_temp.ci1_receipts FROM STDIN", data)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -149,16 +158,29 @@ def main(argv=None):
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--commit")
     parser.add_argument("--expected-sha256")
+    parser.add_argument("--contact-pilot-dir", type=Path,
+                        help="Original private candidate for the disabled independent contact registration only")
     parser.add_argument("--local-port", type=int)
     parser.add_argument("--ca-file", type=Path)
     parser.add_argument("--aws-profile", choices=(DEFAULT_PROFILE, ADMIN_PROFILE), default=DEFAULT_PROFILE)
     args = parser.parse_args(argv)
     try:
+        migration = args.verify_only or args.apply
+        contact = migration is not None and migration.resolve().name == CONTACT_PILOT
+        require(not args.contact_pilot_dir or contact, "contact receipts require the contact registration")
+        require(not (args.apply and contact) or args.contact_pilot_dir, "contact registration requires receipts")
+        windows = None
         if args.check_access:
             require(not args.commit and not args.expected_sha256, "check-access accepts no migration binding")
             sql = None
         else:
-            sql = verified_sql(args.repo, args.verify_only or args.apply, args.commit, args.expected_sha256)
+            sql = verified_sql(args.repo, migration, args.commit, args.expected_sha256)
+        if args.contact_pilot_dir:
+            from scripts.collection_contact_pilot import registration_receipts
+            try:
+                windows = registration_receipts(args.contact_pilot_dir)
+            except Exception:
+                raise MigrationError("contact candidate verification failed") from None
         if not args.verify_only:
             require(args.local_port is not None and args.ca_file is not None,
                     "local-port and ca-file are required")
@@ -166,10 +188,15 @@ def main(argv=None):
             try:
                 if args.apply:
                     with connection.cursor() as cursor:
+                        if windows is not None:
+                            _stage_contact_receipts(cursor, windows)
                         cursor.execute(sql.decode("utf-8"))
             finally:
                 connection.close()
-        print("ARENA_MIGRATION_APPLIED" if args.apply else "ARENA_MIGRATION_READY")
+        if contact and args.verify_only and windows is None:
+            print("ARENA_MIGRATION_SQL_ONLY")
+        else:
+            print("ARENA_MIGRATION_APPLIED" if args.apply else "ARENA_MIGRATION_READY")
         return 0
     except MigrationError as exc:
         print(f"ARENA_MIGRATION_ERROR: {exc}", file=sys.stderr)

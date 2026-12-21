@@ -305,3 +305,54 @@ def test_explicit_cached_admin_uses_same_migration_identity(access, monkeypatch)
     with pytest.raises(subject.MigrationError, match='profile'):
         subject.connect(25551, access.ca, profile='default')
     assert profiles == ['leadpoet-admin']
+
+
+def test_contact_receipts_are_bound_to_one_migration_before_access(monkeypatch, tmp_path, capsys):
+    from scripts import collection_contact_pilot as pilot
+
+    def no_access(*args, **kwargs):
+        pytest.fail("no credential read or connection permitted")
+
+    monkeypatch.setattr(subject, "connect", no_access)
+    monkeypatch.setattr(subject, "verified_sql", lambda *args: b"SELECT 1")
+    private = str(tmp_path / "synthetic-identifier")
+    option = ["--contact-pilot-dir", private]
+    network = ["--local-port", "25551", "--ca-file", "fixture"]
+    for command in (["--apply", subject.CONTACT_PILOT],
+                    ["--apply", subject.CONTACT_PILOT, *option],
+                    ["--verify-only", subject.CONTACT_PILOT, *option],
+                    ["--apply", "scripts/700-other.sql", *option],
+                    ["--check-access", *option]):
+        assert subject.main([*command, *network]) == 1
+        captured = capsys.readouterr()
+        assert captured.out == "" and "ARENA_MIGRATION_ERROR" in captured.err
+        assert "synthetic-identifier" not in captured.err
+    assert subject.main(["--verify-only", subject.CONTACT_PILOT]) == 0
+    assert capsys.readouterr().out.strip() == "ARENA_MIGRATION_SQL_ONLY"
+    monkeypatch.setattr(pilot, "registration_receipts", lambda folder: (b"private-fixture",) * 8)
+    assert subject.main(["--verify-only", subject.CONTACT_PILOT, *option]) == 0
+    assert capsys.readouterr().out.strip() == "ARENA_MIGRATION_READY"
+
+
+def test_contact_copy_once_then_unchanged_sql(access, monkeypatch, capsys):
+    from scripts import collection_contact_pilot as pilot
+
+    sql = b"BEGIN; SELECT 1; COMMIT;"
+    monkeypatch.setattr(subject, "verified_sql", lambda *args: sql)
+    windows = tuple(f"private-fixture-{i}".encode() for i in range(8))
+    monkeypatch.setattr(pilot, "registration_receipts", lambda folder: windows)
+    copies = []
+
+    def copy(command, stream):
+        assert command == "COPY pg_temp.ci1_receipts FROM STDIN"
+        assert len(access.connection.statements) == 2
+        copies.append(stream.read())
+
+    monkeypatch.setattr(access.connection, "copy_expert", copy, raising=False)
+    assert subject.main(["--apply", subject.CONTACT_PILOT, "--contact-pilot-dir", "test",
+                         "--local-port", "25551", "--ca-file", str(access.ca)]) == 0
+    assert copies == ["".join(f"{i}\t{b.hex()}\n" for i, b in enumerate(windows, 1))]
+    first, create, final = access.connection.statements
+    assert first == subject.ROLE_QUERY and create.startswith("CREATE TEMP TABLE ci1_receipts ")
+    assert final == sql.decode() and access.connection.closed
+    assert "private-fixture" not in create + str(capsys.readouterr())

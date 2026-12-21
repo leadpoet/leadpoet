@@ -177,7 +177,7 @@ def test_mini_scorecard_catalog_is_distinct_from_measurement(monkeypatch):
     t for cohort in (collection_base_skills.FIELD_ROSTERS, collection_base_skills.JOURNEY_ROSTERS,
                      collection_base_skills.APPROVAL_ROSTERS, collection_base_skills.INTELLECT_ROSTERS,
                      collection_base_skills.GLIMMER_ROSTERS, collection_base_skills.GLIMMER_TASK_ROSTERS,
-                     collection_base_skills.FLASH5_ROSTERS)
+                     collection_base_skills.FLASH5_ROSTERS, collection_base_skills.INTELLECT_I15_ROSTERS)
     for t in cohort if t.arm in ("A134", "A140", "A326", "A327", "A328")
 ])
 def test_extended_workflow_budget_requires_the_exact_wire(monkeypatch, roster):

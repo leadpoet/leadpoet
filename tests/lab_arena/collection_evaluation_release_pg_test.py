@@ -215,7 +215,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                      POOL_TERMS_BY_RATE[12500][1], expected, 205, Json(routes))
 
     def settle_eval(job, route, label, *, extra_turn_blocked=False, extra_turn_allowed=False, roster=None,
-                    other_roster=None, plain_refused=False, refused=()):
+                    other_roster=None, plain_refused=False, refused=(), probe_then_accept=False):
         req_hash = digest("req-" + label)
         sealed = "lov1.ranked-evaluation-fixture"
         env_hash = digest(sealed)
@@ -243,6 +243,16 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", resp_hash, gen, 40, 200,
                      Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc}))
         if extra_turn_blocked:
+            assert p.rpc("reserve_call", job["job_id"], token, "eval-1", "openrouter",
+                         digest("req2-" + label), 80)["status"] == "reserved"
+            core2 = (job["job_id"], token, "eval-1", digest("req2-" + label), env_hash,
+                     job["miner_hotkey"], job["model"], route, 50, str(uuid4()))
+            assert p.sql(sql, (*core2, job["scenario_id"], "sha256:" + "1" * 64, "sha256:" + "2" * 64)) is None
+            if roster:
+                assert p.sql(named, (*core2, roster, job["scenario_id"],
+                                     "sha256:" + "1" * 64, "sha256:" + "2" * 64)) is None
+            return
+        if probe_then_accept:
             req2 = digest("req2-" + label)
             core2 = (job["job_id"], token, "eval-1", req2, env_hash,
                      job["miner_hotkey"], job["model"], route, 50, str(uuid4()))
@@ -4164,7 +4174,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             settle_eval(job, routes[ranked_campaign.MINI], f"sales-{depth}-{slot}", roster=batch,
                         other_roster=first_astra.batch_id(), plain_refused=True,
                         extra_turn_allowed=depth == 2 and slot == 0,
-                        extra_turn_blocked=depth == 1 and slot == 1)
+                        probe_then_accept=depth == 1 and slot == 1)
             if depth == 1 and slot == 1:
                 assert p.rpc("finish", job["job_id"], token, "accepted",
                              Json({"training_status": "evaluation_only",

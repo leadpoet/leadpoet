@@ -4380,3 +4380,70 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     with pytest.raises(p.driver.Error, match="only the two completed G00330 scopes enabled"):
         install(p, 1062)
     assert p.sql(scopes_sql, owner=True) == after_1062
+
+    # 1063 keeps the 52 Astra remainders held until all three newly opened
+    # canary pairs are selected, accepted, billed and signed exactly once.
+    with pytest.raises(p.driver.Error, match="exact 16 native selections"):
+        install(p, 1063)
+    assert p.sql(scopes_sql, owner=True) == after_1062
+    for roster in ASTRA_ROSTERS[1:]:
+        with TemporaryDirectory() as receipt_dir:
+            path = Path(receipt_dir) / f"{roster.prefix}-canary.json"
+            assert scorecard_plan(roster.load(roster.manifest()), 0, path)["scope_sha256"] == \
+                expected_astra_receipts[roster.prefix][0]
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                           (path.read_text(encoding="utf-8"),), owner=True)
+        assert result["changed_count"] == 2
+        roster_cases = [roster.scenario_for(i) for i in range(roster.COUNT)]
+        for slot in (0, 1):
+            job = claim_eval(roster.batch_id(), roster.SOURCE, roster_cases,
+                             [roster.MODEL] * roster.COUNT, {roster.MODEL: roster.CAP_MICROUSD},
+                             roster.ROUTES, roster.MODEL)
+            assert job and (job["slot"], job["attempt"]) == (slot, 1)
+            settle_eval(job, roster.ROUTES[roster.MODEL], f"astra-{roster.prefix}-{slot}",
+                        roster=roster.batch_id(), other_roster=first_id, plain_refused=True)
+    assert p.sql(selected_sql, (astra_ids,), owner=True) == 16
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)",
+                 (astra_ids,), owner=True) == 16
+    assert all(p.sql(canary_sql, (roster.batch_id(),), owner=True) is True for roster in ASTRA_ROSTERS[1:])
+
+    # The production digest pins the archived, independently verified JSONB
+    # receipts. The fixture creates local receipts, so raw SQL must refuse it.
+    receipt_set = "fac3b558938b650810895cdac4aab3003d1f492c72daa4b3d01af5c626607572"
+    raw_1063 = (Path(__file__).resolve().parents[2] / "scripts" /
+                "1063-approve-base-skill-astra-remainders.sql").read_text()
+    assert raw_1063.count(receipt_set) == 1
+    with pytest.raises(p.driver.Error, match="signed Astra receipt set differs"):
+        install(p, 1063)
+    assert p.sql(scopes_sql, owner=True) == after_1062
+
+    local_receipt_set = p.sql(
+        "SELECT jsonb_build_array(count(DISTINCT j.job_id), "
+        "encode(sha256(convert_to(string_agg(encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex'),',' "
+        "ORDER BY j.batch_id,j.slot),'UTF8')),'hex')) "
+        "FROM collection_jobs j JOIN collection_vault_dispatches d "
+        "ON d.job_id=j.job_id AND d.request_id='eval-0' WHERE j.batch_id=ANY(%s)",
+        (astra_ids,), owner=True)
+    assert local_receipt_set[0] == 16 and local_receipt_set[1] != receipt_set
+    body = raw_1063.replace(receipt_set, local_receipt_set[1])
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("set role rate_test_migrator")
+        cur.execute(body)
+
+    expected_1063 = {scope for scope, row in after_1062.items() if row["enabled"]}
+    expected_1063.update(expected_astra_receipts[prefix][1] for prefix in ("G01330", "G02330", "G03330"))
+    after_1063 = p.sql(scopes_sql, owner=True)
+    assert after_1063 == {k: dict(v, enabled=True) if k in expected_1063 else v
+                          for k, v in after_1062.items()}
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+                 "FROM arena_ops.approved_scopes WHERE purpose LIKE "
+                 "'SN71 base-skill GPT-6.3 Astra low %%' AND enabled", owner=True) == [8, 68, 97920000]
+    assert p.sql(selected_sql, (astra_ids,), owner=True) == 16
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)",
+                 (astra_ids,), owner=True) == 16
+    assert p.sql("SELECT count(*) FROM arena_ops.priority_audit a JOIN arena_ops.approved_scopes s "
+                 "USING(scope_sha256) WHERE s.purpose LIKE 'SN71 base-skill GPT-6.3 Astra low %%'",
+                 owner=True) == 5
+    with pytest.raises(p.driver.Error, match="only the five released Astra scopes enabled"):
+        install(p, 1063)
+    assert p.sql(scopes_sql, owner=True) == after_1063

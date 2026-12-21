@@ -4506,6 +4506,56 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert p.sql(selected_sql, (a140_ids,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (a140_ids,), owner=True) == 0
 
+    for roster in a140:
+        native = p.sql(
+            "SELECT jsonb_build_object('roster',to_jsonb(e),'batch',to_jsonb(b)) "
+            "FROM collection_evaluation_rosters e JOIN collection_batches b USING(batch_id) "
+            "WHERE b.batch_id=%s", (roster.batch_id(),), owner=True,
+        )
+        assert native["roster"]["route_map"] == roster.ROUTES
+        assert native["roster"]["slot_caps"] == {roster.MODEL: roster.CAP_MICROUSD}
+        assert native["batch"]["harness_commit"] == roster.SOURCE
+        assert native["batch"]["scenario_ids"] == [roster.scenario_for(slot) for slot in range(roster.COUNT)]
+        assert native["batch"]["models"] == [roster.MODEL] * roster.COUNT
+        assert native["batch"]["budgets"] == {roster.MODEL: roster.CAP_MICROUSD}
+        assert sum(stop - start for start, stop in scorecard_windows(roster.COUNT)) == len(roster.pins())
+
+    migration_1064 = (Path(__file__).resolve().parents[2] / "scripts" /
+                      "1064-a140-disabled-judge-rosters.sql").read_text()
+    binding_text = migration_1064.split("$pins$", 2)[1]
+    a140_bindings = [json.loads(line) for line in binding_text.splitlines() if line]
+    assert len(a140_bindings) == 5
+    for binding, roster in zip(a140_bindings, a140):
+        assert (binding["batch"], binding["model"], binding["route"], binding["cap"],
+                binding["count"], binding["source"]) == (
+                    roster.batch_id(), roster.MODEL, roster.ROUTES[roster.MODEL],
+                    roster.CAP_MICROUSD, roster.COUNT, roster.SOURCE)
+        windows = list(scorecard_windows(roster.COUNT))
+        assert [scorecard_plan(roster.load(roster.manifest()), start)["scope_sha256"]
+                for start, _ in windows] == binding["scopes"]
+
+    # 1065 opens only the first two synthetic control slots for each of the
+    # three control judges. No main review packet is selected or dispatched.
+    control_scope_ids = {binding["scopes"][0] for binding in a140_bindings[:3]}
+    for _ in range(2):
+        install(p, 1065)
+    after_1065_scopes = p.sql(scopes_sql, owner=True)
+    assert after_1065_scopes == {
+        scope: dict(row, enabled=True) if scope in control_scope_ids else row
+        for scope, row in after_a140_scopes.items()
+    }
+    assert p.sql(
+        "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+        "FROM arena_ops.approved_scopes WHERE purpose LIKE 'A140 #227 judge review %%' AND enabled",
+        owner=True,
+    ) == [3, 6, 152400]
+    assert p.sql(
+        "SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'A140 #227 judge review %%' "
+        "AND NOT enabled", owner=True,
+    ) == 31
+    assert p.sql(selected_sql, (a140_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (a140_ids,), owner=True) == 0
+
     # A144 adds two 12-slot sales-screen controls. Its 1068 registration stays
     # disabled; 1069 opens only the first two-slot scope for each model.
     from lab_arena.collection_base_skills import SALES_SCREEN_ROSTERS
@@ -4592,7 +4642,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert native["batch"]["models"] == [roster.MODEL] * roster.COUNT
         assert native["batch"]["budgets"] == {roster.MODEL: roster.CAP_MICROUSD}
 
-    # 1069 enables exactly the two signed opening scopes, leaving both ten-slot
+    # 1069 enables exactly the two opening scopes, leaving both ten-slot
     # continuations held and all earlier scope states untouched.
     open_scope_ids = {binding["scopes"][0] for binding in a144_bindings}
     for _ in range(2):
@@ -4617,52 +4667,3 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     ) == 2
     assert p.sql(selected_sql, (a144_ids,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (a144_ids,), owner=True) == 0
-    for roster in a140:
-        native = p.sql(
-            "SELECT jsonb_build_object('roster',to_jsonb(e),'batch',to_jsonb(b)) "
-            "FROM collection_evaluation_rosters e JOIN collection_batches b USING(batch_id) "
-            "WHERE b.batch_id=%s", (roster.batch_id(),), owner=True,
-        )
-        assert native["roster"]["route_map"] == roster.ROUTES
-        assert native["roster"]["slot_caps"] == {roster.MODEL: roster.CAP_MICROUSD}
-        assert native["batch"]["harness_commit"] == roster.SOURCE
-        assert native["batch"]["scenario_ids"] == [roster.scenario_for(slot) for slot in range(roster.COUNT)]
-        assert native["batch"]["models"] == [roster.MODEL] * roster.COUNT
-        assert native["batch"]["budgets"] == {roster.MODEL: roster.CAP_MICROUSD}
-        assert sum(stop - start for start, stop in scorecard_windows(roster.COUNT)) == len(roster.pins())
-
-    migration_1064 = (Path(__file__).resolve().parents[2] / "scripts" /
-                      "1064-a140-disabled-judge-rosters.sql").read_text()
-    binding_text = migration_1064.split("$pins$", 2)[1]
-    a140_bindings = [json.loads(line) for line in binding_text.splitlines() if line]
-    assert len(a140_bindings) == 5
-    for binding, roster in zip(a140_bindings, a140):
-        assert (binding["batch"], binding["model"], binding["route"], binding["cap"],
-                binding["count"], binding["source"]) == (
-                    roster.batch_id(), roster.MODEL, roster.ROUTES[roster.MODEL],
-                    roster.CAP_MICROUSD, roster.COUNT, roster.SOURCE)
-        windows = list(scorecard_windows(roster.COUNT))
-        assert [scorecard_plan(roster.load(roster.manifest()), start)["scope_sha256"]
-                for start, _ in windows] == binding["scopes"]
-
-    # 1065 opens only the first two synthetic control slots for each of the
-    # three control judges. No main review packet is selected or dispatched.
-    control_scope_ids = {binding["scopes"][0] for binding in a140_bindings[:3]}
-    for _ in range(2):
-        install(p, 1065)
-    after_1065_scopes = p.sql(scopes_sql, owner=True)
-    assert after_1065_scopes == {
-        scope: dict(row, enabled=True) if scope in control_scope_ids else row
-        for scope, row in after_a140_scopes.items()
-    }
-    assert p.sql(
-        "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
-        "FROM arena_ops.approved_scopes WHERE purpose LIKE 'A140 #227 judge review %%' AND enabled",
-        owner=True,
-    ) == [3, 6, 152400]
-    assert p.sql(
-        "SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'A140 #227 judge review %%' "
-        "AND NOT enabled", owner=True,
-    ) == 31
-    assert p.sql(selected_sql, (a140_ids,), owner=True) == 0
-    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (a140_ids,), owner=True) == 0

@@ -21,6 +21,7 @@ INKLING_SMALL = "thinkingmachines/inkling-2-small"
 INTELLECT_4 = "prime-intellect/intellect-4"
 MUSE_GLIMMER = "meta/muse-glimmer-1.5"
 MISTRAL_5_FLASH = "mistralai/mistral-5-flash"
+MISTRAL_5_NANO = "mistralai/mistral-5-nano"
 # The open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16) runs these two only on
 # their own P-panel rosters (P_PANEL_SERVING_ROUTES), so they are not in ALL_ROUTES either.
 GLM_54 = "z-ai/glm-5.4"
@@ -199,11 +200,13 @@ P_PANEL_PRO_SERVING_PICK_ROUTES = tuple(
 # a roster whose routes are missing here can never be priced, so its lanes stop.
 SCORECARD_ROUTES = {**SKILL_ROUTES, **P_PANEL_FLASH_1214_PARASAIL_ROUTES,
                     INKLING_SMALL: ALL_ROUTES[INKLING_SMALL], INTELLECT_4: "primeintellect/mxfp8",
-                    MUSE_GLIMMER: "deepinfra/fp4", MISTRAL_5_FLASH: "mistral/zdr"}
+                    MUSE_GLIMMER: "deepinfra/fp4", MISTRAL_5_FLASH: "mistral/zdr",
+                    MISTRAL_5_NANO: "mistral/zdr"}
 EVALUATION_ROUTE_SETS = (
     {INTELLECT_4: SCORECARD_ROUTES[INTELLECT_4]},
     {MUSE_GLIMMER: SCORECARD_ROUTES[MUSE_GLIMMER]},
     {MISTRAL_5_FLASH: SCORECARD_ROUTES[MISTRAL_5_FLASH]},
+    {MISTRAL_5_NANO: SCORECARD_ROUTES[MISTRAL_5_NANO]},
     {INKLING_SMALL: ALL_ROUTES[INKLING_SMALL]},
     {SONNET: ALL_ROUTES[SONNET]}, *({m: tag} for m, tag in SKILL_ROUTES.items()),
     ROUTES, GATE0_ROUTES, SUBMIT_CHECKS_ROUTES, QWEN_SUBMIT_CHECKS_ROUTES, RANKED_SOL_SONNET_ROUTES,
@@ -235,6 +238,7 @@ REVISIONS = {
     INTELLECT_4: "prime-intellect/intellect-4-20261218",
     MUSE_GLIMMER: "meta/muse-glimmer-1.5-20261218",
     MISTRAL_5_FLASH: "mistralai/mistral-5-flash-20261217",
+    MISTRAL_5_NANO: "mistralai/mistral-5-nano-20261217",
     LUNA: LUNA + "-20260922",
     HAIKU: HAIKU + "-20261007",
     SOL_6: SOL_6 + "-20260922",
@@ -317,6 +321,7 @@ PRICE_LIMITS = {
     INTELLECT_4: (0.1, 0.4),
     MUSE_GLIMMER: (0.3, 1.2),
     MISTRAL_5_FLASH: (0.105, 0.30),
+    MISTRAL_5_NANO: (0.0525, 0.15),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.
     LUNA: (0.2, 0.75),
     # Include the higher prompt-length tiers, even on the short skill packets.
@@ -408,6 +413,10 @@ def validate_catalog(model, endpoint, route=None):
         limit = endpoint.get("max_completion_tokens")
         if type(limit) is not int or limit < 32768:
             raise ValueError("Mistral 5 Flash output allowance changed")
+    if model == MISTRAL_5_NANO:
+        limit = endpoint.get("max_completion_tokens")
+        if type(limit) is not int or limit < 32768:
+            raise ValueError("Mistral 5 Nano output allowance changed")
     supported = set(endpoint.get("supported_parameters") or ())
     if model in (SOL, SOL_6, LUNA) and "max_completion_tokens" in supported:
         supported = supported | {"max_tokens"}

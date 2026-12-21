@@ -3866,3 +3866,59 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert after_1054 == {k: dict(v, enabled=True) if k in opened else v
                           for k, v in before_1054.items()}
     assert p.sql(selected_sql, ([r.batch_id() for r in NANO5_ROSTERS],), owner=True) == 10
+
+    # 1055 holds the starter remainder and both scored remainders until all pairs settle.
+    nano_ids = [r.batch_id() for r in NANO5_ROSTERS]
+    for r in NANO5_ROSTERS[1:]:
+        with TemporaryDirectory() as receipt_dir:
+            canary_path = Path(receipt_dir) / f"{r.prefix}-canary.json"
+            canary_receipt = scorecard_plan(r.load(r.manifest()), 0, canary_path)["scope_sha256"]
+            result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                           (canary_path.read_text(encoding="utf-8"),), owner=True)
+        assert result == {"scope_sha256": canary_receipt, "applied": True, "slot_count": 2,
+                          "changed_count": 2, "action_counts": {"add": 2}}
+    before_1055 = p.sql(scopes_sql, owner=True)
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 16
+    with pytest.raises(p.driver.Error, match="16 exact accepted and billed jobs"):
+        install(p, 1055)
+    assert p.sql(scopes_sql, owner=True) == before_1055
+
+    for r in NANO5_ROSTERS[1:]:
+        cases = [r.scenario_for(i) for i in range(r.COUNT)]
+        models = [r.MODEL] * r.COUNT
+        caps = {r.MODEL: r.CAP_MICROUSD}
+        for slot in range(2):
+            job = claim_eval(r.batch_id(), r.SOURCE, cases, models, caps, r.ROUTES, r.MODEL)
+            assert job and (job["slot"], job["attempt"]) == (slot, 1)
+            settle_eval(job, r.ROUTES[r.MODEL], f"nano5-{r.prefix}-{slot}", roster=r.batch_id(),
+                        other_roster=NANO5_ROSTERS[0].batch_id(), plain_refused=True)
+
+    # Fixture receipts are synthetic: 1055 rejects their real digest pin. Only the
+    # in-memory expected digest is substituted to exercise the complete positive gate.
+    fixture_receipt = p.sql(
+        "SELECT jsonb_build_array(count(DISTINCT j.job_id), "
+        "encode(sha256(convert_to(string_agg(encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex'),',' "
+        "ORDER BY j.batch_id,j.slot),'UTF8')),'hex')) "
+        "FROM collection_jobs j JOIN collection_vault_dispatches d "
+        "ON d.job_id=j.job_id AND d.request_id='eval-0' "
+        "WHERE j.batch_id=ANY(%s)", (nano_ids,), owner=True)
+    assert fixture_receipt[0] == 16
+    production_digest = "1d34f85da77a7b6cb0430b61c7a314bc61c308dc50ac990a7efc4c1e8e8bbb87"
+    assert fixture_receipt[1] != production_digest
+    with pytest.raises(p.driver.Error, match="verified audit digest"):
+        install(p, 1055)
+    assert p.sql(scopes_sql, owner=True) == before_1055
+
+    migration = (Path(__file__).resolve().parents[2] / "scripts" /
+                 "1055-approve-base-skill-nano5-remainders.sql").read_text()
+    assert migration.count(production_digest) == 1
+    fixture_migration = migration.replace(production_digest, fixture_receipt[1], 1)
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        cur.execute("SET ROLE rate_test_migrator")
+        cur.execute(fixture_migration)
+    remainders = {scorecard_plan(r.load(r.manifest()), 2)["scope_sha256"]
+                  for r in NANO5_ROSTERS[1:]}
+    after_1055 = p.sql(scopes_sql, owner=True)
+    assert after_1055 == {k: dict(v, enabled=True) if k in remainders else v
+                          for k, v in before_1055.items()}
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 16

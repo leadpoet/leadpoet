@@ -784,6 +784,9 @@ class PostgrestTransport(StoreTransport):
             "collection_auto_refill_v1",
             "collection_worker_funding_v1",
             "collection_credit_settled_usage_sweep_v1",
+            # The watcher's full billing rollup can exceed 15s. Keep the public
+            # work-only query and all retry policies unchanged.
+            "collection_participation_v1",
             "collection_pool_fundable_v1",
         }:
             read_timeout = COLLECTION_QUEUE_HINT_READ_TIMEOUT_SECONDS

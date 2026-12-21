@@ -25,6 +25,8 @@ from lab_arena.store import (
         ("lab_arena_close_scoring", {}, BULK_ROUND_RPC_READ_TIMEOUT_SECONDS),
         ("lab_arena_cancel_round", {}, BULK_ROUND_RPC_READ_TIMEOUT_SECONDS),
         ("lab_arena_transition_round", {"p_expected_status": "scored", "p_next_status": "published"}, PUBLICATION_RPC_READ_TIMEOUT_SECONDS),
+        ("collection_participation_v1", {}, 25.0),
+        ("collection_participation_work_v1", {}, 8.0),
         ("lab_arena_whoami", {}, 8.0),
         ("lab_arena_transition_round", {"p_expected_status": "stage2", "p_next_status": "scoring"}, 8.0),
     ],

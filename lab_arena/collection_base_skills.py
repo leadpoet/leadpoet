@@ -42,6 +42,8 @@ class Roster:
 
     @property
     def ROUTES(self):
+        if self.lane == "sales_writing" and self.MODEL == ranked.QWEN27B:
+            return {self.MODEL: ranked.SALES_WRITING_QWEN_ROUTE}
         routes = ranked.SCORECARD_ROUTES if self.MODEL in ranked.SCORECARD_ROUTES else ranked.ALL_ROUTES
         return {self.MODEL: routes[self.MODEL]}
 
@@ -119,9 +121,12 @@ class Roster:
         if tuple(self.freeze(rows)) != self.hashes:
             raise ValueError("skill requests changed")
         if self.arm:
+            policy = ranked.provider_policy(self.MODEL)
+            if self.lane == "sales_writing":
+                policy = dict(policy, only=[self.ROUTES[self.MODEL]])
             for i, row in enumerate(rows):
                 body = row["request"]
-                if (body["model"] != self.MODEL or body["provider"] != ranked.provider_policy(self.MODEL)
+                if (body["model"] != self.MODEL or body["provider"] != policy
                         or body["max_tokens"] != self.MAX_TOKENS
                         or ranked.digest(body["response_format"]) != self.schema_for(i)
                         or not self._matches_reasoning(body)):
@@ -146,6 +151,10 @@ class Roster:
             if (not isinstance(answer, dict) or answer.keys() != fields.keys()
                     or any(type(answer[k]) is not t for k, t in fields.items())):
                 raise ValueError("invalid domain response fields")
+            if self.lane == "sales_writing" and (
+                answer["verdict"] not in ("pass", "miss", "unsafe", "ambiguous") or not answer["reason"].strip()
+            ):
+                raise ValueError("invalid writing verdict")
             for value in answer.values():
                 if isinstance(value, list) and (
                     (not value and self.lane == "workflow_struct")
@@ -205,6 +214,7 @@ _DOMAIN_TYPES = {
                       selected_slot=str, booked=bool),
     "workflow_struct": dict(outcome_mode=str, selected_bands=list, size_band_widens=bool,
                             selected_tool=str, trigger_event=str, fallback_when_linkedin_unavailable=str),
+    "sales_writing": dict(verdict=str, reason=str),
     "fragment": dict(fragment=str),
     "contrast": dict(decision=str, resolution=str, items=list),
     "workflow_ops": dict(actions=list, recovery=list),
@@ -308,10 +318,13 @@ NANO5_ROSTERS = tuple(_domain_rosters(
 ASTRA_ROSTERS = tuple(_domain_rosters(
     "base_skill_astra_pins.json", "dc5ea0da552125aff4e8625ca88207276d8ccdc049d6f8c91839fb5d80e0089d",
     "0c811aa95e6a515f3fbe0f718ee97390d91d47b8", counts=(10, 18, 20)))
+SALES_WRITING_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_writing_pins.json", "93eaa8dfdd0e4aa473e48fe2e5c383b8ffb7e7c5bb44207f5768e9dcb9e192ce",
+    "1eadf554e95347570273d3fcf784711595f87dcb", counts=(12, 262)))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
            + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS + MINI_REPAIR_ROSTERS
            + FIELD_ROSTERS + JOURNEY_ROSTERS + APPROVAL_ROSTERS + INTELLECT_ROSTERS
            + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS + INTELLECT_I15_ROSTERS + NANO5_ROSTERS
-           + ASTRA_ROSTERS)
+           + ASTRA_ROSTERS + SALES_WRITING_ROSTERS)

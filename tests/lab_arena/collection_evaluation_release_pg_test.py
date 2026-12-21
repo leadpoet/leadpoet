@@ -243,14 +243,23 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", resp_hash, gen, 40, 200,
                      Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc}))
         if extra_turn_blocked:
-            assert p.rpc("reserve_call", job["job_id"], token, "eval-1", "openrouter",
-                         digest("req2-" + label), 80)["status"] == "reserved"
-            core2 = (job["job_id"], token, "eval-1", digest("req2-" + label), env_hash,
+            req2 = digest("req2-" + label)
+            core2 = (job["job_id"], token, "eval-1", req2, env_hash,
                      job["miner_hotkey"], job["model"], route, 50, str(uuid4()))
-            assert p.sql(sql, (*core2, job["scenario_id"], "sha256:" + "1" * 64, "sha256:" + "2" * 64)) is None
-            if roster:
-                assert p.sql(named, (*core2, roster, job["scenario_id"],
-                                     "sha256:" + "1" * 64, "sha256:" + "2" * 64)) is None
+            # Probe the denied request in a rolled-back local transaction so a
+            # rejected pre-dispatch probe does not leave an unsettled call receipt.
+            with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+                cur.execute("SET LOCAL ROLE lab_arena_service")
+                cur.execute("SELECT public.collection_reserve_call_v1(%s,%s,%s,%s,%s,%s)",
+                            (job["job_id"], token, "eval-1", "openrouter", req2, 80))
+                assert cur.fetchone()[0]["status"] == "reserved"
+                cur.execute(sql, (*core2, job["scenario_id"], "sha256:" + "1" * 64, "sha256:" + "2" * 64))
+                assert cur.fetchone()[0] is None
+                if roster:
+                    cur.execute(named, (*core2, roster, job["scenario_id"],
+                                        "sha256:" + "1" * 64, "sha256:" + "2" * 64))
+                    assert cur.fetchone()[0] is None
+                conn.rollback()
             return
         if extra_turn_allowed:
             # Multi-turn roster: the second request, chained on the first receipt, is authorized.
@@ -4154,7 +4163,13 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             assert job["reward_rate_bps"] == 13000 and job["price_microusd"] == 0
             settle_eval(job, routes[ranked_campaign.MINI], f"sales-{depth}-{slot}", roster=batch,
                         other_roster=first_astra.batch_id(), plain_refused=True,
-                        extra_turn_allowed=depth == 2 and slot == 0)
+                        extra_turn_allowed=depth == 2 and slot == 0,
+                        extra_turn_blocked=depth == 1 and slot == 1)
+            if depth == 1 and slot == 1:
+                assert p.rpc("finish", job["job_id"], token, "accepted",
+                             Json({"training_status": "evaluation_only",
+                                   "payment_rule": "verified_actual_cost_v1"}),
+                             "sha256:" + digest("artifact-sales-1-1"), 205)["status"] == "accepted"
         assert not sales_claim()
 
     # 1060 remains held until each of the 30 wave-1 canary batches has both accepted

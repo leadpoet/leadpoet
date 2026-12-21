@@ -4418,9 +4418,9 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert p.sql(scopes_sql, owner=True) == after_1062
 
     local_receipt_set = p.sql(
-        "SELECT count(DISTINCT j.job_id), "
+        "SELECT jsonb_build_array(count(DISTINCT j.job_id), "
         "encode(sha256(convert_to(string_agg(encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex'),',' "
-        "ORDER BY j.batch_id,j.slot),'UTF8')),'hex') "
+        "ORDER BY j.batch_id,j.slot),'UTF8')),'hex')) "
         "FROM collection_jobs j JOIN collection_vault_dispatches d "
         "ON d.job_id=j.job_id AND d.request_id='eval-0' WHERE j.batch_id=ANY(%s)",
         (astra_ids,), owner=True)

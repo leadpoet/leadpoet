@@ -97,3 +97,37 @@ def test_scopes_and_turn_admission(monkeypatch):
         study.check_claim("0", dict(assistant_history=['{"count":0}']))
     with pytest.raises(ValueError, match="registered wire"):
         study.check_claim("0", dict(assistant_history=['{"count":1}'], request_hash=ranked.digest(body)))
+
+
+def test_sales_readiness_cannot_be_bypassed_by_renaming_the_scope(monkeypatch):
+    import json
+    from scripts import collection_evaluation_readiness as ready, queue_priority
+    from lab_arena.collection_sales_index import BATCHES
+
+    assert len(BATCHES) == 90 and sum(BATCHES.values()) == 6000
+    batch = next(iter(BATCHES))
+    assert len(ready._sales_commitments([batch])) == BATCHES[batch]
+    monkeypatch.setattr(queue_priority, "_ready_batches", lambda ids: ids)
+    receipt = json.dumps({"scope": "different", "slots": [[batch]]})
+    assert queue_priority._guard([(receipt, 2)], True) == {batch}
+    unknown = "pool-" + "f" * 64
+    with pytest.raises(ValueError, match="separately"):
+        ready._sales_commitments([batch, unknown])
+    with pytest.raises(queue_priority.QueuePriorityError, match="Unknown Sales"):
+        queue_priority._guard(
+            [(json.dumps({"scope": "sales-1000-dev1-test", "slots": [[unknown]]}), 2)], True
+        )
+
+
+def test_public_sales_index_matches_disabled_registration():
+    import json
+    from pathlib import Path
+    from lab_arena.collection_sales_index import BATCHES
+    from lab_arena.collection_experiment import load_experiment
+
+    migration = Path(__file__).resolve().parents[2] / "scripts" / "1058-sales-1000-disabled.sql"
+    rows = [json.loads(line) for line in migration.read_text().split("$pins$")[1].splitlines()]
+    assert BATCHES == {row["bid"]: row["slots"] for row in rows}
+    assert sum(row["slots"] * row["depth"] for row in rows) == 11076
+    with pytest.raises(ValueError, match="unregistered sales"):
+        load_experiment({"schema": "sales-1000-dev1", "cases": []}, "")

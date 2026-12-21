@@ -950,6 +950,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         collection_gtm_workflows.SCHEMA,
         collection_email_rl.SCHEMA,
         collection_scorecard.SCHEMA,
+        "sales-1000-dev1",
         collection_p_panel_spec.SCHEMA,
     )
 
@@ -2123,7 +2124,8 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     gtm_eval = raw.get("schema") == collection_gtm_workflows.SCHEMA
     email_rl = raw.get("schema") == collection_email_rl.SCHEMA
     scorecard = raw.get("schema") == collection_scorecard.SCHEMA
-    measurement = (ranked or p_panel or gtm_eval or email_rl or scorecard
+    sales = raw.get("schema") == "sales-1000-dev1"
+    measurement = (ranked or p_panel or gtm_eval or email_rl or scorecard or sales
                    or raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA))
     research_spec = None
     evidence_spec = None
@@ -2240,6 +2242,10 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         agent = builder = collection_gtm_workflows.SOURCE
     elif email_rl:
         agent = builder = collection_email_rl.SOURCE
+    elif sales:
+        from lab_arena import collection_sales_workflows, collection_sales_worker
+        study = collection_sales_workflows.installed(args.experiment_inputs)
+        agent = builder = study.offer(raw).raw["source"]
     elif scorecard:
         agent = builder = collection_scorecard.roster_for(experiment.batch_id).SOURCE
     elif measurement:
@@ -2459,6 +2465,10 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                     from lab_arena import collection_vault
                     if not governed or not collection_vault.enabled() or args.max_jobs != 1:
                         raise ValueError("evaluation jobs require a governed attested single-slot worker")
+                    if sales:
+                        return collection_sales_worker.execute(experiment, study, intake, db, objects, transport,
+                                                               price, resolve_owner, current_epoch, before_claim,
+                                                               on_pool_settled)
                     if ranked:
                         return collection_ranked_worker.execute(experiment, harness, intake, db, objects, transport,
                                                                price, resolve_owner, current_epoch, before_claim,

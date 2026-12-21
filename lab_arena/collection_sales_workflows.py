@@ -1,0 +1,353 @@
+"""Sales 1000 dev1. Local preparation and replay only, with no lease or transport authority."""
+
+from copy import deepcopy
+from functools import lru_cache
+from hashlib import sha256
+import json
+
+from lab_arena import broker, ranked_campaign as ranked
+from lab_arena.collection_pool import job_reward_rate
+from lead_order_vault import trust, vault
+from lead_order_vault.envelope import RECEIPT_SCHEMA
+
+TEMPLATES = "8952b8ea3030af059a87d354244ea781ef1223620e0ff6a164cbf37a20b6faca"
+DESIGN = "a94e9cc4b008bdd40828005cad9b578bd0a0dc853fe234888f85a07091800326"
+
+
+def _require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    _require(len(pairs) == len(obj), "repeated response field")
+    return obj
+
+
+def _invalid(value):
+    raise ValueError("invalid constant")
+
+
+def _parse(text):
+    return json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
+
+
+def _continues(turn, text):
+    """Only the mechanical gate affects continuation. Never send grades or reviewer votes."""
+    try:
+        obj = _parse(text)
+        if type(obj) is not dict or obj.keys() != turn["checks"].keys():
+            return False
+        for name, rule in turn["checks"].items():
+            value = obj[name]
+            if rule["mode"] == "writing":
+                if type(value) is not str or not 1 <= len(value.split()) <= rule["limit"]:
+                    return False
+                continue
+            if rule["mode"] == "set":
+                if type(value) is not list or any(type(x) is not str for x in value):
+                    return False
+                value = sorted(value)
+            if ranked.digest(value) != rule["expected"]:
+                return False
+        return True
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        return False
+
+
+def _body(arm, messages, turn, index):
+    model = arm["model"]
+    _require(
+        arm["revision"] == ranked.REVISIONS[model] and arm["policy"] == ranked.provider_policy(model),
+        "sales endpoint drift",
+    )
+    body = dict(
+        model=model,
+        provider=ranked.provider_policy(model),
+        usage={"include": True},
+        max_tokens=8192,
+        messages=list(messages),
+        response_format=dict(
+            type="json_schema",
+            json_schema=dict(name="sales_workflow", strict=True, schema=deepcopy(turn["schema"])),
+        ),
+    )
+    vault.check_evaluation_body(body, len(ranked.wire_bytes(body)))
+    _require(broker.bounded_input_tokens(body) <= 6144 + index * 8192, "sales history exceeds reservation")
+    return body
+
+
+def _prior(arm, body, event, index, identity, job):
+    """Replay the native journal and check the original signed exchange, never caller-supplied text."""
+    request_id = f"eval-{index}"
+    doc = trust.verify_signed(identity, event["vault_receipt"])
+    raw = event["response"].encode("utf-8")
+    charge = event["cost_microusd"]
+    _require(
+        doc["schema"] == RECEIPT_SCHEMA
+        and doc["provider"] == "openrouter"
+        and doc["method"] == "POST"
+        and doc["outcome"] == "response"
+        and doc["response_status"] == 200
+        and doc["standing_job"] == job["job_id"]
+        and doc["miner_hotkey"] == job["miner_hotkey"]
+        and doc["standing_request"] == event["id"] == request_id
+        and doc["request_sha256"] == event["request_sha256"] == ranked.digest(body)
+        and doc["response_sha256"] == event["response_sha256"] == sha256(raw).hexdigest()
+        and type(charge) is int
+        and 0 < charge <= arm["per_turn_provider_microusd"][index],
+        "unbound sales exchange",
+    )
+    reply = _parse(raw)
+    _require(
+        reply["model"] in (arm["model"], arm["revision"])
+        and doc["generation_id"] == event["generation_id"] == reply["id"],
+        "sales provider drift",
+    )
+    binding = vault._evaluation_response_binding(body["messages"], raw)
+    if not binding:
+        return None
+    _require(all(doc.get(k) == v for k, v in binding.items()), "unbound sales transcript")
+    (pick,) = reply["choices"]
+    message = pick["message"]
+    if (
+        reply.get("error")
+        or pick.get("error")
+        or pick.get("finish_reason") != "stop"
+        or pick.get("native_finish_reason") in ("length", "max_tokens", "content_filter")
+        or any(message.get(k) for k in ("refusal", "tool_calls", "function_call"))
+    ):
+        return None
+    return message["content"]
+
+
+class SalesWorkflows:
+    """Verify both private input and public design before opening a workflow."""
+
+    def __init__(self, templates, design):
+        _require(
+            sha256(templates).hexdigest() == TEMPLATES and sha256(design).hexdigest() == DESIGN,
+            "sales study differs",
+        )
+        data, plan = _parse(templates), _parse(design)
+        _require(data["suite"] == plan["suite_sha256"], "sales suite differs")
+        self._system = data["system"]
+        self._cases = data["cases"]
+        self._arms = {a["model"]: a for a in plan["arms"]}
+        self._positions = {
+            key: (model, i) for model, keys in data["assignments"].items() for i, key in enumerate(keys)
+        }
+        _require(len(self._positions) == 6000, "sales assignment collision")
+        first = [
+            "sha256:"
+            + ranked.digest(
+                [dict(role="system", content=self._system), dict(role="user", content=c["turns"][0]["user"])]
+            )
+            for c in self._cases
+        ]
+        self.openings = {(m, first[i]): k for k, (m, i) in self._positions.items()}
+        _require(len(self.openings) == len(self._positions), "ambiguous sales opening")
+        self._slots = {}
+        for manifest in self.manifests():
+            batch = "pool-" + ranked.digest(manifest)
+            (arm,) = manifest["arms"]
+            for slot, row in enumerate(manifest["cases"]):
+                self._slots[row["assignment"]] = dict(
+                    batch_id=batch,
+                    slot=slot,
+                    scenario_id=row["scenario_id"],
+                    model=arm["model"],
+                    price_microusd=0,
+                    budget_microusd=arm["budget_microusd"],
+                    harness_commit=manifest["source"],
+                    mode="live",
+                    attempt=1,
+                )
+
+    def check_slot(self, assignment, job):
+        expected = self._slots[assignment]
+        _require(
+            all(type(job.get(k)) is type(v) and job[k] == v for k, v in expected.items())
+            and job_reward_rate(job) == 13000,
+            "sales lease mismatch",
+        )
+
+    def next_body(self, assignment, *, wave, job, exchanges, identity):
+        """Given a native assignment and all journaled turns, prepare only the next request.
+
+        The caller must independently authenticate the job, the vault identity and
+        the complete ordered journal against the live lease before every call.
+        """
+        model, i = self._positions[assignment]
+        case, arm = self._cases[i], self._arms[model]
+        self.check_slot(assignment, job)
+        _require(type(wave) is int and case["wave"] == wave, "sales wave mismatch")
+        _require(len(exchanges) <= len(case["turns"]), "extra sales exchange")
+        messages = [dict(role="system", content=self._system)]
+        generations = set()
+        for index, turn in enumerate(case["turns"]):
+            messages.append(dict(role="user", content=turn["user"]))
+            body = _body(arm, messages, turn, index)
+            if index == len(exchanges):
+                return body
+            event = exchanges[index]
+            text = _prior(arm, body, event, index, identity, job)
+            _require(event["generation_id"] not in generations, "duplicate sales generation")
+            generations.add(event["generation_id"])
+            if text is None or not _continues(turn, text):
+                _require(index + 1 == len(exchanges), "exchange after failed checkpoint")
+                return None
+            messages.append(dict(role="assistant", content=text))
+        return None
+
+    def manifests(self):
+        """Separate depth groups keep the funded job cap exact, including uneven tails."""
+        from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
+
+        groups = {}
+        for key, (model, i) in self._positions.items():
+            case = self._cases[i]
+            group = case["wave"], len(case["turns"]), model
+            slots = groups.setdefault(group, [])
+            scenario = f"Sales1000w{group[0]}d{group[1]}-s{len(slots)+1}"
+            slots.append(dict(scenario_id=scenario, assignment=key))
+        for (wave, depth, model), cases in sorted(groups.items()):
+            arm = self._arms[model]
+            cap = sum(arm["per_turn_provider_microusd"][:depth])
+            raw = dict(
+                schema="sales-1000-dev1",
+                id=f"sales1000-w{wave}-d{depth}-{model.split('/')[1]}",
+                mode="live",
+                reward_rate_bps=13000,
+                wave=wave,
+                depth=depth,
+                source="3ff219afba9ef96db4890f0dd9ef13efe292c191",
+                templates_sha256=TEMPLATES,
+                design_sha256=DESIGN,
+                protocol_sha256=ranked.digest(cases),
+                cases=cases,
+                arms=[
+                    dict(
+                        id=model.split("/")[1],
+                        model=model,
+                        role="evaluation",
+                        repeats=1,
+                        max_tokens=8192,
+                        budget_microusd=cap,
+                    )
+                ],
+                revisions={model: arm["revision"]},
+                routes={model: arm["policy"]["only"][0]},
+                payment_rule=POOL_PAYMENT_RULE,
+                terms_sha256=POOL_TERMS_HASH,
+            )
+            yield raw
+
+    def plan(self):
+        """Canonical native queue receipts. These carry no approval or selection authority."""
+        from scripts.collection_queue_receipts import prepare
+        from scripts.collection_scorecard import windows
+
+        for manifest in self.manifests():
+            batch = "pool-" + ranked.digest(manifest)
+            (arm,) = manifest["arms"]
+            for start, stop in windows(len(manifest["cases"])):
+                ids = [
+                    [batch, i, manifest["cases"][i]["scenario_id"], arm["model"], 1, arm["budget_microusd"]]
+                    for i in range(start, stop)
+                ]
+                name = f"sales-1000-dev1-{batch[5:21]}-{start}-{stop}"
+                doc, summary = prepare(name, ids)
+                yield manifest["wave"], manifest["depth"], doc, summary
+
+    def check_claim(self, assignment, claim):
+        """Reconstruct the wire independently. The DB must still bind slot, lease and receipt chain."""
+        model, i = self._positions[assignment]
+        history = claim["assistant_history"]
+        turns = self._cases[i]["turns"]
+        _require(type(history) is list and len(history) < len(turns), "invalid sales turn")
+        messages = [dict(role="system", content=self._system)]
+        for index, turn in enumerate(turns):
+            messages.append(dict(role="user", content=turn["user"]))
+            if index == len(history):
+                break
+            text = history[index]
+            _require(type(text) is str and _continues(turn, text), "invalid sales continuation")
+            messages.append(dict(role="assistant", content=text))
+        body = _body(self._arms[model], messages, turn, index)
+        prefix = vault._evaluation_request_binding(messages, index)
+        expected = dict(
+            model=model,
+            purpose=vault.EVALUATION_PURPOSE,
+            namespace=vault.EVALUATION_NAMESPACE,
+            request=f"eval-{index}",
+            route=body["provider"]["only"][0],
+            limits=body["provider"]["max_price"],
+            tokens=body["max_tokens"],
+            wire_bytes=len(ranked.wire_bytes(body)),
+            request_hash=ranked.digest(body),
+            response_schema_sha256="sha256:" + ranked.digest(body["response_format"]),
+            initial_messages_sha256="sha256:" + ranked.digest(messages[:2]),
+            **prefix,
+        )
+        _require(
+            not (set(claim) - set(expected))
+            & {"previous_transcript_prefix_sha256", "previous_assistant_content_sha256", "research_responses"}
+            and ranked.digest({k: claim.get(k) for k in expected}) == ranked.digest(expected),
+            "sales claim differs from registered wire",
+        )
+        return self._slots[assignment].copy()
+
+    def settled_next(self, assignment, *, job, wave, exchanges, identity, usage):
+        """Require one fully reconciled native POST per journal entry, including before turn zero."""
+        self.check_slot(assignment, job)
+        total = sum(row["cost_microusd"] for row in exchanges)
+        expected = {"openrouter": {"used": len(exchanges), "inflight": 0}} if exchanges else {}
+        _require(
+            type(usage["settled_microusd"]) is int
+            and usage["settled_microusd"] == total
+            and 0 <= total <= job["budget_microusd"]
+            and usage["reserved_or_uncertain_microusd"] == usage["inflight_calls"] == 0
+            and usage["providers"] == expected,
+            "sales usage differs from journal",
+        )
+        return self.next_body(assignment, wave=wave, job=job, exchanges=exchanges, identity=identity)
+
+    def offer(self, raw):
+        from lab_arena.collection_scorecard import load_for
+
+        bid = "pool-" + ranked.digest(raw)
+        for manifest in self.manifests():
+            if ranked.digest(manifest) == bid[5:]:
+                return load_for(raw, manifest, bid)
+        raise ValueError("unregistered sales offer")
+
+
+SCHEMA = "sales-1000-dev1"
+
+
+def installed(inputs):
+    from pathlib import Path
+    from scripts.collection_review import read_file
+
+    root = Path(inputs) / SCHEMA
+    return SalesWorkflows(
+        read_file(root / "templates.json", maximum=4 << 20), read_file(root / "design.json", maximum=64 << 10)
+    )
+
+
+def gateway_claim(document):
+    """Only consult the optional, pinned private study on its own exact opening message."""
+    from scripts.collection_evaluation_readiness import INPUTS
+
+    if not (INPUTS / SCHEMA).is_dir():
+        return None
+    study = _gateway_study(INPUTS)
+    assignment = study.openings.get((document["model"], document.get("initial_messages_sha256")))
+    return None if assignment is None else study.check_claim(assignment, document)
+
+
+@lru_cache(maxsize=1)
+def _gateway_study(inputs):
+    return installed(inputs)

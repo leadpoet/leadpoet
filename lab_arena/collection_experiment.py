@@ -152,6 +152,10 @@ def load_experiment(raw, prompt, *, for_archive=False, prompt_digest=None):
     if raw.get("schema") == collection_email_rl.SCHEMA:
         return collection_email_rl.load(raw)
     from lab_arena import collection_scorecard
+    if raw.get("schema") == "sales-1000-dev1":
+        from lab_arena.collection_sales_workflows import installed
+        from scripts.collection_evaluation_readiness import INPUTS
+        return installed(INPUTS).offer(raw)
     if raw.get("schema") == collection_scorecard.SCHEMA:
         return collection_scorecard.load(raw)
     from lab_arena.collection_claims import protocol_of

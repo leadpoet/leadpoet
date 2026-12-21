@@ -444,7 +444,15 @@ def consume(database, document, caller):
             # both native rosters. This also prevents Q6c's historical GTM schema
             # from falling through to the legacy GTM prompt-hash admission.
             scorecard = base_skill[0]
-        if scorecard:
+        from lab_arena.collection_sales_workflows import gateway_claim
+        sales = gateway_claim(document)
+        if sales is not None:
+            if research_responses or base_skill:
+                raise ValueError("standing_vault_invalid_evaluation_policy")
+            scenario, scorecard_batch = sales["scenario_id"], sales["batch_id"]
+            matched = []
+            strict_ranked = False
+        elif scorecard:
             scenario, expected_schema = scorecard.request_index().get(
                 (model, document["request_hash"]), (None, None)
             )

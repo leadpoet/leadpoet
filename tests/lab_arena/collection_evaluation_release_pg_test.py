@@ -4044,51 +4044,81 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert len(rows) == 90 and sum(len(r["models"]) for r in rows) == 6000
     assert p.sql(selected_sql, ([r["batch_id"] for r in rows],), owner=True) == 0
 
-    # 1059 is limited to the six reviewed wave-1 depth-1 opening pairs. A prior
-    # selection or job must fail without enabling any registered Sales scope.
+    # 1059 opens every wave-1 canary pair (six arms across all five depths).
+    # The full Sales cohort must remain idle before the canary is enabled.
     sales_opening = {
-        "1186533872aa20f0352e888b5a1b2cf233bc277f77f4a1663bd154bb2833583f":
-            ("pool-8c892773aa4cc966bffb29eb177ca6d0bde3efc1b6c57fb03304113f2c0bf30d", 2978),
-        "381d1a6e3fe2c2ea0124cb94cbde2da99b73f1d56ee40a8263ab2c5d279acf83":
-            ("pool-c96a951302bd7ad75646c10c2f55997b18e65169b7c759032341d1f3635febc3", 23816),
-        "3bb4a098db12f580af01357e3d96dd46e42ae7c7f95ce37b35b40a8d472fc329":
-            ("pool-3b60263b236ee1768a047bff2c33f9fe23f40fd537cab004ddc1d97c54fc1d12", 48048),
-        "b14672b0093eda8230584494d25e31c0d17b71ae409accec75e387ca915aad2d":
-            ("pool-85fe22c87171a6232d4906bcae3d1d1f2c7e8d8e3cbecc2657c7af88d2091c2f", 192186),
-        "a655d9fbe975b4d0d9e8d2d89c4c4e46030bf0fc3ba5243f729e9d1a6d4dca5e":
-            ("pool-41f88e6ab6c7be7943430ec1a1117bd42fa41db666d4a9cc8f22d4c33a1708ec", 3166),
-        "8d22030b1858bbed33915a7cfb314207fa86714ac8c70afaa7d6fe1f5ad10b7e":
-            ("pool-a4f9656e81754067913d42621527eb007563b61985c6af159db24ef914975c48", 23816),
+        "1186533872aa20f0352e888b5a1b2cf233bc277f77f4a1663bd154bb2833583f": "pool-8c892773aa4cc966bffb29eb177ca6d0bde3efc1b6c57fb03304113f2c0bf30d",
+        "381d1a6e3fe2c2ea0124cb94cbde2da99b73f1d56ee40a8263ab2c5d279acf83": "pool-c96a951302bd7ad75646c10c2f55997b18e65169b7c759032341d1f3635febc3",
+        "3bb4a098db12f580af01357e3d96dd46e42ae7c7f95ce37b35b40a8d472fc329": "pool-3b60263b236ee1768a047bff2c33f9fe23f40fd537cab004ddc1d97c54fc1d12",
+        "b14672b0093eda8230584494d25e31c0d17b71ae409accec75e387ca915aad2d": "pool-85fe22c87171a6232d4906bcae3d1d1f2c7e8d8e3cbecc2657c7af88d2091c2f",
+        "a655d9fbe975b4d0d9e8d2d89c4c4e46030bf0fc3ba5243f729e9d1a6d4dca5e": "pool-41f88e6ab6c7be7943430ec1a1117bd42fa41db666d4a9cc8f22d4c33a1708ec",
+        "8d22030b1858bbed33915a7cfb314207fa86714ac8c70afaa7d6fe1f5ad10b7e": "pool-a4f9656e81754067913d42621527eb007563b61985c6af159db24ef914975c48",
+        "b6f7a9e4a2a882d34fcf9a50628de5541dfb2bd535fb4900623b535a6b09c75c": "pool-6da354aa9a0a563d64446879ca2178d69a4b4ffbbc5e7a79b380774245929d5b",
+        "5bb27e8aed2487a52cea186ac72874817b138e6e168f74e70531ce83cc623897": "pool-fde361e62d7849d3dcff137d174c96fdedea09332ac0353db6870eb90f61c71c",
+        "c9fd7fbe38e2010e7290023842b19739462c3fa04961c60915705a2fdc2699de": "pool-fcb62aa6020e0e65d301c5bb403b914c12bd6ed43cce820c42f327bb1f1a46c7",
+        "99fde2042a15960d57068c6854171c3d8a6b8ca9eef5b85150cc332ddf5a04b2": "pool-ccf627a225de566a9bebdc9aafaf5ba0e851aa40b012731ef18a1323ce87054c",
+        "8f9e5c4c63681c52f463b14f573cd026a2dc9e15c4414cccc79ae0a306d75aff": "pool-a8001c5bc04c3e3b685eafe688a7868d3ba1fe5096ccf5a122291644065dada5",
+        "44bd91b6827fa4a1cf63dd759602c13abce65deb4880220d9cb4e0fe82494452": "pool-a137debded0a8c964095742566f99a1fc1252a2a07a50f44281592f3cea43c92",
+        "884efd4b4b9ec1f5c24bc4e348d000773a2ce9ca446e4615f297932923e628ad": "pool-49a2d7257ad1072962b4324007715e76619eda491b7a7fd5c214bb40760893fa",
+        "6b40b5f4e2d2aa7c651db309df9bbc50d367ec999463493c6334f41ebc1d1e72": "pool-8c5fdb76ea82bd5d7567f85206f8d696aa716f76dfbbc891732752157108fd17",
+        "5669dd4c97dee77161b9cfc47ad37d49417149428053e72c26a1184cbc0a96e5": "pool-3d3b6427b6218c7751eb40cdc571389e7cb438e416c4118ec8e9326adb6d6285",
+        "53e695e41f45cdf4a02fc7b51170a603947c1879d329bbca9b54da8781cad2d9": "pool-8dcb8fe2bcb472e370dbdce2c4e3625ecfcb9a1d28b9763ad02887b1e4a73748",
+        "d6a630044fcc555cda0041b9e61a89ede6bd50a2d8ed88d81827751b5f2b1b8d": "pool-166df93f6af34d19273d0f9a60979a3a430783adbeca6c1921fd36743654576d",
+        "2259707ed9db145b26e5a0c6f90b7ad30b4c810283bba772784956be6331da39": "pool-8d34972bb025fc1364ad49858640c1a58b9c9e17ee5634572e64e6decd88df50",
+        "f8e3e90874ec5b2d5c5467748b6974b6fb470a9ed35054711adfda3f6d47c706": "pool-d64e470bad9491a804348186551589c03d2dbe06fc69836d324cef965be8d3d2",
+        "342d08775df013e6f6514c6ce53a500ac2f025c5d585e9965675978a506253a2": "pool-4c6691dcc8118711ac1efdae364e6d35d2d71979ccfa838b48f34ad1f26de7dc",
+        "139906c788d32d31ea4b398f5918d7d1704c680ac794b86131237799e1ab1dca": "pool-220540557db6c917e4871cdd9daf37bd05acf23ba55a8ef822814fd7348ac565",
+        "9308583f99cdde2feba5353bc56868a2d266d7103358298c534e032b965e3497": "pool-bba657f75cc10c18d711138001358547d1e775055a32a9fc89ab51df97ec62fc",
+        "82718056017c5a8e300c93487acd62c8ed3e91680677f0f546fdd5c39e40b76f": "pool-897b36a889aaa4820d8ad52d97d9e467b4971eb73c96cab6451174308992d9ff",
+        "eeddae2d29f3bd8c450ed255a1c919d9444421c961a6dfb67227f20ff6faed81": "pool-36d7580c81cba1633fcc5206b65b74eaaa0167e698ab77e3865d9bc8633a0f11",
+        "ade0b16b005cbd9193bb0a436a6f7d9cd13b9d7f41607db910e540c7ba80fa38": "pool-74abdc5f31c9f6beeeac91e73fc025b239fd8c82fd5388cc75ad1c0e67dbdeff",
+        "4f27e262cf396985a00375609b36b6025f4b0bc024a85584eda071323b15010b": "pool-f3ebeaf064ba960f7a9c2981ccdf77b42233a957284e91701e110e2ce1fddc4e",
+        "d7b5d8db3effbf25c88978be4d2ee3515ab514b98f3ff39ed4a13e0d4f8ec29b": "pool-06af2a1072ca2c9b9b7325a24f5aefef058feb953cb7e1d2b5d7cb8031423fd8",
+        "9e27320c6de535527e690da18e7b2f92183b5777d55d54d2483c72f2cc101025": "pool-7f3e913f831fe76e65ed03e3c63465d9dc6af5bac751e8846359f59ff7e9fe8e",
+        "05e60922332b2e0723ad8d08cff4f3457f0d4e99a7052c01b01bb792221524d3": "pool-87f5036ddd0ecb39d3ac3a58f5291c7e3203b844866359c865117bac9d2d57ab",
+        "03b5c31a2f4f102d3e5eaa416e7e8e5d2a92eb9a0b793f78b04c96f86eb2641e": "pool-b8da9e7b9aab6312ec6ff769e5d59cb809cd4008a047eab2d0c1519103fe7f25",
     }
-    assert len(sales_opening) == 6 and sum(cap for _, cap in sales_opening.values()) == 294010
+    assert len(sales_opening) == 30
     opening_batches = [batch for batch, _ in sales_opening.values()]
-    assert len(set(opening_batches)) == 6
-    opening_row = next(r for r in rows if r["batch_id"] == opening_batches[0])
+    assert len(set(opening_batches)) == 30
+    opening_rows = [r for r in rows if r["batch_id"] in opening_batches]
+    opening_models = {r["models"][0] for r in opening_rows}
+    opening_depth_model = {
+        (int(r["scenario_ids"][0].split("d", 1)[1].split("-", 1)[0]), r["models"][0])
+        for r in opening_rows
+    }
+    assert len(opening_rows) == 30 and len(opening_models) == 6
+    assert opening_depth_model == {(depth, model) for depth in range(1, 6) for model in opening_models}
+    all_sales_batches = [r["batch_id"] for r in rows]
+    unrelated_row = next(r for r in rows
+                         if r["scenario_ids"][0].startswith("Sales1000w2d1-")
+                         and r["models"][0] == ranked_campaign.MINI)
+    assert unrelated_row["batch_id"] not in opening_batches
     p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
-          "VALUES(%s,0,0,%s)", (opening_row["batch_id"], opening_row["budgets"][opening_row["models"][0]]),
+          "VALUES(%s,0,0,%s)", (unrelated_row["batch_id"], unrelated_row["budgets"][unrelated_row["models"][0]]),
           owner=True)
-    with pytest.raises(p.driver.Error, match="opening pairs have prior activity"):
+    with pytest.raises(p.driver.Error, match="Sales 1000 cohort has prior activity"):
         install(p, 1059)
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' "
                  "AND enabled", owner=True) == 0
-    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (opening_row["batch_id"],), owner=True)
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (unrelated_row["batch_id"],), owner=True)
 
-    opening_routes = p.sql("SELECT route_map FROM collection_evaluation_rosters WHERE batch_id=%s",
-                           (opening_row["batch_id"],), owner=True)
+    unrelated_routes = p.sql("SELECT route_map FROM collection_evaluation_rosters WHERE batch_id=%s",
+                             (unrelated_row["batch_id"],), owner=True)
     p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
-          "VALUES(%s,0,0,%s)", (opening_row["batch_id"], opening_row["budgets"][opening_row["models"][0]]),
+          "VALUES(%s,0,0,%s)", (unrelated_row["batch_id"], unrelated_row["budgets"][unrelated_row["models"][0]]),
           owner=True)
-    opening_job = claim_eval(opening_row["batch_id"], opening_row["harness_commit"],
-                             opening_row["scenario_ids"], opening_row["models"],
-                             opening_row["budgets"], opening_routes, opening_row["models"][0])
-    assert opening_job and opening_job["slot"] == 0
-    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (opening_row["batch_id"],), owner=True)
-    with pytest.raises(p.driver.Error, match="opening pairs have prior activity"):
+    unrelated_job = claim_eval(unrelated_row["batch_id"], unrelated_row["harness_commit"],
+                               unrelated_row["scenario_ids"], unrelated_row["models"],
+                               unrelated_row["budgets"], unrelated_routes, unrelated_row["models"][0])
+    assert unrelated_job and unrelated_job["slot"] == 0
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s", (unrelated_row["batch_id"],), owner=True)
+    with pytest.raises(p.driver.Error, match="Sales 1000 cohort has prior activity"):
         install(p, 1059)
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' "
                  "AND enabled", owner=True) == 0
-    p.sql("DELETE FROM collection_governed_jobs WHERE job_id=%s", (opening_job["job_id"],), owner=True)
-    p.sql("DELETE FROM collection_jobs WHERE job_id=%s", (opening_job["job_id"],), owner=True)
+    p.sql("DELETE FROM collection_governed_jobs WHERE job_id=%s", (unrelated_job["job_id"],), owner=True)
+    p.sql("DELETE FROM collection_jobs WHERE job_id=%s", (unrelated_job["job_id"],), owner=True)
 
     before_1059 = p.sql(scopes_sql, owner=True)
     expected_1059 = set(sales_opening)
@@ -4099,12 +4129,12 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                           for k, v in before_1059.items()}
     assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
                  "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' AND enabled",
-                 owner=True) == [6, 12, 294010]
+                 owner=True) == [30, 60, 5476308]
     assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' "
-                 "AND NOT enabled", owner=True) == 420
-    assert p.sql(selected_sql, (opening_batches,), owner=True) == 0
+                 "AND NOT enabled", owner=True) == 396
+    assert p.sql(selected_sql, (all_sales_batches,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)",
-                 (opening_batches,), owner=True) == 0
+                 (all_sales_batches,), owner=True) == 0
     for depth in (2, 1):
         b = next(r for r in rows if r["scenario_ids"][0] == f"Sales1000w1d{depth}-s1"
                  and r["models"][0] == ranked_campaign.MINI)

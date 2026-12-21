@@ -4154,6 +4154,87 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
             assert job["reward_rate_bps"] == 13000 and job["price_microusd"] == 0
             settle_eval(job, routes[ranked_campaign.MINI], f"sales-{depth}-{slot}", roster=batch,
                         other_roster=first_astra.batch_id(), plain_refused=True,
-                        extra_turn_allowed=depth == 2 and slot == 0,
-                        extra_turn_blocked=depth == 1 and slot == 1)
+                        extra_turn_allowed=depth == 2 and slot == 0)
         assert not sales_claim()
+
+    # 1060 remains held until each of the 30 wave-1 canary batches has both accepted
+    # slots and a verified native generator bill. These are disposable local receipts.
+    canary_sql = "SELECT public.collection_evaluation_canary_complete_v1(%s)"
+    complete_canaries = sum(bool(p.sql(canary_sql, (batch,), owner=True)) for batch in opening_batches)
+    assert complete_canaries == 2
+    with pytest.raises(p.driver.Error, match="requires complete billed canary proof"):
+        install(p, 1060)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' "
+                 "AND enabled", owner=True) == 30
+
+    batch_by_id = {r["batch_id"]: r for r in rows}
+    for canary_batch in opening_batches:
+        if p.sql(canary_sql, (canary_batch,), owner=True):
+            continue
+        b = batch_by_id[canary_batch]
+        model = b["models"][0]
+        routes = p.sql("SELECT route_map FROM collection_evaluation_rosters WHERE batch_id=%s",
+                       (canary_batch,), owner=True)
+        assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=%s",
+                     (canary_batch,), owner=True) == 0
+        for slot in (0, 1):
+            p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
+                  "VALUES(%s,%s,0,%s) ON CONFLICT (batch_id,slot) DO NOTHING",
+                  (canary_batch, slot, b["budgets"][model]), owner=True)
+            job = claim_eval(canary_batch, b["harness_commit"], b["scenario_ids"], b["models"],
+                             b["budgets"], routes, model)
+            assert job and job["slot"] == slot and job["attempt"] == 1
+            settle_eval(job, routes[model], f"sales-wave1-{canary_batch[-8:]}-{slot}", roster=canary_batch,
+                        other_roster=first_astra.batch_id(), plain_refused=True)
+        assert p.sql(canary_sql, (canary_batch,), owner=True) is True
+
+    assert all(p.sql(canary_sql, (batch,), owner=True) is True for batch in opening_batches)
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s) "
+                 "AND public.collection_verified_generator_bill_v1(job_id) IS NOT NULL",
+                 (opening_batches,), owner=True) == 60
+    remainder_hashes = p.sql(
+        "SELECT array_agg(scope_sha256 ORDER BY scope_sha256) FROM arena_ops.approved_scopes "
+        "WHERE purpose LIKE 'Sales 1000 dev1 wave 1 depth %%' "
+        "AND purpose NOT LIKE '%% part 1'", owner=True)
+    assert len(remainder_hashes) == 42
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+                 "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1 wave 1 depth %%' "
+                 "AND purpose NOT LIKE '%% part 1'", owner=True) == [42, 540, 25024619]
+    assert p.sql(
+        "SELECT jsonb_build_array("
+        "count(DISTINCT substring(purpose from 'depth ([0-9]+)')), "
+        "count(DISTINCT substring(purpose from 'depth [0-9]+ ([^ ]+)')), "
+        "count(DISTINCT substring(purpose from 'depth ([0-9]+)')||'|'||"
+        "substring(purpose from 'depth [0-9]+ ([^ ]+)')), "
+        "min(substring(purpose from 'depth ([0-9]+)')::integer), "
+        "max(substring(purpose from 'depth ([0-9]+)')::integer)) "
+        "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1 wave 1 depth %%' "
+        "AND purpose NOT LIKE '%% part 1'", owner=True) == [4, 6, 24, 1, 4]
+
+    # A queued slot outside the 30 already completed canaries stops the release.
+    target_batch = opening_batches[0]
+    target_row = batch_by_id[target_batch]
+    target_model = target_row["models"][0]
+    p.sql("INSERT INTO collection_selected_slots(batch_id,slot,work_rank,draw_cap) VALUES(%s,2,0,%s)",
+          (target_batch, target_row["budgets"][target_model]), owner=True)
+    with pytest.raises(p.driver.Error, match="remainder has prior activity"):
+        install(p, 1060)
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE scope_sha256=ANY(%s) AND enabled",
+                 (remainder_hashes,), owner=True) == 0
+    p.sql("DELETE FROM collection_selected_slots WHERE batch_id=%s AND slot=2", (target_batch,), owner=True)
+
+    before_1060 = p.sql(scopes_sql, owner=True)
+    expected_1060 = set(sales_opening) | set(remainder_hashes)
+    for _ in range(2):
+        install(p, 1060)
+    after_1060 = p.sql(scopes_sql, owner=True)
+    assert after_1060 == {k: dict(v, enabled=True) if k in expected_1060 else v
+                          for k, v in before_1060.items()}
+    assert p.sql("SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+                 "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' AND enabled",
+                 owner=True) == [72, 600, 30500927]
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales 1000 dev1%%' "
+                 "AND NOT enabled", owner=True) == 354
+    assert p.sql(selected_sql, (all_sales_batches,), owner=True) == 60
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)",
+                 (all_sales_batches,), owner=True) == 60

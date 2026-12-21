@@ -3769,3 +3769,47 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                     p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
                           (held_path.read_text(encoding="utf-8"),), owner=True)
     assert p.sql(selected_sql, (nano_ids,), owner=True) == 0
+
+    # 1053 opens only slots 2-9, following an independently verified opening pair.
+    first_id = first.batch_id()
+    with pytest.raises(p.driver.Error, match="exact N00329 canary selection"):
+        install(p, 1053)
+    with TemporaryDirectory() as receipt_dir:
+        path = Path(receipt_dir) / "N00329-canary.json"
+        assert scorecard_plan(first.load(first.manifest()), 0, path)["scope_sha256"] == first_receipt
+        result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                       (path.read_text(encoding="utf-8"),), owner=True)
+    assert result["changed_count"] == 2
+    cases = [first.scenario_for(i) for i in range(first.COUNT)]
+    for slot in (0, 1):
+        with pytest.raises(p.driver.Error, match="canary has not completed"):
+            install(p, 1053)
+        job = claim_eval(first_id, first.SOURCE, cases, [first.MODEL] * first.COUNT,
+                         {first.MODEL: first.CAP_MICROUSD}, first.ROUTES, first.MODEL)
+        assert job and (job["slot"], job["attempt"]) == (slot, 1)
+        settle_eval(job, first.ROUTES[first.MODEL], f"nano5-n00329-{slot}", roster=first_id,
+                    other_roster=nano_ids[1], plain_refused=True)
+    with pytest.raises(p.driver.Error, match="both signed N00329 canary receipts"):
+        install(p, 1053)
+    assert p.sql(scopes_sql, owner=True) == after_1052
+
+    # Exercise the success path with the exact hashes of the local fixture only.
+    body = (Path(__file__).resolve().parents[2] / "scripts" /
+            "1053-approve-base-skill-nano5-n00329-remainder.sql").read_text()
+    for slot, pin in enumerate((
+        "457b75933967fce59acee904fe00f5c5e2001de3706e8ad17d02ef272c7fbe4b",
+        "2a52dcec13e1d362db1008b250776846552a5bfccc52cb76aab0489fe88d5572",
+    )):
+        local_pin = p.sql(
+            "SELECT encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex') "
+            "FROM collection_vault_dispatches d JOIN collection_jobs j USING(job_id) "
+            "WHERE j.batch_id=%s AND j.slot=%s", (first_id, slot), owner=True)
+        assert body.count(pin) == 1 and local_pin != pin
+        body = body.replace(pin, local_pin)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("set role rate_test_migrator")
+        cur.execute(body)
+    after_remainder = p.sql(scopes_sql, owner=True)
+    assert after_remainder == {k: dict(v, enabled=True) if k == remainder_receipt else v
+                               for k, v in after_1052.items()}
+    assert p.sql(selected_sql, (nano_ids,), owner=True) == 2

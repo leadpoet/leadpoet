@@ -4308,3 +4308,75 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert after_remainder == {k: dict(v, enabled=True) if k == remainder_astra_receipt else v
                                for k, v in after_1057.items()}
     assert p.sql(selected_sql, (astra_ids,), owner=True) == 2
+
+    # 1062 holds the next three first pairs until all ten G00330 decisions
+    # have their original accepted, billed, signed and pinned evidence.
+    after_1061 = p.sql(scopes_sql, owner=True)
+    with pytest.raises(p.driver.Error, match="exact ten G00330 selections"):
+        install(p, 1062)
+    assert p.sql(scopes_sql, owner=True) == after_1061
+    with TemporaryDirectory() as receipt_dir:
+        path = Path(receipt_dir) / "G00330-remainder.json"
+        assert scorecard_plan(first_astra.load(first_astra.manifest()), 2, path)["scope_sha256"] == \
+            remainder_astra_receipt
+        result = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                       (path.read_text(encoding="utf-8"),), owner=True)
+    assert result["changed_count"] == 8
+    for slot in range(2, first_astra.COUNT):
+        job = claim_eval(first_id, first_astra.SOURCE, cases, [first_astra.MODEL] * first_astra.COUNT,
+                         {first_astra.MODEL: first_astra.CAP_MICROUSD}, first_astra.ROUTES, first_astra.MODEL)
+        assert job and (job["slot"], job["attempt"]) == (slot, 1)
+        settle_eval(job, first_astra.ROUTES[first_astra.MODEL], f"astra-g00330-{slot}", roster=first_id,
+                    other_roster=astra_ids[1], plain_refused=True)
+    assert p.sql(selected_sql, (astra_ids,), owner=True) == 10
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (astra_ids,), owner=True) == 10
+
+    # The pinned hashes are from the offline verified archive. Disposable PG
+    # fixtures intentionally use different local receipts, so the raw script
+    # must refuse them before the test substitutes each local hash below.
+    g00330_pins = (
+        "0f0b008e95de58e1093888626dc350481daa081b6ca416ef3a08fce7d4ee4ea8",
+        "7b71cfbd0b9c51b14feadde5a34126e4c7ef63eefb1ba4dd4cfb0958f1ab37d5",
+        "2b6f5efaa8f42408e3c03f00219822cb4c039bc9c9d5539cdd3250eee03fcd1e",
+        "f07f36e5869f93ae1dfb71679e934cd1618240032a44c63f2de1331e95f9dd2d",
+        "677d83bec739b4b0c231f544e76eec4a88b2256775958f9069f35de5b9c76ad5",
+        "54baf6bc3b427bebdc9d8f3b4896cbb692d936b8e9d60d5676ea88db4d22b42a",
+        "240c6918ee930b2f6ccd4edbc2feaf7060bb3a634068fb68f8a1ca3081657c50",
+        "414dc48edac438756161c0e116202b18c5710502daa15c2d16149c5b5fdfff1b",
+        "60baec95f3c565842d58e49e7a2bf4414506bf10f579cabbcea0610eb7604689",
+        "72efead1ef3a4b583488860886fe06028e7310d401406e3adb6df660f70a1d82",
+    )
+    raw_body = (Path(__file__).resolve().parents[2] / "scripts" /
+                "1062-approve-base-skill-astra-next-three-canaries.sql").read_text()
+    assert all(raw_body.count(pin) == 1 for pin in g00330_pins)
+    with pytest.raises(p.driver.Error, match="signed receipt set differs"):
+        install(p, 1062)
+    assert p.sql(scopes_sql, owner=True) == after_1061
+
+    body = raw_body
+    for slot, pin in enumerate(g00330_pins):
+        local_pin = p.sql(
+            "SELECT encode(sha256(convert_to(d.receipt::text,'UTF8')),'hex') "
+            "FROM collection_vault_dispatches d JOIN collection_jobs j USING(job_id) "
+            "WHERE j.batch_id=%s AND j.slot=%s", (first_id, slot), owner=True)
+        assert local_pin and local_pin != pin and body.count(pin) == 1
+        body = body.replace(pin, local_pin)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        cur.execute("set role rate_test_migrator")
+        cur.execute(body)
+
+    expected_1062 = {scope for scope, row in after_1061.items() if row["enabled"]}
+    expected_1062.update(expected_astra_receipts[prefix][0] for prefix in ("G01330", "G02330", "G03330"))
+    after_1062 = p.sql(scopes_sql, owner=True)
+    assert after_1062 == {k: dict(v, enabled=True) if k in expected_1062 else v
+                          for k, v in after_1061.items()}
+    assert p.sql("SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE "
+                 "'SN71 base-skill GPT-6.3 Astra low %%' AND enabled", owner=True) == 5
+    assert p.sql(selected_sql, (astra_ids,), owner=True) == 10
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (astra_ids,), owner=True) == 10
+    assert p.sql("SELECT count(*) FROM arena_ops.priority_audit a JOIN arena_ops.approved_scopes s "
+                 "USING(scope_sha256) WHERE s.purpose LIKE 'SN71 base-skill GPT-6.3 Astra low %%'",
+                 owner=True) == 2
+    with pytest.raises(p.driver.Error, match="only the two completed G00330 scopes enabled"):
+        install(p, 1062)
+    assert p.sql(scopes_sql, owner=True) == after_1062

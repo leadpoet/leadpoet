@@ -4079,7 +4079,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         "03b5c31a2f4f102d3e5eaa416e7e8e5d2a92eb9a0b793f78b04c96f86eb2641e": "pool-b8da9e7b9aab6312ec6ff769e5d59cb809cd4008a047eab2d0c1519103fe7f25",
     }
     assert len(sales_opening) == 30
-    opening_batches = [batch for batch, _ in sales_opening.values()]
+    opening_batches = list(sales_opening.values())
     assert len(set(opening_batches)) == 30
     opening_rows = [r for r in rows if r["batch_id"] in opening_batches]
     opening_models = {r["models"][0] for r in opening_rows}

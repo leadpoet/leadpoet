@@ -42,7 +42,7 @@ DECLARE
     ['pool-06af2a1072ca2c9b9b7325a24f5aefef058feb953cb7e1d2b5d7cb8031423fd8','thinkingmachines/inkling-2-mini','d7b5d8db3effbf25c88978be4d2ee3515ab514b98f3ff39ed4a13e0d4f8ec29b','Sales 1000 dev1 wave 1 depth 5 thinkingmachines/inkling-2-mini 06af2a1072ca part 1','21156'],
     ['pool-7f3e913f831fe76e65ed03e3c63465d9dc6af5bac751e8846359f59ff7e9fe8e','meta/muse-glimmer-1.5','9e27320c6de535527e690da18e7b2f92183b5777d55d54d2483c72f2cc101025','Sales 1000 dev1 wave 1 depth 5 meta/muse-glimmer-1.5 7f3e913f831f part 1','169212'],
     ['pool-87f5036ddd0ecb39d3ac3a58f5291c7e3203b844866359c865117bac9d2d57ab','anthropic/claude-haiku-5.5','05e60922332b2e0723ad8d08cff4f3457f0d4e99a7052c01b01bb792221524d3','Sales 1000 dev1 wave 1 depth 5 anthropic/claude-haiku-5.5 87f5036ddd0e part 1','323792'],
-    ['pool-b8da9e7b9aab6312ec6ff769e5d59cb809cd4008a047eab2d0c1519103fe7f25','anthropic/claude-sonnet-5.5','03b5c31a2f4f102d3e5eaa416e7e8e5d2a92eb9a0b793f78b04c96f86eb2641e','Sales 1000 dev1 wave 1 depth 5 anthropic/claude-sonnet-5.5 b8da9e7b9aab part 1','1295160'],
+    ['pool-b8da9e7b9aab6312ec6ff769e5d59cb809cd4008a047eab2d0c1519103fe7f25','anthropic/claude-sonnet-5.5','03b5c31a2f4f102d3e5eaa416e7e8e5d2a92eb9a0b793f78b04c96f86eb2641e','Sales 1000 dev1 wave 1 depth 5 anthropic/claude-sonnet-5.5 b8da9e7b9aab part 1','1295160']
   ];
   batches text[] := ARRAY[]::text[];
   hashes text[] := ARRAY[]::text[];

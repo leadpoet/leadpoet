@@ -1,4 +1,4 @@
-"""The named safety-retention allowance: GPT-6.2 Sol on the contact-P10, contact-P9 and heldout-P8 panels and the frozen synthetic email batch.
+"""Named safety-retention allowances for frozen synthetic evaluation rosters.
 
 Gavin approved Sol's azure rosters (sol_p10, sol_p9, sol_p8) on December 14 and extended the allowance to
 Sol's openai route for the same three panels on December 15 (sol_openai_p10, sol_openai_p9, sol_openai_p8).
@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from lab_arena import collection_p_panel_spec as spec
+from lab_arena import broker, collection_base_skills, collection_p_panel_spec as spec
 from lab_arena import collection_p_panel_worker as worker
 from lab_arena import collection_prices as prices
 from lab_arena import collection_vault
@@ -46,8 +46,15 @@ def _catalog(safety, *, models=None):
         limits = ranked_campaign.provider_policy(model)["max_price"]
         row = {"model_id": model, "tag": route, "name": "Provider | " + revision, "status": 0,
                "provider_name": "Provider",
-               "supported_parameters": ["response_format", "structured_outputs", "max_tokens", "tools", "reasoning"],
+               "supported_parameters": ["response_format", "structured_outputs", "max_tokens", "tools", "reasoning",
+                                        "reasoning_effort"],
                "pricing": {"prompt": str(limits["prompt"] / 2_000_000), "completion": str(limits["completion"] / 2_000_000)}}
+        if model == ranked_campaign.ASTRA:
+            row["max_completion_tokens"] = 32768
+            row["pricing"]["overrides"] = [{
+                "min_prompt_tokens": 272000, "prompt": "0.000016", "completion": "0.00006",
+                "input_cache_read": "0.0000008", "input_cache_write": "0.00002",
+            }]
         return io.BytesIO(json.dumps({"data": {"id": model, "endpoints": [row]}}).encode())
     return read
 
@@ -96,6 +103,39 @@ def test_the_allowlist_names_sol_on_three_panels_on_azure_and_openai_only():
     for stage in spec.ALL_STAGES:
         if stage not in spec.SOL_STAGES:
             assert not set(spec.SOL_MANIFEST_FIELDS) & set(spec.plan(stage)[0])
+
+
+def test_only_the_four_frozen_astra_rosters_may_use_the_named_tier(monkeypatch):
+    from lab_arena import collection_base_skills
+    from lab_arena.collection_governor import GovernedIntake
+
+    assert len(collection_base_skills.ASTRA_ROSTERS) == 4
+    assert {r.ID for r in collection_base_skills.ASTRA_ROSTERS} == prices.ASTRA_SAFETY_RETENTION_ROSTERS
+    assert all(r.MODEL == ranked_campaign.ASTRA and r.MAX_TOKENS == 32768 for r in collection_base_skills.ASTRA_ROSTERS)
+    for roster in collection_base_skills.ASTRA_ROSTERS:
+        assert prices.safety_retention_allowed(roster.ID, roster.ROUTES, ranked_campaign.ASTRA)
+        assert not prices.safety_retention_allowed(roster.ID, {ranked_campaign.ASTRA: "other/openai"}, ranked_campaign.ASTRA)
+        assert not prices.safety_retention_allowed(roster.ID, roster.ROUTES, ranked_campaign.ASTRA, correction=True)
+        table = endpoint_prices(roster.ROUTES, models=[ranked_campaign.ASTRA], roster=roster.ID,
+                                open_url=_catalog(True, models=roster.ROUTES))
+        assert table["safety_retention"] == {"roster": roster.ID, "models": [ranked_campaign.ASTRA]}
+        expected = dict.fromkeys(broker.PRICED_COMPONENTS, "0")
+        expected.update(prompt="0.000008", completion="0.00004")
+        assert table["models"][ranked_campaign.ASTRA] == expected
+
+        seen = []
+        def quote(routes, *, models, roster=None, **kwargs):
+            seen.append((routes, models, roster, kwargs))
+            return {"models": {ranked_campaign.ASTRA: {"prompt": "0"}}}
+
+        monkeypatch.setattr("lab_arena.collection_governor.endpoint_prices", quote)
+        intake = GovernedIntake(None, None, 1, roster.ROUTES, lambda: 1)
+        assert intake.prices(ranked_campaign.ASTRA, roster=roster.ID)["models"][ranked_campaign.ASTRA]["prompt"] == "0"
+        assert seen == [(roster.ROUTES, [ranked_campaign.ASTRA], roster.ID, {})]
+
+    for invalid in ("base-skills-astra-g00-a330x", "sol_p10", None):
+        assert not prices.safety_retention_allowed(invalid, collection_base_skills.ASTRA_ROSTERS[0].ROUTES,
+                                                   ranked_campaign.ASTRA)
 
 
 @pytest.mark.parametrize("roster", spec.SOL_STAGES)
@@ -217,6 +257,21 @@ def test_the_vault_prices_a_roster_only_on_its_own_route_and_never_standing(monk
         with pytest.raises(ValueError, match="invalid_route"):
             collection_vault.route_prices(SOL, route, 5, roster="sol_openai_p9")
     collection_vault.route_prices.cache_clear()
+
+
+@pytest.mark.parametrize("roster", collection_base_skills.ASTRA_ROSTERS)
+def test_the_vault_prices_astra_only_on_its_frozen_roster_route(monkeypatch, roster):
+    seen = []
+    monkeypatch.setattr(collection_vault, "endpoint_prices",
+                        lambda routes, **kw: seen.append((routes, kw)) or {"models": {ranked_campaign.ASTRA: {"prompt": "0"}}})
+    collection_vault.route_prices.cache_clear()
+    try:
+        assert collection_vault.route_prices(ranked_campaign.ASTRA, "openai", 1, roster=roster.ID) == {"prompt": "0"}
+        assert seen == [(roster.ROUTES, {"models": [ranked_campaign.ASTRA], "roster": roster.ID})]
+        with pytest.raises(ValueError, match="invalid_route"):
+            collection_vault.route_prices(ranked_campaign.ASTRA, "other/openai", 2, roster=roster.ID)
+    finally:
+        collection_vault.route_prices.cache_clear()
 
 
 def test_the_worker_prices_only_a_sol_roster_under_its_name():

@@ -117,8 +117,10 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
     from lab_arena.collection_judge import QUALIFICATION_JUDGES
     from lead_order_vault import icp_fit
     if roster is not None:
-        from lab_arena import collection_email_rl, collection_p_panel_spec
+        from lab_arena import collection_base_skills, collection_email_rl, collection_p_panel_spec
+        base_skill = next((item for item in collection_base_skills.ASTRA_ROSTERS if item.ID == roster), None)
         routes = (collection_email_rl.routes("sol") if roster == collection_email_rl.SOL_SAFETY_BATCH
+                  else base_skill.ROUTES if base_skill is not None
                   else collection_p_panel_spec.stage_routes(roster))
         if correction or standing or routes.get(model) != route:
             raise ValueError("standing_vault_invalid_route")
@@ -456,6 +458,15 @@ def consume(database, document, caller):
             if not isinstance(history, list) or history:
                 raise ValueError("standing_vault_invalid_evaluation_wire")
             scorecard_batch = scorecard.batch_id()
+            if base_skill and scorecard in collection_base_skills.ASTRA_ROSTERS:
+                # Pricing and the ZDR allowance follow the exact roster matched
+                # by request hash, never a caller-supplied roster label.
+                size = document.get("wire_bytes")
+                if (type(size) is not int or size <= 0
+                        or broker.REQUEST_TOKEN_OVERHEAD + broker.TOKENS_PER_CHAR_BOUND * size
+                        >= ranked_campaign.ASTRA_LONG_CONTEXT):
+                    raise ValueError("standing_vault_invalid_evaluation_wire")
+                priced_roster = scorecard.ID
             # Only exact extended-output rosters on their already verified wires.
             if base_skill and scorecard.MAX_TOKENS == 32768:
                 if model == ranked_campaign.INTELLECT_4:
@@ -468,6 +479,8 @@ def consume(database, document, caller):
                     extended_scorecard = scorecard in collection_base_skills.FLASH5_ROSTERS
                 elif model == ranked_campaign.MISTRAL_5_NANO:
                     extended_scorecard = scorecard in collection_base_skills.NANO5_ROSTERS
+                elif model == ranked_campaign.ASTRA:
+                    extended_scorecard = scorecard in collection_base_skills.ASTRA_ROSTERS
                 elif model in (ranked_campaign.MINI, ranked_campaign.INKLING_SMALL):
                     extended_scorecard = scorecard in (
                         collection_base_skills.MINI_OUTPUT_ROSTERS + collection_base_skills.MINI_REASONING_ROSTERS

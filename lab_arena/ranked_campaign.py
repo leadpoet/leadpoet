@@ -21,6 +21,8 @@ INKLING_SMALL = "thinkingmachines/inkling-2-small"
 INTELLECT_4 = "prime-intellect/intellect-4"
 MUSE_GLIMMER = "meta/muse-glimmer-1.5"
 MISTRAL_5_FLASH = "mistralai/mistral-5-flash"
+ASTRA = "openai/gpt-6.3-astra"
+ASTRA_LONG_CONTEXT = 272_000
 MISTRAL_5_NANO = "mistralai/mistral-5-nano"
 # The open-serving contact-P9 screen (Poet card open-serving-p9-screen-2026-12-16) runs these two only on
 # their own P-panel rosters (P_PANEL_SERVING_ROUTES), so they are not in ALL_ROUTES either.
@@ -201,11 +203,12 @@ P_PANEL_PRO_SERVING_PICK_ROUTES = tuple(
 SCORECARD_ROUTES = {**SKILL_ROUTES, **P_PANEL_FLASH_1214_PARASAIL_ROUTES,
                     INKLING_SMALL: ALL_ROUTES[INKLING_SMALL], INTELLECT_4: "primeintellect/mxfp8",
                     MUSE_GLIMMER: "deepinfra/fp4", MISTRAL_5_FLASH: "mistral/zdr",
-                    MISTRAL_5_NANO: "mistral/zdr"}
+                    MISTRAL_5_NANO: "mistral/zdr", ASTRA: "openai"}
 EVALUATION_ROUTE_SETS = (
     {INTELLECT_4: SCORECARD_ROUTES[INTELLECT_4]},
     {MUSE_GLIMMER: SCORECARD_ROUTES[MUSE_GLIMMER]},
     {MISTRAL_5_FLASH: SCORECARD_ROUTES[MISTRAL_5_FLASH]},
+    {ASTRA: SCORECARD_ROUTES[ASTRA]},
     {MISTRAL_5_NANO: SCORECARD_ROUTES[MISTRAL_5_NANO]},
     {INKLING_SMALL: ALL_ROUTES[INKLING_SMALL]},
     {SONNET: ALL_ROUTES[SONNET]}, *({m: tag} for m, tag in SKILL_ROUTES.items()),
@@ -238,6 +241,7 @@ REVISIONS = {
     INTELLECT_4: "prime-intellect/intellect-4-20261218",
     MUSE_GLIMMER: "meta/muse-glimmer-1.5-20261218",
     MISTRAL_5_FLASH: "mistralai/mistral-5-flash-20261217",
+    ASTRA: "openai/gpt-6.3-astra-20261211",
     MISTRAL_5_NANO: "mistralai/mistral-5-nano-20261217",
     LUNA: LUNA + "-20260922",
     HAIKU: HAIKU + "-20261007",
@@ -321,6 +325,7 @@ PRICE_LIMITS = {
     INTELLECT_4: (0.1, 0.4),
     MUSE_GLIMMER: (0.3, 1.2),
     MISTRAL_5_FLASH: (0.105, 0.30),
+    ASTRA: (8, 40),
     MISTRAL_5_NANO: (0.0525, 0.15),
     # Azure's 272k-prompt tier is the ceiling, as for Sol.
     LUNA: (0.2, 0.75),
@@ -429,6 +434,16 @@ def validate_catalog(model, endpoint, route=None):
     # Reject any unreviewed override shape or tier exceeding the request max_price ceiling.
     limits = max_price(model, route)
     overrides = prices.get("overrides")
+    if model == ASTRA:
+        limit = endpoint.get("max_completion_tokens")
+        if (route != "openai" or type(limit) is not int or limit < 32768
+                or not {"reasoning", "reasoning_effort"} <= supported):
+            raise ValueError("Astra route, output allowance or reasoning controls changed")
+        # The four digest-pinned blocks fit below this tier even counting one token per byte.
+        if overrides != [{"min_prompt_tokens": ASTRA_LONG_CONTEXT, "prompt": "0.000016", "completion": "0.00006",
+                          "input_cache_read": "0.0000008", "input_cache_write": "0.00002"}]:
+            raise ValueError("Astra long-context tariff changed")
+        overrides = None
     if overrides:
         if model not in (SOL, SOL_6, LUNA, HAIKU, DEEPSEEK_V41_FLASH_1214) or not isinstance(overrides, list):
             raise ValueError("ranked endpoint has unknown or tiered pricing")

@@ -11,7 +11,7 @@ from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
 
 
 # R801 and R802 belong only to the four-way repair experiment.
-_EFFORTS = {"A136": "low", "R801": "medium", "R802": "high"}
+_EFFORTS = {"A330": "low", "A136": "low", "R801": "medium", "R802": "high"}
 
 
 def _unique(items):
@@ -304,9 +304,14 @@ FLASH5_ROSTERS = tuple(_domain_rosters(
 NANO5_ROSTERS = tuple(_domain_rosters(
     "base_skill_nano5_pins.json", "aad55b7c317252744f3ea1873976ab19ffc5011f1321e8eaa3da782f0690861a",
     "1ee7538961490bf08816e7a1163c06af3865519d", counts=(10, 18, 20)))
+# Only the four immutable matched blocks in Poet #205 may use Astra.
+ASTRA_ROSTERS = tuple(_domain_rosters(
+    "base_skill_astra_pins.json", "dc5ea0da552125aff4e8625ca88207276d8ccdc049d6f8c91839fb5d80e0089d",
+    "0c811aa95e6a515f3fbe0f718ee97390d91d47b8", counts=(10, 18, 20)))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
            + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS + MINI_REPAIR_ROSTERS
            + FIELD_ROSTERS + JOURNEY_ROSTERS + APPROVAL_ROSTERS + INTELLECT_ROSTERS
-           + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS + INTELLECT_I15_ROSTERS + NANO5_ROSTERS)
+           + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS + INTELLECT_I15_ROSTERS + NANO5_ROSTERS
+           + ASTRA_ROSTERS)

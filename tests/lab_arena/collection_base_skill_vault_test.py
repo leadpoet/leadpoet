@@ -29,12 +29,14 @@ def _document(roster, *, request_hash=None, route=None, tokens=None):
     }
 
 
-def _consume(monkeypatch, document, calls):
+def _consume(monkeypatch, document, calls, prices_seen=None):
     token = "base-skill-vault-token" * 4
     monkeypatch.setenv("LAB_ARENA_STANDING_VAULT", "1")
     monkeypatch.setenv("LEAD_ORDER_VAULT_CALLER_TOKEN", token)
     def evaluation_price(*args, **kwargs):
         assert kwargs.get("scorecard") is True
+        if prices_seen is not None:
+            prices_seen.append((args, kwargs))
         return dict.fromkeys(broker.PRICED_COMPONENTS, "0")
 
     monkeypatch.setattr(collection_vault, "route_prices", evaluation_price)
@@ -171,6 +173,21 @@ def test_mini_scorecard_catalog_is_distinct_from_measurement(monkeypatch):
     monkeypatch.setattr(collection_prices, "_pinned_endpoint", lambda *_: {"supported_parameters": []})
     with pytest.raises(collection_prices.CatalogError, match="structured output"):
         lookup(mini, tag, 1, scorecard=True)
+
+
+@pytest.mark.parametrize("roster", collection_base_skills.ASTRA_ROSTERS)
+def test_astra_scorecard_wire_selects_only_its_frozen_retention_roster(monkeypatch, roster):
+    calls = []
+    prices_seen = []
+    _consume(monkeypatch, _document(roster), calls, prices_seen)
+    assert calls[0][0] == "collection_consume_evaluation_request_v1"
+    assert len(prices_seen) == 1
+    args, kwargs = prices_seen[0]
+    assert args[:2] == (roster.MODEL, roster.ROUTES[roster.MODEL]) and type(args[2]) is int
+    assert kwargs == {"standing": False, "scorecard": True, "roster": roster.ID}
+    with pytest.raises(ValueError, match="invalid_evaluation_wire"):
+        _consume(monkeypatch, dict(_document(roster), wire_bytes=272000 - 16), calls, prices_seen)
+    assert len(calls) == len(prices_seen) == 1
 
 
 @pytest.mark.parametrize("roster", [

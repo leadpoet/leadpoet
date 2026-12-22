@@ -118,7 +118,8 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
     from lead_order_vault import icp_fit
     if roster is not None:
         from lab_arena import collection_base_skills, collection_email_rl, collection_p_panel_spec
-        base_skill = next((item for item in collection_base_skills.ASTRA_ROSTERS if item.ID == roster), None)
+        priced_skills = collection_base_skills.ASTRA_ROSTERS + collection_base_skills.SALES_BASETEN_ROSTERS
+        base_skill = next((item for item in priced_skills if item.ID == roster), None)
         routes = (collection_email_rl.routes("sol") if roster == collection_email_rl.SOL_SAFETY_BATCH
                   else base_skill.ROUTES if base_skill is not None
                   else collection_p_panel_spec.stage_routes(roster))
@@ -474,6 +475,8 @@ def consume(database, document, caller):
                         or broker.REQUEST_TOKEN_OVERHEAD + broker.TOKENS_PER_CHAR_BOUND * size
                         >= ranked_campaign.ASTRA_LONG_CONTEXT):
                     raise ValueError("standing_vault_invalid_evaluation_wire")
+                priced_roster = scorecard.ID
+            elif base_skill and scorecard in collection_base_skills.SALES_BASETEN_ROSTERS:
                 priced_roster = scorecard.ID
             # Only exact extended-output rosters on their already verified wires.
             if base_skill and scorecard.MAX_TOKENS == 32768:

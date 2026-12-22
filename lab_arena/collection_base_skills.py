@@ -44,6 +44,11 @@ class Roster:
     def ROUTES(self):
         if self.lane == "sales_writing" and self.MODEL == ranked.QWEN27B:
             return {self.MODEL: ranked.SALES_WRITING_QWEN_ROUTE}
+        if (self.ID == "base-skills-sales-writing-j06227" and self.prefix == "J06227"
+                and self.lane == "sales_writing" and self.MODEL == ranked.KIMI_K31_PRO):
+            # The Sales 1000 A144 matched alternate is pinned to the existing
+            # Baseten successor route. Keep this exception on this roster only.
+            return dict(ranked.SALES_BASETEN_ROUTES)
         routes = ranked.SCORECARD_ROUTES if self.MODEL in ranked.SCORECARD_ROUTES else ranked.ALL_ROUTES
         return {self.MODEL: routes[self.MODEL]}
 
@@ -324,10 +329,13 @@ SALES_WRITING_ROSTERS = tuple(_domain_rosters(
 SALES_SCREEN_ROSTERS = tuple(_domain_rosters(
     "base_skill_sales_screen_pins.json", "cc091b2ab9704b60ce298993d72f5dff34a69b6c5d7b4cc3f7f439e2def7c327",
     "905b955353cc7dfaf706258e200126efb7c955d2", counts=(12,)))
+SALES_BASETEN_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_baseten_pins.json", "a183129ca8ef2c09bb1e6ee10ed6c57cbf313a31b080de687584f4754501229e",
+    "48af219485591314b73581dd3e6efaf808926990", counts=(12,)))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
            + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS + MINI_REPAIR_ROSTERS
            + FIELD_ROSTERS + JOURNEY_ROSTERS + APPROVAL_ROSTERS + INTELLECT_ROSTERS
            + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS + INTELLECT_I15_ROSTERS + NANO5_ROSTERS
-           + ASTRA_ROSTERS + SALES_WRITING_ROSTERS + SALES_SCREEN_ROSTERS)
+           + ASTRA_ROSTERS + SALES_WRITING_ROSTERS + SALES_SCREEN_ROSTERS + SALES_BASETEN_ROSTERS)

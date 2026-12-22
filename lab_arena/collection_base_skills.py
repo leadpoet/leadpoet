@@ -50,7 +50,8 @@ class Roster:
             # Baseten successor route. Keep this exception on this roster only.
             return dict(ranked.SALES_BASETEN_ROUTES)
         if self.MODEL in ranked.SALES_227_ROUTES:
-            expected = {"J07227": ranked.TERRA_61, "J08227": ranked.GLM_52}
+            expected = {"J07227": ranked.TERRA_61, "J08227": ranked.GLM_52,
+                        "J10227": ranked.TERRA_61, "J13227": ranked.GLM_52}
             if (expected.get(self.prefix) != self.MODEL or self.lane != "sales_writing"
                     or self.ID != "base-skills-sales-writing-" + self.prefix.lower()
                     or self.COUNT != 12 or self.MAX_TOKENS != ranked.SALES_227_MAX_OUTPUT_TOKENS[self.MODEL]
@@ -130,6 +131,7 @@ class Roster:
         return ranked.wire_bytes(body.get("reasoning")) == ranked.wire_bytes(expected)
 
     def installed(self, inputs):
+        revised = self.prefix in {"J09227", "J10227", "J13227"}
         rows = self.read_block(self.inputs_directory(inputs))
         if tuple(self.freeze(rows)) != self.hashes:
             raise ValueError("skill requests changed")
@@ -142,21 +144,22 @@ class Roster:
                 policy = dict(policy, only=[self.ROUTES[self.MODEL]])
             for i, row in enumerate(rows):
                 body = row["request"]
-                if self.MODEL in ranked.SALES_227_ROUTES:
+                if revised or self.MODEL in ranked.SALES_227_ROUTES:
                     from lab_arena import broker
                     if (set(body) != {"model", "messages", "provider", "response_format", "usage", "max_tokens"}
-                            or broker.bounded_input_tokens(body) > ranked.SALES_227_MAX_INPUT_TOKENS[self.MODEL]):
+                            or broker.bounded_input_tokens(body) > 6144):
                         raise ValueError("supplemental judge request exceeds approved bounds")
                 if (body["model"] != self.MODEL or body["provider"] != policy
                         or body["max_tokens"] != self.MAX_TOKENS
                         or ranked.digest(body["response_format"]) != self.schema_for(i)
                         or not self._matches_reasoning(body)):
                     raise ValueError("domain request differs from its slot")
-        if self.MODEL in ranked.SALES_227_ROUTES:
-            # The two shuffled arms must contain the same twelve blind conversations.
+        if revised or self.MODEL in ranked.SALES_227_ROUTES:
+            # Every arm of a screen must contain its own frozen twelve conversations.
             conversations = sorted(ranked.digest(row["request"]["messages"]) for row in rows)
-            if len(set(conversations)) != 12 or ranked.digest(conversations) != (
-                    "8d4ff6ebdbc4a5af8aef7a1cc786f69aba771f6fabea8694283783d866f092f2"):
+            expected_digest = ('f62053b270f95ac1a9d55a9cd76770578936a9c05da7220d40ff86d9dd1126c1' if revised else
+                    "8d4ff6ebdbc4a5af8aef7a1cc786f69aba771f6fabea8694283783d866f092f2")
+            if len(set(conversations)) != 12 or ranked.digest(conversations) != expected_digest:
                 raise ValueError("supplemental judge conversations differ")
         return rows
 
@@ -389,10 +392,14 @@ SALES_BASETEN_ROSTERS = tuple(_domain_rosters(
 SALES_PANEL_ROSTERS = tuple(_domain_rosters(
     "base_skill_sales_panel_pins.json", "4428ea4d7bd777ef771830ea51e94657a6c501f7bdb92c02b293f8418ad880bc",
     "7868c4997090adc97f3af3286b6695ca2535c7ce", counts=(12,)))
+SALES_REVISED_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_revised_pins.json", "417bad6e49da79379a20c2534da23f0ed22ac7755bf559c3dcb05dc8bfff5fb6",
+    "e7a893c0e5ce622bd4f76275cebd1a824e978514", counts=(12,)))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
            + MINI_OUTPUT_ROSTERS + MINI_REASONING_ROSTERS + MINI_REPAIR_ROSTERS
            + FIELD_ROSTERS + JOURNEY_ROSTERS + APPROVAL_ROSTERS + INTELLECT_ROSTERS
            + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS + INTELLECT_I15_ROSTERS + NANO5_ROSTERS
-           + ASTRA_ROSTERS + SALES_WRITING_ROSTERS + SALES_SCREEN_ROSTERS + SALES_BASETEN_ROSTERS + SALES_PANEL_ROSTERS)
+           + ASTRA_ROSTERS + SALES_WRITING_ROSTERS + SALES_SCREEN_ROSTERS + SALES_BASETEN_ROSTERS
+           + SALES_PANEL_ROSTERS + SALES_REVISED_ROSTERS)

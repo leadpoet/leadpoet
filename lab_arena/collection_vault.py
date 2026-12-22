@@ -119,7 +119,7 @@ def route_prices(model, route, minute, *, correction=False, standing=False, rost
     if roster is not None:
         from lab_arena import collection_base_skills, collection_email_rl, collection_p_panel_spec
         priced_skills = (collection_base_skills.ASTRA_ROSTERS + collection_base_skills.SALES_BASETEN_ROSTERS
-                         + collection_base_skills.SALES_PANEL_ROSTERS)
+                         + collection_base_skills.SALES_PANEL_ROSTERS + collection_base_skills.SALES_REVISED_ROSTERS)
         base_skill = next((item for item in priced_skills if item.ID == roster), None)
         routes = (collection_email_rl.routes("sol") if roster == collection_email_rl.SOL_SAFETY_BATCH
                   else base_skill.ROUTES if base_skill is not None
@@ -477,11 +477,12 @@ def consume(database, document, caller):
                         >= ranked_campaign.ASTRA_LONG_CONTEXT):
                     raise ValueError("standing_vault_invalid_evaluation_wire")
                 priced_roster = scorecard.ID
-            elif base_skill and scorecard in collection_base_skills.SALES_PANEL_ROSTERS:
+            elif base_skill and scorecard in (collection_base_skills.SALES_PANEL_ROSTERS
+                                              + collection_base_skills.SALES_REVISED_ROSTERS):
                 size = document.get("wire_bytes")
                 if (type(size) is not int or size <= 0
                         or broker.REQUEST_TOKEN_OVERHEAD + broker.TOKENS_PER_CHAR_BOUND * size
-                        > ranked_campaign.SALES_227_MAX_INPUT_TOKENS[model]):
+                        > 6144):
                     raise ValueError("standing_vault_invalid_evaluation_wire")
                 priced_roster = scorecard.ID
             elif base_skill and scorecard in collection_base_skills.SALES_BASETEN_ROSTERS:

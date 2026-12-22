@@ -5089,3 +5089,87 @@ def _check_sales_panel_1073_registration(p):
             owner=True,
         ) == {key: dict(row, enabled=True) if key in pairs else row for key, row in after_scopes.items()}
         assert _ledger_fingerprints(p) == before_ledgers
+
+    _check_sales_revised(p)
+
+
+def _check_sales_revised(p):
+    migration = Path(__file__).resolve().parents[2] / "scripts" / "1075-sales-panel-revised-disabled-rosters.sql"
+    bindings = _read_rows(migration.read_text(), "$pins$")
+    from lab_arena.collection_base_skills import SALES_REVISED_ROSTERS
+
+    rosters = tuple(SALES_REVISED_ROSTERS)
+    assert len(bindings) == len(rosters) == 3
+    assert [(r.prefix, r.MODEL, r.ROUTES[r.MODEL], r.CAP_MICROUSD, r.COUNT)
+            for r in rosters] == [
+        (b["prefix"], b["model"], b["route"], b["cap"], 12) for b in bindings
+    ]
+    assert [r.batch_id() for r in rosters] == [b["batch"] for b in bindings]
+
+    from scripts.collection_scorecard import plan as scorecard_plan, windows as scorecard_windows
+    for roster, binding in zip(rosters, bindings):
+        assert [scorecard_plan(roster.load(roster.manifest()), start)["scope_sha256"]
+                for start, _ in scorecard_windows(roster.COUNT)] == binding["scopes"]
+        assert [stop - start for start, stop in scorecard_windows(roster.COUNT)] == [2, 10]
+
+    batch_ids = [b["batch"] for b in bindings]
+    scope_ids = [scope for b in bindings for scope in b["scopes"]]
+    opening_ids = [b["scopes"][0] for b in bindings]
+    assert len(set(batch_ids)) == 3 and len(set(scope_ids)) == 6
+    before_ledgers = _ledger_fingerprints(p)
+    before_scopes = p.sql(
+        "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+        owner=True,
+    ) or {}
+
+    # Registration is repeat-safe and only inserts six disabled scopes.
+    for _ in range(2):
+        install(p, 1075)
+        current = p.sql(
+            "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+            owner=True,
+        ) or {}
+        assert len(current) == len(before_scopes) + 6
+        assert all(current[scope] == row for scope, row in before_scopes.items())
+        assert all(current[scope]["enabled"] is False for scope in scope_ids)
+        assert p.sql(
+            "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+            "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Revised panel #227 writing %%' AND NOT enabled",
+            owner=True,
+        ) == [6, 36, 1_200_000]
+        assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
+                     (batch_ids,), owner=True) == 0
+        assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)",
+                     (batch_ids,), owner=True) == 0
+        assert p.sql("SELECT count(*) FROM arena_ops.priority_audit WHERE scope_sha256=ANY(%s)",
+                     (scope_ids,), owner=True) == 0
+        assert _ledger_fingerprints(p) == before_ledgers
+
+    registered = p.sql(
+        "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+        owner=True,
+    ) or {}
+    expected_after_open = {
+        scope: dict(row, enabled=True) if scope in opening_ids else row
+        for scope, row in registered.items()
+    }
+
+    # The separate opening step enables exactly three two-slot scopes, twice safely.
+    for _ in range(2):
+        install(p, 1076)
+        current = p.sql(
+            "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+            owner=True,
+        ) or {}
+        assert current == expected_after_open
+        assert p.sql(
+            "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+            "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Revised panel #227 writing %%' AND enabled",
+            owner=True,
+        ) == [3, 6, 200_000]
+        assert p.sql(
+            "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+            "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Revised panel #227 writing %%' AND NOT enabled",
+            owner=True,
+        ) == [3, 30, 1_000_000]
+        assert _ledger_fingerprints(p) == before_ledgers

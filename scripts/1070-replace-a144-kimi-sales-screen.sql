@@ -79,16 +79,21 @@ BEGIN
        SELECT FROM public.collection_evaluation_rosters e
        JOIN public.collection_batches b USING(batch_id)
        WHERE b.batch_id=old_kimi
+         AND e.namespace='evaluation' AND e.purpose='evaluation_chat_v1'
          AND e.route_map='{"moonshotai/kimi-k3.1-pro":"deepinfra/bf16"}'::jsonb
          AND e.slot_caps='{"moonshotai/kimi-k3.1-pro":57000}'::jsonb
          AND e.canary_slots=ARRAY[0,1] AND e.max_unique_requests=64
          AND b.mode='live' AND b.harness_commit='905b955353cc7dfaf706258e200126efb7c955d2'
+         AND b.scenario_ids=(SELECT jsonb_agg('J05227-s'||i::text ORDER BY i)
+                             FROM generate_series(1,12) AS slots(i))
          AND b.models=jsonb_build_array(
            'moonshotai/kimi-k3.1-pro','moonshotai/kimi-k3.1-pro','moonshotai/kimi-k3.1-pro',
            'moonshotai/kimi-k3.1-pro','moonshotai/kimi-k3.1-pro','moonshotai/kimi-k3.1-pro',
            'moonshotai/kimi-k3.1-pro','moonshotai/kimi-k3.1-pro','moonshotai/kimi-k3.1-pro',
            'moonshotai/kimi-k3.1-pro','moonshotai/kimi-k3.1-pro','moonshotai/kimi-k3.1-pro')
          AND b.budgets='{"moonshotai/kimi-k3.1-pro":57000}'::jsonb
+         AND b.prices='{"moonshotai/kimi-k3.1-pro":0}'::jsonb
+         AND b.experiment_terms_hash=terms
      ) THEN RAISE EXCEPTION 'A144 old Kimi roster differs'; END IF;
   IF EXISTS (SELECT FROM public.collection_selected_slots WHERE batch_id=ANY(kimi_batches))
      OR EXISTS (SELECT FROM public.collection_jobs WHERE batch_id=ANY(kimi_batches))
@@ -100,6 +105,8 @@ BEGIN
   THEN RAISE EXCEPTION 'A144 Kimi replacement has prior selections, jobs, calls, dispatches, or audits'; END IF;
 
   IF (SELECT count(*) FROM arena_ops.approved_scopes WHERE scope_sha256=ANY(ARRAY[old_open,old_remainder]))<>2
+     OR (SELECT count(*) FROM arena_ops.approved_scopes
+         WHERE purpose LIKE 'A144 #227 sales screen J05227 %')<>2
      OR EXISTS (SELECT FROM arena_ops.approved_scopes WHERE scope_sha256=old_open
                 AND (purpose,slot_count,max_spend_microusd) <>
                     ('A144 #227 sales screen J05227 2233e260bcbc window 1',2,114000))
@@ -114,6 +121,8 @@ BEGIN
 
   SELECT count(*) INTO present_scopes FROM arena_ops.approved_scopes WHERE scope_sha256=ANY(ARRAY[new_open,new_remainder]);
   IF present_scopes NOT IN (0,2)
+     OR (SELECT count(*) FROM arena_ops.approved_scopes
+         WHERE purpose LIKE 'A144 #227 sales screen J06227 %') NOT IN (0,2)
      OR (present_scopes=2 AND (
        EXISTS (SELECT FROM arena_ops.approved_scopes WHERE scope_sha256=new_open
                AND (purpose,slot_count,max_spend_microusd,enabled) <>

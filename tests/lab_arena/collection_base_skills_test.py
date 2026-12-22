@@ -1091,3 +1091,24 @@ def test_sales_baseten_is_a_narrow_matched_alternate():
                     '{"verdict":"pass"}', '{"verdict":"pass","reason":"a","reason":"b"}'):
         with pytest.raises(ValueError):
             read(invalid)
+
+
+def test_baseten_vault_prices_only_matched_roster(monkeypatch):
+    from lab_arena import collection_vault as vault
+
+    roster, = skills.SALES_BASETEN_ROSTERS
+    model = roster.MODEL
+    seen = []
+
+    def quote(routes, **kwargs):
+        seen.append((routes, kwargs))
+        return {"models": {model: {"prompt": "0.0000025"}}}
+
+    monkeypatch.setattr(vault, "endpoint_prices", quote)
+    prices = vault.route_prices.__wrapped__
+    prices(model, "baseten/fp8", 0, roster=roster.ID, scorecard=True)
+    assert seen == [(roster.ROUTES, {"models": [model], "roster": roster.ID})]
+    for route, standing in (("deepinfra/bf16", False), ("baseten/fp8", True)):
+        with pytest.raises(ValueError, match="standing_vault_invalid_route"):
+            prices(model, route, 0, roster=roster.ID, standing=standing)
+    assert len(seen) == 1

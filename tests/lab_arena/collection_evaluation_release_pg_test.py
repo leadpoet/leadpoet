@@ -4677,19 +4677,6 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     deepseek_before_1070 = p.sql(deepseek_state_sql, deepseek_args, owner=True)
     before_1070_scopes = p.sql(scopes_sql, owner=True)
 
-    # A synthetic, unapplied audit proves even non-applied audit history blocks
-    # the handoff. It is removed from this disposable database before success.
-    audit_scope = a144_bindings[1]["scopes"][0]
-    audit_id = p.sql(
-        "INSERT INTO arena_ops.priority_audit(scope_sha256,applied,slot_count,changed_count,action_counts) "
-        "VALUES(%s,false,0,0,'{}'::jsonb) RETURNING audit_id", (audit_scope,), owner=True)
-    with pytest.raises(p.driver.Error, match="prior selections, jobs, calls, dispatches, or audits"):
-        install(p, 1070)
-    assert p.sql(scopes_sql, owner=True) == before_1070_scopes
-    assert p.sql("SELECT count(*) FROM collection_evaluation_rosters WHERE batch_id=ANY(%s)",
-                 (replacement_ids,), owner=True) == 0
-    p.sql("DELETE FROM arena_ops.priority_audit WHERE audit_id=%s", (audit_id,), owner=True)
-
     for _ in range(2):
         install(p, 1070)
     after_1070_scopes = p.sql(scopes_sql, owner=True)
@@ -4752,6 +4739,17 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert native["batch"]["scenario_ids"] == [kimi.scenario_for(slot) for slot in range(kimi.COUNT)]
     assert native["batch"]["models"] == [kimi.MODEL] * kimi.COUNT
     assert native["batch"]["budgets"] == {kimi.MODEL: kimi.CAP_MICROUSD}
+
+    # A non-applied audit blocks a later re-entry too. Keep the append-only
+    # record in this disposable database; no trigger or audit is rewritten.
+    blocked_before = p.sql(scopes_sql, owner=True)
+    audit_scope = replacement_binding["scopes"][1]
+    p.sql(
+        "INSERT INTO arena_ops.priority_audit(scope_sha256,applied,slot_count,changed_count,action_counts) "
+        "VALUES(%s,false,0,0,'{}'::jsonb)", (audit_scope,), owner=True)
+    with pytest.raises(p.driver.Error, match="prior selections, jobs, calls, dispatches, or audits"):
+        install(p, 1070)
+    assert p.sql(scopes_sql, owner=True) == blocked_before
     assert p.sql(
         "SELECT count(*) FROM arena_ops.priority_audit WHERE scope_sha256=ANY(%s) AND applied",
         (list(a144_scope_ids),), owner=True,

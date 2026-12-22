@@ -150,6 +150,8 @@ def test_partial_continuation_cannot_fall_back(tmp_path):
     for filename in ("templates.json", "design.json"):
         (original / filename).write_bytes(b"{}")
         (correction / filename).write_bytes(b"{}")
+        (correction / filename).chmod(0o600)
+        (original / filename).chmod(0o600)
     with pytest.raises(ValueError, match="sales study differs"):
         sales.installed(tmp_path)
     linked = tmp_path / "linked"

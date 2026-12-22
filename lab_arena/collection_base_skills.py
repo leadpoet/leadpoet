@@ -440,8 +440,8 @@ FACILITY_PIN = "d8c7997eb9a1d8af6610e10d2a6e6f304c1c51d1dd4b99658adeb10e70908fc2
 FACILITY_FILE = Path.home() / ".local/share/leadpoet/collection/pilot/paid/experiment-inputs/facility-roster.json"
 
 
-def facility_rosters(path, existing):
-    """Missing or invalid material leaves just this roster out of the catalog."""
+def _private_roster(path, pin, limit):
+    """Read only the pinned private file. Missing files cannot enable a roster."""
     import os
     import stat
 
@@ -450,13 +450,19 @@ def facility_rosters(path, existing):
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                return ()
-            raw = stream.read(4097)
+                return None
+            raw = stream.read(limit + 1)
     except OSError:
+        return None
+    if len(raw) > limit or sha256(raw).hexdigest() != pin:
+        return None
+    return json.loads(raw, object_pairs_hook=_unique)
+
+
+def facility_rosters(path, existing):
+    pin = _private_roster(path, FACILITY_PIN, 4096)
+    if pin is None:
         return ()
-    if len(raw) > 4096 or sha256(raw).hexdigest() != FACILITY_PIN:
-        return ()
-    pin = json.loads(raw, object_pairs_hook=_unique)
     roster = Roster(pin["ID"], pin["prefix"], pin["block"], pin["schemas"][0], tuple(pin["hashes"]),
                     SOURCE="502aa1c6b476134180a5a5c97ecf6bdbf0ed6293", MODEL=pin["model"],
                     MAX_TOKENS=pin["tokens"], CAP_MICROUSD=pin["cap"], lane=pin["lane"], arm=pin["arm"])
@@ -471,3 +477,40 @@ def facility_rosters(path, existing):
 
 FACILITY_ROSTERS = facility_rosters(FACILITY_FILE, ROSTERS)
 ROSTERS += FACILITY_ROSTERS
+
+# Card 424. Only the set commitment is public. Scope release remains in the
+# native queue. The first two ten-slot blocks are the entire unscored audit.
+DISCLOSURE_PIN = "b901223932623fdb4b16db26191fdd600b59c118490f236f175f76cba7970f59"
+DISCLOSURE_FILE = FACILITY_FILE.with_name("quote-rosters.json")
+
+
+def disclosure_rosters(path, existing):
+    pins = _private_roster(path, DISCLOSURE_PIN, 96 * 1024)
+    if not isinstance(pins, list) or len(pins) != 48:
+        return ()
+    wire_set = {wire for roster in existing for wire in roster.hashes}
+    blocks = {r.BLOCK_SHA for r in existing}
+    prefixes = {r.prefix for r in existing}
+    names = {r.ID for r in existing}
+    result = []
+    for i, pin in enumerate(pins):
+        prefix = f"QD{i:02d}"
+        name = f"base-skills-contrast-qd{i:02d}-d424"
+        hashes, schemas = tuple(pin["hashes"]), tuple(pin["schemas"])
+        if (pin["ID"] != name or pin["prefix"] != prefix or name in names or prefix in prefixes
+                or pin["model"] != ranked.MINI or pin["cap"] != 5000 or pin["tokens"] != 8192
+                or pin["lane"] != "contrast" or pin["arm"] != "D424" or pin["block"] in blocks
+                or len(schemas) != 10 or len(hashes) != 10 or len(set(hashes)) != 10
+                or not wire_set.isdisjoint(hashes)):
+            return ()
+        blocks.add(pin["block"])
+        wire_set.update(hashes)
+        result.append(Roster(name, prefix, pin["block"], schemas[0], hashes,
+                             SOURCE="d6285a568f281c8d193ccdf5823ac963b0c876d2", MODEL=ranked.MINI,
+                             MAX_TOKENS=8192, CAP_MICROUSD=5000, lane="contrast", arm="D424",
+                             slot_schemas=schemas))
+    return tuple(result)
+
+
+DISCLOSURE_ROSTERS = disclosure_rosters(DISCLOSURE_FILE, ROSTERS)
+ROSTERS += DISCLOSURE_ROSTERS

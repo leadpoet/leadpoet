@@ -240,6 +240,10 @@ def endpoint_prices(routes, *, open_url=None, models=None, correction=False, ros
         if ranked_eval_routes:
             # Reserve the frozen wire ceilings even when a provider reduces its tariff.
             pricing = {**pricing, **ranked_reservation_rates(model, route)}
+            if model == ranked_campaign.TERRA_61 and routes in ranked_campaign.SALES_227_ROUTE_SETS:
+                # Sales 227 sends at most 6,144 input tokens. The exact 272k public tier is unreachable;
+                # keep the native reserve at the approved base/cache-write ceiling for this route only.
+                pricing.pop("overrides", None)
             if model == ranked_campaign.ASTRA and model in allowed:
                 # Astra's only override starts above every input in its four
                 # frozen rosters. The native reserve therefore uses the base

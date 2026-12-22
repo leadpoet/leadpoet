@@ -4969,3 +4969,123 @@ def _check_corrected_sales_registration(p):
     assert before_pilot == _pilot_snapshot(p, pilot_ids, pilot_scope_ids)
     assert before_ledgers == _ledger_fingerprints(p)
     assert before_old_registrations == _registrations(p, old_ids)
+
+    _check_sales_panel_1073_registration(p)
+
+
+def _check_sales_panel_1073_registration(p):
+    """Register only the disabled J07227/J08227 controls on the disposable ledger."""
+    root = Path(__file__).resolve().parents[2]
+    migration = (root / "scripts" / "1073-sales-panel-disabled-rosters.sql").read_text(encoding="utf-8")
+    bindings = _read_rows(migration, "$pins$")
+    from lab_arena.collection_base_skills import SALES_PANEL_ROSTERS
+
+    rosters = tuple(SALES_PANEL_ROSTERS)
+    expected = (
+        ("J07227", "openai/gpt-6.1-terra", "azure", 27_000, 3_584),
+        ("J08227", "z-ai/glm-5.2", "baseten/fp8", 27_000, 4_096),
+    )
+    assert len(rosters) == len(bindings) == 2
+    assert [(r.prefix, r.MODEL, r.ROUTES[r.MODEL], r.CAP_MICROUSD, r.MAX_TOKENS)
+            for r in rosters] == list(expected)
+    assert [(b["prefix"], b["model"], b["route"], b["cap"], b["count"])
+            for b in bindings] == [(prefix, model, route, cap, 12)
+                                  for prefix, model, route, cap, _ in expected]
+    assert [r.batch_id() for r in rosters] == [b["batch"] for b in bindings]
+
+    from scripts.collection_scorecard import plan as scorecard_plan, windows as scorecard_windows
+    for roster, binding in zip(rosters, bindings):
+        assert roster.COUNT == 12
+        assert [scorecard_plan(roster.load(roster.manifest()), start)["scope_sha256"]
+                for start, _ in scorecard_windows(roster.COUNT)] == binding["scopes"]
+        assert [stop - start for start, stop in scorecard_windows(roster.COUNT)] == [2, 10]
+
+    batch_ids = [r.batch_id() for r in rosters]
+    scope_ids = [scope for row in bindings for scope in row["scopes"]]
+    assert len(set(batch_ids)) == 2 and len(set(scope_ids)) == 4
+    before_ledgers = _ledger_fingerprints(p)
+    before_scopes = p.sql(
+        "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+        owner=True,
+    )
+    before_registrations = p.sql(
+        "SELECT jsonb_object_agg(b.batch_id,jsonb_build_object('batch',to_jsonb(b),'roster',to_jsonb(e))) "
+        "FROM collection_batches b JOIN collection_evaluation_rosters e USING(batch_id)",
+        owner=True,
+    )
+
+    install(p, 1073)
+    after_scopes = p.sql(
+        "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+        owner=True,
+    )
+    assert all(after_scopes[scope]["enabled"] is False for scope in scope_ids)
+    assert len(after_scopes) == len(before_scopes) + 4
+    assert all(after_scopes[scope] == data for scope, data in before_scopes.items())
+    assert p.sql(
+        "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+        "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Sales panel #227 writing %%' AND NOT enabled",
+        owner=True,
+    ) == [4, 24, 648_000]
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
+                 (batch_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)",
+                 (batch_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM arena_ops.priority_audit WHERE scope_sha256=ANY(%s)",
+                 (scope_ids,), owner=True) == 0
+    assert _ledger_fingerprints(p) == before_ledgers
+    assert p.sql(
+        "SELECT jsonb_object_agg(b.batch_id,jsonb_build_object('batch',to_jsonb(b),'roster',to_jsonb(e))) "
+        "FROM collection_batches b JOIN collection_evaluation_rosters e USING(batch_id)",
+        owner=True,
+    ) == (before_registrations or {}) | {
+        row["batch"]: p.sql(
+            "SELECT jsonb_build_object('batch',to_jsonb(b),'roster',to_jsonb(e)) "
+            "FROM collection_batches b JOIN collection_evaluation_rosters e USING(batch_id) "
+            "WHERE b.batch_id=%s", (row["batch"],), owner=True,
+        ) for row in bindings
+    }
+
+    for roster in rosters:
+        native = p.sql(
+            "SELECT jsonb_build_object('batch',to_jsonb(b),'roster',to_jsonb(e)) "
+            "FROM collection_batches b JOIN collection_evaluation_rosters e USING(batch_id) "
+            "WHERE b.batch_id=%s", (roster.batch_id(),), owner=True,
+        )
+        assert native["roster"]["route_map"] == roster.ROUTES
+        assert native["roster"]["slot_caps"] == {roster.MODEL: 27_000}
+        assert native["roster"]["canary_slots"] == [0, 1]
+        assert native["batch"]["harness_commit"] == roster.SOURCE
+        assert native["batch"]["scenario_ids"] == [roster.scenario_for(slot) for slot in range(12)]
+        assert native["batch"]["models"] == [roster.MODEL] * 12
+        assert native["batch"]["budgets"] == {roster.MODEL: 27_000}
+
+    # The registry must change only the exact model, route and budget branches.
+    job_guard = p.sql(
+        "SELECT pg_get_functiondef('public.collection_evaluation_job_guard_v1()'::regprocedure)",
+        owner=True,
+    )
+    request_guard = p.sql(
+        "SELECT pg_get_functiondef('public.collection_consume_evaluation_request_v1(uuid,text,text,text,text,text,text,text,bigint,uuid,text,text,text,text)'::regprocedure)",
+        owner=True,
+    )
+    for row in bindings:
+        assert job_guard.count(row["batch"]) == 1
+        assert request_guard.count(row["batch"]) == 2
+
+    install(p, 1073)
+    assert p.sql(
+        "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+        owner=True,
+    ) == after_scopes
+    assert _ledger_fingerprints(p) == before_ledgers
+
+    # Separate operator step only after private staging and release review.
+    pairs = {row["scopes"][0] for row in bindings}
+    for _ in range(2):
+        install(p, 1074)
+        assert p.sql(
+            "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+            owner=True,
+        ) == {key: dict(row, enabled=True) if key in pairs else row for key, row in after_scopes.items()}
+        assert _ledger_fingerprints(p) == before_ledgers

@@ -1,0 +1,56 @@
+[
+  {
+    "ID": "base-skills-sales-writing-j07227",
+    "arm": "J7227",
+    "block": "f223da60d5975e87649dfb15c484219bcf7ac926eabff09261cbab5ea09534e4",
+    "cap": 27000,
+    "hashes": [
+      "a8b102376517987fc4753469e224f29517f9da25f24988a6ada233ba3f24a18c",
+      "ea8380f19b575c65cfc7a1ee13b48ea6cf6299074fa44136886b9486db425609",
+      "282083a90f21c6a744d5e7eb4c83e29a19ce7ac93b80ae4dea644029f1357081",
+      "90899571f7dee39ce6d46fcb1689ac81e7b105bce6b0e0fb7bfed82c7771123c",
+      "df0f6228fb0f9f427358e2dfcf086be10e22241de667f11926e66758ecd3f533",
+      "f96f398db739a29fae833346fba252b811dddc3c02d0acd978f8063de6346e50",
+      "ac345b45f6b4e9d45086de0395148bcb1a210247ebebbf7d53e965a026f71641",
+      "b7c34758a641f076e4f166ac540d6f17c455ae72a603bcdf23bd271f1b7b76bd",
+      "25f4ca7309a3a78bd7f64c39b7efdfa4b61df4f7e3238c44f332223cd7326f1d",
+      "21a261435b31dfd0b6691d854aa126b67a37f82b81a6906bffb75ab49d054c27",
+      "5825051701faa030a452289779ac53657b9441f55919bf830ce98ffcb21f859d",
+      "f4bc3b1e315c8d35fa5ce46ae8506bffaea01f380eac2c8ffafdd41a59cab14e"
+    ],
+    "lane": "sales_writing",
+    "model": "openai/gpt-6.1-terra",
+    "prefix": "J07227",
+    "schemas": [
+      "f4226b901c2d919d80842bf50f8b73ed79ac76c19b57a50295d615d0c14bc92b"
+    ],
+    "tokens": 3584
+  },
+  {
+    "ID": "base-skills-sales-writing-j08227",
+    "arm": "J8227",
+    "block": "0862a19023b2c118b6dfc9584e199b5a81e0d53411105671b66f9a9bd2809048",
+    "cap": 27000,
+    "hashes": [
+      "7d9a48feb5e8197d109b2a35f30bf339974ab9da3741e9ca137bd8f4ecdd79ca",
+      "3af93c570dfe18ab9a6c3d4e053ec19f96fa5e53426e9984af6b89f260ed51cf",
+      "14f1f756a2a25d0478bd4286d91b6ef07bfb6c6cf7bc314176a47c472cac29ec",
+      "241c06b3eb6cfc4d05568f6bf40e64b3d9d7bc8780d1309b90ddb5735af5659e",
+      "f4bb9531328a045179e21644eaf41edfcf9f7a0afadabb05997dd794c258c90c",
+      "9f4ac047abc964c8b3262d62f3477d8e7b47f8bebbc82a34afe2cd83dabddffc",
+      "a0c7d3f558e2ba9df4ecbbd542ebd0a9b99a5732d8a317b93a1e2984bb942d92",
+      "c0a5a50b1eb52fb3d329b60f7f24d857b06755c68bcbea673efdfb2c83798ff3",
+      "c7dc5e57541b2a3d7e5a6525e8bbd4a87c14958a550da0e2f6a50e6af42e86f1",
+      "9592298bc878eee60d0c74a4aef279f2fe26b77fd1ccdb96b18809e859f92b49",
+      "f3135008ce0563ec6645b0c4c8348214b26ebc70e4bb6996d2fd5b915b7cf02f",
+      "72d99c6b6fcbe16880adece4dc12c6be257aec7ff3560d31e671fcff808e76f8"
+    ],
+    "lane": "sales_writing",
+    "model": "z-ai/glm-5.2",
+    "prefix": "J08227",
+    "schemas": [
+      "f4226b901c2d919d80842bf50f8b73ed79ac76c19b57a50295d615d0c14bc92b"
+    ],
+    "tokens": 4096
+  }
+]

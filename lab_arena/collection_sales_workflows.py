@@ -14,6 +14,11 @@ TEMPLATES = "876079426c8c3dd3acf51f8a65cee917498db750884010dcf5db24be8ef42404"
 DESIGN = "c28a087e3d2dae90a6d3c592a4eb9529b7751d93bd7cb2e42611c97e38f37265"
 
 
+CORRECTED = ("f4a6c6f784095b1ebbdcf47fd723d34d4b1b9346499be0983bdf032d3988106d",
+             "c2efe14122baf446b7c3cecdc1eb3bcc1b3791d52183a1eadf9c56095b7fa6db")
+CORRECTION_SOURCE = "710f23f26484a49f71d22547100812c91faeea7a"
+
+
 def _require(ok, reason):
     if not ok:
         raise ValueError(reason)
@@ -126,8 +131,9 @@ class SalesWorkflows:
     """Verify both private input and public design before opening a workflow."""
 
     def __init__(self, templates, design):
+        self._binding = sha256(templates).hexdigest(), sha256(design).hexdigest()
         _require(
-            sha256(templates).hexdigest() == TEMPLATES and sha256(design).hexdigest() == DESIGN,
+            self._binding in ((TEMPLATES, DESIGN), CORRECTED),
             "sales study differs",
         )
         data, plan = _parse(templates), _parse(design)
@@ -242,6 +248,9 @@ class SalesWorkflows:
                 payment_rule=POOL_PAYMENT_RULE,
                 terms_sha256=POOL_TERMS_HASH,
             )
+            # The correction never creates an alternative identity for a pilot slot.
+            if wave > 1 and self._binding == CORRECTED:
+                raw.update(source=CORRECTION_SOURCE, templates_sha256=CORRECTED[0], design_sha256=CORRECTED[1])
             yield raw
 
     def plan(self):
@@ -331,10 +340,18 @@ def installed(inputs):
     from pathlib import Path
     from scripts.collection_review import read_file
 
-    root = Path(inputs) / SCHEMA
-    return SalesWorkflows(
+    # Separate immutable bundles. The corrected bundle must be published atomically.
+    # Never fall back to an old prompt if a new bundle is incomplete or corrupt.
+    updated = Path(inputs) / (SCHEMA + "-category")
+    if updated.is_symlink():
+        raise ValueError("invalid sales continuation path")
+    root = updated if updated.exists() else Path(inputs) / SCHEMA
+    study = SalesWorkflows(
         read_file(root / "templates.json", maximum=4 << 20), read_file(root / "design.json", maximum=64 << 10)
     )
+    expected = CORRECTED if root == updated else (TEMPLATES, DESIGN)
+    _require(study._binding == expected, "wrong sales version for path")
+    return study
 
 
 def gateway_claim(document):

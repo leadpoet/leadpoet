@@ -104,7 +104,13 @@ def test_sales_readiness_cannot_be_bypassed_by_renaming_the_scope(monkeypatch):
     from scripts import collection_evaluation_readiness as ready, queue_priority
     from lab_arena.collection_sales_index import BATCHES
 
-    assert len(BATCHES) == 90 and sum(BATCHES.values()) == 6000
+    from lab_arena.collection_sales_index import PILOT, ORIGINAL_LATER, CORRECTED_LATER
+    assert len(BATCHES) == 150
+    assert len(PILOT) == 30 and sum(PILOT.values()) == 600
+    for later in (ORIGINAL_LATER, CORRECTED_LATER):
+        assert len(later) == 60 and sum(later.values()) == 5400
+        assert len(PILOT | later) == 90
+    assert set(ORIGINAL_LATER).isdisjoint(CORRECTED_LATER)
     batch = next(iter(BATCHES))
     assert len(ready._sales_commitments([batch])) == BATCHES[batch]
     monkeypatch.setattr(queue_priority, "_ready_batches", lambda ids: ids)
@@ -127,7 +133,29 @@ def test_public_sales_index_matches_disabled_registration():
 
     migration = Path(__file__).resolve().parents[2] / "scripts" / "1058-sales-1000-disabled.sql"
     rows = [json.loads(line) for line in migration.read_text().split("$pins$")[1].splitlines()]
-    assert BATCHES == {row["bid"]: row["slots"] for row in rows}
+    from lab_arena.collection_sales_index import PILOT, ORIGINAL_LATER
+    assert PILOT | ORIGINAL_LATER == {row["bid"]: row["slots"] for row in rows}
     assert sum(row["slots"] * row["depth"] for row in rows) == 11076
     with pytest.raises(ValueError, match="unregistered sales"):
         load_experiment({"schema": "sales-1000-dev1", "cases": []}, "")
+
+
+def test_partial_continuation_cannot_fall_back(tmp_path):
+    correction = tmp_path / (sales.SCHEMA + "-category")
+    correction.mkdir(mode=0o700)
+    with pytest.raises((OSError, ValueError)):
+        sales.installed(tmp_path)
+    original = tmp_path / sales.SCHEMA
+    original.mkdir(mode=0o700)
+    for filename in ("templates.json", "design.json"):
+        (original / filename).write_bytes(b"{}")
+        (correction / filename).write_bytes(b"{}")
+        (correction / filename).chmod(0o600)
+        (original / filename).chmod(0o600)
+    with pytest.raises(ValueError, match="sales study differs"):
+        sales.installed(tmp_path)
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / correction.name).symlink_to(correction)
+    with pytest.raises(ValueError, match="invalid sales continuation"):
+        sales.installed(linked)

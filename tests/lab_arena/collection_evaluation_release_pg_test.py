@@ -4808,3 +4808,164 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert native["batch"]["scenario_ids"] == [roster.scenario_for(slot) for slot in range(roster.COUNT)]
         assert native["batch"]["models"] == [roster.MODEL] * roster.COUNT
         assert native["batch"]["budgets"] == {roster.MODEL: roster.CAP_MICROUSD}
+
+    _check_corrected_sales_registration(p)
+
+
+def _read_rows(migration: str, marker: str) -> list[dict]:
+    text = migration.split(marker, 2)[1]
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def _pilot_snapshot(p, batch_ids: list[str], scope_ids: list[str]) -> dict:
+    return {
+        "batches": p.sql(
+            "SELECT jsonb_agg(to_jsonb(b) ORDER BY batch_id) FROM collection_batches b WHERE batch_id=ANY(%s)",
+            (batch_ids,), owner=True,
+        ),
+        "rosters": p.sql(
+            "SELECT jsonb_agg(to_jsonb(r) ORDER BY batch_id) FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+            (batch_ids,), owner=True,
+        ),
+        "scopes": p.sql(
+            "SELECT jsonb_agg(to_jsonb(s) ORDER BY scope_sha256) FROM arena_ops.approved_scopes s WHERE scope_sha256=ANY(%s)",
+            (scope_ids,), owner=True,
+        ),
+        "selected": p.sql(
+            "SELECT jsonb_agg(to_jsonb(s) ORDER BY batch_id,slot) FROM collection_selected_slots s WHERE batch_id=ANY(%s)",
+            (batch_ids,), owner=True,
+        ),
+        "jobs": p.sql(
+            "SELECT jsonb_agg(to_jsonb(j) ORDER BY batch_id,slot,attempt) FROM collection_jobs j WHERE batch_id=ANY(%s)",
+            (batch_ids,), owner=True,
+        ),
+        "calls": p.sql(
+            "SELECT jsonb_agg(to_jsonb(c) ORDER BY c.job_id,c.request_id) FROM collection_calls c JOIN collection_jobs j USING(job_id) WHERE j.batch_id=ANY(%s)",
+            (batch_ids,), owner=True,
+        ),
+        "receipts": p.sql(
+            "SELECT jsonb_agg(to_jsonb(r) ORDER BY r.job_id,r.request_id) FROM collection_call_receipts r JOIN collection_jobs j USING(job_id) WHERE j.batch_id=ANY(%s)",
+            (batch_ids,), owner=True,
+        ),
+        "dispatches": p.sql(
+            "SELECT jsonb_agg(to_jsonb(d) ORDER BY d.job_id,d.request_id) FROM collection_vault_dispatches d JOIN collection_jobs j USING(job_id) WHERE j.batch_id=ANY(%s)",
+            (batch_ids,), owner=True,
+        ),
+        "audits": p.sql(
+            "SELECT jsonb_agg(to_jsonb(a) ORDER BY audit_id) FROM arena_ops.priority_audit a WHERE scope_sha256=ANY(%s)",
+            (scope_ids,), owner=True,
+        ),
+    }
+
+
+def _ledger_fingerprints(p) -> dict:
+    specs = {
+        "selected": ("collection_selected_slots", "batch_id,slot"),
+        "jobs": ("collection_jobs", "job_id"),
+        "calls": ("collection_calls", "job_id,request_id"),
+        "receipts": ("collection_call_receipts", "job_id,request_id"),
+        "dispatches": ("collection_vault_dispatches", "job_id,request_id"),
+        "audits": ("arena_ops.priority_audit", "audit_id"),
+    }
+    result = {}
+    for name, (table, order) in specs.items():
+        result[name] = p.sql(
+            f"SELECT jsonb_build_array(count(*),encode(extensions.digest("
+            f"coalesce(jsonb_agg(to_jsonb(t) ORDER BY {order})::text,'[]'),'sha256'),'hex')) "
+            f"FROM {table} t",
+            owner=True,
+        )
+    return result
+
+
+def _registrations(p, batch_ids: list[str]) -> dict:
+    return p.sql(
+        "SELECT jsonb_object_agg(b.batch_id,jsonb_build_object('batch',to_jsonb(b),'roster',to_jsonb(e))) "
+        "FROM collection_batches b JOIN collection_evaluation_rosters e USING(batch_id) "
+        "WHERE b.batch_id=ANY(%s)",
+        (batch_ids,), owner=True,
+    )
+
+
+def _check_corrected_sales_registration(p):
+    root = Path(__file__).resolve().parents[2]
+    migration_file = root / "scripts" / "1072-sales-1000-corrected-wave23-disabled.sql"
+    migration = migration_file.read_text(encoding="utf-8")
+    old_rows = _read_rows(migration, "$oldpins$")
+    new_rows = _read_rows(migration, "$pins$")
+    base_1058 = (root / "scripts" / "1058-sales-1000-disabled.sql").read_text()
+    pilot_rows = _read_rows(base_1058, "$pins$")
+    pilot_rows = [row for row in pilot_rows if row["wave"] == 1]
+    pilot_ids = [row["bid"] for row in pilot_rows]
+    pilot_scope_ids = [scope for row in pilot_rows for scope in row["scopes"]]
+
+    assert len(old_rows) == len(new_rows) == 60
+    assert len(pilot_ids) == 30 and len(pilot_scope_ids) == 72
+    before_pilot = _pilot_snapshot(p, pilot_ids, pilot_scope_ids)
+    before_ledgers = _ledger_fingerprints(p)
+    from lab_arena.collection_sales_index import CORRECTED_LATER, ORIGINAL_LATER
+    assert CORRECTED_LATER == {row["bid"]: row["slots"] for row in new_rows}
+    assert ORIGINAL_LATER == {row["bid"]: row["slots"] for row in old_rows}
+    old_ids = [row["bid"] for row in old_rows]
+    before_old_registrations = _registrations(p, old_ids)
+    before_scopes = p.sql(
+        "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+        owner=True,
+    )
+
+    install(p, 1072)
+    after_scopes = p.sql(
+        "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+        owner=True,
+    )
+    assert before_pilot == _pilot_snapshot(p, pilot_ids, pilot_scope_ids)
+    assert before_ledgers == _ledger_fingerprints(p)
+    assert before_old_registrations == _registrations(p, old_ids)
+    assert all(after_scopes[k] == v for k, v in before_scopes.items())
+
+    new_ids = [row["bid"] for row in new_rows]
+    old_scope_ids = [scope for row in old_rows for scope in row["scopes"]]
+    new_scope_ids = [scope for row in new_rows for scope in row["scopes"]]
+    assert len(set(old_ids)) == len(set(new_ids)) == 60
+    assert len(set(old_scope_ids)) == len(set(new_scope_ids)) == 354
+    assert not (set(old_ids) & set(new_ids))
+    assert not (set(old_scope_ids) & set(new_scope_ids))
+    assert len(after_scopes) == len(before_scopes) + 354
+    assert all(after_scopes[scope]["enabled"] is False for scope in old_scope_ids + new_scope_ids)
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)", (old_ids + new_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (old_ids + new_ids,), owner=True) == 0
+    assert p.sql(
+        "SELECT count(*) FROM arena_ops.priority_audit WHERE scope_sha256=ANY(%s)",
+        (old_scope_ids + new_scope_ids,), owner=True,
+    ) == 0
+
+    for old, new in zip(old_rows, new_rows):
+        assert (old["wave"], old["depth"], old["model"]) == (new["wave"], new["depth"], new["model"])
+        old_native = p.sql(
+            "SELECT jsonb_build_object('batch',to_jsonb(b),'roster',to_jsonb(e)) FROM collection_batches b "
+            "JOIN collection_evaluation_rosters e USING(batch_id) WHERE b.batch_id=%s",
+            (old["bid"],), owner=True,
+        )
+        new_native = p.sql(
+            "SELECT jsonb_build_object('batch',to_jsonb(b),'roster',to_jsonb(e)) FROM collection_batches b "
+            "JOIN collection_evaluation_rosters e USING(batch_id) WHERE b.batch_id=%s",
+            (new["bid"],), owner=True,
+        )
+        assert old_native is not None and new_native is not None
+        assert new_native["batch"]["harness_commit"] == "710f23f26484a49f71d22547100812c91faeea7a"
+        assert new_native["batch"]["scenario_ids"] == old_native["batch"]["scenario_ids"]
+        assert new_native["batch"]["models"] == old_native["batch"]["models"]
+        assert new_native["batch"]["budgets"] == old_native["batch"]["budgets"]
+        assert new_native["roster"]["route_map"] == old_native["roster"]["route_map"]
+        assert new_native["roster"]["slot_caps"] == old_native["roster"]["slot_caps"]
+
+    # A second install is intentionally safe and still leaves all wave 2/3 work held.
+    install(p, 1072)
+    repeated_scopes = p.sql(
+        "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+        owner=True,
+    )
+    assert repeated_scopes == after_scopes
+    assert before_pilot == _pilot_snapshot(p, pilot_ids, pilot_scope_ids)
+    assert before_ledgers == _ledger_fingerprints(p)
+    assert before_old_registrations == _registrations(p, old_ids)

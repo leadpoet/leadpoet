@@ -18,7 +18,16 @@ def test_facility_catalog_requires_private_exact_bytes(tmp_path, monkeypatch):
     assert skills.facility_rosters(path, ()) == ()
     monkeypatch.setattr(skills, "FACILITY_PIN", sha256(raw).hexdigest())
     roster, = skills.facility_rosters(path, ())
-    assert roster.load(roster.manifest()).batch_id == roster.batch_id()
+    from lab_arena import collection_experiment, collection_vault
+    from scripts.collection_evaluation_readiness import _rosters
+
+    catalog = tuple(r for r in skills.ROSTERS if r not in skills.FACILITY_ROSTERS)
+    monkeypatch.setattr(skills, "ROSTERS", catalog + (roster,))
+    assert tuple(_rosters([roster.batch_id()])) == (roster,)
+    assert collection_experiment.load_experiment(roster.manifest(), "").batch_id == roster.batch_id()
+    for i, wire in enumerate(pin["hashes"]):
+        assert collection_vault._base_skill_request(skills.ROSTERS, roster.MODEL, wire) == (
+            roster, (roster.scenario_for(i), roster.schema_for(i)))
     assert roster.slot_hashes() == tuple(pin["hashes"])
     assert roster.ROUTES == {skills.ranked.MINI: "primeintellect/flex"}
     assert skills.facility_rosters(path, (roster,)) == ()

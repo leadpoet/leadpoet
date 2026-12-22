@@ -420,7 +420,7 @@ ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
 # One aggregate commitment. Never publish per-request identifiers. The serving
 # archive, collector and watch reader must each recognize the same private file.
 FACILITY_PIN = "d8c7997eb9a1d8af6610e10d2a6e6f304c1c51d1dd4b99658adeb10e70908fc2"
-FACILITY_FILE = Path("/home/ec2-user/.local/share/leadpoet/collection/pilot/paid/experiment-inputs/facility-roster.json")
+FACILITY_FILE = Path.home() / ".local/share/leadpoet/collection/pilot/paid/experiment-inputs/facility-roster.json"
 
 
 def facility_rosters(path, existing):
@@ -452,4 +452,5 @@ def facility_rosters(path, existing):
     return (roster,)
 
 
-ROSTERS += facility_rosters(FACILITY_FILE, ROSTERS)
+FACILITY_ROSTERS = facility_rosters(FACILITY_FILE, ROSTERS)
+ROSTERS += FACILITY_ROSTERS

@@ -1051,6 +1051,7 @@ def test_sales_baseten_is_a_narrow_matched_alternate():
         kimi_screen.COUNT, kimi_screen.MAX_TOKENS, kimi_screen.CAP_MICROUSD, "sales_writing")
     assert roster.ROUTES == {policy.KIMI_K31_PRO: "baseten/fp8"}
     assert roster.ROUTES == policy.SALES_BASETEN_ROUTES
+    assert tuple(item for item in skills.ROSTERS if item.ROUTES == policy.SALES_BASETEN_ROUTES) == (roster,)
     assert roster.ROUTES in policy.EVALUATION_ROUTE_SETS
     assert batch_versions(roster.ROUTES) == {policy.KIMI_K31_PRO: policy.REVISIONS[policy.KIMI_K31_PRO]}
     with pytest.raises(ValueError):

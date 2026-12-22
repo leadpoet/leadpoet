@@ -4617,6 +4617,141 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     ) == [4, 24, 948000]
     assert p.sql(selected_sql, (a144_ids,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (a144_ids,), owner=True) == 0
+
+    # 1070 replaces only Kimi's A144 route. It refuses any prior Kimi activity,
+    # closes both J05227 windows, and atomically opens only J06227's first pair.
+    from lab_arena.collection_base_skills import SALES_BASETEN_ROSTERS
+
+    replacement = SALES_BASETEN_ROSTERS
+    assert len(replacement) == 1
+    kimi = replacement[0]
+    assert (kimi.prefix, kimi.MODEL, kimi.ROUTES[kimi.MODEL], kimi.CAP_MICROUSD,
+            kimi.COUNT, kimi.MAX_TOKENS, kimi.SOURCE) == (
+        "J06227", "moonshotai/kimi-k3.1-pro", "baseten/fp8", 57000, 12, 4096,
+        "48af219485591314b73581dd3e6efaf808926990")
+    assert kimi.batch_id() == "pool-741efa1e53d7caa9c99db757251e8c14e95f36bf8208684376f31e2fd5bcceda"
+    replacement_ids = [kimi.batch_id()]
+    kimi_a144_ids = [a144[1].batch_id(), kimi.batch_id()]
+    old_kimi_scope_ids = set(a144_bindings[1]["scopes"])
+    replacement_migration = (Path(__file__).resolve().parents[2] / "scripts" /
+                             "1070-replace-a144-kimi-sales-screen.sql").read_text()
+    replacement_binding_text = replacement_migration.split("$pins$", 2)[1]
+    replacement_binding = json.loads(replacement_binding_text)
+    assert replacement_binding == {
+        "batch": kimi.batch_id(), "prefix": kimi.prefix, "model": kimi.MODEL,
+        "route": kimi.ROUTES[kimi.MODEL], "cap": kimi.CAP_MICROUSD,
+        "count": kimi.COUNT, "scopes": [
+            "df3b412bbc66a942be782a91024633817497cbac7b7dc63a4bfa5701977f9661",
+            "eb10fc95f448cc479d9bab783b66f079b5059a2ec63aee4d0824cbd2e133769b"],
+        "source": kimi.SOURCE,
+    }
+    replacement_windows = list(scorecard_windows(kimi.COUNT))
+    assert [scorecard_plan(kimi.load(kimi.manifest()), start)["scope_sha256"]
+            for start, _ in replacement_windows] == replacement_binding["scopes"]
+    assert [stop - start for start, stop in replacement_windows] == [2, 10]
+
+    deepseek_id = a144[0].batch_id()
+    deepseek_scope_ids = a144_bindings[0]["scopes"]
+    deepseek_state_sql = """
+        SELECT jsonb_build_object(
+          'scopes',(SELECT jsonb_agg(to_jsonb(s) ORDER BY s.scope_sha256)
+                    FROM arena_ops.approved_scopes s WHERE s.scope_sha256=ANY(%s)),
+          'roster',(SELECT to_jsonb(e) FROM collection_evaluation_rosters e WHERE e.batch_id=%s),
+          'batch',(SELECT to_jsonb(b) FROM collection_batches b WHERE b.batch_id=%s),
+          'selected',coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.slot)
+                               FROM collection_selected_slots s WHERE s.batch_id=%s),'[]'::jsonb),
+          'jobs',coalesce((SELECT jsonb_agg(to_jsonb(j) ORDER BY j.slot)
+                           FROM collection_jobs j WHERE j.batch_id=%s),'[]'::jsonb),
+          'calls',coalesce((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.job_id,c.request_id)
+                            FROM collection_calls c JOIN collection_jobs j USING(job_id)
+                            WHERE j.batch_id=%s),'[]'::jsonb),
+          'dispatches',coalesce((SELECT jsonb_agg(to_jsonb(d) ORDER BY d.job_id)
+                                 FROM collection_vault_dispatches d JOIN collection_jobs j USING(job_id)
+                                 WHERE j.batch_id=%s),'[]'::jsonb),
+          'audits',coalesce((SELECT jsonb_agg(to_jsonb(a) ORDER BY a.audit_id)
+                             FROM arena_ops.priority_audit a WHERE a.scope_sha256=ANY(%s)),'[]'::jsonb)
+        )
+    """
+    deepseek_args = (deepseek_scope_ids, deepseek_id, deepseek_id, deepseek_id, deepseek_id,
+                     deepseek_id, deepseek_id, deepseek_scope_ids)
+    deepseek_before_1070 = p.sql(deepseek_state_sql, deepseek_args, owner=True)
+    before_1070_scopes = p.sql(scopes_sql, owner=True)
+
+    # A synthetic, unapplied audit proves even non-applied audit history blocks
+    # the handoff. It is removed from this disposable database before success.
+    audit_scope = a144_bindings[1]["scopes"][0]
+    audit_id = p.sql(
+        "INSERT INTO arena_ops.priority_audit(scope_sha256,applied,slot_count,changed_count,action_counts) "
+        "VALUES(%s,false,0,0,'{}'::jsonb) RETURNING audit_id", (audit_scope,), owner=True)
+    with pytest.raises(p.driver.Error, match="prior selections, jobs, calls, dispatches, or audits"):
+        install(p, 1070)
+    assert p.sql(scopes_sql, owner=True) == before_1070_scopes
+    assert p.sql("SELECT count(*) FROM collection_evaluation_rosters WHERE batch_id=ANY(%s)",
+                 (replacement_ids,), owner=True) == 0
+    p.sql("DELETE FROM arena_ops.priority_audit WHERE audit_id=%s", (audit_id,), owner=True)
+
+    for _ in range(2):
+        install(p, 1070)
+    after_1070_scopes = p.sql(scopes_sql, owner=True)
+    expected_1070_scopes = {
+        scope: dict(row, enabled=False) if scope in old_kimi_scope_ids else row
+        for scope, row in before_1070_scopes.items()
+    }
+    expected_1070_scopes.update({
+        replacement_binding["scopes"][0]: {
+            "scope_sha256": replacement_binding["scopes"][0],
+            "purpose": "A144 #227 sales screen J06227 741efa1e53d7 window 1",
+            "slot_count": 2, "max_spend_microusd": 114000, "enabled": True},
+        replacement_binding["scopes"][1]: {
+            "scope_sha256": replacement_binding["scopes"][1],
+            "purpose": "A144 #227 sales screen J06227 741efa1e53d7 window 2",
+            "slot_count": 10, "max_spend_microusd": 570000, "enabled": False},
+    })
+    assert after_1070_scopes == expected_1070_scopes
+    assert p.sql(
+        "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+        "FROM arena_ops.approved_scopes WHERE purpose LIKE 'A144 #227 sales screen J06227 %%'",
+        owner=True,
+    ) == [2, 12, 684000]
+    assert p.sql(
+        "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+        "FROM arena_ops.approved_scopes WHERE purpose LIKE 'A144 #227 sales screen J06227 %%' AND enabled",
+        owner=True,
+    ) == [1, 2, 114000]
+    assert p.sql(
+        "SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'A144 #227 sales screen J05227 %%' "
+        "AND enabled", owner=True,
+    ) == 0
+    assert p.sql(selected_sql, (kimi_a144_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)",
+                 (kimi_a144_ids,), owner=True) == 0
+    assert p.sql(
+        "SELECT count(*) FROM collection_calls c JOIN collection_jobs j USING(job_id) WHERE j.batch_id=ANY(%s)",
+        (kimi_a144_ids,), owner=True,
+    ) == 0
+    assert p.sql(
+        "SELECT count(*) FROM arena_ops.priority_audit WHERE scope_sha256=ANY(%s)",
+        (list(old_kimi_scope_ids | set(replacement_binding["scopes"])),), owner=True,
+    ) == 0
+    assert p.sql(
+        "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+        "FROM arena_ops.approved_scopes WHERE purpose LIKE 'A144 #227 sales screen J05227 %%'",
+        owner=True,
+    ) == [2, 12, 684000]
+    deepseek_after_1070 = p.sql(deepseek_state_sql, deepseek_args, owner=True)
+    assert deepseek_after_1070 == deepseek_before_1070
+
+    native = p.sql(
+        "SELECT jsonb_build_object('roster',to_jsonb(e),'batch',to_jsonb(b)) "
+        "FROM collection_evaluation_rosters e JOIN collection_batches b USING(batch_id) WHERE b.batch_id=%s",
+        (kimi.batch_id(),), owner=True,
+    )
+    assert native["roster"]["route_map"] == kimi.ROUTES
+    assert native["roster"]["slot_caps"] == {kimi.MODEL: kimi.CAP_MICROUSD}
+    assert native["batch"]["harness_commit"] == kimi.SOURCE
+    assert native["batch"]["scenario_ids"] == [kimi.scenario_for(slot) for slot in range(kimi.COUNT)]
+    assert native["batch"]["models"] == [kimi.MODEL] * kimi.COUNT
+    assert native["batch"]["budgets"] == {kimi.MODEL: kimi.CAP_MICROUSD}
     assert p.sql(
         "SELECT count(*) FROM arena_ops.priority_audit WHERE scope_sha256=ANY(%s) AND applied",
         (list(a144_scope_ids),), owner=True,

@@ -6,6 +6,7 @@ import json
 import os
 import time
 import tempfile
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -20,6 +21,12 @@ store.FUNCTION_SIGNATURES.update(
         "collection_pending_billing_v1": (
             ("p_after_job", "uuid"),
             ("p_after_request", "text"),
+        ),
+        "collection_pending_billing_window_v1": (
+            ("p_after_job", "uuid"),
+            ("p_after_request", "text"),
+            ("p_since", "bigint"),
+            ("p_until", "bigint"),
         ),
         "collection_billing_subject_v1": (("p_job", "uuid"), ("p_request", "text")),
         "collection_settle_generation_v1": (
@@ -39,6 +46,10 @@ store.FUNCTION_SIGNATURES.update(
         ),
     }
 )
+
+# The timer runs once a minute. Query the original bill at these ages when a
+# row is still unpriced; the ordinary hourly sweep remains the backstop.
+BILLING_AGES_SECONDS = (300, 1800, 7200, 86400)
 
 
 def exact_generation(http, secret, generation):
@@ -183,51 +194,202 @@ def reconcile_owner(db, http, subject, owner_key):
     return {"status": "settled", "cost_microusd": cost.microusd}
 
 
+def _write_state(state_file, state):
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=state_file.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        json.dump(state, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(state_file)
+    # Persist the rename so a machine restart cannot lose the cursor update.
+    directory_fd = os.open(state_file.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+@contextmanager
+def _pending_lock(state_file):
+    import fcntl  # The singleton watcher runs on Linux.
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = state_file.with_name(state_file.name + ".lock")
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+    finally:
+        os.close(lock_fd)
+
+
+def _window_page(db, cursor, since, until):
+    page = db.rpc("collection_pending_billing_window_v1", {
+        "p_after_job": cursor[0] if cursor else None,
+        "p_after_request": cursor[1] if cursor else None,
+        "p_since": since,
+        "p_until": until,
+    })
+    if not isinstance(page, list) or len(page) > 2:
+        raise ValueError("invalid collection billing window page")
+    for item in page:
+        created = item.get("created_unix")
+        if isinstance(created, bool) or not isinstance(created, int) or not since <= created < until:
+            raise ValueError("invalid collection billing window timestamp")
+    return page
+
+
+def _lookup_outcome(look_up, item, *, age_window=None):
+    try:
+        result = look_up(item)
+        outcome = dict(provider=item["provider"], status=result["status"],
+                       reason=result.get("reason", result.get("generation_lookup_http")))
+    except (broker.ProviderTransportError, CredentialError, store.ArenaStoreError) as exc:
+        outcome = dict(provider=item["provider"], status="unresolved", reason=type(exc).__name__)
+    if age_window is not None:
+        outcome["age_window_seconds"] = age_window
+    return outcome
+
+
 def reconcile_pending(db, look_up, state_file, *, now, max_calls=2, deadline=None, monotonic=time.monotonic):
-    """Bound provider lookups and resume at the last attempted bill, including within a page."""
+    """Run the hourly sweep first, then bounded age-window lookups with durable cursors."""
     if not 1 <= max_calls <= 200:
         raise ValueError("invalid billing lookup limit")
     state = json.loads(state_file.read_bytes()) if state_file.exists() else {}
-    cursor = state.get("cursor")
-    if cursor is None and now < state.get("next_sweep_at", 0):
-        return {"checked": 0, "status": "waiting"}
+    if not isinstance(state, dict):
+        raise ValueError("invalid billing watcher state")
+    had_windows = "windows" in state
+    windows = state.setdefault("windows", {})
+    if not isinstance(windows, dict):
+        raise ValueError("invalid billing window state")
+    for delay in BILLING_AGES_SECONDS:
+        # Start with calls created at/after this installation. Older pending
+        # liabilities stay covered by the ordinary full sweep.
+        windows.setdefault(str(delay), {"covered_until": now + delay, "active": None})
+    if not had_windows:
+        # Persist the migration checkpoint even when the hourly sweep is asleep.
+        _write_state(state_file, state)
     outcomes = []
-    while len(outcomes) < max_calls and (deadline is None or monotonic() < deadline):
-        page = db.rpc("collection_pending_billing_v1", {
-            "p_after_job": cursor[0] if cursor else None,
-            "p_after_request": cursor[1] if cursor else None,
-        })
-        if not isinstance(page, list) or len(page) > 2:
-            raise ValueError("invalid collection billing page")
+    attempted = set()
+    escalated_keys = set()
+    pages = 0
+    cursor = state.get("cursor")
+    regular_waiting = cursor is None and now < state.get("next_sweep_at", 0)
+    if not regular_waiting:
+        while len(outcomes) < max_calls and pages < max_calls and (deadline is None or monotonic() < deadline):
+            page = db.rpc("collection_pending_billing_v1", {
+                "p_after_job": cursor[0] if cursor else None,
+                "p_after_request": cursor[1] if cursor else None,
+            })
+            pages += 1
+            if not isinstance(page, list) or len(page) > 2:
+                raise ValueError("invalid collection billing page")
+            for item in page:
+                if len(outcomes) == max_calls or (deadline is not None and monotonic() >= deadline):
+                    break
+                position = [item["job"], item["request"]]
+                if cursor is not None and position <= cursor:
+                    raise ValueError("billing page did not advance")
+                outcome = _lookup_outcome(look_up, item)
+                outcomes.append(outcome)
+                attempted.add((item["job"], item["request"]))
+                created = item.get("created_unix")
+                if (outcome["status"] != "settled" and isinstance(created, int)
+                        and not isinstance(created, bool) and now - created >= 86400):
+                    escalated_keys.add((item["job"], item["request"]))
+                cursor = position
+                state["cursor"] = cursor
+                _write_state(state_file, state)
+            complete = len(page) < 2 and (not page or cursor == [page[-1]["job"], page[-1]["request"]])
+            if complete:
+                state.pop("cursor", None)
+                state["next_sweep_at"] = now + 3600
+                _write_state(state_file, state)
+                break
+            if not page or cursor is None:
+                break
+    # The baseline sweep gets first use of the lookup/time budget. Window scans
+    # then catch new calls at increasing ages, even while the hourly pass sleeps.
+    # Rotate one page at a time so a large 5m cohort cannot starve later ages.
+    window_pages = 0
+    fast_window_unavailable = False
+    window_index = state.get("window_index", 0)
+    if isinstance(window_index, bool) or not isinstance(window_index, int) or not 0 <= window_index < len(BILLING_AGES_SECONDS):
+        raise ValueError("invalid billing window rotation")
+    idle_stages = 0
+    while (len(outcomes) < max_calls and pages + window_pages < max_calls
+           and (deadline is None or monotonic() < deadline)
+           and idle_stages < len(BILLING_AGES_SECONDS)):
+        delay = BILLING_AGES_SECONDS[window_index]
+        window_index = (window_index + 1) % len(BILLING_AGES_SECONDS)
+        state["window_index"] = window_index
+        entry = windows[str(delay)]
+        active = entry.get("active")
+        if active is None:
+            covered_until = entry.get("covered_until")
+            if isinstance(covered_until, bool) or not isinstance(covered_until, int):
+                raise ValueError("invalid collection billing window checkpoint")
+            since, until = covered_until - delay, now - delay
+            if until <= since:
+                idle_stages += 1
+                _write_state(state_file, state)
+                continue
+            active = {"since": since, "until": until, "cursor": None}
+            entry["active"] = active
+        since, until, window_cursor = active.get("since"), active.get("until"), active.get("cursor")
+        if (isinstance(since, bool) or not isinstance(since, int) or isinstance(until, bool)
+                or not isinstance(until, int) or since >= until):
+            raise ValueError("invalid active collection billing window")
+        try:
+            page = _window_page(db, window_cursor, since, until)
+        except store.ArenaStoreError:
+            # Rollout may install the watcher before the SQL function. Keep the
+            # window cursor intact and let the regular sweep continue.
+            fast_window_unavailable = True
+            break
+        window_pages += 1
+        if not page:
+            entry["covered_until"] = until + delay
+            entry["active"] = None
+            idle_stages = 0
+            _write_state(state_file, state)
+            continue
+        idle_stages = 0
         for item in page:
-            if len(outcomes) == max_calls or (deadline is not None and monotonic() >= deadline):
+            if len(outcomes) >= max_calls or (deadline is not None and monotonic() >= deadline):
                 break
             position = [item["job"], item["request"]]
-            if cursor is not None and position <= cursor:
-                raise ValueError("billing page did not advance")
-            try:
-                result = look_up(item)
-                outcome = dict(provider=item["provider"], status=result["status"],
-                               reason=result.get("reason", result.get("generation_lookup_http")))
-            except (broker.ProviderTransportError, CredentialError, store.ArenaStoreError) as exc:
-                outcome = dict(provider=item["provider"], status="unresolved", reason=type(exc).__name__)
-            outcomes.append(outcome)
-            cursor = position
-        complete = len(page) < 2 and (not page or cursor == [page[-1]["job"], page[-1]["request"]])
-        if cursor is None and not complete:
-            break
-        state = {"next_sweep_at": now + 3600} if complete else {"cursor": cursor}
-        # A crash before the cursor is durable repeats receipt verification safely.
-        # The SQL settlement itself is idempotent.
-        with tempfile.NamedTemporaryFile(mode="w", dir=state_file.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            json.dump(state, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(state_file)
+            if window_cursor is not None and position <= window_cursor:
+                raise ValueError("collection billing window page did not advance")
+            window_cursor = position
+            active["cursor"] = window_cursor
+            key = (item["job"], item["request"])
+            if key not in attempted:
+                outcome = _lookup_outcome(look_up, item, age_window=delay)
+                outcomes.append(outcome)
+                attempted.add(key)
+                if delay == 86400 and outcome["status"] != "settled":
+                    escalated_keys.add(key)
+            _write_state(state_file, state)
+        complete = len(page) < 2 and window_cursor == [page[-1]["job"], page[-1]["request"]]
         if complete:
-            break
-    return {"checked": len(outcomes), "outcomes": outcomes}
+            entry["covered_until"] = until + delay
+            entry["active"] = None
+            _write_state(state_file, state)
+    result = {"checked": len(outcomes), "outcomes": outcomes}
+    if regular_waiting:
+        result["regular_sweep"] = "waiting"
+    if window_pages:
+        result["window_pages"] = window_pages
+    if fast_window_unavailable:
+        result["fast_windows"] = "unavailable"
+    if escalated_keys:
+        result["escalated_persistent_unresolved"] = len(escalated_keys)
+    return result
 
 
 def main(argv=None):
@@ -267,9 +429,13 @@ def main(argv=None):
                     return reconcile_owner(db, http, item, key)
                 return reconcile(db, vault, http, item["job"], item["request"])
 
-            result = reconcile_pending(
-                db, look_up, args.pending_state, now=int(time.time()), max_calls=200, deadline=time.monotonic() + 24
-            )
+            with _pending_lock(args.pending_state) as acquired:
+                if not acquired:
+                    print(json.dumps({"collection_billing": {"checked": 0, "status": "already_running"}}, sort_keys=True))
+                    return 0
+                result = reconcile_pending(
+                    db, look_up, args.pending_state, now=int(time.time()), max_calls=200, deadline=time.monotonic() + 24
+                )
             print(json.dumps({"collection_billing": result}, sort_keys=True))
             return 0
         result = reconcile(db, vault, http, args.job, args.request)

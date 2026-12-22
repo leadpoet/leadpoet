@@ -286,3 +286,20 @@ The $420 authorization applies to Claude inference and is cumulative: the earlie
 ## Related
 
 Study notes that still hold traps: [email RL evaluation](email-rl-evaluation.md), [sales sandbox training](sales-sandbox-training.md), [prospecting campaign](prospecting-campaign.md), [company evidence lookup](company-evidence-lookup.md).
+
+### Billing recovery windows
+
+Install migration 1091 before upgrading the existing collection watcher.
+Keep the same service, timer, state path and original account. The hourly
+scan has first use of the lookup budget. Additional checks target five minutes,
+30 minutes, two hours and 24 hours after the job finishes. They share the
+same deadline and call limit. The timer and backlog can shift these times.
+The hourly scan also catches late receipts and calls predating the upgrade.
+
+Inspect the watcher's collection_billing output. An unavailable fast window
+requires checking the migration and database permissions. A nonzero
+escalated_persistent_unresolved count requires checking original account
+access and exact billing evidence. The watcher keeps checking. Preserve
+unknown costs and outstanding reservations. A generation lookup returning
+404 alone cannot prove zero cost. Roll back the watcher code if necessary,
+retaining its cursor and the compatible hourly database function.

@@ -31,6 +31,7 @@ def database():
             "746-reconcile-collection-generation.sql",
             "750-pending-collection-billing.sql",
             "877-settle-unbilled-provider-refusals.sql",
+            "1091-collection-billing-windows.sql",
         )
     )
 
@@ -83,7 +84,26 @@ def test_terminal_receipt_can_settle_once_only_from_its_original_key_and_generat
     pending = lambda: db.rpc(
         "collection_pending_billing_v1", {"p_after_job": None, "p_after_request": None}
     )
-    assert any(item["job"] == rid for item in pending())
+    original = next(item for item in pending() if item["job"] == rid)
+    created = original["created_unix"]
+    with pg.connect(**dsn) as c, c.cursor() as q:
+        q.execute("SET ROLE lab_arena_service")
+        def window(start, end, after=None):
+            q.execute(
+                "SELECT public.collection_pending_billing_window_v1(%s,%s,%s,%s)",
+                (after, request if after else None, start, end),
+            )
+            return q.fetchone()[0]
+
+        assert window(created, created + 1) == [original]
+        assert window(created - 1, created) == []
+        assert window(created, created + 1, rid) == []
+        assert window(None, created + 1) == []
+        q.execute(
+            "SELECT has_function_privilege('anon',"
+            "'public.collection_pending_billing_window_v1(uuid,text,bigint,bigint)','EXECUTE')"
+        )
+        assert not q.fetchone()[0]
     bad = Http({"data": {"id": "gen-other", "total_cost": 0}})
     assert rc.reconcile(db, Vault(), bad, rid, request)["status"] == "unresolved"
     with pg.connect(**dsn) as c, c.cursor() as q:

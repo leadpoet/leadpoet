@@ -264,6 +264,8 @@ def test_reenrolled_same_key_reconciles_holds_left_on_its_revoked_grant(current)
 
     for _ in range(2):
         install(p, 881)
+    for _ in range(2):
+        install(p, 1091)
     assert closed()
     # Another hotkey funding the same account does not reopen this hotkey's revoked grant.
     other = enroll(2, "other-hotkey")

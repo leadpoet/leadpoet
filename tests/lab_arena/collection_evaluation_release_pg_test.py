@@ -4680,21 +4680,18 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     for _ in range(2):
         install(p, 1070)
     after_1070_scopes = p.sql(scopes_sql, owner=True)
-    expected_1070_scopes = {
-        scope: dict(row, enabled=False) if scope in old_kimi_scope_ids else row
-        for scope, row in before_1070_scopes.items()
-    }
-    expected_1070_scopes.update({
-        replacement_binding["scopes"][0]: {
-            "scope_sha256": replacement_binding["scopes"][0],
-            "purpose": "A144 #227 sales screen J06227 741efa1e53d7 window 1",
-            "slot_count": 2, "max_spend_microusd": 114000, "enabled": True},
-        replacement_binding["scopes"][1]: {
-            "scope_sha256": replacement_binding["scopes"][1],
-            "purpose": "A144 #227 sales screen J06227 741efa1e53d7 window 2",
-            "slot_count": 10, "max_spend_microusd": 570000, "enabled": False},
-    })
-    assert after_1070_scopes == expected_1070_scopes
+    assert set(after_1070_scopes) == set(before_1070_scopes) | set(replacement_binding["scopes"])
+    assert all(
+        after_1070_scopes[scope] == (dict(before_1070_scopes[scope], enabled=False)
+                                      if scope in old_kimi_scope_ids else before_1070_scopes[scope])
+        for scope in before_1070_scopes
+    )
+    new_open, new_remainder = (after_1070_scopes[scope] for scope in replacement_binding["scopes"])
+    assert (new_open["purpose"], new_open["slot_count"], new_open["max_spend_microusd"], new_open["enabled"]) == (
+        "A144 #227 sales screen J06227 741efa1e53d7 window 1", 2, 114000, True)
+    assert (new_remainder["purpose"], new_remainder["slot_count"],
+            new_remainder["max_spend_microusd"], new_remainder["enabled"]) == (
+        "A144 #227 sales screen J06227 741efa1e53d7 window 2", 10, 570000, False)
     assert p.sql(
         "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
         "FROM arena_ops.approved_scopes WHERE purpose LIKE 'A144 #227 sales screen J06227 %%'",

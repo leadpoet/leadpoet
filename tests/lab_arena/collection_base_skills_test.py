@@ -447,7 +447,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
     assert len(skills.FACILITY_ROSTERS) in (0, 1)
-    assert len(skills.ROSTERS) == len(skills.FACILITY_ROSTERS) + 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3 + 2 + 3 + 3 + 3
+    assert len(skills.ROSTERS) == len(skills.FACILITY_ROSTERS) + 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3 + 2 + 3 + 3 + 3 + 2
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -978,7 +978,7 @@ def test_workflow_envelope_and_slot_uniqueness():
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
     assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows)
-    assert sum(r.COUNT for r in rows) == 10 * len(skills.FACILITY_ROSTERS) + 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36 + 24 + 36 + 36 + 36
+    assert sum(r.COUNT for r in rows) == 10 * len(skills.FACILITY_ROSTERS) + 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36 + 24 + 36 + 36 + 36 + 524
     assert len({item.prefix for item in rows}) == len(rows)
 
 
@@ -1137,7 +1137,7 @@ def test_sales_panel_controls_only():
     assert sum(r.COUNT * r.CAP_MICROUSD for r in rosters) == 648000
 
 
-@pytest.mark.parametrize("roster", skills.SALES_PANEL_ROSTERS + skills.SALES_REVISED_ROSTERS + skills.SALES_COUNTED_ROSTERS + skills.SALES_COMPLETE_ROSTERS)
+@pytest.mark.parametrize("roster", skills.SALES_PANEL_ROSTERS + skills.SALES_REVISED_ROSTERS + skills.SALES_COUNTED_ROSTERS + skills.SALES_COMPLETE_ROSTERS + skills.SALES_PRIMARY_ROSTERS)
 def test_supplemental_judge_vault_prices_only_the_pinned_route(monkeypatch, roster):
     from lab_arena import collection_vault as vault
     seen = []

@@ -213,7 +213,7 @@ def test_extended_workflow_budget_requires_the_exact_wire(monkeypatch, roster):
     assert calls == []
 
 
-@pytest.mark.parametrize("roster", collection_base_skills.SALES_PANEL_ROSTERS + collection_base_skills.SALES_REVISED_ROSTERS + collection_base_skills.SALES_COUNTED_ROSTERS + collection_base_skills.SALES_COMPLETE_ROSTERS)
+@pytest.mark.parametrize("roster", collection_base_skills.SALES_PANEL_ROSTERS + collection_base_skills.SALES_REVISED_ROSTERS + collection_base_skills.SALES_COUNTED_ROSTERS + collection_base_skills.SALES_COMPLETE_ROSTERS + collection_base_skills.SALES_PRIMARY_ROSTERS)
 def test_sales_panel_prices_only_an_exact_short_control(monkeypatch, roster):
     calls, seen = [], []
     n = (6144 - broker.REQUEST_TOKEN_OVERHEAD) // broker.TOKENS_PER_CHAR_BOUND

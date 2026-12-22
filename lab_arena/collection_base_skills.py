@@ -42,6 +42,18 @@ class Roster:
 
     @property
     def ROUTES(self):
+        if self.prefix in {"J20227", "J21227"}:
+            expected = {
+                'J20227': ('anthropic/claude-opus-5.5', 'google-vertex/global', 46000, 1024, 'anthropic/claude-opus-5.5-20260921'),
+                'J21227': ('openai/gpt-6.1-terra', 'azure', 27000, 3584, 'openai/gpt-6.1-terra-20261026'),
+            }.get(self.prefix)
+            if (self.lane != "sales_writing" or self.ID != "base-skills-sales-writing-" + self.prefix.lower()
+                    or expected is None or self.arm != self.prefix
+                    or (self.MODEL, self.CAP_MICROUSD, self.MAX_TOKENS)
+                    != (expected[0], expected[2], expected[3]) or self.COUNT != 262
+                    or ranked.REVISIONS.get(self.MODEL) != expected[4]):
+                raise ValueError("outside primary sales reader roster")
+            return {self.MODEL: expected[1]}
         if self.lane == "sales_writing" and self.MODEL == ranked.QWEN27B:
             return {self.MODEL: ranked.SALES_WRITING_QWEN_ROUTE}
         if (self.ID == "base-skills-sales-writing-j06227" and self.prefix == "J06227"
@@ -133,6 +145,7 @@ class Roster:
         return ranked.wire_bytes(body.get("reasoning")) == ranked.wire_bytes(expected)
 
     def installed(self, inputs):
+        primary = self.prefix in {"J20227", "J21227"}
         complete = self.prefix in {"J17227", "J18227", "J19227"}
         counted = self.prefix in {"J14227", "J15227", "J16227"}
         revised = self.prefix in {"J09227", "J10227", "J13227"}
@@ -148,7 +161,7 @@ class Roster:
                 policy = dict(policy, only=[self.ROUTES[self.MODEL]])
             for i, row in enumerate(rows):
                 body = row["request"]
-                if complete or counted or revised or self.MODEL in ranked.SALES_227_ROUTES:
+                if primary or complete or counted or revised or self.MODEL in ranked.SALES_227_ROUTES:
                     from lab_arena import broker
                     if (set(body) != {"model", "messages", "provider", "response_format", "usage", "max_tokens"}
                             or broker.bounded_input_tokens(body) > 6144):
@@ -158,14 +171,15 @@ class Roster:
                         or ranked.digest(body["response_format"]) != self.schema_for(i)
                         or not self._matches_reasoning(body)):
                     raise ValueError("domain request differs from its slot")
-        if complete or counted or revised or self.MODEL in ranked.SALES_227_ROUTES:
-            # Every arm of a screen must contain its own frozen twelve conversations.
+        if primary or complete or counted or revised or self.MODEL in ranked.SALES_227_ROUTES:
+            # Primary arms share the frozen 262 conversations; short controls keep their own 12-row pins.
             conversations = sorted(ranked.digest(row["request"]["messages"]) for row in rows)
-            expected_digest = ("9df2e7fd56ae99d930ba68e27e5c26f4cd9d08747326f190117b02d176498f05" if complete else
+            expected_digest = ("1d7c005f69b2202e674c296cf7b04f2d68378a2e60947cbe22a1c6b41a638c0d" if primary else
+                    "9df2e7fd56ae99d930ba68e27e5c26f4cd9d08747326f190117b02d176498f05" if complete else
                     "cd38172cd43ae3492025b76f25caf8e11e152ca2b4544d5111099713383dd716" if counted else
                     'f62053b270f95ac1a9d55a9cd76770578936a9c05da7220d40ff86d9dd1126c1' if revised else
                     "8d4ff6ebdbc4a5af8aef7a1cc786f69aba771f6fabea8694283783d866f092f2")
-            if len(set(conversations)) != 12 or ranked.digest(conversations) != expected_digest:
+            if len(set(conversations)) != (262 if primary else 12) or ranked.digest(conversations) != expected_digest:
                 raise ValueError("supplemental judge conversations differ")
         return rows
 
@@ -407,6 +421,9 @@ SALES_COUNTED_ROSTERS = tuple(_domain_rosters(
 SALES_COMPLETE_ROSTERS = tuple(_domain_rosters(
     "base_skill_sales_complete_pins.json", "bef83fac9c7d506ab4d2275bca44a904bf1abe3d779928131493738c2fb0538b",
     "91aa29f62a39d5b84e34a03ba26ee040813cfa4a", counts=(12,)))
+SALES_PRIMARY_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_primary_pins.json", "76f5efb9c69f151605e49c04fd7059219497c0b44bfe6e23a079f0b45c42acc9",
+    "bb73fd912f91e8b53fff419371763dc2fb8e672d", counts=(262,)))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
@@ -414,7 +431,7 @@ ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + FIELD_ROSTERS + JOURNEY_ROSTERS + APPROVAL_ROSTERS + INTELLECT_ROSTERS
            + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS + INTELLECT_I15_ROSTERS + NANO5_ROSTERS
            + ASTRA_ROSTERS + SALES_WRITING_ROSTERS + SALES_SCREEN_ROSTERS + SALES_BASETEN_ROSTERS
-           + SALES_PANEL_ROSTERS + SALES_REVISED_ROSTERS + SALES_COUNTED_ROSTERS + SALES_COMPLETE_ROSTERS)
+           + SALES_PANEL_ROSTERS + SALES_REVISED_ROSTERS + SALES_COUNTED_ROSTERS + SALES_COMPLETE_ROSTERS + SALES_PRIMARY_ROSTERS)
 
 
 # One aggregate commitment. Never publish per-request identifiers. The serving

@@ -20,13 +20,17 @@ DECLARE
   expected_prefixes constant text[] := ARRAY['J07227','J08227'];
   expected_caps constant bigint[] := ARRAY[27000,27000];
   expected_counts constant integer[] := ARRAY[12,12];
+  -- Both original A144 batches and the Baseten successor remain in the live guards.
   predecessor_batches constant text[] := ARRAY[
     'pool-9adf2d751b7628638b04242a06a09cc40a12ff1fe818bac5d1883611c4d8e729',
     'pool-5062137e34aa70e1e1b40ec9387c38991498e4edb91adde635472373c2734a59',
     'pool-ed1e8b07bd62f2de2f3079f740cdea76ab893624c53739fd46bc0076f60082c7',
     'pool-f7f7b893cf545a9c82d78f23aa4711377e78ee3e1b72885bdde5439c31a4b2b1',
-    'pool-b3e7f9de0feeda57f7e6fdfd5a6e8144baef746e3e3f0105e845066d52c02d8e'];
-  predecessor_counts constant integer[] := ARRAY[12,12,12,262,262];
+    'pool-b3e7f9de0feeda57f7e6fdfd5a6e8144baef746e3e3f0105e845066d52c02d8e',
+    'pool-0649b0c262a340c68339ae3bfb59995c2682ddc36eca05d43dd522df7ad582e2',
+    'pool-2233e260bcbc98b2ca6cdf1fa61da76133cfb72f2478c675596f51ba359c83a8',
+    'pool-741efa1e53d7caa9c99db757251e8c14e95f36bf8208684376f31e2fd5bcceda'];
+  predecessor_counts constant integer[] := ARRAY[12,12,12,262,262,12,12,12];
   last_pin constant text := quote_literal('pool-741efa1e53d7caa9c99db757251e8c14e95f36bf8208684376f31e2fd5bcceda');
   terms constant text := 'sha256:1655fcba4ba721aa1559c073e1430853450b1771ebf2dea7c74c5a74c4768df1';
   r record; scope record; fn regprocedure; expected integer;

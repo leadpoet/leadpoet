@@ -5079,3 +5079,13 @@ def _check_sales_panel_1073_registration(p):
         owner=True,
     ) == after_scopes
     assert _ledger_fingerprints(p) == before_ledgers
+
+    # Separate operator step only after private staging and release review.
+    pairs = {row["scopes"][0] for row in bindings}
+    for _ in range(2):
+        install(p, 1074)
+        assert p.sql(
+            "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s",
+            owner=True,
+        ) == {key: dict(row, enabled=True) if key in pairs else row for key, row in after_scopes.items()}
+        assert _ledger_fingerprints(p) == before_ledgers

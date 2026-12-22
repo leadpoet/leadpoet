@@ -118,7 +118,7 @@ def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slo
     assert row["response"].encode() == raw and row["training_ok"] is False
     assert row["billing_complete"] == (status == "accepted")
     assert row["attempt"] == 1 and "not_forwarded" not in row
-    if packet and status == "accepted":
+    if packet:
         assert row["miner_hotkey"] == "hk" and row["vault_receipt"] == {"signature": "fixture"}
         original = WorkflowJournal.read_decision_exchange
         for changed in ({"vault_receipt": None}, {"generation_id": "other"}, {"cost_microusd": 999}):

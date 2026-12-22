@@ -8,7 +8,7 @@ from lab_arena.ranked_campaign import digest
 
 def run_private_evaluation(
     spec, intake, database, objects, transport, pricing, owner_lookup, epoch, before_claim, on_settled,
-    *, source, assigned, prepare, send, parse, artifact_kind, answer_field,
+    *, source, assigned, prepare, send, parse, artifact_kind, answer_field, parse_assigned=None,
 ):
     from functools import partial
 
@@ -63,9 +63,11 @@ def run_private_evaluation(
         result = send(adapter, body)
         elapsed_ms = exchange.elapsed_ms(start)
         try:
-            answer: Any = parse(result)
+            answer: Any = parse(result) if parse_assigned is None else parse_assigned(result, body, job["slot"])
+            if parse_assigned is not None and answer is None:
+                raise ValueError("missing assigned response")
         except (ValueError, KeyError, TypeError):
-            if job["slot"] < 2:
+            if parse_assigned is not None or job["slot"] < 2:
                 raise
             answer = None
         exchange.settled(result, adapter.usage())

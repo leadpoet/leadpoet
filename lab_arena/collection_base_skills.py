@@ -125,7 +125,10 @@ class Roster:
         rows = self.read_block(self.inputs_directory(inputs))
         if tuple(self.freeze(rows)) != self.hashes:
             raise ValueError("skill requests changed")
-        if self.arm:
+        if self.lane == "facility_source_packet":
+            for i, row in enumerate(rows):
+                self.validate_packet_request(self.request_for(row), i)
+        elif self.arm:
             policy = ranked.provider_policy(self.MODEL)
             if self.lane == "sales_writing":
                 policy = dict(policy, only=[self.ROUTES[self.MODEL]])
@@ -174,6 +177,38 @@ class Roster:
                 or any(v not in ("A", "B", "C", "D") for v in answer.values())):
             raise ValueError("invalid workflow fields")
         return answer
+
+    def parse_packet(self, reply, body, slot):
+        """Parse one registered facility source packet against its frozen request."""
+        from lab_arena.facility_source_packet import parse_reply
+
+        self.validate_packet_request(body, slot)
+        return parse_reply(reply, body)
+
+    def validate_packet_request(self, body, slot):
+        """Bind a strict facility packet request to this roster before it can be claimed."""
+        from lab_arena.facility_source_packet import request_brief
+
+        if self.lane != "facility_source_packet" or self.arm != "A135":
+            raise ValueError("facility packet request validation is not enabled for this roster")
+        if type(slot) is not int or not 0 <= slot < self.COUNT or slot >= len(self.hashes):
+            raise ValueError("facility packet request slot is not assigned")
+        if type(body) is not dict:
+            raise ValueError("facility packet request is not an object")
+        try:
+            request_hash = ranked.digest(body)
+            schema_hash = ranked.digest(body.get("response_format"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("facility packet request is not canonical JSON") from exc
+        if request_hash != self.hashes[slot]:
+            raise ValueError("facility packet request is not assigned to this slot")
+        if (body.get("model") != self.MODEL
+                or body.get("provider") != ranked.provider_policy(self.MODEL)
+                or body.get("max_tokens") != self.MAX_TOKENS
+                or schema_hash != self.schema_for(slot)
+                or not self._matches_reasoning(body)):
+            raise ValueError("facility packet request differs from its roster")
+        return request_brief(body)
 
     def attempts(self, jobs, objects, inputs):
         return cards.export_attempts(jobs, objects, inputs, self)

@@ -446,7 +446,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3 + 2
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3 + 2 + 3
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -976,7 +976,7 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36 + 24
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36 + 24 + 36
     assert len({item.prefix for item in rows}) == len(rows)
 
 
@@ -1119,7 +1119,7 @@ def test_sales_panel_controls_only():
     from scripts.collection_scorecard import plan, windows
 
     rosters = skills.SALES_PANEL_ROSTERS
-    assert skills.ROSTERS[678:] == rosters
+    assert skills.ROSTERS[678:680] == rosters
     assert [(r.prefix, r.MODEL, r.CAP_MICROUSD) for r in rosters] == [
         ("J07227", "openai/gpt-6.1-terra", 27000), ("J08227", "z-ai/glm-5.2", 27000)]
     scopes = set()
@@ -1135,7 +1135,7 @@ def test_sales_panel_controls_only():
     assert sum(r.COUNT * r.CAP_MICROUSD for r in rosters) == 648000
 
 
-@pytest.mark.parametrize("roster", skills.SALES_PANEL_ROSTERS)
+@pytest.mark.parametrize("roster", skills.SALES_PANEL_ROSTERS + skills.SALES_REVISED_ROSTERS)
 def test_supplemental_judge_vault_prices_only_the_pinned_route(monkeypatch, roster):
     from lab_arena import collection_vault as vault
     seen = []
@@ -1149,7 +1149,7 @@ def test_supplemental_judge_vault_prices_only_the_pinned_route(monkeypatch, rost
     route = roster.ROUTES[roster.MODEL]
     prices(roster.MODEL, route, 0, roster=roster.ID, scorecard=True)
     assert seen == [(roster.ROUTES, {"models": [roster.MODEL], "roster": roster.ID})]
-    other = next(r for r in skills.SALES_PANEL_ROSTERS if r.ID != roster.ID)
+    other = next(r for r in skills.SALES_PANEL_ROSTERS if r.MODEL != roster.MODEL)
     with pytest.raises(ValueError, match="standing_vault_invalid_route"):
         prices(roster.MODEL, route, 0, roster=other.ID, scorecard=True)
     with pytest.raises(ValueError, match="standing_vault_invalid_route"):

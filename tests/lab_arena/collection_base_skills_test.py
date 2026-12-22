@@ -446,7 +446,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3 + 2
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -976,7 +976,7 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36 + 24
     assert len({item.prefix for item in rows}) == len(rows)
 
 
@@ -1043,7 +1043,7 @@ def test_sales_baseten_is_a_narrow_matched_alternate():
 
     (roster,) = skills.SALES_BASETEN_ROSTERS
     (kimi_screen,) = (item for item in skills.SALES_SCREEN_ROSTERS if item.MODEL == policy.KIMI_K31_PRO)
-    assert skills.ROSTERS[677:] == (roster,)
+    assert skills.ROSTERS[677:678] == (roster,)
     assert (roster.ID, roster.prefix, roster.MODEL, roster.SOURCE) == (
         "base-skills-sales-writing-j06227", "J06227", policy.KIMI_K31_PRO,
         "48af219485591314b73581dd3e6efaf808926990")
@@ -1111,4 +1111,47 @@ def test_baseten_vault_prices_only_matched_roster(monkeypatch):
     for route, standing in (("deepinfra/bf16", False), ("baseten/fp8", True)):
         with pytest.raises(ValueError, match="standing_vault_invalid_route"):
             prices(model, route, 0, roster=roster.ID, standing=standing)
+    assert len(seen) == 1
+
+
+def test_sales_panel_controls_only():
+    from lab_arena import ranked_campaign as policy
+    from scripts.collection_scorecard import plan, windows
+
+    rosters = skills.SALES_PANEL_ROSTERS
+    assert skills.ROSTERS[678:] == rosters
+    assert [(r.prefix, r.MODEL, r.CAP_MICROUSD) for r in rosters] == [
+        ("J07227", "openai/gpt-6.1-terra", 27000), ("J08227", "z-ai/glm-5.2", 27000)]
+    scopes = set()
+    for r in rosters:
+        assert r.lane == "sales_writing" and r.COUNT == 12 and r.MAX_TOKENS == (3584 if r.prefix == "J07227" else 4096)
+        assert r.ROUTES == {r.MODEL: policy.provider_policy(r.MODEL)["only"][0]}
+        spec = r.load(r.manifest())
+        for start, stop in windows(r.COUNT):
+            receipt = plan(spec, start)
+            assert receipt["selected_cap_microusd"] == (stop - start) * r.CAP_MICROUSD
+            scopes.add(receipt["scope_sha256"])
+    assert len(scopes) == 4
+    assert sum(r.COUNT * r.CAP_MICROUSD for r in rosters) == 648000
+
+
+@pytest.mark.parametrize("roster", skills.SALES_PANEL_ROSTERS)
+def test_supplemental_judge_vault_prices_only_the_pinned_route(monkeypatch, roster):
+    from lab_arena import collection_vault as vault
+    seen = []
+
+    def quote(routes, **kwargs):
+        seen.append((routes, kwargs))
+        return {"models": {roster.MODEL: {"prompt": "0.000001"}}}
+
+    monkeypatch.setattr(vault, "endpoint_prices", quote)
+    prices = vault.route_prices.__wrapped__
+    route = roster.ROUTES[roster.MODEL]
+    prices(roster.MODEL, route, 0, roster=roster.ID, scorecard=True)
+    assert seen == [(roster.ROUTES, {"models": [roster.MODEL], "roster": roster.ID})]
+    other = next(r for r in skills.SALES_PANEL_ROSTERS if r.ID != roster.ID)
+    with pytest.raises(ValueError, match="standing_vault_invalid_route"):
+        prices(roster.MODEL, route, 0, roster=other.ID, scorecard=True)
+    with pytest.raises(ValueError, match="standing_vault_invalid_route"):
+        prices(roster.MODEL, route, 0, roster=roster.ID, standing=True)
     assert len(seen) == 1

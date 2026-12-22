@@ -211,3 +211,15 @@ def test_extended_workflow_budget_requires_the_exact_wire(monkeypatch, roster):
         with pytest.raises(ValueError):
             _consume(monkeypatch, dict(_document(roster), **bad), calls)
     assert calls == []
+
+
+@pytest.mark.parametrize("roster", collection_base_skills.SALES_PANEL_ROSTERS)
+def test_sales_panel_prices_only_an_exact_short_control(monkeypatch, roster):
+    calls, seen = [], []
+    n = (6144 - broker.REQUEST_TOKEN_OVERHEAD) // broker.TOKENS_PER_CHAR_BOUND
+    _consume(monkeypatch, dict(_document(roster), wire_bytes=n), calls, seen)
+    assert len(seen) == len(calls) == 1
+    assert seen[0][1] == {"standing": False, "scorecard": True, "roster": roster.ID}
+    with pytest.raises(ValueError, match="invalid_evaluation_wire"):
+        _consume(monkeypatch, dict(_document(roster), wire_bytes=n + 1), calls, seen)
+    assert len(seen) == len(calls) == 1

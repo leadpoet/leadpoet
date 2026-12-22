@@ -446,7 +446,7 @@ def test_field_and_journey_scopes_and_inventory(tmp_path):
               r.HAIKU: 16384, r.KIMI_K31_PRO: 11264, r.LUNA: 16384, r.DEEPSEEK_V41_FLASH_1214: 16384,
               r.DEEPSEEK_V4_PRO: 16384}
     assert all(t.COUNT == 10 for t in skills.ROSTERS[:437] + skills.ROSTERS[617:643])
-    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 2
+    assert len(skills.ROSTERS) == 437 + 180 + 10 + 15 + 1 + 14 + 4 + 1 + 4 + 4 + 5 + 3
     for cohort, panels, windows, inventory, opening in (
         (skills.FIELD_ROSTERS, "R6 O6 Q6 C6 H6 U6 V6 D6 T6 K6 P6", (2, 20, 20, 20, 20, 14), 697315200, 14527400),
         (skills.JOURNEY_ROSTERS, "P7 F7 C7 R7 E7 A7 L7", (2, 20, 20), 194523000, 9263000),
@@ -976,7 +976,7 @@ def test_workflow_envelope_and_slot_uniqueness():
     with pytest.raises(ValueError):
         skills.CONTRAST_ROSTERS[0].parse(reply(message))
     rows = skills.ROSTERS
-    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 24
+    assert len({h for item in rows for h in item.hashes}) == sum(r.COUNT for r in rows) == 18130 + 298 + 68 + 18 + 68 + 68 + 560 + 36
     assert len({item.prefix for item in rows}) == len(rows)
 
 
@@ -1020,7 +1020,7 @@ def test_sales_screen_controls_only():
     from scripts.collection_scorecard import plan, windows
 
     rosters = skills.SALES_SCREEN_ROSTERS
-    assert skills.ROSTERS[675:] == rosters
+    assert skills.ROSTERS[675:677] == rosters
     assert [(r.prefix, r.MODEL, r.CAP_MICROUSD) for r in rosters] == [
         ("J04227", policy.DEEPSEEK_V4_PRO, 22000), ("J05227", policy.KIMI_K31_PRO, 57000)]
     scopes = set()
@@ -1034,3 +1034,59 @@ def test_sales_screen_controls_only():
             scopes.add(receipt["scope_sha256"])
     assert len(scopes) == 4
     assert sum(r.COUNT * r.CAP_MICROUSD for r in rosters) == 948000
+
+
+def test_sales_baseten_is_a_narrow_matched_alternate():
+    from lab_arena import collection_intake, ranked_campaign as policy
+    from lab_arena.collection_broker import batch_versions
+    from scripts.collection_scorecard import plan, windows
+
+    (roster,) = skills.SALES_BASETEN_ROSTERS
+    (kimi_screen,) = (item for item in skills.SALES_SCREEN_ROSTERS if item.MODEL == policy.KIMI_K31_PRO)
+    assert skills.ROSTERS[677:] == (roster,)
+    assert (roster.ID, roster.prefix, roster.MODEL, roster.SOURCE) == (
+        "base-skills-sales-writing-j06227", "J06227", policy.KIMI_K31_PRO,
+        "48af219485591314b73581dd3e6efaf808926990")
+    assert (roster.COUNT, roster.MAX_TOKENS, roster.CAP_MICROUSD, roster.lane) == (
+        kimi_screen.COUNT, kimi_screen.MAX_TOKENS, kimi_screen.CAP_MICROUSD, "sales_writing")
+    assert roster.ROUTES == {policy.KIMI_K31_PRO: "baseten/fp8"}
+    assert roster.ROUTES == policy.SALES_BASETEN_ROUTES
+    assert roster.ROUTES in policy.EVALUATION_ROUTE_SETS
+    assert batch_versions(roster.ROUTES) == {policy.KIMI_K31_PRO: policy.REVISIONS[policy.KIMI_K31_PRO]}
+    with pytest.raises(ValueError):
+        batch_versions({policy.KIMI_K31_PRO: "baseten/fp4"})
+    assert kimi_screen.ROUTES == {policy.KIMI_K31_PRO: "deepinfra/bf16"}
+    # The ordinary provider policy remains unchanged; the alternate route belongs only to J06227.
+    assert policy.provider_policy(policy.KIMI_K31_PRO)["only"] == ["deepinfra/bf16"]
+    assert collection_intake.standing_tag_approved(policy.KIMI_K31_PRO, "baseten/fp8")
+    manifest = roster.manifest()
+    assert manifest["revisions"][policy.KIMI_K31_PRO] == "moonshotai/kimi-k3.1-pro-20261023"
+    assert manifest["routes"] == roster.ROUTES
+    assert manifest["arms"][0]["max_tokens"] == 4096
+    assert manifest["arms"][0]["budget_microusd"] == 57000
+    assert roster.RESPONSE_SCHEMA_HASHES == {
+        "f4226b901c2d919d80842bf50f8b73ed79ac76c19b57a50295d615d0c14bc92b"}
+    request_policy = policy.provider_policy(policy.KIMI_K31_PRO)
+    request_policy["only"] = ["baseten/fp8"]
+    assert request_policy == {
+        "only": ["baseten/fp8"], "zdr": True, "data_collection": "deny", "allow_fallbacks": False,
+        "require_parameters": True,
+        "max_price": {"prompt": 2.5, "completion": 10.0, "request": 0}}
+    scopes = set()
+    spec = roster.load(manifest)
+    for start, stop in windows(roster.COUNT):
+        receipt = plan(spec, start)
+        assert receipt["selected_cap_microusd"] == (stop - start) * roster.CAP_MICROUSD
+        scopes.add(receipt["scope_sha256"])
+    assert len(scopes) == 2
+    assert roster.COUNT * roster.CAP_MICROUSD == 684000
+
+    def read(text):
+        return roster.parse({"choices": [dict(message=dict(role="assistant", content=text), finish_reason="stop")]})
+
+    assert read('{"verdict":"pass","reason":"synthetic check"}') == {
+        "verdict": "pass", "reason": "synthetic check"}
+    for invalid in ('{"verdict":"unknown","reason":"bad"}', '{"verdict":"pass","reason":" "}',
+                    '{"verdict":"pass"}', '{"verdict":"pass","reason":"a","reason":"b"}'):
+        with pytest.raises(ValueError):
+            read(invalid)

@@ -415,3 +415,41 @@ ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS + INTELLECT_I15_ROSTERS + NANO5_ROSTERS
            + ASTRA_ROSTERS + SALES_WRITING_ROSTERS + SALES_SCREEN_ROSTERS + SALES_BASETEN_ROSTERS
            + SALES_PANEL_ROSTERS + SALES_REVISED_ROSTERS + SALES_COUNTED_ROSTERS + SALES_COMPLETE_ROSTERS)
+
+
+# One aggregate commitment. Never publish per-request identifiers. The serving
+# archive, collector and watch reader must each recognize the same private file.
+FACILITY_PIN = "d8c7997eb9a1d8af6610e10d2a6e6f304c1c51d1dd4b99658adeb10e70908fc2"
+FACILITY_FILE = Path("/home/ec2-user/.local/share/leadpoet/collection/pilot/paid/experiment-inputs/facility-roster.json")
+
+
+def facility_rosters(path, existing):
+    """Missing or invalid material leaves just this roster out of the catalog."""
+    import os
+    import stat
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return ()
+            raw = stream.read(4097)
+    except OSError:
+        return ()
+    if len(raw) > 4096 or sha256(raw).hexdigest() != FACILITY_PIN:
+        return ()
+    pin = json.loads(raw, object_pairs_hook=_unique)
+    roster = Roster(pin["ID"], pin["prefix"], pin["block"], pin["schemas"][0], tuple(pin["hashes"]),
+                    SOURCE="502aa1c6b476134180a5a5c97ecf6bdbf0ed6293", MODEL=pin["model"],
+                    MAX_TOKENS=pin["tokens"], CAP_MICROUSD=pin["cap"], lane=pin["lane"], arm=pin["arm"])
+    wires = set(roster.hashes)
+    if len(wires) != roster.COUNT or any(
+        r.ID == roster.ID or r.prefix == roster.prefix or r.BLOCK_SHA == roster.BLOCK_SHA
+        or not wires.isdisjoint(r.hashes) for r in existing
+    ):
+        return ()
+    return (roster,)
+
+
+ROSTERS += facility_rosters(FACILITY_FILE, ROSTERS)

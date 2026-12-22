@@ -203,7 +203,7 @@ BEGIN
    WHERE conrelid='public.collection_jobs'::regclass
      AND conname='collection_synthetic_key_scope' AND contype='c';
   SELECT count(*) INTO registered FROM unnest(names) v WHERE strpos(body,v)>0;
-  IF registered NOT IN (0,3)
+  IF registered NOT IN (0,cardinality(names))
   THEN RAISE EXCEPTION 'partial Sales panel 1086 synthetic-key registration'; END IF;
   IF registered=0 THEN
     ALTER TABLE public.collection_jobs DROP CONSTRAINT collection_synthetic_key_scope;

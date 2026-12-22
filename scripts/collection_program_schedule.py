@@ -268,6 +268,7 @@ def _append_chunked_packs(
 def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False, new_only=False):
     """Fail before publishing a changed purchase of a slot. Retries reuse the original immutable ID."""
     from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec, collection_scorecard
+    from lab_arena import collection_sales_workflows
     from lead_order_vault import icp_fit
     from scripts.prepare_collection_experiment import (
         lock_pool_directory,
@@ -279,6 +280,7 @@ def publish(packs, prompt, directory, inputs, *, skip_owned_cases=False, new_onl
                           collection_gtm_workflows.SCHEMA: collection_gtm_workflows.load,
                           collection_email_rl.SCHEMA: collection_email_rl.load,
                           collection_scorecard.SCHEMA: collection_scorecard.load,
+                          collection_sales_workflows.SCHEMA: lambda raw: load_experiment(raw, prompt),
                           collection_ranked_spec.SCHEMA: collection_ranked_spec.load,
                           collection_p_panel_spec.SCHEMA: collection_p_panel_spec.load}
     # Every slot key includes the scenario. Keep all manifests for global

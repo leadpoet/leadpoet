@@ -4505,6 +4505,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     ) == prior_rosters
     assert p.sql(selected_sql, (a140_ids,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (a140_ids,), owner=True) == 0
+
     for roster in a140:
         native = p.sql(
             "SELECT jsonb_build_object('roster',to_jsonb(e),'batch',to_jsonb(b)) "
@@ -4554,3 +4555,115 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     ) == 31
     assert p.sql(selected_sql, (a140_ids,), owner=True) == 0
     assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (a140_ids,), owner=True) == 0
+
+    # A144 adds two 12-slot sales-screen controls. Its 1068 registration stays
+    # disabled; 1069 opens only the first two-slot scope for each model.
+    from lab_arena.collection_base_skills import SALES_SCREEN_ROSTERS
+
+    a144 = SALES_SCREEN_ROSTERS
+    a144_ids = [roster.batch_id() for roster in a144]
+    assert [roster.prefix for roster in a144] == ["J04227", "J05227"]
+    assert len(a144_ids) == len(set(a144_ids)) == 2
+    protected_ids = prior_batch_ids + a140_ids
+    protected_batches = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(b)) FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (protected_ids,), owner=True,
+    )
+    protected_rosters = p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(r)) FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (protected_ids,), owner=True,
+    )
+    before_a144_scopes = p.sql(scopes_sql, owner=True)
+    before_a144_guards = p.sql(guard_bodies, owner=True)
+    assert before_a144_scopes == after_1065_scopes
+
+    migration_1068 = (Path(__file__).resolve().parents[2] / "scripts" /
+                      "1068-a144-disabled-sales-screen-rosters.sql").read_text()
+    binding_text = migration_1068.split("$pins$", 2)[1]
+    a144_bindings = [json.loads(line) for line in binding_text.splitlines() if line]
+    assert len(a144_bindings) == 2
+    assert [(binding["prefix"], binding["model"], binding["route"], binding["cap"],
+             binding["count"], binding["source"]) for binding in a144_bindings] == [
+        ("J04227", a144[0].MODEL, a144[0].ROUTES[a144[0].MODEL], 22000, 12, a144[0].SOURCE),
+        ("J05227", a144[1].MODEL, a144[1].ROUTES[a144[1].MODEL], 57000, 12, a144[1].SOURCE),
+    ]
+    for binding, roster in zip(a144_bindings, a144):
+        assert roster.MAX_TOKENS == 4096
+        windows = list(scorecard_windows(roster.COUNT))
+        assert [scorecard_plan(roster.load(roster.manifest()), start)["scope_sha256"]
+                for start, _ in windows] == binding["scopes"]
+        assert [stop - start for start, stop in windows] == [2, 10]
+
+    for _ in range(2):
+        install(p, 1068)
+    sizes = "".join(f" WHEN b.batch_id='{r.batch_id()}' THEN total<>{r.COUNT}" for r in a144)
+    depths = "".join(f" WHEN b.batch_id='{r.batch_id()}' THEN 1" for r in a144)
+    guards = p.sql(guard_bodies, owner=True)
+    assert len(guards) == 2
+    for name, body in guards.items():
+        assert body.count(sizes) == 1
+        assert body.count(depths) == int(name == "collection_consume_evaluation_request_v1")
+        assert body.replace(sizes, "").replace(depths, "") == before_a144_guards[name]
+
+    after_1068_scopes = p.sql(scopes_sql, owner=True)
+    a144_scope_ids = {scope for binding in a144_bindings for scope in binding["scopes"]}
+    assert len(a144_scope_ids) == 4
+    assert all(after_1068_scopes[scope]["enabled"] is False for scope in a144_scope_ids)
+    assert len(after_1068_scopes) == len(before_a144_scopes) + 4
+    assert p.sql(
+        "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+        "FROM arena_ops.approved_scopes WHERE purpose LIKE 'A144 #227 sales screen %%' AND NOT enabled",
+        owner=True,
+    ) == [4, 24, 948000]
+    assert p.sql(selected_sql, (a144_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (a144_ids,), owner=True) == 0
+    assert p.sql(
+        "SELECT count(*) FROM arena_ops.priority_audit WHERE scope_sha256=ANY(%s) AND applied",
+        (list(a144_scope_ids),), owner=True,
+    ) == 0
+    assert p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(b)) FROM collection_batches b WHERE batch_id=ANY(%s)",
+        (protected_ids,), owner=True,
+    ) == protected_batches
+    assert p.sql(
+        "SELECT jsonb_object_agg(batch_id,to_jsonb(r)) FROM collection_evaluation_rosters r WHERE batch_id=ANY(%s)",
+        (protected_ids,), owner=True,
+    ) == protected_rosters
+    for roster in a144:
+        native = p.sql(
+            "SELECT jsonb_build_object('roster',to_jsonb(e),'batch',to_jsonb(b)) "
+            "FROM collection_evaluation_rosters e JOIN collection_batches b USING(batch_id) "
+            "WHERE b.batch_id=%s", (roster.batch_id(),), owner=True,
+        )
+        assert native["roster"]["route_map"] == roster.ROUTES
+        assert native["roster"]["slot_caps"] == {roster.MODEL: roster.CAP_MICROUSD}
+        assert native["batch"]["harness_commit"] == roster.SOURCE
+        assert native["batch"]["scenario_ids"] == [roster.scenario_for(slot) for slot in range(roster.COUNT)]
+        assert native["batch"]["models"] == [roster.MODEL] * roster.COUNT
+        assert native["batch"]["budgets"] == {roster.MODEL: roster.CAP_MICROUSD}
+
+    # 1069 enables exactly the two opening scopes, leaving both ten-slot
+    # continuations held and all earlier scope states untouched.
+    open_scope_ids = {binding["scopes"][0] for binding in a144_bindings}
+    for _ in range(2):
+        install(p, 1069)
+    after_1069_scopes = p.sql(scopes_sql, owner=True)
+    assert after_1069_scopes == {
+        scope: dict(row, enabled=True) if scope in open_scope_ids else row
+        for scope, row in before_a144_scopes.items()
+    } | {
+        scope: dict(after_1068_scopes[scope], enabled=True) if scope in open_scope_ids
+        else after_1068_scopes[scope]
+        for scope in a144_scope_ids
+    }
+    assert p.sql(
+        "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd)) "
+        "FROM arena_ops.approved_scopes WHERE purpose LIKE 'A144 #227 sales screen %%' AND enabled",
+        owner=True,
+    ) == [2, 4, 158000]
+    assert p.sql(
+        "SELECT count(*) FROM arena_ops.approved_scopes WHERE purpose LIKE 'A144 #227 sales screen %%' "
+        "AND NOT enabled", owner=True,
+    ) == 2
+    assert p.sql(selected_sql, (a144_ids,), owner=True) == 0
+    assert p.sql("SELECT count(*) FROM collection_jobs WHERE batch_id=ANY(%s)", (a144_ids,), owner=True) == 0

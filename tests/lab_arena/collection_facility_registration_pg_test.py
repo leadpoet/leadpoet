@@ -157,6 +157,7 @@ def test_facility_registration_is_idempotent_and_has_no_operational_authority(ra
     assert _scope_rows(p, scopes) == []
 
     before_guards = _guards(p)
+    assert {entry[0].split("(", 1)[0].rsplit(".", 1)[-1] for entry in before_guards} == set(GUARD_NAMES)
     _apply(p, sql)
     first_native = _native(p, batch)
     first_scopes = _scope_rows(p, scopes)
@@ -200,6 +201,7 @@ def test_facility_registration_scope_mismatch_rolls_back_all_new_rows(ranked_poo
     assert _native(p, batch) is None
     assert _scope_rows(p, scopes) == []
     before_guards = _guards(p)
+    assert {entry[0].split("(", 1)[0].rsplit(".", 1)[-1] for entry in before_guards} == set(GUARD_NAMES)
 
     # The second scope conflicts after the migration has attempted both batch inserts
     # and the first scope. The enclosing transaction must roll those writes back.

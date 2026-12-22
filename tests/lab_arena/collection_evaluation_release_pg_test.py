@@ -5173,3 +5173,20 @@ def _check_sales_revised(p):
             owner=True,
         ) == [3, 30, 1_000_000]
         assert _ledger_fingerprints(p) == before_ledgers
+    _check_primary_readers(p)
+
+
+def _check_primary_readers(p):
+    before = _ledger_fingerprints(p)
+    for number in (1078, 1079, 1081, 1082):
+        install(p, number)
+    for number, enabled in ((1086, 0), (1087, 2)):
+        for _ in range(2):
+            install(p, number)
+            assert p.sql(
+                "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd),"
+                "count(*) FILTER (WHERE enabled),sum(slot_count) FILTER (WHERE enabled)) "
+                "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Primary panel #227 writing %%'",
+                owner=True,
+            ) == [28, 524, 19_126_000, enabled, 4 if enabled else None]
+            assert _ledger_fingerprints(p) == before

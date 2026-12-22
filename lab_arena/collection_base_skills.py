@@ -52,7 +52,8 @@ class Roster:
         if self.MODEL in ranked.SALES_227_ROUTES:
             expected = {"J07227": ranked.TERRA_61, "J08227": ranked.GLM_52,
                         "J10227": ranked.TERRA_61, "J13227": ranked.GLM_52,
-                        "J15227": ranked.TERRA_61, "J16227": ranked.GLM_52}
+                        "J15227": ranked.TERRA_61, "J16227": ranked.GLM_52,
+                        "J18227": ranked.TERRA_61, "J19227": ranked.GLM_52}
             if (expected.get(self.prefix) != self.MODEL or self.lane != "sales_writing"
                     or self.ID != "base-skills-sales-writing-" + self.prefix.lower()
                     or self.COUNT != 12 or self.MAX_TOKENS != ranked.SALES_227_MAX_OUTPUT_TOKENS[self.MODEL]
@@ -132,6 +133,7 @@ class Roster:
         return ranked.wire_bytes(body.get("reasoning")) == ranked.wire_bytes(expected)
 
     def installed(self, inputs):
+        complete = self.prefix in {"J17227", "J18227", "J19227"}
         counted = self.prefix in {"J14227", "J15227", "J16227"}
         revised = self.prefix in {"J09227", "J10227", "J13227"}
         rows = self.read_block(self.inputs_directory(inputs))
@@ -146,7 +148,7 @@ class Roster:
                 policy = dict(policy, only=[self.ROUTES[self.MODEL]])
             for i, row in enumerate(rows):
                 body = row["request"]
-                if counted or revised or self.MODEL in ranked.SALES_227_ROUTES:
+                if complete or counted or revised or self.MODEL in ranked.SALES_227_ROUTES:
                     from lab_arena import broker
                     if (set(body) != {"model", "messages", "provider", "response_format", "usage", "max_tokens"}
                             or broker.bounded_input_tokens(body) > 6144):
@@ -156,10 +158,11 @@ class Roster:
                         or ranked.digest(body["response_format"]) != self.schema_for(i)
                         or not self._matches_reasoning(body)):
                     raise ValueError("domain request differs from its slot")
-        if counted or revised or self.MODEL in ranked.SALES_227_ROUTES:
+        if complete or counted or revised or self.MODEL in ranked.SALES_227_ROUTES:
             # Every arm of a screen must contain its own frozen twelve conversations.
             conversations = sorted(ranked.digest(row["request"]["messages"]) for row in rows)
-            expected_digest = ("cd38172cd43ae3492025b76f25caf8e11e152ca2b4544d5111099713383dd716" if counted else
+            expected_digest = ("9df2e7fd56ae99d930ba68e27e5c26f4cd9d08747326f190117b02d176498f05" if complete else
+                    "cd38172cd43ae3492025b76f25caf8e11e152ca2b4544d5111099713383dd716" if counted else
                     'f62053b270f95ac1a9d55a9cd76770578936a9c05da7220d40ff86d9dd1126c1' if revised else
                     "8d4ff6ebdbc4a5af8aef7a1cc786f69aba771f6fabea8694283783d866f092f2")
             if len(set(conversations)) != 12 or ranked.digest(conversations) != expected_digest:
@@ -401,6 +404,9 @@ SALES_REVISED_ROSTERS = tuple(_domain_rosters(
 SALES_COUNTED_ROSTERS = tuple(_domain_rosters(
     "base_skill_sales_counted_pins.json", "4b5539000bb0eac4aa3256ed2307d6aa10214b88916be8ce823d844b7e8f2075",
     "fc09210b4e272d2abd153654fb252b2da3b42a24", counts=(12,)))
+SALES_COMPLETE_ROSTERS = tuple(_domain_rosters(
+    "base_skill_sales_complete_pins.json", "bef83fac9c7d506ab4d2275bca44a904bf1abe3d779928131493738c2fb0538b",
+    "91aa29f62a39d5b84e34a03ba26ee040813cfa4a", counts=(12,)))
 ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + BOUNDARY_ROSTERS + CHALLENGE_ROSTERS + FRAGMENT_ROSTERS + CONTRAST_ROSTERS
            + WORKFLOW_ROSTERS + REPAIR_ROSTERS + BUDGET_ROSTERS + RESERVATION_ROSTERS
@@ -408,4 +414,4 @@ ROSTERS = (LEGACY_ROSTERS + DOMAIN_ROSTERS + DECISION_ROSTERS + MOPD_ROSTERS
            + FIELD_ROSTERS + JOURNEY_ROSTERS + APPROVAL_ROSTERS + INTELLECT_ROSTERS
            + GLIMMER_ROSTERS + GLIMMER_TASK_ROSTERS + FLASH5_ROSTERS + INTELLECT_I15_ROSTERS + NANO5_ROSTERS
            + ASTRA_ROSTERS + SALES_WRITING_ROSTERS + SALES_SCREEN_ROSTERS + SALES_BASETEN_ROSTERS
-           + SALES_PANEL_ROSTERS + SALES_REVISED_ROSTERS + SALES_COUNTED_ROSTERS)
+           + SALES_PANEL_ROSTERS + SALES_REVISED_ROSTERS + SALES_COUNTED_ROSTERS + SALES_COMPLETE_ROSTERS)

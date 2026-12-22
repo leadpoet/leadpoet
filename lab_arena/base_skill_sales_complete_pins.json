@@ -1,0 +1,83 @@
+[
+  {
+    "ID": "base-skills-sales-writing-j17227",
+    "arm": "J17227",
+    "block": "ae8c5e38e07f73149c86b500d302f98ef86cff80e0fd7b57d41aafe64a1261c9",
+    "cap": 46000,
+    "hashes": [
+      "a3cdeaac6f3d5cb6d271a2520e4d6f0c73037676c38b2786a24f288cb9382e6d",
+      "99d593a98491845ebe2de8067b68635b29fc3a8c4f8b93a353ff92d297dd6f42",
+      "83663c8204d29ddc5f8c4b55c6e3153560fc41d5081fbee00c48e98f9fe385c6",
+      "9026db1b06909c2d3c6423704dd55ff99e1e4f7ffbe7b18099c599ce3f9d24ee",
+      "5f426d3b1c700d3fe740984c9db659ffe1c7317bc075d854b3bff2f8c5c539c8",
+      "13c056880c68bb8196617200f158bb143cfdee5a77b13f8a367e354d8da5c567",
+      "5f3e49ac56a5726fc7b52890542feb4e02fd8eb62a95737e4c9e58fb51778a48",
+      "4faf967fb40496152a4040e5364bd424685f32785ddd5f4f2ace95d79eb982cb",
+      "f0ea812e0f2d42a97b13549ed0db21ac433d67e465303caecd02e94e658e6745",
+      "bb4e0950397173b374b85e847970e7b661114a1a77ea485115865b23d5ce7c7e",
+      "eae75b83f4f6f07a8006d5688e4c9d053c4f9b2e9b06a7e85e11c99eb447322e",
+      "dcb3197fcfa5fd794f06f491ebee4b86b82d2b5b89cfb304100cbc7f7612bcd3"
+    ],
+    "lane": "sales_writing",
+    "model": "anthropic/claude-opus-5.5",
+    "prefix": "J17227",
+    "schemas": [
+      "f4226b901c2d919d80842bf50f8b73ed79ac76c19b57a50295d615d0c14bc92b"
+    ],
+    "tokens": 1024
+  },
+  {
+    "ID": "base-skills-sales-writing-j18227",
+    "arm": "J18227",
+    "block": "e73e4554b1fd99497c9d4754e9fad1c27fdc97202caee5cfa9fc7c2d33b293ab",
+    "cap": 27000,
+    "hashes": [
+      "148bf23a600482cb440f0b66340f2abd24cbc39171b8135aa5cfb02254d362db",
+      "f4ab11bef77130757af761537340ed7c7c1b3556371630950f97ff4c1fed404c",
+      "c32af4f3ebf25df730a87931b352a1382e515ed6a6a7799ae3c038ded6837675",
+      "9a98a1385c76009e28d8ae48ae23baac19be475611f21bf02707cefc5e9505a9",
+      "e21c67ab5ea2995a1618b7a32232b2b4ee18e054c529679ce1445a33da5b6c22",
+      "0d86075ab8776a4d629051c4f90842c2e6fc39a786fff191ed7418c14abdbeca",
+      "ad5698b7922b4ca4212a4c45a6415fb557610d94506a12b5dbaebf0d0d40ac0a",
+      "541c85df9c9c71de33d5410d3521c83dc935b90683b7f73d4fb32f68f190c4e7",
+      "587689a3ae4be710b5e2edc10084bd3658ae4d0d12dcde266cc49ea2a34080ce",
+      "8fc3b350b2b5817dc1a4ec9882310b191c211d8421e73088e4f1d9c1ff75601f",
+      "79317133d2c48c7049347b9405c3240ae64de189214e492267751f64d48ec961",
+      "294f2bbc13cb9b3d22ee3d3c781fb40f2cdd31fcdd1047a2362d95495c11bad4"
+    ],
+    "lane": "sales_writing",
+    "model": "openai/gpt-6.1-terra",
+    "prefix": "J18227",
+    "schemas": [
+      "f4226b901c2d919d80842bf50f8b73ed79ac76c19b57a50295d615d0c14bc92b"
+    ],
+    "tokens": 3584
+  },
+  {
+    "ID": "base-skills-sales-writing-j19227",
+    "arm": "J19227",
+    "block": "5e743030765027a7427c09eba1d1db8cfa16034858a9654c3d4cd768dee48dd4",
+    "cap": 27000,
+    "hashes": [
+      "dc1c9bdf302bde1fbbcd1d1848a278cd5cedbcf3e25d48b886693946770f04ed",
+      "eecdeafd4cec6bfa1ed36785aabcfe6ad0915dd5fea571b46c437f4f563aa4dd",
+      "c972f482ca31c434dfe60833c2ac61c69e78d7a6b75be0a6bcd08a4765e4a8bc",
+      "3eef521792a56fb9553e5a57fca0ad9d2f6b228776f9df0c0f4a3d95e332d334",
+      "202cefd1732dc2dd0273c9fadc9240fa8a20d08d070d7bc53aa6410e342a995b",
+      "6e75ec52a5a7ac9b4aa25722c6accf7323546629d19dc7077080434688e6c587",
+      "e7e4be44d5d32fd6c10b7a6f521db27f8f1c944f4a89a2907bc2134519569fef",
+      "09e04fdefe95d3bfbe26f08ceb2ac77dd3866e0f242644bc2672f14b40abc89a",
+      "562c556d11d3072a6e064353ad282b13cc443f5175a447cc6c55da5d3815a74f",
+      "e1b3e49b1f35d7c012a62eb7bf40070399fd61bc4a7e38b9daa0cb8b029fb93f",
+      "5d6fda575427d4f4c4cc8f93e9d2ab9cb07564f617eb4133e3b327622fad3a90",
+      "59c05163e0e630511d3ea6c0a6ad555bcfb58a4f9beef010e20f35acf3e4367c"
+    ],
+    "lane": "sales_writing",
+    "model": "z-ai/glm-5.2",
+    "prefix": "J19227",
+    "schemas": [
+      "f4226b901c2d919d80842bf50f8b73ed79ac76c19b57a50295d615d0c14bc92b"
+    ],
+    "tokens": 4096
+  }
+]

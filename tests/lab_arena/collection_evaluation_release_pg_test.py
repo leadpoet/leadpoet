@@ -4810,6 +4810,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         assert native["batch"]["budgets"] == {roster.MODEL: roster.CAP_MICROUSD}
 
     _check_corrected_sales_registration(p)
+    _check_quote_disclosure_scored(p, claim_eval, settle_eval)
 
 
 def _read_rows(migration: str, marker: str) -> list[dict]:
@@ -5216,3 +5217,142 @@ def _check_quote_disclosure(p):
         assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
                      (ids,), owner=True) == 0
         assert _ledger_fingerprints(p) == before
+
+
+def _check_quote_disclosure_scored(p, claim_eval, settle_eval):
+    """Only all 20 original receipts may open the 92 scored windows. No new draws."""
+    from hashlib import sha256
+    import re
+
+    from scripts.collection_queue_receipts import prepare
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    # This fixture has the 798 billing body. Install the 881 predecessor expected by 1091.
+    install(p, 881)
+    install(p, 1091)
+    sql = (scripts / "1092-approve-quote-disclosure-scored.sql").read_text()
+    rows = _read_rows(next(scripts.glob("1090-*.sql")).read_text(), "$pins$")
+    assert _read_rows(sql, "$pins$") == rows
+    assert [row["prefix"] for row in rows] == [f"QD{i:02d}" for i in range(48)]
+    batches = [row["batch"] for row in rows]
+    registered = _registrations(p, batches)
+    model = "thinkingmachines/inkling-2-mini"
+    assert len(registered) == 48
+    scopes_sql = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    before = p.sql(scopes_sql, owner=True)
+    windows = {}
+    for i, row in enumerate(rows):
+        batch, prefix = row["batch"], row["prefix"]
+        native = registered[batch]
+        assert native["batch"]["scenario_ids"] == [f"{prefix}-s{slot + 1}" for slot in range(10)]
+        assert native["batch"]["models"] == [model] * 10
+        assert native["batch"]["budgets"] == {model: 5000}
+        assert native["roster"]["route_map"] == {model: "primeintellect/flex"}
+        assert native["roster"]["canary_slots"] == [0, 1]
+        for part, (key, start, stop) in enumerate((("pair", 0, 2), ("more", 2, 10)), 1):
+            document, summary = prepare(
+                f"base-skills-contrast-{prefix.lower()}-d424-{start}-{stop}",
+                [[batch, s, f"{prefix}-s{s + 1}", model, 1, 5000] for s in range(start, stop)],
+            )
+            pin = row[key]
+            assert pin == summary["scope_sha256"] and pin not in windows
+            approval = before[pin]
+            assert approval["purpose"] == f"Quote disclosure #424 {prefix} {batch[5:17]} window {part}"
+            assert approval["slot_count"] == stop - start
+            assert approval["max_spend_microusd"] == (stop - start) * 5000
+            assert approval["enabled"] is (i < 2)
+            windows[pin] = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    assert len(windows) == 96
+    held = {row[key] for row in rows[2:] for key in ("pair", "more")}
+    assert len(held) == 92 and sum(before[k]["slot_count"] for k in held) == 460
+    assert sum(before[k]["max_spend_microusd"] for k in held) == 2_300_000
+
+    def migrate(body):
+        with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+            cur.execute("set role rate_test_migrator")
+            cur.execute(body)
+
+    def rejects(body, message):
+        with pytest.raises(p.driver.Error, match=message):
+            migrate(body)
+
+    # Reject a request for the scored windows even before the opening is selected.
+    rejects(sql, "unexpected native selection")
+    prioritize = "SELECT arena_ops.prioritize_registered_draws(%s,true)"
+    with pytest.raises(p.driver.Error, match="receipt is not approved"):
+        p.sql(prioritize, (windows[rows[2]["pair"]],), owner=True)
+    for row in rows[:2]:
+        for key, count in (("pair", 2), ("more", 8)):
+            pin = row[key]
+            result = p.sql(prioritize, (windows[pin],), owner=True)
+            assert result["scope_sha256"] == pin and result["changed_count"] == count
+            assert result["action_counts"] == {"add": count}
+    rejects(sql, "unexpected native selection")
+
+    for i, batch in enumerate(batches[:2]):
+        b, routes = registered[batch]["batch"], registered[batch]["roster"]["route_map"]
+        for slot in range(10):
+            if i == 1 and slot == 9:
+                rejects(sql, "expects exactly 20 attempts")
+            job = claim_eval(batch, b["harness_commit"], b["scenario_ids"], b["models"], b["budgets"],
+                             routes, model)
+            assert job and (job["slot"], job["attempt"], job["reward_rate_bps"]) == (slot, 1, 13000)
+            settle_eval(job, routes[model], f"qd-{i}-{slot}", roster=batch,
+                        other_roster=batches[1 - i], plain_refused=True)
+
+    # The genuine archive commitment must reject these disposable receipts.
+    after_opening = _ledger_fingerprints(p)
+    rejects(sql, "signed evidence, bill or target differs")
+    evidence = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(d.receipt::text,r.cost_microusd,j.price_microusd) "
+        'ORDER BY j.batch_id COLLATE "C",j.slot) FROM collection_jobs j '
+        "JOIN collection_vault_dispatches d USING(job_id) JOIN collection_call_receipts r USING(job_id,request_id) "
+        "WHERE j.batch_id=ANY(%s)", (batches,), owner=True,
+    )
+    assert len(evidence) == 20 and all((cost, price) == (40, 52) for _, cost, price in evidence)
+    hashes = [sha256(receipt.encode()).hexdigest() for receipt, _, _ in evidence]
+    assert len(set(hashes)) == 20
+    local_digest = sha256(",".join(hashes).encode()).hexdigest()
+
+    # Substitute only the evidence constants. Exercise the reviewed SQL gates unchanged.
+    def with_pin(body, key, value):
+        updated, count = re.subn(rf"(?m)^  {key} constant text := '[^']+';$",
+                                 f"  {key} constant text := '{value}';", body)
+        assert count == 1
+        return updated
+
+    local = with_pin(sql, "signed_set_sha256", local_digest)
+    local = with_pin(local, "provider_total", "800")
+    local = with_pin(local, "target_total", "1040")
+    for field, value in (("review_decision", "HOLD"), ("review_sha256", ""), ("capture_sha256", "")):
+        rejects(with_pin(local, field, value), "requires a complete approved opening review")
+    for field, value in (("signed_set_sha256", sha256(b"wrong").hexdigest()),
+                         ("provider_total", "801"), ("target_total", "1041")):
+        rejects(with_pin(local, field, value), "signed evidence, bill or target differs")
+
+    # Apply each adverse fixture in the migration transaction so rejection rolls it back.
+    def drift(stmt, message):
+        assert local.count("DO $release$") == 1
+        rejects(local.replace("DO $release$", stmt + ";\nDO $release$"), message)
+
+    drift(f"INSERT INTO public.collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
+          f"VALUES('{batches[2]}',0,0,5000)", "unexpected native selection")
+    drift(f"UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256='{rows[2]['pair']}'",
+          "requires the four opening grants")
+    drift(f"UPDATE arena_ops.approved_scopes SET max_spend_microusd=40001 "
+          f"WHERE scope_sha256='{rows[-1]['more']}'", "requires the four opening grants")
+    drift("INSERT INTO arena_ops.priority_audit(scope_sha256,applied,slot_count,changed_count,action_counts) "
+          f"VALUES('{rows[2]['pair']}',true,2,2,jsonb_build_object('add',2))", "unexpected native selection")
+    drift("UPDATE public.collection_vault_dispatches SET receipt=receipt-'signature' "
+          f"WHERE job_id=(SELECT job_id FROM public.collection_jobs WHERE batch_id='{batches[0]}' AND slot=3)",
+          "signed evidence, bill or target differs")
+    assert p.sql(scopes_sql, owner=True) == before
+    assert _ledger_fingerprints(p) == after_opening
+
+    migrate(local)
+    expected = {key: dict(value, enabled=True) if key in held else value for key, value in before.items()}
+    assert p.sql(scopes_sql, owner=True) == expected
+    rejects(local, "requires the four opening grants")
+    assert p.sql(scopes_sql, owner=True) == expected
+    assert _registrations(p, batches) == registered
+    assert _ledger_fingerprints(p) == after_opening

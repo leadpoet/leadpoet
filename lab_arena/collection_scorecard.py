@@ -261,6 +261,15 @@ def export_attempts(jobs, objects, inputs, roster):
                 if "response" not in row or artifact["error"] is not None or "usage" in artifact:
                     raise ValueError("accepted scorecard has no settled reply")
                 row.update(microusd=artifact["cost_microusd"], billing_complete=True)
+                if getattr(roster, "lane", "") == "facility_source_packet":
+                    # Private attempts only. The recipient verifies the original signature.
+                    exchange = WorkflowJournal(objects, spec.batch_id, job["job_id"]).read_decision_exchange(
+                        "eval-0", row["request_sha256"])
+                    if (not exchange.get("vault_receipt") or not job.get("miner_hotkey")
+                            or any(exchange[k] != artifact[k] for k in
+                                   ("response", "response_sha256", "generation_id", "cost_microusd"))):
+                        raise ValueError("missing or inconsistent facility packet evidence")
+                    row.update(vault_receipt=exchange["vault_receipt"], miner_hotkey=job["miner_hotkey"])
             if "usage" in artifact:
                 row["usage"] = artifact["usage"]
         if job["status"] in ("failed", "rejected") and job.get("unresolved") == 0:

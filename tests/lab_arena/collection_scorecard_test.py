@@ -118,6 +118,16 @@ def test_paid_answers_replay_including_invalid_canary(monkeypatch, tmp_path, slo
     assert row["response"].encode() == raw and row["training_ok"] is False
     assert row["billing_complete"] == (status == "accepted")
     assert row["attempt"] == 1 and "not_forwarded" not in row
+    if packet and status == "accepted":
+        assert row["miner_hotkey"] == "hk" and row["vault_receipt"] == {"signature": "fixture"}
+        original = WorkflowJournal.read_decision_exchange
+        for changed in ({"vault_receipt": None}, {"generation_id": "other"}, {"cost_microusd": 999}):
+            monkeypatch.setattr(WorkflowJournal, "read_decision_exchange",
+                                lambda *args: dict(original(*args), **changed))
+            with pytest.raises(ValueError, match="packet evidence"):
+                list(roster.attempts([dict(job, status=status, artifact_sha256=link)], objects, tmp_path))
+    else:
+        assert "vault_receipt" not in row and "miner_hotkey" not in row
     with pytest.raises(ValueError, match="lease"):
         list(roster.attempts([dict(job, scenario_id="SC-s99")], objects, tmp_path))
 

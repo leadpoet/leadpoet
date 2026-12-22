@@ -5190,3 +5190,29 @@ def _check_primary_readers(p):
                 owner=True,
             ) == [28, 524, 19_126_000, enabled, 4 if enabled else None]
             assert _ledger_fingerprints(p) == before
+    _check_quote_disclosure(p)
+
+
+def _check_quote_disclosure(p):
+    before = _ledger_fingerprints(p)
+    sql = next((Path(__file__).resolve().parents[2] / "scripts").glob("1090-*.sql")).read_text()
+    rows = _read_rows(sql, "$pins$")
+    ids = [r["batch"] for r in rows]
+    opening = [r[k] for r in rows[:2] for k in ("pair", "more")]
+    assert len(set(ids)) == 48
+    selected = p.sql("SELECT count(*) FROM collection_selected_slots", owner=True)
+    assert selected > 0
+    for _ in range(2):
+        install(p, 1090)
+        assert p.sql(
+            "SELECT jsonb_build_array(count(*),sum(slot_count),sum(max_spend_microusd),"
+            "count(*) FILTER (WHERE enabled),sum(slot_count) FILTER (WHERE enabled),"
+            "sum(max_spend_microusd) FILTER (WHERE enabled),"
+            "bool_and(enabled=(scope_sha256=ANY(%s)))) "
+            "FROM arena_ops.approved_scopes WHERE purpose LIKE 'Quote disclosure #424 %%'",
+            (opening,), owner=True,
+        ) == [96, 480, 2400000, 4, 20, 100000, True]
+        assert p.sql("SELECT count(*) FROM collection_selected_slots", owner=True) == selected
+        assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
+                     (ids,), owner=True) == 0
+        assert _ledger_fingerprints(p) == before

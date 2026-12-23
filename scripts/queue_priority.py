@@ -39,7 +39,8 @@ def _guard(windows, apply):
     from scripts.collection_queue_receipts import _unique, _reject_constant
 
     from lab_arena.collection_sales_index import BATCHES
-    from lab_arena.collection_sales_recovery_index import BATCHES as recoveries
+    from lab_arena.collection_sales_recovery_index import BATCHES as first_turn, HISTORY_BATCHES
+    recoveries = first_turn | HISTORY_BATCHES
     known = {r.batch_id() for r in ROSTERS}
     check = set()
     for receipt, _ in windows:

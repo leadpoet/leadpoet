@@ -303,3 +303,18 @@ access and exact billing evidence. The watcher keeps checking. Preserve
 unknown costs and outstanding reservations. A generation lookup returning
 404 alone cannot prove zero cost. Roll back the watcher code if necessary,
 retaining its cursor and the compatible hourly database function.
+
+With migration 1094, inspect `original_http_status` for the inference POST
+and `generation_lookup_http` for the later billing GET. A GET 404 means
+the account lookup found no record. Even an aged POST 403, 404 or 429
+stays unpriced until the original provider supplies an exact bill.
+The old refusal RPC can no longer create a settlement. Apply 1094 before
+updating the watcher, preserve the cursor and leave 1094 installed if
+the watcher rolls back. Earlier settlements are immutable and excluded
+from pending scans. Investigate conflicting original bills separately.
+
+For a private error audit, use the same journal's
+`read_provider_error(request_id, request_sha256, vault_identity)` with
+the independently verified historical identity. It authenticates the POST
+and reports whether usage and a charge were present. It cannot authorize
+a settlement, another request or a release. Keep the journal on its host.

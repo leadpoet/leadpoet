@@ -719,7 +719,8 @@ class CollectionBroker:
         raw_capture_failed = self._capture_raw(provider, request_id, response.status, response.body)
         ended_ms = time.time_ns() // 1_000_000 if openrouter_post else None
         try:
-            body = json.loads(response.body)
+            body = (provider_costs.parse_openrouter_bill(response.body, parse_float=float)
+                    if openrouter_post else json.loads(response.body))
             if not isinstance(body, dict):
                 body = {}
         except (ValueError, UnicodeError, RecursionError):
@@ -753,8 +754,8 @@ class CollectionBroker:
                         timeout_seconds=8,
                     )
                     known = (
-                        provider_costs.openrouter_generation_cost(
-                            json.loads(lookup.body), generation_id=upstream_id
+                        provider_costs.openrouter_generation_bill(
+                            lookup.body, generation_id=upstream_id
                         )
                         if lookup.status == 200
                         else None

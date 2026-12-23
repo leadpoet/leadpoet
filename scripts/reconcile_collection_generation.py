@@ -52,13 +52,6 @@ store.FUNCTION_SIGNATURES.update(
 BILLING_AGES_SECONDS = (300, 1800, 7200, 86400)
 
 
-def _unique_fields(pairs):
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("ambiguous generation bill")
-    return fields
-
-
 def exact_generation(http, secret, generation):
     response = http.send(
         method="GET",
@@ -69,11 +62,7 @@ def exact_generation(http, secret, generation):
     )
     if response.status != 200:
         return None, {"status": "unresolved", "generation_lookup_http": response.status}
-    try:
-        data = json.loads(response.body, parse_float=Decimal, object_pairs_hook=_unique_fields)
-    except (ValueError, UnicodeError):
-        return None, {"status": "unresolved", "reason": "invalid_billing_response"}
-    cost = provider_costs.openrouter_generation_cost(data, generation_id=generation)
+    cost = provider_costs.openrouter_generation_bill(response.body, generation_id=generation)
     if cost is None:
         return None, {"status": "unresolved", "reason": "no_exact_cost"}
     return cost, hashlib.sha256(response.body).hexdigest()

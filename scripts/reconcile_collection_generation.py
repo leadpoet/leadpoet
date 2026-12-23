@@ -61,16 +61,8 @@ def exact_generation(http, secret, generation):
         timeout_seconds=12,
     )
     if response.status != 200:
-        missing = {"status": "unresolved", "generation_lookup_http": response.status}
-        if response.status == 404:
-            # The original account has no record of this generation.
-            missing["lookup_sha256"] = hashlib.sha256(response.body or b"").hexdigest()
-        return None, missing
-    try:
-        data = json.loads(response.body)
-    except (ValueError, UnicodeError):
-        return None, {"status": "unresolved", "reason": "invalid_billing_response"}
-    cost = provider_costs.openrouter_generation_cost(data, generation_id=generation)
+        return None, {"status": "unresolved", "generation_lookup_http": response.status}
+    cost = provider_costs.openrouter_generation_bill(response.body, generation_id=generation)
     if cost is None:
         return None, {"status": "unresolved", "reason": "no_exact_cost"}
     return cost, hashlib.sha256(response.body).hexdigest()
@@ -136,20 +128,10 @@ def reconcile(db, vault, http, job, request):
     else:
         cost, evidence = exact_generation(http, secret, generation)
     if cost is None:
-        if not research and "lookup_sha256" in evidence:
-            # A 403 or 429 refused before generation is never billed. The database
-            # settles only an aged refusal from this exact original receipt at $0.
-            settled = db.rpc(
-                "collection_settle_unbilled_refusal_v1",
-                {
-                    **original,
-                    "p_generation": generation,
-                    "p_response_hash": subject["response_hash"],
-                    "p_lookup_hash": evidence["lookup_sha256"],
-                },
-            )
-            if settled.get("status") == "settled":
-                return settled
+        # The original inference status and the later billing lookup describe
+        # different requests. Neither establishes the absence of a charge.
+        if not research:
+            evidence["original_http_status"] = subject.get("original_http_status")
         return evidence
     return db.rpc(
         "collection_settle_generation_v1",
@@ -248,6 +230,9 @@ def _lookup_outcome(look_up, item, *, age_window=None):
         result = look_up(item)
         outcome = dict(provider=item["provider"], status=result["status"],
                        reason=result.get("reason", result.get("generation_lookup_http")))
+        for field in ("original_http_status", "generation_lookup_http"):
+            if type(result.get(field)) is int:
+                outcome[field] = result[field]
     except (broker.ProviderTransportError, CredentialError, store.ArenaStoreError) as exc:
         outcome = dict(provider=item["provider"], status="unresolved", reason=type(exc).__name__)
     if age_window is not None:

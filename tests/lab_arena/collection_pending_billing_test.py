@@ -323,3 +323,24 @@ def test_hourly_unresolved_items_older_than_a_day_are_escalated(tmp_path):
     result = rc.reconcile_pending(db, lambda _: {"status": "unresolved", "reason": "no_exact_cost"},
                                   tmp_path / "billing.json", now=87400, max_calls=1)
     assert result["escalated_persistent_unresolved"] == 1
+
+
+def test_lookup_status_does_not_replace_original_inference_status():
+    for original in (403, 404, 429, 502):
+        result = rc._lookup_outcome(
+            lambda _: dict(status="unresolved", generation_lookup_http=404, original_http_status=original),
+            {"provider": "openrouter"},
+        )
+        assert result["original_http_status"] == original
+        assert result["generation_lookup_http"] == 404
+
+
+def test_conflicting_bills_do_not_clear_pending_generation():
+    from types import SimpleNamespace
+
+    for payload in (b'{"data":{"id":"g","total_cost":0.1,"total_cost":0}}',
+                    b'{"data":{"id":"g","total_cost":0.1,"usage":0}}',
+                    b'{"data":{"id":"other","total_cost":0}}'):
+        http = SimpleNamespace(send=lambda **kw: SimpleNamespace(status=200, body=payload))
+        cost, result = rc.exact_generation(http, "fake", "g")
+        assert cost is None and result["status"] == "unresolved"

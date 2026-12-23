@@ -1353,8 +1353,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
         p.sql("insert into collection_selected_slots(batch_id,slot,work_rank,draw_cap) values(%s,%s,0,%s)",
               (pr_batch, slot, pp_caps[pr_models[slot]]), owner=True)
 
-    def unpriced(job, label):
-        """The call is authorized and dispatched; OpenRouter answers 502 and the charge stays unknown."""
+    def unpriced(job, label, status=502):
+        """The call is authorized and dispatched; its provider receipt stays unpriced."""
         req_hash, resp_hash, boot = digest("req-" + label), digest("resp-" + label), str(uuid4())
         assert p.rpc("reserve_call", job["job_id"], token, "eval-0", "openrouter", req_hash, 80)["status"] == "reserved"
         assert p.sql(consume_sql, (job["job_id"], token, "eval-0", req_hash, digest("lov1.ranked-evaluation-fixture"),
@@ -1362,8 +1362,8 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                                    job["scenario_id"], None, None))["authorized"]
         doc = {"boot_id": boot, "standing_job": job["job_id"], "standing_request": "eval-0",
                "provider": "openrouter", "outcome": "response", "request_sha256": req_hash,
-               "response_sha256": resp_hash, "response_status": 502, "generation_id": "gen-" + label}
-        assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", resp_hash, "gen-" + label, None, 502,
+               "response_sha256": resp_hash, "response_status": status, "generation_id": "gen-" + label}
+        assert p.rpc("record_vault_call", job["job_id"], token, "eval-0", resp_hash, "gen-" + label, None, status,
                      Json({"signature": "12" * 64, "public_key": "02" + "4" * 64, "document": doc}))
         assert p.rpc("finish", job["job_id"], token, "failed", Json({}), None, 205)["status"] == "failed"
 
@@ -1400,15 +1400,24 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     unpriced_receipts = ("SELECT jsonb_build_array(count(*),count(u.job_id)) FROM collection_jobs j "
                          "JOIN collection_call_receipts r USING(job_id) "
                          "LEFT JOIN collection_unsettled_standing_calls u USING(job_id,request_id) "
-                         "WHERE j.batch_id=%s AND r.http_status=502 AND r.cost_microusd IS NULL")
+                         "WHERE j.batch_id=%s AND r.http_status IN (429,502) AND r.cost_microusd IS NULL")
     first = claim_sonnet()
     assert first["slot"] == 2
-    unpriced(first, "p-panel-remainder-sonnet-2")
-    assert sonnet_state() == ("unsettled_charge", [])
+    unpriced(first, "p-panel-remainder-sonnet-2", status=429)
+    # Advance the disposable route clock separately from the job clock.
+    # The missing bill must still hold the arm when the throttle expires.
+    p.sql("UPDATE collection_route_backoff SET unavailable_until=clock_timestamp()-interval '1 hour' "
+          "WHERE model=%s AND route=%s", (first["model"], "google-vertex/global"), owner=True)
     install(p, 938)
     install(p, 938)
-    # Under a day old, the unknown charge still holds the arm exactly as before.
+    install(p, 1095)
+    install(p, 1095)
+    # A recent 429 with NULL cost remains held just like any other unpriced call.
     assert sonnet_state() == ("unsettled_charge", [])
+    assert claim_sonnet() is None
+    # 1095 closes 926's NULL-as-zero path without changing the saved job or bill.
+    assert p.sql(canary_sql, (kimi_batch,), owner=True) is False
+    assert not complete_if(refused_receipt % 0)
     elapse(23)
     assert sonnet_state() == ("unsettled_charge", [])
     elapse(2)
@@ -1449,8 +1458,15 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     assert sonnet_state() == ("unsettled_charge", [])
     assert claim_sonnet() is None
     assert p.sql(unpriced_receipts, (pr_batch,), owner=True) == [4, 4]
-    # Mini's arm of the same roster never had an unpriced call and stays open.
+    # Mini is a separate arm in the same batch. Its own release stays open and
+    # the one-dispatch claim can proceed while Sonnet's arm remains held.
     assert state(p, pr_batch, ranked_campaign.MINI)["reason"] == "wave_open"
+    independent = claim_eval(pr_batch, p_panel_cases.HARNESS_COMMIT, pr_cases, pr_models, pp_caps,
+                             p_panel_campaign.ROUTES, ranked_campaign.MINI)
+    assert independent is not None and independent["model"] == ranked_campaign.MINI
+    settle_eval(independent, "primeintellect/flex", "p-panel-independent-mini")
+    assert p.sql(unpriced_receipts, (pr_batch,), owner=True) == [4, 4]
+    assert sonnet_state() == ("unsettled_charge", [])
 
     # 27. Migration 953: six named-batch P-panel rosters. The frontier arm (Opus 5.5 alone, one slot
     # per unit, one panel per roster, contact-P10 and contact-P9 under v1 and heldout-P8 under v2;

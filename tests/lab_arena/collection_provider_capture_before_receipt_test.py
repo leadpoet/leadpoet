@@ -904,6 +904,7 @@ def test_interrupted_http_stream_never_archives_a_clipped_body(tmp_path, extra):
 
 @pytest.mark.parametrize("status, raw", [
     (429, b' { "id": "gen-exact", "error": {"message": "private detail"} }\n'),
+    (404, b'{"error":{"code":404},"usage":{"cost":0.1,"cost":0}}'),
     (502, b"\x00\xff"),
     (503, b""),
 ])

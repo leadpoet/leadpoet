@@ -5485,8 +5485,6 @@ def _check_skill_additions_opening(p, claim_eval, settle_eval):
 
 def _check_state_repair_opening(p, claim_eval, settle_eval):
     """The five audit rosters keep independent, strictly billed canaries. No wave 01+ opens."""
-    from scripts.collection_queue_receipts import prepare
-
     root = Path(__file__).resolve().parents[2] / "scripts"
     # This fixture already installed 1095 after the reviewed recovery join.
     # Complete the other two billing guards and the private queue reader.
@@ -5496,6 +5494,18 @@ def _check_state_repair_opening(p, claim_eval, settle_eval):
         cur.execute("CREATE ROLE leadpoet_capture_reader NOLOGIN NOINHERIT")
         for number in (847, 982, 1096):
             cur.execute(next(root.glob(f"{number}-*.sql")).read_text())
+    _check_repair_study(p, claim_eval, settle_eval, 1097, "SR",
+                        "Commercial state repair (commercial-state-repair-2026-12-23)",
+                        "baa1dbc855e09094a0cfa7d84f896c3c72183b00")
+    _check_repair_study(p, claim_eval, settle_eval, 1098, "LR",
+                        "Linked recipient (linked-recipient-2026-12-23)",
+                        "2e32ac05d341f332599e5a56b9cfbc2c88993bd1")
+
+
+def _check_repair_study(p, claim_eval, settle_eval, number, series, study, source):
+    from scripts.collection_queue_receipts import prepare
+
+    root = Path(__file__).resolve().parents[2] / "scripts"
     protections = (
         "SELECT jsonb_object_agg(p.proname,md5(pg_get_functiondef(p.oid))) FROM pg_proc p "
         "WHERE p.proname IN ('collection_billing_subject_v1','collection_settle_unbilled_refusal_v1',"
@@ -5507,7 +5517,7 @@ def _check_state_repair_opening(p, claim_eval, settle_eval):
     scopes = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
     previous = p.sql(scopes, owner=True)
     prior = _ledger_fingerprints(p)
-    sql = (root / "1097-register-commercial-state-repair-opening.sql").read_text()
+    sql = next(root.glob(f"{number}-*.sql")).read_text()
     rows = _read_rows(sql, "$pins$")
     arms = {
         "G": ("meta/muse-glimmer-1.5", "deepinfra/fp4", 23000),
@@ -5516,10 +5526,23 @@ def _check_state_repair_opening(p, claim_eval, settle_eval):
         "D": ("deepseek/deepseek-v4.1-flash-1214", "parasail/fp8", 23000),
         "M": ("thinkingmachines/inkling-2-mini", "primeintellect/flex", 3000),
     }
-    assert [r["prefix"] for r in rows] == [f"SR{arm}{w:02d}" for w in range(13) for arm in arms]
+    assert [r["prefix"] for r in rows] == [f"{series}{arm}{w:02d}" for w in range(13) for arm in arms]
     ids = [r["batch"] for r in rows]
     assert len(set(ids)) == 65
-    install(p, 1097)
+    if series == "LR":
+        old_rows = _read_rows(next(root.glob("1097-*.sql")).read_text(), "$pins$")
+        old_ids = [r["batch"] for r in old_rows]
+        old_pins = [r[k] for r in old_rows for k in ("pair", "more")]
+        assert set(old_ids).isdisjoint(ids)
+        assert set(old_pins).isdisjoint(r[k] for r in rows for k in ("pair", "more"))
+        old_snapshot = _pilot_snapshot(p, old_ids, old_pins)
+        # Keep the negative fixture in the failed 1098 transaction.
+        change = f"UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256='{old_rows[5]['pair']}';"
+        with pytest.raises(p.driver.Error, match="requires the commercial state repair stop"):
+            with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+                cur.execute("SET ROLE rate_test_migrator")
+                cur.execute(sql.replace("DO $register$", change + "\nDO $register$"))
+    install(p, number)
     opened = p.sql(scopes, owner=True)
     native = _registrations(p, ids)
     assert len(native) == 65
@@ -5529,7 +5552,7 @@ def _check_state_repair_opening(p, claim_eval, settle_eval):
         prefix, batch = row["prefix"], row["batch"]
         model, route, cap = arms[prefix[2]]
         b, e = native[batch]["batch"], native[batch]["roster"]
-        assert b["harness_commit"] == "baa1dbc855e09094a0cfa7d84f896c3c72183b00"
+        assert b["harness_commit"] == source
         assert b["scenario_ids"] == [f"{prefix}-s{s + 1}" for s in range(20)]
         assert b["models"] == [model] * 20 and b["prices"] == {model: 0}
         assert b["budgets"] == e["slot_caps"] == {model: cap}
@@ -5543,7 +5566,7 @@ def _check_state_repair_opening(p, claim_eval, settle_eval):
             assert key == summary["scope_sha256"] and key not in previous and key not in windows
             windows[key] = json.dumps(doc, sort_keys=True, indent=2) + "\n"
             approval = opened[key]
-            assert approval["purpose"] == f"Commercial state repair (commercial-state-repair-2026-12-23) {prefix} {batch[5:17]} window {part}"
+            assert approval["purpose"] == f"{study} {prefix} {batch[5:17]} window {part}"
             assert approval["slot_count"] == stop - start
             assert approval["max_spend_microusd"] == (stop - start) * cap
             assert approval["enabled"] is (i < 5)
@@ -5551,7 +5574,7 @@ def _check_state_repair_opening(p, claim_eval, settle_eval):
     assert sum(opened[k]["max_spend_microusd"] for k in windows) == 15_080_000
     assert sum(20 * ((13 * cap + 9) // 10) for _, _, cap in arms.values()) * 13 == 19_604_000
 
-    install(p, 1097)
+    install(p, number)
     assert p.sql(protections, owner=True) == untouched
     assert "1095: unpriced refusal remains unknown" in p.sql(
         "SELECT pg_get_functiondef('collection_evaluation_release_v1(text)'::regprocedure)", owner=True)
@@ -5561,7 +5584,7 @@ def _check_state_repair_opening(p, claim_eval, settle_eval):
     # Keep drift inside the failed transaction, before registration commits.
     def drift(key, edit):
         stmt = f"UPDATE arena_ops.approved_scopes SET {edit} WHERE scope_sha256='{key}';\n"
-        with pytest.raises(p.driver.Error, match="Commercial state repair 1097 scope conflict"):
+        with pytest.raises(p.driver.Error, match=f"{number} scope conflict"):
             with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
                 cur.execute("SET ROLE rate_test_migrator")
                 cur.execute(sql.replace("DO $register$", stmt + "DO $register$"))
@@ -5586,7 +5609,7 @@ def _check_state_repair_opening(p, claim_eval, settle_eval):
                  (ids,), owner=True) == 10
     selected = _ledger_fingerprints(p)
     with pytest.raises(p.driver.Error, match="inventory or prior activity differs"):
-        install(p, 1097)
+        install(p, number)
     assert _ledger_fingerprints(p) == selected
 
     for i, row in enumerate(rows[:5]):
@@ -5618,3 +5641,6 @@ def _check_state_repair_opening(p, claim_eval, settle_eval):
     assert p.sql(scopes, owner=True) == opened
     assert p.sql("SELECT count(*) FROM arena_ops.priority_audit WHERE scope_sha256=ANY(%s)",
                  (list(windows),), owner=True) == 10
+    if series == "LR":
+        assert _pilot_snapshot(p, old_ids, old_pins) == old_snapshot
+        assert all(not opened[r[k]]["enabled"] for r in old_rows[5:] for k in ("pair", "more"))

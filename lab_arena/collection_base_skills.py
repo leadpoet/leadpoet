@@ -581,7 +581,22 @@ _STATE_TERMS = (
 
 
 def state_rosters(path, existing):
-    pins = _private_roster(path, STATE_PIN, 192 * 1024)
+    return _ledger_rosters(path, existing, STATE_PIN, "SR", "baa1dbc855e09094a0cfa7d84f896c3c72183b00")
+
+
+LINKED_PIN = "588ee4384d9bde5e44c854f21f684274b920c6759b41dfa8be3914aad75663f5"
+LINKED_FILE = FACILITY_FILE.with_name("linked-rosters.json")
+
+
+def linked_rosters(path, existing):
+    # Check wire overlap against the full prior panel, including unissued views.
+    if len(STATE_ROSTERS) != 65 or not all(any(x is r for x in existing) for r in STATE_ROSTERS):
+        return ()
+    return _ledger_rosters(path, existing, LINKED_PIN, "LR", "2e32ac05d341f332599e5a56b9cfbc2c88993bd1")
+
+
+def _ledger_rosters(path, existing, digest, namespace, source):
+    pins = _private_roster(path, digest, 192 * 1024)
     if not isinstance(pins, list) or len(pins) != 65:
         return ()
     seen = {h for r in existing for h in r.hashes}
@@ -592,7 +607,7 @@ def state_rosters(path, existing):
     for i, pin in enumerate(pins):
         wave, arm = divmod(i, len(_STATE_TERMS))
         code, model, cap = _STATE_TERMS[arm]
-        prefix = f"SR{code}{wave:02d}"
+        prefix = f"{namespace}{code}{wave:02d}"
         name = f"base-skills-repair-{prefix.lower()}-state"
         hashes, schemas = tuple(pin["hashes"]), tuple(pin["schemas"])
         if (pin["ID"] != name or name in names or pin["prefix"] != prefix or prefix in prefixes
@@ -603,7 +618,7 @@ def state_rosters(path, existing):
         seen.update(hashes)
         blocks.add(pin["block"])
         result.append(Roster(name, prefix, pin["block"], schemas[0], hashes,
-                             SOURCE="baa1dbc855e09094a0cfa7d84f896c3c72183b00", MODEL=model, COUNT=20,
+                             SOURCE=source, MODEL=model, COUNT=20,
                              MAX_TOKENS=16384, CAP_MICROUSD=cap, lane="state_repair", arm="STATE",
                              slot_schemas=schemas))
     return tuple(result)
@@ -611,3 +626,5 @@ def state_rosters(path, existing):
 
 STATE_ROSTERS = state_rosters(STATE_FILE, ROSTERS)
 ROSTERS += STATE_ROSTERS
+LINKED_ROSTERS = linked_rosters(LINKED_FILE, ROSTERS)
+ROSTERS += LINKED_ROSTERS

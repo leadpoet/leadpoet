@@ -136,3 +136,10 @@ def test_missing_proof_or_boolean_attempt_fails_closed():
         recovery._check_replacement_claim(
             row, _job(row, True), history_bound_continuation=True, new_claim=True
         )
+
+    batch, slot = next(item for item in sorted(TARGETS) if item[1] == 1)
+    row = _row(batch, slot)
+    job = _job(row, 1)
+    job["slot"] = True
+    with pytest.raises(ValueError, match="slot must be an exact integer"):
+        recovery._check_replacement_claim(row, job, history_bound_continuation=True, new_claim=True)

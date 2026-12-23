@@ -690,6 +690,10 @@ def _check_replacement_claim(
 
     attempt = job.get("attempt") if type(job) is dict else None
     _require(type(attempt) is int, "native recovery attempt must be an integer")
+    _require(
+        type(job.get("slot")) is int and job["slot"] == row.get("recovery_slot"),
+        "native recovery slot must be an exact integer",
+    )
     key = (row.get("recovery_batch_id"), row.get("recovery_slot"))
     proof = job.get("sales_recovery_replacement") if type(job) is dict else None
     if attempt == 1:

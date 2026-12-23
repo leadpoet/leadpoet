@@ -1,9 +1,10 @@
 """Exercise the disabled #468 opening guards on disposable PostgreSQL."""
 
 from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
+from uuid import uuid4
 
-from tests.lab_arena.collection_ordered_fallback_pg_test import install
 from tests.lab_arena.collection_sales_recovery32_registration_pg_test import (
     test_registration_creates_only_exact_unselected_links_and_disabled_scopes as _register_468,
 )
@@ -35,8 +36,8 @@ def _install_guard_predecessor_shapes(p):
          OR NEW.attempt IS DISTINCT FROM 1 THEN
         RAISE EXCEPTION 'test job outside roster';
       END IF;
-      IF b.models->NEW.slot IS DISTINCT FROM to_jsonb(NEW.model)
-         OR b.scenario_ids->NEW.slot IS DISTINCT FROM to_jsonb(NEW.scenario_id)
+      IF b.models->NEW.slot::integer IS DISTINCT FROM to_jsonb(NEW.model)
+         OR b.scenario_ids->NEW.slot::integer IS DISTINCT FROM to_jsonb(NEW.scenario_id)
          OR (e.slot_caps->>NEW.model)::bigint IS DISTINCT FROM NEW.budget_microusd THEN
         RAISE EXCEPTION 'test job differs from roster';
       END IF;
@@ -166,3 +167,71 @@ def test_opening_guards_install_and_direct_child_wire_is_rejected(ranked_pool):
     )
     assert "'sales_recovery_link'" in claim
     assert "to_jsonb(l)-'created_at'" in claim
+
+
+def test_parent_wire_remaps_only_for_exact_child_link_and_turn_zero_hash(ranked_pool):
+    p = ranked_pool
+    _register_468(p)
+    _install_guard_predecessor_shapes(p)
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        cur.execute("SET ROLE rate_test_migrator")
+        cur.execute(SQL.read_text())
+
+    parent = p.sql(
+        """SELECT jsonb_build_array(l.parent_batch_id,p.scenario_id,l.parent_request_hash,p.miner_hotkey,
+                  p.registration_id,p.openrouter_key_id)
+             FROM public.collection_evaluation_recovery_links l
+             JOIN public.collection_jobs p ON p.job_id=l.parent_job_id
+            WHERE l.batch_id=%s AND l.slot=0""",
+        (OPENING_BATCHES[2],), owner=True,
+    )
+    parent_batch, parent_scenario, parent_hash, hotkey, registration_id, key_id = parent
+    child_job = str(uuid4())
+    lease = "sha256:" + sha256(child_job.encode()).hexdigest()
+    child_batch = OPENING_BATCHES[2]
+    child_scenario = "SalesRecovery32d2t0-s1"
+
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        cur.execute("SET ROLE lab_arena_owner")
+        cur.execute(
+            "INSERT INTO public.collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
+            "VALUES(%s,0,0,3605)",
+            (child_batch,),
+        )
+        cur.execute("ALTER TABLE public.collection_jobs DISABLE TRIGGER collection_approved_job_price")
+        cur.execute(
+            """INSERT INTO public.collection_jobs
+                 (job_id,batch_id,mode,network,netuid,miner_hotkey,registration_id,openrouter_key_id,
+                  deepline_key_id,slot,attempt,collection_day,scenario_id,model,harness_commit,
+                  budget_microusd,price_microusd,lease_token_hash,lease_expires_at,status,reward_rate_bps)
+               VALUES (%s,%s,'live','finney',71,%s,%s,%s,NULL,0,1,current_date,%s,
+                  'mistralai/mistral-5-nano','710f23f26484a49f71d22547100812c91faeea7a',
+                  3605,3605,%s,clock_timestamp()+interval '2 hours','running',13000)""",
+            (child_job, child_batch, hotkey, registration_id, key_id, child_scenario, lease),
+        )
+        cur.execute("ALTER TABLE public.collection_jobs ENABLE TRIGGER collection_approved_job_price")
+
+        args = (
+            child_job, lease, "eval-0", parent_hash, "sha256:" + "a" * 64, hotkey,
+            "mistralai/mistral-5-nano", "mistral/zdr", 1, str(uuid4()), parent_batch,
+            parent_scenario, None, None,
+        )
+        cur.execute(
+            "SELECT public.collection_consume_evaluation_request_v1(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            args,
+        )
+        accepted = cur.fetchone()[0]
+        assert accepted == {"batch": child_batch, "scenario": child_scenario}
+
+        cur.execute(
+            "SELECT public.collection_consume_evaluation_request_v1(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            args[:3] + ("sha256:" + "b" * 64,) + args[4:],
+        )
+        assert cur.fetchone()[0] is None
+
+        cur.execute(
+            "SELECT public.collection_consume_evaluation_request_v1(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            args[:10] + (child_batch, child_scenario, None, None),
+        )
+        assert cur.fetchone()[0] is None
+        conn.rollback()

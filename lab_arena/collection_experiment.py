@@ -156,7 +156,10 @@ def load_experiment(raw, prompt, *, for_archive=False, prompt_digest=None):
         from lab_arena.ranked_campaign import digest
         bid = "pool-" + digest(raw)
         from lab_arena.collection_scorecard import load_for
-        if bid not in collection_sales_recovery_index.BATCHES or len(raw.get("cases", [])) != collection_sales_recovery_index.BATCHES[bid]:
+        if (
+            bid not in collection_sales_recovery_index.BATCHES
+            or len(raw.get("cases", [])) != collection_sales_recovery_index.BATCHES[bid]
+        ):
             raise ValueError("unregistered held Sales recovery offer")
         return load_for(raw, raw, bid)
     from lab_arena import collection_scorecard

@@ -108,3 +108,44 @@ def test_conflict_never_disables_mandatory_reasoning(tmp_path, monkeypatch):
     assert not install([*rows[:5], dict(rows[5], model=rows[0]["model"]), *rows[6:]])
     assert not install([*rows[:5], dict(rows[5], cap=100), *rows[6:]])
     assert not install([*rows[:5], dict(rows[5], hashes=rows[1]["hashes"]), *rows[6:]])
+
+
+def test_authority_pairs_only_allow_reviewed_full_reasoning(tmp_path, monkeypatch):
+    conflict = tuple(bs.Roster("prior" + str(i), f"CD{i}", digest(9000+i), digest(8100), (digest(5000+i),))
+                     for i in range(91))
+    monkeypatch.setattr(bs, "CONFLICT_ROSTERS", conflict)
+    file = tmp_path / "authority"
+    rows = []
+    for wave in range(13):
+        for key, model, cap in bs._STATE_TERMS:
+            if key not in "GND":
+                continue
+            prefix = f"ZD{key}{wave:02d}"
+            i = len(rows)
+            rows.append(dict(ID="base-skills-authority-" + prefix.lower(), prefix=prefix, block=digest(2500+i),
+                             model=model, cap=cap, arm="ED", tokens=16384, lane="escalation",
+                             hashes=[digest(20*i+j) for j in range(20)], schemas=[digest(11111)]*20))
+
+    def install(values):
+        raw = bs.ranked.wire_bytes(values)
+        file.write_bytes(raw)
+        file.chmod(0o600)
+        monkeypatch.setattr(bs, "AUTHORITY_PIN", sha256(raw).hexdigest())
+        return bs.authority_rosters(file, conflict)
+
+    new = install(rows)
+    assert len(new) == 39 and new[-1].prefix == "ZDD12"
+    for n, reader in enumerate(new):
+        assert reader._matches_reasoning({})
+        assert not reader._matches_reasoning({"reasoning": {"enabled": False}})
+        assert reader.MODEL == (bs.ranked.MUSE_GLIMMER, bs.ranked.MISTRAL_5_NANO,
+                                bs.ranked.DEEPSEEK_V41_FLASH_1214)[n % 3]
+        assert vault._base_skill_request(new, reader.MODEL, reader.hashes[-1])[0] is reader
+    assert not bs.authority_rosters(file, conflict[:-1])
+    file.chmod(0o644)
+    assert not bs.authority_rosters(file, conflict)
+    assert not install(rows[:-1])
+    for change in (dict(arm="EQ"), dict(model=bs.ranked.MINI), dict(model=bs.ranked.MISTRAL_5_FLASH),
+                   dict(cap=40000), dict(tokens=20000), dict(hashes=rows[-1]["hashes"]),
+                   dict(hashes=[conflict[0].hashes[0]] + rows[0]["hashes"][1:])):
+        assert not install([dict(rows[0], **change), *rows[1:]])

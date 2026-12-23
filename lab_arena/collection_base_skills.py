@@ -701,3 +701,20 @@ def conflict_rosters(path, existing):
 
 CONFLICT_ROSTERS = conflict_rosters(CONFLICT_FILE, ROSTERS)
 ROSTERS += CONFLICT_ROSTERS
+
+AUTHORITY_PIN = "aaed0fd68f3e7e63a721b737102943c73b11ad0b1c6b8a39d65a6f79d053990c"
+AUTHORITY_FILE = FACILITY_FILE.with_name("authority-rosters.json")
+
+
+def authority_rosters(path, existing):
+    """Only new paired records, in default reasoning mode on three approved routes."""
+    installed = {id(r) for r in existing}
+    if len(CONFLICT_ROSTERS) != 91 or any(id(r) not in installed for r in CONFLICT_ROSTERS):
+        return ()
+    sequence = [("D", term) for term in _STATE_TERMS if term[0] in ("G", "N", "D")]
+    return _decision_rosters(path, existing, AUTHORITY_PIN, sequence, "Z", "authority",
+                             "139c75b78ed622fdca4579c308819c18c6c3e694")
+
+
+AUTHORITY_ROSTERS = authority_rosters(AUTHORITY_FILE, ROSTERS)
+ROSTERS += AUTHORITY_ROSTERS

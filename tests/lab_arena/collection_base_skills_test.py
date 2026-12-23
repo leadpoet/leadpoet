@@ -444,7 +444,7 @@ def _installed_private_inventory():
     sizes = ((skills.FACILITY_ROSTERS, 1, 10), (skills.DISCLOSURE_ROSTERS, 48, 10),
              (skills.ADDITION_ROSTERS, 12, 10), (skills.STATE_ROSTERS, 65, 20),
              (skills.LINKED_ROSTERS, 65, 20), (skills.ESCALATION_ROSTERS, 130, 20),
-             (skills.CONFLICT_ROSTERS, 91, 20))
+             (skills.CONFLICT_ROSTERS, 91, 20), (skills.AUTHORITY_ROSTERS, 39, 20))
     suffix = ()
     for group, count, size in sizes:
         assert len(group) in (0, count)

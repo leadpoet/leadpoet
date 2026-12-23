@@ -344,3 +344,69 @@ def test_conflicting_bills_do_not_clear_pending_generation():
         http = SimpleNamespace(send=lambda **kw: SimpleNamespace(status=200, body=payload))
         cost, result = rc.exact_generation(http, "fake", "g")
         assert cost is None and result["status"] == "unresolved"
+
+
+@pytest.mark.parametrize("seconds_per_call", [1, 12])
+def test_live_deadline_cannot_spend_a_whole_tick_on_history(tmp_path, seconds_per_call):
+    from types import SimpleNamespace
+
+    # Two RPCs can see the same unresolved receipt. The full sweep still has
+    # hundreds of pages when the 5-minute bill is due.
+    older = [dict(job=f"j{i:04}", request="r", provider="openrouter", created_unix=1)
+             for i in range(300)]
+    new = dict(job="j0010", request="r", provider="openrouter", created_unix=1000)
+    older[10] = new
+    path = tmp_path / "cursor.json"
+    path.write_text(json.dumps({"cursor": ["j0000", "r"], "windows": {
+        str(age): {"active": None, "covered_until": 1000 + age}
+        for age in rc.BILLING_AGES_SECONDS}}))
+    calls = []
+
+    def page(name, args):
+        if name == "collection_pending_billing_window_v1":
+            assert args["p_since"] == 1000 and args["p_until"] == 1001
+            return [new]
+        assert name == "collection_pending_billing_v1"
+        return [r for r in older if r["job"] > args["p_after_job"]][:2]
+
+    def lookup(item):
+        calls.append(item["job"])
+        return {"status": "unresolved", "generation_lookup_http": 404}
+
+    result = rc.reconcile_pending(SimpleNamespace(rpc=page), lookup, path, now=1301,
+                                  max_calls=200, deadline=24, monotonic=lambda: len(calls)*seconds_per_call)
+    state = json.loads(path.read_text())
+    assert calls[0] == "j0001" and "j0010" in calls
+    assert len(set(calls)) == len(calls) == result["checked"] == 24 // seconds_per_call
+    assert state["windows"]["300"] == {"active": None, "covered_until": 1301}
+    assert state["cursor"] == [max(x for x in calls if x != "j0010"), "r"]
+    assert "next_sweep_at" not in state
+    assert [x.get("age_window_seconds") for x in result["outcomes"]].count(300) == 1
+
+
+def test_busy_hourly_pass_continues_if_interleaved_window_is_unavailable(tmp_path):
+    from types import SimpleNamespace
+
+    rows = [dict(job=j, request="r", provider="openrouter") for j in ("a", "b", "c", "d")]
+    state = tmp_path / "cursor.json"
+    state.write_text(json.dumps({"cursor": ["a", "r"], "windows": {
+        "300": {"active": None, "covered_until": 1300}}}))
+    calls = []
+
+    def page(name, args):
+        if name == "collection_pending_billing_window_v1":
+            calls.append("unavailable")
+            raise rc.store.ArenaStoreError("unavailable")
+        return [row for row in rows if row["job"] > args["p_after_job"]][:2]
+
+    def read(row):
+        calls.append(row["job"])
+        return {"status": "unresolved"}
+
+    result = rc.reconcile_pending(SimpleNamespace(rpc=page), read, state, now=1301,
+                                  max_calls=200, deadline=24, monotonic=lambda: 0)
+    assert calls == ["b", "unavailable", "c", "d"]
+    assert result["fast_windows"] == "unavailable" and result["checked"] == 3
+    saved = json.loads(state.read_bytes())
+    assert "cursor" not in saved and saved["next_sweep_at"] == 4901
+    assert saved["windows"]["300"]["covered_until"] == 1300

@@ -661,6 +661,18 @@ def _check_plan_row(row):
     )
 
 
+def _matches_recovery_scenario(manifest, row, job):
+    """Compare the native claim with the exact signed turn and registered case."""
+    slot = row["recovery_slot"]
+    return (
+        type(slot) is int and 0 <= slot < len(manifest["cases"])
+        and manifest["first_turn"] == row["prior_turns"]
+        and manifest["cases"][slot]["assignment"] == row["recovery_assignment"]
+        and job.get("scenario_id") == manifest["cases"][slot]["scenario_id"]
+        == f"SalesRecovery32d{row['depth']}t{row['prior_turns']}-s{slot + 1}"
+    )
+
+
 def _check_child_claim(
     plan, row, spec, job, link, *, reviewed_plan_sha256, history_bound_continuation=False
 ):
@@ -699,7 +711,7 @@ def _check_child_claim(
         and job.get("batch_id") == spec.batch_id == row["recovery_batch_id"]
         and type(job.get("slot")) is int
         and job["slot"] == row["recovery_slot"]
-        and job.get("scenario_id") == f"SalesRecovery32d{row['depth']}t0-s{row['recovery_slot'] + 1}"
+        and _matches_recovery_scenario(manifest, row, job)
         and job.get("model") == row["model"]
         and job.get("harness_commit") == sales.CORRECTION_SOURCE
         and type(job.get("attempt")) is int

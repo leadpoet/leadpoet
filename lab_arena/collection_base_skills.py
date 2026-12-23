@@ -300,6 +300,8 @@ _DOMAIN_TYPES = {
     "fragment": dict(fragment=str),
     "contrast": dict(decision=str, resolution=str, items=list),
     "workflow_ops": dict(actions=list, recovery=list),
+    "additions_fit": dict(fit=list, misleading=list),
+    "additions_handoff": dict(actions=list, corrections=list),
 }
 
 
@@ -484,33 +486,61 @@ DISCLOSURE_PIN = "b901223932623fdb4b16db26191fdd600b59c118490f236f175f76cba7970f
 DISCLOSURE_FILE = FACILITY_FILE.with_name("quote-rosters.json")
 
 
-def disclosure_rosters(path, existing):
-    pins = _private_roster(path, DISCLOSURE_PIN, 96 * 1024)
-    if not isinstance(pins, list) or len(pins) != 48:
+def _mini_rosters(pins, existing, expected, source, arm, tokens):
+    """Reject the entire private pack on any mismatch, including prior wires."""
+    if not isinstance(pins, list) or len(pins) != len(expected):
         return ()
     wire_set = {wire for roster in existing for wire in roster.hashes}
     blocks = {r.BLOCK_SHA for r in existing}
     prefixes = {r.prefix for r in existing}
     names = {r.ID for r in existing}
     result = []
-    for i, pin in enumerate(pins):
-        prefix = f"QD{i:02d}"
-        name = f"base-skills-contrast-qd{i:02d}-d424"
+    for pin, (prefix, name, lane, cap) in zip(pins, expected):
         hashes, schemas = tuple(pin["hashes"]), tuple(pin["schemas"])
         if (pin["ID"] != name or pin["prefix"] != prefix or name in names or prefix in prefixes
-                or pin["model"] != ranked.MINI or pin["cap"] != 5000 or pin["tokens"] != 8192
-                or pin["lane"] != "contrast" or pin["arm"] != "D424" or pin["block"] in blocks
+                or pin["model"] != ranked.MINI or pin["cap"] != cap or pin["tokens"] != tokens
+                or pin["lane"] != lane or pin["arm"] != arm or pin["block"] in blocks
                 or len(schemas) != 10 or len(hashes) != 10 or len(set(hashes)) != 10
                 or not wire_set.isdisjoint(hashes)):
             return ()
         blocks.add(pin["block"])
         wire_set.update(hashes)
         result.append(Roster(name, prefix, pin["block"], schemas[0], hashes,
-                             SOURCE="d6285a568f281c8d193ccdf5823ac963b0c876d2", MODEL=ranked.MINI,
-                             MAX_TOKENS=8192, CAP_MICROUSD=5000, lane="contrast", arm="D424",
+                             SOURCE=source, MODEL=ranked.MINI,
+                             MAX_TOKENS=tokens, CAP_MICROUSD=cap, lane=lane, arm=arm,
                              slot_schemas=schemas))
     return tuple(result)
 
 
+def disclosure_rosters(path, existing):
+    pins = _private_roster(path, DISCLOSURE_PIN, 96 * 1024)
+    expected = [(f"QD{i:02d}", f"base-skills-contrast-qd{i:02d}-d424", "contrast", 5000)
+                for i in range(48)]
+    return _mini_rosters(pins, existing, expected, "d6285a568f281c8d193ccdf5823ac963b0c876d2", "D424", 8192)
+
+
 DISCLOSURE_ROSTERS = disclosure_rosters(DISCLOSURE_FILE, ROSTERS)
 ROSTERS += DISCLOSURE_ROSTERS
+
+
+# Card 115. Provider ceilings are the maximum bound of the ten wires in each block.
+# Only AW00 and AR00 can open initially. An input file cannot release a scope.
+ADDITION_PIN = "aa752203f784cf9df89203f8c81decd0baeef14146669937c03bb3efae16b7c4"
+ADDITION_FILE = FACILITY_FILE.with_name("additions-rosters.json")
+
+
+def addition_rosters(path, existing):
+    pins = _private_roster(path, ADDITION_PIN, 24 * 1024)
+    expected = []
+    for tag, lane, caps in (
+        ("AW", "additions_fit", (5248, 5244, 5244, 5245, 5243, 5249)),
+        ("AR", "additions_handoff", (5134, 5138, 5138, 5145, 5138, 5146)),
+    ):
+        for i, cap in enumerate(caps):
+            prefix = f"{tag}{i:02d}"
+            expected.append((prefix, f"base-skills-additions-{prefix.lower()}-a134", lane, cap))
+    return _mini_rosters(pins, existing, expected, "eb914a2f27f5547c4c6d6f91eec634d0dbd14cf0", "A134", 32768)
+
+
+ADDITION_ROSTERS = addition_rosters(ADDITION_FILE, ROSTERS)
+ROSTERS += ADDITION_ROSTERS

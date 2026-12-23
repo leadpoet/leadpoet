@@ -4811,6 +4811,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
 
     _check_corrected_sales_registration(p)
     _check_quote_disclosure_scored(p, claim_eval, settle_eval)
+    _check_skill_additions_opening(p, claim_eval, settle_eval)
 
 
 def _read_rows(migration: str, marker: str) -> list[dict]:
@@ -5356,3 +5357,111 @@ def _check_quote_disclosure_scored(p, claim_eval, settle_eval):
     assert p.sql(scopes_sql, owner=True) == expected
     assert _registrations(p, batches) == registered
     assert _ledger_fingerprints(p) == after_opening
+
+
+def _check_skill_additions_opening(p, claim_eval, settle_eval):
+    """Register every #115 block. Only AW00 and AR00 can receive synthetic calls."""
+    from scripts.collection_queue_receipts import prepare
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1093-register-skill-additions-opening.sql").read_text()
+    rows = _read_rows(sql, "$pins$")
+    assert [r["prefix"] for r in rows] == [f"A{k}{i:02d}" for k in "WR" for i in range(6)]
+    ids = [r["batch"] for r in rows]
+    caps = [5248, 5244, 5244, 5245, 5243, 5249, 5134, 5138, 5138, 5145, 5138, 5146]
+    assert len(set(ids)) == 12
+    model = "thinkingmachines/inkling-2-mini"
+    scopes_sql = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    before = p.sql(scopes_sql, owner=True)
+    ledgers = _ledger_fingerprints(p)
+    install(p, 1093)
+    added = p.sql(scopes_sql, owner=True)
+    assert len(added) == len(before) + 24 and all(added[k] == v for k, v in before.items())
+    native = _registrations(p, ids)
+    assert len(native) == 12
+    windows = {}
+    for row, cap in zip(rows, caps, strict=True):
+        batch, prefix = row["batch"], row["prefix"]
+        b, e = native[batch]["batch"], native[batch]["roster"]
+        assert b["harness_commit"] == "eb914a2f27f5547c4c6d6f91eec634d0dbd14cf0"
+        assert b["scenario_ids"] == [f"{prefix}-s{s + 1}" for s in range(10)]
+        assert b["models"] == [model] * 10 and b["prices"] == {model: 0}
+        assert b["budgets"] == e["slot_caps"] == {model: cap}
+        assert e["route_map"] == {model: "primeintellect/flex"} and e["canary_slots"] == [0, 1]
+        for part, (key, start, end) in enumerate((("pair", 0, 2), ("more", 2, 10)), 1):
+            doc, summary = prepare(
+                f"base-skills-additions-{prefix.lower()}-a134-{start}-{end}",
+                [[batch, s, f"{prefix}-s{s + 1}", model, 1, cap] for s in range(start, end)],
+            )
+            pin = row[key]
+            assert pin == summary["scope_sha256"] and pin not in before and pin not in windows
+            scope = added[pin]
+            assert scope["purpose"] == f"Skill additions #115 {prefix} {batch[5:17]} window {part}"
+            assert scope["slot_count"] == end - start
+            assert scope["max_spend_microusd"] == (end - start) * cap
+            assert scope["enabled"] is (prefix in {"AW00", "AR00"})
+            windows[pin] = json.dumps(doc, indent=2, sort_keys=True) + "\n"
+
+    opening = [i for i in range(12) if added[rows[i]["pair"]]["enabled"]]
+    assert opening == [0, 6]
+    assert sum(added[k]["max_spend_microusd"] for k in windows if added[k]["enabled"]) == 103820
+    assert sum(10 * ((13 * caps[i] + 9) // 10) for i in opening) == 134980
+    assert sum(added[k]["max_spend_microusd"] for k in windows if not added[k]["enabled"]) == 519300
+
+    # An identical replay before selection changes nothing. A partial opening, a
+    # premature grant, or a changed cap must stop before the registration commits.
+    install(p, 1093)
+
+    def drift(key, change):
+        assert sql.count("DO $register$") == 1
+        fixture = f"UPDATE arena_ops.approved_scopes SET {change} WHERE scope_sha256='{key}';\n"
+        with pytest.raises(p.driver.Error, match="Skill additions 1093 scope conflict"):
+            with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+                cur.execute("SET ROLE rate_test_migrator")
+                cur.execute(sql.replace("DO $register$", fixture + "DO $register$"))
+
+    drift(rows[0]["more"], "enabled=false")
+    drift(rows[1]["pair"], "enabled=true")
+    drift(rows[-1]["more"], "max_spend_microusd=max_spend_microusd+1")
+    assert _ledger_fingerprints(p) == ledgers
+    assert _registrations(p, ids) == native
+    assert p.sql(scopes_sql, owner=True) == added
+
+    prioritize = "SELECT arena_ops.prioritize_registered_draws(%s,true)"
+    for pin, raw in windows.items():
+        if not added[pin]["enabled"]:
+            with pytest.raises(p.driver.Error, match="receipt is not approved"):
+                p.sql(prioritize, (raw,), owner=True)
+            continue
+        result = p.sql(prioritize, (raw,), owner=True)
+        assert result["scope_sha256"] == pin and result["changed_count"] == added[pin]["slot_count"]
+        assert result["action_counts"] == {"add": added[pin]["slot_count"]}
+    assert p.sql("SELECT count(*) FROM collection_selected_slots WHERE batch_id=ANY(%s)",
+                 (ids,), owner=True) == 20
+    selected = _ledger_fingerprints(p)
+    with pytest.raises(p.driver.Error, match="inventory or prior activity differs"):
+        install(p, 1093)
+    assert _ledger_fingerprints(p) == selected
+
+    for i in opening:
+        batch = ids[i]
+        b, routes = native[batch]["batch"], native[batch]["roster"]["route_map"]
+        assert state(p, batch, model)["eligible_slots"] == [0, 1]
+        for slot in range(10):
+            job = claim_eval(batch, b["harness_commit"], b["scenario_ids"], b["models"], b["budgets"],
+                             routes, model)
+            assert job and (job["slot"], job["attempt"], job["budget_microusd"]) == (slot, 1, caps[i])
+            assert job["reward_rate_bps"] == 13000
+            settle_eval(job, routes[model], f"additions-{i}-{slot}", roster=batch,
+                        other_roster=ids[6 - i], plain_refused=True)
+        assert state(p, batch, model)["measured"] == 10
+
+    assert p.sql(
+        "SELECT jsonb_build_array(count(*),count(DISTINCT (batch_id,slot)),sum(price_microusd),"
+        "bool_and(batch_id=ANY(%s) AND status='accepted' AND "
+        "public.collection_verified_generator_bill_v1(job_id)=jsonb_build_object('calls',1,'cost_microusd',40))) "
+        "FROM public.collection_jobs WHERE batch_id=ANY(%s)", ([ids[i] for i in opening], ids), owner=True,
+    ) == [20, 20, 1040, True]
+    assert p.sql(scopes_sql, owner=True) == added
+    assert p.sql("SELECT count(*) FROM arena_ops.priority_audit WHERE scope_sha256=ANY(%s)",
+                 (list(windows),), owner=True) == 4

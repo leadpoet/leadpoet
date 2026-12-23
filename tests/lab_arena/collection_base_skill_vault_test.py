@@ -223,3 +223,63 @@ def test_sales_panel_prices_only_an_exact_short_control(monkeypatch, roster):
     with pytest.raises(ValueError, match="invalid_evaluation_wire"):
         _consume(monkeypatch, dict(_document(roster), wire_bytes=n + 1), calls, seen)
     assert len(seen) == len(calls) == 1
+
+
+def test_added_skills_require_the_frozen_default_mini_roster(tmp_path, monkeypatch):
+    """A private file is not authority to change the route, length or per-block cost."""
+    import hashlib
+    import json
+    from dataclasses import replace
+
+    def digest(i):
+        return hashlib.sha256(str(i).encode()).hexdigest()
+
+    skills = collection_base_skills
+    path = tmp_path / "rosters.json"
+    caps = (5248, 5244, 5244, 5245, 5243, 5249, 5134, 5138, 5138, 5145, 5138, 5146)
+    assert skills.addition_rosters(path, ()) == ()
+    rows = []
+    for i, cap in enumerate(caps):
+        prefix = ("AW" if i < 6 else "AR") + f"{i % 6:02d}"
+        rows.append(dict(ID=f"base-skills-additions-{prefix.lower()}-a134", prefix=prefix, arm="A134",
+                         lane="additions_fit" if i < 6 else "additions_handoff", model=ranked_campaign.MINI,
+                         tokens=32768, cap=cap, block=digest(-i-1), schemas=[digest(i+120)]*10,
+                         hashes=[digest(i*10+j) for j in range(10)]))
+
+    def publish(values):
+        raw = ranked_campaign.wire_bytes(values)
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        monkeypatch.setattr(skills, "ADDITION_PIN", hashlib.sha256(raw).hexdigest())
+
+    publish(rows)
+    batch = skills.addition_rosters(path, skills.ROSTERS)
+    assert len(batch) == 12
+    assert skills.addition_rosters(path, batch) == ()
+    path.chmod(0o644)
+    assert skills.addition_rosters(path, ()) == ()
+    for change in ({"arm": "A135"}, {"tokens": 8192}, {"cap": 5249}, {"lane": "contrast"},
+                   {"block": rows[1]["block"]}, {"hashes": rows[2]["hashes"]}, {"schemas": []}):
+        publish([dict(rows[0], **change)] + rows[1:])
+        assert skills.addition_rosters(path, ()) == ()
+
+    monkeypatch.setattr(skills, "ADDITION_ROSTERS", batch)
+    monkeypatch.setattr(skills, "ROSTERS", batch)
+    for i, roster in enumerate(batch):
+        assert roster.CAP_MICROUSD == caps[i] and roster.manifest()["arms"][0]["reasoning"] == "default"
+        assert not roster._matches_reasoning({"reasoning": {"enabled": False}})
+        calls = []
+        assert _consume(monkeypatch, _document(roster), calls)["authorized"]
+        assert len(calls) == 1 and calls[0][1]["p_batch"] == roster.batch_id()
+        expected = dict(fit=["p"], misleading=[]) if i < 6 else dict(actions=["p skip"], corrections=[])
+        reply = dict(choices=[dict(finish_reason="stop", message=dict(role="assistant", content=json.dumps(expected)))])
+        assert roster.parse(reply) == expected
+        reply["choices"][0]["message"]["content"] = '{"unrelated":[]}'
+        with pytest.raises(ValueError):
+            roster.parse(reply)
+    fake = replace(batch[0], ID="not-in-the-roster")
+    monkeypatch.setattr(skills, "ROSTERS", (fake,))
+    calls = []
+    with pytest.raises(ValueError):
+        _consume(monkeypatch, _document(fake), calls)
+    assert not calls

@@ -130,3 +130,31 @@ def test_latest_queue_catalog_matches_worker_retirements():
     latest = max(SCRIPTS.glob("*-count-active-collection-queue.sql"),
                  key=lambda path: int(path.name.split("-")[0]))
     assert set(re.findall(r"'(pool-[a-f0-9]{64})'", latest.read_text())) == RETIRED
+
+
+def test_billing_hold_excludes_only_its_arm_until_release(db):
+    driver, dsn = db
+    with closing(driver.connect(**dsn)) as conn, conn.cursor() as c:
+        conn.autocommit = True
+        install(c)
+        register(c, LIVE, ["billing", "open", "cooling"], 3)
+        register(c, "other", ["billing"], 1)
+        c.execute(PATCH.read_text())
+        c.execute("""
+            CREATE OR REPLACE FUNCTION public.collection_evaluation_release_v1(text)
+            RETURNS TABLE(model text, reason text) LANGUAGE sql AS $$
+              VALUES ('billing',CASE WHEN $1='other' THEN 'wave_open' ELSE 'unsettled_charge' END),
+                     ('open','wave_open'),('cooling','cooldown') $$;
+        """)
+        assert read(c)["queued_slots"] == 4
+        patch = (SCRIPTS / "1096-exclude-billing-holds-from-active-depth.sql").read_text()
+        c.execute(patch)
+        c.execute(patch)
+        report = read(c)
+        assert (report["queued_slots"], report["review_slots"], report["unissued_slots"]) == (3, 1, 4)
+        assert sum(w["queued"] for w in report["workflows"]) == 3
+        c.execute("""
+            CREATE OR REPLACE FUNCTION public.collection_evaluation_release_v1(text)
+            RETURNS TABLE(model text, reason text) LANGUAGE sql AS $$ VALUES ('billing','wave_open') $$;
+        """)
+        assert read(c)["queued_slots"] == 4

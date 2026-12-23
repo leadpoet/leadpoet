@@ -659,6 +659,7 @@ def test_capacity_reconciles_overlaps_holds_and_worker_filters_without_retries(t
                                pending("kimi", 26, 0, 0, "probe_failed_review", "http_429"),
                                pending("small", 15, 0, 0, "probe_failed_review", "post_dispatch_failure"),
                                pending("sonnet", 9, 0, 0, "probe_failed_review", "post_dispatch_failure"),
+                               pending("billing", 69, 0, 0, "unsettled_charge"),
                                pending(live, 50, 20, 4)],
                     hour=[dict(batch_id=live, accepted=5, failed=1)],
                     held_failures=[dict(batch_id=b, model="x", unresolved_calls=int(b == "sonnet"))
@@ -667,10 +668,11 @@ def test_capacity_reconciles_overlaps_holds_and_worker_filters_without_retries(t
     reserve = dict(starts_30m=50, draws=1, windows=1, unissued=5000)
     db = SimpleNamespace(rpc=rpc)
     observed = watch.capacity_snapshot(db, {live}, reserve)
-    assert (observed["retired_slots"], observed["review_slots"], observed["preview_slots"]) == (446, 50, 20)
+    assert (observed["retired_slots"], observed["review_slots"], observed["preview_slots"]) == (446, 119, 20)
     assert (observed["target_slots"], observed["preview_shortfall"], observed["preview_minutes"]) == (300, 280, 2)
     assert [x["disposition"] for x in observed["inventory"]] == [
-        "retired", "review_rate_limit", "review_dispatched_attempts", "reconcile_receipts", "preview"]
+        "retired", "review_rate_limit", "review_dispatched_attempts", "reconcile_receipts",
+        "reconcile_receipts", "preview"]
     assert observed["hour"][0]["stage"] == "sol_openai_p10"
     assert watch.notices(dict(reserve=reserve, capacity=observed))[watch.RESERVE_ALERT]
     assert watch.capacity_snapshot(db, set(), reserve)["preview_slots"] == 0

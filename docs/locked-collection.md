@@ -318,3 +318,18 @@ For a private error audit, use the same journal's
 the independently verified historical identity. It authenticates the POST
 and reports whether usage and a charge were present. It cannot authorize
 a settlement, another request or a release. Keep the journal on its host.
+
+Migration 1095 applies the same billing hold to unpriced 403 and 429
+receipts as to other unknown charges. A failed refusal cannot satisfy a
+two-slot canary. A release hold applies to a batch and model. It does
+not authorize switching payer or bypassing a shared study or funding
+limit. The existing 24-hour rule can change eligibility for up to three
+aged jobs per arm, never the reservation or amount owed. The cooldown,
+single probe, failed probe and systemic billing stops still apply.
+
+Migration 1096 moves unissued slots with an unsettled charge to the
+review count in the queue readers. The capacity monitor identifies them
+as needing receipt reconciliation. An unaffected arm keeps its own
+release decision. Native refill and dispatch still use the existing
+release hints, selection, grant and claim checks. A lower queue depth
+alone does not demonstrate a worker start.

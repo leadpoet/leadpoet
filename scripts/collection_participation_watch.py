@@ -338,6 +338,9 @@ def capacity_snapshot(db, selected, reserve):
         if waves.get(batch) == 0:
             row["disposition"] = "retired"
             totals["retired"] += n
+        elif row["reason"] == "unsettled_charge":
+            row["disposition"] = "reconcile_receipts"
+            totals["review"] += n
         elif row["reason"] == "probe_failed_review":
             proof = failures.get((batch, row["model"]))
             if not proof or proof["unresolved_calls"]:

@@ -51,7 +51,7 @@ DECLARE
   attrs jsonb;
   refusal_check constant text := $refusal$ -- 926: one canary slot may be an unbilled OpenRouter 403/429 refusal.$refusal$;
   passed_check constant text := $passed$ -- 1095: an unpriced refusal cannot satisfy a billed canary.$passed$;
-  new_check constant text := $new$ -- 926: one canary slot may be an unbilled OpenRouter 403/429 refusal.
+  new_check text := $new$ -- 926: one canary slot may be an unbilled OpenRouter 403/429 refusal.
  WITH canary AS (
   SELECT j.model,
    (j.job_id IS NOT NULL
@@ -100,7 +100,7 @@ DECLARE
  FROM (VALUES (0::bigint),(1::bigint)) AS s(slot)
  LEFT JOIN public.collection_jobs j
    ON j.batch_id=p_batch AND j.slot=s.slot;$old$;
-  strict_check constant text := $strict$ -- 1095: an unpriced refusal cannot satisfy a billed canary.
+  strict_check text := $strict$ -- 1095: an unpriced refusal cannot satisfy a billed canary.
  SELECT bool_and(
    j.job_id IS NOT NULL
    AND j.status='accepted'
@@ -115,9 +115,20 @@ DECLARE
  FROM (VALUES (0::bigint),(1::bigint)) AS s(slot)
  LEFT JOIN public.collection_jobs j
    ON j.batch_id=p_batch AND j.slot=s.slot;$strict$;
+  marker constant text := 'ON j.batch_id=p_batch AND j.slot=s.slot';
+  recovery text;
 BEGIN
   SELECT pg_get_functiondef(p.oid),to_jsonb(p)-'prosrc' INTO STRICT body,attrs
   FROM pg_proc p WHERE p.oid=fn AND p.proowner='lab_arena_owner'::regrole;
+  -- Preserve 998's accepted second-attempt restriction verbatim. Only the
+  -- reviewed eight-roster predicate is an authorized join extension.
+  recovery:=substring(body from position(marker in body)+length(marker) for 717);
+  IF cardinality(string_to_array(body,marker))<>2 OR
+     encode(sha256(convert_to(recovery,'UTF8')),'hex') IS DISTINCT FROM
+       '0fadd135eba059eacef3ae8350b08461bc5533e7422a0aaac88f5f4206ae744f'
+  THEN RAISE EXCEPTION 'unexpected 998 recovery canary predicate'; END IF;
+  new_check:=replace(new_check,marker,marker||recovery);
+  strict_check:=replace(strict_check,marker,marker||recovery);
   IF strpos(body,passed_check)>0 THEN
     IF cardinality(string_to_array(body,strict_check))<>2 THEN
       RAISE EXCEPTION 'partial 1095 canary change in %',fn;

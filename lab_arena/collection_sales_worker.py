@@ -233,6 +233,8 @@ def collect_recovery(
                 parent_assignment=row["parent_assignment"],
                 recovery_plan_sha256=reviewed_plan_sha256,
                 job_id=job["job_id"],
+                attempt=job["attempt"],
+                replacement_proof=job.get("sales_recovery_replacement"),
                 slot=slot,
                 state=next_step.get("state", "finished"),
                 exchanges=events,

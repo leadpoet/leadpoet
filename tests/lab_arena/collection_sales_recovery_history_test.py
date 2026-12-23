@@ -113,7 +113,9 @@ class JournalBoundaryTests(unittest.TestCase):
         job = {
             "job_id": "child-job",
             "slot": 0,
+            "attempt": 1,
             "batch_id": batch,
+            "scenario_id": "SalesRecovery32d2t1-s1",
             "model": model,
             "miner_hotkey": "miner",
             "owner_coldkey": "owner",

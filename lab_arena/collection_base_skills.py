@@ -108,7 +108,7 @@ class Roster:
 
         if self.arm:
             manifest["arms"][0].update(configuration=self.arm,
-                                       reasoning="off" if self.arm == "A135" else _EFFORTS.get(self.arm, "default"))
+                                       reasoning="off" if self.arm in ("A135", "EQ") else _EFFORTS.get(self.arm, "default"))
         return manifest
 
     # roster_for scans the immutable roster list. Keep one digest per frozen batch.
@@ -136,7 +136,7 @@ class Roster:
         # Presence matters. JSON null and a second control are not provider default.
         if "include_reasoning" in body or "reasoning_effort" in body:
             return False
-        if self.arm == "A135":
+        if self.arm in ("A135", "EQ"):
             expected = {"enabled": False}
         elif self.arm in _EFFORTS:
             expected = {"effort": _EFFORTS[self.arm], "exclude": False}
@@ -314,6 +314,7 @@ WORKFLOW = Roster(
     ),
 )
 _DOMAIN_TYPES = {
+    "escalation": dict(first=str, second=str, third=str, fourth=str),
     "research": dict(target_leaders=list, deployment_status=str, tier_comparison=str),
     "messaging": dict(unproven_sentence=str, weakness_diagnosis=str, stalled_action=str,
                       selected_slot=str, booked=bool),
@@ -628,3 +629,48 @@ STATE_ROSTERS = state_rosters(STATE_FILE, ROSTERS)
 ROSTERS += STATE_ROSTERS
 LINKED_ROSTERS = linked_rosters(LINKED_FILE, ROSTERS)
 ROSTERS += LINKED_ROSTERS
+
+ESCALATION_PIN = "4417edc1c6273065370d49a468103e4161901d4d12f2b57439db0dcb4c096ea3"
+ESCALATION_FILE = FACILITY_FILE.with_name("escalation-rosters.json")
+
+
+def escalation_rosters(path, existing):
+    """Admit the frozen paired study only after checking every preceding wire."""
+    if len(STATE_ROSTERS) != 65 or len(LINKED_ROSTERS) != 65:
+        return ()
+    installed = {id(r) for r in existing}
+    if any(id(r) not in installed for r in STATE_ROSTERS + LINKED_ROSTERS):
+        return ()
+    pins = _private_roster(path, ESCALATION_PIN, 384 * 1024)
+    if not isinstance(pins, list) or len(pins) != 130:
+        return ()
+    seen = {h for r in existing for h in r.hashes}
+    blocks = {r.BLOCK_SHA for r in existing}
+    names = {r.ID for r in existing}
+    prefixes = {r.prefix for r in existing}
+    result = []
+    for i, pin in enumerate(pins):
+        wave, n = divmod(i // 2, len(_STATE_TERMS))
+        code, model, cap = _STATE_TERMS[n]
+        arm = ("EQ", "ED")[i % 2]
+        prefix = f"{arm}{code}{wave:02d}"
+        name = "base-skills-escalation-" + prefix.lower()
+        hashes, schemas = tuple(pin["hashes"]), tuple(pin["schemas"])
+        if (pin["ID"] != name or name in names or pin["prefix"] != prefix or prefix in prefixes
+                or pin["model"] != model or pin["cap"] != cap or pin["tokens"] != 16384
+                or pin["arm"] != arm or pin["lane"] != "escalation" or pin["block"] in blocks
+                or len(hashes) != 20 or len(schemas) != 20 or len(set(schemas)) != 1
+                or len(set(hashes)) != 20 or not seen.isdisjoint(hashes)
+                or (result and result[0].schema_hash != schemas[0])):
+            return ()
+        seen.update(hashes)
+        blocks.add(pin["block"])
+        result.append(Roster(name, prefix, pin["block"], schemas[0], hashes,
+                             SOURCE="90db17378970051aa74c0349e1028d08f6c65e14", MODEL=model, COUNT=20,
+                             MAX_TOKENS=16384, CAP_MICROUSD=cap, lane="escalation", arm=arm,
+                             slot_schemas=schemas))
+    return tuple(result)
+
+
+ESCALATION_ROSTERS = escalation_rosters(ESCALATION_FILE, ROSTERS)
+ROSTERS += ESCALATION_ROSTERS

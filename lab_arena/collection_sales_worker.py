@@ -152,13 +152,19 @@ def collect_recovery(
     reviewed_plan_sha256,
     parent_context_lookup,
     recovery_link_lookup,
+    history_bound_continuation=False,
+    history_parent_context_lookup=None,
 ):
     """Collect one native child lease using only its pinned failed parent turn.
 
     Parent context and native links are supplied by the existing private read
     path. This function cannot select or release an offer.
     """
-    offers = recovery.held_offers(plan, reviewed_plan_sha256=reviewed_plan_sha256)
+    offers = (
+        recovery.held_history_offers(plan, reviewed_plan_sha256=reviewed_plan_sha256)
+        if history_bound_continuation
+        else recovery.held_offers(plan, reviewed_plan_sha256=reviewed_plan_sha256)
+    )
     _require(
         any(offer.batch_id == spec.batch_id and offer.raw == spec.raw for offer in offers),
         "recovery offer is not present in the reviewed held plan",
@@ -188,7 +194,17 @@ def collect_recovery(
     )
     link = recovery_link_lookup(job)
     _require(type(link) is dict, "native recovery link is unavailable")
-    parent_context = parent_context_lookup(row)
+    if history_bound_continuation:
+        _require(
+            type(row.get("prior_turns")) is int
+            and row["prior_turns"] > 0
+            and callable(history_parent_context_lookup),
+            "reviewed history parent WorkflowJournal lookup is required",
+        )
+        parent_context = history_parent_context_lookup(row, adapter.objects)
+    else:
+        _require(row.get("prior_turns") == 0, "history-bound recovery is still held")
+        parent_context = parent_context_lookup(row)
     _require(type(parent_context) is dict, "private parent failure evidence is unavailable")
 
     saved = WorkflowJournal(adapter.objects, job["batch_id"], job["job_id"])
@@ -209,6 +225,7 @@ def collect_recovery(
             recovery_exchanges=events,
             identity=verified_identity(),
             usage=usage,
+            history_bound_continuation=history_bound_continuation,
         )
         if "body" not in next_step:
             return dict(
@@ -224,7 +241,11 @@ def collect_recovery(
             )
         body = next_step["body"]
         index = len(events)
-        request_id = f"eval-{index}"
+        request_id = next_step["request_id"]
+        _require(
+            request_id == f"eval-{row['prior_turns'] + index}",
+            "recovery request id differs from its parent turn boundary",
+        )
         wire = ranked.wire_bytes(body)
         reserve = broker.max_openrouter_cost_microusd(
             adapter.pricing, row["model"], body, max_output_tokens=8192
@@ -293,6 +314,8 @@ def execute_recovery(
     recovery_link_lookup,
     before_claim,
     on_settled=None,
+    history_bound_continuation=False,
+    history_parent_context_lookup=None,
 ):
     """Execute only a child slot already selected and admitted by the native operator."""
     from functools import partial
@@ -303,12 +326,19 @@ def execute_recovery(
     from lab_arena.collection_prices import claim_at_current_price
     from lab_arena.collection_workflow import store_artifact
 
-    offers = recovery.held_offers(plan, reviewed_plan_sha256=reviewed_plan_sha256)
+    offers = (
+        recovery.held_history_offers(plan, reviewed_plan_sha256=reviewed_plan_sha256)
+        if history_bound_continuation
+        else recovery.held_offers(plan, reviewed_plan_sha256=reviewed_plan_sha256)
+    )
     _require(any(offer.batch_id == spec.batch_id and offer.raw == spec.raw for offer in offers),
              "recovery offer is not present in the reviewed held plan")
     _require(callable(before_claim), "native pre-claim funding and release checks are required")
     _require(callable(parent_context_lookup) and callable(recovery_link_lookup),
              "private parent and native link lookups are required")
+    if history_bound_continuation:
+        _require(callable(history_parent_context_lookup),
+                 "private parent WorkflowJournal lookup is required for history continuation")
     client = collection_vault.client()
     job, prices = claim_at_current_price(
         partial(intake.claim_pool, spec, spec.raw["source"]), pricing, before_claim=before_claim
@@ -327,6 +357,8 @@ def execute_recovery(
             reviewed_plan_sha256=reviewed_plan_sha256,
             parent_context_lookup=parent_context_lookup,
             recovery_link_lookup=recovery_link_lookup,
+            history_bound_continuation=history_bound_continuation,
+            history_parent_context_lookup=history_parent_context_lookup,
         )
         ref = store_artifact(objects, spec.batch_id, job["job_id"], "sales-recovery", result)
     except Exception:

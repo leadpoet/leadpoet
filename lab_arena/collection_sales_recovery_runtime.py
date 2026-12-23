@@ -33,6 +33,7 @@ class RecoveryContext:
     offers: tuple
     _parents: dict
     _identity: dict
+    history_offers: tuple = ()
 
     def verify_client(self, client):
         """Establish the normal attested connection before committing a child lease."""
@@ -43,9 +44,14 @@ class RecoveryContext:
         if type(identity) is not dict or identity != self._identity:
             raise ValueError("attested vault identity differs from signed parent evidence")
 
-    def offer(self, spec):
-        """Require that the public offer is byte-equivalent to the pinned plan."""
-        for candidate in self.offers:
+    def offer(self, spec, *, history_bound_continuation=False):
+        """Require a byte-equivalent first-turn or explicitly selected history offer."""
+        if type(history_bound_continuation) is not bool:
+            raise ValueError("invalid Sales recovery offer mode")
+        candidates = self.history_offers if history_bound_continuation else self.offers
+        if history_bound_continuation and self.plan.get("history_bound_continuation") is not True:
+            raise ValueError("history-bound recovery is not part of the reviewed plan")
+        for candidate in candidates:
             if candidate.batch_id == spec.batch_id and candidate.raw == spec.raw:
                 return candidate
         raise ValueError("recovery offer is not in the reviewed held plan")
@@ -57,6 +63,61 @@ class RecoveryContext:
         if context is None:
             raise ValueError("signed parent failure context is unavailable")
         return context
+
+    def history_parent_context(self, row, objects):
+        """Load only the seven signed successful responses from parent journals.
+
+        The private staged parent evidence supplies assignment, receipt, route,
+        and source hashes only. Successful response bodies are read from the
+        existing immutable WorkflowJournal; no response body is copied into the
+        plan or staged input.
+        """
+        if (
+            type(row) is not dict
+            or type(row.get("prior_turns")) is not int
+            or row["prior_turns"] <= 0
+            or self.plan.get("history_bound_continuation") is not True
+        ):
+            raise ValueError("reviewed history-bound parent context is unavailable")
+        context = self._parents.get(row.get("parent_assignment"))
+        if context is None or type(context.get("source_events")) is not list:
+            raise ValueError("signed parent failure context is unavailable")
+        source_events = context["source_events"]
+        prior = row["prior_turns"]
+        if (
+            context["original_job"].get("job_id") != row.get("parent_job")
+            or context["original_job"].get("batch_id") != row.get("parent_batch")
+            or len(source_events) != prior + 1
+            or ranked.digest(source_events) != row.get("source_digest")
+        ):
+            raise ValueError("history parent source binding differs from the reviewed row")
+
+        from lab_arena.collection_journal import WorkflowJournal
+
+        journal = WorkflowJournal(objects, row["parent_batch"], row["parent_job"])
+        successful = []
+        for turn in range(prior):
+            saved = journal._read_saved(f"sales-turn-{turn}")
+            if (
+                type(saved) is not dict
+                or saved.get("status") != 200
+                or type(saved.get("exchange")) is not dict
+                or saved["exchange"].get("id") != f"eval-{turn}"
+                or source_events[turn][5] != f"eval-{turn}"
+                or saved["exchange"].get("request_sha256") != source_events[turn][6]
+                or saved["exchange"].get("generation_id") != source_events[turn][8]
+                or type(saved["exchange"].get("response")) is not str
+                or type(saved["exchange"].get("vault_receipt")) is not dict
+                or recovery._receipt_digest(saved["exchange"]["vault_receipt"]) != source_events[turn][10]
+            ):
+                raise ValueError("saved parent WorkflowJournal turn differs from the signed inventory")
+            successful.append(saved["exchange"])
+        return {
+            "original_job": context["original_job"],
+            "source_events": source_events,
+            "successful_exchanges": successful,
+            "failed_exchange": context["failed_exchange"],
+        }
 
     def admitted_link(self, job):
         """Validate the immutable link included by the atomic native claim RPC."""
@@ -365,21 +426,20 @@ def _build_parent_rows(study, inventory_rows, checkpoint):
             "source_digest": ranked.digest(events),
         }
         rows.append(row)
-        if prior == 0:
-            call = calls_by_key[(parent_job_id, last[5])]
-            parents[assignment] = {
-                "original_job": job,
-                "source_events": events,
-                "successful_exchanges": [],
-                "failed_exchange": {
-                    "id": last[5],
-                    "request_sha256": call["request_hash"],
-                    "response_sha256": call["response_hash"],
-                    "generation_id": call["provider_id"],
-                    "vault_receipt": call["vault_receipt"],
-                    "cost_microusd": None,
-                },
-            }
+        call = calls_by_key[(parent_job_id, last[5])]
+        parents[assignment] = {
+            "original_job": job,
+            "source_events": events,
+            "successful_exchanges": [] if prior == 0 else None,
+            "failed_exchange": {
+                "id": last[5],
+                "request_sha256": call["request_hash"],
+                "response_sha256": call["response_hash"],
+                "generation_id": call["provider_id"],
+                "vault_receipt": call["vault_receipt"],
+                "cost_microusd": None,
+            },
+        }
     if opening_counts != Counter({model: 2 for model in recovery.MODEL_COUNTS}):
         raise ValueError("recovery opening inventory differs")
     return rows, parents
@@ -415,5 +475,9 @@ def load_held_recovery(private_root, *, reviewed_plan_sha256=index.REVIEWED_PLAN
     counts = {offer.batch_id: len(offer.slots) for offer in offers}
     if counts != index.BATCHES or sum(counts.values()) != 27:
         raise ValueError("reviewed first-turn recovery offer census differs")
-    return RecoveryContext(study=study, plan=plan, offers=offers, _parents=parents,
+    history_offers = tuple(recovery.held_history_offers(plan, reviewed_plan_sha256=reviewed_plan_sha256))
+    history_counts = {offer.batch_id: len(offer.slots) for offer in history_offers}
+    if history_counts != index.HISTORY_BATCHES or sum(history_counts.values()) != 5:
+        raise ValueError("reviewed history-bound recovery offer census differs")
+    return RecoveryContext(study=study, plan=plan, offers=offers, history_offers=history_offers, _parents=parents,
                            _identity=checkpoint["identity"])

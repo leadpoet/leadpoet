@@ -109,7 +109,8 @@ def _check_reservations(roster, rows):
 
 def _sales_commitments(ids):
     from lab_arena.collection_sales_index import BATCHES
-    from lab_arena.collection_sales_recovery_index import BATCHES as recoveries
+    from lab_arena.collection_sales_recovery_index import BATCHES as first_turn, HISTORY_BATCHES
+    recoveries = first_turn | HISTORY_BATCHES
     if set(ids).intersection(recoveries):
         _check(set(ids) <= recoveries.keys(), "Check linked recovery separately")
         return [(b, slot) for b in sorted(ids) for slot in range(recoveries[b])]
@@ -123,14 +124,23 @@ def _probe_sales(ids, expected, staged):
     from lab_arena import broker, collection_prices, collection_sales_workflows as sales, ranked_campaign
     from lab_arena.collection_experiment import load_experiment
 
-    from lab_arena.collection_sales_recovery_index import BATCHES as recoveries, REVIEWED_PLAN_SHA256
+    from lab_arena.collection_sales_recovery_index import BATCHES as first_turn, HISTORY_BATCHES, REVIEWED_PLAN_SHA256
+    recoveries = first_turn | HISTORY_BATCHES
 
     linked = bool(set(ids).intersection(recoveries))
     if linked:
         from lab_arena.collection_sales_recovery_runtime import load_held_recovery
         context = load_held_recovery(INPUTS / "sales-recovery32", reviewed_plan_sha256=REVIEWED_PLAN_SHA256)
         study = context.study
-        manifests = {spec.batch_id: spec.raw for spec in context.offers}
+        manifests = {spec.batch_id: spec.raw for spec in (*context.offers, *context.history_offers)}
+        if set(ids).intersection(HISTORY_BATCHES):
+            from lab_arena.collection_sales_recovery import build_recovery_request
+            from lab_arena.service import S3ObjectStore
+            from scripts.lab_arena_restart_claim_guard import _read_scoped_environment
+            env = _read_scoped_environment(CONFIG / "gateway.env")
+            objects = S3ObjectStore(env["LAB_ARENA_BUCKET"], prefix=env.get("LAB_ARENA_OBJECT_PREFIX", ""))
+            history = {(r["recovery_batch_id"], r["recovery_slot"]): r
+                       for r in context.plan["rows"] if r["prior_turns"] > 0}
         _check(set(ids) <= manifests.keys(), "Recovery offer unavailable")
     else:
         study = sales.installed(INPUTS)
@@ -146,15 +156,25 @@ def _probe_sales(ids, expected, staged):
         for slot, row in enumerate(raw["cases"]):
             key = row["parent_assignment"] if linked else row["assignment"]
             job = dict(study._slots[key], reward_rate_bps=13000)
-            first = study.next_body(key, wave=raw["wave"], job=job, exchanges=[], identity=None)
+            turn = raw["first_turn"] if linked else 0
+            if batch in HISTORY_BATCHES:
+                prior = history[batch, slot]
+                _check(turn == prior["prior_turns"] and key == prior["parent_assignment"], "Parent drift")
+                first = build_recovery_request(
+                    study, prior, identity=context._identity, history_bound_continuation=True,
+                    **context.history_parent_context(prior, objects),
+                )["body"]
+            else:
+                _check(turn == 0, "Unregistered history continuation")
+                first = study.next_body(key, wave=raw["wave"], job=job, exchanges=[], identity=None)
             if linked:
-                _check(raw["first_turn"] == 0 and job["batch_id"] == row["parent_batch"]
+                _check(job["batch_id"] == row["parent_batch"]
                        and job["slot"] == row["parent_slot"] and job["model"] == model
                        and ranked_campaign.digest(first) == row["request_hash"],
                        "Recovery wire differs from original failed request")
             reserve = broker.max_openrouter_cost_microusd({"models": {model: rates}}, model, first,
                                                          max_output_tokens=first["max_tokens"])
-            _check(reserve <= study._arms[model]["per_turn_provider_microusd"][0], "Sales reservation drift")
+            _check(reserve <= study._arms[model]["per_turn_provider_microusd"][turn], "Sales reservation drift")
             checked.append((batch, slot))
     _check(checked == expected, "Sales coverage differs")
     archive, release = _live_release()

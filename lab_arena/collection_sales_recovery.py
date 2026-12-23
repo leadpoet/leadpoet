@@ -496,6 +496,82 @@ def held_offers(plan, *, reviewed_plan_sha256):
     return offers
 
 
+def held_history_offers(plan, *, reviewed_plan_sha256):
+    """Return the separately reviewed held offers for the five prior-history rows.
+
+    This path is intentionally opt-in and does not affect ``held_offers`` or its
+    27 first-turn rows. The plan hash binds the history continuation flag,
+    batches, slots, parent hashes, routes, caps, and prior-turn counts.
+    """
+    from lab_arena.collection_scorecard import load_for
+    from lab_arena import collection_sales_recovery_index as index
+
+    _check_plan(plan, reviewed_plan_sha256)
+    _require(plan.get("history_bound_continuation") is True,
+             "history-bound continuation was not included in the reviewed plan")
+    rows = _plan_rows(plan)
+    history_rows = {
+        key: row for key, row in rows.items()
+        if type(row.get("prior_turns")) is int and row["prior_turns"] > 0
+    }
+    _require(
+        len(history_rows) == EXPECTED_PRIOR_ASSIGNMENTS
+        and sum(row["prior_turns"] for row in history_rows.values()) == EXPECTED_PRIOR_TURNS
+        and all(row["model"] == PRIOR_MODEL and row.get("held") is True for row in history_rows.values())
+        and not plan.get("withheld"),
+        "history-bound recovery census differs from the reviewed five-parent inventory",
+    )
+
+    offers = []
+    seen = set()
+    for manifest in plan.get("manifests", []):
+        _require(
+            type(manifest) is dict
+            and manifest.get("schema") == SCHEMA
+            and manifest.get("status") == "held"
+            and manifest.get("submission_allowed") is False
+            and manifest.get("parent_inventory_sha256") == INVENTORY_SHA256
+            and manifest.get("hold_rows_sha256") == HOLD_ROWS_SHA256
+            and type(manifest.get("first_turn")) is int,
+            "history recovery offer is not a held manifest",
+        )
+        if manifest["first_turn"] <= 0:
+            continue
+        bid = "pool-" + ranked.digest(manifest)
+        cases = manifest.get("cases")
+        _require(type(cases) is list and cases, "history recovery manifest has no cases")
+        for slot, case in enumerate(cases):
+            assignment = case.get("assignment") if type(case) is dict else None
+            row = rows.get(assignment)
+            _require(row is not None, "history recovery offer names an unplanned child")
+            _check_plan_row(row)
+            _require(
+                row["prior_turns"] == manifest["first_turn"]
+                and row["held"] is True
+                and row["recovery_batch_id"] == bid
+                and row["recovery_slot"] == slot
+                and case.get("parent_assignment") == row["parent_assignment"]
+                and case.get("parent_batch") == row["parent_batch"]
+                and case.get("parent_slot") == row["parent_slot"]
+                and case.get("parent_job") == row["parent_job"]
+                and case.get("request_hash") == row["request_hash"]
+                and case.get("source_digest") == row["source_digest"]
+                and case.get("opening") is row["opening"],
+                "history recovery slot differs from its pinned parent",
+            )
+            _require(row["parent_assignment"] not in seen, "duplicate history recovery parent")
+            seen.add(row["parent_assignment"])
+        offers.append(load_for(manifest, manifest, bid))
+
+    _require(
+        seen == {row["parent_assignment"] for row in history_rows.values()}
+        and {offer.batch_id: len(offer.slots) for offer in offers} == index.HISTORY_BATCHES
+        and sum(len(offer.slots) for offer in offers) == EXPECTED_PRIOR_ASSIGNMENTS,
+        "history recovery offers do not cover the exact five-parent census",
+    )
+    return offers
+
+
 def native_links(plan, *, reviewed_plan_sha256):
     """Build links for the prepared census; history-bound links remain non-executable."""
     _check_plan(plan, reviewed_plan_sha256)
@@ -585,14 +661,24 @@ def _check_plan_row(row):
     )
 
 
-def _check_child_claim(plan, row, spec, job, link, *, reviewed_plan_sha256):
+def _check_child_claim(
+    plan, row, spec, job, link, *, reviewed_plan_sha256, history_bound_continuation=False
+):
     _check_plan(plan, reviewed_plan_sha256)
     _check_plan_row(row)
     _require(
         _plan_rows(plan).get(row.get("recovery_assignment")) == row,
         "recovery row is not the exact reviewed plan entry",
     )
-    _require(row["prior_turns"] == 0, "history-bound recovery is still held")
+    _require(
+        type(history_bound_continuation) is bool
+        and (row["prior_turns"] == 0 or (
+            history_bound_continuation is True
+            and plan.get("history_bound_continuation") is True
+            and row["prior_turns"] > 0
+        )),
+        "history-bound recovery is still held",
+    )
     _require(
         type(spec.raw) is dict
         and spec.raw.get("schema") == SCHEMA
@@ -641,12 +727,13 @@ def _check_child_claim(plan, row, spec, job, link, *, reviewed_plan_sha256):
         "parent_attempt": row["parent_attempt"],
         "parent_source_digest": row["source_digest"],
         "parent_request_hash": row["request_hash"],
-        "first_recovery_turn": 0,
+        "first_recovery_turn": row["prior_turns"],
         "workflow_depth": row["depth"],
         "per_turn_provider_caps_microusd": row["provider_caps"],
     }
     _require(
-        all(type(link.get(key)) is type(value) and link.get(key) == value for key, value in expected_link.items()),
+        set(link) == set(expected_link)
+        and all(type(link.get(key)) is type(value) and link.get(key) == value for key, value in expected_link.items()),
         "native recovery link differs from its exact failed parent",
     )
 
@@ -675,10 +762,17 @@ def next_body(
     parent_context,
     recovery_exchanges,
     identity,
+    history_bound_continuation=False,
 ):
     """Rebuild the next unseen child turn from a pinned parent failure and child journal."""
     _check_child_claim(
-        plan, plan_row, spec, job, link, reviewed_plan_sha256=reviewed_plan_sha256
+        plan,
+        plan_row,
+        spec,
+        job,
+        link,
+        reviewed_plan_sha256=reviewed_plan_sha256,
+        history_bound_continuation=history_bound_continuation,
     )
     _require(
         type(parent_context) is dict
@@ -707,7 +801,7 @@ def next_body(
         },
         recovery_exchanges=recovery_exchanges,
         identity=identity,
-        history_bound_continuation=False,
+        history_bound_continuation=history_bound_continuation,
     )
     for event in recovery_exchanges:
         _verify_route(identity, event, plan_row["route"])
@@ -719,7 +813,7 @@ def next_body(
             )
         else:
             _require(
-                result["request_id"] == f"eval-{len(recovery_exchanges)}",
+                result["request_id"] == f"eval-{plan_row['prior_turns'] + len(recovery_exchanges)}",
                 "child recovery request sequence differs",
             )
     return result
@@ -738,6 +832,7 @@ def settled_next(
     recovery_exchanges,
     identity,
     usage,
+    history_bound_continuation=False,
 ):
     """Require a fully settled child journal before preparing its next request."""
     _require(type(usage) is dict, "missing native recovery usage")
@@ -762,6 +857,7 @@ def settled_next(
         parent_context=parent_context,
         recovery_exchanges=recovery_exchanges,
         identity=identity,
+        history_bound_continuation=history_bound_continuation,
     )
 
 

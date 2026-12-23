@@ -1,10 +1,12 @@
 """Focused offline checks for linked Sales 1000 recovery preparation."""
 
 from hashlib import sha256
+from uuid import uuid4
 
 import pytest
 
 from lab_arena import collection_sales_recovery as recovery, ranked_campaign as ranked
+from lab_arena import collection_sales_recovery_index as recovery_index
 from lead_order_vault.envelope import RECEIPT_SCHEMA
 
 
@@ -235,6 +237,22 @@ def _child_job(row, spec):
         "miner_hotkey": "recovery-hotkey",
         "owner_coldkey": "recovery-coldkey",
         "reward_rate_bps": 13000,
+    }
+
+
+def _recovery_job(row, job_id, *, attempt=1, proof=None):
+    return {
+        "job_id": job_id,
+        "miner_hotkey": "recovery-hotkey",
+        "batch_id": row["recovery_batch_id"],
+        "slot": row["recovery_slot"],
+        "scenario_id": f"SalesRecovery32d{row['depth']}t{row['prior_turns']}-s{row['recovery_slot'] + 1}",
+        "assignment_id": row["recovery_assignment"],
+        "parent_job_id": row["parent_job"],
+        "parent_assignment_id": row["parent_assignment"],
+        "model": row["model"],
+        "attempt": attempt,
+        "sales_recovery_replacement": proof,
     }
 
 
@@ -475,16 +493,7 @@ def test_followup_continues_only_from_signed_child_reply(monkeypatch):
     )
     row = next(item for item in plan["rows"] if item["prior_turns"] == 1 and item["depth"] > 2)
     original_job, source, successful, failed = _request_fixture(monkeypatch, row, study, prior=1)
-    recovery_job = {
-        "job_id": "recovery-job-1",
-        "miner_hotkey": "recovery-hotkey",
-        "batch_id": row["recovery_batch_id"],
-        "assignment_id": row["recovery_assignment"],
-        "parent_job_id": row["parent_job"],
-        "parent_assignment_id": row["parent_assignment"],
-        "model": row["model"],
-        "attempt": 1,
-    }
+    recovery_job = _recovery_job(row, "recovery-job-1")
     first = recovery.build_recovery_request(
         study,
         row,
@@ -515,6 +524,72 @@ def test_followup_continues_only_from_signed_child_reply(monkeypatch):
     assert len(study.next_calls) == 2  # Both are offline reconstructions; neither sends a turn.
 
 
+def test_followup_attempt_two_requires_native_no_send_proof_and_keeps_parent_turn_id(monkeypatch):
+    study = _Study()
+    hold = _held_inventory(study)
+    monkeypatch.setattr(recovery, "HOLD_ROWS_SHA256", ranked.digest(hold["rows"]))
+    plan = recovery.prepare_plan(
+        study,
+        hold,
+        verified_inventory_sha256=recovery.INVENTORY_SHA256,
+        history_bound_continuation=True,
+    )
+    row = next(item for item in plan["rows"] if item["prior_turns"] == 1 and item["depth"] > 2)
+    original_job, source, successful, failed = _request_fixture(monkeypatch, row, study, prior=1)
+    monkeypatch.setattr(
+        recovery_index,
+        "HISTORY_REPLACEMENT_ATTEMPT2_SLOTS",
+        frozenset({(row["recovery_batch_id"], row["recovery_slot"])}),
+    )
+    scenario = f"SalesRecovery32d{row['depth']}t{row['prior_turns']}-s{row['recovery_slot'] + 1}"
+    proof = {
+        "batch_id": row["recovery_batch_id"],
+        "slot": row["recovery_slot"],
+        "attempt": 2,
+        "scenario_id": scenario,
+        "prior_job_id": str(uuid4()),
+        "prior_attempt": 1,
+        "prior_status": "failed",
+        "prior_finished_at": "2026-12-23T12:00:00+00:00",
+        "prior_artifact_sha256": None,
+        "no_send_verified": True,
+        "prior_call_count": 0,
+        "prior_dispatch_count": 0,
+        "prior_receipt_count": 0,
+        "amendment_sha256": recovery_index.REPLACEMENT_AMENDMENT_SHA256,
+    }
+    job = _recovery_job(row, str(uuid4()), attempt=2, proof=proof)
+    result = recovery.build_next_recovery_request(
+        study,
+        row,
+        original_job=original_job,
+        source_events=source,
+        successful_exchanges=successful,
+        failed_exchange=failed,
+        recovery_job=job,
+        recovery_exchanges=[],
+        identity={"fixture": True},
+        history_bound_continuation=True,
+    )
+    assert result["request_id"] == f"eval-{row['prior_turns']}"
+    assert ranked.digest(result["body"]) == row["request_hash"]
+
+    job["sales_recovery_replacement"]["prior_call_count"] = 1
+    with pytest.raises(ValueError, match="native no-send replacement proof"):
+        recovery.build_next_recovery_request(
+            study,
+            row,
+            original_job=original_job,
+            source_events=source,
+            successful_exchanges=successful,
+            failed_exchange=failed,
+            recovery_job=job,
+            recovery_exchanges=[],
+            identity={"fixture": True},
+            history_bound_continuation=True,
+        )
+
+
 def test_followup_rejects_duplicate_generation_before_failed_checkpoint(monkeypatch):
     study = _Study()
     hold = _held_inventory(study)
@@ -527,16 +602,7 @@ def test_followup_rejects_duplicate_generation_before_failed_checkpoint(monkeypa
     )
     row = next(item for item in plan["rows"] if item["prior_turns"] == 1 and item["depth"] > 2)
     original_job, source, successful, failed = _request_fixture(monkeypatch, row, study, prior=1)
-    recovery_job = {
-        "job_id": "recovery-job-duplicate",
-        "miner_hotkey": "recovery-hotkey",
-        "batch_id": row["recovery_batch_id"],
-        "assignment_id": row["recovery_assignment"],
-        "parent_job_id": row["parent_job"],
-        "parent_assignment_id": row["parent_assignment"],
-        "model": row["model"],
-        "attempt": 1,
-    }
+    recovery_job = _recovery_job(row, "recovery-job-duplicate")
     first = recovery.build_recovery_request(
         study,
         row,
@@ -584,16 +650,7 @@ def test_followup_accepts_exact_terminal_recovery_exchange(monkeypatch):
     )
     row = next(item for item in plan["rows"] if item["prior_turns"] == 0 and item["depth"] == 1)
     original_job, source, successful, failed = _request_fixture(monkeypatch, row, study)
-    recovery_job = {
-        "job_id": "recovery-job-terminal-success",
-        "miner_hotkey": "recovery-hotkey",
-        "batch_id": row["recovery_batch_id"],
-        "assignment_id": row["recovery_assignment"],
-        "parent_job_id": row["parent_job"],
-        "parent_assignment_id": row["parent_assignment"],
-        "model": row["model"],
-        "attempt": 1,
-    }
+    recovery_job = _recovery_job(row, "recovery-job-terminal-success")
     first = recovery.build_recovery_request(
         study,
         row,
@@ -634,16 +691,7 @@ def test_followup_rejects_exchange_after_failed_checkpoint_and_after_terminal(mo
     )
     row = next(item for item in plan["rows"] if item["prior_turns"] == 1 and item["depth"] > 2)
     original_job, source, successful, failed = _request_fixture(monkeypatch, row, study, prior=1)
-    recovery_job = {
-        "job_id": "recovery-job-extra",
-        "miner_hotkey": "recovery-hotkey",
-        "batch_id": row["recovery_batch_id"],
-        "assignment_id": row["recovery_assignment"],
-        "parent_job_id": row["parent_job"],
-        "parent_assignment_id": row["parent_assignment"],
-        "model": row["model"],
-        "attempt": 1,
-    }
+    recovery_job = _recovery_job(row, "recovery-job-extra")
     first = recovery.build_recovery_request(
         study,
         row,
@@ -679,16 +727,7 @@ def test_followup_rejects_exchange_after_failed_checkpoint_and_after_terminal(mo
 
     opening = next(item for item in plan["rows"] if item["prior_turns"] == 0 and item["depth"] == 2)
     parent_job, parent_source, parent_successful, parent_failed = _request_fixture(monkeypatch, opening, study)
-    opening_job = {
-        "job_id": "recovery-job-terminal",
-        "miner_hotkey": "recovery-hotkey",
-        "batch_id": opening["recovery_batch_id"],
-        "assignment_id": opening["recovery_assignment"],
-        "parent_job_id": opening["parent_job"],
-        "parent_assignment_id": opening["parent_assignment"],
-        "model": opening["model"],
-        "attempt": 1,
-    }
+    opening_job = _recovery_job(opening, "recovery-job-terminal")
     with pytest.raises(ValueError, match="extra recovery turn"):
         recovery.build_next_recovery_request(
             study,

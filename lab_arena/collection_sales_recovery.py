@@ -8,9 +8,11 @@ or dispatch capability.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from datetime import datetime
 from hashlib import sha256
 import json
 import re
+from uuid import UUID
 
 from lab_arena import ranked_campaign as ranked
 from lab_arena.collection_pool import POOL_PAYMENT_RULE, POOL_TERMS_HASH
@@ -673,6 +675,77 @@ def _matches_recovery_scenario(manifest, row, job):
     )
 
 
+_REPLACEMENT_PROOF_FIELDS = frozenset({
+    "batch_id", "slot", "attempt", "scenario_id", "prior_job_id", "prior_attempt",
+    "prior_status", "prior_finished_at", "prior_artifact_sha256", "no_send_verified",
+    "prior_call_count", "prior_dispatch_count", "prior_receipt_count", "amendment_sha256",
+})
+
+
+def _check_replacement_claim(
+    row, job, *, history_bound_continuation, new_claim=False
+):
+    """Accept attempt 2 only with the immutable native zero-send proof."""
+    from lab_arena import collection_sales_recovery_index as recovery_index
+
+    attempt = job.get("attempt") if type(job) is dict else None
+    _require(type(attempt) is int, "native recovery attempt must be an integer")
+    key = (row.get("recovery_batch_id"), row.get("recovery_slot"))
+    proof = job.get("sales_recovery_replacement") if type(job) is dict else None
+    if attempt == 1:
+        _require(
+            not new_claim or key not in recovery_index.HISTORY_REPLACEMENT_ATTEMPT2_SLOTS,
+            "attempt 1 is closed for the reviewed no-send replacement slots",
+        )
+        _require(proof is None, "unexpected native recovery replacement proof")
+        return
+    _require(
+        type(attempt) is int
+        and attempt == 2
+        and key in recovery_index.HISTORY_REPLACEMENT_ATTEMPT2_SLOTS
+        and history_bound_continuation is True
+        and row.get("prior_turns", 0) > 0,
+        "attempt 2 is outside the reviewed no-send replacement slots",
+    )
+    _require(
+        type(proof) is dict and set(proof) == _REPLACEMENT_PROOF_FIELDS,
+        "native no-send replacement proof is missing or changed",
+    )
+    expected_scenario = f"SalesRecovery32d{row['depth']}t{row['prior_turns']}-s{row['recovery_slot'] + 1}"
+    prior_job_id = proof.get("prior_job_id")
+    current_job_id = job.get("job_id")
+    try:
+        prior_uuid = str(UUID(prior_job_id)) if type(prior_job_id) is str else None
+        current_uuid = str(UUID(current_job_id)) if type(current_job_id) is str else None
+    except (ValueError, AttributeError):
+        prior_uuid = current_uuid = None
+    finished_at = proof.get("prior_finished_at")
+    try:
+        parsed_finished = datetime.fromisoformat(finished_at.replace("Z", "+00:00")) if type(finished_at) is str else None
+    except ValueError:
+        parsed_finished = None
+    _require(
+        proof.get("batch_id") == row["recovery_batch_id"]
+        and type(proof.get("slot")) is int and proof["slot"] == row["recovery_slot"]
+        and type(proof.get("attempt")) is int and proof["attempt"] == 2
+        and proof.get("scenario_id") == expected_scenario == job.get("scenario_id")
+        and type(proof.get("prior_attempt")) is int and proof["prior_attempt"] == 1
+        and proof.get("prior_status") == "failed"
+        and prior_uuid is not None and current_uuid is not None
+        and str(prior_job_id) == prior_uuid and str(current_job_id) == current_uuid
+        and prior_uuid not in {current_uuid, row.get("parent_job")}
+        and parsed_finished is not None and parsed_finished.tzinfo is not None
+        and parsed_finished.utcoffset() is not None
+        and proof.get("prior_artifact_sha256") is None
+        and proof.get("no_send_verified") is True
+        and proof.get("amendment_sha256") == recovery_index.REPLACEMENT_AMENDMENT_SHA256
+        and type(proof.get("prior_call_count")) is int and proof["prior_call_count"] == 0
+        and type(proof.get("prior_dispatch_count")) is int and proof["prior_dispatch_count"] == 0
+        and type(proof.get("prior_receipt_count")) is int and proof["prior_receipt_count"] == 0,
+        "native no-send replacement proof differs from the exact failed attempt",
+    )
+
+
 def _check_child_claim(
     plan, row, spec, job, link, *, reviewed_plan_sha256, history_bound_continuation=False
 ):
@@ -715,7 +788,7 @@ def _check_child_claim(
         and job.get("model") == row["model"]
         and job.get("harness_commit") == sales.CORRECTION_SOURCE
         and type(job.get("attempt")) is int
-        and job["attempt"] == 1
+        and job["attempt"] in (1, 2)
         and type(job.get("budget_microusd")) is int
         and job["budget_microusd"] == row["budget_microusd_per_assignment"]
         and job.get("reward_rate_bps") == 13000
@@ -726,6 +799,12 @@ def _check_child_claim(
         and type(job.get("miner_hotkey")) is str
         and bool(job["miner_hotkey"]),
         "native recovery claim is not a fresh one-time child lease",
+    )
+    _check_replacement_claim(
+        row,
+        job,
+        history_bound_continuation=history_bound_continuation,
+        new_claim=True,
     )
     _require(type(link) is dict, "native parent recovery link is missing")
     expected_link = {
@@ -805,11 +884,14 @@ def next_body(
             "job_id": job["job_id"],
             "miner_hotkey": job["miner_hotkey"],
             "batch_id": job["batch_id"],
+            "slot": job["slot"],
+            "scenario_id": job["scenario_id"],
             "assignment_id": plan_row["recovery_assignment"],
             "parent_job_id": link["parent_job_id"],
             "parent_assignment_id": link["parent_assignment_id"],
             "model": job["model"],
             "attempt": job["attempt"],
+            "sales_recovery_replacement": job.get("sales_recovery_replacement"),
         },
         recovery_exchanges=recovery_exchanges,
         identity=identity,
@@ -988,8 +1070,6 @@ def build_next_recovery_request(
         history_bound_continuation=history_bound_continuation,
     )
     _require(type(recovery_exchanges) is list, "invalid recovery exchange history")
-    if not recovery_exchanges:
-        return first
     _require(
         type(recovery_job) is dict
         and type(recovery_job.get("job_id")) is str
@@ -1002,10 +1082,16 @@ def build_next_recovery_request(
         and recovery_job.get("parent_job_id") == plan_row["parent_job"]
         and recovery_job.get("parent_assignment_id") == plan_row["parent_assignment"]
         and recovery_job.get("model") == plan_row["model"]
-        and type(recovery_job.get("attempt")) is int
-        and recovery_job.get("attempt") == 1,
+        and recovery_job.get("slot") == plan_row["recovery_slot"]
+        and recovery_job.get("scenario_id")
+        == f"SalesRecovery32d{plan_row['depth']}t{plan_row['prior_turns']}-s{plan_row['recovery_slot'] + 1}",
         "native recovery job is not linked to its exact parent",
     )
+    _check_replacement_claim(
+        plan_row, recovery_job, history_bound_continuation=history_bound_continuation
+    )
+    if not recovery_exchanges:
+        return first
     prior = plan_row["prior_turns"]
     depth = plan_row["depth"]
     _require(len(recovery_exchanges) <= depth - prior, "extra recovery turn")

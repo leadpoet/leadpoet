@@ -140,6 +140,12 @@ class RecoveryContext:
             raise ValueError("atomic native claim did not return the exact recovery link")
         if any(type(link[key]) is not type(value) or link[key] != value for key, value in expected.items()):
             raise ValueError("atomic native claim recovery link differs from the plan")
+        recovery._check_replacement_claim(
+            row,
+            job,
+            history_bound_continuation=row["prior_turns"] > 0,
+            new_claim=True,
+        )
         return link
 
 

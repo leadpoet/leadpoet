@@ -53,6 +53,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
         job = {
             "batch_id": row["recovery_batch_id"],
             "slot": row["recovery_slot"],
+            "attempt": 1,
             "sales_recovery_link": expected,
         }
         self.assertEqual(_context(row).admitted_link(job), expected)
@@ -69,6 +70,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
             job = {
                 "batch_id": row["recovery_batch_id"],
                 "slot": row["recovery_slot"],
+                "attempt": 1,
                 "sales_recovery_link": _link_for(row),
             }
             mutate(job)
@@ -80,6 +82,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
         job = {
             "batch_id": row["recovery_batch_id"],
             "slot": 1,
+            "attempt": 1,
             "sales_recovery_link": _link_for(row),
         }
         with self.assertRaisesRegex(ValueError, "outside the reviewed plan"):

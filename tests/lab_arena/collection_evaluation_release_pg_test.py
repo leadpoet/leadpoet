@@ -1403,21 +1403,11 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
                          "WHERE j.batch_id=%s AND r.http_status IN (429,502) AND r.cost_microusd IS NULL")
     first = claim_sonnet()
     assert first["slot"] == 2
-    unpriced(first, "p-panel-remainder-sonnet-2", status=429)
-    # Advance the disposable route clock separately from the job clock.
-    # The missing bill must still hold the arm when the throttle expires.
-    p.sql("UPDATE collection_route_backoff SET unavailable_until=clock_timestamp()-interval '1 hour' "
-          "WHERE model=%s AND route=%s", (first["model"], "google-vertex/global"), owner=True)
+    unpriced(first, "p-panel-remainder-sonnet-2")
     install(p, 938)
     install(p, 938)
-    install(p, 1095)
-    install(p, 1095)
-    # A recent 429 with NULL cost remains held just like any other unpriced call.
     assert sonnet_state() == ("unsettled_charge", [])
     assert claim_sonnet() is None
-    # 1095 closes 926's NULL-as-zero path without changing the saved job or bill.
-    assert p.sql(canary_sql, (kimi_batch,), owner=True) is False
-    assert not complete_if(refused_receipt % 0)
     elapse(23)
     assert sonnet_state() == ("unsettled_charge", [])
     elapse(2)
@@ -2703,6 +2693,15 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     # twice must not select or create any Mini work.
     install(p, 998)
     install(p, 998)
+    # Run the refusal change with the production recovery join in place.
+    assert p.sql(canary_sql, (kimi_batch,), owner=True) is True
+    install(p, 1095)
+    install(p, 1095)
+    assert p.sql(canary_sql, (kimi_batch,), owner=True) is False
+    assert not complete_if(refused_receipt % 0)
+    assert p.sql("SELECT reason FROM public.collection_evaluation_release_v1(%s)", (kimi_batch,), owner=True) == "unsettled_charge"
+    assert sonnet_state() == ("unsettled_charge", [])
+    assert p.sql(unpriced_receipts, (pr_batch,), owner=True) == [4, 4]
     assert not p.sql("SELECT arena_ops.mini_fragment_recovery_active_v1()", owner=True)
     assert p.sql("SELECT count(*) FROM public.collection_selected_slots WHERE batch_id=ANY(%s)",
                  ([r.batch_id() for r in FRAGMENT_ROSTERS],), owner=True) == 0

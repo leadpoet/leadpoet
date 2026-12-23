@@ -241,7 +241,7 @@ def _lookup_outcome(look_up, item, *, age_window=None):
 
 
 def reconcile_pending(db, look_up, state_file, *, now, max_calls=2, deadline=None, monotonic=time.monotonic):
-    """Run the hourly sweep first, then bounded age-window lookups with durable cursors."""
+    """Share the bounded lookup budget between the hourly sweep and due age windows."""
     if not 1 <= max_calls <= 200:
         raise ValueError("invalid billing lookup limit")
     state = json.loads(state_file.read_bytes()) if state_file.exists() else {}
@@ -259,13 +259,30 @@ def reconcile_pending(db, look_up, state_file, *, now, max_calls=2, deadline=Non
         # Persist the migration checkpoint even when the hourly sweep is asleep.
         _write_state(state_file, state)
     outcomes = []
-    attempted = set()
+    attempted = {}
     escalated_keys = set()
     pages = 0
     cursor = state.get("cursor")
     regular_waiting = cursor is None and now < state.get("next_sweep_at", 0)
-    if not regular_waiting:
-        while len(outcomes) < max_calls and pages < max_calls and (deadline is None or monotonic() < deadline):
+    window_pages = 0
+    fast_window_unavailable = False
+    window_index = state.get("window_index", 0)
+    if isinstance(window_index, bool) or not isinstance(window_index, int) or not 0 <= window_index < len(BILLING_AGES_SECONDS):
+        raise ValueError("invalid billing window rotation")
+    idle_stages = 0
+    regular_done = regular_waiting
+    # With a deadline, give each age at most one page between the first
+    # historical lookup and the rest of the sweep. Keep both cursors and
+    # de-duplicate by (job, request) whichever path reaches a bill first.
+    interleave = had_windows and deadline is not None and max_calls > 1
+    rotation = 0
+    while (len(outcomes) < max_calls and pages + window_pages < max_calls
+           and (deadline is None or monotonic() < deadline)):
+        scan_window = (not fast_window_unavailable and idle_stages < len(BILLING_AGES_SECONDS)
+                       and (regular_done or (interleave and pages and rotation < len(BILLING_AGES_SECONDS))))
+        if not scan_window:
+            if regular_done:
+                break
             page = db.rpc("collection_pending_billing_v1", {
                 "p_after_job": cursor[0] if cursor else None,
                 "p_after_request": cursor[1] if cursor else None,
@@ -279,9 +296,11 @@ def reconcile_pending(db, look_up, state_file, *, now, max_calls=2, deadline=Non
                 position = [item["job"], item["request"]]
                 if cursor is not None and position <= cursor:
                     raise ValueError("billing page did not advance")
-                outcome = _lookup_outcome(look_up, item)
-                outcomes.append(outcome)
-                attempted.add((item["job"], item["request"]))
+                key = tuple(position)
+                if key not in attempted:
+                    attempted[key] = _lookup_outcome(look_up, item)
+                    outcomes.append(attempted[key])
+                outcome = attempted[key]
                 created = item.get("created_unix")
                 if (outcome["status"] != "settled" and isinstance(created, int)
                         and not isinstance(created, bool) and now - created >= 86400):
@@ -289,26 +308,19 @@ def reconcile_pending(db, look_up, state_file, *, now, max_calls=2, deadline=Non
                 cursor = position
                 state["cursor"] = cursor
                 _write_state(state_file, state)
+                if interleave and pages == 1:
+                    # One slow first receipt must still leave a turn for new bills.
+                    break
             complete = len(page) < 2 and (not page or cursor == [page[-1]["job"], page[-1]["request"]])
             if complete:
                 state.pop("cursor", None)
                 state["next_sweep_at"] = now + 3600
                 _write_state(state_file, state)
+                regular_done = True
+            elif not page or cursor is None:
                 break
-            if not page or cursor is None:
-                break
-    # The baseline sweep gets first use of the lookup/time budget. Window scans
-    # then catch new calls at increasing ages, even while the hourly pass sleeps.
-    # Rotate one page at a time so a large 5m cohort cannot starve later ages.
-    window_pages = 0
-    fast_window_unavailable = False
-    window_index = state.get("window_index", 0)
-    if isinstance(window_index, bool) or not isinstance(window_index, int) or not 0 <= window_index < len(BILLING_AGES_SECONDS):
-        raise ValueError("invalid billing window rotation")
-    idle_stages = 0
-    while (len(outcomes) < max_calls and pages + window_pages < max_calls
-           and (deadline is None or monotonic() < deadline)
-           and idle_stages < len(BILLING_AGES_SECONDS)):
+            continue
+        rotation += 1
         delay = BILLING_AGES_SECONDS[window_index]
         window_index = (window_index + 1) % len(BILLING_AGES_SECONDS)
         state["window_index"] = window_index
@@ -335,7 +347,7 @@ def reconcile_pending(db, look_up, state_file, *, now, max_calls=2, deadline=Non
             # Rollout may install the watcher before the SQL function. Keep the
             # window cursor intact and let the regular sweep continue.
             fast_window_unavailable = True
-            break
+            continue
         window_pages += 1
         if not page:
             entry["covered_until"] = until + delay
@@ -356,7 +368,7 @@ def reconcile_pending(db, look_up, state_file, *, now, max_calls=2, deadline=Non
             if key not in attempted:
                 outcome = _lookup_outcome(look_up, item, age_window=delay)
                 outcomes.append(outcome)
-                attempted.add(key)
+                attempted[key] = outcome
                 if delay == 86400 and outcome["status"] != "settled":
                     escalated_keys.add(key)
             _write_state(state_file, state)

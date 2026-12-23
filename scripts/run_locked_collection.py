@@ -942,6 +942,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
     from lab_arena.collection_prices import CatalogError
     from lab_arena.collection_governor import HeldRoute
     from lab_arena.collection_chain_access import ChainHandshakeThrottled
+    from lab_arena import collection_sales_recovery_index
 
     evaluation_schemas = (
         collection_ranked_spec.SCHEMA,
@@ -951,6 +952,7 @@ def poll_pool_experiments(prompt, directory, database, run, *, successor_leader=
         collection_email_rl.SCHEMA,
         collection_scorecard.SCHEMA,
         "sales-1000-dev1",
+        collection_sales_recovery_index.SCHEMA,
         collection_p_panel_spec.SCHEMA,
     )
 
@@ -2119,17 +2121,21 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
     from lab_arena import collection_evidence_lookup as evidence
     from lead_order_vault import icp_fit
     from lab_arena import collection_email_rl, collection_gtm_workflows, collection_icp_fit, collection_p_panel_spec, collection_ranked_spec, collection_scorecard
+    from lab_arena import collection_sales_recovery_index
     ranked = raw.get("schema") == collection_ranked_spec.SCHEMA
     p_panel = raw.get("schema") == collection_p_panel_spec.SCHEMA
     gtm_eval = raw.get("schema") == collection_gtm_workflows.SCHEMA
     email_rl = raw.get("schema") == collection_email_rl.SCHEMA
     scorecard = raw.get("schema") == collection_scorecard.SCHEMA
     sales = raw.get("schema") == "sales-1000-dev1"
+    sales_recovery = raw.get("schema") == collection_sales_recovery_index.SCHEMA
     measurement = (ranked or p_panel or gtm_eval or email_rl or scorecard or sales
+                   or sales_recovery
                    or raw.get("schema") in (icp_fit.SCHEMA, collection_icp_fit.FRONTIER_SCHEMA))
     research_spec = None
     evidence_spec = None
     experiment = None
+    recovery_context = None
     if raw.get("schema") == evidence.SCHEMA:
         # Company evidence lookups: four fixed Deepline calls in-process, no model and no relay.
         evidence_spec = evidence.load_evidence_pack(raw, prompt)
@@ -2246,6 +2252,17 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
         from lab_arena import collection_sales_workflows, collection_sales_worker
         study = collection_sales_workflows.installed(args.experiment_inputs)
         agent = builder = study.offer(raw).raw["source"]
+    elif sales_recovery:
+        from lab_arena import collection_sales_recovery_runtime, collection_sales_workflows
+        if not args.experiment_inputs:
+            p.error("held Sales recovery requires the protected experiment input root")
+        recovery_context = collection_sales_recovery_runtime.load_held_recovery(
+            args.experiment_inputs / "sales-recovery32",
+            reviewed_plan_sha256=collection_sales_recovery_index.REVIEWED_PLAN_SHA256,
+        )
+        recovery_context.offer(experiment)
+        study = recovery_context.study
+        agent = builder = collection_sales_workflows.CORRECTION_SOURCE
     elif scorecard:
         agent = builder = collection_scorecard.roster_for(experiment.batch_id).SOURCE
     elif measurement:
@@ -2469,6 +2486,25 @@ def _run_options(args, p, raw, *, before_claim=None, on_pool_settled=None, epoch
                         return collection_sales_worker.execute(experiment, study, intake, db, objects, transport,
                                                                price, resolve_owner, current_epoch, before_claim,
                                                                on_pool_settled)
+                    if sales_recovery:
+                        from lab_arena import collection_sales_worker
+                        return collection_sales_worker.execute_recovery(
+                            experiment,
+                            study,
+                            recovery_context.plan,
+                            intake,
+                            db,
+                            objects,
+                            transport,
+                            price,
+                            resolve_owner,
+                            current_epoch,
+                            reviewed_plan_sha256=collection_sales_recovery_index.REVIEWED_PLAN_SHA256,
+                            parent_context_lookup=recovery_context.parent_context,
+                            recovery_link_lookup=recovery_context.admitted_link,
+                            before_claim=partial(recovery_context.verify_client, collection_vault.client()),
+                            on_settled=on_pool_settled,
+                        )
                     if ranked:
                         return collection_ranked_worker.execute(experiment, harness, intake, db, objects, transport,
                                                                price, resolve_owner, current_epoch, before_claim,

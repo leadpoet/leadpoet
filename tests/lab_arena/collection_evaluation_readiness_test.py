@@ -182,3 +182,25 @@ def test_ssh_guard_rechecks_and_closes_even_on_bad_evidence(monkeypatch, mode):
     argv = start.call_args.args[0]
     assert "BatchMode=yes" in argv and "-m scripts.collection_evaluation_readiness " + BASE in argv[-1]
     assert " -c " not in argv[-1]
+
+
+def test_recovery_readiness_requires_its_own_reviewed_family(monkeypatch):
+    from scripts import queue_priority as operator
+    from lab_arena.collection_sales_recovery_index import BATCHES as linked
+    from lab_arena.collection_sales_index import BATCHES as original
+
+    assert sum(linked.values()) == 27 and not set(linked).intersection(original)
+    batches = sorted(linked)
+    assert readiness._sales_commitments(batches) == [
+        (b, i) for b in batches for i in range(linked[b])]
+    with pytest.raises(ValueError, match="separately"):
+        readiness._sales_commitments([batches[0], next(iter(original))])
+    checked = []
+    monkeypatch.setattr(operator, "_ready_batches", lambda ids: checked.extend(ids))
+    def scope(batch, name):
+        return [(json.dumps({"scope": name, "slots": [[batch, 0]]}), 1)]
+    for name in ["sales468-opening", "renamed"]:
+        operator._guard(scope(batches[0], name), True)
+    assert checked == [batches[0], batches[0]]
+    with pytest.raises(operator.QueuePriorityError, match="held"):
+        operator._guard(scope(next(iter(original)), "sales468-opening"), True)

@@ -20,6 +20,7 @@ from lead_order_vault.envelope import RECEIPT_SCHEMA
 
 
 SCHEMA = "sales-1000-recovery32-v1"
+PLAN_SCHEMA = "sales-1000-recovery-plan-v1"
 NATIVE_RECOVERY_LINK_TABLE = "collection_evaluation_recovery_links"
 NATIVE_RECOVERY_LINK_FIELDS = (
     "batch_id",
@@ -151,6 +152,7 @@ def _validated_row(study, row, inventory_sha256):
         "parent_batch": row["parent_batch"],
         "parent_slot": row["parent_slot"],
         "parent_job": row["original_job"],
+        "parent_attempt": parent["attempt"],
         "model": model,
         "revision": arm["revision"],
         "route": arm["policy"]["only"][0],
@@ -159,6 +161,7 @@ def _validated_row(study, row, inventory_sha256):
         "request_hash": row["request_hash"],
         "source_digest": row["source_digest"],
         "provider_caps": caps,
+        "budget_microusd_per_assignment": sum(caps),
         "opening": row["opening"],
         "parent_inventory_sha256": inventory_sha256,
         "hold_rows_sha256": HOLD_ROWS_SHA256,
@@ -304,7 +307,7 @@ def prepare_plan(
 
     planned_calls = sum(len(row["provider_caps"]) for row in held)
     _require(len(held) + len(withheld) + len(skipped) == MAX_ASSIGNMENTS, "recovery census lost a row")
-    return {
+    plan = {
         "schema": SCHEMA,
         "status": "held",
         "submission_allowed": False,
@@ -319,7 +322,7 @@ def prepare_plan(
             "status": "held",
             "submission_allowed": False,
             "blocker": (
-                "Existing native evaluation guards do not admit these recovery models or bind a child job to its parent."
+                "Await reviewed native registration, one-time parent links, staged openings, release checks, and runner integration."
             ),
             "required_link_table": NATIVE_RECOVERY_LINK_TABLE,
             "required_link_fields": list(NATIVE_RECOVERY_LINK_FIELDS),
@@ -330,6 +333,193 @@ def prepare_plan(
         "skipped": skipped,
         "manifests": manifests,
     }
+    plan["plan_sha256"] = _plan_digest(plan)
+    return plan
+
+
+def _plan_digest(plan):
+    material = {key: value for key, value in plan.items() if key != "plan_sha256"}
+    return ranked.digest({"schema": PLAN_SCHEMA, "plan": material})
+
+
+def _check_plan(plan, reviewed_plan_sha256):
+    _require(type(plan) is dict and plan.get("schema") == SCHEMA, "invalid recovery plan")
+    _require(
+        type(plan.get("plan_sha256")) is str
+        and _hex(plan["plan_sha256"])
+        and plan["plan_sha256"] == _plan_digest(plan)
+        and reviewed_plan_sha256 == plan["plan_sha256"],
+        "recovery plan review hash differs",
+    )
+    _require(
+        plan.get("status") == "held"
+        and plan.get("submission_allowed") is False
+        and plan.get("parent_inventory_sha256") == INVENTORY_SHA256
+        and plan.get("hold_rows_sha256") == HOLD_ROWS_SHA256,
+        "recovery plan is not the reviewed held inventory",
+    )
+
+
+def _plan_rows(plan):
+    rows = plan.get("rows")
+    _require(type(rows) is list, "invalid recovery plan rows")
+    by_assignment = {row.get("recovery_assignment"): row for row in rows}
+    _require(
+        len(by_assignment) == len(rows)
+        and all(
+            type(key) is str and re.fullmatch(r"sales-recovery-[0-9a-f]{64}", key) is not None
+            for key in by_assignment
+        ),
+        "ambiguous recovery plan rows",
+    )
+    return by_assignment
+
+
+def opening_slots(plan, *, reviewed_plan_sha256):
+    """Map frozen first-turn batch IDs to their marked canary slots."""
+    _check_plan(plan, reviewed_plan_sha256)
+    result = {}
+    for manifest in plan.get("manifests", []):
+        if manifest.get("first_turn") != 0:
+            continue
+        bid = "pool-" + ranked.digest(manifest)
+        slots = tuple(
+            slot for slot, case in enumerate(manifest.get("cases", [])) if case.get("opening") is True
+        )
+        if slots:
+            _require(bid not in result, "duplicate recovery opening batch")
+            result[bid] = slots
+    _require(
+        sum(len(slots) for slots in result.values()) == 6,
+        "recovery opening slot census differs",
+    )
+    return result
+
+
+def held_offers(plan, *, reviewed_plan_sha256):
+    """Return held native offers for zero-history parents only.
+
+    The reviewed hash is checked again when a worker rebuilds a request. The
+    five history-bound parents remain absent until a separately supported
+    continuation path is reviewed.
+    """
+    from lab_arena.collection_scorecard import load_for
+
+    _check_plan(plan, reviewed_plan_sha256)
+    rows = _plan_rows(plan)
+    skipped_rows = plan.get("skipped")
+    _require(type(skipped_rows) is list, "invalid prior recovery inventory")
+    skipped = {item.get("parent_assignment"): item for item in skipped_rows}
+    _require(
+        len(skipped) == len(skipped_rows)
+        and all(item.get("reason") == "already reserved or attempted" for item in skipped.values()),
+        "ambiguous prior recovery inventory",
+    )
+    offers = []
+    seen = set()
+    skipped_seen = set()
+    for manifest in plan.get("manifests", []):
+        _require(
+            type(manifest) is dict
+            and manifest.get("schema") == SCHEMA
+            and manifest.get("status") == "held"
+            and manifest.get("submission_allowed") is False
+            and manifest.get("parent_inventory_sha256") == INVENTORY_SHA256
+            and manifest.get("hold_rows_sha256") == HOLD_ROWS_SHA256
+            and type(manifest.get("first_turn")) is int,
+            "recovery offer is not a held first-turn manifest",
+        )
+        if manifest["first_turn"] != 0:
+            continue
+        bid = "pool-" + ranked.digest(manifest)
+        for slot, case in enumerate(manifest.get("cases", [])):
+            assignment = case.get("assignment")
+            parent_assignment = case.get("parent_assignment")
+            if assignment not in rows:
+                _require(parent_assignment in skipped, "recovery offer names an unplanned child")
+                _require(
+                    assignment == _link_id(
+                        INVENTORY_SHA256,
+                        HOLD_ROWS_SHA256,
+                        case.get("parent_batch"),
+                        case.get("parent_slot"),
+                        parent_assignment,
+                    )
+                    and type(case.get("parent_batch")) is str
+                    and re.fullmatch(r"pool-[0-9a-f]{64}", case["parent_batch"]) is not None
+                    and type(case.get("parent_slot")) is int
+                    and type(case.get("parent_job")) is str
+                    and bool(case["parent_job"])
+                    and _hex(case.get("request_hash"))
+                    and _hex(case.get("source_digest"))
+                    and type(case.get("opening")) is bool,
+                    "skipped recovery slot differs from pinned inventory",
+                )
+                _require(parent_assignment not in skipped_seen, "duplicate skipped recovery slot")
+                skipped_seen.add(parent_assignment)
+                continue
+            row = rows[assignment]
+            _check_plan_row(row)
+            _require(
+                row["prior_turns"] == 0
+                and row["held"] is True
+                and row["recovery_batch_id"] == bid
+                and row["recovery_slot"] == slot,
+                "recovery offer differs from its reviewed row",
+            )
+            _require(
+                parent_assignment == row["parent_assignment"]
+                and case["parent_batch"] == row["parent_batch"]
+                and case["parent_slot"] == row["parent_slot"]
+                and case["parent_job"] == row["parent_job"]
+                and case["request_hash"] == row["request_hash"]
+                and case["source_digest"] == row["source_digest"]
+                and case["opening"] is row["opening"],
+                "recovery offer parent binding differs",
+            )
+            _require(row["parent_assignment"] not in seen, "duplicate recovery parent offer")
+            seen.add(row["parent_assignment"])
+        offers.append(load_for(manifest, manifest, bid))
+    offered = {row["parent_assignment"] for row in rows.values() if row["prior_turns"] == 0}
+    _require(seen == offered, "held recovery offers do not cover the first-turn census")
+    opening_models = Counter()
+    slot_map = opening_slots(plan, reviewed_plan_sha256=reviewed_plan_sha256)
+    for manifest in plan["manifests"]:
+        bid = "pool-" + ranked.digest(manifest)
+        if bid in slot_map:
+            opening_models[manifest["model"]] += len(slot_map[bid])
+    _require(
+        opening_models == Counter({model: 2 for model in MODEL_COUNTS})
+        and sum(map(len, slot_map.values())) == 6,
+        "recovery opening release census differs",
+    )
+    return offers
+
+
+def native_links(plan, *, reviewed_plan_sha256):
+    """Build links for the prepared census; history-bound links remain non-executable."""
+    _check_plan(plan, reviewed_plan_sha256)
+    links = []
+    for row in plan["rows"]:
+        _check_plan_row(row)
+        links.append({
+            "batch_id": row["recovery_batch_id"],
+            "slot": row["recovery_slot"],
+            "recovery_assignment_id": row["recovery_assignment"],
+            "parent_batch_id": row["parent_batch"],
+            "parent_slot": row["parent_slot"],
+            "parent_job_id": row["parent_job"],
+            "parent_assignment_id": row["parent_assignment"],
+            "parent_attempt": row["parent_attempt"],
+            "parent_source_digest": row["source_digest"],
+            "parent_request_hash": row["request_hash"],
+            "first_recovery_turn": row["prior_turns"],
+            "workflow_depth": row["depth"],
+            "per_turn_provider_caps_microusd": list(row["provider_caps"]),
+        })
+    _require(len(links) == len(plan["rows"]), "native recovery link census differs")
+    _require(len({row["parent_assignment_id"] for row in links}) == len(links), "duplicate recovery parent link")
+    return links
 
 
 def _verify_signed_event(identity, event, source, *, expected_status, job, model, index, arm):
@@ -359,6 +549,13 @@ def _verify_signed_event(identity, event, source, *, expected_status, job, model
         and doc["generation_id"] == event["generation_id"],
         "signed sales history differs from parent inventory",
     )
+    liability = doc.get("inference_liability")
+    _require(
+        # The original vault signs the complete request digest. Newer receipts
+        # may also contain a liability record, which must agree when present.
+        "inference_liability" not in doc or (type(liability) is dict and liability.get("provider_route") == arm["policy"]["only"][0]),
+        "signed parent receipt route differs",
+    )
     if expected_status == 200:
         charge = event.get("cost_microusd")
         _require(type(charge) is int and 0 < charge <= arm["per_turn_provider_microusd"][index], "invalid settled prior turn")
@@ -385,6 +582,186 @@ def _check_plan_row(row):
         and type(row.get("recovery_batch_id")) is str
         and re.fullmatch(r"pool-[a-f0-9]{64}", row["recovery_batch_id"]) is not None,
         "recovery plan link differs from the pinned inventory",
+    )
+
+
+def _check_child_claim(plan, row, spec, job, link, *, reviewed_plan_sha256):
+    _check_plan(plan, reviewed_plan_sha256)
+    _check_plan_row(row)
+    _require(
+        _plan_rows(plan).get(row.get("recovery_assignment")) == row,
+        "recovery row is not the exact reviewed plan entry",
+    )
+    _require(row["prior_turns"] == 0, "history-bound recovery is still held")
+    _require(
+        type(spec.raw) is dict
+        and spec.raw.get("schema") == SCHEMA
+        and spec.raw.get("status") == "held"
+        and spec.raw.get("submission_allowed") is False
+        and spec.batch_id == row["recovery_batch_id"]
+        and spec.routes == {row["model"]: row["route"]},
+        "native recovery offer differs from the held plan",
+    )
+    manifest = next(
+        (item for item in plan["manifests"] if "pool-" + ranked.digest(item) == spec.batch_id),
+        None,
+    )
+    _require(manifest is not None and spec.raw == manifest, "native recovery manifest changed")
+    _require(
+        type(job) is dict
+        and job.get("mode") == "live"
+        and job.get("batch_id") == spec.batch_id == row["recovery_batch_id"]
+        and type(job.get("slot")) is int
+        and job["slot"] == row["recovery_slot"]
+        and job.get("scenario_id") == f"SalesRecovery32d{row['depth']}t0-s{row['recovery_slot'] + 1}"
+        and job.get("model") == row["model"]
+        and job.get("harness_commit") == sales.CORRECTION_SOURCE
+        and type(job.get("attempt")) is int
+        and job["attempt"] == 1
+        and type(job.get("budget_microusd")) is int
+        and job["budget_microusd"] == row["budget_microusd_per_assignment"]
+        and job.get("reward_rate_bps") == 13000
+        and type(job.get("job_id")) is str
+        and bool(job["job_id"])
+        and type(job.get("lease_token")) is str
+        and bool(job["lease_token"])
+        and type(job.get("miner_hotkey")) is str
+        and bool(job["miner_hotkey"]),
+        "native recovery claim is not a fresh one-time child lease",
+    )
+    _require(type(link) is dict, "native parent recovery link is missing")
+    expected_link = {
+        "batch_id": row["recovery_batch_id"],
+        "slot": row["recovery_slot"],
+        "recovery_assignment_id": row["recovery_assignment"],
+        "parent_batch_id": row["parent_batch"],
+        "parent_slot": row["parent_slot"],
+        "parent_job_id": row["parent_job"],
+        "parent_assignment_id": row["parent_assignment"],
+        "parent_attempt": row["parent_attempt"],
+        "parent_source_digest": row["source_digest"],
+        "parent_request_hash": row["request_hash"],
+        "first_recovery_turn": 0,
+        "workflow_depth": row["depth"],
+        "per_turn_provider_caps_microusd": row["provider_caps"],
+    }
+    _require(
+        all(type(link.get(key)) is type(value) and link.get(key) == value for key, value in expected_link.items()),
+        "native recovery link differs from its exact failed parent",
+    )
+
+
+def _verify_route(identity, event, route):
+    _require(type(event) is dict and type(event.get("vault_receipt")) is dict, "missing signed recovery receipt")
+    doc = trust.verify_signed(identity, event["vault_receipt"])
+    liability = doc.get("inference_liability")
+    _require(
+        # The original vault signs the complete request digest. Newer receipts
+        # may also contain a liability record, which must agree when present.
+        "inference_liability" not in doc or (type(liability) is dict and liability.get("provider_route") == route),
+        "signed recovery receipt route differs",
+    )
+
+
+def next_body(
+    study,
+    plan,
+    plan_row,
+    *,
+    reviewed_plan_sha256,
+    spec,
+    job,
+    link,
+    parent_context,
+    recovery_exchanges,
+    identity,
+):
+    """Rebuild the next unseen child turn from a pinned parent failure and child journal."""
+    _check_child_claim(
+        plan, plan_row, spec, job, link, reviewed_plan_sha256=reviewed_plan_sha256
+    )
+    _require(
+        type(parent_context) is dict
+        and set(parent_context) == {
+            "original_job", "source_events", "successful_exchanges", "failed_exchange"
+        },
+        "private parent failure context is incomplete",
+    )
+    _require(type(recovery_exchanges) is list, "invalid child recovery journal")
+    result = build_next_recovery_request(
+        study,
+        plan_row,
+        original_job=parent_context["original_job"],
+        source_events=parent_context["source_events"],
+        successful_exchanges=parent_context["successful_exchanges"],
+        failed_exchange=parent_context["failed_exchange"],
+        recovery_job={
+            "job_id": job["job_id"],
+            "miner_hotkey": job["miner_hotkey"],
+            "batch_id": job["batch_id"],
+            "assignment_id": plan_row["recovery_assignment"],
+            "parent_job_id": link["parent_job_id"],
+            "parent_assignment_id": link["parent_assignment_id"],
+            "model": job["model"],
+            "attempt": job["attempt"],
+        },
+        recovery_exchanges=recovery_exchanges,
+        identity=identity,
+        history_bound_continuation=False,
+    )
+    for event in recovery_exchanges:
+        _verify_route(identity, event, plan_row["route"])
+    if "body" in result:
+        if not recovery_exchanges:
+            _require(
+                ranked.digest(result["body"]) == plan_row["request_hash"],
+                "child recovery request differs from its pinned parent failure",
+            )
+        else:
+            _require(
+                result["request_id"] == f"eval-{len(recovery_exchanges)}",
+                "child recovery request sequence differs",
+            )
+    return result
+
+
+def settled_next(
+    study,
+    plan,
+    plan_row,
+    *,
+    reviewed_plan_sha256,
+    spec,
+    job,
+    link,
+    parent_context,
+    recovery_exchanges,
+    identity,
+    usage,
+):
+    """Require a fully settled child journal before preparing its next request."""
+    _require(type(usage) is dict, "missing native recovery usage")
+    total = sum(event.get("cost_microusd", -1) for event in recovery_exchanges)
+    expected = {"openrouter": {"used": len(recovery_exchanges), "inflight": 0}} if recovery_exchanges else {}
+    _require(
+        type(usage.get("settled_microusd")) is int
+        and usage["settled_microusd"] == total
+        and 0 <= total <= job.get("budget_microusd", -1)
+        and usage.get("reserved_or_uncertain_microusd") == usage.get("inflight_calls") == 0
+        and usage.get("providers") == expected,
+        "native recovery usage differs from its signed child journal",
+    )
+    return next_body(
+        study,
+        plan,
+        plan_row,
+        reviewed_plan_sha256=reviewed_plan_sha256,
+        spec=spec,
+        job=job,
+        link=link,
+        parent_context=parent_context,
+        recovery_exchanges=recovery_exchanges,
+        identity=identity,
     )
 
 
@@ -458,6 +835,12 @@ def build_recovery_request(
         identity=identity,
     )
     _require(body is not None and ranked.digest(body) == plan_row["request_hash"], "reconstructed recovery request differs")
+    _require(
+        body.get("provider") == ranked.provider_policy(model)
+        and body["provider"]["only"] == [plan_row["route"]]
+        and body["provider"].get("allow_fallbacks") is False,
+        "signed parent request route differs",
+    )
     return {
         "recovery_assignment": plan_row["recovery_assignment"],
         "batch_id": plan_row["recovery_batch_id"],

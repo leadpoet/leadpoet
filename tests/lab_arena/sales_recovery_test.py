@@ -57,6 +57,7 @@ class _Study:
                     "attempt": 1,
                 }
                 self.bodies[assignment] = {
+                    "provider": ranked.provider_policy(model),
                     "model": model,
                     "messages": [
                         {"role": "system", "content": "fixture"},
@@ -146,6 +147,10 @@ def _signed_event(plan_row, study, *, status, index, response="", charge=None, t
         "request_sha256": body_hash,
         "response_sha256": response_hash,
         "generation_id": generation,
+        "inference_liability": {
+            "max_charge_microusd": 1000,
+            "provider_route": recovery.sales.ranked.provider_policy(plan_row["model"])["only"][0],
+        },
     }
     source = [
         plan_row["parent_batch"],
@@ -194,6 +199,45 @@ def _request_fixture(monkeypatch, plan_row, study, *, prior=0):
     return _job(plan_row, study), source_rows, successful, failed
 
 
+def _rebind_plan(plan, row):
+    old_batch = row["recovery_batch_id"]
+    for manifest in plan["manifests"]:
+        if "pool-" + ranked.digest(manifest) != old_batch:
+            continue
+        for case in manifest["cases"]:
+            if case["assignment"] == row["recovery_assignment"]:
+                case["request_hash"] = row["request_hash"]
+                case["source_digest"] = row["source_digest"]
+        manifest["protocol_sha256"] = ranked.digest(manifest["cases"])
+        new_batch = "pool-" + ranked.digest(manifest)
+        for sibling in plan["rows"]:
+            if sibling["recovery_batch_id"] == old_batch:
+                sibling["recovery_batch_id"] = new_batch
+        break
+    else:
+        raise AssertionError("recovery manifest not found")
+    plan["plan_sha256"] = recovery._plan_digest(plan)
+
+
+def _child_job(row, spec):
+    case = spec.slots[row["recovery_slot"]][0]
+    return {
+        "job_id": "recovery-job-live",
+        "lease_token": "opaque-fixture-lease",
+        "batch_id": spec.batch_id,
+        "mode": "live",
+        "slot": row["recovery_slot"],
+        "scenario_id": case["scenario_id"],
+        "model": row["model"],
+        "attempt": 1,
+        "budget_microusd": row["budget_microusd_per_assignment"],
+        "harness_commit": recovery.sales.CORRECTION_SOURCE,
+        "miner_hotkey": "recovery-hotkey",
+        "owner_coldkey": "recovery-coldkey",
+        "reward_rate_bps": 13000,
+    }
+
+
 def _recovery_success(monkeypatch, plan_row, body, job, index, *, generation_id=None, content='{"ok":true}'):
     token = f"recovery-{index}"
     generation = generation_id or f"generation-recovery-{index}"
@@ -228,6 +272,10 @@ def _recovery_success(monkeypatch, plan_row, body, job, index, *, generation_id=
         "request_sha256": body_hash,
         "response_sha256": response_hash,
         "generation_id": generation,
+        "inference_liability": {
+            "max_charge_microusd": 1000,
+            "provider_route": recovery.sales.ranked.provider_policy(plan_row["model"])["only"][0],
+        },
     }
     doc.update(recovery.sales.vault._evaluation_response_binding(body["messages"], raw.encode("utf-8")))
     old_verify = recovery.trust.verify_signed
@@ -319,6 +367,19 @@ def test_prepare_plan_skips_existing_parent_and_rejects_bad_bindings(monkeypatch
             verified_inventory_sha256=recovery.INVENTORY_SHA256,
             prior_recoveries=[parent, parent],
         )
+
+    opening_plan = recovery.prepare_plan(study, hold, verified_inventory_sha256=recovery.INVENTORY_SHA256)
+    opening_parent = next(row["parent_assignment"] for row in opening_plan["rows"] if row["opening"])
+    tail = recovery.prepare_plan(
+        study,
+        hold,
+        verified_inventory_sha256=recovery.INVENTORY_SHA256,
+        prior_recoveries=[opening_parent],
+    )
+    assert tail["manifests"] == opening_plan["manifests"]
+    offers = recovery.held_offers(tail, reviewed_plan_sha256=tail["plan_sha256"])
+    assert sum(len(spec.slots) for spec in offers) == 27  # Frozen IDs retain the prior slot.
+    assert len(recovery.native_links(tail, reviewed_plan_sha256=tail["plan_sha256"])) == 26
 
 
 def test_build_request_uses_one_signed_failed_turn_and_never_replays_success(monkeypatch):
@@ -667,3 +728,281 @@ def test_native_ids_do_not_move_when_an_opening_is_already_issued(monkeypatch):
         case, arm, repeat = spec.slots[row["recovery_slot"]]
         assert case["assignment"] == row["recovery_assignment"]
         assert repeat == 1 and arm["budget_microusd"] == sum(row["provider_caps"])
+
+
+def test_native_offers_and_links_exclude_history_bound_parents(monkeypatch):
+    study = _Study()
+    hold = _held_inventory(study)
+    monkeypatch.setattr(recovery, "HOLD_ROWS_SHA256", ranked.digest(hold["rows"]))
+    plan = recovery.prepare_plan(study, hold, verified_inventory_sha256=recovery.INVENTORY_SHA256)
+
+    offers = recovery.held_offers(plan, reviewed_plan_sha256=plan["plan_sha256"])
+    canaries = recovery.opening_slots(plan, reviewed_plan_sha256=plan["plan_sha256"])
+    links = recovery.native_links(plan, reviewed_plan_sha256=plan["plan_sha256"])
+    assert sum(len(spec.slots) for spec in offers) == 27
+    assert len(links) == 27
+    assert all(spec.raw["status"] == "held" and not spec.raw["submission_allowed"] for spec in offers)
+    assert all(spec.raw["first_turn"] == 0 for spec in offers)
+    assert sum(
+        case["opening"] is True for spec in offers for case in spec.raw["cases"]
+    ) == 6
+    assert sum(len(slots) for slots in canaries.values()) == 6
+    assert len({link["parent_assignment_id"] for link in links}) == 27
+    assert all(link["parent_attempt"] == 1 for link in links)
+    assert {link["first_recovery_turn"] for link in links} == {0}
+    assert {item["parent_assignment"] for item in plan["withheld"]} == {
+        row["assignment"] for row in _held_inventory(study)["rows"] if row["prior_turns"] > 0
+    }
+    with pytest.raises(ValueError, match="review hash differs"):
+        recovery.held_offers(plan, reviewed_plan_sha256="0" * 64)
+
+    full = recovery.prepare_plan(
+        study,
+        hold,
+        verified_inventory_sha256=recovery.INVENTORY_SHA256,
+        history_bound_continuation=True,
+    )
+    full_offers = recovery.held_offers(full, reviewed_plan_sha256=full["plan_sha256"])
+    assert sum(len(spec.slots) for spec in full_offers) == 27
+    full_links = recovery.native_links(full, reviewed_plan_sha256=full["plan_sha256"])
+    assert len(full_links) == 32
+    assert sum(link["first_recovery_turn"] == 0 for link in full_links) == 27
+    assert sum(link["first_recovery_turn"] > 0 for link in full_links) == 5
+
+
+def test_settled_recovery_next_binds_plan_parent_child_and_route(monkeypatch):
+    study = _Study()
+    hold = _held_inventory(study)
+    monkeypatch.setattr(recovery, "HOLD_ROWS_SHA256", ranked.digest(hold["rows"]))
+    plan = recovery.prepare_plan(study, hold, verified_inventory_sha256=recovery.INVENTORY_SHA256)
+    row = next(item for item in plan["rows"] if item["prior_turns"] == 0 and item["depth"] == 2)
+    original_job, source, successful, failed = _request_fixture(monkeypatch, row, study)
+    _rebind_plan(plan, row)
+    reviewed_hash = plan["plan_sha256"]
+    offers = recovery.held_offers(plan, reviewed_plan_sha256=reviewed_hash)
+    spec = next(item for item in offers if item.batch_id == row["recovery_batch_id"])
+    link = next(item for item in recovery.native_links(plan, reviewed_plan_sha256=reviewed_hash)
+                if item["parent_assignment_id"] == row["parent_assignment"])
+    child_job = _child_job(row, spec)
+    context = {
+        "original_job": original_job,
+        "source_events": source,
+        "successful_exchanges": successful,
+        "failed_exchange": failed,
+    }
+    empty_usage = {"settled_microusd": 0, "reserved_or_uncertain_microusd": 0,
+                   "inflight_calls": 0, "providers": {}}
+    first = recovery.settled_next(
+        study,
+        plan,
+        row,
+        reviewed_plan_sha256=reviewed_hash,
+        spec=spec,
+        job=child_job,
+        link=link,
+        parent_context=context,
+        recovery_exchanges=[],
+        identity={"fixture": True},
+        usage=empty_usage,
+    )
+    assert first["request_id"] == "eval-0"
+    assert ranked.digest(first["body"]) == row["request_hash"]
+
+    child_reply = _recovery_success(monkeypatch, row, first["body"], child_job, 0)
+    usage = {"settled_microusd": 1, "reserved_or_uncertain_microusd": 0,
+             "inflight_calls": 0, "providers": {"openrouter": {"used": 1, "inflight": 0}}}
+    next_step = recovery.settled_next(
+        study,
+        plan,
+        row,
+        reviewed_plan_sha256=reviewed_hash,
+        spec=spec,
+        job=child_job,
+        link=link,
+        parent_context=context,
+        recovery_exchanges=[child_reply],
+        identity={"fixture": True},
+        usage=usage,
+    )
+    assert next_step["request_id"] == "eval-1"
+    assert next_step["body"]["messages"][-2]["role"] == "assistant"
+
+    verified = recovery.trust.verify_signed
+
+    def wrong_route(identity, receipt):
+        doc = verified(identity, receipt)
+        if receipt.get("token") == "recovery-0":
+            doc = {**doc, "inference_liability": {"max_charge_microusd": 1000, "provider_route": "wrong/zdr"}}
+        return doc
+
+    monkeypatch.setattr(recovery.trust, "verify_signed", wrong_route)
+    with pytest.raises(ValueError, match="signed recovery receipt route differs"):
+        recovery.next_body(
+            study,
+            plan,
+            row,
+            reviewed_plan_sha256=reviewed_hash,
+            spec=spec,
+            job=child_job,
+            link=link,
+            parent_context=context,
+            recovery_exchanges=[child_reply],
+            identity={"fixture": True},
+        )
+
+    wrong_link = {**link, "parent_request_hash": "0" * 64}
+    with pytest.raises(ValueError, match="exact failed parent"):
+        recovery.next_body(
+            study,
+            plan,
+            row,
+            reviewed_plan_sha256=reviewed_hash,
+            spec=spec,
+            job=child_job,
+            link=wrong_link,
+            parent_context=context,
+            recovery_exchanges=[],
+            identity={"fixture": True},
+        )
+
+
+def test_worker_collects_one_linked_child_chain_without_replaying_parent_turns(monkeypatch):
+    from types import SimpleNamespace
+    from lab_arena import collection_sales_worker as worker
+
+    study = _Study()
+    hold = _held_inventory(study)
+    monkeypatch.setattr(recovery, "HOLD_ROWS_SHA256", ranked.digest(hold["rows"]))
+    plan = recovery.prepare_plan(study, hold, verified_inventory_sha256=recovery.INVENTORY_SHA256)
+    row = next(item for item in plan["rows"] if item["prior_turns"] == 0 and item["depth"] == 2)
+    original_job, source, successful, failed = _request_fixture(monkeypatch, row, study)
+    _rebind_plan(plan, row)
+    reviewed_hash = plan["plan_sha256"]
+    offers = recovery.held_offers(plan, reviewed_plan_sha256=reviewed_hash)
+    spec = next(item for item in offers if item.batch_id == row["recovery_batch_id"])
+    child_job = _child_job(row, spec)
+    link = next(item for item in recovery.native_links(plan, reviewed_plan_sha256=reviewed_hash)
+                if item["parent_assignment_id"] == row["parent_assignment"])
+    parent_context = {
+        "original_job": original_job,
+        "source_events": source,
+        "successful_exchanges": successful,
+        "failed_exchange": failed,
+    }
+    docs = {}
+    parent_docs = {
+        failed["vault_receipt"]["token"]: {
+            "schema": RECEIPT_SCHEMA,
+            "provider": "openrouter",
+            "method": "POST",
+            "outcome": "response",
+            "response_status": recovery.FAILURE_STATUS[row["model"]],
+            "standing_job": original_job["job_id"],
+            "miner_hotkey": original_job["miner_hotkey"],
+            "standing_request": failed["id"],
+            "request_sha256": failed["request_sha256"],
+            "response_sha256": failed["response_sha256"],
+            "generation_id": failed["generation_id"],
+            "inference_liability": {
+                "max_charge_microusd": 1000,
+                "provider_route": row["route"],
+            },
+        }
+    }
+
+    class _Saved:
+        def __init__(self, *args):
+            pass
+
+        def save(self, *args, **kwargs):
+            return {"sha256": "a" * 64}
+
+    class _Adapter:
+        def __init__(self):
+            self.job = child_job
+            self.routes = spec.routes
+            self.versions = {row["model"]: row["revision"]}
+            self.objects = object()
+            self.pricing = {"models": {}}
+            self.record_exchange = None
+            self.count = 0
+
+        def usage(self):
+            return {
+                "settled_microusd": self.count,
+                "reserved_or_uncertain_microusd": 0,
+                "inflight_calls": 0,
+                "providers": ({"openrouter": {"used": self.count, "inflight": 0}} if self.count else {}),
+            }
+
+        def _call(self, request_id, provider, url, wire, reserve, *, model, timeout):
+            body = recovery.sales._parse(wire.decode("utf-8"))
+            generation = f"child-generation-{self.count}"
+            reply = {
+                "id": generation,
+                "model": model,
+                "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": '{"ok":true}'}}],
+            }
+            raw = ranked.wire_bytes(reply)
+            receipt = {"token": f"child-{self.count}"}
+            event_doc = {
+                "schema": RECEIPT_SCHEMA,
+                "provider": "openrouter",
+                "method": "POST",
+                "outcome": "response",
+                "response_status": 200,
+                "standing_job": child_job["job_id"],
+                "miner_hotkey": child_job["miner_hotkey"],
+                "standing_request": request_id,
+                "request_sha256": sha256(wire).hexdigest(),
+                "response_sha256": sha256(raw).hexdigest(),
+                "generation_id": generation,
+                "inference_liability": {
+                    "max_charge_microusd": reserve,
+                    "provider_route": row["route"],
+                },
+                **recovery.sales.vault._evaluation_response_binding(body["messages"], raw),
+            }
+            docs[receipt["token"]] = event_doc
+            if self.record_exchange:
+                self.record_exchange(
+                    request_id,
+                    sha256(wire).hexdigest(),
+                    sha256(raw).hexdigest(),
+                    200,
+                    1,
+                    generation,
+                    wire,
+                    raw,
+                    vault_receipt=receipt,
+                )
+            self.count += 1
+            return reply
+
+    def verify(identity, receipt):
+        if receipt and receipt.get("token") in docs:
+            return docs[receipt["token"]]
+        if receipt and receipt.get("token") in parent_docs:
+            return parent_docs[receipt["token"]]
+        raise ValueError("unknown test receipt")
+
+    monkeypatch.setattr(recovery.trust, "verify_signed", verify)
+    monkeypatch.setattr(worker, "WorkflowJournal", _Saved)
+    monkeypatch.setattr(worker.broker, "max_openrouter_cost_microusd", lambda *args, **kwargs: 1)
+    result = worker.collect_recovery(
+        spec,
+        study,
+        plan,
+        _Adapter(),
+        lambda _: SimpleNamespace(coldkey=child_job["owner_coldkey"]),
+        lambda: {"fixture": True},
+        reviewed_plan_sha256=reviewed_hash,
+        parent_context_lookup=lambda _: parent_context,
+        recovery_link_lookup=lambda _: link,
+    )
+    assert result["state"] == "finished"
+    assert len(result["exchanges"]) == 2
+    assert [event["id"] for event in result["exchanges"]] == ["eval-0", "eval-1"]
+    assert [event["generation_id"] for event in result["exchanges"]] == [
+        "child-generation-0", "child-generation-1"
+    ]

@@ -641,8 +641,14 @@ def escalation_rosters(path, existing):
     installed = {id(r) for r in existing}
     if any(id(r) not in installed for r in STATE_ROSTERS + LINKED_ROSTERS):
         return ()
-    pins = _private_roster(path, ESCALATION_PIN, 384 * 1024)
-    if not isinstance(pins, list) or len(pins) != 130:
+    sequence = [(mode, term) for term in _STATE_TERMS for mode in ("Q", "D")]
+    return _decision_rosters(path, existing, ESCALATION_PIN, sequence, "E", "escalation",
+                             "90db17378970051aa74c0349e1028d08f6c65e14")
+
+
+def _decision_rosters(path, existing, checksum, sequence, group, study, source):
+    pins = _private_roster(path, checksum, 384 * 1024)
+    if not isinstance(pins, list) or len(pins) != 13 * len(sequence):
         return ()
     seen = {h for r in existing for h in r.hashes}
     blocks = {r.BLOCK_SHA for r in existing}
@@ -650,11 +656,11 @@ def escalation_rosters(path, existing):
     prefixes = {r.prefix for r in existing}
     result = []
     for i, pin in enumerate(pins):
-        wave, n = divmod(i // 2, len(_STATE_TERMS))
-        code, model, cap = _STATE_TERMS[n]
-        arm = ("EQ", "ED")[i % 2]
-        prefix = f"{arm}{code}{wave:02d}"
-        name = "base-skills-escalation-" + prefix.lower()
+        wave, n = divmod(i, len(sequence))
+        mode, (code, model, cap) = sequence[n]
+        arm = "E" + mode
+        prefix = f"{group}{mode}{code}{wave:02d}"
+        name = f"base-skills-{study}-" + prefix.lower()
         hashes, schemas = tuple(pin["hashes"]), tuple(pin["schemas"])
         if (pin["ID"] != name or name in names or pin["prefix"] != prefix or prefix in prefixes
                 or pin["model"] != model or pin["cap"] != cap or pin["tokens"] != 16384
@@ -666,7 +672,7 @@ def escalation_rosters(path, existing):
         seen.update(hashes)
         blocks.add(pin["block"])
         result.append(Roster(name, prefix, pin["block"], schemas[0], hashes,
-                             SOURCE="90db17378970051aa74c0349e1028d08f6c65e14", MODEL=model, COUNT=20,
+                             SOURCE=source, MODEL=model, COUNT=20,
                              MAX_TOKENS=16384, CAP_MICROUSD=cap, lane="escalation", arm=arm,
                              slot_schemas=schemas))
     return tuple(result)
@@ -674,3 +680,24 @@ def escalation_rosters(path, existing):
 
 ESCALATION_ROSTERS = escalation_rosters(ESCALATION_FILE, ROSTERS)
 ROSTERS += ESCALATION_ROSTERS
+
+
+CONFLICT_PIN = "d6c0607568bcb910c331b507fd4d1101b6f6d576a837915872e232c66c588d67"
+CONFLICT_FILE = FACILITY_FILE.with_name("conflict-rosters.json")
+
+
+def conflict_rosters(path, existing):
+    """Use the same signed arms, with only validated quick endpoints on new work."""
+    installed = {id(r) for r in existing}
+    if len(ESCALATION_ROSTERS) != 130 or any(id(r) not in installed for r in ESCALATION_ROSTERS):
+        return ()
+    # Glimmer and both Mistrals rejected reasoning disablement in the earlier opening.
+    sequence = [("D", term) for term in _STATE_TERMS]
+    sequence.extend(("Q", term) for term in _STATE_TERMS
+                    if term[1] in (ranked.DEEPSEEK_V41_FLASH_1214, ranked.MINI))
+    return _decision_rosters(path, existing, CONFLICT_PIN, sequence, "C", "conflict",
+                             "e25721111fd045e45e49e15e7c8978803ff5d4cf")
+
+
+CONFLICT_ROSTERS = conflict_rosters(CONFLICT_FILE, ROSTERS)
+ROSTERS += CONFLICT_ROSTERS

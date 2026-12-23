@@ -6093,3 +6093,117 @@ def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval):
         install_candidate(script)
     assert p.sql(grants, owner=True) == opened
     assert _pilot_snapshot(p, previous_ids, previous_pins) == prior
+    _check_conflict_continuation(p, rows, stopped_rows, grants, opened)
+
+
+def _check_conflict_continuation(p, rows, stopped_rows, grants, opened):
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "scripts"
+    full = (root / "1118-approve-commercial-conflict-waves.sql").read_text()
+    reg = (root / "1116-register-commercial-conflict-opening.sql").read_bytes()
+
+    def digest(text):
+        return sha256(text.encode() if isinstance(text, str) else text).hexdigest()
+
+    expected_native = full.split("$native$")[1]
+    expected_review = full.split("$review$")[1]
+    assert digest(expected_native) == "eddf22db67ec818c31aa3cac8b3db23d43d481f989b932e97416375b9f227053" and digest(expected_review) == "b3b791fccd0c249f3f7ff1950e736be0a1c40c1cdfe1cb61705bf2063bcfaa18"
+    assert digest(reg) == json.loads(expected_review)["opening_sha256"]
+    counts = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(j.batch_id,j.slot,j.status,d.receipt::text,"
+        'r.response_hash,r.cost_microusd,c.reserved_microusd) ORDER BY j.batch_id COLLATE "C",j.slot) '
+        "FROM collection_jobs j JOIN collection_calls c USING(job_id) "
+        "JOIN collection_vault_dispatches d USING(job_id,request_id) JOIN collection_call_receipts r USING(job_id,request_id) "
+        "WHERE j.batch_id=ANY(%s)", ([r["batch"] for r in rows],), owner=True,
+    )
+    assert len(counts) == len({tuple(row[:2]) for row in counts}) == 140
+    assert all(r[2] == "accepted" and r[5:] == [40, 80] for r in counts)
+
+    def joined(items):
+        return digest(",".join(items))
+
+    prior_keys = [r[k] for n in (1097, 1098, 1114)
+                  for r in _read_rows(next(root.glob(f"{n}-*.sql")).read_text(), "$pins$") for k in ("pair", "more")]
+    stamps = dict(
+        slots_sha256=joined(f"{r[0]}|{r[1]}|1|{r[2]}" for r in counts),
+        signed_set_sha256=joined(digest(r[3]) for r in counts),
+        output_sha256=joined(r[4] for r in counts),
+        billing_sha256=joined(f"{r[0]}|{r[1]}|{r[6]}|{r[5]}|{(r[5]*13+9)//10}" for r in counts),
+        prior_grants_sha256=joined(f"{k}|{int(opened[k]['enabled'])}" for k in sorted(prior_keys)),
+    )
+    proof = dict(json.loads(expected_native), **stamps)
+    for route in proof["routes"].values():
+        route.update(settled_provider=800, provider_total=800, target_total=1040)
+    review = dict(json.loads(expected_review), provider_total=5600, target_total=7280, **stamps)
+
+    def canonical(item):
+        return json.dumps(item, sort_keys=True, separators=(",", ":"))
+
+    n, a = canonical(proof), canonical(review)
+    # Replace only commitments for disposable jobs. The original must reject the fixture.
+    body = full.replace(expected_native, n).replace(digest(expected_native), digest(n))
+    body = body.replace(expected_review, a).replace(digest(expected_review), digest(a))
+    def altered(**changes):
+        s=canonical(dict(review,**changes))
+        return body.replace(a,s).replace(digest(a),digest(s))
+    def apply(sql):
+        with p.driver.connect(**p.dsn) as conn,conn.cursor() as c:
+            c.execute("SET ROLE rate_test_migrator")
+            c.execute(sql)
+    def reject(sql,message):
+        with pytest.raises(p.driver.Error,match=message):
+            apply(sql)
+    previous=[r['batch'] for r in stopped_rows]
+    prevpins=[r[k] for r in stopped_rows for k in ('pair','more')]
+    frozen=_pilot_snapshot(p,previous,prevpins)
+    assert len(frozen['jobs'])==len(frozen['selected'])==17
+    assert sum(r['cost_microusd'] is None for r in frozen['receipts'])==3
+    all_ids=[r['batch'] for r in rows]
+    registered=_registrations(p,all_ids)
+    old=_ledger_fingerprints(p)
+    reject(full, "ledger, signed evidence or prior holds differ")
+    bad='missing authority, full review or evidence'
+    scope='ledger, signed evidence or prior holds differ'
+    for k,val in [('unresolved',1),('disputed',1),('controls_passed',False),('canaries_reviewed',False),
+                  ('authority_verified',False),('custody_verified',False),('budget_verified',False),
+                  ('strict_retention_verified',False),('common_defect',True),('safety_fault',True),('duplicate',True),
+                  ('previous_holds_verified',False),('mode_sha256',''),('blind_grades_sha256',''),
+                  ('approved_codes',list(review['approved_codes'])[:6]),('exposure',True),
+                  ('prospective_provider',20160001),('prospective_target',26208001)]:
+        reject(altered(**{k:val}),bad)
+    for field,(lo,hi) in {"disagreement_firms":(3,10),"agreement_firms":(3,10),"nano_change_firms":(2,10),
+                           "net_positive_briefs":(1,20),"agreement_error_actions":(1,80)}.items():
+        reject(altered(**{field:lo-1}),'information check failed')
+        reject(altered(**{field:hi+1}),'information check failed')
+    reject(altered(provider_total=1680001),'opening or prospective budget differs')
+    reject(altered(target_total=2184001),'opening or prospective budget differs')
+    for k in ('slots_sha256', 'signed_set_sha256', 'output_sha256', 'billing_sha256', 'prior_grants_sha256'):reject(altered(**{k:digest('wrong')}),scope)
+    for code in review['routes']:
+        for k,val in [('stopped',True),('valid',19),('mode_compliant',19),('verified_signatures',19),('priced',19),('reviewed',19)]:
+            changed=dict(review['routes'])
+            changed[code]=dict(changed[code],**{k:val})
+            reject(altered(routes=changed),'needs seven complete mode-verified opening blocks')
+    def drift(stmt):
+        assert body.count('DO $release$')==1
+        reject(body.replace('DO $release$',stmt+';\nDO $release$'),scope)
+    drift(f"UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256='{stopped_rows[0]['pair']}'")
+    drift(f"UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256='{rows[7]['more']}'")
+    drift(f"UPDATE arena_ops.approved_scopes SET max_spend_microusd=1 WHERE scope_sha256='{rows[-1]['pair']}'")
+    drift("UPDATE public.collection_vault_dispatches SET receipt=receipt-'signature' "
+          f"WHERE job_id=(SELECT job_id FROM public.collection_jobs WHERE batch_id='{all_ids[0]}' AND slot=3)")
+    drift(f"DELETE FROM public.collection_selected_slots WHERE batch_id='{all_ids[1]}' AND slot=4")
+    drift(f"INSERT INTO public.collection_selected_slots(batch_id,slot,work_rank,draw_cap) VALUES('{all_ids[7]}',0,0,23000)")
+    assert p.sql(grants,owner=True)==opened and old==_ledger_fingerprints(p)
+    apply(body)
+    held={r[k] for r in rows[7:] for k in ('pair','more')}
+    expected={k:dict(value,enabled=True) if k in held else value for k,value in opened.items()}
+    assert len(held)==168 and all(not opened[k]['enabled'] for k in held)
+    assert sum(opened[k]['slot_count'] for k in held)==1680
+    assert sum(opened[k]['max_spend_microusd'] for k in held)==20160000
+    assert p.sql(grants,owner=True)==expected
+    reject(body,scope)
+    assert p.sql(grants,owner=True)==expected and old==_ledger_fingerprints(p)
+    assert registered==_registrations(p,all_ids)
+    assert frozen==_pilot_snapshot(p,previous,prevpins)

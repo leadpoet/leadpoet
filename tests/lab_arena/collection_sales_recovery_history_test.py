@@ -219,3 +219,23 @@ def test_history_selection_requires_live_readiness(monkeypatch):
     with pytest.raises(queue_priority.QueuePriorityError, match="Unknown or held"):
         queue_priority._guard(windows + [(unknown, 1)], True)
     assert len(checked) == 1
+
+
+def test_claim_scenario_matches_every_registered_slot_and_turn():
+    from pathlib import Path
+    import re
+
+    registration = next((Path(__file__).resolve().parents[2] / "scripts").glob("1105-sales-*.sql"))
+    rows = re.findall(r"\('(pool-[a-f0-9]{64})', (\d+), '(SalesRecovery32d(\d+)t(\d+)-s\d+)'",
+                      registration.read_text())
+    assert len(rows) == 32 and {int(item[4]) for item in rows} == {0, 1, 3}
+    for batch, slot, scenario, depth, prior in rows:
+        slot, prior = int(slot), int(prior)
+        assert (batch in index.HISTORY_BATCHES) == (prior > 0)
+        row = dict(recovery_slot=slot, prior_turns=prior, depth=int(depth), recovery_assignment="case")
+        manifest = dict(first_turn=prior, cases=[{}] * slot + [dict(assignment="case", scenario_id=scenario)])
+        job = dict(scenario_id=scenario)
+        assert recovery._matches_recovery_scenario(manifest, row, job)
+        wrong = dict(scenario_id=scenario.replace(f"t{prior}-", f"t{int(not prior)}-"))
+        assert not recovery._matches_recovery_scenario(manifest, row, wrong)
+        assert not recovery._matches_recovery_scenario(manifest, dict(row, prior_turns=prior + 1), job)

@@ -6340,3 +6340,142 @@ def _check_conflict_flash_stop(p, rows, windows, claim_eval, settle_eval, refuse
         conn.rollback()
     settle_eval(issue(nano["batch"], 1), route, "nano-after", roster=nano["batch"],
                 other_roster=batch, plain_refused=True)
+    _check_conflict_primary_stop(p, rows, windows, choose, issue, settle_eval, refuse_eval)
+
+
+def _check_conflict_primary_stop(p, rows, windows, choose, issue, settle_eval, refuse_eval):
+    """A proved late price cannot revive the stopped primary Mini arm or any later wave."""
+    from lab_arena.collection_pool import POOL_TERMS_BY_RATE
+
+    script = (Path(__file__).resolve().parents[2] / "scripts" /
+              "1120-withdraw-stopped-commercial-conflict.sql").read_text()
+    ids = [r["batch"] for r in rows]
+    native = _registrations(p, ids)
+    primary = next(r for r in rows if r["prefix"] == "CQM03")
+    batch = primary["batch"]
+    b = native[batch]["batch"]
+    model = b["models"][0]
+    closed = {r[k] for r in rows[28:] if not r["prefix"].startswith("CDF") for k in ("pair", "more")}
+    assert len(closed) == 108
+    closed.add(primary["more"])
+    rejected = {7, 8, 9, 12}
+
+    def shift(cur, lo, hi, hours):
+        # One free fixture lease. Simulate elapsed time only on disposable
+        # Mini jobs and restore timestamps before testing the migration.
+        cur.execute("SET LOCAL session_replication_role=replica")
+        cur.execute("UPDATE public.collection_jobs SET created_at=created_at-make_interval(hours=>%s), "
+                    "finished_at=finished_at-make_interval(hours=>%s) WHERE batch_id=%s AND slot BETWEEN %s AND %s",
+                    (hours, hours, batch, lo, hi))
+        assert cur.rowcount == hi-lo+1
+        cur.execute("SET LOCAL session_replication_role=origin")
+
+    # Flash is stopped. Nano's first two jobs already ran across the 1119 boundary.
+    for row in rows[7:28]:
+        prefix, bid = row["prefix"], row["batch"]
+        if prefix.startswith("CDF"):
+            continue
+        route = next(iter(native[bid]["roster"]["route_map"].values()))
+        for slot in range(2 if prefix == "CDN01" else 0, 13 if bid == batch else 20):
+            if slot == 0:
+                choose(row["pair"], 2)
+            if slot == 2:
+                choose(row["more"], 18)
+            job = issue(bid, slot)
+            label = f"primary-stop-{prefix}-{slot}"
+            if bid == batch and slot in rejected:
+                refuse_eval(job, route, label, bid, 429, None)
+                with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+                    if slot == 12:
+                        shift(cur, 0, 9, -25)
+                    else:
+                        shift(cur, 0 if slot == 7 else slot, slot, 25)
+            else:
+                settle_eval(job, route, label, roster=bid, other_roster=ids[0], plain_refused=True)
+
+    assert state(p, batch, model)["reason"] == "unsettled_charge"
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    draws = "SELECT jsonb_agg(to_jsonb(s) ORDER BY batch_id,slot) FROM collection_selected_slots s"
+    pins = [r[k] for r in rows for k in ("pair", "more")]
+    all_grants = p.sql(grants, owner=True)
+    selected = p.sql(draws, owner=True)
+    kept = [s for s in selected if s["batch_id"] != batch or s["slot"] not in range(13, 20)]
+    assert len(kept) == len(selected)-7 and sum(s["batch_id"] in ids for s in kept) == 501
+    assert len(closed) == 109 and all(all_grants[key]["enabled"] for key in closed)
+    assert sum(all_grants[key]["enabled"] for key in pins) == 159
+
+    def accounting():
+        return [p.sql(f"SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM {table} t", owner=True)
+                for table in ("collection_generation_settlements", "collection_key_cost_totals",
+                              "collection_route_backoff")]
+
+    before, bills = _ledger_fingerprints(p), accounting()
+    original = p.sql(
+        "SELECT jsonb_build_array(j.job_id,r.provider_id,r.response_hash) FROM collection_jobs j "
+        "JOIN collection_call_receipts r USING(job_id) WHERE batch_id=%s AND slot=7 AND r.http_status=429 "
+        "AND r.cost_microusd IS NULL", (batch,), owner=True)
+    assert original
+
+    def late_claim(cur):
+        # Four aged unknowns still hold the route. One exact original price
+        # leaves three. Test only inside the rollback transaction.
+        shift(cur, 0, 12, 25)
+        cur.execute("SET LOCAL ROLE lab_arena_owner")
+        cur.execute("SELECT reason FROM public.collection_evaluation_release_v1(%s) WHERE model=%s", (batch, model))
+        assert cur.fetchone()[0] == "unsettled_charge"
+        cur.execute("SET LOCAL ROLE lab_arena_service")
+        cur.execute("SELECT public.collection_settle_generation_v1(%s,'eval-0',%s,%s,%s,8)",
+                    (*original, sha256(b"synthetic-original-lookup").hexdigest()))
+        assert cur.fetchone()[0] == {"status": "settled", "cost_microusd": 8}
+        cur.execute("SELECT public.collection_governed_claim_v1(" + ",".join(["%s"] * 13) + ")",
+                    (str(uuid4()), "sha256:" + "9" * 64, batch, "live", b["harness_commit"],
+                     Json(b["scenario_ids"]), Json(b["models"]), Json(b["prices"]), Json(b["budgets"]),
+                     POOL_TERMS_BY_RATE[12500][1], model, 205, Json(native[batch]["roster"]["route_map"])))
+        return cur.fetchone()[0]
+
+    with pytest.raises(p.driver.Error, match="issued jobs or selected positions differ"):
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            assert late_claim(cur)["slot"] == 13
+            cur.execute("SET LOCAL ROLE rate_test_migrator")
+            cur.execute(script)
+
+    def drift(statement, reason):
+        with pytest.raises(p.driver.Error, match=reason):
+            with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+                cur.execute("SET LOCAL ROLE rate_test_migrator")
+                cur.execute(script.replace("DO $withdraw$", statement + ";\nDO $withdraw$"))
+
+    flash = next(r for r in rows if r["prefix"] == "CDF01")
+    drift(f"UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256='{flash['more']}'",
+          "prior Flash stop")
+    drift(f"UPDATE arena_ops.approved_scopes SET enabled=false WHERE scope_sha256='{rows[-1]['pair']}'",
+          "prior Flash stop")
+    drift("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd+1 "
+          f"WHERE scope_sha256='{primary['more']}'", "original conflict inventory differs")
+    drift(f"DELETE FROM public.collection_selected_slots WHERE batch_id='{batch}' AND slot=19",
+          "issued jobs or selected positions differ")
+    drift(f"UPDATE public.collection_selected_slots SET draw_cap=2999 WHERE batch_id='{batch}' AND slot=13",
+          "issued jobs or selected positions differ")
+    drift(f"INSERT INTO public.collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
+          f"VALUES('{rows[-1]['batch']}',0,0,3000)", "issued jobs or selected positions differ")
+    error = f"WHERE job_id=(SELECT job_id FROM public.collection_jobs WHERE batch_id='{batch}' AND slot=12)"
+    drift("UPDATE public.collection_vault_dispatches SET receipt=receipt-'signature' " + error, "signed deliveries")
+    drift("UPDATE public.collection_vault_dispatches SET receipt=jsonb_set(receipt,'{document,response_status}',"
+          "'400'::jsonb) " + error, "signed deliveries")
+    assert p.sql(grants, owner=True) == all_grants and _ledger_fingerprints(p) == before and accounting() == bills
+
+    expected = {k: dict(v, enabled=False) if k in closed else v for k, v in all_grants.items()}
+    assert sum(expected[key]["enabled"] for key in pins) == 50
+    for _ in range(2):
+        install(p, 1120)
+        assert p.sql(draws, owner=True) == kept and p.sql(grants, owner=True) == expected
+        after = _ledger_fingerprints(p)
+        assert all(after[k] == value for k, value in before.items() if k != "selected")
+        assert _registrations(p, ids) == native and accounting() == bills
+    for key in closed:
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (windows[key],), owner=True)
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        assert late_claim(cur) is None
+        conn.rollback()
+    assert accounting() == bills and _ledger_fingerprints(p) == after

@@ -182,7 +182,8 @@ def roster_pool(ranked_pool):
         yield ranked_pool
 
 
-def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
+@pytest.mark.parametrize("stop_561", [False, True], ids=["complete", "stopped-561"])
+def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool, stop_561):
     from lab_arena import collection_icp_fit as icp_measure, ranked_campaign
     from lab_arena.collection_pool import POOL_TERMS_BY_RATE
     from lab_arena.collection_ranked_spec import batch_id, plan
@@ -4828,7 +4829,7 @@ def test_gate0_and_frontier_icp_rosters_end_to_end(roster_pool):
     _check_quote_disclosure_scored(p, claim_eval, settle_eval)
     _check_skill_additions_opening(p, claim_eval, settle_eval)
     _check_state_repair_opening(p, claim_eval, settle_eval)
-    _check_escalation_opening(p, claim_eval, settle_eval)
+    _check_escalation_opening(p, claim_eval, settle_eval, refuse_eval if stop_561 else None)
 
 
 def _read_rows(migration: str, marker: str) -> list[dict]:
@@ -5751,7 +5752,7 @@ def _check_linked_continuation(p, rows, old_rows, scopes, opened):
     assert _ledger_fingerprints(p) == before and _registrations(p, old + batches) == preserved
 
 
-def _check_escalation_opening(p, claim_eval, settle_eval):
+def _check_escalation_opening(p, claim_eval, settle_eval, stopped):
     """Each model has two 20-slot batches. Only explicit, reviewed windows advance."""
     from scripts.collection_queue_receipts import prepare
 
@@ -5837,6 +5838,11 @@ def _check_escalation_opening(p, claim_eval, settle_eval):
         with pytest.raises(p.driver.Error, match="receipt is not approved"):
             p.sql(priority, (windows[pin],), owner=True)
 
+    if stopped:
+        _check_stopped_escalation(p, rows, ids, windows, claim_eval, settle_eval, stopped)
+        assert _pilot_snapshot(p, old_ids, old_keys) == historical
+        return
+
     def select_modes(siblings, key, count):
         # Two distinct receipts for one model in a single transaction.
         with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
@@ -5885,3 +5891,77 @@ def _check_escalation_opening(p, claim_eval, settle_eval):
                  (keys,), owner=True) == 20
     assert p.sql(check, owner=True) == opened
     assert _pilot_snapshot(p, old_ids, old_keys) == historical
+
+
+def _check_stopped_escalation(p, rows, ids, windows, claim_eval, settle_eval, refuse_eval):
+    """Keep all original 400 evidence and all 17 issued positions, including the failed jobs."""
+    root = Path(__file__).resolve().parents[2] / "scripts"
+    script = (root / "1115-withdraw-stopped-escalation-slots.sql").read_text()
+    stopped = {"EQG00", "EQF00", "EQN00"}
+    audit = rows[:10]
+    expected_removed = {(r["batch"], 1) for r in audit if r["prefix"] in stopped}
+    to_close = {r["more"] for r in audit} | {r["pair"] for r in audit if r["prefix"] in stopped}
+    pins = [r[k] for r in rows for k in ("pair", "more")]
+    native = _registrations(p, ids)
+    for r in audit:
+        applied = p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)",
+                        (windows[r["pair"]],), owner=True)
+        assert applied["action_counts"] == {"add": 2} and applied["changed_count"] == 2
+    with pytest.raises(p.driver.Error, match="issued jobs or selection drift"):
+        install(p, 1115)
+    for r in sorted(audit, key=lambda row: row["prefix"] in stopped):
+        batch = r["batch"]
+        b, e = native[batch]["batch"], native[batch]["roster"]
+        model = b["models"][0]
+        route = e["route_map"][model]
+        for slot in (0, 1):
+            job = claim_eval(batch, b["harness_commit"], b["scenario_ids"], b["models"], b["budgets"],
+                             e["route_map"], model)
+            assert job and (job["slot"], job["attempt"]) == (slot, 1)
+            label = f"stopped-{r['prefix']}-{slot}"
+            if r["prefix"] in stopped:
+                refuse_eval(job, route, label, batch, 400, None)
+                assert state(p, batch, model)["eligible_slots"] == []
+                break
+            settle_eval(job, route, label, roster=batch, other_roster=ids[-1], plain_refused=True)
+    before = _pilot_snapshot(p, ids, pins)
+    assert [len(before[k]) for k in ("selected", "jobs", "calls", "receipts", "dispatches", "audits")] == [
+        20, 17, 17, 17, 17, 10]
+    assert len([r for r in before["receipts"] if r["http_status"] == 400 and r["cost_microusd"] is None]) == 3
+    scope_sql = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    all_scopes = p.sql(scope_sql, owner=True)
+    ledgers = _ledger_fingerprints(p)
+    selected_sql = "SELECT jsonb_agg(to_jsonb(s) ORDER BY batch_id,slot) FROM collection_selected_slots s"
+    selected = p.sql(selected_sql, owner=True)
+    kept = [s for s in selected if (s["batch_id"], s["slot"]) not in expected_removed]
+    assert len(kept) == len(selected) - 3 and len(to_close) == 13
+
+    def drift(stmt, reason):
+        with pytest.raises(p.driver.Error, match=reason):
+            with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+                cur.execute("SET ROLE rate_test_migrator")
+                cur.execute(script.replace("DO $withdraw$", stmt + ";\nDO $withdraw$"))
+
+    drift(f"UPDATE arena_ops.approved_scopes SET enabled=false WHERE scope_sha256='{audit[0]['more']}'",
+          "prior grant drift")
+    drift(f"DELETE FROM public.collection_selected_slots WHERE batch_id='{ids[0]}' AND slot=1",
+          "issued jobs or selection drift")
+    drift(f"UPDATE public.collection_selected_slots SET draw_cap=22999 WHERE batch_id='{ids[0]}' AND slot=1",
+          "must withdraw only")
+    drift("UPDATE public.collection_vault_dispatches SET receipt=receipt-'signature' "
+          f"WHERE job_id=(SELECT job_id FROM public.collection_jobs WHERE batch_id='{ids[0]}' AND slot=0)",
+          "signed canaries")
+    assert p.sql(scope_sql, owner=True) == all_scopes
+    assert _ledger_fingerprints(p) == ledgers
+
+    for _ in range(2):
+        install(p, 1115)
+        assert p.sql(selected_sql, owner=True) == kept
+        assert p.sql(scope_sql, owner=True) == {
+            key: dict(row, enabled=False) if key in to_close else row for key, row in all_scopes.items()}
+        after = _ledger_fingerprints(p)
+        assert all(after[k] == value for k, value in ledgers.items() if k != "selected")
+        assert _registrations(p, ids) == native
+    for key in to_close:
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (windows[key],), owner=True)

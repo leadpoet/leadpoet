@@ -5644,3 +5644,107 @@ def _check_repair_study(p, claim_eval, settle_eval, number, series, study, sourc
     if series == "LR":
         assert _pilot_snapshot(p, old_ids, old_pins) == old_snapshot
         assert all(not opened[r[k]]["enabled"] for r in old_rows[5:] for k in ("pair", "more"))
+        _check_linked_continuation(p, rows, old_rows, scopes, opened)
+
+
+def _check_linked_continuation(p, rows, old_rows, scopes, opened):
+    """Only the 120 exact unissued LR windows can change, never the SR study or any ledger."""
+    from hashlib import sha256
+
+    sql = (Path(__file__).resolve().parents[2] / "scripts" /
+           "1099-approve-linked-recipient-survivors.sql").read_text()
+    raw_native = sql.split("$native$")[1]
+    raw_review = sql.split("$review$")[1]
+
+    def digest(value):
+        return sha256(value.encode()).hexdigest()
+
+    assert digest(raw_native) == "e7b91a6d0a370de66c33d1f9367f6e0fd43f41ab7df2c1d62bb0e34ad439f0a3"
+    assert digest(raw_review) == "95fb13c1e87c72d941704a46c36ff570ef49c78267094b3863ab3001ca39f94a"
+    native, review = json.loads(raw_native), json.loads(raw_review)
+    assert review["survivors"] == "GFNDM" and review["error_companies"] == 4
+    assert review["paired_correct_companies"] == 5
+    assert (review["provider_total"], review["target_total"]) == (138380, 179943)
+    batches = [r["batch"] for r in rows]
+    old = [r["batch"] for r in old_rows]
+    before = _ledger_fingerprints(p)
+    preserved = _registrations(p, old + batches)
+    held = {r[k] for r in rows[5:] for k in ("pair", "more")}
+    assert len(held) == 120 and not any(opened[k]["enabled"] for k in held)
+    assert sum(opened[k]["slot_count"] for k in held) == 1200
+    assert sum(opened[k]["max_spend_microusd"] for k in held) == 13_920_000
+    assert sum(opened[k]["max_spend_microusd"] * 13 // 10 for k in held) == 18_096_000
+
+    def apply_sql(body):
+        with p.driver.connect(**p.dsn) as connection, connection.cursor() as cursor:
+            cursor.execute("SET ROLE rate_test_migrator")
+            cursor.execute(body)
+
+    def refuse(body, msg):
+        with pytest.raises(p.driver.Error, match=msg):
+            apply_sql(body)
+
+    mismatch = "original bills, signed delivery, holds or registration differ"
+    # The reviewed commitments cannot match this disposable database.
+    refuse(sql, mismatch)
+    evidence = p.sql(
+        "SELECT jsonb_agg(jsonb_build_array(j.batch_id,j.slot,d.receipt::text,r.response_hash,"
+        'r.cost_microusd,j.price_microusd) ORDER BY j.batch_id COLLATE "C",j.slot) '
+        "FROM collection_jobs j JOIN collection_vault_dispatches d USING(job_id) "
+        "JOIN collection_call_receipts r USING(job_id,request_id) WHERE j.batch_id=ANY(%s)",
+        (batches,), owner=True,
+    )
+    assert len(evidence) == len({row[2] for row in evidence}) == 100
+    assert all((r[4], r[5]) == (40, 52) for r in evidence)
+    fixture = dict(native, slots_sha256=digest(",".join(f"{r[0]}|{r[1]}|1|accepted" for r in evidence)),
+                   signed_set_sha256=digest(",".join(digest(r[2]) for r in evidence)),
+                   output_sha256=digest(",".join(r[3] for r in evidence)))
+    for record in fixture["routes"].values():
+        record.update(provider_total=800, target_total=1040)
+    local_review = dict(review, provider_total=4000, target_total=5200,
+                        **{k: fixture[k] for k in ("slots_sha256", "signed_set_sha256", "output_sha256")})
+
+    # Only replace evidence constants for local jobs. Keep all authorization predicates intact.
+    def local(**changes):
+        body = sql
+        for old_text, obj in ((raw_native, fixture), (raw_review, dict(local_review, **changes))):
+            data = json.dumps(obj, sort_keys=True, separators=(",", ":"))
+            assert body.count(old_text) == body.count(digest(old_text)) == 1
+            body = body.replace(old_text, data).replace(digest(old_text), digest(data))
+        return body
+
+    audit = "requires independent information"
+    for name, value in (("disputed", 1), ("unresolved", 1), ("custody_verified", False), ("duplicate", True),
+                        ("common_defect", True), ("signatures_verified", False), ("actionable_error", False),
+                        ("error_companies", 1), ("paired_correct_companies", 0), ("survivors", "GFND"),
+                        ("review_sha256", ""), ("budget_verified", False), ("independent_information_verified", False)):
+        refuse(local(**{name: value}), audit)
+    for key, value in (("valid", 19), ("stop", "cut"), ("verified_signatures", 19)):
+        bad = dict(review["routes"], D=dict(review["routes"]["D"], **{key: value}))
+        refuse(local(routes=bad), "requires complete routes")
+    for key in ("signed_set_sha256", "slots_sha256", "output_sha256"):
+        refuse(local(**{key: digest("changed")}), mismatch)
+    for key in ("provider_total", "target_total", "prospective_provider", "prospective_target"):
+        refuse(local(**{key: local_review[key]+1}), "approved exposure differs")
+
+    original = local()
+
+    def drift(stmt):
+        assert original.count("DO $release$") == 1
+        refuse(original.replace("DO $release$", stmt + ";\nDO $release$"), mismatch)
+
+    drift(f"UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256='{old_rows[5]['pair']}'")
+    drift(f"UPDATE arena_ops.approved_scopes SET enabled=true WHERE scope_sha256='{rows[5]['pair']}'")
+    drift("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd+1 "
+          f"WHERE scope_sha256='{rows[-1]['more']}'")
+    drift("INSERT INTO public.collection_selected_slots(batch_id,slot,work_rank,draw_cap) "
+          f"VALUES('{batches[5]}',0,0,23000)")
+    drift("UPDATE public.collection_vault_dispatches SET receipt=receipt-'signature' "
+          f"WHERE job_id=(SELECT job_id FROM public.collection_jobs WHERE batch_id='{batches[0]}' AND slot=2)")
+    assert p.sql(scopes, owner=True) == opened and _ledger_fingerprints(p) == before
+    apply_sql(original)
+    expected = {k: dict(v, enabled=True) if k in held else v for k, v in opened.items()}
+    assert p.sql(scopes, owner=True) == expected
+    refuse(original, mismatch)
+    assert p.sql(scopes, owner=True) == expected
+    assert _ledger_fingerprints(p) == before and _registrations(p, old + batches) == preserved

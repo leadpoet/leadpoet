@@ -109,6 +109,10 @@ def _check_reservations(roster, rows):
 
 def _sales_commitments(ids):
     from lab_arena.collection_sales_index import BATCHES
+    from lab_arena.collection_sales_recovery_index import BATCHES as recoveries
+    if set(ids).intersection(recoveries):
+        _check(set(ids) <= recoveries.keys(), "Check linked recovery separately")
+        return [(b, slot) for b in sorted(ids) for slot in range(recoveries[b])]
     if not set(ids).intersection(BATCHES):
         return None
     _check(set(ids) <= BATCHES.keys(), "Check Sales 1000 separately from fixed rosters")
@@ -119,8 +123,18 @@ def _probe_sales(ids, expected, staged):
     from lab_arena import broker, collection_prices, collection_sales_workflows as sales, ranked_campaign
     from lab_arena.collection_experiment import load_experiment
 
-    study = sales.installed(INPUTS)
-    manifests = {"pool-" + ranked_campaign.digest(m): m for m in study.manifests()}
+    from lab_arena.collection_sales_recovery_index import BATCHES as recoveries, REVIEWED_PLAN_SHA256
+
+    linked = bool(set(ids).intersection(recoveries))
+    if linked:
+        from lab_arena.collection_sales_recovery_runtime import load_held_recovery
+        context = load_held_recovery(INPUTS / "sales-recovery32", reviewed_plan_sha256=REVIEWED_PLAN_SHA256)
+        study = context.study
+        manifests = {spec.batch_id: spec.raw for spec in context.offers}
+        _check(set(ids) <= manifests.keys(), "Recovery offer unavailable")
+    else:
+        study = sales.installed(INPUTS)
+        manifests = {"pool-" + ranked_campaign.digest(m): m for m in study.manifests()}
     checked = []
     for batch in sorted(ids):
         raw = json.loads((OFFERS / (batch + ".json")).read_bytes()) if staged else manifests[batch]
@@ -130,9 +144,14 @@ def _probe_sales(ids, expected, staged):
         rates = dict.fromkeys(broker.PRICED_COMPONENTS, "0")
         rates.update(collection_prices.ranked_reservation_rates(model, raw["routes"][model]))
         for slot, row in enumerate(raw["cases"]):
-            key = row["assignment"]
+            key = row["parent_assignment"] if linked else row["assignment"]
             job = dict(study._slots[key], reward_rate_bps=13000)
             first = study.next_body(key, wave=raw["wave"], job=job, exchanges=[], identity=None)
+            if linked:
+                _check(raw["first_turn"] == 0 and job["batch_id"] == row["parent_batch"]
+                       and job["slot"] == row["parent_slot"] and job["model"] == model
+                       and ranked_campaign.digest(first) == row["request_hash"],
+                       "Recovery wire differs from original failed request")
             reserve = broker.max_openrouter_cost_microusd({"models": {model: rates}}, model, first,
                                                          max_output_tokens=first["max_tokens"])
             _check(reserve <= study._arms[model]["per_turn_provider_microusd"][0], "Sales reservation drift")

@@ -151,6 +151,14 @@ def load_experiment(raw, prompt, *, for_archive=False, prompt_digest=None):
     from lab_arena import collection_email_rl
     if raw.get("schema") == collection_email_rl.SCHEMA:
         return collection_email_rl.load(raw)
+    from lab_arena import collection_sales_recovery_index
+    if raw.get("schema") == collection_sales_recovery_index.SCHEMA:
+        from lab_arena.ranked_campaign import digest
+        bid = "pool-" + digest(raw)
+        from lab_arena.collection_scorecard import load_for
+        if bid not in collection_sales_recovery_index.BATCHES or len(raw.get("cases", [])) != collection_sales_recovery_index.BATCHES[bid]:
+            raise ValueError("unregistered held Sales recovery offer")
+        return load_for(raw, raw, bid)
     from lab_arena import collection_scorecard
     if raw.get("schema") == "sales-1000-dev1":
         from lab_arena.collection_sales_index import BATCHES

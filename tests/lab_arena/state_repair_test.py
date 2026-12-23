@@ -94,3 +94,32 @@ def test_answer_shape_is_specific_to_the_signed_request(tmp_path, monkeypatch):
             roster.parse_state(reply(bad), body, 0)
     with pytest.raises(ValueError):
         roster.parse_state(reply(state), body, 1)
+
+
+def test_linked_screen_needs_prior_pin_and_disjoint_inputs(tmp_path, monkeypatch):
+    original = installed(tmp_path / "old", monkeypatch, fixture())
+    monkeypatch.setattr(bs, "STATE_ROSTERS", original)
+    p = tmp_path / "linked"
+    rows = fixture()
+    for i, item in enumerate(rows):
+        item["prefix"] = "LR" + item["prefix"][2:]
+        item["ID"] = "base-skills-repair-" + item["prefix"].lower() + "-state"
+        item["block"] = digest(22000+i)
+        item["hashes"] = [digest(10000+20*i+j) for j in range(20)]
+
+    def pin():
+        p.write_bytes(bs.ranked.wire_bytes(rows))
+        p.chmod(0o600)
+        monkeypatch.setattr(bs, "LINKED_PIN", sha256(p.read_bytes()).hexdigest())
+
+    pin()
+    assert not bs.linked_rosters(p, ())
+    new = bs.linked_rosters(p, original)
+    assert len(new) == 65 and new[0].prefix == "LRG00" and new[-1].prefix == "LRM12"
+    assert new[0].SOURCE != original[0].SOURCE
+    assert not bs.linked_rosters(p, original[:-1])
+    assert not bs.state_rosters(p, ())
+    assert not bs.linked_rosters(p, original + new)
+    rows[0]["hashes"][0] = original[-1].hashes[-1]
+    pin()
+    assert not bs.linked_rosters(p, original)

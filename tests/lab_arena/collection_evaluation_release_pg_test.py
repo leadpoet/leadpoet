@@ -5840,7 +5840,7 @@ def _check_escalation_opening(p, claim_eval, settle_eval, stopped):
 
     if stopped:
         _check_stopped_escalation(p, rows, ids, windows, claim_eval, settle_eval, stopped)
-        _check_commercial_conflict(p, rows, claim_eval, settle_eval)
+        _check_commercial_conflict(p, rows, claim_eval, settle_eval, stopped)
         assert _pilot_snapshot(p, old_ids, old_keys) == historical
         return
 
@@ -5968,7 +5968,7 @@ def _check_stopped_escalation(p, rows, ids, windows, claim_eval, settle_eval, re
             p.sql("SELECT arena_ops.prioritize_registered_draws(%s,true)", (windows[key],), owner=True)
 
 
-def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval):
+def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval, refuse_eval):
     """New grants must leave the completed, failed and never-issued #561 draws intact."""
     from scripts.collection_queue_receipts import prepare
 
@@ -6094,6 +6094,7 @@ def _check_commercial_conflict(p, stopped_rows, claim_eval, settle_eval):
     assert p.sql(grants, owner=True) == opened
     assert _pilot_snapshot(p, previous_ids, previous_pins) == prior
     _check_conflict_continuation(p, rows, stopped_rows, grants, opened)
+    _check_conflict_flash_stop(p, rows, windows, claim_eval, settle_eval, refuse_eval)
 
 
 def _check_conflict_continuation(p, rows, stopped_rows, grants, opened):
@@ -6207,3 +6208,135 @@ def _check_conflict_continuation(p, rows, stopped_rows, grants, opened):
     assert p.sql(grants,owner=True)==expected and old==_ledger_fingerprints(p)
     assert registered==_registrations(p,all_ids)
     assert frozen==_pilot_snapshot(p,previous,prevpins)
+
+
+def _check_conflict_flash_stop(p, rows, windows, claim_eval, settle_eval, refuse_eval):
+    """Only the optional Flash arm stops. Aging a refusal must not restore slot 8."""
+    from lab_arena.collection_pool import POOL_TERMS_BY_RATE
+
+    script = (Path(__file__).resolve().parents[2] / "scripts" /
+              "1119-withdraw-stopped-conflict-flash.sql").read_text()
+    flash = [row for row in rows[7:] if row["prefix"].startswith("CDF")]
+    assert [r["prefix"] for r in flash] == [f"CDF{i:02d}" for i in range(1, 13)]
+    first = flash[0]
+    closed = {r["more"] for r in flash} | {r["pair"] for r in flash[1:]}
+    assert len(closed) == 23 and first["pair"] not in closed
+    batch = first["batch"]
+    ids = [r["batch"] for r in rows]
+    native = _registrations(p, ids)
+    b = native[batch]["batch"]
+    model, route = "mistralai/mistral-5-flash", "mistral/zdr"
+    prioritize = "SELECT arena_ops.prioritize_registered_draws(%s,true)"
+
+    def choose(key, n):
+        selection = p.sql(prioritize, (windows[key],), owner=True)
+        assert selection["action_counts"] == {"add": n} and selection["changed_count"] == n
+
+    def issue(bid, slot):
+        row = native[bid]["batch"]
+        routes = native[bid]["roster"]["route_map"]
+        job = claim_eval(bid, row["harness_commit"], row["scenario_ids"], row["models"],
+                         row["budgets"], routes, row["models"][0])
+        assert job and (job["slot"], job["attempt"]) == (slot, 1), slot
+        return job
+
+    choose(first["pair"], 2)
+    for slot in range(6):
+        if slot == 2:
+            choose(first["more"], 18)
+        settle_eval(issue(batch, slot), route, f"flash-ok-{slot}", roster=batch,
+                    other_roster=ids[0], plain_refused=True)
+    def shift(cur, hours):
+        # The disposable pool has one free lease. Simulate elapsed time to
+        # obtain the second refusal, restoring the original timestamps before
+        # the withdrawal. Never change the governor or reservation ledger.
+        cur.execute("SET LOCAL session_replication_role=replica")
+        cur.execute("UPDATE public.collection_jobs SET created_at=created_at-make_interval(hours=>%s), "
+                    "finished_at=finished_at-make_interval(hours=>%s) WHERE batch_id=%s AND slot<=6",
+                    (hours, hours, batch))
+        assert cur.rowcount == 7
+        cur.execute("SET LOCAL session_replication_role=origin")
+
+    refuse_eval(issue(batch, 6), route, "flash-refused-6", batch, 429, None)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        shift(cur, 25)
+    job = issue(batch, 7)
+    with p.driver.connect(**p.dsn) as conn, conn.cursor() as cur:
+        shift(cur, -25)
+    refuse_eval(job, route, "flash-refused-7", batch, 429, None)
+    assert state(p, batch, model)["eligible_slots"] == []
+    # Concurrent progress on another route must not block this withdrawal.
+    nano = next(r for r in rows if r["prefix"] == "CDN01")
+    choose(nano["pair"], 2)
+    settle_eval(issue(nano["batch"], 0), route, "nano-before", roster=nano["batch"],
+                other_roster=batch, plain_refused=True)
+
+    grants = "SELECT jsonb_object_agg(scope_sha256,to_jsonb(s)) FROM arena_ops.approved_scopes s"
+    draws = "SELECT jsonb_agg(to_jsonb(s) ORDER BY batch_id,slot) FROM collection_selected_slots s"
+    backoff = "SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM collection_route_backoff t"
+    all_grants = p.sql(grants, owner=True)
+    selected = p.sql(draws, owner=True)
+    original_backoff = p.sql(backoff, owner=True)
+    before = _ledger_fingerprints(p)
+    assert all(all_grants[key]["enabled"] for key in closed)
+    kept = [s for s in selected if s["batch_id"] != batch or s["slot"] not in range(8, 20)]
+    assert len(kept) == len(selected) - 12
+
+    def aged_claim(cur):
+        # Shift only disposable jobs in this rolled-back probe, then run
+        # the unchanged native governor with normal triggers and role.
+        cur.execute("SET LOCAL session_replication_role=replica")
+        cur.execute("UPDATE public.collection_jobs SET created_at=created_at-interval '25 hours', "
+                    "finished_at=finished_at-interval '25 hours' WHERE batch_id=%s", (batch,))
+        assert cur.rowcount == 8
+        cur.execute("SET LOCAL session_replication_role=origin")
+        cur.execute("SET LOCAL ROLE lab_arena_service")
+        cur.execute("SELECT public.collection_governed_claim_v1(" + ",".join(["%s"] * 13) + ")",
+                    (str(uuid4()), "sha256:" + "9" * 64, batch, "live", b["harness_commit"],
+                     Json(b["scenario_ids"]), Json(b["models"]), Json(b["prices"]), Json(b["budgets"]),
+                     POOL_TERMS_BY_RATE[12500][1], model, 205, Json({model: route})))
+        return cur.fetchone()[0]
+
+    with pytest.raises(p.driver.Error, match="issued jobs or selection drift"):
+        with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+            assert aged_claim(cur)["slot"] == 8
+            cur.execute("SET LOCAL ROLE rate_test_migrator")
+            cur.execute(script)
+
+    def drift(statement, reason):
+        with pytest.raises(p.driver.Error, match=reason):
+            with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+                cur.execute("SET LOCAL ROLE rate_test_migrator")
+                cur.execute(script.replace("DO $withdraw$", statement + ";\nDO $withdraw$"))
+
+    drift(f"UPDATE arena_ops.approved_scopes SET enabled=false WHERE scope_sha256='{flash[-1]['pair']}'",
+          "grant or selection audit drift")
+    drift("UPDATE arena_ops.approved_scopes SET max_spend_microusd=max_spend_microusd+1 "
+          f"WHERE scope_sha256='{first['more']}'", "grant or selection audit drift")
+    drift(f"DELETE FROM public.collection_selected_slots WHERE batch_id='{batch}' AND slot=19",
+          "issued jobs or selection drift")
+    drift(f"UPDATE public.collection_selected_slots SET draw_cap=5999 WHERE batch_id='{batch}' AND slot=8",
+          "issued jobs or selection drift")
+    error = f"WHERE job_id=(SELECT job_id FROM public.collection_jobs WHERE batch_id='{batch}' AND slot=7)"
+    drift("UPDATE public.collection_vault_dispatches SET receipt=receipt-'signature' " + error, "signed deliveries")
+    drift("UPDATE public.collection_vault_dispatches SET receipt=jsonb_set(receipt,'{document,response_status}',"
+          "'400'::jsonb) " + error, "signed deliveries")
+    assert p.sql(grants, owner=True) == all_grants and _ledger_fingerprints(p) == before
+
+    for _ in range(2):
+        install(p, 1119)
+        assert p.sql(draws, owner=True) == kept
+        assert p.sql(grants, owner=True) == {
+            k: dict(v, enabled=False) if k in closed else v for k, v in all_grants.items()}
+        after = _ledger_fingerprints(p)
+        assert all(after[k] == value for k, value in before.items() if k != "selected")
+        assert p.sql(backoff, owner=True) == original_backoff
+        assert _registrations(p, ids) == native
+    for key in closed:
+        with pytest.raises(p.driver.Error, match="receipt is not approved"):
+            p.sql(prioritize, (windows[key],), owner=True)
+    with closing(p.driver.connect(**p.dsn)) as conn, conn.cursor() as cur:
+        assert aged_claim(cur) is None
+        conn.rollback()
+    settle_eval(issue(nano["batch"], 1), route, "nano-after", roster=nano["batch"],
+                other_roster=batch, plain_refused=True)
